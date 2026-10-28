@@ -1,0 +1,103 @@
+;; Real consumer APIs, with example-derived inputs and deterministic checks.
+;; The profiling script supplies absolute paths in the two import placeholders.
+(package main)
+(import d "__VEV_APP__")
+(import html "__KVIST_HTML__")
+(import data "kvist:data")
+(import edn "kvist:edn")
+(import fmt "core:fmt")
+(import os "core:os")
+(import strings "core:strings")
+
+(def contact-schema
+  '[[:db/add 10 :db/ident :contact/email]
+    [:db/add 10 :db/unique :db.unique/identity]
+    [:db/add 11 :db/ident :contact/knows]
+    [:db/add 11 :db/valueType :db.type/ref]])
+
+(defn transact-contacts [conn: d.Conn]
+  (let [report (d.transact conn
+                 [{:db/id 1 :contact/name "Ada Lovelace"
+                   :contact/email "ada@example.com" :contact/company "Analytical Engines"}
+                  {:db/id 2 :contact/name "Grace Hopper"
+                   :contact/email "grace@example.com" :contact/company "Compilers"}
+                  [:db/add 1 :contact/knows 2]])]
+    (assert report.ok report.error)))
+
+(defn profile-vev-transaction [conn: d.Conn] (transact-contacts conn))
+
+(defn profile-datalog-edn []
+  (let [query (edn.read "{:find [?name ?company] :keys [name company] :in [$ ?email] :where [[?e :contact/email ?email] [?e :contact/name ?name] [?e :contact/company ?company]]}")
+        text (edn.write query) :defer]
+    (assert (= (data.count query) 4))
+    (assert (= (data.count (get query :where)) 3))))
+
+(defn profile-datalog-query [db: d.DB]
+  (let [result (d.q '[:find ?name :where [?e :contact/name ?name]] db)]
+    (assert (= (data.count result) 2))))
+
+(defn profile-datalog-map-query [db: d.DB]
+  (let [query '{:find [?name ?company] :keys [name company] :in [$ ?email]
+                :where [[?e :contact/email ?email] [?e :contact/name ?name]
+                        [?e :contact/company ?company]]}
+        result (d.q query db "ada@example.com")]
+    (assert (= (data.count result) 1))
+    ;; Relation results are sets; traverse their backing order explicitly.
+    (assert (= (data.string (get (data.item-at result 0) :name)) "Ada Lovelace"))))
+
+(defn profile-vev-pull [db: d.DB]
+  (let [result (d.pull db '[:contact/name :contact/email {:contact/knows [:contact/name]}] 1)]
+    (assert (data.map? result))
+    (assert (= (data.string (get result :contact/name)) "Ada Lovelace"))))
+
+(defn contact-card [index: int] -> Data
+  (let [label (fmt.aprintf "Contact %d" index) :defer]
+    [:li {:class "contact" :data-id index}
+     [:span label]
+     [:a {:href "/contact"} "Open"]]))
+
+(defn render-contacts [size: int]
+  (let [items (make [dynamic]Data 0 size) :defer-with data.delete-owned-array!
+        index 0]
+    (data.append-retained! (addr items) :ul)
+    (data.append-retained! (addr items) {:class "contacts"})
+    (while (< index size)
+      (data.append-retained! (addr items) (contact-card index))
+      (inc! index))
+    (let [tree (data.vector-from-array (slice items 0))
+          rendered (html.render tree) :defer]
+      (assert (strings.contains rendered "Contact 0"))
+      (assert (strings.contains rendered "</ul>")))))
+
+(defn profile-html-32 [] (render-contacts 32))
+(defn profile-html-256 [] (render-contacts 256))
+
+(defn profile-html-template []
+  (let [name "Ada & Grace"
+        rendered (html.template "<h1>{{name}}</h1><p>{{status}}</p>"
+                               {:name name :status "Ready"}) :defer]
+    (assert (= rendered "<h1>Ada & Grace</h1><p>Ready</p>"))))
+
+(defn main []
+  (assert (= (count os.args) 2) "one consumer phase is required")
+  (let [phase os.args[1]]
+    (case phase
+      "edn" (profile-datalog-edn)
+      "html-32" (profile-html-32)
+      "html-256" (profile-html-256)
+      "template" (profile-html-template)
+      (let [conn (d.create-conn)]
+        (defer (d.close conn))
+        (let [schema (d.transact conn contact-schema)] (assert schema.ok schema.error))
+        (if (= phase "transaction")
+          (profile-vev-transaction conn)
+          (do
+            (transact-contacts conn)
+            (let [db (d.db conn)]
+              (defer (d.close db))
+              (case phase
+                "query" (profile-datalog-query db)
+                "map-query" (profile-datalog-map-query db)
+                "pull" (profile-vev-pull db)
+                (panic "unknown consumer phase"))))))))
+  (fmt.eprintln "consumer phase passed"))
