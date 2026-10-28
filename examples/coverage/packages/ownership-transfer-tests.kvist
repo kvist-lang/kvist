@@ -778,3 +778,180 @@
                     (fn [maker: (fn [] -> Data)] -> Data (maker)))]
     (t.is (= (data.string named) "callback"))
     (t.is (= (data.string anonymous) "callback"))))
+
+;; Native container fields must survive a helper returning a shallow struct
+;; alias. The recipient owns the native field; the Data field stays managed.
+(defstruct Handoff-Projection [values: [dynamic]int])
+(defstruct Handoff-Envelope [projection: Handoff-Projection, marker: Data])
+
+(defn- handoff-projection [] -> Handoff-Projection
+  (let [values (make [dynamic]int 1)]
+    (set! (get values 0) 7)
+    (Handoff-Projection :values values)))
+
+(defn- handoff-forward [projection: Handoff-Projection] -> Handoff-Projection
+  (let [out projection] out))
+
+(defn- handoff-envelope [] -> Handoff-Envelope
+  (let [projection (handoff-projection)]
+    (Handoff-Envelope :projection (handoff-forward projection) :marker {:ready true})))
+
+(defn- handoff-envelope-named [] -> Handoff-Envelope
+  (let [projection (handoff-projection)]
+    (Handoff-Envelope :projection (handoff-forward :projection projection) :marker {:ready true})))
+
+(defn- handoff-envelope-conditional [transfer?: bool] -> Handoff-Envelope
+  (let [projection (handoff-projection)]
+    (if transfer?
+      (return (Handoff-Envelope :projection (handoff-forward projection) :marker {:ready true})))
+    (Handoff-Envelope :projection (Handoff-Projection :values (make [dynamic]int))
+                      :marker {:ready false})))
+
+(t.deftest native-aggregate-helper-result-handoff
+  (let [envelope (handoff-envelope)]
+    (defer (delete envelope.projection.values))
+    (t.is (= (get envelope.projection.values 0) 7))))
+
+(t.deftest native-aggregate-named-helper-result-handoff
+  (let [envelope (handoff-envelope-named)]
+    (defer (delete envelope.projection.values))
+    (t.is (= (get envelope.projection.values 0) 7))))
+
+(t.deftest native-aggregate-conditional-helper-result-handoff
+  (let [transferred (handoff-envelope-conditional true)
+        released (handoff-envelope-conditional false)]
+    (defer (delete transferred.projection.values))
+    (defer (delete released.projection.values))
+    (t.is (= (get transferred.projection.values 0) 7))
+    (t.is (= (count released.projection.values) 0))))
+
+(defn- handoff-delete-values [projection: Handoff-Projection]
+  (delete projection.values))
+
+(defn- handoff-delete-through-wrapper [projection: Handoff-Projection]
+  (handoff-delete-values projection))
+
+(defn- handoff-delete-through-named-wrapper [projection: Handoff-Projection]
+  (handoff-delete-through-wrapper :projection projection))
+
+(t.deftest native-aggregate-cleanup-through-helper-wrappers
+  (let [direct (handoff-projection)
+        wrapped (handoff-projection)
+        named (handoff-projection)]
+    (handoff-delete-values direct)
+    (handoff-delete-through-wrapper wrapped)
+    (handoff-delete-through-named-wrapper named)))
+
+(defstruct Partial-Handoff [values: [dynamic]int, remaining: [dynamic]int])
+(defn- partial-handoff [] -> Partial-Handoff
+  (Partial-Handoff :values (make [dynamic]int 1) :remaining (make [dynamic]int 1)))
+(defn- partial-handoff-delete-values [projection: Partial-Handoff]
+  (delete projection.values))
+(defn- partial-handoff-delete-wrapper [projection: Partial-Handoff]
+  (partial-handoff-delete-values projection))
+(defn- partial-handoff-delete-named-wrapper [projection: Partial-Handoff]
+  (partial-handoff-delete-wrapper :projection projection))
+
+(t.deftest native-aggregate-partial-cleanup-through-wrappers
+  (let [wrapped (partial-handoff)
+        named (partial-handoff)]
+    (defer (delete wrapped.remaining))
+    (defer (delete named.remaining))
+    (partial-handoff-delete-wrapper wrapped)
+    (partial-handoff-delete-named-wrapper named)))
+
+(defn- partial-handoff-shadowed-cleanup [projection: Partial-Handoff]
+  (let [projection (partial-handoff)]
+    (partial-handoff-delete-wrapper projection)))
+
+(t.deftest native-aggregate-cleanup-wrapper-respects-shadowing
+  (let [projection (partial-handoff)]
+    (partial-handoff-shadowed-cleanup projection)))
+
+(defstruct Nested-Partial-Handoff [inner: Partial-Handoff])
+(defn- nested-partial-handoff [] -> Nested-Partial-Handoff
+  (Nested-Partial-Handoff :inner (partial-handoff)))
+(defn- nested-partial-handoff-delete [projection: Nested-Partial-Handoff]
+  (partial-handoff-delete-wrapper projection.inner))
+
+(defn- handoff-dispose-array [values: [dynamic]int]
+  (delete values))
+(defn- partial-handoff-clean-field-call [projection: Partial-Handoff]
+  (handoff-dispose-array projection.values))
+(defn- partial-handoff-read-field [projection: Partial-Handoff] -> int
+  (count projection.values))
+
+(t.deftest native-aggregate-cleanup-wrapper-forwards-field-path
+  (let [projection (nested-partial-handoff)]
+    (defer (delete projection.inner.remaining))
+    (nested-partial-handoff-delete projection)))
+
+(t.deftest native-aggregate-cleanup-wrapper-consumes-array-leaf
+  (let [projection (partial-handoff)]
+    (defer (delete projection.remaining))
+    (partial-handoff-clean-field-call projection)))
+
+(t.deftest native-aggregate-reading-helper-keeps-automatic-cleanup
+  (let [projection (partial-handoff)]
+    (t.is (= (partial-handoff-read-field projection) 1))))
+
+(defstruct Handoff-Holder [projection: Handoff-Projection])
+(defn- handoff-store! [holder: ^Handoff-Holder]
+  (let [projection (handoff-projection)]
+    (set! holder^.projection projection)))
+(defn- handoff-store-conditionally! [holder: ^Handoff-Holder, store?: bool]
+  (let [projection (handoff-projection)]
+    (when store? (set! holder^.projection projection))))
+(defn- handoff-store-locally [] -> Handoff-Projection
+  (let [projection (handoff-projection)
+        destination (Handoff-Projection)]
+    (set! destination projection)
+    destination))
+
+(t.deftest native-aggregate-assignment-survives-source-scope
+  (let [holder (Handoff-Holder)]
+    (handoff-store! (addr holder))
+    (defer (delete holder.projection.values))
+    (t.is (= (get holder.projection.values 0) 7))))
+
+(t.deftest native-aggregate-conditional-assignment-disarms-cleanup
+  (let [stored (Handoff-Holder) skipped (Handoff-Holder)]
+    (handoff-store-conditionally! (addr stored) true)
+    (handoff-store-conditionally! (addr skipped) false)
+    (defer (delete stored.projection.values))
+    (t.is (= (get stored.projection.values 0) 7))
+    (t.is (= (count skipped.projection.values) 0))))
+
+(t.deftest native-aggregate-local-assignment-then-return
+  (let [projection (handoff-store-locally)]
+    (defer (delete projection.values))
+    (t.is (= (get projection.values 0) 7))))
+
+(defn- handoff-replace-tracked-field [] -> int
+  (let [holder (nested-partial-handoff)
+        projection (partial-handoff)]
+    (delete holder.inner.values)
+    (delete holder.inner.remaining)
+    (set! holder.inner projection)
+    (count holder.inner.values)))
+
+(t.deftest native-aggregate-assignment-tracks-destination-fields
+  (t.is (= (handoff-replace-tracked-field) 1)))
+
+(defstruct Native-Handoff-Input [value: int])
+(defn- consume-handoff-data [value: Data] -> bool
+  (defer (data.release value))
+  (data.string? value))
+(defn- inspect-handoff-native [value: Native-Handoff-Input] -> bool
+  (= value.value 7))
+(defn- inspect-handoff-int [value: int] -> bool (= value 7))
+(def handoff-overloaded-input (overload consume-handoff-data inspect-handoff-native inspect-handoff-int))
+
+(t.deftest consuming-data-overload-disarms-owned-temporary
+  (t.is (handoff-overloaded-input (data.from-string "owned")))
+  (t.is (handoff-overloaded-input (Native-Handoff-Input :value 7)))
+  (t.is (handoff-overloaded-input 7)))
+
+(t.deftest consuming-data-overload-moves-owned-local
+  (let [value (data.from-string "owned")]
+    (t.is (handoff-overloaded-input value))))

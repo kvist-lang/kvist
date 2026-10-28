@@ -89,6 +89,13 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
     case .List, .Vector, .Brace, .Set:
         rewritten := clone_cst_form(form)
         defer delete_cst_form(&rewritten)
+        temp_types: [dynamic]string
+        defer {
+            for ty in temp_types { delete(ty) }
+            delete(temp_types)
+        }
+        push_local_type_scope(e)
+        defer pop_local_type_scope(e)
 
         start := 0
         if rewritten.kind == .List && len(rewritten.items) > 0 {
@@ -173,10 +180,15 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
             } else {
                 value, err_value, ok_value = emit_expr_with_owned_nested_temps(e, item)
             }
-            if has_expected_type {
-                delete(expected_type)
+            temp_type := ""
+            if item_is_owned_managed {
+                temp_type = strings.clone(managed_ty)
+            } else if ty, known := obvious_form_type(e, item); known {
+                temp_type = strings.clone(ty)
             }
+            if has_expected_type { delete(expected_type) }
             if !ok_value {
+                delete(temp_type)
                 return "", err_value, false
             }
             temp := thread_temp_name(e)
@@ -185,9 +197,16 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
                                ((form_transfers_owned_args(rewritten) && idx >= 2) ||
                                 call_arg_transfers_owned_result(e, rewritten, idx))
             if item_is_owned_managed && !transfers_owned {
-                emit_line(e, fmt.tprintf("defer %s", managed_destroy_value_text(e, managed_ty, temp)))
+                emit_line(e, fmt.tprintf("defer %s", managed_destroy_value_text(e, temp_type, temp)))
             } else if item_is_owned_native && !transfers_owned {
                 emit_line(e, fmt.tprintf("defer delete(%s)", temp))
+            }
+
+            // Rewriting an expression into a symbol must preserve its type:
+            // enclosing get/contains/operator dispatch still needs it.
+            if temp_type != "" {
+                append(&temp_types, temp_type)
+                bind_local_type(e, temp, temp_type)
             }
 
             delete_cst_form(&rewritten.items[idx])
@@ -601,7 +620,9 @@ emit_expr_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expected_type :
     if expected_type != "" && form_is_expected_zero(form) {
         return zero_value_for_type_text(e, expected_type), {}, true
     }
-    if expected_type != "" && form.kind == .List {
+    // A Data expectation boxes the result of native arithmetic/comparison.
+    // Propagating it to operator operands would instead add/compare Data.
+    if expected_type != "" && !type_text_is_managed_value(e, expected_type) && form.kind == .List {
         if expected_item_ty, ok_expected_item_ty := dynamic_array_element_type(expected_type); ok_expected_item_ty {
             if source, ok_source_call := source_call_decl(e, form); ok_source_call {
                 return emit_source_materialized_expr(e, form, source, expected_item_ty)

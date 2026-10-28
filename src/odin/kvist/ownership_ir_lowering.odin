@@ -1188,7 +1188,9 @@ ownership_ir_lower_binding :: proc(
                     &lowering.result.graph,
                     current_block,
                     {
-                        kind = .Move,
+                        // Managed aliases are emitted as retain/clone, so both
+                        // places keep an independent cleanup obligation.
+                        kind = .Copy if automatic_cleanup == .Managed else .Move,
                         place = moved_source,
                         target = place,
                         span = binding.value.span,
@@ -1453,16 +1455,17 @@ proc_call_owned_result_fields :: proc(
     if !ok_proc || proc_decl == nil {
         return fields
     }
-    contract := procedure_result_ownership_contract(proc_decl, e)
-    defer procedure_ownership_contract_delete(&contract)
-    if len(contract.owned_result_fields) == 0 {
+    // Field ownership is already recorded on the declaration. Computing the
+    // whole result-flow contract here re-enters allocation inference through
+    // let bindings, resetting its recursion depth for recursive procedures.
+    if len(proc_decl.owned_result_fields) == 0 {
         return fields
     }
     return_struct, ok_struct := proc_single_struct_return(e, proc_decl)
     if !ok_struct {
         return fields
     }
-    for field_index in contract.owned_result_fields {
+    for field_index in proc_decl.owned_result_fields {
         if field_index >= 0 && field_index < len(return_struct.fields) {
             ownership_ir_append_owned_leaf_fields(
                 e,
@@ -2080,6 +2083,7 @@ ownership_ir_store_tracked_aggregate :: proc(
     lowering: ^Ownership_IR_Lowering,
     form: CST_Form,
     block: int,
+    assignment_target := CST_Form{},
 ) {
     root, ok_root := ownership_ir_cleanup_arg_root_name(form)
     if !ok_root {
@@ -2090,10 +2094,45 @@ ownership_ir_store_tracked_aggregate :: proc(
     if !found {
         return
     }
+    target_group := 0
+    target_prefix := ""
+    defer delete(target_prefix)
+    if assignment_target.kind == .Symbol && assignment_target.text != "" {
+        mapped_target := map_name(assignment_target.text)
+        defer delete(mapped_target)
+        target_group, _ = ownership_ir_lookup_owner_group(lowering, mapped_target)
+    }
+    if target_group == 0 {
+        target_root, target_fields, _, target_is_field := field_path_place_parts(assignment_target)
+        defer delete(target_fields)
+        if target_is_field && target_root.kind == .Symbol {
+            mapped_target := map_name(target_root.text)
+            defer delete(mapped_target)
+            target_group, _ = ownership_ir_lookup_owner_group(lowering, mapped_target)
+            if target_group != 0 {
+                target_prefix = field_path_text(target_fields[:])
+            }
+        }
+    }
+    if target_group == owner_group && target_prefix == "" { return }
     for place in lowering.result.places {
         if place.projection.owner_group != owner_group ||
            place.projection.path == "" {
             continue
+        }
+        target_place := -1
+        if target_group != 0 {
+            target_path := place.projection.path
+            if target_prefix != "" {
+                target_path = fmt.tprintf("%s.%s", target_prefix, target_path)
+            }
+            for candidate in lowering.result.places {
+                if candidate.projection.owner_group == target_group &&
+                   candidate.projection.path == target_path {
+                    target_place = candidate.place
+                    break
+                }
+            }
         }
         _ = ownership_ir_add_event(
             &lowering.result.graph,
@@ -2101,7 +2140,7 @@ ownership_ir_store_tracked_aggregate :: proc(
             {
                 kind = .Store,
                 place = place.place,
-                target = -1,
+                target = target_place,
                 span = form.span,
             },
         )
@@ -2235,6 +2274,7 @@ ownership_ir_add_aggregate_cleanup_events :: proc(
                    called_proc,
                    parameter_index,
                    field_name,
+                   lowering.emitter,
                ) {
                 continue
             }
@@ -2242,6 +2282,7 @@ ownership_ir_add_aggregate_cleanup_events :: proc(
                 called_proc,
                 parameter_index,
                 field_name,
+                lowering.emitter,
             ) {
                 ownership_ir_append_conditional_aggregate_cleanup_diagnostic(
                     lowering,
@@ -2611,6 +2652,7 @@ ownership_ir_lower_call :: proc(
             },
         )
     }
+    argument_events_start := len(lowering.result.graph.blocks[block].events)
     for item, item_index in form.items[1:] {
         if named_start >= 0 && item_index >= named_start {
             named_offset := item_index-named_start
@@ -2664,6 +2706,27 @@ ownership_ir_lower_call :: proc(
                         item,
                         block,
                     )
+                } else if ok_called_proc && called_proc != nil {
+                    parameter_index, ok_parameter := ownership_ir_call_parameter_index(
+                        called_proc,
+                        args,
+                        named_start,
+                        item_index,
+                    )
+                    if ok_parameter &&
+                       called_proc.params[parameter_index].ownership != .Owned &&
+                        proc_decl_transfers_param_in_result(
+                            lowering.emitter,
+                            called_proc,
+                            parameter_index,
+                        ) {
+                        ownership_ir_add_tracked_aggregate_events(
+                            lowering,
+                            item,
+                            block,
+                            .Transfer,
+                        )
+                    }
                 }
                 continue
             }
@@ -2894,7 +2957,18 @@ ownership_ir_lower_call :: proc(
                     item,
                     block,
                 )
-            } else if form_transfers_owned_args(form) && item_index+1 >= 2 {
+            } else if (form_transfers_owned_args(form) && item_index+1 >= 2) ||
+                      (ok_called_proc && called_proc != nil &&
+                       item_index < len(called_proc.params) &&
+                       called_proc.params[item_index].ownership != .Owned &&
+                       proc_decl_transfers_param_in_result(
+                           lowering.emitter,
+                           called_proc,
+                           item_index,
+                       )) {
+                // A native aggregate may have only projected field places,
+                // without a place for its root. Passing it through a helper
+                // that returns ownership must transfer those fields too.
                 ownership_ir_add_tracked_aggregate_events(
                     lowering,
                     item,
@@ -3002,6 +3076,30 @@ ownership_ir_lower_call :: proc(
                 span = item.span,
             },
         )
+    }
+    if aggregate_constructor {
+        // Evaluate every field expression before ownership enters the new
+        // aggregate. A later field may still read an earlier field's source.
+        // Transfers inside nested calls keep their original evaluation order.
+        events := &lowering.result.graph.blocks[block].events
+        pending: [dynamic]Ownership_IR_Event
+        defer delete(pending)
+        write := argument_events_start
+        for event in events^[argument_events_start:] {
+            deferred := false
+            if event.kind == .Store || event.kind == .Transfer {
+                for arg in form.items[1:] {
+                    if arg.kind == .Symbol && event.span == arg.span {
+                        deferred = true
+                        break
+                    }
+                }
+            }
+            if deferred { append(&pending, event) }
+            else { events^[write] = event; write += 1 }
+        }
+        resize(events, write)
+        append(events, ..pending[:])
     }
     _ = ownership_ir_add_event(
         &lowering.result.graph,
@@ -3813,6 +3911,13 @@ ownership_ir_lower_form :: proc(
                             span = form.items[2].span,
                         },
                     )
+                } else if !found_source {
+                    // Native structs can own tracked field places without
+                    // having a root place. Assignment moves those fields to
+                    // the destination, just as storing a constructor does.
+                    ownership_ir_store_tracked_aggregate(
+                        lowering, form.items[2], block, form.items[1],
+                    )
                 }
             } else {
                 ownership_ir_lower_value_uses(
@@ -4102,26 +4207,8 @@ ownership_ir_verify_cleanup_place :: proc(
         }
     }
 
-    has_scheduled_cleanup := false
-    for block in result.graph.blocks {
-        for event in block.events {
-            if event.place == place.place &&
-               event.kind == .Schedule_Destroy {
-                has_scheduled_cleanup = true
-            }
-        }
-    }
-    // A direct Destroy and an automatic action may cover different branches.
-    // A scheduled destructor already covers every matching scope exit, so no
-    // cleanup obligation may remain for the emitter to adopt.
-    if has_scheduled_cleanup &&
-       ownership_ir_cleanup_plan_need(plan, place.place) != .None {
-        return fmt.tprintf(
-            "place %s has both scheduled cleanup and a remaining cleanup obligation",
-            place.name,
-        ), false
-    }
-
+    // A defer covers only exits reached after its registration. Early exits
+    // can still need cleanup; validate each boundary against its entry fact.
     for action in plan.actions {
         if action.place != place.place {
             continue

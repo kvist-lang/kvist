@@ -816,7 +816,7 @@ emit_repl_binding_allocation_adapter :: proc(
         emit_line(e, "visited^[value.node] = true")
         data_memories := []string{
             "rawptr(value.node)",
-            "rawptr(raw_data(value.node.text))",
+            "kvist_data_node_aux_allocation(value)",
             "rawptr(raw_data(value.node.items))",
             "rawptr(raw_data(value.node.entries))",
         }

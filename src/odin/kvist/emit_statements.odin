@@ -1704,6 +1704,18 @@ emit_stmt :: proc(
                         return err_expr, false
                     }
                     emit_prefixed_expr_mapped(e, "defer ", expr, deferred.span)
+                    if deferred.items[0].text == "delete" {
+                        // The explicit defer takes over from the automatic
+                        // owner-flag cleanup only when registration is reached.
+                        for item in deferred.items[1:] {
+                            if item.kind != .Symbol { continue }
+                            name := map_name(item.text)
+                            if flag, found := lookup_managed_local_owner(e, name); found {
+                                emit_line_mapped(e, fmt.tprintf("%s = false", flag), item.span)
+                            }
+                            delete(name)
+                        }
+                    }
                     return {}, true
                 }
             } else {
@@ -1784,6 +1796,9 @@ emit_stmt :: proc(
             moves_tracked_local,
         ); managed {
             emit_prefixed_expr_mapped(e, "", assignment, form.span)
+            if !moves_tracked_local {
+                ownership_ir_emit_active_transfer_updates(e, form)
+            }
             ownership_ir_emit_active_reassign_update(e, form.items[1])
             return {}, true
         }
@@ -1794,6 +1809,9 @@ emit_stmt :: proc(
         strings.write_string(&e.builder, rhs)
         record_current_line_fragment_map(e, len(lhs) + len(" = "), rhs, form.items[2].span)
         emit_raw_newline(e)
+        if !moves_tracked_local {
+            ownership_ir_emit_active_transfer_updates(e, form)
+        }
         ownership_ir_emit_active_reassign_update(e, form.items[1])
         return {}, true
     case "loop":

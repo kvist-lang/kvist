@@ -601,6 +601,7 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
         if _, value_ty, ok_map := map_type_parts(target_ty); ok_map {
             return value_ty, true
         }
+        if target_ty == "string" { return "byte", true }
         return collection_element_type(target_ty)
     }
     if form.kind == .List && len(form.items) == 2 &&
@@ -834,6 +835,7 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
             if source_ty, ok_source_ty := obvious_form_type(e, form.items[1]); ok_source_ty && source_ty == "Data" {
                 return "Data", true
             } else if ok_source_ty {
+                if source_ty == "string" { return "byte", true }
                 if _, value_ty, is_map := map_type_parts(source_ty); is_map {
                     return value_ty, true
                 }
@@ -1240,7 +1242,7 @@ bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding) {
             }
             head_name := map_name(binding.value.items[0].text)
             defer delete(head_name)
-            if head_name == "decode_data" && len(binding.pattern) == 3 && len(binding.value.items) >= 2 {
+            if (head_name == "decode_data" || head_name == "decode_data_strict") && len(binding.pattern) == 3 && len(binding.value.items) >= 2 {
                 if target_ty, _, ok_target_ty := parse_type_text(binding.value.items[1]); ok_target_ty {
                     if binding.pattern[0] != "" {
                         bind_local_type(e, binding.pattern[0], target_ty)
@@ -1254,7 +1256,7 @@ bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding) {
                 }
                 return
             }
-            if head_name == "validate_data" && len(binding.pattern) == 2 {
+            if (head_name == "validate_data" || head_name == "validate_data_strict") && len(binding.pattern) == 2 {
                 if binding.pattern[0] != "" {
                     bind_local_type(e, binding.pattern[0], "data__Decode_Error")
                 }

@@ -1035,6 +1035,14 @@ form_produces_owned_managed_type :: proc(
         if form.kind == .Vector || form.kind == .Brace || form.kind == .Set {
             return true
         }
+        // Lifting native text into Data allocates an owned text node. Model
+        // that ownership before hoisting and when scoping loop conditions.
+        if form.kind != .String && form.kind != .Keyword {
+            if source_ty, known := contextual_data_source_type(e, form);
+               known && (source_ty == "string" || source_ty == "keyword") {
+                return true
+            }
+        }
         if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
             switch form.items[0].text {
             case "if", "when", "cond", "case":
@@ -1572,7 +1580,7 @@ emit_managed_destructure_cleanup :: proc(
     head_name := map_name(binding.value.items[0].text)
     defer delete(head_name)
     if binding.is_destructure &&
-       head_name == "decode_data" &&
+       (head_name == "decode_data" || head_name == "decode_data_strict") &&
        len(binding.pattern) == 3 &&
        len(binding.value.items) >= 2 {
         target_ty, _, ok_target_ty := parse_type_text(binding.value.items[1])
@@ -1594,7 +1602,7 @@ emit_managed_destructure_cleanup :: proc(
         }
         return
     }
-    if binding.is_destructure && head_name == "validate_data" && len(binding.pattern) == 2 {
+    if binding.is_destructure && (head_name == "validate_data" || head_name == "validate_data_strict") && len(binding.pattern) == 2 {
         if binding.pattern[0] != "" {
             emit_line(e, fmt.tprintf(
                 "defer %s",

@@ -1991,7 +1991,7 @@ cli_test_command_runs_package_edge_suite :: proc(t: ^testing.T) {
 
     state, stdout, stderr, exec_err := os.process_exec(
         os.Process_Desc{
-            command = {kvist_bin, "test", path},
+            command = {kvist_bin, "test", path, "--track-memory"},
             working_dir = repo_root,
         },
         context.allocator,

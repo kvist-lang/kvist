@@ -4,6 +4,10 @@
 (import arr "kvist:arr")
 (import data "kvist:data")
 (import edn "kvist:edn")
+(import math "core:math")
+(import mem "core:mem")
+(import os "core:os")
+(import strings "core:strings")
 (import map "kvist:map")
 (import set "kvist:set")
 (import str "kvist:str")
@@ -126,6 +130,690 @@
     (t.is (not duplicate-ok))
     (t.is (= duplicate-error.message "duplicate map key"))))
 
+(t.deftest data-value-kinds
+  (t.is (not (data.equal? '1 '1.0)))
+  (t.is (not (data.equal? '(1 2) '[1 2])))
+  (t.is (not (data.equal? 'name ':name)))
+  (t.is (not (data.equal? 'name '"name")))
+  (t.is (data.equal? (data.tagged "app/id" '42)
+                     (data.tagged "app/id" '42)))
+  (t.is (not (data.equal? (data.tagged "app/id" '42)
+                          (data.tagged "other/id" '42))))
+  (t.is (not (data.equal? (data.tagged "app/id" '42) '42))))
+
+(t.deftest data-nan-is-a-structural-value
+  (let [native (math.nan-f64)
+        a (data.from-float native)
+        b (data.from-float (transmute f64 (u64 0xfff8000000000042)))
+        left: Data [a]
+        right: Data [b]
+        map-value: Data {a :first}
+        replaced (data.assoc map-value b :second)
+        set-value: Data #{a b}]
+    (t.is (not (= native native)))
+    (t.is (data.equal? a a))
+    (t.is (data.equal? a b))
+    (t.is (data.equal? left left))
+    (t.is (data.equal? left right))
+    (t.is (= (data.count replaced) 1))
+    (t.is (data.equal? (get replaced a) ':second))
+    (t.is (data.equal? (get map-value b) ':first))
+    (t.is (= (data.count set-value) 1))
+    (t.is (not (data.equal? a '0.0)))))
+
+(t.deftest data-order-and-duplicate-construction
+  (let [literal '{:a 1 :b 2 :a 3}
+        runtime (data.map-from-alternating ([]Data [':a '1 ':b '2 ':a '3]))
+        updated (data.assoc literal :a 4)
+        extended (data.assoc updated :c 5)
+        reinserted (data.assoc (data.dissoc extended :a) :a 6)
+        literal-set '#{[1 2] [1 2] :x}
+        runtime-set (data.set-from-array ([]Data ['[1 2] '[1 2] ':x]))
+        text (edn.write reinserted) :defer]
+    (t.is (= (data.count literal) 2))
+    (t.is (data.equal? literal runtime))
+    (t.is (data.equal? (data.keys literal) '[:a :b]))
+    (t.is (data.equal? (data.keys updated) '[:a :b]))
+    (t.is (data.equal? (data.keys extended) '[:a :b :c]))
+    (t.is (= text "{:b 2 :c 5 :a 6}"))
+    (t.is (data.equal? literal '{:a 3 :b 2}))
+    (t.is (= (data.count literal-set) 2))
+    (t.is (data.equal? literal-set runtime-set))))
+
+(t.deftest data-structural-keys-and-presence
+  (let [key '{:a [1 2] :b #{:x :y}}
+        equivalent '{:b #{:y :x} :a [1 2]}
+        value: Data {key nil nil :nil-key}
+        [found present?] (data.lookup value equivalent)
+        [missing missing?] (data.lookup value :absent)
+        zeros: Data {-0.0 :negative}
+        replaced (data.assoc zeros 0.0 :positive)]
+    (t.is present?)
+    (t.is (data.nil? found))
+    (t.is (not missing?))
+    (t.is (data.nil? missing))
+    (t.is (data.equal? (get value nil) ':nil-key))
+    (t.is (= (data.count replaced) 1))
+    (t.is (data.equal? (get replaced -0.0) ':positive))))
+
+(t.deftest quoted-data-deduplicates-structurally
+  (let [value '{{:a 1 :b 2} :first {:b 2 :a 1} :last}
+        members '#{{:a 1 :b 2} {:b 2 :a 1}}
+        zeros '{-0.0 :first 0.0 :last}
+        distinct-kinds '#{1 1.0 (1 2) [1 2] name :name "name"}
+        text (edn.write value) :defer]
+    (t.is (= (data.count value) 1))
+    (t.is (= text "{{:a 1 :b 2} :last}"))
+    (t.is (= (data.count members) 1))
+    (t.is (= (data.count zeros) 1))
+    (t.is (data.equal? (get zeros -0.0) ':last))
+    (t.is (= (data.count distinct-kinds) 7))))
+
+;; Native fragments are confined to representation tests: these borrowed
+;; slices deliberately share a node while denoting different Data values.
+(defn hash-sequence-tail [value: Data] -> u64
+  (odin "return kvist_data_hash(Data{kind = value.kind, payload = {items = value.payload.items[1:]}, node = value.node})"))
+
+(defn hash-map-tail [value: Data] -> u64
+  (odin "return kvist_data_hash(Data{kind = value.kind, payload = {entries = value.payload.entries[1:]}, node = value.node})"))
+
+(t.deftest data-structural-hashing
+  (let [values: Data [nil true false 1 1.0 "x" :x 'x '(1 2) [1 2]
+                     {:a [1 2] :b #{:x :y}} #{[1 2] :x}
+                     (data.tagged "app/id" {:value 42})]]
+    (for [index (arr.range 0 (data.count values))]
+      (let [value (data.item-at values index)
+            text (edn.write value) :defer
+            decoded (edn.read text)]
+        (t.is (= (data.hash value) (data.hash decoded))))))
+  (t.is (= (data.hash '{:a 1 :b 2}) (data.hash '{:b 2 :a 1})))
+  (t.is (= (data.hash '#{:a :b}) (data.hash '#{:b :a})))
+  (t.is (not (= (data.hash '[1 2]) (data.hash '[2 1]))))
+  (t.is (not (= (data.hash '(1 2)) (data.hash '[1 2]))))
+  (t.is (not (= (data.hash '1) (data.hash '1.0))))
+  (t.is (not (= (data.hash '{:a :b}) (data.hash '{:b :a}))))
+  (t.is (= (data.hash '-0.0) (data.hash '0.0)))
+  (let [positive (data.from-float (math.nan-f64))
+        negative (data.from-float (transmute f64 (u64 0xfff8000000000042)))
+        signaling (data.from-float (transmute f64 (u64 0x7ff0000000000001)))]
+    (t.is (= (data.hash positive) (data.hash negative)))
+    (t.is (= (data.hash negative) (data.hash signaling)))))
+
+(t.deftest data-hash-follows-value-slices
+  (let [source (edn.read "[1 2 3]")
+        list-source (edn.read "(1 2 3)")
+        map-source (edn.read "{:a 1 :b 2}")]
+    (t.is (= (hash-sequence-tail source) (data.hash '[2 3])))
+    (t.is (= (hash-sequence-tail list-source) (data.hash '(2 3))))
+    (t.is (= (hash-map-tail map-source) (data.hash '{:b 2}))))
+  (t.is (= (hash-sequence-tail '[1]) (data.hash '[])))
+  (t.is (= (hash-map-tail '{:a 1}) (data.hash '{}))))
+
+(t.deftest data-hash-collisions-do-not-establish-equality
+  ;; This nil/integer pair collides under the current hash algorithm. The map
+  ;; must retain both entries even when a later representation adds an index.
+  (let [collision '4940752896428148778
+        values: Data {nil :nil-key collision :integer-key}]
+    (t.is (= (data.hash 'nil) (data.hash collision)))
+    (t.is (not (data.equal? 'nil collision)))
+    (t.is (= (data.count values) 2))
+    (t.is (data.equal? (get values nil) ':nil-key))
+    (t.is (data.equal? (get values collision) ':integer-key))))
+
+(t.deftest data-hash-does-not-allocate
+  (let [value (edn.read "{:a [1 2 \"text\"] :b #{:x :y}}")
+        allocator context.allocator
+        track: mem.Tracking-Allocator (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [result (data.hash value)
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= allocations 0))
+      (t.is (= result (data.hash value))))))
+
+(defn indexed-data-map? [value: Data] -> bool
+  (odin-call "kvist_data_map_has_index" value))
+
+(defn data-map-view [value: Data, start: int, end: int] -> Data
+  (odin "return kvist_data_retain(Data{kind = .Map, payload = {entries = value.payload.entries[start:end]}, node = value.node})"))
+
+(defn numbered-data-map [size: int] -> Data
+  (let [pairs (make [dynamic]Data 0 (* 2 size)) :defer-with data.delete-owned-array!
+        index 0]
+    (while (< index size)
+      (data.append-retained! (addr pairs) (data.from-int (i64 index)))
+      (data.append-retained! (addr pairs) (data.from-int (i64 (+ 100 index))))
+      (inc! index))
+    (data.map-from-alternating pairs[:])))
+
+(t.deftest data-map-index-threshold-and-updates
+  (let [small (numbered-data-map 31)
+        large (data.assoc small 31 131)
+        unchanged (data.assoc large 31 131)
+        replaced (data.assoc large 17 -17)
+        missing (data.dissoc large :missing)
+        shrunk (data.dissoc large 0)
+        reinserted (data.assoc shrunk 0 100)]
+    (t.is (not (indexed-data-map? small)))
+    (t.is (indexed-data-map? large))
+    (t.is (indexed-data-map? replaced))
+    (t.is (not (indexed-data-map? shrunk)))
+    (t.is (indexed-data-map? reinserted))
+    (t.is (same-data-backing? large unchanged))
+    (t.is (same-data-backing? large missing))
+    (t.is (data.equal? (get large 17) '117))
+    (t.is (data.equal? (get replaced 17) '-17))
+    (t.is (data.equal? (data.key-at replaced 17) '17))
+    (t.is (data.equal? (data.key-at reinserted 31) '0))
+    (t.is (data.equal? (data.key-at large 0) '0))))
+
+(t.deftest data-map-index-collisions-and-structural-keys
+  (let [base (numbered-data-map 32)
+        nan (data.from-float (math.nan-f64))
+        values (-> base
+                   (data.assoc nil :nil-key)
+                   (data.assoc 4940752896428148778 :integer-key)
+                   (data.assoc nan :nan-key)
+                   (data.assoc -0.0 :zero-key)
+                   (data.assoc {:a 1 :b 2} :map-key)
+                   (data.assoc #{:x :y} :set-key)
+                   (data.assoc [:x :y] :vector-key)
+                   (data.assoc '(:x :y) :list-key)
+                   (data.assoc (data.tagged "app/id" [1 2]) :tag-key)
+                   (data.assoc true :true-key)
+                   (data.assoc false :false-key)
+                   (data.assoc "name" :string-key)
+                   (data.assoc 'name :symbol-key)
+                   (data.assoc :name :keyword-key)
+                   (data.assoc :present-nil nil))
+        text (edn.write values) :defer
+        parsed (edn.read text)
+        merged (data.merge values values)
+        map-key '{:b 2 :a 1}
+        set-key '#{:y :x}
+        vector-key '[:x :y]
+        list-key '(:x :y)
+        symbol-key 'name
+        [present present?] (data.lookup parsed :present-nil)
+        [absent absent?] (data.lookup parsed :missing)]
+    (t.is (indexed-data-map? values))
+    (t.is (indexed-data-map? parsed))
+    (t.is (indexed-data-map? merged))
+    (t.is (= (data.count values) 47))
+    (t.is (data.equal? values parsed))
+    (t.is (data.equal? values merged))
+    (t.is (data.equal? (get values nil) ':nil-key))
+    (t.is (data.equal? (get values 4940752896428148778) ':integer-key))
+    (t.is (data.equal? (get parsed (data.from-float (math.nan-f64))) ':nan-key))
+    (t.is (data.equal? (get parsed 0.0) ':zero-key))
+    (t.is (data.equal? (get parsed map-key) ':map-key))
+    (t.is (data.equal? (get parsed set-key) ':set-key))
+    (t.is (data.equal? (get parsed vector-key) ':vector-key))
+    (t.is (data.equal? (get parsed list-key) ':list-key))
+    (t.is (data.equal? (get parsed (data.tagged "app/id" [1 2])) ':tag-key))
+    (t.is (data.equal? (get parsed true) ':true-key))
+    (t.is (data.equal? (get parsed false) ':false-key))
+    (t.is (data.equal? (get parsed "name") ':string-key))
+    (t.is (data.equal? (get parsed symbol-key) ':symbol-key))
+    (t.is (data.equal? (get parsed :name) ':keyword-key))
+    (t.is (contains? parsed :present-nil))
+    (t.is (not (contains? parsed :missing)))
+    (t.is (and present? (data.nil? present)))
+    (t.is (and (not absent?) (data.nil? absent)))
+    (t.is (data.nil? (get parsed :present-nil :fallback)))
+    (t.is (data.equal? (get parsed :missing :fallback) ':fallback))
+    (t.is (data.equal? (parsed nil) ':nil-key))
+    (t.is (data.equal? (parsed :missing :fallback) ':fallback))))
+
+(t.deftest data-map-index-unordered-equality-and-duplicates
+  (let [original (numbered-data-map 64)
+        reversed: Data {}
+        index 63]
+    (while (>= index 0)
+      (set! reversed (data.assoc reversed (data.key-at original index)
+                                (data.value-at original index)))
+      (dec! index))
+    (let [changed (data.assoc reversed 63 :different)
+          pairs (make [dynamic]Data 0 132) :defer-with data.delete-owned-array!]
+      (for [i (arr.range 0 64)]
+        (data.append-retained! (addr pairs) (data.from-int (i64 i)))
+        (data.append-retained! (addr pairs) (data.from-int (i64 (+ 100 i)))))
+      (data.append-retained! (addr pairs) '17)
+      (data.append-retained! (addr pairs) ':last)
+      (let [duplicates (data.map-from-alternating pairs[:])]
+        (t.is (indexed-data-map? duplicates))
+        (t.is (= (data.count duplicates) 64))
+        (t.is (data.equal? (get duplicates 17) ':last))
+        (t.is (data.equal? (data.key-at duplicates 17) '17)))
+      (t.is (data.equal? original reversed))
+      (t.is (data.equal? reversed original))
+      (t.is (= (data.hash original) (data.hash reversed)))
+      (t.is (not (data.equal? original changed))))))
+
+(t.deftest data-map-index-respects-views
+  (let [source (numbered-data-map 64)
+        prefix (data-map-view source 0 32)
+        suffix (data-map-view source 32 64)
+        empty (data-map-view source 17 17)
+        full (data-map-view source 0 64)
+        independent (numbered-data-map 32)
+        extended (data.assoc prefix :extra :value)
+        removed (data.dissoc suffix 33)]
+    (t.is (indexed-data-map? full))
+    (t.is (not (indexed-data-map? prefix)))
+    (t.is (not (indexed-data-map? suffix)))
+    (t.is (not (indexed-data-map? empty)))
+    (t.is (data.equal? prefix independent))
+    (t.is (data.equal? independent prefix))
+    (t.is (= (data.hash prefix) (data.hash independent)))
+    (t.is (data.equal? (get suffix 32) '132))
+    (t.is (not (contains? suffix 0)))
+    (t.is (not (contains? prefix 63)))
+    (t.is (data.equal? (get empty 17 :missing) ':missing))
+    (t.is (indexed-data-map? extended))
+    (t.is (not (contains? extended 63)))
+    (t.is (not (contains? removed 33)))
+    (t.is (contains? source 33))
+    (t.is (= (data.count source) 64))))
+
+(t.deftest data-map-index-uses-its-own-allocator
+  (let [allocator context.allocator
+        track: mem.Tracking-Allocator (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [value (numbered-data-map 64)
+          allocations track.total-allocation-count]
+      ;; Reads and final release occur with a different active allocator.
+      (set! context.allocator allocator)
+      (t.is (indexed-data-map? value))
+      (t.is (data.equal? (get value 63) '163))
+      (t.is (= (data.hash value) (data.hash value)))
+      (t.is (= allocations track.total-allocation-count)))
+    (t.is (= track.current-memory-allocated 0))))
+
+(t.deftest data-map-index-keeps-quoted-maps-static
+  (let [quoted '{0 100 1 101 2 102 3 103 4 104 5 105 6 106 7 107
+                 8 108 9 109 10 110 11 111 12 112 13 113 14 114 15 115
+                 16 116 17 117 18 118 19 119 20 120 21 121 22 122 23 123
+                 24 124 25 125 26 126 27 127 28 128 29 129 30 130 31 131}
+        runtime (numbered-data-map 32)
+        updated (data.assoc quoted 17 :updated)]
+    (t.is (not (indexed-data-map? quoted)))
+    (t.is (indexed-data-map? runtime))
+    (t.is (indexed-data-map? updated))
+    (t.is (data.equal? quoted runtime))
+    (t.is (data.equal? runtime quoted))
+    (t.is (= (data.hash quoted) (data.hash runtime)))
+    (t.is (data.equal? (get quoted 17) '117))
+    (t.is (data.equal? (get updated 17) ':updated))))
+
+(t.deftest data-map-index-counts-unique-entries
+  (let [pairs (make [dynamic]Data 0 128) :defer-with data.delete-owned-array!]
+    (for [index (arr.range 0 64)]
+      (data.append-retained! (addr pairs) '0)
+      (data.append-retained! (addr pairs) (data.from-int (i64 index))))
+    (let [value (data.map-from-alternating pairs[:])]
+      (t.is (= (data.count value) 1))
+      (t.is (not (indexed-data-map? value)))
+      (t.is (data.equal? (get value 0) '63)))))
+
+(def data-context-arithmetic: Data
+  (let [index: int 7]
+    {:sum (+ index 100)
+     :product (* index 3)
+     :difference (- index 2)
+     :comparison (< index 9)
+     :associated (data.assoc '{} index (+ index 100))}))
+
+(t.deftest data-lookup-expression-context
+  (let [values: Data {{:a 1 :b 2} :map-key
+                      #{:x :y} :set-key
+                      [:x :y] :vector-key
+                      '(:x :y) :list-key
+                      "name" :text-key
+                      3 :computed-key}
+        index: int 2
+        text: string "name"
+        map-key: Data {:a 1 :b 2}]
+    (t.is (data.equal? (get values {:b 2 :a 1}) ':map-key))
+    (t.is (data.equal? (get values '{:a 1 :b 2}) ':map-key))
+    (t.is (data.equal? (get values #{:y :x}) ':set-key))
+    (t.is (data.equal? (get values '#{:x :y}) ':set-key))
+    (t.is (data.equal? (get values [:x :y]) ':vector-key))
+    (t.is (data.equal? (get values '[:x :y]) ':vector-key))
+    (t.is (data.equal? (get values '(:x :y)) ':list-key))
+    (t.is (data.equal? (get values map-key) ':map-key))
+    (t.is (data.equal? (get values text) ':text-key))
+    (t.is (data.equal? (get values (+ index 1)) ':computed-key))
+    (t.is (data.equal? (values {:b 2 :a 1}) ':map-key))
+    (t.is (data.equal? (values '[:x :y]) ':vector-key))
+    (t.is (contains? values {:b 2 :a 1}))
+    (t.is (data.equal? (get values [:missing] [:fallback index]) '[:fallback 2]))
+    (t.is (data.equal? (values [:missing] {:fallback index}) '{:fallback 2}))))
+
+(t.deftest data-context-boxes-native-results
+  (let [index: int 7
+        sum: Data (+ index 100)
+        product: Data (* index 3)
+        difference: Data (- index 2)
+        quotient: Data (/ index 2)
+        remainder: Data (% index 3)
+        comparison: Data (< index 9)
+        equality: Data (= index 7)
+        negation: Data (not false)
+        result (data.assoc '{} index (+ index 100))]
+    (t.is (data.equal? sum '107))
+    (t.is (data.equal? product '21))
+    (t.is (data.equal? difference '5))
+    (t.is (data.equal? quotient '3))
+    (t.is (data.equal? remainder '1))
+    (t.is (data.equal? comparison 'true))
+    (t.is (data.equal? equality 'true))
+    (t.is (data.equal? negation 'true))
+    (t.is (data.equal? (get result index) '107))
+    (t.is (data.equal? (get data-context-arithmetic :sum) '107))
+    (t.is (data.equal? (get (get data-context-arithmetic :associated) index) '107))))
+
+(t.deftest data-text-key-conditions-stay-in-the-loop
+  (let [values: Data {"first" 1 "second" 2}
+        key: string "first"
+        iterations 0]
+    (while (and (< iterations 2) (= (get values key) '1))
+      (inc! iterations)
+      (set! key "second"))
+    (t.is (= iterations 1)))
+  (let [text: string "dynamic-key"
+        values (assoc '{} text :value)
+        removed (dissoc values text)]
+    (t.is (data.equal? (get values text) ':value))
+    (t.is (= (data.count removed) 0))))
+
+(defenum Boundary-Mode [Manual Automatic])
+(defstruct Boundary-User [age: i64])
+(defstruct Boundary-Config [
+  users: [dynamic]Boundary-User
+  mode: Boundary-Mode :default .Manual
+])
+
+(defn nested-boundary-error [] -> data.Decode-Error
+  (let [source (edn.read "{:users [{:age 1} {:age \"bad\"}]}")
+        [decoded error ok] (data.decode Boundary-Config source [:config])]
+    (assert (not ok))
+    error))
+
+(t.deftest typed-decode-formatted-errors-own-their-text
+  (let [error (nested-boundary-error)
+        copied error
+        message (data.format-decode-error copied) :defer]
+    (t.is (= message "at [:config :users 1 :age]: expected :int, got :string")))
+  (let [[decoded error ok] (data.decode Boundary-Config 9)
+        message (data.format-decode-error error) :defer]
+    (t.is (not ok))
+    (t.is (= message "at []: expected :map, got :int")))
+  (let [[decoded error ok] (data.decode Boundary-Config {:users [] :mode :unsupported})
+        message (data.format-decode-error error) :defer]
+    (t.is (not ok))
+    (t.is (= message "at [:mode]: expected keyword for Boundary_Mode, got :unsupported"))))
+
+(t.deftest typed-decode-default-and-unknown-field-policy
+  (let [[decoded error ok] (data.decode Boundary-Config {:users [] :extra :ignored})]
+    (t.is ok)
+    (t.is (= decoded.mode .Manual)))
+  (let [[decoded error ok] (data.decode Boundary-Config {:users [] :mode nil})
+        message (data.format-decode-error error) :defer]
+    (t.is (not ok))
+    (t.is (= message "at [:mode]: expected :keyword, got :nil")))
+  (let [[decoded error ok] (data.decode Boundary-Config {})
+        message (data.format-decode-error error) :defer]
+    (t.is (not ok))
+    (t.is (= message "at [:users]: expected :vector, got :nil"))))
+
+(t.deftest edn-special-float-roundtrips
+  (let [values: [8]f64 [(math.nan-f64) (math.inf-f64 1) (math.inf-f64 -1)
+                        (transmute f64 (u64 0x8000000000000000))
+                        (transmute f64 (u64 1))
+                        (transmute f64 (u64 0x0010000000000000))
+                        (transmute f64 (u64 0x7fefffffffffffff))
+                        1.2345678901234567]]
+    (for [number values]
+      (let [value (data.from-float number)
+            text (edn.write value) :defer
+            [parsed error ok] (edn.try-read text)]
+        (t.is ok text)
+        (when (and ok (data.float? parsed))
+          (t.is (data.float? parsed))
+          (t.is (data.equal? value parsed))
+          (when (not (math.is-nan number))
+            (t.is (= (transmute u64 number)
+                     (transmute u64 (data.float parsed)))))))))
+  (t.is (data.equal? (edn.read "##NaN") (data.from-float (math.nan-f64))))
+  (t.is (data.equal? (edn.read "##Inf") (data.from-float (math.inf-f64 1))))
+  (t.is (data.equal? (edn.read "##-Inf") (data.from-float (math.inf-f64 -1)))))
+
+(t.deftest edn-rejects-structurally-duplicate-keys
+  (let [sources: [4]string ["{[1 2] :a [1 2] :b}"
+                            "{{:a 1 :b 2} :a {:b 2 :a 1} :b}"
+                            "{-0.0 :a 0.0 :b}"
+                            "{##NaN :a ##NaN :b}"]]
+    (for [source sources]
+      (let [[value error ok] (edn.try-read source)]
+        (t.is (not ok))
+        (t.is (= error.message "duplicate map key")))))
+  (let [[value error ok] (edn.try-read "{1 :int 1.0 :float}")]
+    (t.is ok)
+    (t.is (= (data.count value) 2))))
+
+(t.deftest edn-symbolic-float-errors
+  (let [sources: [4]string ["##" "##Infinity" "##+Inf" "##NaNx"]]
+    (for [source sources]
+      (let [[value error ok] (edn.try-read source)]
+        (t.is (not ok))
+        (t.is (= error.message "invalid symbolic float"))
+        (t.is (= error.offset 0))
+        (t.is (= error.form source)))))
+  (let [[value error ok] (edn.try-read "[1 ##NaNx]")]
+    (t.is (not ok))
+    (t.is (= error.offset 3))
+    (t.is (= error.form "##NaNx"))))
+
+(t.deftest edn-source-locations
+  (let [[value error ok] (edn.try-read ";først\r\n{:a 1\n :b ]}")]
+    (t.is (not ok))
+    (t.is (= error.offset 19))
+    (t.is (= error.line 3))
+    (t.is (= error.column 5))
+    (t.is (= error.excerpt " :b ]}"))
+    (t.is (= error.excerpt-column 1)))
+  (let [[value error ok] (edn.try-read "[\"ø\" \t}")]
+    (t.is (not ok))
+    (t.is (= error.offset 7))
+    (t.is (= error.line 1))
+    (t.is (= error.column 7)))
+  (let [[value error ok] (edn.try-read "[1\r }")]
+    (t.is (not ok))
+    (t.is (= error.line 2))
+    (t.is (= error.column 2)))
+  (let [[value error ok] (edn.try-read "[1\n")]
+    (t.is (not ok))
+    (t.is (= error.line 2))
+    (t.is (= error.column 1))
+    (t.is (= error.excerpt "")))
+  (let [[value error ok] (edn.try-read "; α\r  ]")]
+    (t.is (not ok))
+    (t.is (= error.message "unexpected closing delimiter"))
+    (t.is (= error.line 2))
+    (t.is (= error.column 3))))
+
+(t.deftest edn-duplicate-key-locations
+  (let [[value error ok] (edn.try-read "{\n  :port 8080\n  :port [broken}")
+        rendered (edn.format-error error) :defer]
+    (t.is (not ok))
+    (t.is (= error.message "duplicate map key"))
+    (t.is (= error.offset 17))
+    (t.is (= error.line 3))
+    (t.is (= error.column 3))
+    (t.is (= error.form ":port"))
+    (t.is error.related?)
+    (t.is (= error.related.offset 4))
+    (t.is (= error.related.line 2))
+    (t.is (= error.related.column 3))
+    (t.is (= error.related.form ":port"))
+    (t.is (str.contains? rendered "3:3: duplicate map key"))
+    (t.is (str.contains? rendered "first defined at 2:3"))))
+
+(t.deftest edn-inclusive-input-and-depth-limits
+  (let [[value error ok] (edn.try-read-with "[1]" (edn.Read-Options :max-input-bytes 3))]
+    (t.is ok))
+  (let [[value error ok] (edn.try-read-with "[1]" (edn.Read-Options :max-input-bytes 2))]
+    (t.is (not ok))
+    (t.is (= error.message "maximum input size exceeded")))
+  (let [[value error ok] (edn.try-read-with "[[1]]" (edn.Read-Options :max-depth 3))]
+    (t.is ok))
+  (let [[value error ok] (edn.try-read-with "[[1]]" (edn.Read-Options :max-depth 2))]
+    (t.is (not ok))
+    (t.is (= error.message "maximum nesting depth exceeded"))
+    (t.is (= error.offset 2)))
+  (let [[value error ok] (edn.try-read-with "#a #b 1" (edn.Read-Options :max-depth 2))]
+    (t.is (not ok))
+    (t.is (= error.message "maximum nesting depth exceeded")))
+  (let [[value error ok] (edn.try-read-with "[]" (edn.Read-Options :max-depth 1))]
+    (t.is ok))
+  (let [[value error ok] (edn.try-read-with "1" (edn.Read-Options :max-depth 0))]
+    (t.is (not ok))))
+
+(t.deftest edn-inclusive-collection-limits
+  (let [accepted: [5]string ["[]" "{}" "#{}" "()" "[1 2]"]]
+    (for [text accepted]
+      (let [[value error ok] (edn.try-read-with text (edn.Read-Options :max-collection-size 2))]
+        (t.is ok))))
+  (let [rejected: [4]string ["[1 2 3]" "(1 2 3)" "#{1 1 1}" "{:a 1 :b 2 :c 3}"]]
+    (for [text rejected]
+      (let [[value error ok] (edn.try-read-with text (edn.Read-Options :max-collection-size 2))]
+        (t.is (not ok))
+        (t.is (= error.message "maximum collection size exceeded")))))
+  (let [[value error ok] (edn.try-read-with "{:a 1 :b 2}" (edn.Read-Options :max-collection-size 2))]
+    (t.is ok))
+  (let [[value error ok] (edn.try-read-with "[]" (edn.Read-Options :max-collection-size 0))]
+    (t.is ok)))
+
+(t.deftest edn-inclusive-token-limits
+  (let [accepted: [6]string ["abc" ":ab" "123" "\"abc\"" "\"a\\n\"" "#abc 1"]]
+    (for [text accepted]
+      (let [[value error ok] (edn.try-read-with text (edn.Read-Options :max-token-bytes 3))]
+        (t.is ok text))))
+  (let [rejected: [7]string ["abcd" ":abc" "1234" "\"abcd\"" "\"ab\\n\"" "#abcd 1" "##NaN"]]
+    (for [text rejected]
+      (let [[value error ok] (edn.try-read-with text (edn.Read-Options :max-token-bytes 3))]
+        (t.is (not ok) text)
+        (t.is (= error.message "maximum token size exceeded")))))
+  (let [[value error ok] (edn.try-read-with "\"\"" (edn.Read-Options :max-token-bytes 0))]
+    (t.is ok)))
+
+(t.deftest edn-tag-policy-and-invalid-options
+  (let [options (edn.Read-Options :allow-tags? false)
+        [value error ok] (edn.try-read-with "#app/id 1" options)]
+    (t.is (not ok))
+    (t.is (= error.message "tagged literals are disabled"))
+    (t.is (= error.offset 0))
+    (let [[value2 error2 ok2] (edn.try-read-with "[#{1} ##NaN]" options)]
+      (t.is ok2)))
+  (let [invalid: [4]edn.Read-Options [(edn.Read-Options :max-depth -1)
+                                    (edn.Read-Options :max-input-bytes -1)
+                                    (edn.Read-Options :max-token-bytes -1)
+                                    (edn.Read-Options :max-collection-size -1)]]
+    (for [options invalid]
+      (let [[value error ok] (edn.try-read-with "1" options)]
+        (t.is (not ok))
+        (t.is (= error.message "reader limits must be non-negative"))))))
+
+(defn detached-reader-error [] -> edn.Read-Error
+  (let [[text allocation-error] (strings.clone "{\n :a 1\n :a 2}")
+        [value diagnostic ok] (edn.try-read text)]
+    (delete text)
+    diagnostic))
+
+(t.deftest edn-errors-own-their-excerpts
+  (let [error (detached-reader-error)
+        copied error
+        rendered (edn.format-error copied) :defer]
+    (t.is (= error.form ":a"))
+    (t.is (= copied.excerpt " :a 2}"))
+    (t.is (= copied.related.excerpt " :a 1"))
+    (t.is (str.contains? rendered "first defined at 2:2"))
+    (t.is (= copied.related.line 2))))
+
+(t.deftest edn-bounded-excerpts-and-partial-cleanup
+  (let [[padding allocation-error] (strings.repeat "ø" 250) :defer
+        source (str.join ([]string [";" padding "\n" padding "]"]) "") :defer
+        ;; The second line is a symbol followed by trailing input. Its source
+        ;; exceeds the excerpt budget and must be clipped at UTF-8 boundaries.
+        [value error ok] (edn.try-read source)]
+    (t.is (not ok))
+    (t.is (= error.message "trailing EDN input"))
+    (t.is (= error.line 2))
+    (t.is (= error.column 251))
+    (t.is (<= (count error.excerpt) 160))
+    (t.is (> error.excerpt-column 1)))
+  (let [[body allocation-error] (strings.repeat "x" 300) :defer
+        source (str.join ([]string ["{\"" body "\" 1 \"" body "\" 2}"]) "") :defer
+        [value error ok] (edn.try-read source)]
+    (t.is (not ok))
+    (t.is (= error.message "duplicate map key"))
+    (t.is (= (count error.form) 160))
+    (t.is (= (count error.related.form) 160))
+    (t.is (<= (count error.excerpt) 160))
+    (t.is (<= (count error.related.excerpt) 160)))
+  (let [[source allocation-error] (strings.repeat "[" 2000) :defer
+        [value error ok] (edn.try-read source)]
+    (t.is (not ok))
+    (t.is (= error.message "maximum nesting depth exceeded"))
+    (t.is (= error.offset 128)))
+  (let [sources: [4]string ["[\"one\" {\"k\" \"v\"} \"three\"]"
+                            "[\"one\" [\"two\" [\"three\"]]]"
+                            "[\"ok\" {:a \"ok\"} \"toolong\"]"
+                            "[\"one\" {\"k\" \"v\"} ] ]"]
+        options: [4]edn.Read-Options [(edn.Read-Options :max-collection-size 2)
+                                      (edn.Read-Options :max-depth 3)
+                                      (edn.Read-Options :max-token-bytes 3)
+                                      (edn.Read-Options)]]
+    (for [index (arr.range 0 4)]
+      (for [iteration (arr.range 0 30)]
+        (let [[value error ok] (edn.try-read-with sources[index] options[index])]
+          (t.is (not ok)))))))
+
+(t.deftest edn-file-limits-and-error-lifetimes
+  (let [[dir directory-error] (os.make-directory-temp "" "kvist-edn-*" context.allocator) :defer]
+    (t.is (= directory-error nil))
+    (when (= directory-error nil)
+      (defer (os.remove-all dir))
+      (let [path (str.join ([]string [dir "config.edn"]) "/") :defer]
+        (t.is (= (os.write-entire-file-from-string path "{:a 1 :a 2}") nil))
+        (let [[value error ok] (edn.try-read-file path)]
+          (t.is (not ok))
+          (t.is (= error.form ":a"))
+          (t.is (= (os.write-entire-file-from-string path "{:name \"Ada\"}") nil))
+          (let [[parsed parse-error parsed-ok] (edn.try-read-file path)]
+            (t.is parsed-ok)
+            (t.is (= (data.string (:name parsed)) "Ada")))
+          (t.is (= error.excerpt "{:a 1 :a 2}"))
+          (t.is (= error.related.column 2)))
+        (let [[value error ok] (edn.try-read-file-with path (edn.Read-Options :max-input-bytes 2))]
+          (t.is (not ok))
+          (t.is (= error.message "maximum input size exceeded")))
+        (t.is (= (os.write-entire-file-from-string path "[1]") nil))
+        (let [[value error ok] (edn.try-read-file-with path (edn.Read-Options :max-input-bytes 3))]
+          (t.is ok)
+          (t.is (data.equal? value '[1])))
+        (let [[body allocation-error] (strings.repeat "a" 9000) :defer
+              text (str.join ([]string ["\"" body "\""]) "") :defer]
+          (t.is (= (os.write-entire-file-from-string path text) nil))
+          (let [[value error ok] (edn.try-read-file-with path (edn.Read-Options :max-input-bytes 9002))]
+            (t.is ok)
+            (t.is (= (data.string value) body))))))))
+
 (t.deftest set-package-edge-cases
   (let [empty-set (set.of int []) :defer
         lhs (set.of int [1 2 3]) :defer
@@ -202,3 +890,108 @@
     (t.is (= (count fields) 2))
     (t.is (= (map.get types "missing" "none") "none"))
     (t.is (= (map.get types "name" "") "string"))))
+
+;; Automatic cleanup covers the early exit; explicit defer covers later exits.
+(defn set-with-late-defer [early?: bool] -> int
+  (let [seen (set.empty string)]
+    (set.add! seen "before")
+    (when early? (return 1))
+    (defer (delete seen))
+    (set.add! seen "present")
+    (return (count seen))))
+
+(t.deftest cleanup-verification-respects-defer-registration
+  (t.is (= (set-with-late-defer true) 1))
+  (t.is (= (set-with-late-defer false) 2)))
+
+(defn boundary-html-card [index: int] -> Data
+  (let [label (fmt.aprintf "Contact %d" index) :defer]
+    [:span label]))
+
+(defn boundary-owned-label [formatted?: bool] -> string
+  (let [label (fmt.aprintf "Contact") :defer]
+    (if formatted?
+      (fmt.aprintf "<%s>" label)
+      (strings.concatenate ([]string ["<" label ">"])))))
+
+(t.deftest text-copy-in-returned-data
+  (let [card (boundary-html-card 0)
+        formatted (boundary-owned-label true) :defer
+        concatenated (boundary-owned-label false) :defer]
+    (t.is (= (data.string (data.nth card 1)) "Contact 0"))
+    (t.is (= formatted "<Contact>"))
+    (t.is (= concatenated "<Contact>"))))
+
+(defn boundary-data-containers [index: int] -> Data
+  (let [label (fmt.aprintf "Contact %d" index) :defer]
+    {:nested [:span label] :labels #{label}}))
+
+(t.deftest nested-data-receivers-and-copied-text
+  (let [rows: Data [{:name "Ada"}]
+        groups: Data [[{:name "Grace"}]]
+        result (boundary-data-containers 7)]
+    (t.is (= (data.string (get (data.nth rows 0) :name)) "Ada"))
+    (t.is (= (data.string (get (data.item-at (data.nth groups 0) 0) :name)) "Grace"))
+    (t.is (= (data.string (data.nth (get result :nested) 1)) "Contact 7"))
+    (t.is (= (data.string (data.item-at (get result :labels) 0)) "Contact 7"))))
+
+;; Both successful values and diagnostic excerpts outlive the source bytes.
+(defn read-after-buffer-cleanup [source: string] -> [value: Data, error: edn.Read-Error, ok: bool]
+  (let [bytes (make [dynamic]byte 0 (count source)) :defer]
+    (for [ch (transmute []byte source)] (append (addr bytes) ch))
+    (edn.try-read (string bytes[:]))))
+
+(t.deftest reader-results-outlive-deferred-buffer
+  (let [[value error ok] (read-after-buffer-cleanup "{:name \"Ada\"}")]
+    (t.is ok)
+    (t.is (= (data.string (get value :name)) "Ada")))
+  (let [[value error ok] (read-after-buffer-cleanup "{:name 1 :name 2}")]
+    (t.is (not ok))
+    (t.is error.related?)
+    (t.is (= error.form ":name"))
+    (t.is (= error.related.form ":name"))
+    (t.is (strings.contains error.excerpt ":name 2"))))
+
+(defstruct Strict-Contact [name: string, company: string, metadata: Data])
+(defstruct Strict-Contacts [contacts: [dynamic]Strict-Contact])
+
+(t.deftest strict-decoding-keeps-data-fields-open
+  (let [source: Data {:name "Ada" :company "Engines" :metadata {:future 42}}
+        [contact error ok] (data.decode-strict Strict-Contact source)
+        [validation-error valid?] (data.validate-strict Strict-Contact source)]
+    (t.is ok)
+    (t.is valid?)
+    (t.is (= contact.name "Ada"))
+    (t.is (= (data.int (get contact.metadata :future)) 42))))
+
+(t.deftest strict-decoding-reports-unknown-nested-fields
+  (let [source: Data {:contacts [{:name "Ada" :company "Engines" :typo true}]}
+        [contacts error ok] (data.decode-strict Strict-Contacts source [:message])
+        [validation-error valid?] (data.validate-strict Strict-Contacts source [:message])
+        message (data.format-decode-error error) :defer]
+    (t.is (not ok))
+    (t.is (not valid?))
+    (t.is error.unknown-key?)
+    (t.is (data.equal? error.path [:message :contacts 0 :typo]))
+    (t.is (data.equal? validation-error.path error.path))
+    (t.is (= message "at [:message :contacts 0 :typo]: unknown field :typo")))
+  (let [[value error ok] (data.decode Strict-Contact {:name "Ada" :company "Engines" :typo true})]
+    (t.is ok)))
+
+(defstruct Strict-Defaults [name: string :default "anonymous", child: Strict-Contact :default (Strict-Contact)])
+(defstruct Strict-Empty [])
+
+(t.deftest strict-decoding-handles-defaults-and-non-keyword-keys
+  (let [[value error ok] (data.decode-strict Strict-Defaults {})]
+    (t.is ok)
+    (t.is (= value.name "anonymous")))
+  (let [[value error ok] (data.decode-strict Strict-Empty {})]
+    (t.is ok))
+  (let [[value error ok] (data.decode-strict Strict-Empty {:extra 1})]
+    (t.is (not ok))
+    (t.is error.unknown-key?)
+    (t.is (data.equal? error.path [:extra])))
+  (let [[value error ok] (data.decode-strict Strict-Contact {"name" "Ada" :company "Engines"})]
+    (t.is (not ok))
+    (t.is error.unknown-key?)
+    (t.is (data.equal? error.path ["name"]))))

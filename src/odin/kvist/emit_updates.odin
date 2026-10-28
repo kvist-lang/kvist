@@ -34,7 +34,9 @@ shallow_update_temp_name :: proc(e: ^Emitter) -> string {
 }
 
 struct_field_type_for_update :: proc(e: ^Emitter, target_ty, field: string) -> (string, bool) {
-    if key_ty, value_ty, ok_entry := entry_type_parts(target_ty); ok_entry {
+    // Odin field access implicitly dereferences a pointer to a struct.
+    field_target_ty := strings.trim_prefix(strings.trim_space(target_ty), "^")
+    if key_ty, value_ty, ok_entry := entry_type_parts(field_target_ty); ok_entry {
         switch field {
         case "key":
             return key_ty, true
@@ -42,12 +44,12 @@ struct_field_type_for_update :: proc(e: ^Emitter, target_ty, field: string) -> (
             return value_ty, true
         }
     }
-    if struct_decl, ok_struct := find_struct_decl(e, target_ty); ok_struct {
+    if struct_decl, ok_struct := find_struct_decl(e, field_target_ty); ok_struct {
         if struct_field, ok_field := find_struct_field(struct_decl, field); ok_field {
             return struct_field.ty, true
         }
     }
-    if fields, ok_imported := imported_odin_type_fields(e, target_ty); ok_imported {
+    if fields, ok_imported := imported_odin_type_fields(e, field_target_ty); ok_imported {
         defer delete_struct_field_slice(&fields)
         if struct_field, ok_field := find_field_in_slice(fields[:], field); ok_field {
             return struct_field.ty, true

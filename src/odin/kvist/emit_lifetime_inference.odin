@@ -1473,6 +1473,7 @@ proc_decl_may_return_owned_result :: proc(
                        proc_decl,
                        parameter_index,
                        leaf_name[len(prefix):],
+                       e,
                    ) {
                     ownership_evidenced = true
                     break

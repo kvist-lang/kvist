@@ -1,0 +1,138 @@
+package tests
+
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+import kvist "../src/odin/kvist"
+
+aggregate_handoff_proc_body :: proc(output, name: string) -> string {
+    start := strings.index(output, fmt.tprintf("%s :: proc(", name))
+    if start < 0 { return "" }
+    end := strings.index(output[start:], "\n}")
+    if end < 0 { return "" }
+    return output[start:start+end]
+}
+
+@(test)
+native_aggregate_result_helper_transfers_projected_fields :: proc(t: ^testing.T) {
+    source := `(package app)
+(defstruct Projection [values: [dynamic]int])
+(defstruct Envelope [projection: Projection, marker: Data])
+(defn make-projection [] -> Projection
+  (Projection :values (make [dynamic]int 1)))
+(defn forward [projection: Projection] -> Projection
+  (let [out projection] out))
+(defn use [] -> Envelope
+  (let [projection (make-projection)]
+    (Envelope :projection (forward projection) :marker {:ready true})))
+(defn use-named [] -> Envelope
+  (let [projection (make-projection)]
+    (Envelope :projection (forward :projection projection) :marker {:ready true})))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect_value(t, ok, true)
+    if !ok { testing.expect_value(t, err.message, ""); return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect_value(t, len(result.warnings), 0)
+    for name in ([]string{"use", "use_named"}) {
+        body := aggregate_handoff_proc_body(result.output, name)
+        testing.expect(t, len(body) > 0)
+        testing.expect_value(t, strings.contains(body, "delete(projection.values)"), false)
+    }
+}
+
+@(test)
+native_aggregate_cleanup_wrappers_discharge_only_cleaned_fields :: proc(t: ^testing.T) {
+    source := `(package app)
+(defstruct Projection [values: [dynamic]int, remaining: [dynamic]int])
+(defn make-projection [] -> Projection
+  (Projection :values (make [dynamic]int 1) :remaining (make [dynamic]int 1)))
+(defn dispose-values [projection: Projection] (delete projection.values))
+(defn finish [projection: Projection] (dispose-values :projection projection))
+(defn cycle-a [projection: Projection] (cycle-b projection))
+(defn cycle-b [projection: Projection] (cycle-a projection))
+(defn use []
+  (let [projection (make-projection)] (finish projection)))
+(defn cyclic []
+  (let [projection (make-projection)] (cycle-a projection)))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect_value(t, ok, true)
+    if !ok { testing.expect_value(t, err.message, ""); return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect_value(t, len(result.warnings), 0)
+    body := aggregate_handoff_proc_body(result.output, "use")
+    testing.expect(t, len(body) > 0)
+    testing.expect_value(t, strings.contains(body, "delete(projection.values)"), false)
+    testing.expect_value(t, strings.contains(body, "delete(projection.remaining)"), true)
+    cyclic := aggregate_handoff_proc_body(result.output, "cyclic")
+    testing.expect(t, len(cyclic) > 0)
+    testing.expect_value(t, strings.contains(cyclic, "delete(projection.values)"), true)
+    testing.expect_value(t, strings.contains(cyclic, "delete(projection.remaining)"), true)
+}
+
+@(test)
+native_aggregate_conditional_cleanup_warning_survives_wrapper :: proc(t: ^testing.T) {
+    source := `(package app)
+(defstruct Projection [values: [dynamic]int, remaining: [dynamic]int])
+(defn make-projection [] -> Projection
+  (Projection :values (make [dynamic]int 1) :remaining (make [dynamic]int 1)))
+(defn dispose-values [projection: Projection, clean?: bool]
+  (when clean? (delete projection.values)))
+(defn finish [projection: Projection, clean?: bool]
+  (dispose-values projection clean?))
+(defn use [clean?: bool]
+  (let [projection (make-projection)] (finish projection clean?)))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect_value(t, ok, true)
+    if !ok { testing.expect_value(t, err.message, ""); return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    warned := false
+    for warning in result.warnings {
+        if strings.contains(warning.message, "explicit cleanup of aggregate field `projection.values` is path-dependent") {
+            warned = true
+        }
+    }
+    testing.expect_value(t, warned, true)
+}
+
+@(test)
+aggregate_fields_read_sources_before_ownership_enters_constructor :: proc(t: ^testing.T) {
+    source := `(package main)
+(defstruct Batch [items: [dynamic]int, count: int])
+(defn make-batch [] -> Batch
+  (let [items ([dynamic]int [1 2 3])]
+    (Batch :items items :count (count items))))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect_value(t, ok, true)
+    if !ok { defer delete(err.message); testing.expect_value(t, err.message, ""); return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect_value(t, len(result.warnings), 0)
+}
+
+@(test)
+aggregate_constructor_preserves_nested_consumption_diagnostics :: proc(t: ^testing.T) {
+    source := `(package main)
+(defstruct Batch [items: [dynamic]int, count: int])
+(defn consume [items: [dynamic]int] -> int (delete items) 0)
+(defn invalid [] -> Batch
+  (let [items ([dynamic]int [1 2 3])]
+    (Batch :items items :count (consume items))))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect_value(t, ok, true)
+    if !ok { defer delete(err.message); testing.expect_value(t, err.message, ""); return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    found := false
+    for warning in result.warnings {
+        if strings.contains(warning.message, "after ownership transfer") { found = true }
+    }
+    testing.expect_value(t, found, true)
+}

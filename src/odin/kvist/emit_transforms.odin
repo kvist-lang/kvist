@@ -73,7 +73,7 @@ substitute_type_names :: proc(type_text: string, names, types: []string) -> stri
                 continue
             }
             after := i + len(name)
-            before_ok := i == 0 || !type_ident_byte(type_text[i-1])
+            before_ok := i == 0 || (!type_ident_byte(type_text[i-1]) && type_text[i-1] != '.')
             after_ok := after == len(type_text) || !type_ident_byte(type_text[after])
             if before_ok && after_ok {
                 strings.write_string(&builder, types[idx])

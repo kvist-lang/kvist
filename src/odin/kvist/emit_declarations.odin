@@ -935,11 +935,15 @@ emit_keyword_type_helper :: proc(e: ^Emitter) {
 emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "Data_Kind :: enum { Nil, Bool, Int, Float, String, Symbol, Keyword, List, Vector, Map, Set, Tagged }")
     emit_line(e, "Data_Entry :: struct { key, value: Data }")
+    // Map nodes do not use text. Reuse that storage without growing every
+    // string, tagged value, and small collection node to carry index metadata.
+    emit_line(e, "Data_Node_Aux :: struct #raw_union { text: string, map_index: []int }")
+    emit_line(e, "#assert(size_of(Data_Node_Aux) == size_of(string))")
     emit_line(e, "Data_Node :: struct {")
     e.indent += 1
     emit_line(e, "refs: int,")
     emit_line(e, "allocator: kvist_runtime.Allocator,")
-    emit_line(e, "text: string,")
+    emit_line(e, "using aux: Data_Node_Aux,")
     emit_line(e, "items: [dynamic]Data,")
     emit_line(e, "entries: [dynamic]Data_Entry,")
     e.indent -= 1
@@ -963,6 +967,8 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "}")
     emit_line(e, "Data_Piece :: struct { value: Data, splice: bool }")
     emit_raw_newline(e)
+    emit_data_hash_helpers(e)
+    emit_data_map_index_helpers(e)
     emit_line(e, "kvist_data_retain :: proc(value: Data) -> Data {")
     e.indent += 1
     emit_line(e, "if value.node != nil { kvist_sync.atomic_add(&value.node.refs, 1) }")
@@ -975,7 +981,7 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "if value.node == nil || kvist_sync.atomic_sub(&value.node.refs, 1) != 1 { return }")
     emit_line(e, "for item in value.node.items { kvist_data_release(item) }")
     emit_line(e, "for entry in value.node.entries { kvist_data_release(entry.key); kvist_data_release(entry.value) }")
-    emit_line(e, "delete(value.node.text, value.node.allocator)")
+    emit_line(e, "if value.kind == .Map { delete(value.node.map_index, value.node.allocator) } else { delete(value.node.text, value.node.allocator) }")
     emit_line(e, "delete(value.node.items)")
     emit_line(e, "delete(value.node.entries)")
     emit_line(e, "free(value.node, value.node.allocator)")
@@ -1106,6 +1112,7 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "if !replaced { append(&node.entries, Data_Entry{key = kvist_data_retain(values[i]), value = kvist_data_retain(values[i+1])}) }")
     e.indent -= 1
     emit_line(e, "}")
+    emit_line(e, "kvist_data_map_build_index(node)")
     emit_line(e, "return Data{kind = .Map, payload = {entries = node.entries[:]}, node = node}")
     e.indent -= 1
     emit_line(e, "}")
@@ -1123,6 +1130,7 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "}")
     emit_line(e, "delete(values^)")
     emit_line(e, "values^ = nil")
+    emit_line(e, "kvist_data_map_build_index(node)")
     emit_line(e, "return Data{kind = .Map, payload = {entries = node.entries[:]}, node = node}")
     e.indent -= 1
     emit_line(e, "}")
@@ -1134,6 +1142,7 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "for i := 0; i < len(values^); i += 2 { append(&node.entries, Data_Entry{key = values^[i], value = values^[i+1]}) }")
     emit_line(e, "delete(values^)")
     emit_line(e, "values^ = nil")
+    emit_line(e, "kvist_data_map_build_index(node)")
     emit_line(e, "return Data{kind = .Map, payload = {entries = node.entries[:]}, node = node}")
     e.indent -= 1
     emit_line(e, "}")
@@ -1141,11 +1150,12 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     e.indent += 1
     emit_line(e, "node := kvist_data_new_node(allocator)")
     emit_line(e, "node.entries = make([dynamic]Data_Entry, allocator)")
+    emit_line(e, "kvist_data_map_build_index(node)")
     emit_line(e, "return Data{kind = .Map, payload = {entries = node.entries[:]}, node = node}")
     e.indent -= 1
     emit_line(e, "}")
     emit_raw_newline(e)
-    emit_line(e, "kvist_data_same_backing :: proc(a, b: Data) -> bool {")
+    emit_line(e, "kvist_data_same_backing :: proc \"contextless\"(a, b: Data) -> bool {")
     e.indent += 1
     emit_line(e, "if a.kind != b.kind { return false }")
     emit_line(e, "switch a.kind {")
@@ -1153,7 +1163,7 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "case .Nil: return true")
     emit_line(e, "case .Bool: return a.payload.bool_value == b.payload.bool_value")
     emit_line(e, "case .Int: return a.payload.int_value == b.payload.int_value")
-    emit_line(e, "case .Float: return a.payload.float_value == b.payload.float_value")
+    emit_line(e, "case .Float: return kvist_data_float_equal(a.payload.float_value, b.payload.float_value)")
     emit_line(e, "case .String, .Symbol, .Keyword, .Tagged: return a.node != nil && a.node == b.node")
     emit_line(e, "case .List, .Vector, .Set:")
     e.indent += 1
@@ -1170,7 +1180,10 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "return false")
     e.indent -= 1
     emit_line(e, "}")
-    emit_line(e, "kvist_data_equal :: proc(a, b: Data) -> bool {")
+    // Data equality is an equivalence relation even for NaNs. Native float
+    // comparisons retain IEEE semantics; signed zero remains equal here.
+    emit_line(e, "kvist_data_float_equal :: proc \"contextless\"(a, b: f64) -> bool { return a == b || (a != a && b != b) }")
+    emit_line(e, "kvist_data_equal :: proc \"contextless\"(a, b: Data) -> bool {")
     e.indent += 1
     emit_line(e, "if a.kind != b.kind { return false }")
     emit_line(e, "switch a.kind {")
@@ -1178,7 +1191,7 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "case .Nil: return true")
     emit_line(e, "case .Bool: return a.payload.bool_value == b.payload.bool_value")
     emit_line(e, "case .Int: return a.payload.int_value == b.payload.int_value")
-    emit_line(e, "case .Float: return a.payload.float_value == b.payload.float_value")
+    emit_line(e, "case .Float: return kvist_data_float_equal(a.payload.float_value, b.payload.float_value)")
     emit_line(e, "case .String, .Symbol, .Keyword: return a.payload.text == b.payload.text")
     emit_line(e, "case .Tagged:")
     e.indent += 1
@@ -1211,9 +1224,8 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "if same_order { return true }")
     emit_line(e, "for entry in a.payload.entries {")
     e.indent += 1
-    emit_line(e, "found := false")
-    emit_line(e, "for other in b.payload.entries { if kvist_data_equal(entry.key, other.key) && kvist_data_equal(entry.value, other.value) { found = true; break } }")
-    emit_line(e, "if !found { return false }")
+    emit_line(e, "index := kvist_data_map_find(b, entry.key)")
+    emit_line(e, "if index < 0 || !kvist_data_equal(entry.value, b.payload.entries[index].value) { return false }")
     e.indent -= 1
     emit_line(e, "}")
     emit_line(e, "return true")
@@ -1223,18 +1235,40 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "return false")
     e.indent -= 1
     emit_line(e, "}")
-    emit_line(e, "kvist_data_slice_contains :: proc(values: []Data, value: Data) -> bool { for existing in values { if kvist_data_equal(existing, value) { return true } }; return false }")
+    emit_line(e, "kvist_data_slice_contains :: proc \"contextless\"(values: []Data, value: Data) -> bool { for existing in values { if kvist_data_equal(existing, value) { return true } }; return false }")
+    // Quoted backing is initialized once and contains only immortal values.
+    // Compact it without allocating nodes or introducing managed references.
+    emit_line(e, "kvist_data_unique_static_items :: proc \"contextless\"(values: []Data) -> []Data {")
+    e.indent += 1
+    emit_line(e, "count := 0")
+    emit_line(e, "for value in values { if kvist_data_slice_contains(values[:count], value) { continue }; values[count] = value; count += 1 }")
+    emit_line(e, "return values[:count]")
+    e.indent -= 1
+    emit_line(e, "}")
+    emit_line(e, "kvist_data_unique_static_entries :: proc \"contextless\"(values: []Data_Entry) -> []Data_Entry {")
+    e.indent += 1
+    emit_line(e, "count := 0")
+    emit_line(e, "for entry in values {")
+    e.indent += 1
+    emit_line(e, "found := false")
+    emit_line(e, "for &previous in values[:count] { if kvist_data_equal(previous.key, entry.key) { previous.value = entry.value; found = true; break } }")
+    emit_line(e, "if !found { values[count] = entry; count += 1 }")
+    e.indent -= 1
+    emit_line(e, "}")
+    emit_line(e, "return values[:count]")
+    e.indent -= 1
+    emit_line(e, "}")
     emit_line(e, "kvist_data_assoc :: proc(collection, key, value: Data, allocator: kvist_runtime.Allocator = context.allocator) -> Data {")
     e.indent += 1
     emit_line(e, "if collection.kind == .Map {")
     e.indent += 1
-    emit_line(e, "found_index := -1")
-    emit_line(e, "for entry, i in collection.payload.entries { if kvist_data_equal(entry.key, key) { found_index = i; break } }")
+    emit_line(e, "found_index := kvist_data_map_find(collection, key)")
     emit_line(e, "if found_index >= 0 && kvist_data_equal(collection.payload.entries[found_index].value, value) { return kvist_data_retain(collection) }")
     emit_line(e, "node := kvist_data_new_node(allocator)")
     emit_line(e, "node.entries = make([dynamic]Data_Entry, 0, len(collection.payload.entries)+1, allocator)")
     emit_line(e, "for entry, i in collection.payload.entries { if i == found_index { append(&node.entries, Data_Entry{key = kvist_data_retain(entry.key), value = kvist_data_retain(value)}) } else { append(&node.entries, Data_Entry{key = kvist_data_retain(entry.key), value = kvist_data_retain(entry.value)}) } }")
     emit_line(e, "if found_index < 0 { append(&node.entries, Data_Entry{key = kvist_data_retain(key), value = kvist_data_retain(value)}) }")
+    emit_line(e, "kvist_data_map_build_index(node)")
     emit_line(e, "return Data{kind = .Map, payload = {entries = node.entries[:]}, node = node}")
     e.indent -= 1
     emit_line(e, "}")
@@ -1255,12 +1289,12 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "kvist_data_dissoc :: proc(collection, key: Data, allocator: kvist_runtime.Allocator = context.allocator) -> Data {")
     e.indent += 1
     emit_line(e, "assert(collection.kind == .Map, \"Data dissoc expects a map\")")
-    emit_line(e, "found_index := -1")
-    emit_line(e, "for entry, i in collection.payload.entries { if kvist_data_equal(entry.key, key) { found_index = i; break } }")
+    emit_line(e, "found_index := kvist_data_map_find(collection, key)")
     emit_line(e, "if found_index < 0 { return kvist_data_retain(collection) }")
     emit_line(e, "node := kvist_data_new_node(allocator)")
     emit_line(e, "node.entries = make([dynamic]Data_Entry, 0, len(collection.payload.entries)-1, allocator)")
     emit_line(e, "for entry, i in collection.payload.entries { if i != found_index { append(&node.entries, Data_Entry{key = kvist_data_retain(entry.key), value = kvist_data_retain(entry.value)}) } }")
+    emit_line(e, "kvist_data_map_build_index(node)")
     emit_line(e, "return Data{kind = .Map, payload = {entries = node.entries[:]}, node = node}")
     e.indent -= 1
     emit_line(e, "}")
@@ -1305,7 +1339,7 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_raw_newline(e)
     emit_line(e, "kvist_data_get :: proc(value, key: Data) -> Data {")
     e.indent += 1
-    emit_line(e, "if value.kind == .Map { for entry in value.payload.entries { if kvist_data_equal(entry.key, key) { return entry.value } } }")
+    emit_line(e, "if value.kind == .Map { index := kvist_data_map_find(value, key); if index >= 0 { return value.payload.entries[index].value }; return Data{} }")
     emit_line(e, "if (value.kind == .List || value.kind == .Vector) && key.kind == .Int && key.payload.int_value >= 0 && key.payload.int_value < i64(len(value.payload.items)) { return value.payload.items[int(key.payload.int_value)] }")
     emit_line(e, "return Data{}")
     e.indent -= 1
@@ -1313,7 +1347,7 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "kvist_data_get_present :: proc(value, key: Data) -> (result: Data, present: bool) {")
     e.indent += 1
     emit_line(e, "if value.kind != .Map { return Data{}, false }")
-    emit_line(e, "for entry in value.payload.entries { if kvist_data_equal(entry.key, key) { return kvist_data_retain(entry.value), true } }")
+    emit_line(e, "index := kvist_data_map_find(value, key); if index >= 0 { return kvist_data_retain(value.payload.entries[index].value), true }")
     emit_line(e, "return Data{}, false")
     e.indent -= 1
     emit_line(e, "}")
@@ -1332,7 +1366,7 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "kvist_data_or :: proc(value, fallback: Data) -> Data { if value.kind == .Nil { return fallback }; return value }")
     emit_line(e, "kvist_data_get_or :: proc(value, key, fallback: Data) -> Data {")
     e.indent += 1
-    emit_line(e, "if value.kind == .Map { for entry in value.payload.entries { if kvist_data_equal(entry.key, key) { return entry.value } }; return fallback }")
+    emit_line(e, "if value.kind == .Map { index := kvist_data_map_find(value, key); if index >= 0 { return value.payload.entries[index].value }; return fallback }")
     emit_line(e, "if (value.kind == .List || value.kind == .Vector) && key.kind == .Int && key.payload.int_value >= 0 && key.payload.int_value < i64(len(value.payload.items)) { return value.payload.items[int(key.payload.int_value)] }")
     emit_line(e, "return fallback")
     e.indent -= 1
@@ -1341,7 +1375,7 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "kvist_data_map_call_or :: proc(value, key, fallback: Data) -> Data { assert(value.kind == .Nil || value.kind == .Map, \"Data invocation expects a map or nil\"); return kvist_data_get_or(value, key, fallback) }")
     emit_line(e, "kvist_data_contains :: proc(value, key: Data) -> bool {")
     e.indent += 1
-    emit_line(e, "if value.kind == .Map { for entry in value.payload.entries { if kvist_data_equal(entry.key, key) { return true } }; return false }")
+    emit_line(e, "if value.kind == .Map { return kvist_data_map_find(value, key) >= 0 }")
     emit_line(e, "if value.kind == .Set { for item in value.payload.items { if kvist_data_equal(item, key) { return true } } }")
     emit_line(e, "return false")
     e.indent -= 1
@@ -1963,6 +1997,7 @@ emit_data_decode_aliases :: proc(e: ^Emitter, features: Emitter_Features) {
     emit_line(e, fmt.tprintf("data__Decode_Error :: %s", selected))
     emit_line(e, fmt.tprintf("data__decode_error :: %sdecode_error", prefix))
     emit_line(e, fmt.tprintf("data__decode_enum_error :: %sdecode_enum_error", prefix))
+    emit_line(e, fmt.tprintf("data__decode_unknown_key_error :: %sdecode_unknown_key_error", prefix))
     emit_line(e, fmt.tprintf("kvist_managed_clone_data__Decode_Error :: kvist_managed_clone_%s", selected))
     emit_line(e, fmt.tprintf("kvist_managed_destroy_data__Decode_Error :: kvist_managed_destroy_%s", selected))
     emit_line(e, fmt.tprintf("kvist_managed_assign_data__Decode_Error :: kvist_managed_assign_%s", selected))

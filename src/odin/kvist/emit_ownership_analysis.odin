@@ -1,5 +1,6 @@
 package kvist
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -164,10 +165,72 @@ cleanup_arg_names_direct_field :: proc(
     return mapped_root == mapped_parameter && path == field_name
 }
 
+Parameter_Field_Cleanup_Key :: struct {
+    decl: ^Proc_Decl,
+    parameter_index: int,
+    field_name: string,
+    definite: bool,
+    depth: int,
+}
+
+// Follow a forwarded aggregate argument using the callee's field contract.
+// Keep the recursion depth across procedure boundaries, including cycles.
+call_cleans_parameter_field :: proc(
+    e: ^Emitter,
+    form: CST_Form,
+    parameter_name, field_name: string,
+    definite: bool,
+    depth: int,
+    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
+) -> bool {
+    if e == nil || depth > 32 || form.kind != .List ||
+       len(form.items) == 0 || form.items[0].kind != .Symbol {
+        return false
+    }
+    _, called, known := resolve_proc_call_decl(e, form.items[0].text)
+    if !known || called == nil { return false }
+    args := form.items[1:]
+    named_start := first_keyword_arg_tail_start(args)
+    for arg, arg_index in args {
+        parameter_index, ok_parameter := ownership_ir_call_parameter_index(
+            called, args, named_start, arg_index,
+        )
+        if !ok_parameter { continue }
+        forwarded_field := field_name
+        if !cleanup_arg_names_value(arg, parameter_name) {
+            if cleanup_arg_names_direct_field(arg, parameter_name, field_name) {
+                // Passing the leaf itself to a consuming procedure discharges
+                // this field, regardless of the procedure's spelling.
+                if called.params[parameter_index].ownership == .Owned { return true }
+                continue
+            }
+            target, fields, _, ok_path := field_path_place_parts(arg)
+            defer delete(fields)
+            if !ok_path || target.kind != .Symbol || len(fields) == 0 { continue }
+            path := field_path_text(fields[:])
+            defer delete(path)
+            if !cleanup_arg_names_direct_field(arg, parameter_name, path) ||
+               len(field_name) <= len(path) || field_name[len(path)] != '.' ||
+               !strings.has_prefix(field_name, path) { continue }
+            forwarded_field = field_name[len(path)+1:]
+        }
+        if definite {
+            if procedure_definitely_cleans_parameter_field(
+                called, parameter_index, forwarded_field, e, depth+1, cache,
+            ) { return true }
+        } else if procedure_may_clean_parameter_field(
+            called, parameter_index, forwarded_field, e, depth+1, cache,
+        ) { return true }
+    }
+    return false
+}
+
 form_may_clean_parameter_field :: proc(
     form: CST_Form,
     parameter_name, field_name: string,
     depth: int = 0,
+    e: ^Emitter = nil,
+    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
 ) -> bool {
     if depth > 32 || form.kind != .List || len(form.items) == 0 ||
        form.items[0].kind != .Symbol {
@@ -188,12 +251,35 @@ form_may_clean_parameter_field :: proc(
             }
         }
     }
+    if call_cleans_parameter_field(e, form, parameter_name, field_name, false, depth, cache) {
+        return true
+    }
+    if head == "let" && len(form.items) >= 3 {
+        bindings, _, ok_bindings := parse_let_bindings(form.items[1])
+        if !ok_bindings { return false }
+        defer delete(bindings)
+        mapped_parameter := map_name(parameter_name)
+        defer delete(mapped_parameter)
+        for binding in bindings {
+            if form_may_clean_parameter_field(
+                binding.value, parameter_name, field_name, depth+1, e, cache,
+            ) { return true }
+            if binding_declares_mapped_name(binding, mapped_parameter) { return false }
+        }
+        for item in form.items[2:] {
+            if form_may_clean_parameter_field(
+                item, parameter_name, field_name, depth+1, e, cache,
+            ) { return true }
+        }
+        return false
+    }
     for item in form.items[1:] {
         if form_may_clean_parameter_field(
             item,
             parameter_name,
             field_name,
             depth+1,
+            e, cache,
         ) {
             return true
         }
@@ -204,7 +290,11 @@ form_may_clean_parameter_field :: proc(
 form_definitely_cleans_parameter_field :: proc(
     form: CST_Form,
     parameter_name, field_name: string,
+    e: ^Emitter = nil,
+    depth: int = 0,
+    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
 ) -> bool {
+    if depth > 32 { return false }
     head, ok_head := form_head_symbol_text(form)
     if !ok_head {
         return false
@@ -220,18 +310,23 @@ form_definitely_cleans_parameter_field :: proc(
             }
         }
     }
+    if call_cleans_parameter_field(e, form, parameter_name, field_name, true, depth, cache) {
+        return true
+    }
     switch head {
     case "defer":
         return forms_definitely_clean_parameter_field(
             form.items[1:],
             parameter_name,
             field_name,
+            e, depth+1, cache,
         )
     case "do", "block":
         return forms_definitely_clean_parameter_field(
             form.items[1:],
             parameter_name,
             field_name,
+            e, depth+1, cache,
         )
     case "if":
         if len(form.items) != 4 {
@@ -241,11 +336,13 @@ form_definitely_cleans_parameter_field :: proc(
                    form.items[2],
                    parameter_name,
                    field_name,
+                   e, depth+1, cache,
                ) &&
                form_definitely_cleans_parameter_field(
                    form.items[3],
                    parameter_name,
                    field_name,
+                   e, depth+1, cache,
                )
     case "let":
         if len(form.items) < 3 {
@@ -256,15 +353,21 @@ form_definitely_cleans_parameter_field :: proc(
             return false
         }
         defer delete(bindings)
+        mapped_parameter := map_name(parameter_name)
+        defer delete(mapped_parameter)
         for binding in bindings {
             if form_definitely_cleans_parameter_field(
                 binding.value,
                 parameter_name,
                 field_name,
+                e, depth+1, cache,
             ) {
                 return true
             }
             if form_contains_explicit_return(binding.value) {
+                return false
+            }
+            if binding_declares_mapped_name(binding, mapped_parameter) {
                 return false
             }
         }
@@ -272,6 +375,7 @@ form_definitely_cleans_parameter_field :: proc(
             form.items[2:],
             parameter_name,
             field_name,
+            e, depth+1, cache,
         )
     }
     return false
@@ -280,12 +384,17 @@ form_definitely_cleans_parameter_field :: proc(
 forms_definitely_clean_parameter_field :: proc(
     forms: []CST_Form,
     parameter_name, field_name: string,
+    e: ^Emitter = nil,
+    depth: int = 0,
+    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
 ) -> bool {
+    if depth > 32 { return false }
     for form in forms {
         if form_definitely_cleans_parameter_field(
             form,
             parameter_name,
             field_name,
+            e, depth+1, cache,
         ) {
             return true
         }
@@ -300,44 +409,82 @@ procedure_definitely_cleans_parameter_field :: proc(
     decl: ^Proc_Decl,
     parameter_index: int,
     field_name: string,
+    e: ^Emitter = nil,
+    depth: int = 0,
+    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
 ) -> bool {
-    if decl == nil || parameter_index < 0 ||
+    if depth > 32 || decl == nil || parameter_index < 0 ||
        parameter_index >= len(decl.params) || field_name == "" {
         return false
     }
     if decl.params[parameter_index].ownership == .Owned {
         return true
     }
-    return forms_definitely_clean_parameter_field(
-        decl.body[:],
-        decl.params[parameter_index].name,
-        field_name,
+    if cache == nil {
+        // Lookups may initialize persistent emitter indexes; keep them outside
+        // the query scope. All remaining work returns only a boolean fact.
+        if e != nil { ensure_emitter_indexes(e) }
+        temp_scope := runtime.default_temp_allocator_temp_begin()
+        defer runtime.default_temp_allocator_temp_end(temp_scope)
+        previous_allocator := context.allocator
+        context.allocator = context.temp_allocator
+        defer context.allocator = previous_allocator
+        query_cache := make(map[Parameter_Field_Cleanup_Key]bool)
+        defer delete(query_cache)
+        return procedure_definitely_cleans_parameter_field(
+            decl, parameter_index, field_name, e, depth, &query_cache,
+        )
+    }
+    key := Parameter_Field_Cleanup_Key{decl, parameter_index, field_name, true, depth}
+    if cleaned, found := cache^[key]; found { return cleaned }
+    cleaned := forms_definitely_clean_parameter_field(
+        decl.body[:], decl.params[parameter_index].name, field_name, e, depth+1, cache,
     )
+    cache^[key] = cleaned
+    return cleaned
 }
 
 procedure_may_clean_parameter_field :: proc(
     decl: ^Proc_Decl,
     parameter_index: int,
     field_name: string,
+    e: ^Emitter = nil,
+    depth: int = 0,
+    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
 ) -> bool {
-    if decl == nil || parameter_index < 0 ||
+    if depth > 32 || decl == nil || parameter_index < 0 ||
        parameter_index >= len(decl.params) || field_name == "" {
         return false
     }
     if decl.params[parameter_index].ownership == .Owned {
         return true
     }
-    parameter_name := decl.params[parameter_index].name
+    if cache == nil {
+        if e != nil { ensure_emitter_indexes(e) }
+        temp_scope := runtime.default_temp_allocator_temp_begin()
+        defer runtime.default_temp_allocator_temp_end(temp_scope)
+        previous_allocator := context.allocator
+        context.allocator = context.temp_allocator
+        defer context.allocator = previous_allocator
+        query_cache := make(map[Parameter_Field_Cleanup_Key]bool)
+        defer delete(query_cache)
+        return procedure_may_clean_parameter_field(
+            decl, parameter_index, field_name, e, depth, &query_cache,
+        )
+    }
+    key := Parameter_Field_Cleanup_Key{decl, parameter_index, field_name, false, depth}
+    if cleaned, found := cache^[key]; found { return cleaned }
+    cleaned := false
     for form in decl.body {
         if form_may_clean_parameter_field(
-            form,
-            parameter_name,
-            field_name,
+            form, decl.params[parameter_index].name, field_name, depth+1, e, cache,
         ) {
-            return true
+            cleaned = true
+            break
         }
     }
-    return false
+    cache^[key] = cleaned
+    return cleaned
 }
 
 form_is_delete_of_name :: proc(form: CST_Form, name: string) -> bool {
@@ -574,6 +721,27 @@ call_arg_targets_owned_param :: proc(e: ^Emitter, form: CST_Form, arg_index: int
     return proc_decl.params[arg_index-1].ownership == .Owned
 }
 
+ownership_overload_accepts_known_data_args :: proc(e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form) -> bool {
+    for arg, index in args {
+        if index >= len(decl.params) { return false }
+        actual, known := obvious_form_type(e, arg)
+        if !known || !type_text_is_managed_value(e, actual) { continue }
+        expected := decl.params[index].ty
+        if type_text_is_managed_value(e, expected) { continue }
+        // Unknown/generic types and unions stay conservative. Concrete native
+        // structs, collections, enums, and scalars cannot receive shared Data.
+        _, native_struct := find_struct_decl(e, expected)
+        _, native_enum := find_enum_decl(e, expected)
+        if native_struct || native_enum || type_text_is_map(expected) ||
+           type_text_is_dynamic_array(expected) || type_text_is_slice_or_fixed_array(expected) ||
+           is_numeric_scalar_type(expected) || expected == "bool" ||
+           expected == "string" || expected == "keyword" {
+            return false
+        }
+    }
+    return true
+}
+
 call_arg_transfers_owned_result :: proc(e: ^Emitter, form: CST_Form, arg_index: int) -> bool {
     if e == nil ||
        form.kind != .List ||
@@ -614,6 +782,9 @@ call_arg_transfers_owned_result :: proc(e: ^Emitter, form: CST_Form, arg_index: 
         }
         if concrete, specialized := managed_proc_specialization_for_args(e, member_decl, form.items[1:]); specialized {
             member_decl = concrete
+        }
+        if !ownership_overload_accepts_known_data_args(e, member_decl, form.items[1:]) {
+            continue
         }
         applicable += 1
         if member_decl.params[param_index].ownership != .Owned {
@@ -2293,12 +2464,16 @@ infer_decoded_struct_lifetimes_form :: proc(e: ^Emitter, form: CST_Form) {
        len(form.items) >= 2 &&
        form.items[0].kind == .Symbol {
         head_name := map_name(form.items[0].text)
-        if head_name == "decode_data" ||
-           head_name == "validate_data" ||
+        if head_name == "decode_data" || head_name == "decode_data_strict" ||
+           head_name == "validate_data" || head_name == "validate_data_strict" ||
            head_name == "data_decode" ||
            head_name == "data_validate" ||
+           head_name == "data_decode_strict" ||
+           head_name == "data_validate_strict" ||
            head_name == "data.decode" ||
-           head_name == "data.validate" {
+           head_name == "data.validate" ||
+           head_name == "data.decode_strict" ||
+           head_name == "data.validate_strict" {
             if target_ty, _, ok_target := parse_type_text(form.items[1]); ok_target {
                 infer_decoded_struct_lifetime(e, target_ty)
             }

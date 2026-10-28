@@ -28,6 +28,131 @@ interprets the structure.
 In practical terms, `Data` is EDN in memory. EDN is its text representation;
 `Data` is the value a Kvist program reads, builds, and transforms.
 
+## Value Contract
+
+Data equality is structural and independent of allocation, reference sharing,
+and whether a value was quoted, constructed at runtime, or read from EDN.
+`data.equal?` and Data `=` use the same relation. Equality is reflexive,
+symmetric, and transitive.
+
+| Kind | Equality |
+| --- | --- |
+| nil | Equal to nil only. |
+| bool, int | Same kind and value. Integers are signed 64-bit values. |
+| float | Same numeric value; `-0.0` equals `0.0`; all NaNs equal one another. Infinities compare by sign. |
+| string, symbol, keyword | Same kind and exact text, without Unicode normalization. |
+| list, vector | Same kind, length, and equal elements in the same order. |
+| map | Same number of entries and equal key/value pairs, independent of entry order. |
+| set | Same members, independent of traversal order. |
+| tagged | Same tag text and equal contained value. No tag-specific interpretation is performed. |
+
+Kinds remain distinct: `1` differs from `1.0`, `(1 2)` differs from `[1 2]`,
+and `name`, `:name`, and `"name"` are three different values. NaN equality is
+a Data value rule; native floating-point comparisons keep their usual IEEE
+behavior.
+
+Every Data kind can be a map key or set member, including nil, collections,
+tagged values, and NaN. Equal values address the same map entry and count as
+one set member. For example, maps with differently ordered entries can be
+used interchangeably as keys.
+
+### Structural Hashing
+
+`data.hash` returns a deterministic `u64` for every Data kind. Equal values
+have equal hashes, including maps and sets with different traversal orders,
+all NaNs, and the two signs of zero. Hashes follow the visible value, including
+collection views, rather than its backing allocation. Collisions are possible;
+use `data.equal?` to establish equality.
+
+```clojure
+(assert (= (data.hash '{:a 1 :b 2})
+           (data.hash '{:b 2 :a 1})))
+```
+
+Hashing traverses the value without allocations, reference-count changes, or
+mutation. It takes time proportional to the visited elements and text bytes,
+including repeated occurrences of shared children. Hashes are currently
+uncached, so hashing itself adds no node fields or cached state.
+Results are reproducible across processes using the same Kvist version; the
+algorithm may change between versions, so hashes are not persistent IDs.
+
+### Ordered Map Index
+
+Newly constructed, node-backed maps with at least 32 unique entries also own
+an immutable hash index. Canonical entries still determine traversal and EDN
+output order. The index stores entry positions, resolving collisions with
+structural equality. Map lookup, presence checks, invocation, update key
+searches, and unordered map equality use it when available. Expected lookup
+cost is independent of entry count, plus hashing and comparing the key;
+collisions can still require a linear scan.
+
+Smaller maps use linear lookup. Quoted maps keep their allocation-free static
+backing and linear lookup, as do partial views of indexed maps. A view must
+never expose entries outside its visible slice. Reading a map never builds
+or mutates an index.
+
+An index adds one allocation. Slots use a power-of-two capacity at least twice
+the number of unique entries: for example, 32 entries use 64 native integer
+slots, or 512 bytes on a 64-bit target. Index metadata reuses the node's
+otherwise unused text storage, so Data values, entries, and nodes retain their
+previous sizes. Other Data kinds do not pay a node-size penalty.
+
+Changed immutable updates copy the entries and build a fresh index above the
+threshold; shrinking below it returns to linear storage. No-op updates reuse
+the original backing and index. Constructors still perform linear duplicate
+checks before indexing, so this change does not make general map construction
+linear-time. The current threshold is an implementation choice informed by
+the [map benchmarks](../benchmarks/README.md#data-map-lookup-and-index-benchmarks).
+
+### Order, Duplicates, And Updates
+
+Maps preserve insertion order for traversal and printing. Replacing an equal
+key keeps the original key and its position; adding a new key appends it.
+Deleting and then reinserting a key puts it at the end. Set traversal and
+printing follow deterministic backing order; applications should not assign
+semantic meaning to that order.
+
+Duplicate handling depends on the operation:
+
+- Quoted maps, runtime map construction, and `assoc` keep the last value for
+  an equal key, at the first key's position.
+- The EDN reader rejects duplicate map keys, including structurally equal
+  collections, two NaNs, or `-0.0` and `0.0`.
+- Quoted sets, runtime set construction, and EDN sets retain the first of
+  equal members and discard repetitions.
+- Low-level constructors named `unique` require the caller to have established
+  uniqueness already; they do not perform duplicate checks.
+
+Updates preserve the original value. A result may share unchanged children
+or reuse the complete original backing for a no-op; callers should rely on
+value semantics rather than a particular allocation. A retained nested child
+obtained by lookup can outlive its parent. Views into collection storage can
+keep that backing alive.
+
+Missing map keys and present nil values are distinct. `get` returns its
+fallback only when the key is absent; `data.lookup` reports presence explicitly.
+
+### EDN Roundtrips
+
+For values with EDN-representable symbols, keywords, and tags whose serialized
+form fits the configured reader limits,
+`data.equal? value (edn.read (edn.write value))` is true. Writing a reparsed
+value produces the same text. Floating-point output preserves the float kind,
+including integral floats, and uses `##NaN`, `##Inf`, and `##-Inf` for
+non-finite values. All non-NaN floating-point bits survive a roundtrip,
+including the sign of zero; NaN signs and payload bits are not preserved.
+
+The text is deterministic for a value's backing order. It is not a unique
+encoding of an equality class: equal maps or sets with different backing
+orders can print differently. Do not use EDN text equality as Data equality.
+
+`from-symbol`, `from-keyword`, and `tagged` are low-level text constructors,
+not EDN name validators. Callers requiring roundtrips must supply spellings
+that the reader recognizes as the intended kind: for example, `"name"` for a
+symbol, `":name"` for a keyword, and `"app/id"` for a tag. A symbol constructed
+with the text `"nil"` would read back as nil; an arbitrary string containing
+spaces is not a valid symbol spelling. Tagged literals remain inert Data.
+
 ## Clojure-Shaped Programming
 
 Code built around Data can be almost identical to Clojure. This Clojure
@@ -255,6 +380,68 @@ EDN provides a text representation of the same data model:
 This is useful for configuration, command payloads, event data, syntax trees,
 and other boundaries where retaining the original structure is valuable.
 
+### EDN Diagnostics And Reader Limits
+
+`edn.try-read` returns `[value error ok]`. On failure, `error.offset` is a
+zero-based byte offset and `error.line`/`error.column` are one-based. Columns
+count Unicode code points; a tab counts as one column. LF, CRLF, and bare CR
+are line endings, including at the end of comments.
+
+`error.excerpt` contains up to 160 bytes from the failing line, clipped at
+UTF-8 boundaries. `error.excerpt-column` identifies its first column. For a
+duplicate key, `error.related?` is true and `error.related` describes the first
+definition with the same fields. `form` contains up to 160 bytes of the key or
+invalid symbolic float when available. These strings own bounded copies of
+the source through managed Data storage: errors can be returned, copied, and
+kept after the original input or file buffer has been freed. Ordinary bindings
+receive automatic cleanup.
+
+Use `edn.format-error` for a readable message with source excerpts, carets, and
+the first definition of a duplicate key. Its returned string is caller-owned:
+
+```clojure
+(let [[value error ok] (edn.try-read source)]
+  (if ok
+    (handle value)
+    (let [message (edn.format-error error) :defer]
+      (println message))))
+```
+
+The asserting `read` and `read-file` helpers use the same formatted diagnostic.
+Default reader limits also apply to the original one-argument APIs:
+
+| `Read-Options` field | Default | Meaning |
+| --- | --- | --- |
+| `max-input-bytes` | 8,388,608 | Entire input, including whitespace and comments. |
+| `max-depth` | 128 | Maximum value depth; the root is depth 1 and each contained value adds one. Tagged payloads add depth too. |
+| `max-collection-size` | 65,536 | Forms in each list/vector/set, or key/value pairs in each map. Set repetitions count before deduplication. |
+| `max-token-bytes` | 1,048,576 | Raw bytes in an atom, string body, or tag name. String escapes count as written; surrounding string quotes and a tag's leading `#` are excluded. Symbolic floats include both `#` bytes. |
+| `allow-tags?` | true | Allow inert tagged literals. Disabling tags still permits sets and symbolic floats. |
+
+Limits are inclusive and non-negative. Zero permits no bytes, value depth,
+members, or token bytes respectively; empty collections still meet a size
+limit of zero. Negative limits return a structured error. There is no special
+unlimited sentinel.
+
+Use a `*-with` variant to set limits for a particular boundary:
+
+```clojure
+(let [options (edn.Read-Options
+                :max-input-bytes 65536
+                :max-depth 16
+                :max-collection-size 256
+                :max-token-bytes 4096
+                :allow-tags? false)
+      [value error ok] (edn.try-read-with source options)]
+  ...)
+```
+
+`read-with`, `try-read-file-with`, and `read-file-with` accept the same options
+as their final argument. Oversized input is rejected before parsing, with
+offset zero. File readers check the file size before reading, then enforce
+the input limit while reading in chunks, including when a file grows or has
+no known size. File I/O and preflight size errors have no source excerpt.
+
 ## Typed Boundaries
 
 Decode at a boundary when native code should own the resulting shape:
@@ -269,6 +456,50 @@ Decode at a boundary when native code should own the resulting shape:
 Use `data.validate` when code should keep operating on the original Data after
 checking the same native shape. Validation does not construct the native
 target.
+
+Both operations return a `data.Decode-Error` on failure. Use
+`data.format-decode-error` for a caller-owned diagnostic string:
+
+```clojure
+(let [[settings error ok] (data.decode Settings message [:settings])]
+  (if ok
+    (start settings)
+    (let [diagnostic (data.format-decode-error error) :defer]
+      (println diagnostic))))
+```
+
+A nested error reads, for example,
+`at [:settings :users 1 :age]: expected :int, got :string`. Invalid enum
+keywords name the expected enum and offending value. The formatter does not
+retain its input or change the error; its returned string owns its text.
+
+Struct fields with `:default` are optional: absence evaluates the declared
+default, while present nil is validated as nil. Fields without defaults must
+match their native shape; an unconstrained `Data` field also accepts nil from
+a missing key. Unknown map keys are ignored by these default operations. Decoding and validation
+report the first incompatible field or array element in declaration/traversal
+order. Numeric scalar fields use native casts, so applications requiring
+narrower numeric ranges should validate those domain constraints explicitly.
+
+Use `data.decode-strict` or `data.validate-strict` with the same arguments to
+reject unknown keys recursively in native struct maps. For example:
+
+```clojure
+(data.decode-strict Settings message [:settings])
+```
+
+An unknown key sets `error.unknown-key?` and appends the key to the error path:
+`at [:settings :users 1 :typo]: unknown field :typo`. Keys must match declared
+field keywords; a string with the same spelling is an unknown key. The check
+visits the map's insertion order before decoding that struct's fields. Nested
+structs and typed arrays use the same policy. Unconstrained `Data` fields keep
+their contents open, and declared defaults retain their ordinary behavior.
+
+Native strings and supported dynamic arrays are owned by a successful decoded
+result, with normal deterministic cleanup. The error path also owns its Data
+references and can outlive the input. See the
+[typed decoding guide](language.md#decoding-data-into-native-structs) for nested
+structs, enums, collections, and defaulted fields.
 
 ## Lookup shorthand
 
