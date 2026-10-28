@@ -28,6 +28,8 @@ trap 'rm -rf "$tmp_dir"' EXIT INT TERM
 runner="$cache_dir/kvist-pbt"
 kvist_bin="$cache_dir/kvist"
 edn_target=${KVIST_PBT_EDN_TARGET:-"$cache_dir/kvist-pbt-edn-target"}
+edn_reader_target=${KVIST_PBT_EDN_READER_TARGET:-"$cache_dir/kvist-pbt-edn-reader-target"}
+data_laws_target=${KVIST_PBT_DATA_LAWS_TARGET:-"$cache_dir/kvist-pbt-data-laws-target"}
 data_map_target=${KVIST_PBT_DATA_MAP_TARGET:-"$cache_dir/kvist-pbt-data-map-target"}
 data_nested_target=${KVIST_PBT_DATA_NESTED_TARGET:-"$cache_dir/kvist-pbt-data-nested-target"}
 data_sequence_target=${KVIST_PBT_DATA_SEQUENCE_TARGET:-"$cache_dir/kvist-pbt-data-sequence-target"}
@@ -76,6 +78,8 @@ build_target() {
 }
 
 if [ -z "${KVIST_PBT_EDN_TARGET:-}" ] || \
+   [ -z "${KVIST_PBT_EDN_READER_TARGET:-}" ] || \
+   [ -z "${KVIST_PBT_DATA_LAWS_TARGET:-}" ] || \
    [ -z "${KVIST_PBT_DATA_MAP_TARGET:-}" ] || \
    [ -z "${KVIST_PBT_DATA_NESTED_TARGET:-}" ] || \
    [ -z "${KVIST_PBT_DATA_SEQUENCE_TARGET:-}" ] || \
@@ -98,6 +102,16 @@ fi
 if [ -z "${KVIST_PBT_EDN_TARGET:-}" ] && \
    artifact_stale "$edn_target" "$kvist_bin" "$ROOT/src/kvist" "$ROOT/tests/pbt/targets/edn_roundtrip.kvist"; then
     build_target "$ROOT/tests/pbt/targets/edn_roundtrip.kvist" "$edn_target"
+fi
+
+if [ -z "${KVIST_PBT_EDN_READER_TARGET:-}" ] && \
+   artifact_stale "$edn_reader_target" "$kvist_bin" "$ROOT/src/kvist" "$ROOT/tests/pbt/targets/edn_reader.kvist"; then
+    build_target "$ROOT/tests/pbt/targets/edn_reader.kvist" "$edn_reader_target"
+fi
+
+if [ -z "${KVIST_PBT_DATA_LAWS_TARGET:-}" ] && \
+   artifact_stale "$data_laws_target" "$kvist_bin" "$ROOT/src/kvist" "$ROOT/tests/pbt/targets/data_laws.kvist"; then
+    build_target "$ROOT/tests/pbt/targets/data_laws.kvist" "$data_laws_target"
 fi
 
 if [ -z "${KVIST_PBT_DATA_MAP_TARGET:-}" ] && \
@@ -169,6 +183,8 @@ if artifact_stale "$runner" "$ROOT/tests/pbt" "$ROOT/src/odin/kvist" "$PBT_ROOT/
 fi
 
 KVIST_PBT_EDN_TARGET="$edn_target" \
+KVIST_PBT_EDN_READER_TARGET="$edn_reader_target" \
+KVIST_PBT_DATA_LAWS_TARGET="$data_laws_target" \
 KVIST_PBT_DATA_MAP_TARGET="$data_map_target" \
 KVIST_PBT_DATA_NESTED_TARGET="$data_nested_target" \
 KVIST_PBT_DATA_SEQUENCE_TARGET="$data_sequence_target" \

@@ -9,10 +9,12 @@ MAX_EDN_DEPTH :: 4
 
 EDN_Generation_Stats :: struct {
 	floats:          int,
+	special_floats:  int,
 	integral_floats: int,
 	strings:         int,
 	collections:     int,
 	maps:            int,
+	sets:            int,
 	tagged:          int,
 	commas:          int,
 	comments:        int,
@@ -45,9 +47,24 @@ write_generated_edn :: proc(
 			strings.write_string(builder, "false")
 		}
 	case 2:
-		fmt.sbprintf(builder, "%d", pbt.draw(t, pbt.int_range(-100_000, 100_000)))
+		if pbt.draw(t, pbt.int_range(0, 3)) == 0 {
+			edges := [?]string{"-9223372036854775808", "9223372036854775807", "0"}
+			strings.write_string(builder, edges[pbt.draw(t, pbt.int_range(0, len(edges)-1))])
+		} else {
+			fmt.sbprintf(builder, "%d", pbt.draw(t, pbt.int_range(-100_000, 100_000)))
+		}
 	case 3:
 		stats.floats += 1
+		if pbt.draw(t, pbt.boolean()) {
+			stats.special_floats += 1
+			edges := [?]string{
+				"##NaN", "##Inf", "##-Inf", "-0.0", "0.0",
+				"5e-324", "2.2250738585072014e-308", "1.7976931348623157e308",
+				"1.2345678901234567",
+			}
+			strings.write_string(builder, edges[pbt.draw(t, pbt.int_range(0, len(edges)-1))])
+			break
+		}
 		whole := pbt.draw(t, pbt.int_range(-10_000, 10_000))
 		integral := pbt.draw(t, pbt.boolean())
 		fraction := 0
@@ -72,6 +89,7 @@ write_generated_edn :: proc(
 		write_generated_edn_sequence(t, builder, depth, "[", "]", stats)
 	case 9:
 		stats.collections += 1
+		stats.sets += 1
 		write_generated_edn_sequence(t, builder, depth, "#{", "}", stats)
 	case 10:
 		stats.collections += 1

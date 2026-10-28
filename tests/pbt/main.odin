@@ -6,6 +6,7 @@ import pbt "pbt:pbt"
 
 READER_TAGS := [?]string{"reader", "native"}
 EDN_TAGS := [?]string{"edn", "runtime", "external"}
+DATA_LAWS_TAGS := [?]string{"data", "laws", "runtime", "external"}
 DATA_MAP_TAGS := [?]string{"data", "map", "stateful", "runtime", "external"}
 DATA_NESTED_TAGS := [?]string{"data", "nested", "stateful", "runtime", "external"}
 DATA_SEQUENCE_TAGS := [?]string{"data", "sequence", "stateful", "runtime", "external"}
@@ -56,6 +57,42 @@ main :: proc() {
 			property = edn_roundtrip_is_canonical,
 			description = "generated EDN values survive structural and canonical roundtrips through a compiled Kvist target",
 			tags = EDN_TAGS[:],
+		},
+		{
+			name = "EDN reader limits are inclusive",
+			property = edn_limits_are_inclusive,
+			description = "input, depth, collection, token, and tag limits match an independent boundary model",
+			tags = EDN_TAGS[:],
+		},
+		{
+			name = "EDN corruptions report exact positions",
+			property = edn_corruptions_report_exact_positions,
+			description = "corrupted generated input and duplicate structural keys report exact Unicode positions and bounded excerpts",
+			tags = EDN_TAGS[:],
+		},
+		{
+			name = "EDN arbitrary bytes fail within limits",
+			property = edn_arbitrary_bytes_fail_within_limits,
+			description = "arbitrary malformed bytes terminate within small limits with source-bounded diagnostics",
+			tags = EDN_TAGS[:],
+		},
+		{
+			name = "Data values obey structural laws",
+			property = data_values_obey_structural_laws,
+			description = "recursive reconstructions obey equality laws, structural-key substitution, set uniqueness, and immutable updates",
+			tags = DATA_LAWS_TAGS[:],
+		},
+		{
+			name = "Data f64 bit patterns survive EDN roundtrip",
+			property = data_float_bits_roundtrip,
+			description = "arbitrary f64 bit patterns roundtrip as Data, preserving all non-NaN bits and structural-key laws",
+			tags = DATA_LAWS_TAGS[:],
+		},
+		{
+			name = "Data hashes are process independent",
+			property = data_hashes_are_process_independent,
+			description = "hashes of generated values agree across independent processes and EDN normalization",
+			tags = DATA_LAWS_TAGS[:],
 		},
 		{
 			name = "Data map commands match model",
