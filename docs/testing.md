@@ -591,20 +591,23 @@ These files are in `examples/coverage/packages`. Memory tracking requires every
 test to finish with no outstanding allocations and no invalid frees. CI runs
 when the workflow is dispatched.
 
-## Compiler worker stack limitation
+## Compiler worker stack regression
 
-The full compiler suite currently requires a larger worker stack on the
-measured macOS host:
+The macro evaluator's large recursive frame previously overflowed the ordinary
+8,176 KiB stack on the measured macOS host. Builtin evaluation now uses separate
+operation handlers. All 86 macro tests pass with AddressSanitizer and four
+workers at the ordinary stack size; the full 1,021-test suite also passes with
+four workers and no stack override:
 
 ```sh
-(ulimit -s 65520; odin test tests -define:ODIN_TEST_THREADS=4)
+odin test tests -define:ODIN_TEST_THREADS=4
 ```
 
-The 1,020-test run passes with that setting. The default 8,176 KiB stack run
-fails in the macro group, even though the attributed test passes alone.
-The root cause remains open; a larger stack is a workaround. See the
-[consumer follow-up](../benchmarks/data-consumer-benchmark-2026-10-21.md#verification-and-remaining-macro-failure)
-for the observed concurrent traces and verification limits.
+Use distinct `-out:` paths if running independent Odin test processes at the
+same time, since their default output binary is shared. A binary outside the
+repository root also needs `KVIST_ROOT` set to this checkout's `src/kvist`.
+See the [follow-up measurements](../benchmarks/data-boundary-followup-2026-10-29.md)
+for the root cause, validation and consumer ownership results.
 
 ## Examples
 
