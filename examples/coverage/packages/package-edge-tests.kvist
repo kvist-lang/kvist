@@ -1023,3 +1023,19 @@
         copy (data.from-string same)]
     (t.is (not allocated?))
     (t.is (= (data.string copy) "present"))))
+
+(defn inferred-and-guard [enabled: bool, value: Data] -> bool
+  (let [allowed (and enabled (data.vector? value))]
+    (if (and allowed (data.int? (data.nth value 0))) true false)))
+
+(defn inferred-or-guard [enabled: bool, value: Data] -> bool
+  (let [allowed (or enabled (data.vector? value))]
+    (if (and allowed (data.int? (data.nth value 0))) true false)))
+
+(t.deftest inferred-boolean-locals-survive-scoped-data-conditions
+  (t.is (inferred-and-guard true [42]))
+  (t.is (not (inferred-and-guard false [])))
+  (t.is (not (inferred-and-guard true ["text"])))
+  (t.is (inferred-or-guard false [42]))
+  (t.is (not (inferred-or-guard false nil)))
+  (t.is (not (inferred-or-guard true ["text"]))))

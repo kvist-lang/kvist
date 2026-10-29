@@ -784,7 +784,7 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
             if selected != "" {
                 return selected, true
             }
-        case "==", "=", "!=", "<", "<=", ">", ">=", "not", "!":
+        case "==", "=", "!=", "<", "<=", ">", ">=", "not", "!", "and", "or":
             return "bool", true
         }
         if !kvist_package_imported(e, "data") &&

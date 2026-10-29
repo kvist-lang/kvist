@@ -591,6 +591,24 @@ These files are in `examples/coverage/packages`. Memory tracking requires every
 test to finish with no outstanding allocations and no invalid frees. CI runs
 when the workflow is dispatched.
 
+## Inferred boolean guards in scoped conditions
+
+`and` and `or` produce `bool`, including when their result is bound without a
+type annotation. A later condition with owned Data temporaries uses a generated
+procedure scope for cleanup and must capture that boolean local:
+
+```clojure
+(defn accepts [enabled: bool, value: Data] -> bool
+  (let [allowed (and enabled (data.vector? value))]
+    (if (and allowed (data.int? (data.nth value 0))) true false)))
+```
+
+The compiler previously omitted `allowed` from that scope's parameters, causing
+an undeclared-name error in generated Odin. Type inference now records the
+boolean result. Compiler regressions cover both operators; tracked runtime
+cases check accepted and rejected values, short-circuiting before an invalid
+lookup, and cleanup of the temporary Data result.
+
 ## Compiler worker stack regression
 
 The macro evaluator's large recursive frame previously overflowed the ordinary
