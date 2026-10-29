@@ -69,3 +69,19 @@ multi_results_do_not_hide_borrowed_native_storage :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+data_construction_cleans_native_text_in_returned_branches :: proc(t: ^testing.T) {
+    source := `(package main)
+(import data "kvist:data")
+(import s "core:strings")
+(defn key [keyword?: bool] -> Data
+  (cond
+    keyword? (data.from-keyword (s.concatenate ([]string [":" "name"])))
+    :else (data.from-string (s.concatenate ([]string ["first" "last"])))))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    testing.expect_value(t, ok, true)
+    if !ok { defer delete(err.message); testing.expect_value(t, err.message, ""); return }
+    testing.expect_value(t, strings.count(output, "defer delete(kvist_thread_"), 2)
+}

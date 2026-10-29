@@ -1975,13 +1975,23 @@ emit_data_decode_aliases :: proc(e: ^Emitter, features: Emitter_Features) {
     if !features.data_decode {
         return
     }
+    data_dir, data_found := resolve_kvist_source_package_from_installed(e.current_source_path, "data")
+    defer delete(data_dir)
+    data_path := ""
+    if data_found {
+        data_path, _ = os.join_path({data_dir, "data.kvist"}, context.allocator)
+    }
+    defer delete(data_path)
     selected := ""
     for decl in e.decls {
         if decl.kind != .Struct {
             continue
         }
         name := decl.struct_decl.name
-        if name != "data__Decode_Error" && !strings.has_suffix(name, "__data__Decode_Error") {
+        // A shared source package can first be imported under any alias,
+        // including kdata. Identify its support type by origin, not alias.
+        if !strings.has_suffix(name, "__Decode_Error") ||
+           data_path == "" || decl.source_path != data_path {
             continue
         }
         if selected == "" || len(name) < len(selected) {

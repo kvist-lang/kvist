@@ -955,3 +955,63 @@
 (t.deftest consuming-data-overload-moves-owned-local
   (let [value (data.from-string "owned")]
     (t.is (handoff-overloaded-input value))))
+
+;; Named native results retain separate cleanup ownership through aggregates.
+(defstruct Native-Parts [items: [dynamic]int, table: map[string]int])
+(defn allocate-parts [] -> [items: [dynamic]int, table: map[string]int]
+  (let [out-items (make [dynamic]int) out-table (make (map string int))]
+    (append (addr out-items) 7)
+    (set! out-table["name"] 9)
+    (return out-items out-table)))
+(defn construct-parts [] -> Native-Parts
+  (let [[items table] (allocate-parts)]
+    (Native-Parts :items items :table table)))
+(t.deftest owns-each-result-field
+  (let [parts (construct-parts)]
+    (t.is (= parts.items[0] 7))
+    (t.is (= parts.table["name"] 9))))
+(defstruct Native-Views [owned: map[string]int, borrowed: map[string]int])
+(defn allocate-and-borrow [source: ^map[string]int] -> [owned: map[string]int, view: map[string]int]
+  (let [fresh (make (map string int))]
+    (set! fresh["own"] 1)
+    (return fresh source^)))
+(defn construct-views [source: ^map[string]int] -> Native-Views
+  (let [[owned borrowed] (allocate-and-borrow source)]
+    (Native-Views :owned owned :borrowed borrowed)))
+(t.deftest borrowed-sibling-stays-borrowed
+  (let [source (make (map string int)) :defer]
+    (set! source["source"] 3)
+    (let [views (construct-views (addr source))]
+      (t.is (= views.owned["own"] 1))
+      (t.is (= views.borrowed["source"] 3)))))
+(defstruct Native-View [table: map[string]int])
+(defn reassign-view [source: ^map[string]int] -> [view: map[string]int, ok: bool]
+  (let [out (make (map string int))]
+    (set! out["old"] 1)
+    (delete out)
+    (set! out source^)
+    (return out true)))
+(defn construct-view [source: ^map[string]int] -> Native-View
+  (let [[view ok] (reassign-view source)]
+    (Native-View :table view)))
+(t.deftest reassignment-does-not-claim-ownership
+  (let [source (make (map string int)) :defer]
+    (set! source["source"] 3)
+    (let [view (construct-view (addr source))]
+      (t.is (= view.table["source"] 3)))))
+(defn replace-native-map! [target: ^map[string]int, source: ^map[string]int]
+  (delete target^)
+  (set! target^ source^))
+(defn pointer-view [source: ^map[string]int] -> [view: map[string]int, ok: bool]
+  (let [out (make (map string int))]
+    (set! out["old"] 1)
+    (replace-native-map! (addr out) source)
+    (return out true)))
+(defn construct-pointer-view [source: ^map[string]int] -> Native-View
+  (let [[view ok] (pointer-view source)]
+    (Native-View :table view)))
+(t.deftest pointer-replacement-does-not-claim-ownership
+  (let [source (make (map string int)) :defer]
+    (set! source["source"] 3)
+    (let [view (construct-pointer-view (addr source))]
+      (t.is (= view.table["source"] 3)))))

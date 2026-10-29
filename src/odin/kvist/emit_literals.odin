@@ -1235,9 +1235,25 @@ imported_interop_call_matches :: proc(e: ^Emitter, head_name, path, member: stri
         return false
     }
     alias, call_member, ok_parts := imported_interop_call_parts(head_name)
-    if !ok_parts || call_member != member {
+    if !ok_parts {
         return false
     }
+    // Analysis also sees source spellings before expression emission maps
+    // hyphens to Odin underscores. Match the same import contract in both.
+    mapped_alias, mapped_member: string
+    defer {
+        delete(mapped_alias)
+        delete(mapped_member)
+    }
+    if strings.contains(alias, "-") {
+        mapped_alias = map_name(alias)
+        alias = mapped_alias
+    }
+    if strings.contains(call_member, "-") {
+        mapped_member = map_name(call_member)
+        call_member = mapped_member
+    }
+    if call_member != member { return false }
     for decl in e.decls {
         if import_decl_alias_matches(decl, alias) && import_decl_path_matches(decl, path) {
             return true

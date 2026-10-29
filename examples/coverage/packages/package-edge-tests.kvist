@@ -8,6 +8,7 @@
 (import mem "core:mem")
 (import os "core:os")
 (import strings "core:strings")
+(import native-strings "core:strings")
 (import map "kvist:map")
 (import set "kvist:set")
 (import str "kvist:str")
@@ -995,3 +996,30 @@
     (t.is (not ok))
     (t.is error.unknown-key?)
     (t.is (data.equal? error.path ["name"]))))
+
+(t.deftest concatenated-native-text-is-cleaned-after-data-copy
+  (let [key (data.from-keyword (strings.concatenate ([]string [":" "field"])))
+        text (data.from-string (strings.concatenate ([]string ["a" "b"])))]
+    (t.is (= (data.keyword key) ":field"))
+    (t.is (= (data.string text) "ab"))))
+
+(defn concatenated-data-key [keyword?: bool] -> Data
+  (cond
+    keyword? (data.from-keyword (strings.concatenate ([]string [":" "name"])))
+    :else (data.from-string (strings.concatenate ([]string ["first" "last"])))))
+
+(t.deftest returned-data-cleans-concatenated-native-text
+  (let [key (concatenated-data-key true)
+        text (concatenated-data-key false)]
+    (t.is (= (data.keyword key) ":name"))
+    (t.is (= (data.string text) "firstlast"))))
+
+(defn aliased-native-replace [source: string] -> [text: string, allocated?: bool]
+  (native-strings.replace source "missing" "unused" -1))
+
+(t.deftest conditional-native-text-retains-its-borrowed-input
+  (let [source (fmt.aprintf "present") :defer
+        [same allocated?] (aliased-native-replace source)
+        copy (data.from-string same)]
+    (t.is (not allocated?))
+    (t.is (= (data.string copy) "present"))))

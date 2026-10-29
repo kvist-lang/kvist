@@ -646,6 +646,7 @@ owned_import_alloc_call_head :: proc(e: ^Emitter, text: string, kind: Owned_Allo
                text == "fmt/aprintf" ||
                imported_interop_call_matches(e, text, "core:fmt", "aprintf") ||
                imported_interop_call_matches(e, text, "core:strings", "clone") ||
+               imported_interop_call_matches(e, text, "core:strings", "concatenate") ||
                imported_interop_call_matches(e, text, "core:strings", "to_lower") ||
                imported_interop_call_matches(e, text, "core:strings", "to_upper") ||
                imported_interop_call_matches(e, text, "core:strings", "replace")
