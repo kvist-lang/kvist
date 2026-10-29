@@ -269,3 +269,7 @@ strictly decodes actual Vev return maps into native contacts and checks an
 unknown-field path. It is separate from the original eight profiled workloads.
 The exported benchmark executable accepts `typed-contact allocations 1 0`
 to check that boundary's native allocation lifecycle too.
+
+The [public-client acceptance report](data-client-acceptance-2026-10-29.md)
+records the decoder and native return/ABI fixes, current allocation checks,
+and broader Vev unit/memory failures, including a reduced nested ownership bug.

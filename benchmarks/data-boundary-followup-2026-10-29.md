@@ -5,6 +5,10 @@ The goals are to remove measured native allocation growth, resolve the macro
 failure with ordinary worker stacks, and exercise strict decoding on a real
 Vev return-map boundary. Changes are local to Kvist and its sibling Vev repo.
 
+The subsequent [public-client acceptance](data-client-acceptance-2026-10-29.md)
+resolves the decoder compile blocker, fixes native return/ABI ownership, and
+records broader Vev checks that remain red.
+
 ## Sources and method
 
 - Kvist: `bb423fe7` plus `bc63198a` (macro stack) and `026fa265`
@@ -196,7 +200,7 @@ cleanup deletes it again. The narrow workaround in `with-datoms` and
 Kvist and allocates no buffer. General inference across borrowing/consuming
 native parameters remains open; it is not solved by this follow-up.
 
-A broader public Vev client test currently fails at native compilation in
+A broader public Vev client test initially failed at native compilation in
 `clients/kvist/vev.kvist:900`: the nested `report-tx` condition references local
 `report-ok`, but generated Odin reports `Undeclared name: report_ok`. The
 same source fails with both the pre-follow-up compiler and the compiler used
@@ -206,8 +210,9 @@ here. The reproduction is:
 kvist test ../vev/src/vev_tests/kvist_report_value_boundary_test.kvist --track-memory
 ```
 
-No source workaround was added for that issue, and the whole Vev release gate
-is not claimed as passing. The [Vev follow-up](../../vev/docs/data-boundary-cleanup-2026-10-29.md)
+No source workaround was added for that issue; Kvist `84a70e47` subsequently
+fixed it. The whole Vev release gate remains red; see the acceptance report
+above. The [Vev follow-up](../../vev/docs/data-boundary-cleanup-2026-10-29.md)
 records its source changes and these validation limits.
 
 ## Reproduction and next work
