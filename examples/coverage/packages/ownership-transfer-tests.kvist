@@ -1015,3 +1015,33 @@
     (set! source["source"] 3)
     (let [view (construct-pointer-view (addr source))]
       (t.is (= view.table["source"] 3)))))
+
+;; Explicit tuple returns move the fields owned on the successful path.
+(defstruct Guarded-Native-Stream [items: [dynamic]int, ready: bool])
+(defn load-guarded-native-stream! [stream: ^Guarded-Native-Stream, valid: bool] -> bool
+  (set! stream^.ready valid) valid)
+(defn prepare-guarded-native-stream [valid: bool] -> [result: Guarded-Native-Stream, ok: bool]
+  (let [stream (Guarded-Native-Stream :items ([dynamic]int [7]))
+        loaded (load-guarded-native-stream! (addr stream) valid)]
+    (if loaded
+      (return stream true)
+      (do (delete stream.items) (return (Guarded-Native-Stream) false)))))
+(t.deftest tuple-return-transfers-active-native-fields
+  (let [[stream ok] (prepare-guarded-native-stream true)]
+    (t.is ok)
+    (t.is (= stream.items[0] 7))
+    (delete stream.items))
+  (let [[stream ok] (prepare-guarded-native-stream false)] (t.is (not ok))))
+
+(defn forwarded-native-pair [source: Guarded-Native-Stream] -> [result: Guarded-Native-Stream, ok: bool]
+  (discard source)
+  (return (Guarded-Native-Stream :items ([dynamic]int [7])) true))
+(defn prepare-forwarded-native-pair [] -> [result: Guarded-Native-Stream, ok: bool]
+  (let [[scratch initial-ok] (forwarded-native-pair (Guarded-Native-Stream))]
+    (when (not initial-ok) (return scratch false))
+    (return (forwarded-native-pair scratch))))
+(t.deftest forwarded-tuple-return-keeps-results-during-local-cleanup
+  (let [[result ok] (prepare-forwarded-native-pair)]
+    (t.is ok)
+    (t.is (= result.items[0] 7))
+    (delete result.items)))

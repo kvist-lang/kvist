@@ -1836,6 +1836,7 @@ ownership_ir_add_aggregate_return_events :: proc(
     root_name: string,
     block: int,
     span: Span,
+    explicit_return := false,
 ) {
     owner_group, found := ownership_ir_lookup_owner_group(
         lowering,
@@ -1845,8 +1846,11 @@ ownership_ir_add_aggregate_return_events :: proc(
         return
     }
     for place in lowering.result.places {
+        // An explicit return moves the fields still owned on this CFG path,
+        // even when pointer mutation or cleanup on a sibling path prevents a
+        // whole-body proof that the aggregate always returns ownership.
         if place.projection.owner_group != owner_group ||
-           !place.aggregate_return_transfers_owner {
+           (!explicit_return && !place.aggregate_return_transfers_owner) {
             continue
         }
         _ = ownership_ir_add_event(
@@ -3840,6 +3844,7 @@ ownership_ir_lower_form :: proc(
                 item.text,
                 block,
                 item.span,
+                explicit_return = true,
             )
             if place, found := ownership_ir_lookup_name(lowering, item.text); found {
                 _ = ownership_ir_add_event(

@@ -14,6 +14,54 @@ aggregate_handoff_proc_body :: proc(output, name: string) -> string {
 }
 
 @(test)
+explicit_tuple_return_moves_live_aggregate_fields_after_pointer_use :: proc(t: ^testing.T) {
+    source := `(package main)
+(defstruct Stream [items: [dynamic]int, ready: bool])
+(defn load! [stream: ^Stream, valid: bool] -> bool
+  (set! stream^.ready valid) valid)
+(defn prepare [valid: bool] -> [result: Stream, ok: bool]
+  (let [stream (Stream :items ([dynamic]int [7]))
+        loaded (load! (addr stream) valid)]
+    (if loaded
+      (return stream true)
+      (do (delete stream.items) (return (Stream) false)))))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok { defer delete(err.message); testing.expect_value(t, err.message, ""); return }
+    defer delete(output)
+    body := aggregate_handoff_proc_body(output, "prepare")
+    testing.expect_value(t, strings.contains(body, "return stream, true"), true)
+    // Only the explicit cleanup on the failure branch may delete this field.
+    testing.expect_value(t, strings.count(body, "delete(stream.items)"), 1)
+}
+
+@(test)
+forwarded_multi_result_return_materializes_each_slot_before_cleanup :: proc(t: ^testing.T) {
+    source := `(package main)
+(defstruct Scratch [items: [dynamic]int])
+(defn pair [source: Scratch] -> [result: Scratch, ok: bool]
+  (discard source)
+  (return (Scratch :items ([dynamic]int [7])) true))
+(defn forward [] -> [result: Scratch, ok: bool]
+  (let [[scratch initial-ok] (pair (Scratch))]
+    (when (not initial-ok) (return scratch false))
+    (return (pair scratch))))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok { defer delete(err.message); testing.expect_value(t, err.message, ""); return }
+    defer delete(output)
+    body := aggregate_handoff_proc_body(output, "forward")
+    call := strings.last_index(body, " := pair(")
+    cleanup := strings.index(body, "delete(scratch.items)")
+    return_stmt := strings.last_index(body, "return ")
+    testing.expect(t, call >= 0 && cleanup > call && return_stmt > cleanup, body)
+    if call >= 0 && return_stmt >= 0 {
+        testing.expect_value(t, strings.contains(body[:call], ", kvist_thread_"), true)
+        testing.expect_value(t, strings.contains(body[return_stmt:], ", kvist_thread_"), true)
+    }
+}
+
+@(test)
 native_aggregate_result_helper_transfers_projected_fields :: proc(t: ^testing.T) {
     source := `(package app)
 (defstruct Projection [values: [dynamic]int])

@@ -96,6 +96,18 @@ emit_return_expr_with_ownership_cleanup :: proc(
 
     // Preserve source evaluation order and keep the returned value alive
     // while cleanup runs on the remaining owners.
+    if returns.kind == .Named && len(returns.named) > 1 {
+        // One call expression can forward several results. Materialize all
+        // slots before cleanup rather than assigning the tuple to one local.
+        temps: [dynamic]string
+        defer delete(temps)
+        for _ in returns.named { append(&temps, thread_temp_name(e)) }
+        names := strings.join(temps[:], ", ", context.temp_allocator)
+        emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", names), value, value_form.span)
+        ownership_ir_emit_active_edge_cleanups(e, exit_span, .Return)
+        emit_line_mapped(e, fmt.tprintf("return %s", names), value_form.span)
+        return
+    }
     temp := thread_temp_name(e)
     if returns.kind == .Single {
         emit_prefixed_expr_mapped(

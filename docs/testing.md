@@ -609,12 +609,39 @@ boolean result. Compiler regressions cover both operators; tracked runtime
 cases check accepted and rejected values, short-circuiting before an invalid
 lookup, and cleanup of the temporary Data result.
 
+## Explicit native aggregate returns
+
+A returned native aggregate moves the fields still owned on that return's
+control-flow path. Pointer use before the return, or explicit cleanup on a
+different branch, must not cause those fields to be deleted before returning:
+
+```clojure
+(defn prepare [valid: bool] -> [result: Stream, ok: bool]
+  (let [stream (Stream :items ([dynamic]int [7]))
+        loaded (load! (addr stream) valid)]
+    (if loaded
+      (return stream true)
+      (do (delete stream.items) (return (Stream) false)))))
+```
+
+Previously a whole-body transfer proof failed for this pattern, and the
+successful return freed the buffer before its recipient could use it. Explicit
+returns now record moves for the active field owners in the ownership CFG.
+Compiler and tracked runtime regressions cover both branches. This does not
+infer a consuming contract for an opaque foreign helper or prove ownership
+through arbitrary conditional DB builders.
+
+A single return expression may itself produce several values. If local
+cleanup remains, the emitter materializes each result slot, runs that cleanup,
+and forwards all slots. A regression covers a native aggregate returned early
+on one path and copied by a multi-result helper on the other path.
+
 ## Compiler worker stack regression
 
 The macro evaluator's large recursive frame previously overflowed the ordinary
 8,176 KiB stack on the measured macOS host. Builtin evaluation now uses separate
 operation handlers. All 86 macro tests pass with AddressSanitizer and four
-workers at the ordinary stack size; the full 1,021-test suite also passes with
+workers at the ordinary stack size; the full 1,024-test suite also passes with
 four workers and no stack override:
 
 ```sh
