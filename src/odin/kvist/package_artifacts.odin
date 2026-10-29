@@ -19,7 +19,7 @@ IR_Package_Group :: struct {
     cache_hit:   bool,
 }
 
-PACKAGE_ARTIFACT_CACHE_VERSION :: 5
+PACKAGE_ARTIFACT_CACHE_VERSION :: 6
 
 Cached_IR_Package_Group :: struct {
     version: int,
@@ -137,6 +137,11 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
                     hash,
                     fmt.tprintf("owned-field:%d", field_index),
                 )
+            }
+            for leaf in ownership_contract.owned_result_leaf_fields {
+                hash = package_artifact_hash_text(hash, "owned-leaf")
+                hash = package_artifact_hash_text(hash, leaf.name)
+                hash = package_artifact_hash_text(hash, leaf.ty)
             }
             for param in proc_decl.params {
                 hash = package_artifact_hash_param(hash, param)

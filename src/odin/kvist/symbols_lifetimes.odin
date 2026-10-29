@@ -33,6 +33,13 @@ procedure_ownership_contract_detail :: proc(
         fmt.sbprintf(&builder, "result-field-owned=%d", field_index)
         first = false
     }
+    for leaf in contract.owned_result_leaf_fields {
+        // A direct leaf is already represented by result-field-owned.
+        if !strings.contains(leaf.name, ".") { continue }
+        if !first { strings.write_byte(&builder, ';') }
+        fmt.sbprintf(&builder, "result-leaf-owned=%s", leaf.name)
+        first = false
+    }
     if contract.result_fields_uncertain {
         if !first {
             strings.write_byte(&builder, ';')
@@ -118,7 +125,15 @@ lifetimes_write_proc :: proc(
         }
     }
 
-    if len(contract.owned_result_fields) > 0 {
+    if len(contract.owned_result_leaf_fields) > 0 {
+        for leaf in contract.owned_result_leaf_fields {
+            fmt.sbprintf(
+                builder,
+                "  result field %s: owned; ownership transfers to the caller and automatic scoped cleanup is available\n",
+                leaf.name,
+            )
+        }
+    } else if len(contract.owned_result_fields) > 0 {
         return_struct, ok_struct := proc_single_struct_return(e, decl)
         for field_index in contract.owned_result_fields {
             if ok_struct && field_index >= 0 &&

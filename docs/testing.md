@@ -396,6 +396,30 @@ change declaration facts. Each query has its own temporary allocation scope
 after emitter indexes are initialized; intermediate parsing and lookup
 allocations are reclaimed without retaining them until compilation finishes.
 
+Native result ownership records precise leaf paths. For a `Page` containing a
+`Result` with borrowed `error: string` and owned `rows: [dynamic]int`, caller
+cleanup deletes `page.result.rows` and leaves `page.result.error` borrowed.
+Wrapping the result in additional structs, forwarding it through helpers, or
+using a partial destructor preserves that distinction. Symbol output includes
+`result-leaf-owned=result.rows`; package interface fingerprints include the
+leaf paths and types so dependent cached code is invalidated when they change.
+
+Returning an adopting helper call first evaluates its result, then disables
+the former local owner's cleanup. This also covers nested native constructors
+and complete slice views (`(slice buffer 0)`). Interior slices do not inherit
+the allocation's deletion duty. The tracked transfer suite exercises live
+buffers, borrowed literals and caller-owned text, explicit failure cleanup,
+and both direct and nested helper returns.
+
+Conditional native factories with several results can still need an explicit
+descriptor handoff. Vev's stream factory adopts its datom buffer on success
+and destroys it on failure, but inference does not prove that combination
+through the aggregate alias. Its caller clears the old dynamic-array
+descriptor after the factory call. Without that handoff the local deferred
+cleanup frees the returned stream's buffer; a heap-backed AddressSanitizer
+reproduction detects a use-after-free. This is an inference limitation, not
+a missing collection API; the workaround stays in Kvist.
+
 Finally, `(set! holder^.projection projection)` transfers native container
 fields into the holder. Previously only a root ownership place was moved;
 field-only owners remained scheduled for cleanup. Assignment now transfers

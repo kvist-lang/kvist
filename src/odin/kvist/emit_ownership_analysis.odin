@@ -685,6 +685,82 @@ form_transfers_owned_args :: proc(form: CST_Form) -> bool {
     return false
 }
 
+// Follow only values carried by a result, rather than treating every nested
+// argument as escaping. Bound procedure recursion, including wrapper cycles.
+native_result_carries_name :: proc(e: ^Emitter, form: CST_Form, name: string, depth := 0) -> bool {
+    if depth > 24 || !form_mentions_binding_name(form, name) { return false }
+    if form.kind == .Symbol {
+        mapped := map_name(form.text)
+        defer delete(mapped)
+        return mapped == name
+    }
+    head, known := form_head_symbol_text(form)
+    if !known { return false }
+    switch head {
+    case "slice", "odin-slice":
+        // A complete view preserves the allocation's base address. A view
+        // starting inside the allocation cannot inherit its deletion duty.
+        return (len(form.items) == 2 ||
+                (len(form.items) == 3 && form.items[2].kind == .Number && form.items[2].text == "0")) &&
+            native_result_carries_name(e, form.items[1], name, depth+1)
+    case "return", "do", "block":
+        return len(form.items) > 1 && native_result_carries_name(e, form.items[len(form.items)-1], name, depth+1)
+    case "if":
+        return len(form.items) == 4 &&
+            native_result_carries_name(e, form.items[2], name, depth+1) &&
+            native_result_carries_name(e, form.items[3], name, depth+1)
+    case "let":
+        if len(form.items) < 3 { return false }
+        bindings, _, parsed := parse_let_bindings(form.items[1])
+        if !parsed { return false }
+        defer delete(bindings)
+        names := make([dynamic]string)
+        append(&names, strings.clone(name))
+        defer { for local in names { delete(local) }; delete(names) }
+        for binding in bindings {
+            carries := false
+            for local in names {
+                if native_result_carries_name(e, binding.value, local, depth+1) { carries = true; break }
+            }
+            for index := len(names)-1; index >= 0; index -= 1 {
+                if binding_declares_mapped_name(binding, names[index]) {
+                    delete(names[index]); ordered_remove(&names, index)
+                }
+            }
+            if carries && !binding.is_destructure && !binding.is_result_binding {
+                append(&names, strings.clone(binding.name))
+            }
+        }
+        for local in names {
+            if native_result_carries_name(e, form.items[len(form.items)-1], local, depth+1) { return true }
+        }
+        return false
+    }
+    constructor := form_is_struct_or_union_constructor(e, form)
+    _, called, resolved := resolve_proc_call_decl(e, head)
+    args := form.items[1:]
+    named_start := first_keyword_arg_tail_start(args)
+    for arg, index in args {
+        // Prove that this argument carries the source before traversing its
+        // callee. Most arguments do not; exploring them grows exponentially
+        // through large wrapper graphs.
+        if !native_result_carries_name(e, arg, name, depth+1) { continue }
+        if constructor {
+            field, found := ownership_ir_struct_field_for_call_arg(e, form, index+1)
+            if !found || type_text_has_data_lifecycle(e, field.ty) { continue }
+            _, nested_struct := find_struct_decl(e, field.ty)
+            if !nested_struct && !ownership_type_has_destructor(e, field.ty) { continue }
+        } else {
+            if !resolved || called == nil || len(called.body) == 0 { continue }
+            parameter, found := ownership_ir_call_parameter_index(called, args, named_start, index)
+            if !found || type_text_has_data_lifecycle(e, called.params[parameter].ty) { continue }
+            if !native_result_carries_name(e, called.body[len(called.body)-1], called.params[parameter].name, depth+1) { continue }
+        }
+        return true
+    }
+    return false
+}
+
 proc_decl_transfers_param_in_result :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, param_index: int) -> bool {
     if proc_decl == nil ||
        param_index < 0 ||
@@ -700,7 +776,13 @@ proc_decl_transfers_param_in_result :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, 
     }
     name := map_name(proc_decl.params[param_index].name)
     defer delete(name)
-    return form_transfers_owned_name(e, proc_decl.body[len(proc_decl.body)-1], name, true)
+    final := proc_decl.body[len(proc_decl.body)-1]
+    if form_transfers_owned_name(e, final, name, true) { return true }
+    // Refine container adoption through wrappers. Borrowed text and native
+    // aggregate siblings retain their existing parameter contracts.
+    ty := proc_decl.params[param_index].ty
+    return (type_text_is_dynamic_array(ty) || type_text_is_slice(ty) || type_text_is_map(ty)) &&
+           native_result_carries_name(e, final, name)
 }
 
 call_arg_targets_owned_param :: proc(e: ^Emitter, form: CST_Form, arg_index: int) -> bool {
@@ -2423,6 +2505,14 @@ infer_proc_lifetime_facts :: proc(e: ^Emitter) {
                     param.ownership = .Owned
                     changed = true
                 }
+            }
+            leaves := infer_proc_native_result_leaves(e, proc_decl)
+            if !ownership_ir_struct_fields_match(leaves[:], proc_decl.owned_result_leaf_fields[:]) {
+                delete_struct_field_slice(&proc_decl.owned_result_leaf_fields)
+                proc_decl.owned_result_leaf_fields = leaves
+                changed = true
+            } else {
+                delete_struct_field_slice(&leaves)
             }
         }
         if !changed {

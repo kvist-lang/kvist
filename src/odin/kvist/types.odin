@@ -188,6 +188,8 @@ Proc_Decl :: struct {
     borrows_result:    bool,
     owned_result_uncertain: bool,
     owned_result_fields: [dynamic]int,
+    // Precise native leaf paths; a partially owned child does not own siblings.
+    owned_result_leaf_fields: [dynamic]Struct_Field,
     owned_result_fields_uncertain: bool,
     prefix_directives: [dynamic]string,
     suffix_directives: [dynamic]string,

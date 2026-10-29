@@ -184,3 +184,58 @@ aggregate_constructor_preserves_nested_consumption_diagnostics :: proc(t: ^testi
     }
     testing.expect_value(t, found, true)
 }
+
+@(test)
+nested_partial_results_only_clean_owned_leaves :: proc(t: ^testing.T) {
+    source := `(package main)
+(defstruct Result [error: string, rows: [dynamic]int])
+(defstruct Page [result: Result])
+(defn result-error [error: string] -> Result
+  (Result :error error :rows ([dynamic]int [7])))
+(defn page-error [error: string] -> Page (Page :result (result-error error)))
+(defn use []
+  (let [page (page-error "literal")] (println page.result.rows[0])))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok { defer delete(err.message); testing.expect_value(t, err.message, ""); return }
+    defer delete(output)
+    body := aggregate_handoff_proc_body(output, "use")
+    testing.expect_value(t, strings.contains(body, "delete(page.result.rows)"), true)
+    testing.expect_value(t, strings.contains(body, "delete(page.result.error)"), false)
+    detail, detail_err, detail_ok := kvist.symbols_source(source)
+    testing.expect_value(t, detail_ok, true)
+    if !detail_ok { defer delete(detail_err.message); return }
+    defer delete(detail)
+    testing.expect_value(t, strings.contains(detail, "result-leaf-owned=result.rows"), true)
+    testing.expect_value(t, strings.contains(detail, "result-leaf-owned=result.error"), false)
+}
+
+@(test)
+returned_native_adoption_disarms_scheduled_source_cleanup :: proc(t: ^testing.T) {
+    source := `(package main)
+(defstruct Box [items: []int])
+(defstruct Page [box: Box])
+(defn adopt [items: []int] -> Box (Box :items items))
+(defn finish [items: [dynamic]int] -> Page
+  (let [marker 0] (Page :box (adopt (slice items 0)))))
+(defn dispose [items: [dynamic]int] (delete items))
+(defn add! [items: ^[dynamic]int] (append items 7))
+(defn stream [] -> [index: int, ok: bool, error: string] (return 0 true ""))
+(defn prepare [valid: bool] -> Page
+  (let [items (make [dynamic]int) [index ok error] (stream)]
+    (when (not ok) (return (Page)))
+    (while (< index 1)
+      (when (not valid) (dispose items) (return (Page)))
+      (add! (addr items))
+      (inc! index))
+    (finish items)))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok { defer delete(err.message); testing.expect_value(t, err.message, ""); return }
+    defer delete(output)
+    body := aggregate_handoff_proc_body(output, "prepare")
+    call := strings.index(body, " = finish(items)")
+    moved := strings.last_index(body, " = false")
+    returned := strings.last_index(body, "return ")
+    testing.expect(t, call >= 0 && moved > call && returned > moved, body)
+}

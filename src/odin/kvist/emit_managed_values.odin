@@ -868,6 +868,30 @@ managed_owner_flag_name :: proc(e: ^Emitter) -> string {
     return fmt.tprintf("kvist_owner_%d", e.owner_counter)
 }
 
+// A default native parameter may be adopted by a returned aggregate without
+// being globally consuming. At a return boundary its active transfer must
+// disarm scheduled local cleanup, after evaluating the returned value.
+returned_call_owner_flags_collect :: proc(e: ^Emitter, root, form: CST_Form, flags: ^[dynamic]string, depth := 0) {
+    if depth > 24 { return }
+    if form.kind == .Symbol {
+        name := map_name(form.text)
+        defer delete(name)
+        flag, active := lookup_managed_local_owner(e, name)
+        if !active { flag, active = ownership_ir_active_event_owner_flag(e, name, form.span, .Transfer) }
+        if active && !string_slice_contains_name(flags[:], flag) && native_result_carries_name(e, root, name) {
+            append(flags, flag)
+        }
+        return
+    }
+    if form.kind != .List || len(form.items) == 0 { return }
+    for arg in form.items[1:] { returned_call_owner_flags_collect(e, root, arg, flags, depth+1) }
+}
+
+returned_call_owner_flags :: proc(e: ^Emitter, form: CST_Form) -> (flags: [dynamic]string) {
+    if form.kind == .List { returned_call_owner_flags_collect(e, form, form, &flags) }
+    return
+}
+
 managed_dynamic_array_assignment_text :: proc(
     e: ^Emitter,
     ty, place, value: string,

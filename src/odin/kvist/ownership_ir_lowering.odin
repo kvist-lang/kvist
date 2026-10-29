@@ -1461,21 +1461,7 @@ proc_call_owned_result_fields :: proc(
     if len(proc_decl.owned_result_fields) == 0 {
         return fields
     }
-    return_struct, ok_struct := proc_single_struct_return(e, proc_decl)
-    if !ok_struct {
-        return fields
-    }
-    for field_index in proc_decl.owned_result_fields {
-        if field_index >= 0 && field_index < len(return_struct.fields) {
-            ownership_ir_append_owned_leaf_fields(
-                e,
-                return_struct.fields[field_index],
-                "",
-                &fields,
-            )
-        }
-    }
-    return fields
+    return clone_struct_field_slice(proc_decl.owned_result_leaf_fields[:])
 }
 
 proc_call_owned_result_fields_at :: proc(
@@ -1533,28 +1519,7 @@ proc_call_owned_result_fields_at :: proc(
     if !ok_struct {
         return fields
     }
-    owned_fields, known, uncertain :=
-        proc_decl_infer_owned_result_fields_at(
-            e,
-            proc_decl,
-            result_index,
-            result_count,
-        )
-    defer delete(owned_fields)
-    if !known || uncertain {
-        return fields
-    }
-    for field_index in owned_fields {
-        if field_index >= 0 && field_index < len(return_struct.fields) {
-            ownership_ir_append_owned_leaf_fields(
-                e,
-                return_struct.fields[field_index],
-                "",
-                &fields,
-            )
-        }
-    }
-    return fields
+    return infer_proc_native_result_leaves(e, proc_decl, result_index, result_count)
 }
 
 proc_call_owned_union_result_variant_at :: proc(

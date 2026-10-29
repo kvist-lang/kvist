@@ -1045,3 +1045,81 @@
     (t.is ok)
     (t.is (= result.items[0] 7))
     (delete result.items)))
+
+(defstruct Mixed-Leaf-Result [error: string, rows: [dynamic]int])
+(defstruct Mixed-Leaf-Page [result: Mixed-Leaf-Result])
+(defstruct Mixed-Leaf-Envelope [page: Mixed-Leaf-Page])
+(defn mixed-leaf-result [error: string] -> Mixed-Leaf-Result
+  (Mixed-Leaf-Result :error error :rows ([dynamic]int [7])))
+(defn mixed-leaf-page [error: string] -> Mixed-Leaf-Page
+  (let [page (Mixed-Leaf-Page :result (mixed-leaf-result error))
+        alias page]
+    alias))
+(defn mixed-leaf-envelope [error: string] -> Mixed-Leaf-Envelope
+  (Mixed-Leaf-Envelope :page (mixed-leaf-page error)))
+(defn dispose-mixed-leaf-rows [page: Mixed-Leaf-Page]
+  (delete page.result.rows))
+(t.deftest nested-native-leaves-preserve-borrowed-siblings
+  (let [text (clone-text "borrowed") :defer]
+    (let [envelope (mixed-leaf-envelope text)]
+      (t.is (= envelope.page.result.error "borrowed"))
+      (t.is (= envelope.page.result.rows[0] 7)))
+    (t.is (= text "borrowed")))
+  (let [page (mixed-leaf-page "literal")]
+    (t.is (= page.result.rows[0] 7))
+    (dispose-mixed-leaf-rows page)))
+
+(defn adopt-native-rows [items: [dynamic]int] -> Native-Parts
+  (Native-Parts :items items))
+(defn dispose-adoptable-native-rows [items: [dynamic]int] (delete items))
+(defn append-adoptable-native-row! [items: ^[dynamic]int] (append items 7))
+(defn adoptable-row-stream [] -> [index: int, ok: bool, error: string]
+  (return 0 true ""))
+(defn return-adopted-native-rows [valid: bool] -> Native-Parts
+  (let [items (make [dynamic]int) [index ok error] (adoptable-row-stream)]
+    (when (not ok) (return (Native-Parts)))
+    (while (< index 1)
+      (when (not valid) (dispose-adoptable-native-rows items) (return (Native-Parts)))
+      (append-adoptable-native-row! (addr items))
+      (inc! index))
+    (adopt-native-rows items)))
+(defstruct Nested-Native-Parts [parts: Native-Parts])
+(defn finish-adopted-native-rows [items: [dynamic]int] -> Nested-Native-Parts
+  (let [marker 0] (Nested-Native-Parts :parts (adopt-native-rows items))))
+(defn return-nested-native-rows [valid: bool] -> Nested-Native-Parts
+  (let [items (make [dynamic]int) [index ok error] (adoptable-row-stream)]
+    (when (not ok) (return (Nested-Native-Parts)))
+    (while (< index 1)
+      (when (not valid) (dispose-adoptable-native-rows items) (return (Nested-Native-Parts)))
+      (append-adoptable-native-row! (addr items))
+      (inc! index))
+    (finish-adopted-native-rows items)))
+(t.deftest returned-native-adoption-clears-the-source-owner
+  (let [parts (return-adopted-native-rows true)]
+    (t.is (= parts.items[0] 7))
+    (delete parts.items))
+  (let [parts (return-adopted-native-rows false)]
+    (t.is (= (count parts.items) 0)))
+  (let [nested (return-nested-native-rows true)]
+    (t.is (= nested.parts.items[0] 7))
+    (delete nested.parts.items))
+  (let [nested (return-nested-native-rows false)]
+    (t.is (= (count nested.parts.items) 0))))
+
+(defstruct Native-Slice-Result [items: []int])
+(defn adopt-native-slice [items: []int] -> Native-Slice-Result
+  (Native-Slice-Result :items items))
+(defn return-adopted-native-slice [valid: bool] -> Native-Slice-Result
+  (let [items (make [dynamic]int) [index ok error] (adoptable-row-stream)]
+    (when (not ok) (return (Native-Slice-Result)))
+    (while (< index 1)
+      (when (not valid) (dispose-adoptable-native-rows items) (return (Native-Slice-Result)))
+      (append-adoptable-native-row! (addr items))
+      (inc! index))
+    (adopt-native-slice (slice items 0))))
+(t.deftest returned-native-full-slice-keeps-its-buffer
+  (let [result (return-adopted-native-slice true)]
+    (t.is (= result.items[0] 7))
+    (delete result.items))
+  (let [result (return-adopted-native-slice false)]
+    (t.is (= (count result.items) 0))))
