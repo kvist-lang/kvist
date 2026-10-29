@@ -5,6 +5,9 @@ Kvist is `fafc9b45` (including `84a70e47`); Vev is `ec4c3786`, based on
 `953d87cb`. HTML remains `3cb05c4b8b675dad5e13724666c980edbc3ccf41`.
 Hardware/toolchain and the original eight consumer inputs are unchanged.
 
+The earlier red checkpoints below are historical. See the
+[completion results](#completion-results) for the final follow-up.
+
 ## Changes and evidence
 
 1. **Boolean guards:** infer `bool` for `and`/`or` so a generated cleanup scope
@@ -48,7 +51,8 @@ The small Odin change is in the existing ABI allocation boundary.
   the transaction remains 263 allocations / 36,408 bytes. No new throughput
   comparison is claimed.
 
-The complete Vev gates remain red. The five memory roots have these outcomes:
+At the earlier checkpoint, the complete Vev gates remained red. The five memory
+roots had these outcomes:
 
 | Root | Cases | Failing cases |
 | --- | ---: | ---: |
@@ -116,3 +120,74 @@ the sanitized host executable. This is a local toolchain workaround, without
 a global compiler installation change or a project build-script patch. The
 [Vev acceptance report](../../vev/docs/public-client-acceptance-2026-10-29.md)
 records the ABI change, remaining failures and the prior linker finding.
+
+## Completion results
+
+Kvist `c539b605` and Vev `64445031` close the remaining failures described
+above. HTML is still `3cb05c4b8b675dad5e13724666c980edbc3ccf41`.
+
+Native results now preserve exact owned leaf paths instead of expanding an
+owned parent into every descendant. The nested error example deletes only
+`page.result.rows`. The metadata is included in symbol output and package
+interface hashes; artifact cache version 6 invalidates older generated code.
+Returning an adopting helper evaluates the result before clearing the source
+owner flag, including nested wrappers, complete slices and tuple forwarding.
+Container adoption inference remains bounded and keeps existing borrowed text
+and aggregate parameter contracts.
+
+The MusicBrainz missing-attribute result previously lost its row buffer at
+return. It now survives later queries. The last core failure had the same
+problem with a complete native slice used as relation input. Both have reduced
+compiler/runtime coverage. Vev also fixes tuple-schema cleanup through the old
+alias, gives converted store reports independent datom values, and clears
+temporary connection/stream descriptors after ownership has moved. Failed
+temporary connection reports borrow the original caller DB and release the
+local clone normally.
+
+Final checks:
+
+- 1,026 compiler tests pass with four workers and ordinary stack size.
+- 264 tracked runtime cases pass with ownership audit: 87 transfer, 20 edge,
+  40 matrix, 67 Data API and 50 package cases.
+- Vev's complete memory script passes: 609 cases across all five roots
+  (4 public, 12 managed, 38 page, 157 storage and 398 core).
+- Vev's complete unit script passes: 833 cases across all 18 roots, including
+  both MusicBrainz cases. Unit and memory scripts used separate working
+  directories for their relative fixtures; the shared absolute-path public
+  client tests completed in the memory script before the unit script started.
+- All 24 properties pass, 24,000 generated checks, seed `20261029`.
+- Four public client cases pass with both the actual DLL and client sanitized.
+  Three storage fixtures also pass in an ordinary heap-backed executable with
+  AddressSanitizer: source projections, empty-store logical report groups and
+  bulk report payloads. This harness calls the existing tests directly so the
+  test arena cannot hide premature frees. The source-projection harness caught
+  the final stream buffer use-after-free before its explicit handoff fix.
+
+Several large integration fixtures use allocator-wide teardown. Their green
+memory gate does not by itself prove every operation releases storage promptly;
+the tests without arena-wide cleanup, operation-baseline measurements and
+heap-backed sanitizer runs provide the more targeted lifetime evidence.
+
+The [13 final allocation rows](data-completion-allocations-2026-10-29.tsv)
+use the same inputs and setup as the earlier report. Every original heap and
+temporary allocation count/byte total matches. All workloads finish with zero
+live heap; repeated reads and strict decoding return to their setup baseline.
+The transaction is still 263 heap allocations / 36,408 bytes. Timing columns
+are single observations under concurrent validation; no throughput comparison
+is claimed.
+
+The implementation adds compiler ownership analysis and generated return
+temporaries/flag updates, without new allocations in those measured workloads.
+Converted resident store reports now deep-copy their owned datom payload,
+which costs copies proportional to that payload and makes report destruction
+independent of its source. This store conversion is outside the eight original
+allocation workloads. No arena, persistent collection or inline-storage change
+was added.
+
+Conditional native factories with several results can still require an
+explicit descriptor handoff. The Vev stream factory either adopts the array or
+destroys it, but inference does not prove both paths through the returned
+aggregate alias. Vev clears the old descriptor in Kvist; this is documented in
+[the ownership test notes](../docs/testing.md). It is no longer a failing gate,
+but generalizing that inference is separate compiler work. The Darwin linker
+workaround described above remains necessary for this installed Odin version.
