@@ -4,6 +4,7 @@
 (import d "__VEV_APP__")
 (import html "__KVIST_HTML__")
 (import data "kvist:data")
+(import arr "kvist:arr")
 (import edn "kvist:edn")
 (import fmt "core:fmt")
 (import os "core:os")
@@ -49,6 +50,29 @@
   (let [result (d.pull db '[:contact/name :contact/email {:contact/knows [:contact/name]}] 1)]
     (assert (data.map? result))
     (assert (= (data.string (get result :contact/name)) "Ada Lovelace"))))
+
+;; A concrete typed boundary over the real Datalog return-map API. Keep this
+;; check separate from the original eight benchmark phases for comparability.
+(defstruct Contact-Summary [name: string, company: string])
+
+(defn check-typed-contact-boundary [db: d.DB]
+  (let [rows (d.q '{:find [?name ?company] :keys [name company]
+                    :where [[?e :contact/name ?name] [?e :contact/company ?company]]} db)]
+    (assert (= (data.count rows) 2))
+    (for [index (arr.range 0 (data.count rows))]
+      (let [[contact error ok]
+              (data.decode-strict Contact-Summary (data.item-at rows index) [:contacts index])]
+        (when (not ok)
+          (let [message (data.format-decode-error error) :defer]
+            (fmt.eprintln message)))
+        (assert ok)
+        (assert (> (count contact.name) 0))
+        (assert (> (count contact.company) 0))))
+    (let [invalid (data.assoc (data.item-at rows 0) :compnay "typo")
+          [error ok] (data.validate-strict Contact-Summary invalid [:contacts 0])]
+      (assert (not ok))
+      (assert error.unknown-key?)
+      (assert (data.equal? error.path [:contacts 0 :compnay])))))
 
 (defn contact-card [index: int] -> Data
   (let [label (fmt.aprintf "Contact %d" index) :defer]
@@ -99,5 +123,6 @@
                 "query" (profile-datalog-query db)
                 "map-query" (profile-datalog-map-query db)
                 "pull" (profile-vev-pull db)
+                "typed-contact" (check-typed-contact-boundary db)
                 (panic "unknown consumer phase"))))))))
   (fmt.eprintln "consumer phase passed"))

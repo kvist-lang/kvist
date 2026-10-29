@@ -7,6 +7,11 @@ This follows [the operation profile](data-consumer-profile-2026-10-20.md).
 The inputs exercise actual consumer APIs but come from examples; their sizes
 and operation frequencies are not a production traffic distribution.
 
+Historical baseline: the [October 29 follow-up](data-boundary-followup-2026-10-29.md)
+fixes the measured native allocation growth and fixed teardown remainder,
+resolves the macro stack overflow, and adds a strict typed consumer check.
+The observations below describe the earlier revisions.
+
 ## Sources and method
 
 - Kvist base: `742f15846f40045477446e60a290c6b2c967125e`; implementation

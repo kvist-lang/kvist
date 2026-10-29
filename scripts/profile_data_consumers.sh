@@ -26,7 +26,7 @@ fi
 odin build "$probe_dir/consumers.odin" -file -o:none -out:"$probe_dir/consumers"
 printf 'phase\toperation\tkind\tsize\tcalls\n'
 profile_status=0
-for phase in transaction edn query map-query pull html-32 html-256 template; do
+for phase in transaction edn query map-query pull html-32 html-256 template typed-contact; do
     if "$probe_dir/consumers" "$phase"; then
         printf 'consumer phase %s passed\n' "$phase" >&2
     else

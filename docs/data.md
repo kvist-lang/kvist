@@ -501,6 +501,10 @@ references and can outlive the input. See the
 [typed decoding guide](language.md#decoding-data-into-native-structs) for nested
 structs, enums, collections, and defaulted fields.
 
+The [Vev consumer fixture](../benchmarks/data_consumers.kvist) demonstrates
+strict decoding of Datalog return maps into `Contact-Summary` immediately at
+the boundary, including an unknown-key diagnostic at `[:contacts 0 :compnay]`.
+
 ## Lookup shorthand
 
 Keywords and Data maps are directly callable:

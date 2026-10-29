@@ -39,6 +39,7 @@
           "html-32" (w.profile-html-32)
           "html-256" (w.profile-html-256)
           "template" (w.profile-html-template)
+          "typed-contact" (w.check-typed-contact-boundary db)
           (panic "unknown consumer phase"))
         (inc! index))
       (Sample :elapsed (time.duration-nanoseconds (time.tick-since start))

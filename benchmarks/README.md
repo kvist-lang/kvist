@@ -261,4 +261,11 @@ emitted code may refer to the preparation directory, which is removed on exit.
 
 The [timing and allocation follow-up](data-consumer-benchmark-2026-10-21.md)
 records the optimized baseline, unreleased native allocations, warning audit,
-and the remaining default-stack macro failure.
+and the historical default-stack macro failure. The subsequent
+[Data boundary follow-up](data-boundary-followup-2026-10-29.md) records fixes
+for the measured query/pull/report allocations and macro stack overflow, plus
+current validation limits. The profile script also runs `typed-contact`, which
+strictly decodes actual Vev return maps into native contacts and checks an
+unknown-field path. It is separate from the original eight profiled workloads.
+The exported benchmark executable accepts `typed-contact allocations 1 0`
+to check that boundary's native allocation lifecycle too.
