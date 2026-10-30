@@ -1123,3 +1123,25 @@
     (delete result.items))
   (let [result (return-adopted-native-slice false)]
     (t.is (= (count result.items) 0))))
+
+(defstruct Factory-Stream [items: [dynamic]int, owns?: bool, ready: bool])
+(defn dispose-factory-stream [stream: Factory-Stream]
+  (when stream.owns? (delete stream.items)))
+(defn load-factory-stream! [stream: ^Factory-Stream] -> bool
+  (set! stream^.ready true) true)
+(defn conditional-factory-stream [items: [dynamic]int, valid: bool]
+  -> [stream: Factory-Stream, ok: bool]
+  (let [out (Factory-Stream :items items :owns? true)
+        _ (load-factory-stream! (addr out))]
+    (if valid
+      (return out true)
+      (do (dispose-factory-stream out) (return (Factory-Stream) false)))))
+(t.deftest conditional-native-factory-consumes-on-both-paths
+  (for [valid ([]bool [true false])]
+    (let [items ([dynamic]int [7])
+          [stream ok] (conditional-factory-stream items valid)]
+      (t.is (= ok valid))
+      (when ok
+        (t.is stream.ready)
+        (t.is (= stream.items[0] 7))
+        (dispose-factory-stream stream)))))

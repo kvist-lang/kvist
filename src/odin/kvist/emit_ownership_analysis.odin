@@ -2501,7 +2501,7 @@ infer_proc_lifetime_facts :: proc(e: ^Emitter) {
                         param_index,
                     )
                 if explicit_consumption || transferred_result ||
-                   transferred_aggregate {
+                   transferred_aggregate || proc_native_factory_consumes_parameter(e, proc_decl, param_index) {
                     param.ownership = .Owned
                     changed = true
                 }

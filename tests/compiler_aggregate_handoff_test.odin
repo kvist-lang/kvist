@@ -211,6 +211,45 @@ nested_partial_results_only_clean_owned_leaves :: proc(t: ^testing.T) {
 }
 
 @(test)
+conditional_factory_infers_consumption_only_with_a_stable_owning_discriminator :: proc(t: ^testing.T) {
+    source := `(package tests)
+(defstruct Stream [items: [dynamic]int, owns?: bool, ready: bool])
+(defn dispose [stream: Stream] (when stream.owns? (delete stream.items)))
+(defn load! [stream: ^Stream] -> bool (set! stream^.ready true) true)
+(defn disarm! [stream: ^Stream] -> bool (set! stream^.owns? false) true)
+(defn factory [items: [dynamic]int, valid: bool] -> [stream: Stream, ok: bool]
+  (let [out (Stream :items items :owns? true) _ (load! (addr out))]
+    (if valid (return out true) (do (dispose out) (return (Stream) false)))))
+(defn borrowed-factory [items: [dynamic]int, valid: bool] -> [stream: Stream, ok: bool]
+  (let [out (Stream :items items :owns? false)]
+    (if valid (return out true) (do (dispose out) (return (Stream) false)))))
+(defn changed-factory [items: [dynamic]int, valid: bool] -> [stream: Stream, ok: bool]
+  (let [out (Stream :items items :owns? true) _ (disarm! (addr out))]
+    (if valid (return out true) (do (dispose out) (return (Stream) false)))))
+(defn changed-dispose [stream: Stream]
+  (set! stream.owns? false) (when stream.owns? (delete stream.items)))
+(defn changed-cleanup-factory [items: [dynamic]int, valid: bool] -> [stream: Stream, ok: bool]
+  (let [out (Stream :items items :owns? true)]
+    (if valid (return out true) (do (changed-dispose out) (return (Stream) false)))))
+(defn replaced-input-factory [items: [dynamic]int, other: [dynamic]int, valid: bool] -> [stream: Stream, ok: bool]
+  (set! items other)
+  (let [out (Stream :items items :owns? true)]
+    (if valid (return out true) (do (dispose out) (return (Stream) false)))))`
+    output, err, ok := kvist.symbols_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok { defer delete(err.message); testing.expect_value(t, err.message, ""); return }
+    defer delete(output)
+    for name in ([]string{"factory", "borrowed-factory", "changed-factory", "changed-cleanup-factory", "replaced-input-factory"}) {
+        start := strings.index(output, fmt.tprintf("proc\t%s\t", name))
+        testing.expect(t, start >= 0, output)
+        if start < 0 { continue }
+        line := output[start:]
+        if end := strings.index(line, "\n"); end >= 0 { line = line[:end] }
+        testing.expect(t, strings.contains(line, "consumes=0") == (name == "factory"), line)
+    }
+}
+
+@(test)
 returned_native_adoption_disarms_scheduled_source_cleanup :: proc(t: ^testing.T) {
     source := `(package main)
 (defstruct Box [items: []int])

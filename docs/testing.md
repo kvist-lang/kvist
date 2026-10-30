@@ -411,14 +411,17 @@ the allocation's deletion duty. The tracked transfer suite exercises live
 buffers, borrowed literals and caller-owned text, explicit failure cleanup,
 and both direct and nested helper returns.
 
-Conditional native factories with several results can still need an explicit
-descriptor handoff. Vev's stream factory adopts its datom buffer on success
-and destroys it on failure, but inference does not prove that combination
-through the aggregate alias. Its caller clears the old dynamic-array
-descriptor after the factory call. Without that handoff the local deferred
-cleanup frees the returned stream's buffer; a heap-backed AddressSanitizer
-reproduction detects a use-after-free. This is an inference limitation, not
-a missing collection API; the workaround stays in Kvist.
+Conditional native factories can infer consumption through a local aggregate:
+one branch returns it and another destroys its container field. Boolean
+constructor discriminators specialize conditional cleanup only when field
+mutation analysis proves them stable, including through known pointer calls.
+Changing the discriminator, replacing the source descriptor, or forwarding
+an unknown pointer blocks the proof. Data and managed containers retain their
+existing rules. Vev's owned-datom stream factory now uses this inference
+instead of clearing the old array descriptor manually. The reduced runtime
+case previously reported two bad frees; both success and failure paths now
+pass memory tracking. More complex aliasing and unknown mutation remain
+conservative.
 
 Finally, `(set! holder^.projection projection)` transfers native container
 fields into the holder. Previously only a root ownership place was moved;
