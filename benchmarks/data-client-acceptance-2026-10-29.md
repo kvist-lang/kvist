@@ -6,7 +6,8 @@ Kvist is `fafc9b45` (including `84a70e47`); Vev is `ec4c3786`, based on
 Hardware/toolchain and the original eight consumer inputs are unchanged.
 
 The earlier red checkpoints below are historical. See the
-[completion results](#completion-results) for the final follow-up.
+[completion results](#completion-results) and the
+[2026-10-30 tooling follow-up](#tooling-and-inference-follow-up-2026-10-30).
 
 ## Changes and evidence
 
@@ -191,3 +192,53 @@ aggregate alias. Vev clears the old descriptor in Kvist; this is documented in
 [the ownership test notes](../docs/testing.md). It is no longer a failing gate,
 but generalizing that inference is separate compiler work. The Darwin linker
 workaround described above remains necessary for this installed Odin version.
+
+## Tooling and inference follow-up, 2026-10-30
+
+Kvist `8d7ed53a` and Vev `494379a8` address the build, sanitizer automation and
+concrete conditional-factory inference work left by the completion checkpoint.
+
+Vev's native build supplies a Darwin initializer symbol alias, so the installed
+Odin builds and initializes the DLL without manual relinking. Normal and
+AddressSanitizer builds have separate generated sources, headers, libraries and
+cache configuration; mode and compiler paths are part of the build config.
+Both fresh builds and subsequent cache hits were checked. No global toolchain
+change was made.
+
+`scripts/test_sanitizer.sh` in Vev rebuilds and instruments the actual DLL and
+public client, then calls the three existing storage reproductions on an
+ordinary heap. Its driver exits unsuccessfully on failed assertions and memory
+faults. Self-tests verify a passing fixture, an intentional failed assertion
+and an intentional use-after-free. The release workflow includes this gate
+for Linux x86-64 and macOS ARM64. Local validation is on macOS; GitHub CI has
+not been run or published from this session.
+
+The compiler now proves a specific native factory contract: every branch
+either returns the aggregate containing the input buffer or destroys that
+buffer field. Boolean constructor flags specialize conditional destructors
+only if mutation analysis proves them stable, including through known pointer
+calls. Mutated flags, replaced inputs, unknown mutation and managed containers
+remain conservative. This removes Vev's explicit reset after the owned-datom
+stream factory. The standalone regression previously produced two bad frees;
+both success and failure now pass. General pointer/alias inference is still
+not complete, and other explicit native handoffs remain valid.
+
+Validation:
+
+- 1,027 compiler tests pass with four workers and ordinary stack size.
+- 265 tracked runtime cases pass with ownership audit (88 transfer cases).
+- All 24 properties pass: 24,000 generated checks, seed `20261030`.
+- The complete Vev memory script passes all 609 cases.
+- The complete Vev unit script passes all 833 cases across 18 roots.
+- The permanent sanitizer script passes all four public cases and three
+  heap-backed storage fixtures, including its three driver self-tests.
+- The [13 allocation rows](data-tooling-allocations-2026-10-30.tsv) retain the
+  original heap/temp allocation counts and bytes. Teardown reaches zero and
+  repeated reads/typed decoding return to their setup baseline. Timings remain
+  single observations under concurrent validation, not a throughput comparison.
+
+Vev pins the new compiler in `KVIST_REVISION`. These commits are local; later
+publication must make that Kvist revision available before Vev's workflow can
+check it out. This round adds compiler analysis and CI verification time, with
+no extra allocations in the measured application workloads. Hash caching,
+arena parsing and persistent collections remain deferred to measured needs.
