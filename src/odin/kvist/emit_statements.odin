@@ -89,13 +89,28 @@ emit_return_expr_with_ownership_cleanup :: proc(
     returns: Return_Spec,
 ) {
     value := managed_return_value_text(e, value_form, expr, returns)
-    if !ownership_ir_active_edge_has_cleanup(e, exit_span, .Return) {
+    owner_flags := returned_call_owner_flags(e, value_form)
+    defer delete(owner_flags)
+    if !ownership_ir_active_edge_has_cleanup(e, exit_span, .Return) && len(owner_flags) == 0 {
         emit_prefixed_expr_mapped(e, "return ", value, value_form.span)
         return
     }
 
     // Preserve source evaluation order and keep the returned value alive
     // while cleanup runs on the remaining owners.
+    if returns.kind == .Named && len(returns.named) > 1 {
+        // One call expression can forward several results. Materialize all
+        // slots before cleanup rather than assigning the tuple to one local.
+        temps: [dynamic]string
+        defer delete(temps)
+        for _ in returns.named { append(&temps, thread_temp_name(e)) }
+        names := strings.join(temps[:], ", ", context.temp_allocator)
+        emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", names), value, value_form.span)
+        for flag in owner_flags { emit_line(e, fmt.tprintf("%s = false", flag)) }
+        ownership_ir_emit_active_edge_cleanups(e, exit_span, .Return)
+        emit_line_mapped(e, fmt.tprintf("return %s", names), value_form.span)
+        return
+    }
     temp := thread_temp_name(e)
     if returns.kind == .Single {
         emit_prefixed_expr_mapped(
@@ -119,6 +134,7 @@ emit_return_expr_with_ownership_cleanup :: proc(
             value_form.span,
         )
     }
+    for flag in owner_flags { emit_line(e, fmt.tprintf("%s = false", flag)) }
     ownership_ir_emit_active_edge_cleanups(e, exit_span, .Return)
     emit_line_mapped(
         e,
@@ -1071,6 +1087,14 @@ emit_stmt :: proc(
         line_builder := strings.builder_make()
         defer strings.builder_destroy(&line_builder)
         strings.write_string(&line_builder, "return ")
+        owner_flags: [dynamic]string
+        defer delete(owner_flags)
+        for item in form.items[1:] {
+            flags := returned_call_owner_flags(e, item)
+            for flag in flags { if !string_slice_contains_name(owner_flags[:], flag) { append(&owner_flags, flag) } }
+            delete(flags)
+        }
+        edge_cleanup = edge_cleanup || len(owner_flags) > 0
         for item, idx in form.items[1:] {
             if idx > 0 {
                 strings.write_string(&line_builder, ", ")
@@ -1114,6 +1138,9 @@ emit_stmt :: proc(
                         item.span,
                     )
                 }
+                flags := returned_call_owner_flags(e, item)
+                for flag in flags { emit_line(e, fmt.tprintf("%s = false", flag)) }
+                delete(flags)
                 strings.write_string(&line_builder, temp)
             } else {
                 strings.write_string(&line_builder, value)
@@ -1704,6 +1731,18 @@ emit_stmt :: proc(
                         return err_expr, false
                     }
                     emit_prefixed_expr_mapped(e, "defer ", expr, deferred.span)
+                    if deferred.items[0].text == "delete" {
+                        // The explicit defer takes over from the automatic
+                        // owner-flag cleanup only when registration is reached.
+                        for item in deferred.items[1:] {
+                            if item.kind != .Symbol { continue }
+                            name := map_name(item.text)
+                            if flag, found := lookup_managed_local_owner(e, name); found {
+                                emit_line_mapped(e, fmt.tprintf("%s = false", flag), item.span)
+                            }
+                            delete(name)
+                        }
+                    }
                     return {}, true
                 }
             } else {
@@ -1784,6 +1823,9 @@ emit_stmt :: proc(
             moves_tracked_local,
         ); managed {
             emit_prefixed_expr_mapped(e, "", assignment, form.span)
+            if !moves_tracked_local {
+                ownership_ir_emit_active_transfer_updates(e, form)
+            }
             ownership_ir_emit_active_reassign_update(e, form.items[1])
             return {}, true
         }
@@ -1794,6 +1836,9 @@ emit_stmt :: proc(
         strings.write_string(&e.builder, rhs)
         record_current_line_fragment_map(e, len(lhs) + len(" = "), rhs, form.items[2].span)
         emit_raw_newline(e)
+        if !moves_tracked_local {
+            ownership_ir_emit_active_transfer_updates(e, form)
+        }
         ownership_ir_emit_active_reassign_update(e, form.items[1])
         return {}, true
     case "loop":

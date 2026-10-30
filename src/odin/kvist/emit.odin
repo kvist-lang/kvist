@@ -442,11 +442,11 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
     if head.text == "copy-dissoc-in" {
         return emit_data_dissoc_in_expr(e, form)
     }
-    if head.text == "decode-data" {
-        return emit_data_decode_expr(e, form)
+    if head.text == "decode-data" || head.text == "decode-data-strict" {
+        return emit_data_decode_expr(e, form, head.text == "decode-data-strict")
     }
-    if head.text == "validate-data" {
-        return emit_data_validate_expr(e, form)
+    if head.text == "validate-data" || head.text == "validate-data-strict" {
+        return emit_data_validate_expr(e, form, head.text == "validate-data-strict")
     }
 
     if head.text == "as->" {

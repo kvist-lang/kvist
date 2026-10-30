@@ -789,17 +789,20 @@ call_arg_expected_type :: proc(e: ^Emitter, call: CST_Form, item_index: int) -> 
     }
     head_name := map_name(call.items[0].text)
     defer delete(head_name)
-    if (head_name == "decode_data" || head_name == "validate_data") &&
+    if (head_name == "decode_data" || head_name == "validate_data" || head_name == "decode_data_strict" || head_name == "validate_data_strict") &&
        (item_index == 2 || item_index == 3) {
         return strings.clone("Data"), true
     }
-    if head_name == "odin_contains" &&
-       arg_index == 1 &&
-       len(call.items) == 3 {
+    if ((head_name == "odin_contains" && arg_index == 1 && len(call.items) == 3) ||
+        (head_name == "odin_get" && arg_index >= 1 && len(call.items) >= 3)) {
         if collection_ty, ok_collection_ty := obvious_form_type(e, call.items[1]);
            ok_collection_ty && collection_ty == "Data" {
             return strings.clone("Data"), true
         }
+    }
+    if callable_ty, known := obvious_form_type(e, call.items[0]);
+       known && type_text_is_managed_value(e, callable_ty) {
+        return strings.clone("Data"), true
     }
     if struct_decl, ok_struct := find_struct_decl(e, head_name); ok_struct {
         args := call.items[1:]
@@ -1232,9 +1235,25 @@ imported_interop_call_matches :: proc(e: ^Emitter, head_name, path, member: stri
         return false
     }
     alias, call_member, ok_parts := imported_interop_call_parts(head_name)
-    if !ok_parts || call_member != member {
+    if !ok_parts {
         return false
     }
+    // Analysis also sees source spellings before expression emission maps
+    // hyphens to Odin underscores. Match the same import contract in both.
+    mapped_alias, mapped_member: string
+    defer {
+        delete(mapped_alias)
+        delete(mapped_member)
+    }
+    if strings.contains(alias, "-") {
+        mapped_alias = map_name(alias)
+        alias = mapped_alias
+    }
+    if strings.contains(call_member, "-") {
+        mapped_member = map_name(call_member)
+        call_member = mapped_member
+    }
+    if call_member != member { return false }
     for decl in e.decls {
         if import_decl_alias_matches(decl, alias) && import_decl_path_matches(decl, path) {
             return true
@@ -1497,7 +1516,7 @@ emit_data_map_literal :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_E
         i += 2
     }
     append(&e.features.data_literals, Data_Literal{name = name, value = strings.clone(strings.to_string(builder)), backing_type = "Data_Entry", backing_count = len(form.items)/2})
-    return fmt.tprintf("Data{{kind = .Map, payload = {{entries = %s_init()}}}}", name), Compile_Error{}, true
+    return fmt.tprintf("Data{{kind = .Map, payload = {{entries = kvist_data_unique_static_entries(%s_init())}}}}", name), Compile_Error{}, true
 }
 
 emit_data_value_literal :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
@@ -1532,6 +1551,7 @@ emit_data_value_literal :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile
             kind = "Vector"
         } else if form.kind == .Set {
             kind = "Set"
+            items = fmt.tprintf("kvist_data_unique_static_items(%s)", items)
         }
         return fmt.tprintf("Data{{kind = .%s, payload = {{items = %s}}}}", kind, items), Compile_Error{}, true
     case .Brace:
@@ -1897,20 +1917,23 @@ emit_contextual_data_value :: proc(e: ^Emitter, form: CST_Form) -> (text: string
 }
 
 emit_data_lookup_key :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
-    if form.kind != .Symbol {
-        return emit_static_data_value_expr(e, form)
-    }
-    raw, err_raw, ok_raw := emit_expr(e, form)
-    if !ok_raw {
-        return "", err_raw, false
-    }
-    if ty, ok_ty := obvious_form_type(e, form); ok_ty {
-        if ty == "Data" {
-            return raw, Compile_Error{}, true
-        }
-        if ty == "int" || ty == "i64" || ty == "u64" {
-            return fmt.tprintf("Data{{kind = .Int, payload = {{int_value = i64(%s)}}}}", raw), Compile_Error{}, true
+    value, owned, err, ok := emit_contextual_data_value(e, form)
+    if !ok { return "", err, false }
+    if owned {
+        if source_ty, known := contextual_data_source_type(e, form); known {
+            switch source_ty {
+            case "bool", "int", "i8", "i16", "i32", "i64", "u8", "u16", "u32", "u64", "f32", "f64":
+                // Scalar lifting has no node to release. Keep it inline,
+                // including when a changing key is evaluated in a loop.
+                owned = false
+            }
         }
     }
-    return raw, Compile_Error{}, true
+    if owned {
+        temp := thread_temp_name(e)
+        emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", temp), value, form.span)
+        emit_line_mapped(e, fmt.tprintf("defer kvist_data_release(%s)", temp), form.span)
+        return temp, {}, true
+    }
+    return value, {}, true
 }

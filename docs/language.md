@@ -2236,7 +2236,8 @@ struct:
       (data.decode Settings message '[:settings])]
   (if ok
     (start settings)
-    (println err.path err.expected err.actual)))
+    (let [diagnostic (data.format-decode-error err) :defer]
+      (println diagnostic))))
 ```
 
 The optional path becomes the root of any `Decode-Error`. Required nested
@@ -2291,7 +2292,8 @@ struct is useful:
         [:points])]
   (if ok
     (draw-points points)
-    (println err.path err.expected err.actual)))
+    (let [diagnostic (data.format-decode-error err) :defer]
+      (println diagnostic))))
 ```
 
 `points` is an ordinary owned `[dynamic]Point`, not a persistent or boxed
@@ -2310,7 +2312,8 @@ native shape:
       (data.validate Message message [:message])]
   (if ok
     (handle-data-message message)
-    (println err.path err.expected err.actual)))
+    (let [diagnostic (data.format-decode-error err) :defer]
+      (println diagnostic))))
 ```
 
 The target may be any struct or `(dynamic T)` target accepted by

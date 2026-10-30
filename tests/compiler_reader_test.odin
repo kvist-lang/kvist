@@ -9,6 +9,21 @@ import "core:testing"
 import kvist "../src/odin/kvist"
 
 @(test)
+reader_does_not_scan_quoted_brackets_as_array_type :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn sample [] -> [3]string ["[]" "[1]" "[dynamic]Data"])`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer delete(err.message)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    testing.expect_value(t, strings.contains(output, `[3]string{"[]", "[1]", "[dynamic]Data"}`), true)
+}
+
+@(test)
 compile_multiline_string_literal :: proc(t: ^testing.T) {
     source := `(package main)
 

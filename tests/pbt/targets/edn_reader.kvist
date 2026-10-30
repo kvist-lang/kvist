@@ -1,0 +1,29 @@
+(package main)
+(import edn "kvist:edn")
+(import fmt "core:fmt")
+(import os "core:os")
+(import strconv "core:strconv")
+
+(defn option [index: int] -> int
+  (let [[number ok] (strconv.parse-int os.args[index] 10)]
+    (assert ok "reader option must be an integer")
+    number))
+
+(defn main []
+  (assert (= (count os.args) 6) "expected four limits and a tag flag")
+  (let [[input input-error] (os.read_entire_file_from_file os.stdin context.allocator)]
+    (defer (delete input))
+    (assert (= input-error nil))
+    (let [options (edn.Read-Options :max-input-bytes (option 1)
+                                    :max-depth (option 2)
+                                    :max-collection-size (option 3)
+                                    :max-token-bytes (option 4)
+                                    :allow-tags? (= (option 5) 1))
+          [value error ok] (edn.try-read-with (string input) options)]
+      (fmt.printf "%d\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\tdone"
+                  (if ok 1 0) error.message error.offset error.line error.column
+                  error.excerpt-column (count error.excerpt)
+                  (if error.related? 1 0) error.related.offset
+                  error.related.line error.related.column
+                  error.related.excerpt-column (count error.related.excerpt)
+                  (count error.form) (count error.related.form)))))

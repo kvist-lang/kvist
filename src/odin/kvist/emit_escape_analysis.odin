@@ -104,7 +104,7 @@ set_bang_assigned_name :: proc(form: CST_Form) -> (string, bool) {
 
 type_text_is_non_owned_scalar :: proc(text: string) -> bool {
     switch strings.trim_space(text) {
-    case "bool", "int", "i64", "f64", "float", "string", "rune", "byte", "typeid", "rawptr":
+    case "bool", "int", "i64", "f64", "float", "rune", "byte", "typeid", "rawptr":
         return true
     }
     return false
@@ -233,12 +233,25 @@ switch_may_escape_deferred_binding :: proc(e: ^Emitter, form: CST_Form, name: st
     return switch_may_escape_deferred_binding_names(e, form, names[:], returns)
 }
 
-form_returns_independent_owned_call_result :: proc(e: ^Emitter, form: CST_Form) -> bool {
+form_returns_independent_call_result :: proc(e: ^Emitter, form: CST_Form) -> bool {
     if e == nil || form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
         return false
     }
+    // strings.replace can return the original input with was_allocation=false.
+    // The other known native text allocators provide independent storage.
+    // tprintf uses the caller's temp allocator, independently of its inputs.
+    if (form_is_owned_alloc_call(form, .String, e) &&
+        !imported_interop_call_matches(e, form.items[0].text, "core:strings", "replace")) ||
+       imported_interop_call_matches(e, form.items[0].text, "core:strings", "concatenate") ||
+       form.items[0].text == "fmt.tprintf" || form.items[0].text == "fmt/tprintf" ||
+       imported_interop_call_matches(e, form.items[0].text, "core:fmt", "tprintf") {
+        return true
+    }
     _, proc_decl, ok_proc := resolve_proc_call_decl(e, form.items[0].text)
     if !ok_proc || proc_decl == nil {
+        return false
+    }
+    if proc_decl.returns.kind == .Named {
         return false
     }
     contract := procedure_result_ownership_contract(proc_decl, e)
@@ -263,18 +276,32 @@ form_escape_deferred_binding_span_names :: proc(e: ^Emitter, form: CST_Form, nam
     if form_is_borrowed_view_of_tracked_name(form, names) {
         return {}, false
     }
-    // An owned string has independent backing storage, while an owned managed
-    // result has its own retained or cloned value. Both remain valid after a
-    // resource passed to the call is cleaned up, so that resource does not
-    // escape through the result.
-    if form_returns_independent_owned_call_result(e, form) {
-        return {}, false
+    // Independently constructed text does not borrow its inputs; managed
+    // results retain or clone their children. Cleaning up an input resource
+    // therefore does not invalidate these results.
+    if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
+        if _, called, found := resolve_proc_call_decl(e, form.items[0].text);
+           found && called != nil && called.returns.kind == .Named {
+            // Diagnose the call result, including native views passed as
+            // arguments; those views can be used locally but cannot escape
+            // through a borrowing multi-result call after deferred cleanup.
+            dependency := call_results_dependency(e, form, called, names)
+            if dependency == .Independent { return {}, false }
+            if dependency == .Dependent { return form.span, true }
+        }
     }
+    if form_returns_independent_call_result(e, form) { return {}, false }
 
     #partial switch form.kind {
     case .Symbol:
         return form.span, true
     case .Vector, .Brace, .Set:
+        // A contextual Data literal copies native text and retains Data
+        // children. Its backing storage does not borrow these bindings.
+        // Native aggregate literals still need the recursive check below.
+        if returns.kind == .Single && type_text_is_managed_value(e, returns.single_ty) {
+            return {}, false
+        }
         for item in form.items {
             if span, ok := form_escape_deferred_binding_span_names(e, item, names, returns); ok {
                 return span, true

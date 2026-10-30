@@ -76,6 +76,31 @@ emit_decode_failure_return :: proc(
     append_indent(builder, body_depth-1)
 }
 
+emit_decode_unknown_keys :: proc(
+    e: ^Emitter, builder: ^strings.Builder, decl: ^Struct_Decl,
+    value_name: string, path_keys: []string, guard: string, counter: ^int,
+) {
+    id := counter^
+    counter^ += 1
+    entry := fmt.tprintf("kvist_entry_%d", id)
+    path := fmt.tprintf("kvist_unknown_path_%d", id)
+    if guard != "" { fmt.sbprintf(builder, "    if %s {{\n", guard) }
+    fmt.sbprintf(builder, "    for %s in %s.payload.entries {{\n", entry, value_name)
+    if len(decl.fields) > 0 {
+        fmt.sbprintf(builder, "        if %s.key.kind == .Keyword {{\n            switch %s.key.payload.text {{\n            case ", entry, entry)
+        for field, index in decl.fields {
+            if index > 0 { strings.write_string(builder, ", ") }
+            fmt.sbprintf(builder, "%q", fmt.tprintf(":%s", field.source_name))
+        }
+        strings.write_string(builder, ": continue\n            }\n        }\n")
+    }
+    fmt.sbprintf(builder, "        %s := kvist_data_retain(kvist_path)\n        defer kvist_data_release(%s)\n", path, path)
+    for key in path_keys { fmt.sbprintf(builder, "        kvist_data_move_assign(&%s, kvist_data_append(%s, %s))\n", path, path, key) }
+    fmt.sbprintf(builder, "        kvist_data_move_assign(&%s, kvist_data_append(%s, %s.key))\n", path, path, entry)
+    fmt.sbprintf(builder, "        return {{}}, data__decode_unknown_key_error(%s, %s.key), false\n    }\n", path, entry)
+    if guard != "" { strings.write_string(builder, "    }\n") }
+}
+
 decode_guarded_condition :: proc(guard, condition: string) -> string {
     if guard == "" {
         return condition
@@ -378,6 +403,7 @@ emit_decode_dynamic_array_field :: proc(
     field_id: int,
     counter: ^int,
     root_span: Span,
+    strict := false,
 ) -> (string, Compile_Error, bool) {
     elem_ty, ok_array := dynamic_array_element_type(field.ty)
     if !ok_array {
@@ -500,6 +526,7 @@ emit_decode_dynamic_array_field :: proc(
                 item_path[:],
                 counter,
                 root_span,
+                strict = strict,
             )
             if !ok_nested {
                 return "", err_nested, false
@@ -544,12 +571,16 @@ emit_decode_struct_value :: proc(
     root_span: Span,
     depth: int = 0,
     parent_guard: string = "",
+    strict := false,
 ) -> (string, Compile_Error, bool) {
     if depth > 16 {
         return "", Compile_Error{
             message = fmt.tprintf("data.decode nested struct depth exceeded at %s", struct_decl.name),
             span = root_span,
         }, false
+    }
+    if strict {
+        emit_decode_unknown_keys(e, builder, struct_decl, value_name, path_keys, parent_guard, counter)
     }
     field_values: [dynamic]string
     defer delete(field_values)
@@ -608,6 +639,7 @@ emit_decode_struct_value :: proc(
                 field_id,
                 counter,
                 root_span,
+                strict = strict,
             )
             if !ok_array {
                 return "", err_array, false
@@ -694,6 +726,7 @@ emit_decode_struct_value :: proc(
                 root_span,
                 depth+1,
                 field_guard,
+                strict = strict,
             )
             if !ok_nested {
                 return "", err_nested, false
@@ -786,7 +819,7 @@ emit_decode_struct_value :: proc(
     ), {}, true
 }
 
-emit_data_decode_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
+emit_data_decode_expr :: proc(e: ^Emitter, form: CST_Form, strict := false) -> (string, Compile_Error, bool) {
     if len(form.items) != 3 && len(form.items) != 4 {
         return "", Compile_Error{message = "data.decode expects type, value, and optional path", span = form.span}, false
     }
@@ -852,6 +885,7 @@ emit_data_decode_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_E
             nil,
             &counter,
             form.items[1].span,
+            strict = strict,
         )
     } else {
         target_field := Struct_Field{
@@ -872,6 +906,7 @@ emit_data_decode_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_E
             field_id,
             &counter,
             form.items[1].span,
+            strict = strict,
         )
     }
     if !ok_decoded {
@@ -887,7 +922,7 @@ emit_data_decode_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_E
     return strings.clone(strings.to_string(builder)), {}, true
 }
 
-emit_data_validate_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
+emit_data_validate_expr :: proc(e: ^Emitter, form: CST_Form, strict := false) -> (string, Compile_Error, bool) {
     if len(form.items) != 3 && len(form.items) != 4 {
         return "", Compile_Error{message = "data.validate expects type, value, and optional path", span = form.span}, false
     }
@@ -955,6 +990,7 @@ emit_data_validate_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile
             nil,
             &counter,
             form.items[1].span,
+            strict = strict,
         )
     } else {
         target_field := Struct_Field{
@@ -975,6 +1011,7 @@ emit_data_validate_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile
             field_id,
             &counter,
             form.items[1].span,
+            strict = strict,
         )
     }
     _ = ignored_decoded

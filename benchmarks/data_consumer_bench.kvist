@@ -1,0 +1,100 @@
+;; Optimized timing and allocation samples over the same real consumer APIs.
+(package main)
+(import w "__CONSUMERS__")
+(import d "__VEV_APP__")
+(import fmt "core:fmt")
+(import mem "core:mem")
+(import os "core:os")
+(import strconv "core:strconv")
+(import time "core:time")
+
+(defstruct Sample [
+  elapsed: i64
+  allocations: i64
+  bytes: i64
+  baseline: i64
+  peak: i64
+  after: i64
+  temp-allocations: i64
+  temp-bytes: i64
+])
+
+(defn measure [phase: string, conn: d.Conn, db: d.DB, reps: int,
+               tracked?: bool, heap: ^mem.Tracking-Allocator, temp: ^mem.Tracking-Allocator] -> Sample
+  (let [allocations heap.total-allocation-count
+        bytes heap.total-memory-allocated
+        baseline heap.current-memory-allocated
+        temp-allocations temp.total-allocation-count
+        temp-bytes temp.total-memory-allocated
+        index 0]
+    (when tracked? (set! heap.peak-memory-allocated baseline))
+    (let [start (time.tick-now)]
+      (while (< index reps)
+        (case phase
+          "transaction" (w.profile-vev-transaction conn)
+          "edn" (w.profile-datalog-edn)
+          "query" (w.profile-datalog-query db)
+          "map-query" (w.profile-datalog-map-query db)
+          "pull" (w.profile-vev-pull db)
+          "html-32" (w.profile-html-32)
+          "html-256" (w.profile-html-256)
+          "template" (w.profile-html-template)
+          "typed-contact" (w.check-typed-contact-boundary db)
+          (panic "unknown consumer phase"))
+        (inc! index))
+      (Sample :elapsed (time.duration-nanoseconds (time.tick-since start))
+              :allocations (- heap.total-allocation-count allocations)
+              :bytes (- heap.total-memory-allocated bytes)
+              :baseline baseline :peak heap.peak-memory-allocated
+              :after heap.current-memory-allocated
+              :temp-allocations (- temp.total-allocation-count temp-allocations)
+              :temp-bytes (- temp.total-memory-allocated temp-bytes)))))
+
+(defn sample-with-setup [phase: string, reps: int, tracked?: bool,
+                        heap: ^mem.Tracking-Allocator, temp: ^mem.Tracking-Allocator] -> Sample
+  (if (or (= phase "edn") (= phase "html-32") (= phase "html-256") (= phase "template"))
+    (measure phase (zero d.Conn) (zero d.DB) reps tracked? heap temp)
+    (let [conn (d.create-conn)]
+      (defer (d.close conn))
+      (let [schema (d.transact conn w.contact-schema)] (assert schema.ok schema.error))
+      ;; A transaction changes persistent state; use one fresh connection per
+      ;; sample. Read-only phases repeat against a fixed seeded snapshot.
+      (if (= phase "transaction")
+        (measure phase conn (zero d.DB) reps tracked? heap temp)
+        (do
+          (w.transact-contacts conn)
+          (let [db (d.db conn)]
+            (defer (d.close db))
+            (measure phase conn db reps tracked? heap temp)))))))
+
+(defn main []
+  (assert (= (count os.args) 5) "phase, timing|allocations|sites, repetitions, sample")
+  (let [phase os.args[1]
+        tracked? (or (= os.args[2] "allocations") (= os.args[2] "sites"))
+        [reps reps-ok] (strconv.parse-int os.args[3])
+        [sample sample-ok] (strconv.parse-int os.args[4])
+        old-allocator context.allocator
+        old-temp context.temp-allocator
+        heap: mem.Tracking-Allocator (zero mem.Tracking-Allocator)
+        temp: mem.Tracking-Allocator (zero mem.Tracking-Allocator)]
+    (assert (and reps-ok sample-ok (> reps 0)))
+    (assert (or (!= phase "transaction") (= reps 1)))
+    (mem.tracking-allocator-init (addr heap) old-allocator old-allocator)
+    (mem.tracking-allocator-init (addr temp) old-temp old-allocator)
+    (defer (mem.tracking-allocator-destroy (addr heap)))
+    (defer (mem.tracking-allocator-destroy (addr temp)))
+    ;; Context changes are scoped. Keep the allocator assignments in the
+    ;; scope that invokes the measured operation, rather than inside `when`.
+    (set! context.allocator (if tracked? (mem.tracking-allocator (addr heap)) old-allocator))
+    (set! context.temp-allocator (if tracked? (mem.tracking-allocator (addr temp)) old-temp))
+    (let [result (sample-with-setup phase reps tracked? (addr heap) (addr temp))]
+      (set! context.allocator old-allocator)
+      (set! context.temp-allocator old-temp)
+      (assert (or (not tracked?) (> result.allocations 0)) "tracking allocator did not observe the workload")
+      (when (= os.args[2] "sites")
+        (for [address entry heap.allocation-map]
+          (fmt.eprintf "live\t%s\t%d\t%s\t%d\n" phase entry.size entry.location.procedure entry.location.line)))
+      (fmt.printf "%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n"
+        phase os.args[2] sample reps result.elapsed result.allocations result.bytes
+        result.baseline result.peak result.after heap.current-memory-allocated
+        result.temp-allocations result.temp-bytes))))

@@ -11,6 +11,7 @@ edn_roundtrip_is_canonical :: proc(t: ^pbt.T) -> pbt.Result {
 	pbt.note(t, fmt.tprintf("source=%q", source))
 	pbt.cover(t, stats.floats > 0, 5, "floats")
 	pbt.cover(t, stats.integral_floats > 0, 3, "integral-floats")
+	pbt.cover(t, stats.special_floats > 0, 5, "special-floats")
 	pbt.cover(t, stats.strings > 0, 5, "strings")
 	pbt.cover(t, stats.collections > 0, 25, "collections")
 	pbt.cover(t, stats.maps > 0, 5, "maps")

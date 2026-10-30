@@ -778,3 +778,370 @@
                     (fn [maker: (fn [] -> Data)] -> Data (maker)))]
     (t.is (= (data.string named) "callback"))
     (t.is (= (data.string anonymous) "callback"))))
+
+;; Native container fields must survive a helper returning a shallow struct
+;; alias. The recipient owns the native field; the Data field stays managed.
+(defstruct Handoff-Projection [values: [dynamic]int])
+(defstruct Handoff-Envelope [projection: Handoff-Projection, marker: Data])
+
+(defn- handoff-projection [] -> Handoff-Projection
+  (let [values (make [dynamic]int 1)]
+    (set! (get values 0) 7)
+    (Handoff-Projection :values values)))
+
+(defn- handoff-forward [projection: Handoff-Projection] -> Handoff-Projection
+  (let [out projection] out))
+
+(defn- handoff-envelope [] -> Handoff-Envelope
+  (let [projection (handoff-projection)]
+    (Handoff-Envelope :projection (handoff-forward projection) :marker {:ready true})))
+
+(defn- handoff-envelope-named [] -> Handoff-Envelope
+  (let [projection (handoff-projection)]
+    (Handoff-Envelope :projection (handoff-forward :projection projection) :marker {:ready true})))
+
+(defn- handoff-envelope-conditional [transfer?: bool] -> Handoff-Envelope
+  (let [projection (handoff-projection)]
+    (if transfer?
+      (return (Handoff-Envelope :projection (handoff-forward projection) :marker {:ready true})))
+    (Handoff-Envelope :projection (Handoff-Projection :values (make [dynamic]int))
+                      :marker {:ready false})))
+
+(t.deftest native-aggregate-helper-result-handoff
+  (let [envelope (handoff-envelope)]
+    (defer (delete envelope.projection.values))
+    (t.is (= (get envelope.projection.values 0) 7))))
+
+(t.deftest native-aggregate-named-helper-result-handoff
+  (let [envelope (handoff-envelope-named)]
+    (defer (delete envelope.projection.values))
+    (t.is (= (get envelope.projection.values 0) 7))))
+
+(t.deftest native-aggregate-conditional-helper-result-handoff
+  (let [transferred (handoff-envelope-conditional true)
+        released (handoff-envelope-conditional false)]
+    (defer (delete transferred.projection.values))
+    (defer (delete released.projection.values))
+    (t.is (= (get transferred.projection.values 0) 7))
+    (t.is (= (count released.projection.values) 0))))
+
+(defn- handoff-delete-values [projection: Handoff-Projection]
+  (delete projection.values))
+
+(defn- handoff-delete-through-wrapper [projection: Handoff-Projection]
+  (handoff-delete-values projection))
+
+(defn- handoff-delete-through-named-wrapper [projection: Handoff-Projection]
+  (handoff-delete-through-wrapper :projection projection))
+
+(t.deftest native-aggregate-cleanup-through-helper-wrappers
+  (let [direct (handoff-projection)
+        wrapped (handoff-projection)
+        named (handoff-projection)]
+    (handoff-delete-values direct)
+    (handoff-delete-through-wrapper wrapped)
+    (handoff-delete-through-named-wrapper named)))
+
+(defstruct Partial-Handoff [values: [dynamic]int, remaining: [dynamic]int])
+(defn- partial-handoff [] -> Partial-Handoff
+  (Partial-Handoff :values (make [dynamic]int 1) :remaining (make [dynamic]int 1)))
+(defn- partial-handoff-delete-values [projection: Partial-Handoff]
+  (delete projection.values))
+(defn- partial-handoff-delete-wrapper [projection: Partial-Handoff]
+  (partial-handoff-delete-values projection))
+(defn- partial-handoff-delete-named-wrapper [projection: Partial-Handoff]
+  (partial-handoff-delete-wrapper :projection projection))
+
+(t.deftest native-aggregate-partial-cleanup-through-wrappers
+  (let [wrapped (partial-handoff)
+        named (partial-handoff)]
+    (defer (delete wrapped.remaining))
+    (defer (delete named.remaining))
+    (partial-handoff-delete-wrapper wrapped)
+    (partial-handoff-delete-named-wrapper named)))
+
+(defn- partial-handoff-shadowed-cleanup [projection: Partial-Handoff]
+  (let [projection (partial-handoff)]
+    (partial-handoff-delete-wrapper projection)))
+
+(t.deftest native-aggregate-cleanup-wrapper-respects-shadowing
+  (let [projection (partial-handoff)]
+    (partial-handoff-shadowed-cleanup projection)))
+
+(defstruct Nested-Partial-Handoff [inner: Partial-Handoff])
+(defn- nested-partial-handoff [] -> Nested-Partial-Handoff
+  (Nested-Partial-Handoff :inner (partial-handoff)))
+(defn- nested-partial-handoff-delete [projection: Nested-Partial-Handoff]
+  (partial-handoff-delete-wrapper projection.inner))
+
+(defn- handoff-dispose-array [values: [dynamic]int]
+  (delete values))
+(defn- partial-handoff-clean-field-call [projection: Partial-Handoff]
+  (handoff-dispose-array projection.values))
+(defn- partial-handoff-read-field [projection: Partial-Handoff] -> int
+  (count projection.values))
+
+(t.deftest native-aggregate-cleanup-wrapper-forwards-field-path
+  (let [projection (nested-partial-handoff)]
+    (defer (delete projection.inner.remaining))
+    (nested-partial-handoff-delete projection)))
+
+(t.deftest native-aggregate-cleanup-wrapper-consumes-array-leaf
+  (let [projection (partial-handoff)]
+    (defer (delete projection.remaining))
+    (partial-handoff-clean-field-call projection)))
+
+(t.deftest native-aggregate-reading-helper-keeps-automatic-cleanup
+  (let [projection (partial-handoff)]
+    (t.is (= (partial-handoff-read-field projection) 1))))
+
+(defstruct Handoff-Holder [projection: Handoff-Projection])
+(defn- handoff-store! [holder: ^Handoff-Holder]
+  (let [projection (handoff-projection)]
+    (set! holder^.projection projection)))
+(defn- handoff-store-conditionally! [holder: ^Handoff-Holder, store?: bool]
+  (let [projection (handoff-projection)]
+    (when store? (set! holder^.projection projection))))
+(defn- handoff-store-locally [] -> Handoff-Projection
+  (let [projection (handoff-projection)
+        destination (Handoff-Projection)]
+    (set! destination projection)
+    destination))
+
+(t.deftest native-aggregate-assignment-survives-source-scope
+  (let [holder (Handoff-Holder)]
+    (handoff-store! (addr holder))
+    (defer (delete holder.projection.values))
+    (t.is (= (get holder.projection.values 0) 7))))
+
+(t.deftest native-aggregate-conditional-assignment-disarms-cleanup
+  (let [stored (Handoff-Holder) skipped (Handoff-Holder)]
+    (handoff-store-conditionally! (addr stored) true)
+    (handoff-store-conditionally! (addr skipped) false)
+    (defer (delete stored.projection.values))
+    (t.is (= (get stored.projection.values 0) 7))
+    (t.is (= (count skipped.projection.values) 0))))
+
+(t.deftest native-aggregate-local-assignment-then-return
+  (let [projection (handoff-store-locally)]
+    (defer (delete projection.values))
+    (t.is (= (get projection.values 0) 7))))
+
+(defn- handoff-replace-tracked-field [] -> int
+  (let [holder (nested-partial-handoff)
+        projection (partial-handoff)]
+    (delete holder.inner.values)
+    (delete holder.inner.remaining)
+    (set! holder.inner projection)
+    (count holder.inner.values)))
+
+(t.deftest native-aggregate-assignment-tracks-destination-fields
+  (t.is (= (handoff-replace-tracked-field) 1)))
+
+(defstruct Native-Handoff-Input [value: int])
+(defn- consume-handoff-data [value: Data] -> bool
+  (defer (data.release value))
+  (data.string? value))
+(defn- inspect-handoff-native [value: Native-Handoff-Input] -> bool
+  (= value.value 7))
+(defn- inspect-handoff-int [value: int] -> bool (= value 7))
+(def handoff-overloaded-input (overload consume-handoff-data inspect-handoff-native inspect-handoff-int))
+
+(t.deftest consuming-data-overload-disarms-owned-temporary
+  (t.is (handoff-overloaded-input (data.from-string "owned")))
+  (t.is (handoff-overloaded-input (Native-Handoff-Input :value 7)))
+  (t.is (handoff-overloaded-input 7)))
+
+(t.deftest consuming-data-overload-moves-owned-local
+  (let [value (data.from-string "owned")]
+    (t.is (handoff-overloaded-input value))))
+
+;; Named native results retain separate cleanup ownership through aggregates.
+(defstruct Native-Parts [items: [dynamic]int, table: map[string]int])
+(defn allocate-parts [] -> [items: [dynamic]int, table: map[string]int]
+  (let [out-items (make [dynamic]int) out-table (make (map string int))]
+    (append (addr out-items) 7)
+    (set! out-table["name"] 9)
+    (return out-items out-table)))
+(defn construct-parts [] -> Native-Parts
+  (let [[items table] (allocate-parts)]
+    (Native-Parts :items items :table table)))
+(t.deftest owns-each-result-field
+  (let [parts (construct-parts)]
+    (t.is (= parts.items[0] 7))
+    (t.is (= parts.table["name"] 9))))
+(defstruct Native-Views [owned: map[string]int, borrowed: map[string]int])
+(defn allocate-and-borrow [source: ^map[string]int] -> [owned: map[string]int, view: map[string]int]
+  (let [fresh (make (map string int))]
+    (set! fresh["own"] 1)
+    (return fresh source^)))
+(defn construct-views [source: ^map[string]int] -> Native-Views
+  (let [[owned borrowed] (allocate-and-borrow source)]
+    (Native-Views :owned owned :borrowed borrowed)))
+(t.deftest borrowed-sibling-stays-borrowed
+  (let [source (make (map string int)) :defer]
+    (set! source["source"] 3)
+    (let [views (construct-views (addr source))]
+      (t.is (= views.owned["own"] 1))
+      (t.is (= views.borrowed["source"] 3)))))
+(defstruct Native-View [table: map[string]int])
+(defn reassign-view [source: ^map[string]int] -> [view: map[string]int, ok: bool]
+  (let [out (make (map string int))]
+    (set! out["old"] 1)
+    (delete out)
+    (set! out source^)
+    (return out true)))
+(defn construct-view [source: ^map[string]int] -> Native-View
+  (let [[view ok] (reassign-view source)]
+    (Native-View :table view)))
+(t.deftest reassignment-does-not-claim-ownership
+  (let [source (make (map string int)) :defer]
+    (set! source["source"] 3)
+    (let [view (construct-view (addr source))]
+      (t.is (= view.table["source"] 3)))))
+(defn replace-native-map! [target: ^map[string]int, source: ^map[string]int]
+  (delete target^)
+  (set! target^ source^))
+(defn pointer-view [source: ^map[string]int] -> [view: map[string]int, ok: bool]
+  (let [out (make (map string int))]
+    (set! out["old"] 1)
+    (replace-native-map! (addr out) source)
+    (return out true)))
+(defn construct-pointer-view [source: ^map[string]int] -> Native-View
+  (let [[view ok] (pointer-view source)]
+    (Native-View :table view)))
+(t.deftest pointer-replacement-does-not-claim-ownership
+  (let [source (make (map string int)) :defer]
+    (set! source["source"] 3)
+    (let [view (construct-pointer-view (addr source))]
+      (t.is (= view.table["source"] 3)))))
+
+;; Explicit tuple returns move the fields owned on the successful path.
+(defstruct Guarded-Native-Stream [items: [dynamic]int, ready: bool])
+(defn load-guarded-native-stream! [stream: ^Guarded-Native-Stream, valid: bool] -> bool
+  (set! stream^.ready valid) valid)
+(defn prepare-guarded-native-stream [valid: bool] -> [result: Guarded-Native-Stream, ok: bool]
+  (let [stream (Guarded-Native-Stream :items ([dynamic]int [7]))
+        loaded (load-guarded-native-stream! (addr stream) valid)]
+    (if loaded
+      (return stream true)
+      (do (delete stream.items) (return (Guarded-Native-Stream) false)))))
+(t.deftest tuple-return-transfers-active-native-fields
+  (let [[stream ok] (prepare-guarded-native-stream true)]
+    (t.is ok)
+    (t.is (= stream.items[0] 7))
+    (delete stream.items))
+  (let [[stream ok] (prepare-guarded-native-stream false)] (t.is (not ok))))
+
+(defn forwarded-native-pair [source: Guarded-Native-Stream] -> [result: Guarded-Native-Stream, ok: bool]
+  (discard source)
+  (return (Guarded-Native-Stream :items ([dynamic]int [7])) true))
+(defn prepare-forwarded-native-pair [] -> [result: Guarded-Native-Stream, ok: bool]
+  (let [[scratch initial-ok] (forwarded-native-pair (Guarded-Native-Stream))]
+    (when (not initial-ok) (return scratch false))
+    (return (forwarded-native-pair scratch))))
+(t.deftest forwarded-tuple-return-keeps-results-during-local-cleanup
+  (let [[result ok] (prepare-forwarded-native-pair)]
+    (t.is ok)
+    (t.is (= result.items[0] 7))
+    (delete result.items)))
+
+(defstruct Mixed-Leaf-Result [error: string, rows: [dynamic]int])
+(defstruct Mixed-Leaf-Page [result: Mixed-Leaf-Result])
+(defstruct Mixed-Leaf-Envelope [page: Mixed-Leaf-Page])
+(defn mixed-leaf-result [error: string] -> Mixed-Leaf-Result
+  (Mixed-Leaf-Result :error error :rows ([dynamic]int [7])))
+(defn mixed-leaf-page [error: string] -> Mixed-Leaf-Page
+  (let [page (Mixed-Leaf-Page :result (mixed-leaf-result error))
+        alias page]
+    alias))
+(defn mixed-leaf-envelope [error: string] -> Mixed-Leaf-Envelope
+  (Mixed-Leaf-Envelope :page (mixed-leaf-page error)))
+(defn dispose-mixed-leaf-rows [page: Mixed-Leaf-Page]
+  (delete page.result.rows))
+(t.deftest nested-native-leaves-preserve-borrowed-siblings
+  (let [text (clone-text "borrowed") :defer]
+    (let [envelope (mixed-leaf-envelope text)]
+      (t.is (= envelope.page.result.error "borrowed"))
+      (t.is (= envelope.page.result.rows[0] 7)))
+    (t.is (= text "borrowed")))
+  (let [page (mixed-leaf-page "literal")]
+    (t.is (= page.result.rows[0] 7))
+    (dispose-mixed-leaf-rows page)))
+
+(defn adopt-native-rows [items: [dynamic]int] -> Native-Parts
+  (Native-Parts :items items))
+(defn dispose-adoptable-native-rows [items: [dynamic]int] (delete items))
+(defn append-adoptable-native-row! [items: ^[dynamic]int] (append items 7))
+(defn adoptable-row-stream [] -> [index: int, ok: bool, error: string]
+  (return 0 true ""))
+(defn return-adopted-native-rows [valid: bool] -> Native-Parts
+  (let [items (make [dynamic]int) [index ok error] (adoptable-row-stream)]
+    (when (not ok) (return (Native-Parts)))
+    (while (< index 1)
+      (when (not valid) (dispose-adoptable-native-rows items) (return (Native-Parts)))
+      (append-adoptable-native-row! (addr items))
+      (inc! index))
+    (adopt-native-rows items)))
+(defstruct Nested-Native-Parts [parts: Native-Parts])
+(defn finish-adopted-native-rows [items: [dynamic]int] -> Nested-Native-Parts
+  (let [marker 0] (Nested-Native-Parts :parts (adopt-native-rows items))))
+(defn return-nested-native-rows [valid: bool] -> Nested-Native-Parts
+  (let [items (make [dynamic]int) [index ok error] (adoptable-row-stream)]
+    (when (not ok) (return (Nested-Native-Parts)))
+    (while (< index 1)
+      (when (not valid) (dispose-adoptable-native-rows items) (return (Nested-Native-Parts)))
+      (append-adoptable-native-row! (addr items))
+      (inc! index))
+    (finish-adopted-native-rows items)))
+(t.deftest returned-native-adoption-clears-the-source-owner
+  (let [parts (return-adopted-native-rows true)]
+    (t.is (= parts.items[0] 7))
+    (delete parts.items))
+  (let [parts (return-adopted-native-rows false)]
+    (t.is (= (count parts.items) 0)))
+  (let [nested (return-nested-native-rows true)]
+    (t.is (= nested.parts.items[0] 7))
+    (delete nested.parts.items))
+  (let [nested (return-nested-native-rows false)]
+    (t.is (= (count nested.parts.items) 0))))
+
+(defstruct Native-Slice-Result [items: []int])
+(defn adopt-native-slice [items: []int] -> Native-Slice-Result
+  (Native-Slice-Result :items items))
+(defn return-adopted-native-slice [valid: bool] -> Native-Slice-Result
+  (let [items (make [dynamic]int) [index ok error] (adoptable-row-stream)]
+    (when (not ok) (return (Native-Slice-Result)))
+    (while (< index 1)
+      (when (not valid) (dispose-adoptable-native-rows items) (return (Native-Slice-Result)))
+      (append-adoptable-native-row! (addr items))
+      (inc! index))
+    (adopt-native-slice (slice items 0))))
+(t.deftest returned-native-full-slice-keeps-its-buffer
+  (let [result (return-adopted-native-slice true)]
+    (t.is (= result.items[0] 7))
+    (delete result.items))
+  (let [result (return-adopted-native-slice false)]
+    (t.is (= (count result.items) 0))))
+
+(defstruct Factory-Stream [items: [dynamic]int, owns?: bool, ready: bool])
+(defn dispose-factory-stream [stream: Factory-Stream]
+  (when stream.owns? (delete stream.items)))
+(defn load-factory-stream! [stream: ^Factory-Stream] -> bool
+  (set! stream^.ready true) true)
+(defn conditional-factory-stream [items: [dynamic]int, valid: bool]
+  -> [stream: Factory-Stream, ok: bool]
+  (let [out (Factory-Stream :items items :owns? true)
+        _ (load-factory-stream! (addr out))]
+    (if valid
+      (return out true)
+      (do (dispose-factory-stream out) (return (Factory-Stream) false)))))
+(t.deftest conditional-native-factory-consumes-on-both-paths
+  (for [valid ([]bool [true false])]
+    (let [items ([dynamic]int [7])
+          [stream ok] (conditional-factory-stream items valid)]
+      (t.is (= ok valid))
+      (when ok
+        (t.is stream.ready)
+        (t.is (= stream.items[0] 7))
+        (dispose-factory-stream stream)))))

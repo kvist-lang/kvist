@@ -3,23 +3,116 @@
 (import arr "kvist:arr")
 (import data "kvist:data")
 (import fmt "core:fmt")
+(import math "core:math")
 (import os "core:os")
 (import str "kvist:str")
 (import strconv "core:strconv")
 (import strings "core:strings")
 
-;; Describe an EDN reader failure, including its byte offset and source form.
+;; Limits are inclusive. Zero permits no input, value depth, members, or token
+;; bytes respectively; negative limits are invalid. Tags remain inert Data.
+(defstruct Read-Options [
+  max-input-bytes: int :default 8388608
+  max-depth: int :default 128
+  max-collection-size: int :default 65536
+  max-token-bytes: int :default 1048576
+  allow-tags?: bool :default true
+])
+
+;; Diagnostic text owns bounded copies through `storage`, so a location can
+;; outlive the input. Columns count Unicode code points, with tabs counting one.
+(defstruct Source-Location [
+  offset: int
+  line: int
+  column: int
+  form: string
+  excerpt: string
+  excerpt-column: int
+  storage: Data
+])
+
+;; Preserve the original offset/form fields and add a related definition for
+;; duplicate keys. Both source excerpts have independent managed storage.
 (defstruct Read-Error [
   message: string
   offset: int
   form: string
+  line: int
+  column: int
+  excerpt: string
+  excerpt-column: int
+  related?: bool
+  related: Source-Location
+  storage: Data
 ])
 
 ;; Mutable cursor over EDN source text. Most callers should use edn.read.
 (defstruct Reader [
   text: string
   index: int
+  depth: int
+  options: Read-Options :default (Read-Options)
 ])
+
+(defstruct- Key-Span [start: int end: int])
+
+(defn- continuation-byte? [ch: byte] -> bool
+  (and (>= ch (byte 128)) (< ch (byte 192))))
+
+(defn- source-location [text: string, offset: int, form-end: int] -> Source-Location
+  (let [at (max 0 (min offset (core.count text)))
+        line 1 column 1 line-start 0 index 0]
+    (while (< index at)
+      (let [ch text[index]]
+        (cond
+          (= ch (byte 13))
+            (do
+              (when (and (< (+ index 1) at) (= text[(+ index 1)] (byte 10)))
+                (inc! index))
+              (inc! line)
+              (set! column 1)
+              (set! line-start (+ index 1)))
+          (= ch (byte 10))
+            (do (inc! line) (set! column 1) (set! line-start (+ index 1)))
+          (not (continuation-byte? ch)) (inc! column)))
+      (inc! index))
+    (let [start (max line-start (- at 80))
+          end 0 first-column 1
+          last-form-byte (max at (min form-end (min (core.count text) (+ at 160))))]
+      (while (and (< start at) (continuation-byte? text[start]))
+        (inc! start))
+      (set! end start)
+      (while (and (< end (core.count text)) (< (- end start) 160)
+                  (!= text[end] (byte 10)) (!= text[end] (byte 13)))
+        (inc! end))
+      (while (and (> end start) (< end (core.count text))
+                  (continuation-byte? text[end]))
+        (dec! end))
+      (while (and (> last-form-byte at) (< last-form-byte (core.count text))
+                  (continuation-byte? text[last-form-byte]))
+        (dec! last-form-byte))
+      (set! index line-start)
+      (while (< index start)
+        (when (not (continuation-byte? text[index])) (inc! first-column))
+        (inc! index))
+      (let [storage: Data [(core.slice text at last-form-byte)
+                          (core.slice text start end)]]
+        (Source-Location :offset at :line line :column column
+                         :form (data.string (data.nth storage 0))
+                         :excerpt (data.string (data.nth storage 1))
+                         :excerpt-column first-column :storage storage)))))
+
+(defn- make-read-error
+  [text: string, message: string, offset: int, form-end: int] -> Read-Error
+  (let [location (source-location text offset form-end)]
+    (Read-Error :message message :offset location.offset :form location.form
+                :line location.line :column location.column
+                :excerpt location.excerpt :excerpt-column location.excerpt-column
+                :storage location.storage)))
+
+(defn- valid-options? [options: Read-Options] -> bool
+  (and (>= options.max-input-bytes 0) (>= options.max-depth 0)
+       (>= options.max-collection-size 0) (>= options.max-token-bytes 0)))
 
 (defn- whitespace? [ch: byte] -> bool
   (or (= ch (byte 32))
@@ -47,13 +140,18 @@
         (= ch (byte 59))
           (do
             (while (and (< reader.index (core.count reader.text))
-                        (!= (core.get reader.text reader.index) (byte 10)))
+                        (!= (core.get reader.text reader.index) (byte 10))
+                        (!= (core.get reader.text reader.index) (byte 13)))
               (inc! reader.index)))
         :else (break)))))
 
 (defn- read-error [reader: ^Reader, message: string]
   -> [value: Data, error: Read-Error, ok: bool]
-  (return 'nil (Read-Error :message message :offset reader.index) false))
+  (return 'nil (make-read-error reader.text message reader.index reader.index) false))
+
+(defn- read-error-at [reader: ^Reader, message: string, offset: int, form-end: int]
+  -> [value: Data, error: Read-Error, ok: bool]
+  (return 'nil (make-read-error reader.text message offset form-end) false))
 
 (defn- parse-string [reader: ^Reader]
   -> [value: Data, error: Read-Error, ok: bool]
@@ -63,14 +161,16 @@
     (while (< reader.index (core.count reader.text))
       (let [ch (core.get reader.text reader.index)]
         (cond
-          escaped (do (set! escaped false) (inc! reader.index))
-          (= ch (byte 92)) (do (set! escaped true) (inc! reader.index))
-          (= ch (byte 34))
+          (and (not escaped) (= ch (byte 34)))
             (let [raw (core.slice reader.text start reader.index)
                   decoded (str.unescape raw) :defer
                   value (data.from-string decoded)]
               (inc! reader.index)
               (return value (Read-Error) true))
+          (>= (- reader.index start) reader.options.max-token-bytes)
+            (return (read-error reader "maximum token size exceeded"))
+          escaped (do (set! escaped false) (inc! reader.index))
+          (= ch (byte 92)) (do (set! escaped true) (inc! reader.index))
           :else (inc! reader.index))))
     (read-error reader "unterminated string")))
 
@@ -91,6 +191,8 @@
   (let [start reader.index]
     (while (and (< reader.index (core.count reader.text))
                 (not (delimiter? (core.get reader.text reader.index))))
+      (when (>= (- reader.index start) reader.options.max-token-bytes)
+        (return (read-error reader "maximum token size exceeded")))
       (inc! reader.index))
     (let [token (core.slice reader.text start reader.index)]
       (cond
@@ -134,6 +236,8 @@
       (when (= (core.get reader.text reader.index) close)
         (inc! reader.index)
         (return (sequence-data initial items[:]) (Read-Error) true))
+      (when (>= (core.count items) reader.options.max-collection-size)
+        (return (read-error reader "maximum collection size exceeded")))
       (let [[item error ok] (parse-value reader)]
         (when (not ok)
           (return 'nil error false))
@@ -142,7 +246,8 @@
 
 (defn- parse-map [reader: ^Reader]
   -> [value: Data, error: Read-Error, ok: bool]
-  (let [items (make [dynamic]Data) :defer-with release-items!]
+  (let [items (make [dynamic]Data) :defer-with release-items!
+        spans (make [dynamic]Key-Span) :defer]
     (while true
       (skip-space! reader)
       (when (>= reader.index (core.count reader.text))
@@ -152,11 +257,22 @@
         (return (data.map-from-owned-unique! (addr items))
                 (Read-Error)
                 true))
+      (when (>= (core.count spans) reader.options.max-collection-size)
+        (return (read-error reader "maximum collection size exceeded")))
       (let [key-start reader.index
             [key key-error key-ok] (parse-value reader)
             key-end reader.index]
         (when (not key-ok)
           (return 'nil key-error false))
+        (let [index 0]
+          (while (< index (core.count items))
+            (when (= items[index] key)
+              (let [previous spans[(/ index 2)]
+                    error (make-read-error reader.text "duplicate map key" key-start key-end)]
+                (set! error.related? true)
+                (set! error.related (source-location reader.text previous.start previous.end))
+                (return 'nil error false)))
+            (mut! index += 2)))
         (skip-space! reader)
         (when (or (>= reader.index (core.count reader.text))
                   (= (core.get reader.text reader.index) (byte 125)))
@@ -164,26 +280,18 @@
         (let [[value value-error value-ok] (parse-value reader)]
           (when (not value-ok)
             (return 'nil value-error false))
-          (let [duplicate false
-                index 0]
-            (while (< index (core.count items))
-              (when (= items[index] key)
-                (set! duplicate true)
-                (break))
-              (mut! index += 2))
-            (when duplicate
-              (return 'nil
-                      (Read-Error :message "duplicate map key"
-                                   :offset key-start
-                                   :form (core.slice reader.text key-start key-end))
-                      false)))
           (data.append-retained! (addr items) key)
-          (data.append-retained! (addr items) value))))
+          (data.append-retained! (addr items) value)
+          (append (addr spans) (Key-Span :start key-start :end key-end)))))
     (read-error reader "unterminated map")))
 
 (defn- parse-value [reader: ^Reader]
   -> [value: Data, error: Read-Error, ok: bool]
   (skip-space! reader)
+  (when (>= reader.depth reader.options.max-depth)
+    (return (read-error reader "maximum nesting depth exceeded")))
+  (inc! reader.depth)
+  (defer (do (dec! reader.depth)))
   (if (>= reader.index (core.count reader.text))
     (read-error reader "unexpected end of EDN input")
     (let [ch (core.get reader.text reader.index)]
@@ -196,30 +304,60 @@
           (if (and (< (+ reader.index 1) (core.count reader.text))
                    (= (core.get reader.text (+ reader.index 1)) (byte 123)))
             (do (mut! reader.index += 2) (parse-sequence reader (byte 125) '#{}))
-            (do
-              (inc! reader.index)
-              (let [tag-start reader.index]
-                (while (and (< reader.index (core.count reader.text))
-                            (not (delimiter? (core.get reader.text reader.index))))
-                  (inc! reader.index))
-                (if (= tag-start reader.index)
-                  (return (read-error reader "expected EDN tag")))
-                (let [tag (core.slice reader.text tag-start reader.index)]
-                  (skip-space! reader)
-                  (if (>= reader.index (core.count reader.text))
-                    (return (read-error reader "tagged literal requires a value")))
-                  (let [[tagged-value tagged-error tagged-ok] (parse-value reader)]
-                    (if (not tagged-ok)
-                      (return 'nil tagged-error false))
-                    (return (data.tagged tag tagged-value) (Read-Error) true))))))
+            (if (and (< (+ reader.index 1) (core.count reader.text))
+                     (= (core.get reader.text (+ reader.index 1)) (byte 35)))
+              (parse-symbolic-float reader)
+              (do
+                (when (not reader.options.allow-tags?)
+                  (return (read-error reader "tagged literals are disabled")))
+                (inc! reader.index)
+                (let [tag-start reader.index]
+                  (while (and (< reader.index (core.count reader.text))
+                              (not (delimiter? (core.get reader.text reader.index))))
+                    (when (>= (- reader.index tag-start) reader.options.max-token-bytes)
+                      (return (read-error reader "maximum token size exceeded")))
+                    (inc! reader.index))
+                  (if (= tag-start reader.index)
+                    (return (read-error reader "expected EDN tag")))
+                  (let [tag (core.slice reader.text tag-start reader.index)]
+                    (skip-space! reader)
+                    (if (>= reader.index (core.count reader.text))
+                      (return (read-error reader "tagged literal requires a value")))
+                    (let [[tagged-value tagged-error tagged-ok] (parse-value reader)]
+                      (if (not tagged-ok)
+                        (return 'nil tagged-error false))
+                      (return (data.tagged tag tagged-value) (Read-Error) true)))))))
         (or (= ch (byte 41)) (= ch (byte 93)) (= ch (byte 125)))
           (read-error reader "unexpected closing delimiter")
         :else (parse-token reader)))))
 
-(defn try-read
-  "Parse one complete EDN value, returning a structured byte-offset error."
-  [text: string] -> [value: Data, error: Read-Error, ok: bool]
-  (let [reader (Reader :text text)
+(defn- parse-symbolic-float [reader: ^Reader]
+  -> [value: Data, error: Read-Error, ok: bool]
+  (let [start reader.index]
+    (while (and (< reader.index (core.count reader.text))
+                (not (delimiter? (core.get reader.text reader.index))))
+      (when (>= (- reader.index start) reader.options.max-token-bytes)
+        (return (read-error reader "maximum token size exceeded")))
+      (inc! reader.index))
+    (let [token (core.slice reader.text start reader.index)]
+      (cond
+        (= token "##NaN")
+          (return (data.from-float (math.nan-f64)) (Read-Error) true)
+        (= token "##Inf")
+          (return (data.from-float (math.inf-f64 1)) (Read-Error) true)
+        (= token "##-Inf")
+          (return (data.from-float (math.inf-f64 -1)) (Read-Error) true)
+        :else
+          (read-error-at reader "invalid symbolic float" start reader.index)))))
+
+(defn try-read-with
+  "Parse one complete EDN value using explicit inclusive resource limits."
+  [text: string, options: Read-Options] -> [value: Data, error: Read-Error, ok: bool]
+  (when (not (valid-options? options))
+    (return 'nil (make-read-error text "reader limits must be non-negative" 0 0) false))
+  (when (> (core.count text) options.max-input-bytes)
+    (return 'nil (make-read-error text "maximum input size exceeded" 0 0) false))
+  (let [reader (Reader :text text :options options)
         [parsed parse-error parsed-ok] (parse-value (addr reader))]
     (if (not parsed-ok)
       (return 'nil parse-error false))
@@ -228,27 +366,103 @@
       (read-error (addr reader) "trailing EDN input")
       (return parsed (Read-Error) true))))
 
+(defn try-read
+  "Parse one complete EDN value with default limits and an owned diagnostic."
+  [text: string] -> [value: Data, error: Read-Error, ok: bool]
+  (try-read-with text (Read-Options)))
+
+(defn- write-error-excerpt!
+  [builder: ^strings.Builder, excerpt: string, column: int, first-column: int]
+  (let [index 0]
+    (while (< index (core.count excerpt))
+      (let [ch excerpt[index]]
+        (strings.write_byte builder (if (= ch (byte 9)) (byte 32) ch)))
+      (inc! index)))
+  (strings.write_byte builder (byte 10))
+  (let [spaces (- column first-column)]
+    (while (> spaces 0)
+      (strings.write_byte builder (byte 32))
+      (dec! spaces)))
+  (strings.write_byte builder (byte 94)))
+
+(defn format-error
+  "Return an owned human-readable diagnostic, including any first definition."
+  [error: Read-Error] -> string
+  (let [builder (strings.builder_make)]
+    (defer (strings.builder_destroy (addr builder)))
+    (fmt.sbprintf (addr builder) "%d:%d: %s\n" error.line error.column error.message)
+    (write-error-excerpt! (addr builder) error.excerpt error.column error.excerpt-column)
+    (when error.related?
+      (fmt.sbprintf (addr builder) "\nfirst defined at %d:%d\n"
+                    error.related.line error.related.column)
+      (write-error-excerpt! (addr builder) error.related.excerpt
+                           error.related.column error.related.excerpt-column))
+    (let [[out allocation-error] (strings.clone (strings.to_string builder))]
+      (if (!= allocation-error nil) "" out))))
+
+(defn read-with
+  "Parse with explicit limits, asserting with a source diagnostic on failure."
+  [text: string, options: Read-Options] -> Data
+  (let [[value error ok] (try-read-with text options)]
+    (when (not ok)
+      (let [message (format-error error) :defer]
+        (assert false message)))
+    value))
+
 (defn read
   "Parse one complete EDN value, asserting when the input is malformed."
   [text: string] -> Data
-  (let [[value error ok] (try-read text)]
-    (assert ok error.message)
-    value))
+  (read-with text (Read-Options)))
+
+(defn try-read-file-with
+  "Read a file within the input limit, then parse with owned error excerpts."
+  [path: string, options: Read-Options] -> [value: Data, error: Read-Error, ok: bool]
+  (when (not (valid-options? options))
+    (return 'nil (make-read-error "" "reader limits must be non-negative" 0 0) false))
+  (let [[file file-error] (os.open path)]
+    (when (!= file-error nil)
+      (return 'nil (make-read-error "" "could not read EDN file" 0 0) false))
+    ;; os.open's native lifecycle contract closes a non-escaping file on every
+    ;; scope exit, including the size-limit and read-error branches below.
+    (let [[size size-error] (os.file-size file)]
+      (when (and (= size-error nil) (> size (i64 options.max-input-bytes)))
+        (return 'nil (make-read-error "" "maximum input size exceeded" 0 0) false)))
+    (let [bytes (make [dynamic]byte) :defer
+          buffer: [4096]byte (zero [4096]byte)]
+      (while true
+        (let [remaining (- options.max-input-bytes (core.count bytes))
+              ;; Probe at most one byte beyond the limit, including files that
+              ;; grow after stat or streams whose size cannot be determined.
+              requested (if (< remaining 4096) (+ remaining 1) 4096)
+              [n read-error] (os.read file buffer[:requested])]
+          (when (> n remaining)
+            (return 'nil (make-read-error "" "maximum input size exceeded" 0 0) false))
+          (when (and (!= read-error nil) (!= read-error .EOF))
+            (return 'nil (make-read-error "" "could not read EDN file" 0 0) false))
+          (for [ch buffer[:n]]
+            (append (addr bytes) ch))
+          (when (or (= n 0) (= read-error .EOF))
+            (break))))
+      (try-read-with (string bytes[:]) options))))
 
 (defn try-read-file
-  "Read and parse one EDN value from `path`."
+  "Read and parse one EDN value from `path` using default limits."
   [path: string] -> [value: Data, error: Read-Error, ok: bool]
-  (let [[bytes file-error] (os.read_entire_file path context.allocator)]
-    (if (!= file-error nil)
-      (return 'nil (Read-Error :message "could not read EDN file") false))
-    (try-read (string bytes))))
+  (try-read-file-with path (Read-Options)))
+
+(defn read-file-with
+  "Read and parse with explicit limits, asserting with source diagnostics."
+  [path: string, options: Read-Options] -> Data
+  (let [[value error ok] (try-read-file-with path options)]
+    (when (not ok)
+      (let [message (format-error error) :defer]
+        (assert false message)))
+    value))
 
 (defn read-file
   "Read one EDN value from `path`, asserting on I/O or parse failure."
   [path: string] -> Data
-  (let [[value error ok] (try-read-file path)]
-    (assert ok error.message)
-    value))
+  (read-file-with path (Read-Options)))
 
 (defn- write-string! [builder: ^strings.Builder, value: string]
   (strings.write_byte builder (byte 34))
@@ -266,6 +480,10 @@
   (strings.write_byte builder (byte 34)))
 
 (defn- write-float! [builder: ^strings.Builder, value: f64]
+  (cond
+    (math.is-nan value) (do (strings.write_string builder "##NaN") (return))
+    (math.is-inf value 1) (do (strings.write_string builder "##Inf") (return))
+    (math.is-inf value -1) (do (strings.write_string builder "##-Inf") (return)))
   (let [formatted (strings.builder_make)]
     (defer (strings.builder_destroy (addr formatted)))
     (fmt.sbprintf (addr formatted) "%g" value)

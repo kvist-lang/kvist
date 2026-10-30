@@ -43,8 +43,9 @@
         (when (not (data.equal? next reparsed))
           (fmt.eprintln "map state changed during EDN roundtrip")
           (os.exit 3))
-        (print-slot next :k0)
-        (print-slot next :k1)
-        (print-slot next :k2)
-        (print-slot next :k3)
+        (let [index 0]
+          (while (< index 64)
+            (let [text (fmt.aprintf ":k%d" index) :defer]
+              (print-slot next (data.from-keyword text)))
+            (inc! index)))
         (fmt.print canonical)))))

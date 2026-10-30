@@ -1557,17 +1557,56 @@ ownership_ir_cleanup_plan_verifier_rejects_corrupted_plans :: proc(t: ^testing.T
         entry,
         {kind = .Schedule_Destroy, place = 0},
     )
+    scheduled_analysis := kvist.ownership_ir_analyze(graph)
+    defer kvist.ownership_ir_analysis_delete(&scheduled_analysis)
+    // The plan predates the defer, while the analysis includes it.
     message, ok = kvist.ownership_ir_verify_cleanup_plan(
         shadow,
-        analysis,
+        scheduled_analysis,
         plan,
     )
     testing.expect_value(t, ok, false)
     testing.expect_value(
         t,
-        strings.contains(message, "scheduled cleanup"),
+        strings.contains(message, "expected none"),
         true,
     )
+}
+
+@(test)
+ownership_ir_cleanup_plan_allows_exits_before_defer_registration :: proc(t: ^testing.T) {
+    graph := kvist.Ownership_IR_Proc{place_count = 1, entry = 0}
+    defer kvist.ownership_ir_proc_delete(&graph)
+    entry := kvist.ownership_ir_add_block(&graph)
+    early := kvist.ownership_ir_add_block(&graph)
+    scheduled := kvist.ownership_ir_add_block(&graph)
+    late := kvist.ownership_ir_add_block(&graph)
+    kvist.ownership_ir_add_event(&graph, entry, {kind = .Acquire, place = 0})
+    kvist.ownership_ir_add_successor(&graph, entry, early)
+    kvist.ownership_ir_add_successor(&graph, entry, scheduled)
+    kvist.ownership_ir_add_event(&graph, scheduled, {kind = .Schedule_Destroy, place = 0})
+    kvist.ownership_ir_add_successor(&graph, scheduled, late)
+    exits: [dynamic]kvist.Ownership_IR_Exit
+    defer delete(exits)
+    append(&exits, kvist.Ownership_IR_Exit{kind = .Return, source = .Explicit, block = early})
+    append(&exits, kvist.Ownership_IR_Exit{kind = .Fallthrough, source = .Synthetic, block = late})
+    places: [dynamic]kvist.Ownership_IR_Shadow_Place
+    defer delete(places)
+    append(&places, kvist.Ownership_IR_Shadow_Place{place = 0, name = "seen", cleanup_kind = .Call,
+                    cleanup_head = "delete", scope_exits = exits})
+    shadow := kvist.Ownership_IR_Shadow_Proc{graph = graph, places = places}
+    analysis := kvist.ownership_ir_analyze(graph)
+    defer kvist.ownership_ir_analysis_delete(&analysis)
+    plan := kvist.ownership_ir_build_cleanup_plan(shadow, analysis)
+    defer kvist.ownership_ir_cleanup_plan_delete(&plan)
+    message, ok := kvist.ownership_ir_verify_cleanup_plan(shadow, analysis, plan)
+    testing.expect_value(t, ok, true)
+    testing.expect_value(t, message, "")
+    testing.expect_value(t, len(plan.actions), 2)
+    for action in plan.actions {
+        testing.expect_value(t, action.need,
+            kvist.Ownership_IR_Cleanup_Need.Always if action.block == early else .None)
+    }
 }
 
 @(test)

@@ -652,7 +652,7 @@ kvist_repl_stabilize_result :: proc "c" (occupied: [^]rawptr, occupied_count: in
     if value.node == nil || value.node in visited^ { return }
     visited^[value.node] = true
     kvist_repl_host.retain_result_allocation(kvist_repl_host.ctx, rawptr(value.node))
-    kvist_repl_host.retain_result_allocation(kvist_repl_host.ctx, rawptr(raw_data(value.node.text)))
+    kvist_repl_host.retain_result_allocation(kvist_repl_host.ctx, kvist_data_node_aux_allocation(value))
     kvist_repl_host.retain_result_allocation(kvist_repl_host.ctx, rawptr(raw_data(value.node.items)))
     kvist_repl_host.retain_result_allocation(kvist_repl_host.ctx, rawptr(raw_data(value.node.entries)))
     for item in value.node.items { kvist_repl_retain_data_allocations(item, visited) }

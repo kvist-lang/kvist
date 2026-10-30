@@ -868,6 +868,30 @@ managed_owner_flag_name :: proc(e: ^Emitter) -> string {
     return fmt.tprintf("kvist_owner_%d", e.owner_counter)
 }
 
+// A default native parameter may be adopted by a returned aggregate without
+// being globally consuming. At a return boundary its active transfer must
+// disarm scheduled local cleanup, after evaluating the returned value.
+returned_call_owner_flags_collect :: proc(e: ^Emitter, root, form: CST_Form, flags: ^[dynamic]string, depth := 0) {
+    if depth > 24 { return }
+    if form.kind == .Symbol {
+        name := map_name(form.text)
+        defer delete(name)
+        flag, active := lookup_managed_local_owner(e, name)
+        if !active { flag, active = ownership_ir_active_event_owner_flag(e, name, form.span, .Transfer) }
+        if active && !string_slice_contains_name(flags[:], flag) && native_result_carries_name(e, root, name) {
+            append(flags, flag)
+        }
+        return
+    }
+    if form.kind != .List || len(form.items) == 0 { return }
+    for arg in form.items[1:] { returned_call_owner_flags_collect(e, root, arg, flags, depth+1) }
+}
+
+returned_call_owner_flags :: proc(e: ^Emitter, form: CST_Form) -> (flags: [dynamic]string) {
+    if form.kind == .List { returned_call_owner_flags_collect(e, form, form, &flags) }
+    return
+}
+
 managed_dynamic_array_assignment_text :: proc(
     e: ^Emitter,
     ty, place, value: string,
@@ -1034,6 +1058,14 @@ form_produces_owned_managed_type :: proc(
     if type_text_is_managed_value(e, ty) {
         if form.kind == .Vector || form.kind == .Brace || form.kind == .Set {
             return true
+        }
+        // Lifting native text into Data allocates an owned text node. Model
+        // that ownership before hoisting and when scoping loop conditions.
+        if form.kind != .String && form.kind != .Keyword {
+            if source_ty, known := contextual_data_source_type(e, form);
+               known && (source_ty == "string" || source_ty == "keyword") {
+                return true
+            }
         }
         if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
             switch form.items[0].text {
@@ -1572,7 +1604,7 @@ emit_managed_destructure_cleanup :: proc(
     head_name := map_name(binding.value.items[0].text)
     defer delete(head_name)
     if binding.is_destructure &&
-       head_name == "decode_data" &&
+       (head_name == "decode_data" || head_name == "decode_data_strict") &&
        len(binding.pattern) == 3 &&
        len(binding.value.items) >= 2 {
         target_ty, _, ok_target_ty := parse_type_text(binding.value.items[1])
@@ -1594,7 +1626,7 @@ emit_managed_destructure_cleanup :: proc(
         }
         return
     }
-    if binding.is_destructure && head_name == "validate_data" && len(binding.pattern) == 2 {
+    if binding.is_destructure && (head_name == "validate_data" || head_name == "validate_data_strict") && len(binding.pattern) == 2 {
         if binding.pattern[0] != "" {
             emit_line(e, fmt.tprintf(
                 "defer %s",

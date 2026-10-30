@@ -42,7 +42,7 @@ scan_compact_bracket_type :: proc(source: string, start: int) -> (end: int, ok: 
     for i < len(source) && source[i] == '[' {
         i += 1
         for i < len(source) && source[i] != ']' {
-            if is_whitespace(source[i]) || source[i] == '(' || source[i] == ')' || source[i] == '{' || source[i] == '}' || source[i] == ',' || source[i] == ';' {
+            if is_whitespace(source[i]) || source[i] == '"' || source[i] == '(' || source[i] == ')' || source[i] == '{' || source[i] == '}' || source[i] == ',' || source[i] == ';' {
                 return start, false
             }
             i += 1

@@ -1,0 +1,297 @@
+package kvist
+
+import "core:strings"
+
+// Lifetime ownership alone does not prove input independence: a struct can
+// retain Data while another field borrows a native input buffer. This query
+// follows returned values and local aliases for each result separately.
+Result_Dependency_Key :: struct {
+    decl: ^Proc_Decl,
+    result_index: int,
+    parameters: u64,
+}
+
+Result_Dependency_State :: enum { Visiting, Independent, Dependent, Unknown }
+
+Result_Dependency_Query :: struct {
+    states: map[Result_Dependency_Key]Result_Dependency_State,
+    uncertain: bool,
+}
+
+result_dependency_type :: proc(decl: ^Proc_Decl, index: int) -> string {
+    if decl.returns.kind == .Single && index == 0 { return decl.returns.single_ty }
+    if decl.returns.kind == .Named && index < len(decl.returns.named) { return decl.returns.named[index].ty }
+    return ""
+}
+
+result_dependency_count :: proc(decl: ^Proc_Decl) -> int {
+    if decl.returns.kind == .Single { return 1 }
+    if decl.returns.kind == .Named { return len(decl.returns.named) }
+    return 0
+}
+
+result_dependency_name :: proc(form: CST_Form, names: []string) -> bool {
+    if form.kind == .Symbol {
+        text := form.text
+        for ch, i in text {
+            if ch == '.' || ch == '[' || ch == '^' { text = text[:i]; break }
+        }
+        mapped := map_name(text)
+        defer delete(mapped)
+        return binding_names_contain(names, mapped)
+    }
+    for item in form.items {
+        if result_dependency_name(item, names) { return true }
+    }
+    return false
+}
+
+result_dependency_native_mutation :: proc(e: ^Emitter, form: CST_Form, names: []string, query: ^Result_Dependency_Query, depth: int) -> bool {
+    if form.kind != .List || len(form.items) == 0 { return false }
+    if is_symbol(form.items[0], "quote") || is_symbol(form.items[0], "fn") { return false }
+    if is_symbol(form.items[0], "set!") && len(form.items) == 3 {
+        ty, known := obvious_form_type(e, form.items[1])
+        return known && !type_text_is_plain_value(e, ty) && !type_text_is_managed_value(e, ty) &&
+               result_dependency_expr(e, form.items[2], names, ty, 0, 1, query, depth+1)
+    }
+    for item in form.items[1:] {
+        if result_dependency_native_mutation(e, item, names, query, depth+1) { return true }
+    }
+    return false
+}
+
+result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: u64, query: ^Result_Dependency_Query, depth: int) -> bool {
+    ty := result_dependency_type(decl, index)
+    if mask == 0 || type_text_is_managed_value(e, ty) || type_text_is_plain_value(e, ty) { return false }
+    if element, array := dynamic_array_element_type(ty); array && !type_text_is_plain_value(e, element) && !type_text_is_managed_value(e, element) {
+        // Native element containers need element-level borrow provenance;
+        // owning their buffer alone does not make their elements independent.
+        query.uncertain = true
+        return true
+    }
+    if depth > 48 || len(decl.body) == 0 || len(decl.params) > 64 {
+        query.uncertain = true; return true
+    }
+    key := Result_Dependency_Key{decl, index, mask}
+    if state, found := query.states[key]; found {
+        // Recursive calls are independent if every concrete return/constructor
+        // on the cycle is independent. Visiting is a coinductive assumption;
+        // a borrowing base case still marks its caller dependent.
+        return state == .Dependent
+    }
+    query.states[key] = .Visiting
+    names: [dynamic]string
+    defer delete(names)
+    push_local_type_scope(e)
+    defer pop_local_type_scope(e)
+    for param, i in decl.params {
+        bind_local_type(e, param.name, param.ty)
+        if mask & (u64(1) << uint(i)) != 0 {
+            if type_text_is_plain_value(e, param.ty) { continue }
+            // Data extraction can borrow its backing even when a local alias
+            // retains that backing only until the callee returns.
+            if type_text_has_data_lifecycle(e, param.ty) {
+                query.uncertain = true
+                query.states[key] = .Dependent
+                return true
+            }
+            append(&names, param.name)
+        }
+    }
+    dependent := result_dependency_body(e, decl.body[:], names[:], ty, index, result_dependency_count(decl), query, depth+1)
+    query.states[key] = .Dependent if dependent else .Independent
+    return dependent
+}
+
+result_dependency_body :: proc(e: ^Emitter, forms: []CST_Form, names: []string, ty: string, index, count: int, query: ^Result_Dependency_Query, depth: int) -> bool {
+    scoped := make([dynamic]string, len(names))
+    defer delete(scoped)
+    owned_names: [dynamic]string
+    defer {
+        for name in owned_names { delete(name) }
+        delete(owned_names)
+    }
+    copy(scoped[:], names)
+    for form, i in forms {
+        if result_dependency_expr(e, form, scoped[:], ty, index, count, query, depth+1, i == len(forms)-1) { return true }
+        if assigned, ok := set_bang_assigned_name(form); ok {
+            dependent := result_dependency_expr(e, form.items[2], scoped[:], "", 0, 1, query, depth+1)
+            root := assigned
+            for ch, pos in assigned { if ch == '.' || ch == '[' || ch == '^' { root = assigned[:pos]; break } }
+            if root == assigned { binding_names_remove(&scoped, assigned) }
+            if dependent { binding_names_append_unique(&scoped, root) }
+        }
+        if form.kind == .List && len(form.items) > 2 && form.items[0].kind == .Symbol {
+            head := form.items[0].text
+            if head == "append" || head == "arr.push!" || head == "arr.append!" {
+                for item in form.items[2:] {
+                    if result_dependency_expr(e, item, scoped[:], "", 0, 1, query, depth+1) {
+                        target := form.items[1]
+                        if target.kind == .List && len(target.items) == 2 && is_symbol(target.items[0], "addr") { target = target.items[1] }
+                        if target.kind == .Symbol {
+                            mapped := map_name(target.text)
+                            if binding_names_contain(scoped[:], mapped) { delete(mapped) }
+                            else { append(&scoped, mapped); append(&owned_names, mapped) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return false
+}
+
+result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty: string, index, count: int, query: ^Result_Dependency_Query, depth: int, value := true) -> bool {
+    if depth > 96 { query.uncertain = true; return true }
+    if value && (type_text_is_managed_value(e, ty) || type_text_is_plain_value(e, ty)) { return false }
+    if !result_dependency_name(form, names) { return false }
+    if value && ty == "" {
+        if inferred, known := obvious_form_type(e, form); known && type_text_is_plain_value(e, inferred) { return false }
+    }
+    if form.kind == .Symbol { return value }
+    if form.kind == .Vector || form.kind == .Brace || form.kind == .Set {
+        for item in form.items {
+            if result_dependency_expr(e, item, names, "", 0, 1, query, depth+1, value) { return true }
+        }
+        return false
+    }
+    if form.kind != .List || len(form.items) == 0 { return false }
+    if form.items[0].kind != .Symbol { return value }
+    head := form.items[0].text
+    native_head := map_name(head)
+    defer delete(native_head)
+    if (head == "__kvist_index" || head == "odin-get") && len(form.items) >= 2 {
+        target_type, known := obvious_form_type(e, form.items[1])
+        if known {
+            if target_type == "string" { return false }
+            if element, collection := collection_element_type(target_type); collection && type_text_is_plain_value(e, element) { return false }
+            if type_text_is_managed_value(e, target_type) { return false }
+        }
+    }
+    if imported_interop_call_matches(e, native_head, "core:strconv", "parse_int") ||
+       imported_interop_call_matches(e, native_head, "core:strconv", "parse_f64") { return false }
+    switch head {
+    case "make": return false
+    case "quote", "quasiquote": return false
+    case "return":
+        if len(form.items) == count+1 {
+            return result_dependency_expr(e, form.items[index+1], names, ty, 0, 1, query, depth+1)
+        }
+        if len(form.items) == 2 { return result_dependency_expr(e, form.items[1], names, ty, index, count, query, depth+1) }
+        return true
+    case "let":
+        if len(form.items) < 3 { return true }
+        bindings, _, parsed := parse_let_bindings(form.items[1])
+        if !parsed { return true }
+        defer delete(bindings)
+        scoped := make([dynamic]string, len(names))
+        defer delete(scoped)
+        copy(scoped[:], names)
+        push_local_type_scope(e)
+        defer pop_local_type_scope(e)
+        for binding in bindings {
+            if result_dependency_expr(e, binding.value, scoped[:], ty, index, count, query, depth+1, false) { return true }
+            if binding.is_destructure {
+                for name, result_index in binding.pattern {
+                    if name == "" || name == "_" { continue }
+                    dependent := result_dependency_expr(e, binding.value, scoped[:], "", result_index, len(binding.pattern), query, depth+1)
+                    binding_names_remove(&scoped, name)
+                    if dependent { binding_names_append_unique(&scoped, name) }
+                }
+            } else {
+                binding_ty := binding.ty
+                if !binding.is_typed { binding_ty, _ = obvious_form_type(e, binding.value) }
+                dependent := result_dependency_expr(e, binding.value, scoped[:], binding_ty, 0, 1, query, depth+1)
+                binding_names_remove(&scoped, binding.name)
+                if dependent { binding_names_append_unique(&scoped, binding.name) }
+                if binding_ty != "" { bind_local_type(e, binding.name, binding_ty) }
+            }
+        }
+        if value { return result_dependency_body(e, form.items[2:], scoped[:], ty, index, count, query, depth+1) }
+        for item in form.items[2:] {
+            if result_dependency_expr(e, item, scoped[:], ty, index, count, query, depth+1, false) { return true }
+        }
+        return false
+    case "do", "block":
+        if value { return result_dependency_body(e, form.items[1:], names, ty, index, count, query, depth+1) }
+    case "if", "when", "while", "for", "case", "type-case", "match", "cond":
+        if !value && result_dependency_native_mutation(e, form, names, query, depth+1) {
+            query.uncertain = true
+        }
+        for item, i in form.items[1:] {
+            // Conditions do not carry result storage. Branch expressions and
+            // all explicit returns are still inspected.
+            branch_value := value && head != "when" && head != "while" && head != "for" && i > 0
+            if result_dependency_expr(e, item, names, ty, index, count, query, depth+1, branch_value) { return true }
+        }
+        return false
+    }
+    if !value {
+        for item in form.items[1:] {
+            if result_dependency_expr(e, item, names, ty, index, count, query, depth+1, false) { return true }
+        }
+        return false
+    }
+    if lifecycle, known := known_foreign_result_lifecycle(e, form, index, count); known {
+        defer result_lifecycle_delete(&lifecycle)
+        if lifecycle.condition == .Always && lifecycle.kind == .Owned_Delete &&
+           strings.trim_space(lifecycle.result_type) == "string" { return false }
+    }
+    // Exact known text construction contracts, without calling back into the
+    // general result-dependency query.
+    if (form_is_owned_alloc_call(form, .String, e) && !imported_interop_call_matches(e, head, "core:strings", "replace")) ||
+       imported_interop_call_matches(e, head, "core:strings", "concatenate") ||
+       head == "fmt.tprintf" || head == "fmt/tprintf" || imported_interop_call_matches(e, head, "core:fmt", "tprintf") { return false }
+    if decl, found := find_struct_decl(e, head); found {
+        named := len(form.items) > 1 && form.items[1].kind == .Keyword
+        for field, field_index in decl.fields {
+            arg := field_index+1
+            if named {
+                arg = -1
+                for i := 1; i+1 < len(form.items); i += 2 {
+                    mapped := map_name(strings.trim_prefix(form.items[i].text, ":"))
+                    matches := mapped == field.name
+                    delete(mapped)
+                    if matches { arg = i+1; break }
+                }
+            }
+            if arg > 0 && arg < len(form.items) && result_dependency_expr(e, form.items[arg], names, field.ty, 0, 1, query, depth+1) { return true }
+        }
+        return false
+    }
+    if _, called, found := resolve_proc_call_decl(e, head); found && called != nil {
+        mask: u64
+        if len(called.params) > 64 { return true }
+        args := form.items[1:]
+        named_start := first_keyword_arg_tail_start(args)
+        for arg, arg_index in args {
+            parameter_index, found := ownership_ir_call_parameter_index(called, args, named_start, arg_index)
+            if found && result_dependency_expr(e, arg, names, "", 0, 1, query, depth+1) { mask |= u64(1) << uint(parameter_index) }
+        }
+        return result_dependency_proc(e, called, index, mask, query, depth+1)
+    }
+    if head != "string" && head != "odin-slice" && head != "slice" &&
+       head != "__kvist_slice" && head != "addr" && head != "deref" && head != "transmute" {
+        query.uncertain = true
+    }
+    return result_dependency_name(form, names)
+}
+
+call_results_dependency :: proc(e: ^Emitter, form: CST_Form, decl: ^Proc_Decl, names: []string) -> Result_Dependency_State {
+    if len(decl.params) > 64 { return .Unknown }
+    query := Result_Dependency_Query{states = make(map[Result_Dependency_Key]Result_Dependency_State)}
+    defer delete(query.states)
+    mask: u64
+    args := form.items[1:]
+    named_start := first_keyword_arg_tail_start(args)
+    for arg, argument_index in args {
+        index, found := ownership_ir_call_parameter_index(decl, args, named_start, argument_index)
+        if found && result_dependency_name(arg, names) { mask |= u64(1) << uint(index) }
+    }
+    for _, index in decl.returns.named {
+        if result_dependency_proc(e, decl, index, mask, &query, 0) {
+            return .Unknown if query.uncertain else .Dependent
+        }
+    }
+    return .Independent if len(decl.returns.named) > 0 && !query.uncertain else .Unknown
+}

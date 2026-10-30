@@ -343,6 +343,24 @@ result_form_contains_return :: proc(form: CST_Form, depth: int = 0) -> bool {
     return false
 }
 
+result_lifecycle_native_address_escapes :: proc(form: CST_Form, name: string) -> bool {
+    if form.kind != .List || len(form.items) == 0 { return false }
+    if len(form.items) == 2 && is_symbol(form.items[0], "addr") && form.items[1].kind == .Symbol {
+        mapped := map_name(form.items[1].text)
+        defer delete(mapped)
+        return mapped == name
+    }
+    for item, index in form.items[1:] {
+        // append can reallocate the owned buffer but cannot replace it with
+        // borrowed storage. Other pointer helpers need their own contract.
+        if index == 0 && is_symbol(form.items[0], "append") &&
+           item.kind == .List && len(item.items) == 2 &&
+           is_symbol(item.items[0], "addr") && item.items[1].kind == .Symbol { continue }
+        if result_lifecycle_native_address_escapes(item, name) { return true }
+    }
+    return false
+}
+
 infer_result_lifecycle_from_let_tail :: proc(
     e: ^Emitter,
     form: CST_Form,
@@ -354,12 +372,37 @@ infer_result_lifecycle_from_let_tail :: proc(
         return {}, false
     }
     if form.kind == .Symbol {
-        return infer_result_lifecycle_from_let_binding(
+        lifecycle, known := infer_result_lifecycle_from_let_binding(
             e,
             form,
             bindings,
             depth+1,
         )
+        if known && lifecycle.kind == .Owned_Delete &&
+           (type_text_is_dynamic_array(lifecycle.result_type) || type_text_is_map(lifecycle.result_type)) {
+            origin, origin_known := result_lifecycle_let_binding_origin(form, bindings, depth+1)
+            safe := origin_known && origin.binding_index >= 0 && origin.binding_index < len(bindings)
+            if safe {
+                binding := bindings[origin.binding_index]
+                name := binding.name
+                if binding.is_destructure && origin.result_index < len(binding.pattern) { name = binding.pattern[origin.result_index] }
+                // Do not extend this proof through aliases, explicit cleanup,
+                // reassignment or transfer. Appending/inserting is safe.
+                mapped_name := map_name(form.text)
+                safe = name == mapped_name && !binding.deferred_delete && !binding.defer_with_cleanup
+                delete(mapped_name)
+                for item in intervening_forms {
+                    if form_assigns_name(item, name) || form_contains_delete_of_name(item, name) ||
+                       form_transfers_owned_name(e, item, name, false) || composite_literal_transfers_owned_name(e, item, name) ||
+                       result_lifecycle_native_address_escapes(item, name) || body_contains_result_capture([]CST_Form{item}, name) {
+                        safe = false
+                        break
+                    }
+                }
+            }
+            if !safe { result_lifecycle_delete(&lifecycle); return {}, false }
+        }
+        return lifecycle, known
     }
     if form.kind != .List || len(form.items) == 0 ||
        form.items[0].kind != .Symbol {
@@ -376,6 +419,7 @@ infer_result_lifecycle_from_let_tail :: proc(
                 0,
                 1,
                 depth+1,
+                intervening_forms,
             )
             if !known || lifecycle.condition == .Always {
                 return lifecycle, known
@@ -603,6 +647,17 @@ infer_result_lifecycle :: proc(
             condition = .Always,
             condition_index = -1,
         }, true
+    }
+    if result_index == 0 && result_count == 1 && form_is_owned_allocation_result(form) {
+        ty, known := obvious_form_type(e, form)
+        if known {
+            return Result_Lifecycle{
+                kind = .Owned_Delete,
+                result_type = strings.clone(ty),
+                condition = .Always,
+                condition_index = -1,
+            }, true
+        }
     }
     if form.kind != .List ||
        len(form.items) == 0 ||

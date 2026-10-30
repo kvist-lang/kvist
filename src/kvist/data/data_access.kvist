@@ -93,7 +93,9 @@
     result))
 
 (defn equal?
-  "Return structural Data equality without allocating."
+  "Return structural Data equality without allocating.
+
+  Kinds are distinct, map/set order is ignored, and all NaNs compare equal."
   [left: Data, right: Data] -> bool #force_inline
   (odin-call "kvist_data_equal" left right))
 
@@ -104,6 +106,15 @@
   `[nil true]` while an absent key returns `[nil false]`."
   [value: Data, key: Data] -> [result: Data, present?: bool] #force_inline
   (odin-call "kvist_data_get_present" value key))
+
+(defn hash
+  "Return a deterministic structural u64 hash without allocating or mutating.
+
+  Equal values have equal hashes, including reordered maps/sets, NaNs, and
+  signed zero. Hash collisions are possible; compare values to establish
+  equality. The algorithm may change between Kvist versions."
+  [value: Data] -> u64 #force_inline
+  (odin-call "kvist_data_hash" value))
 
 (defn decode-int-at
   "Decode integer Data to `i64`.

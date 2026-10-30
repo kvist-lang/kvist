@@ -8476,6 +8476,12 @@ repl_session_state_checkpoints :: proc(t: ^testing.T) {
 {"id":"physical-after-bindings","op":"physical-allocations"}
 {"id":"redefine-managed-binding","op":"eval","source":"(def bound-map: map[string]int (map[string]int {\"value\" 12}))","no_print":true}
 {"id":"physical-after-binding-redefinition","op":"physical-allocations"}
+{"id":"indexed-binding","op":"eval","source":"(import data \"kvist:data\")\n(def indexed-data: Data (let [value: Data {} index: int 0] (while (< index 40) (set! value (data.assoc value (data.from-int (i64 index)) (data.from-int (i64 (+ index 100))))) (inc! index)) value))","no_print":true}
+{"id":"physical-indexed-binding","op":"physical-allocations"}
+{"id":"indexed-binding-probe","op":"eval","source":"(println (data.int (get indexed-data 39)))","no_print":true}
+{"id":"indexed-result","op":"eval","source":"(data.assoc indexed-data 39 999)","no_print":true}
+{"id":"physical-indexed-result","op":"physical-allocations"}
+{"id":"indexed-result-probe","op":"eval","source":"(println (data.int (get *1 39)))","no_print":true}
 {"id":"close","op":"close"}
 `
     testing.expect_value(
@@ -8547,6 +8553,15 @@ repl_session_state_checkpoints :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(output, `"owner_id":"binding:bound_map:g11","kind":"managed"`), true)
     testing.expect_value(t, strings.contains(output, `"owner_id":"binding:bound_map:g12","kind":"managed"`), true)
     testing.expect_value(t, strings.contains(output, `"owner_from":"generation:12","owner_to":"binding:bound_map:g12","generation":12,"action":"transferred","reason":"exclusive binding allocation transferred"`), true)
+    indexed_binding, binding_found := repl_jsonl_event_line(output, "physical-indexed-binding", "physical-allocations")
+    indexed_result, result_found := repl_jsonl_event_line(output, "physical-indexed-result", "physical-allocations")
+    binding_probe, binding_probe_found := repl_jsonl_event_line(output, "indexed-binding-probe", "stream-output")
+    result_probe, result_probe_found := repl_jsonl_event_line(output, "indexed-result-probe", "stream-output")
+    testing.expect_value(t, binding_found && result_found && binding_probe_found && result_probe_found, true)
+    testing.expect_value(t, strings.contains(indexed_binding, `"size":1024,"alignment":8,"generation":13,"retained_owner_chain":["generation:13","binding:indexed_data:g13"]`), true)
+    testing.expect_value(t, strings.contains(indexed_result, `"size":1024,"alignment":8,"generation":15,"retained_owner_chain":["generation:15","result:g15"]`), true)
+    testing.expect_value(t, strings.contains(binding_probe, `"text":"139\n"`), true)
+    testing.expect_value(t, strings.contains(result_probe, `"text":"999\n"`), true)
 }
 
 @(test)

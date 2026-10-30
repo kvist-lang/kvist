@@ -7,6 +7,7 @@ Procedure_Ownership_Contract :: struct {
     result_flow:             Ownership_Result_Flow,
     result_uncertain:        bool,
     owned_result_fields:     []int,
+    owned_result_leaf_fields: []Struct_Field,
     result_fields_uncertain: bool,
     consumed_parameters:     [dynamic]int,
 }
@@ -18,6 +19,7 @@ procedure_result_ownership_contract :: proc(
     contract := Procedure_Ownership_Contract{
         result_uncertain = decl.owned_result_uncertain,
         owned_result_fields = decl.owned_result_fields[:],
+        owned_result_leaf_fields = decl.owned_result_leaf_fields[:],
         result_fields_uncertain = decl.owned_result_fields_uncertain,
     }
     borrowed_result := decl.borrows_result ||

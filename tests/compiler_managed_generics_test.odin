@@ -144,3 +144,21 @@ scoped_owned_conditions_preserve_following_source_locations :: proc(t: ^testing.
         testing.expect_value(t, strings.contains(source[entry.source_span.start:entry.source_span.end], "\"after\""), true)
     }
 }
+
+@(test)
+scoped_owned_conditions_capture_inferred_boolean_locals :: proc(t: ^testing.T) {
+    for operator in ([]string{"and", "or"}) {
+        source := fmt.aprintf(`(package main)
+(import data "kvist:data")
+(defn accepts [enabled: bool, value: Data] -> bool
+  (let [allowed (%s enabled (data.vector? value))]
+    (if (and allowed (data.int? (data.nth value 0))) true false)))`, operator)
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        testing.expect_value(t, ok, true)
+        if !ok { defer delete(err.message); testing.expect_value(t, err.message, ""); continue }
+        defer delete(output)
+        testing.expect_value(t, strings.contains(output, "proc(allowed: bool, value: Data) -> bool"), true)
+        testing.expect_value(t, strings.contains(output, "})(allowed, value)"), true)
+    }
+}

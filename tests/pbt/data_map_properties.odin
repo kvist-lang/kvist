@@ -7,7 +7,7 @@ import "core:strings"
 
 import pbt "pbt:pbt"
 
-DATA_MAP_KEY_COUNT :: 4
+DATA_MAP_KEY_COUNT :: 64
 
 Data_Map_State :: struct {
 	present: [DATA_MAP_KEY_COUNT]bool,
@@ -55,7 +55,20 @@ data_map_commands_match_model :: proc(t: ^pbt.T) -> pbt.Result {
 }
 
 data_map_initial :: proc(t: ^pbt.T, target: rawptr) -> Data_Map_State {
-	return {}
+	count := pbt.draw(t, pbt.int_range(0, DATA_MAP_KEY_COUNT))
+	if pbt.draw(t, pbt.boolean()) {
+		edges := [?]int{0, 1, 30, 31, 32, 33, 64}
+		count = edges[pbt.draw(t, pbt.int_range(0, len(edges)-1))]
+	}
+	pbt.cover(t, count >= 32, 25, "indexed-start")
+	pbt.cover(t, count < 32, 25, "linear-start")
+	pbt.cover(t, count == 31 || count == 32, 10, "threshold-start")
+	state: Data_Map_State
+	for key in 0..<count {
+		state.present[key] = true
+		state.values[key] = 100+key
+	}
+	return state
 }
 
 data_map_command :: proc(t: ^pbt.T, state: Data_Map_State) -> Data_Map_Command {

@@ -1,0 +1,118 @@
+(package main)
+(import data "kvist:data")
+(import edn "kvist:edn")
+(import fmt "core:fmt")
+(import math "core:math")
+(import os "core:os")
+(import strconv "core:strconv")
+(import strings "core:strings")
+
+;; Reconstruct every owned leaf and reverse map/set order recursively. This
+;; exercises equality independently of shared nodes and EDN's backing order.
+(defn rebuild [value: Data] -> Data
+  (cond
+    (data.string? value) (data.from-string (data.string value))
+    (data.symbol? value) (data.from-symbol (data.symbol value))
+    (data.keyword? value) (data.from-keyword (data.keyword value))
+    (data.tagged? value)
+      (data.tagged (data.tag value) (rebuild (data.tagged-value value)))
+    (data.map? value)
+      (let [out: Data {}
+            index (- (data.count value) 1)]
+        (while (>= index 0)
+          (set! out (data.assoc out
+                               (rebuild (data.key-at value index))
+                               (rebuild (data.value-at value index))))
+          (dec! index))
+        out)
+    (data.set? value)
+      (let [out: Data #{}
+            index (- (data.count value) 1)]
+        (while (>= index 0)
+          (set! out (data.conj out (rebuild (data.item-at value index))))
+          (dec! index))
+        out)
+    (or (data.list? value) (data.vector? value))
+      (let [items (make [dynamic]Data 0 (data.count value))]
+        (defer (data.delete-owned-array! items))
+        (let [index 0]
+          (while (< index (data.count value))
+            (data.append-retained! (addr items) (rebuild (data.item-at value index)))
+            (inc! index)))
+        (if (data.list? value)
+          (data.list-from-array items[:])
+          (data.vector-from-array items[:])))
+    :else value))
+
+(defn check-laws [a: Data, b: Data]
+  (let [copy (rebuild a)
+        third (rebuild copy)
+        before (edn.write a) :defer]
+    (assert (data.equal? a a) "Data equality must be reflexive")
+    (assert (= (data.equal? a b) (data.equal? b a))
+            "Data equality must be symmetric")
+    (assert (and (data.equal? a copy)
+                 (data.equal? copy third)
+                 (data.equal? a third))
+            "equal reconstructions must be transitive and order independent")
+    (assert (= (data.equal? a b) (data.equal? copy b))
+            "reconstruction must preserve equality with other values")
+    (assert (and (= (data.hash a) (data.hash copy))
+                 (= (data.hash copy) (data.hash third)))
+            "equal values must have equal structural hashes")
+    (when (data.equal? a b)
+      (assert (= (data.hash a) (data.hash b)) "equality must imply equal hashes"))
+    (let [text (edn.write a) :defer
+          reparsed (edn.read text)]
+      (assert (= (data.hash a) (data.hash reparsed))
+              "structural hashing must survive EDN roundtrips"))
+    (let [left: Data [a]
+          right: Data [copy]
+          original: Data {a b}
+          replaced (data.assoc original copy :replacement)
+          removed (data.dissoc original third)
+          members: Data #{a copy third}
+          [found present?] (data.lookup original copy)
+          after (edn.write a) :defer]
+      (assert (data.equal? left right) "equality must compose in vectors")
+      (assert (data.equal? (data.tagged "test/value" a)
+                          (data.tagged "test/value" copy))
+              "equality must compose in tagged values")
+      (assert (and present? (data.equal? found b))
+              "every Data kind must work as a structural key")
+      (assert (= (data.count replaced) 1) "equal keys must replace, not append")
+      (assert (data.equal? (get replaced third) ':replacement)
+              "replacement must be accessible through any equal key")
+      (assert (data.equal? (get original a) b) "assoc must preserve its input")
+      (assert (= (data.count removed) 0) "dissoc must accept an equal key")
+      (assert (= (data.count original) 1) "dissoc must preserve its input")
+      (assert (= (data.count members) 1) "sets must deduplicate equal values")
+      (assert (= before after) "operations must preserve the original value"))))
+
+(defn main []
+  (let [[input error] (os.read_entire_file_from_file os.stdin context.allocator)]
+    (defer (delete input))
+    (assert (= error nil) "could not read law inputs")
+    (when (and (> (count os.args) 1) (= os.args[1] "--hash"))
+      (let [value (edn.read (string input))]
+        (fmt.print (data.hash value)))
+      (return))
+    (when (and (> (count os.args) 1) (= os.args[1] "--float"))
+      (let [[bits ok] (strconv.parse-uint (strings.trim-space (string input)) 10)]
+        (assert ok "expected f64 bits as an unsigned integer")
+        (let [number (transmute f64 (u64 bits))
+              value (data.from-float number)
+              text (edn.write value) :defer
+              decoded (edn.read text)]
+          (assert (data.equal? value decoded) "f64 Data roundtrip must preserve equality")
+          (when (not (math.is-nan number))
+            (assert (= (transmute u64 number) (transmute u64 (data.float decoded)))
+                    "finite floats, signed zero, and infinities must retain their bits"))
+          (check-laws value decoded)))
+      (fmt.print "ok")
+      (return))
+    (let [pair (edn.read (string input))]
+      (assert (and (data.vector? pair) (= (data.count pair) 2)))
+      (check-laws (data.nth pair 0) (data.nth pair 1))
+      (check-laws (data.nth pair 1) (data.nth pair 0))
+      (fmt.print "ok"))))

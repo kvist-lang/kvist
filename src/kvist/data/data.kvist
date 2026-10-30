@@ -1,6 +1,7 @@
 (package data)
 (import core "kvist:core")
 (import arr "kvist:arr")
+(import fmt "core:fmt")
 
 (defstruct Decode-Error
   "Describe why Data decoding failed and where the incompatible value occurred."
@@ -11,6 +12,7 @@
   enum-value?: bool
   expected-type: string
   actual-value: Data
+  unknown-key?: bool
 ])
 
 (defn decode-error
@@ -28,6 +30,49 @@
     :expected-type expected-type
     :actual-value actual-value
   ))
+
+(defn- decode-unknown-key-error [path: Data, key: Data] -> Decode-Error
+  (Decode-Error :path path :actual-value key :unknown-key? true))
+
+(defn- decode-kind-name [value: Data-Kind] -> string
+  (case value
+    .Nil ":nil"
+    .Bool ":bool"
+    .Int ":int"
+    .Float ":float"
+    .String ":string"
+    .Symbol ":symbol"
+    .Keyword ":keyword"
+    .List ":list"
+    .Vector ":vector"
+    .Map ":map"
+    .Set ":set"
+    .Tagged ":tagged"
+    ":unknown"))
+
+(defn- decode-diagnostic-value [value: Data] -> string
+  ;; Use the shared runtime's readable Data renderer without a data -> edn
+  ;; import cycle. The native boundary returns one caller-owned string.
+  (odin-call "kvist_data_repr" value))
+
+(defn format-decode-error
+  "Return an owned diagnostic with the failing Data path and expected shape.
+
+  Kind mismatches name the expected/actual Data kinds. Invalid enum keywords
+  name the target enum and offending value. Delete the returned string after
+  use, as with edn.format-error."
+  [error: Decode-Error] -> string
+  (let [path (decode-diagnostic-value error.path) :defer]
+    (when error.unknown-key?
+      (let [key (decode-diagnostic-value error.actual-value) :defer]
+        (return (fmt.aprintf "at %s: unknown field %s" path key))))
+    (if error.enum-value?
+      (let [actual (decode-diagnostic-value error.actual-value) :defer]
+        (fmt.aprintf "at %s: expected keyword for %s, got %s"
+                     path error.expected-type actual))
+      (fmt.aprintf "at %s: expected %s, got %s"
+                   path (decode-kind-name error.expected)
+                   (decode-kind-name error.actual)))))
 
 (defmacro decode
   "Decode Data into a native value selected by type.
@@ -53,6 +98,27 @@
     (if (= (count rest) 1)
       `(validate-data ~target-type ~value ~(first rest))
       (error "data.validate expects type, value, and optional path"))))
+
+(defmacro decode-strict
+  "Decode like data.decode, rejecting unknown keys in typed struct maps.
+
+  The policy recurses through nested structs and arrays of structs. Data fields
+  retain their unrestricted shape. An optional third argument supplies a path."
+  [target-type value & rest]
+  (if (= (count rest) 0)
+    `(decode-data-strict ~target-type ~value)
+    (if (= (count rest) 1)
+      `(decode-data-strict ~target-type ~value ~(first rest))
+      (error "data.decode-strict expects type, value, and optional path"))))
+
+(defmacro validate-strict
+  "Validate like data.validate, rejecting unknown keys in typed struct maps."
+  [target-type value & rest]
+  (if (= (count rest) 0)
+    `(validate-data-strict ~target-type ~value)
+    (if (= (count rest) 1)
+      `(validate-data-strict ~target-type ~value ~(first rest))
+      (error "data.validate-strict expects type, value, and optional path"))))
 
 (defn from-nil
   "Construct nil Data."

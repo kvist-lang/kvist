@@ -28,7 +28,7 @@ compile_direct_dynamic_array_expr_borrows_as_slice_argument :: proc(t: ^testing.
 
     testing.expect_value(t, strings.contains(output, "kvist_thread_1 := [dynamic]int{1, 2, 3}"), true)
     testing.expect_value(t, strings.contains(output, "defer delete(kvist_thread_1)"), true)
-    testing.expect_value(t, strings.contains(output, "return total(kvist_thread_1)"), true)
+    testing.expect_value(t, strings.contains(output, "return total((kvist_thread_1)[:])"), true)
 }
 
 @(test)

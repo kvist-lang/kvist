@@ -8,6 +8,90 @@ import "core:sync"
 import "core:testing"
 import kvist "../src/odin/kvist"
 
+@(test)
+hoisted_data_receivers_preserve_lookup_dispatch :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn first-row [rows: Data] -> Data (get rows 0))
+(defn name [rows: Data] -> Data
+  (get (first-row rows) :name))
+(defn nested [rows: Data] -> Data
+  (get (get rows 0) :name))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok { testing.expect_value(t, err.message, ""); return }
+    defer delete(output)
+    testing.expect_value(t, strings.contains(output, "[keyword(\":name\")]"), false)
+    testing.expect_value(t, strings.contains(output, "kvist_data_get(kvist_thread_"), true)
+}
+
+@(test)
+returned_data_literals_copy_deferred_native_text :: proc(t: ^testing.T) {
+    source := `(package main)
+(import fmt "core:fmt")
+(import strings "core:strings")
+(defn card [index: int] -> Data
+  (let [label (fmt.aprintf "Contact %d" index) :defer]
+    {:nested [:span label] :labels #{label}}))
+(defn copy-text [] -> string
+  (let [label (fmt.aprintf "Contact") :defer]
+    (fmt.aprintf "%s" label)))
+(defn concatenate-text [] -> string
+  (let [label (fmt.aprintf "Contact") :defer]
+    (strings.concatenate ([]string ["Name: " label]))))
+(defn temp-text [] -> string
+  (let [label (fmt.aprintf "Contact") :defer]
+    (fmt.tprintf "%s" label)))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok { testing.expect_value(t, err.message, ""); return }
+    defer delete(output)
+    testing.expect_value(t, strings.contains(output, "defer delete(label)"), true)
+    testing.expect_value(t, strings.contains(output, "kvist_data_make_text(Data_Kind.String, label)"), true)
+}
+
+@(test)
+returned_native_literals_still_reject_deferred_text :: proc(t: ^testing.T) {
+    cases := []string{
+        `(defn bad [] -> string
+           (let [label (fmt.aprintf "Contact") :defer] label))`,
+        `(defn bad [] -> [1]string
+           (let [label (fmt.aprintf "Contact") :defer] [label]))`,
+        `(defstruct Data [label: string])
+         (defn bad [] -> Data
+           (let [label (fmt.aprintf "Contact") :defer] {:label label}))`,
+        `(import strings "core:strings")
+         (defn bad [] -> [value: string, allocated?: bool]
+           (let [label (fmt.aprintf "Contact") :defer]
+             (strings.replace label "missing" "" -1)))`,
+    }
+    for body in cases {
+        source := fmt.aprintf("(package main)\n(import fmt \"core:fmt\")\n%s", body)
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        testing.expect_value(t, ok, false)
+        if !ok {
+            testing.expect_value(t, strings.contains(err.message, "returned value depends on `label`"), true)
+            delete(err.message)
+        }
+    }
+}
+
+@(test)
+recursive_native_text_ownership_inference_terminates :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn recursive-text [remaining: int] -> string
+  (if (= remaining 0)
+    "done"
+    (let [value (recursive-text (- remaining 1))]
+      value)))
+(defn main [] (println (recursive-text 2)))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    testing.expect_value(t, ok, true)
+    if !ok { testing.expect_value(t, err.message, "") }
+}
+
 data_present_lookups_are_released :: proc(output: string) -> bool {
     marker := " := kvist_data_get_present("
     offset := 0
@@ -198,7 +282,7 @@ compile_quote_as_first_class_data :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(output, "kvist_data_same_backing :: proc"), true)
     testing.expect_value(t, strings.contains(output, "case .String, .Symbol, .Keyword: return a.payload.text == b.payload.text\n        case .Tagged:\n            if kvist_data_same_backing(a, b) { return true }"), true)
     testing.expect_value(t, strings.contains(output, "kvist_data_freeze_unique_map :: proc"), true)
-    testing.expect_value(t, strings.contains(output, "return kvist_data_retain(entry.value), true"), true)
+    testing.expect_value(t, strings.contains(output, "return kvist_data_retain(value.payload.entries[index].value), true"), true)
     testing.expect_value(t, strings.contains(output, "if found_index >= 0 && kvist_data_equal(collection.payload.entries[found_index].value, value) { return kvist_data_retain(collection) }"), true)
     testing.expect_value(t, strings.contains(output, "if found_index < 0 { return kvist_data_retain(collection) }"), true)
     testing.expect_value(t, strings.contains(output, "import kvist_sync \"core:sync\""), true)
@@ -1224,7 +1308,7 @@ compile_data_decode_qualifies_support_inside_nested_source_packages :: proc(t: ^
     }
     defer delete(helper_path)
     helper_source := `(package helper)
-(import data "kvist:data")
+(import kdata "kvist:data")
 (defn size [value: Data] -> int (count value))`
     testing.expect_value(t, os.write_entire_file_from_string(helper_path, helper_source) == nil, true)
 
@@ -1265,9 +1349,9 @@ compile_data_decode_qualifies_support_inside_nested_source_packages :: proc(t: ^
     defer delete(result.output)
     defer kvist.source_map_slice_delete(result.source_map)
     defer kvist.compile_warning_slice_delete(result.warnings)
-    testing.expect_value(t, strings.contains(result.output, "data__Decode_Error :: app__helper__data__Decode_Error"), true)
-    testing.expect_value(t, strings.contains(result.output, "data__decode_error :: app__helper__data__decode_error"), true)
-    testing.expect_value(t, strings.contains(result.output, "kvist_managed_destroy_data__Decode_Error :: kvist_managed_destroy_app__helper__data__Decode_Error"), true)
+    testing.expect_value(t, strings.contains(result.output, "data__Decode_Error :: app__helper__kdata__Decode_Error"), true)
+    testing.expect_value(t, strings.contains(result.output, "data__decode_error :: app__helper__kdata__decode_error"), true)
+    testing.expect_value(t, strings.contains(result.output, "kvist_managed_destroy_data__Decode_Error :: kvist_managed_destroy_app__helper__kdata__Decode_Error"), true)
 }
 
 @(test)
@@ -2291,4 +2375,37 @@ native_struct_named_data_does_not_enable_shared_data_runtime :: proc(t: ^testing
     testing.expect_value(t, strings.contains(output, "kvist_data_retain"), false)
     testing.expect_value(t, strings.contains(output, "kvist_data_release"), false)
     testing.expect_value(t, strings.contains(output, "accept(Data{id = 7, payload = \"native\"})"), true)
+}
+
+@(test)
+strict_decode_checks_nested_keys_without_changing_default_policy :: proc(t: ^testing.T) {
+    source := `(package main)
+(import data "kvist:data")
+(defstruct Person [name: string])
+(defstruct Message [people: [dynamic]Person])
+(defn check [value: Data]
+  (let [[message error ok] (data.decode-strict Message value [:request])
+        [validation-error valid?] (data.validate-strict Message value [:request])]
+    (discard message error ok validation-error valid?)))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    testing.expect_value(t, ok, true)
+    if !ok { defer delete(err.message); testing.expect_value(t, err.message, ""); return }
+    testing.expect_value(t, strings.contains(output, "data__decode_unknown_key_error("), true)
+    testing.expect_value(t, strings.contains(output, "defer kvist_managed_destroy_Message(message)"), true)
+    testing.expect_value(t, strings.contains(output, "kvist_unknown_path_"), true)
+}
+
+@(test)
+managed_generic_preserves_qualified_type_members :: proc(t: ^testing.T) {
+    source := `(package main)
+(import otesting "core:testing")
+(defn pass [test: ^otesting.T, value: $T] -> T value)
+(defn use [test: ^otesting.T, value: Data] -> Data (pass test value))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    testing.expect_value(t, ok, true)
+    if !ok { defer delete(err.message); testing.expect_value(t, err.message, ""); return }
+    testing.expect_value(t, strings.contains(output, "test: ^otesting.Data"), false)
+    testing.expect_value(t, strings.contains(output, "test: ^otesting.T"), true)
 }
