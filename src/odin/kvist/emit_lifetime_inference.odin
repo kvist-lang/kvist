@@ -1013,9 +1013,7 @@ form_is_owned_source_proc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_
     if e == nil || depth > 8 || form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
         return false
     }
-    direct_name := map_name(form.items[0].text)
-    defer delete(direct_name)
-    if proc_decl, ok_proc := find_proc_decl(e, direct_name); ok_proc {
+    if _, proc_decl, ok := resolve_call_with_args(e, form.items[0].text, form.items[1:]); ok {
         return proc_decl.owns_result ||
                proc_decl_infers_owned_alloc_result_depth(e, proc_decl, kind, depth+1)
     }
@@ -1143,22 +1141,11 @@ form_may_infer_owned_alloc_result :: proc(
         return false
     }
     if e != nil {
-        direct_name := map_name(form.items[0].text)
-        if proc_decl, ok_proc := find_proc_decl(e, direct_name); ok_proc {
-            may_own := proc_decl.owns_result ||
-                       proc_decl.owned_result_uncertain ||
-                       proc_decl_infers_owned_alloc_result_depth(
-                           e,
-                           proc_decl,
-                           kind,
-                           depth+1,
-                       )
-            delete(direct_name)
-            if may_own {
+        if _, proc_decl, ok := resolve_call_with_args(e, form.items[0].text, form.items[1:]); ok {
+            if proc_decl.owns_result || proc_decl.owned_result_uncertain ||
+               proc_decl_infers_owned_alloc_result_depth(e, proc_decl, kind, depth+1) {
                 return true
             }
-        } else {
-            delete(direct_name)
         }
     }
     head := form.items[0].text

@@ -2432,6 +2432,13 @@ infer_proc_lifetime_facts :: proc(e: ^Emitter) {
                 continue
             }
             proc_decl := &decl.proc_decl
+            // Resolve overloaded return expressions with the same parameter
+            // types that are in scope while emitting the procedure.
+            push_local_type_scope(e)
+            defer pop_local_type_scope(e)
+            for param in proc_decl.params {
+                bind_local_type(e, param.name, param.ty, param.ownership)
+            }
             borrows_result := proc_decl_infers_borrowed_tail_call(e, proc_decl, 0)
             owns_result := !borrows_result &&
                            (proc_decl_infers_owned_result(e, proc_decl) ||
