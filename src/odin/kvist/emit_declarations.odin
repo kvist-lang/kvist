@@ -673,6 +673,14 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
         }
         bind_callback_context(e, callback_param.name, capture_names[:])
     }
+    // A captured specialization has its own return type. REPL abort
+    // paths must return a zero of that type at every safe point.
+    previous_returns := e.current_proc_returns
+    previous_zero := e.current_proc_zero_value
+    defer e.current_proc_returns = previous_returns
+    defer e.current_proc_zero_value = previous_zero
+    e.current_proc_returns = proc_decl.returns
+    e.current_proc_zero_value = ""
     debug_emit_proc_frame_scope(e)
     err_body, ok_body := emit_body_forms(e, proc_decl.body[:], proc_decl.returns)
     pop_local_type_scope(e)

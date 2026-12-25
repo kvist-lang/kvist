@@ -1454,6 +1454,33 @@ compile_repl_renders_generic_callback_with_bound_types :: proc(t: ^testing.T) {
 }
 
 @(test)
+compile_repl_capture_uses_specialized_return_type_at_safe_points :: proc(t: ^testing.T) {
+    result, err, ok := kvist.compile_eval_path_with_map(
+        "examples/collections/higher-order.kvist",
+        `(let [offset 3, xs ([]int [1 2])]
+           (arr.reduce (fn [n: int, x: int] -> int (+ n x offset)) 0 xs))`,
+        repl_generation = true,
+    )
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    start := strings.index(result.output, "arr__reduce_impl__kvist_capture_0_1 :: proc")
+    testing.expect(t, start >= 0)
+    if start < 0 { return }
+    end := strings.index(result.output[start:], "\n}")
+    testing.expect(t, end > 0)
+    if end <= 0 { return }
+    body := result.output[start:start+end]
+    testing.expect(t, strings.contains(body, "return U{}"))
+    testing.expect(t, !strings.contains(body, "return\n"))
+}
+
+@(test)
 compile_repl_generation_emits_nested_debug_safe_point :: proc(t: ^testing.T) {
     result, err, ok := kvist.compile_eval_path_with_map(
         "examples/collections/higher-order.kvist",
