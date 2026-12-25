@@ -183,8 +183,7 @@ form_produces_owned_value :: proc(form: CST_Form, e: ^Emitter = nil) -> bool {
     // strings.replace results may alias their input and need a sibling flag.
     native_text := form_is_owned_alloc_call(form, .String, e) &&
                    !imported_interop_call_matches(e, form.items[0].text, "core:strings", "replace")
-    return form_is_owned_result(form, e) || form_is_owned_allocation_result(form) ||
-           form_is_owned_constructor_result(form) || native_text
+    return form_is_owned_result(form, e) || form_is_owned_alloc_call(form, .Container, e) || native_text
 }
 
 form_requires_explicit_owned_cleanup :: proc(form: CST_Form, e: ^Emitter = nil) -> bool {

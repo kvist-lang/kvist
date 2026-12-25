@@ -878,7 +878,7 @@ call_arg_expected_type :: proc(e: ^Emitter, call: CST_Form, item_index: int) -> 
         }
         return "", false
     }
-    if _, proc_decl, ok_proc := resolve_proc_call_decl(e, call.items[0].text); ok_proc && proc_decl != nil {
+    if _, proc_decl, ok_proc := resolve_call_with_args(e, call.items[0].text, call.items[1:]); ok_proc && proc_decl != nil {
         args := call.items[1:]
         resolution := keyword_args_call_resolution(e, proc_decl, args)
         if resolution.mode == .Named {

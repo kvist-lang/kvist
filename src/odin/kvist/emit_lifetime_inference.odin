@@ -665,7 +665,10 @@ owned_import_alloc_call_head :: proc(e: ^Emitter, text: string, kind: Owned_Allo
 
 form_is_owned_alloc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_Kind, e: ^Emitter = nil) -> bool {
     if kind == .Container {
-        return form_is_owned_allocation_result(form) || form_is_owned_constructor_result(form)
+        // Source slots stream directly. Outside them a defiter call
+        // materializes a new dynamic array, even through a returning wrapper.
+        return form_is_owned_allocation_result(form) || form_is_owned_constructor_result(form) ||
+               form_is_transform_source_call(e, form)
     }
     if form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
         return false
@@ -1507,13 +1510,15 @@ proc_decl_may_return_owned_result :: proc(
     return false
 }
 
-proc_decl_owned_result_head :: proc(e: ^Emitter, name: string) -> bool {
+proc_decl_owned_result_call :: proc(e: ^Emitter, form: CST_Form) -> bool {
     if e == nil {
         return false
     }
-    direct_name := map_name(name)
-    defer delete(direct_name)
-    if proc_decl, ok_proc := find_proc_decl(e, direct_name); ok_proc {
+    name := map_name(form.items[0].text)
+    defer delete(name)
+    proc_decl, ok := find_proc_decl(e, name)
+    if !ok { proc_decl = collection_overload_member(e, name, form.items[1:]) }
+    if proc_decl != nil {
         // Data ownership is handled by the managed-value path. Treating it as
         // an ordinary native owned result here would reject valid nested Data
         // expressions before contextual management can retain or release them.
@@ -1537,7 +1542,7 @@ form_is_owned_result :: proc(form: CST_Form, e: ^Emitter = nil) -> bool {
     case "str", "core.str", "core/str", "fmt.aprintf", "fmt/aprintf":
         return true
     }
-    if proc_decl_owned_result_head(e, form.items[0].text) {
+    if proc_decl_owned_result_call(e, form) {
         return true
     }
     if form_has_owned_output_type_operand(form) {
@@ -1809,7 +1814,12 @@ owned_result_usage_error :: proc(form: CST_Form, allow_root_owned: bool, e: ^Emi
             transfers_arg := (form.kind == .List &&
                               ((form_transfers_owned_args(form) && absolute_index >= 2) ||
                                call_arg_transfers_owned_result(e, form, absolute_index)))
-            err_item, bad_item := owned_result_usage_error(item, transfers_arg, e)
+            // count lowers to len. Its argument cannot escape, and the
+            // nested-temporary emitter deletes a known native temporary.
+            counted_temp := form.kind == .List && absolute_index == 2 && len(form.items) == 3 &&
+                             is_symbol(form.items[0], "odin-call") && form.items[1].kind == .String &&
+                             form.items[1].text == `"len"` && form_supports_automatic_native_delete(item, e)
+            err_item, bad_item := owned_result_usage_error(item, transfers_arg || counted_temp, e)
             if bad_item {
                 return err_item, true
             }

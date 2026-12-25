@@ -148,7 +148,7 @@ call_returns_owned_data_lifecycle_type :: proc(
         defer delete(types)
         return parsed && len(types) == 1 && types[0] == ty
     }
-    if _, decl, resolved := resolve_proc_call_decl(e, form.items[0].text);
+    if _, decl, resolved := resolve_call_with_args(e, form.items[0].text, form.items[1:]);
        resolved && decl != nil {
         if decl.returns.kind == .Single {
             result_type, known := proc_decl_obvious_call_return_type(e, decl, form.items[1:])

@@ -411,6 +411,52 @@ proc_decl_obvious_call_return_type :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, a
     return substitute_type_names(proc_decl.returns.single_ty, names[:], types[:]), true
 }
 
+// Use the same declaration for argument context, generic inference, callback
+// specialization and ownership. A name alone is insufficient for an overload.
+resolve_call_with_args :: proc(e: ^Emitter, head: string, args: []CST_Form) -> (string, ^Proc_Decl, bool) {
+    name, direct, ok := resolve_proc_call_decl(e, head)
+    if ok { return name, direct, true }
+    if member := collection_overload_member(e, name, args); member != nil {
+        return member.name, member, true
+    }
+    return name, nil, false
+}
+
+Collection_Shape :: enum { Unknown, Data, Array }
+
+collection_shape :: proc(e: ^Emitter, ty: string) -> Collection_Shape {
+    if type_text_is_managed_value(e, ty) { return .Data }
+    if type_text_is_slice_or_fixed_array(ty) || type_text_is_dynamic_array(ty) { return .Array }
+    return .Unknown
+}
+
+// One positional argument must distinguish Data from every native array
+// candidate (or vice versa). Never rank generic, opaque or same-shape
+// alternatives. Bare literals need context and cannot provide that proof.
+collection_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc_Decl {
+    group, found := find_overload_decl(e, name)
+    if !found || first_keyword_arg_tail_start(args) >= 0 { return nil }
+    for arg, i in args {
+        if arg.kind == .Vector || arg.kind == .Brace || arg.kind == .Set { continue }
+        candidates: [Collection_Shape]^Proc_Decl
+        counts: [Collection_Shape]int
+        for member in group.overload_members {
+            decl, known := find_proc_decl(e, member)
+            if !known { return nil }
+            if !proc_accepts_positional_arg_count(decl, len(args)) { continue }
+            shape := collection_shape(e, decl.params[i].ty)
+            counts[shape] += 1
+            candidates[shape] = decl
+        }
+        if counts[.Unknown] != 0 || counts[.Data] == 0 || counts[.Array] == 0 { continue }
+        if actual, known := obvious_form_type(e, arg); known {
+            shape := collection_shape(e, actual)
+            if counts[shape] == 1 { return candidates[shape] }
+        }
+    }
+    return nil
+}
+
 overload_obvious_call_return_type :: proc(e: ^Emitter, overload_name: string, args: []CST_Form) -> (string, bool) {
     overload_decl, ok_overload := find_overload_decl(e, overload_name)
     if !ok_overload {
@@ -861,7 +907,7 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
                 return thread_task_type(spec), true
             }
         }
-        if _, proc_decl, ok := resolve_proc_call_decl(e, form.items[0].text); ok && proc_decl != nil {
+        if _, proc_decl, ok := resolve_call_with_args(e, form.items[0].text, form.items[1:]); ok && proc_decl != nil {
             return proc_decl_obvious_call_return_type(e, proc_decl, form.items[1:])
         }
         if return_ty, ok_return_ty := overload_obvious_call_return_type(e, head_name, form.items[1:]); ok_return_ty {
