@@ -605,7 +605,7 @@ transform_proc_literal_call :: proc(e: ^Emitter, callback: CST_Form, expected_pa
         append(&call_args, expected.name)
     }
 
-    proc_text, err_proc, ok_proc := emit_proc_literal_text(e, proc_params[:], parsed.returns, parsed.body[:])
+    proc_text, err_proc, ok_proc := emit_proc_literal_text(e, proc_params[:], parsed.returns, parsed.body[:], len(captures))
     if !ok_proc {
         return "", {}, err_proc, false
     }
@@ -1949,7 +1949,7 @@ thread_start_signature :: proc(e: ^Emitter, form: CST_Form, emit_callback := fal
             for param in parsed.params {
                 append(&params, param)
             }
-            text, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:])
+            text, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:], len(captures))
             if !ok_proc {
                 return spec, err_proc, false
             }
@@ -2025,7 +2025,7 @@ thread_detach_signature :: proc(e: ^Emitter, form: CST_Form, emit_callback := fa
             for param in parsed.params {
                 append(&params, param)
             }
-            text, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:])
+            text, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:], len(captures))
             if !ok_proc {
                 return spec, err_proc, false
             }

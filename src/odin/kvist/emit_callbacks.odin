@@ -690,7 +690,7 @@ proc_literal_emitter :: proc(e: ^Emitter, returns: Return_Spec) -> Emitter {
     }
 }
 
-emit_proc_literal_text :: proc(e: ^Emitter, params: []Param, returns: Return_Spec, body: []CST_Form) -> (string, Compile_Error, bool) {
+emit_proc_literal_text :: proc(e: ^Emitter, params: []Param, returns: Return_Spec, body: []CST_Form, capture_count := 0) -> (string, Compile_Error, bool) {
     for param in params {
         mark_keyword_type_for_text(e, param.ty)
     }
@@ -700,7 +700,15 @@ emit_proc_literal_text :: proc(e: ^Emitter, params: []Param, returns: Return_Spe
 
     // Captures are explicit parameters. Other enclosing bindings are not
     // in scope in the generated Odin proc, including at debug pauses.
-    for param in params {
+    for param, idx in params {
+        if idx < capture_count {
+            if ctx, known := lookup_callback_context(e, param.name); known && len(ctx.capture_names) > 0 {
+                ty, _ := lookup_local_type(e, param.name)
+                bind_local_type(&sub, param.name, ty)
+                bind_callback_context(&sub, param.name, param.ty, ctx.capture_names[:])
+                continue
+            }
+        }
         bind_local_type(&sub, param.name, param.ty)
     }
 
@@ -769,6 +777,19 @@ proc_literal_capture_root :: proc(name: string) -> string {
 collect_proc_literal_captures :: proc(e: ^Emitter, body: []CST_Form, param_names: []string) -> (captures: [dynamic]Param) {
     for form in body {
         collect_proc_literal_captures_from_form(e, form, param_names, &captures)
+    }
+    // Capturing a specialized callback also captures its environment.
+    // The nested Odin procedure needs the complete physical signature.
+    for i in 0..<len(captures) {
+        capture := captures[i]
+        ctx, known := lookup_callback_context(e, capture.name)
+        if !known || len(ctx.capture_names) == 0 { continue }
+        captures[i] = proc_literal_capture_param(capture.name, ctx.capture_type)
+        for name in ctx.capture_names {
+            if ty, typed := lookup_local_type(e, name); typed {
+                append_capture_param_unique(&captures, proc_literal_capture_param(name, ty))
+            }
+        }
     }
     return captures
 }
@@ -967,7 +988,7 @@ captured_unary_callback_proc :: proc(e: ^Emitter, callback: CST_Form, helper_nam
         append(&capture_names, capture.name)
     }
     append(&params, parsed.params[0])
-    proc_text_value, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:])
+    proc_text_value, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:], len(captures))
     if !ok_proc {
         return "", capture_names, false, err_proc, false
     }
@@ -1017,7 +1038,7 @@ proc_type_with_capture_params_text :: proc(capture_count: int, params: []Param, 
     return strings.clone(strings.to_string(builder))
 }
 
-proc_type_insert_capture_params_text :: proc(proc_ty: string, capture_count: int) -> (string, bool) {
+proc_type_insert_capture_params_text :: proc(proc_ty: string, capture_count: int, already_bound := false) -> (string, bool) {
     if !strings.has_prefix(proc_ty, "proc(") {
         return "", false
     }
@@ -1028,7 +1049,7 @@ proc_type_insert_capture_params_text :: proc(proc_ty: string, capture_count: int
         if idx > 0 {
             strings.write_string(&builder, ", ")
         }
-        fmt.sbprintf(&builder, "c%d: $C%d", idx+1, idx+1)
+        fmt.sbprintf(&builder, "c%d: %sC%d", idx+1, "" if already_bound else "$", idx+1)
     }
     rest := proc_ty[len("proc("):]
     if capture_count > 0 && len(rest) > 0 && rest[0] != ')' {
@@ -1064,7 +1085,7 @@ captured_proc_literal_for_param :: proc(e: ^Emitter, callback: CST_Form) -> (pro
     for param in parsed.params {
         append(&params, param)
     }
-    proc_text_value, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:])
+    proc_text_value, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:], len(captures))
     if !ok_proc {
         return "", capture_names, parsed, false, err_proc, false
     }
@@ -1150,6 +1171,19 @@ callback_symbol_escapes_form :: proc(e: ^Emitter, callback_name: string, form: C
                 }
                 return false
             }
+            when EXPERIMENTAL_EXTENSIONS {
+                // The concrete member is selected only when this generic
+                // body is emitted. Its specialization checks the forwarded
+                // callback again, including whether that member stores it.
+                if op := operation_contract(e, head_name); op != nil && len(op.inputs) > 0 &&
+                   len(form.items) == len(op.params)+1 && form.items[1].kind == .Symbol &&
+                   map_name(form.items[1].text) == callback_name {
+                    for arg in form.items[2:] {
+                        if callback_symbol_escapes_form(e, callback_name, arg, depth) { return true }
+                    }
+                    return false
+                }
+            }
             if _, callee, ok_callee := resolve_proc_call_decl(e, head); ok_callee {
                 for item, idx in form.items[1:] {
                     if worker_arg_callback_is_non_escaping(e, callee, form.items[1:], callback_name, idx, depth) {
@@ -1185,7 +1219,7 @@ proc_callback_param_non_escaping_depth :: proc(e: ^Emitter, proc_decl: ^Proc_Dec
     if callback_param_index < 0 || callback_param_index >= len(proc_decl.params) {
         return false
     }
-    callback_name := proc_decl.params[callback_param_index].name
+    callback_name := strings.trim_prefix(proc_decl.params[callback_param_index].name, "$")
     for form in proc_decl.body {
         if callback_symbol_escapes_form(e, callback_name, form, depth) {
             return false
@@ -2159,10 +2193,10 @@ emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, pro
                 continue
             }
         } else if idx == specialized_index {
-            append(&arg_texts, proc_text)
-            for capture_name in capture_names {
-                append(&arg_texts, capture_name)
-            }
+            captures_first := strings.has_prefix(proc_decl.params[idx].name, "$")
+            if !captures_first { append(&arg_texts, proc_text) }
+            append(&arg_texts, ..capture_names[:])
+            if captures_first { append(&arg_texts, proc_text) }
             continue
         }
         arg_text, err_arg, ok_arg := emit_expr(e, arg)

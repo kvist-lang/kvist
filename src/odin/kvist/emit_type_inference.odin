@@ -583,6 +583,17 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                         }
                         resolved = true
                     }
+                    // A callback used inside another reducer has no direct
+                    // operation requirement. Its literal can still bind T.
+                    if !resolved && decl_head_name(actuals[idx]) == "fn" {
+                        if lit, _, valid := parse_proc_literal_form(actuals[idx]); valid {
+                            if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, proc_literal_type_text(lit)) {
+                                delete(remaining)
+                                return names, types, false
+                            }
+                            resolved = true
+                        }
+                    }
                     if resolved {
                         delete(remaining)
                         continue
@@ -1181,8 +1192,8 @@ lookup_local_type :: proc(e: ^Emitter, name: string) -> (string, bool) {
     return "", false
 }
 
-bind_callback_context :: proc(e: ^Emitter, name: string, capture_names: []string) {
-    ctx := Callback_Context{name = name}
+bind_callback_context :: proc(e: ^Emitter, name, capture_type: string, capture_names: []string) {
+    ctx := Callback_Context{name = name, capture_type = capture_type, local_count = len(e.local_types)}
     for capture_name in capture_names {
         append(&ctx.capture_names, capture_name)
     }
@@ -1190,12 +1201,16 @@ bind_callback_context :: proc(e: ^Emitter, name: string, capture_names: []string
 }
 
 bind_field_callback_context :: proc(e: ^Emitter, name, field: string) {
-    append(&e.callback_contexts, Callback_Context{name = name, field_selector = field})
+    append(&e.callback_contexts, Callback_Context{name = name, field_selector = field, local_count = len(e.local_types)})
 }
 
 lookup_callback_context :: proc(e: ^Emitter, name: string) -> (^Callback_Context, bool) {
     for i := len(e.callback_contexts) - 1; i >= 0; i -= 1 {
         if e.callback_contexts[i].name == name {
+            // A later local with the same name shadows the original callback.
+            for local in e.local_types[e.callback_contexts[i].local_count:] {
+                if local.name == name { return nil, false }
+            }
             return &e.callback_contexts[i], true
         }
     }

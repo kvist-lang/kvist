@@ -567,13 +567,16 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
         callback_param = proc_decl.params[spec.callback_param_index]
         callback_ty = callback_param.ty
     }
+    // Odin needs the environment types before a compile-time procedure
+    // parameter, otherwise forwarding it leaves a partially polymorphic proc.
+    captures_first := strings.has_prefix(callback_param.name, "$")
+    defer if callback_ty != callback_param.ty { delete(callback_ty) }
     if !has_field_callbacks && spec.field_selector == "" {
-        inserted_ty, ok_callback_ty := proc_type_insert_capture_params_text(callback_param.ty, spec.capture_count)
+        inserted_ty, ok_callback_ty := proc_type_insert_capture_params_text(callback_param.ty, spec.capture_count, captures_first)
         if !ok_callback_ty {
             return Compile_Error{message = fmt.tprintf("internal error: callback parameter %s is not a proc type", callback_param.name)}, false
         }
         callback_ty = inserted_ty
-        defer delete(callback_ty)
     }
 
     emit_indent(e)
@@ -618,7 +621,12 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
             strings.write_string(&e.builder, ", ")
         }
         first = false
-        if idx == spec.callback_param_index {
+        if idx == spec.callback_param_index && captures_first {
+            for capture_idx in 0..<spec.capture_count {
+                fmt.sbprintf(&e.builder, "kvist_capture_%d: $C%d, ", capture_idx+1, capture_idx+1)
+            }
+            fmt.sbprintf(&e.builder, "%s: %s", param.name, callback_ty)
+        } else if idx == spec.callback_param_index {
             fmt.sbprintf(&e.builder, "%s: %s", param.name, callback_ty)
             for capture_idx in 0..<spec.capture_count {
                 fmt.sbprintf(&e.builder, ", kvist_capture_%d: C%d", capture_idx+1, capture_idx+1)
@@ -645,7 +653,9 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
         } else if param.name == callback_param.name && spec.field_selector != "" {
             continue
         } else if param.name == callback_param.name {
-            bind_local_type(e, param.name, callback_ty)
+            // Inference sees the source signature. Hidden parameters only
+            // belong to the generated procedure and its nested captures.
+            bind_local_type(e, strings.trim_prefix(param.name, "$"), param.ty)
         } else {
             bind_local_type(e, param.name, param.ty)
         }
@@ -671,7 +681,7 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
             append(&capture_names, capture_name)
             bind_local_type(e, capture_name, fmt.tprintf("C%d", capture_idx+1))
         }
-        bind_callback_context(e, callback_param.name, capture_names[:])
+        bind_callback_context(e, strings.trim_prefix(callback_param.name, "$"), callback_ty, capture_names[:])
     }
     // A captured specialization has its own return type. REPL abort
     // paths must return a zero of that type at every safe point.

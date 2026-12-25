@@ -40,6 +40,8 @@ Field_Proc_Specialization :: struct {
 Callback_Context :: struct {
     name:          string,
     capture_names: [dynamic]string,
+    capture_type:  string,
+    local_count:   int,
     field_selector: string,
 }
 
