@@ -1414,6 +1414,43 @@ compile_source_package_preserves_nested_imports_and_raw_prefixes :: proc(t: ^tes
 }
 
 @(test)
+duplicate_imported_declaration_points_to_second_definition :: proc(t: ^testing.T) {
+    dir, dir_err := os.make_directory_temp("", "kvist-duplicate-import-*", context.allocator)
+    testing.expect(t, dir_err == nil)
+    if dir_err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+
+    root, root_err := os.join_path({dir, "main.kvist"}, context.allocator)
+    pkg, pkg_err := os.join_path({dir, "lib"}, context.allocator)
+    defer delete(root)
+    defer delete(pkg)
+    testing.expect(t, root_err == nil && pkg_err == nil)
+    if root_err != nil || pkg_err != nil { return }
+    testing.expect(t, os.make_directory_all(pkg) == nil)
+    path, path_err := os.join_path({pkg, "ops.kvist"}, context.allocator)
+    testing.expect(t, path_err == nil)
+    if path_err != nil { return }
+    defer delete(path)
+    source := `(package main)
+(import lib "lib")`
+    testing.expect(t, os.write_entire_file_from_string(root, source) == nil)
+    testing.expect(t, os.write_entire_file_from_string(path, `(package lib)
+(def answer 1)
+(def answer 2)`) == nil)
+
+    output, err, ok := kvist.compile_path(root)
+    defer kvist.compile_error_delete(&err)
+    defer delete(output)
+    testing.expect(t, !ok)
+    testing.expect(t, strings.has_suffix(err.source_path, "ops.kvist"))
+    diagnostic := kvist.format_compile_error(root, source, err)
+    defer delete(diagnostic)
+    testing.expect(t, strings.contains(diagnostic, "ops.kvist:3:6: duplicate top-level declaration in package: answer"))
+    testing.expect(t, strings.contains(diagnostic, "(def answer 2)"))
+}
+
+@(test)
 compile_path_rejects_same_import_alias_for_different_paths :: proc(t: ^testing.T) {
     dir, dir_err := os.make_directory_temp("", "kvist-package-import-conflict-*", context.allocator)
     testing.expect_value(t, dir_err == nil, true)

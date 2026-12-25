@@ -411,7 +411,11 @@ validate_package_conflicts :: proc(files: []Package_File) -> (Compile_Error, boo
             }
             name := form.items[1].text
             if contains_text(names[:], name) {
-                return Compile_Error{message = fmt.tprintf("duplicate top-level declaration in package: %s", name), span = form.items[1].span}, false
+                return Compile_Error{
+                    message = fmt.tprintf("duplicate top-level declaration in package: %s", name),
+                    span = form.items[1].span,
+                    source_path = strings.clone(file.path),
+                }, false
             }
             append(&names, name)
         }
