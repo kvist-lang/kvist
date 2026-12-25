@@ -661,6 +661,7 @@ load_root_file_forms :: proc(
     path: string,
     extra_imports: []CST_Top_Form = nil,
     direct_imports: ^[dynamic]string = nil,
+    eval_aliases: ^[]Alias_Prefix = nil,
 ) -> (Loaded_Forms, Compile_Error, bool) {
     core_exports_cache := Core_Exports_Cache{}
     defer core_exports_cache_delete(&core_exports_cache)
@@ -710,6 +711,7 @@ load_root_file_forms :: proc(
         return result, err_core_alias, false
     }
 
+    first_source_alias := len(aliases)
     for file in files {
         for top in file.forms {
             alias, import_path, ok_import := source_import_alias_and_path(top.form, file.path)
@@ -837,6 +839,9 @@ load_root_file_forms :: proc(
             )
         }
     }
+    // A transitive import may have assigned the canonical prefix before
+    // the root imported the same package. REPL forms must use that prefix.
+    if eval_aliases != nil { eval_aliases^ = aliases[first_source_alias:] }
     return result, Compile_Error{}, true
 }
 
