@@ -205,6 +205,12 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
     case .List, .Vector, .Brace, .Set:
         if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
             head := form.items[0].text
+            // As in defn, a package member named map is a value in the
+            // body but must not replace the type constructor in a signature.
+            if head == "fn" && len(form.items) >= 3 && form.items[1].kind == .Vector {
+                literal, err, ok := rewrite_proc_like_form({form = form}, locals, aliases, prefix)
+                return literal.form, err, ok
+            }
             if head == "quasiquote" {
                 rewritten.items = nil
                 append(&rewritten.items, form.items[0])
@@ -796,13 +802,14 @@ rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: []string, private_macr
     return rewritten, Compile_Error{}, true
 }
 
-rewrite_proc_like_top_form :: proc(top: CST_Top_Form, locals: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Top_Form, Compile_Error, bool) {
+rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Top_Form, Compile_Error, bool) {
     form := top.form
     rewritten := top
     rewritten.form = form
     rewritten.form.items = nil
 
     params_index := 2
+    if decl_head_name(form) == "fn" { params_index = 1 }
     if params_index+1 < len(form.items) &&
        form.items[params_index].kind == .Keyword &&
        form.items[params_index].text == ":abi" &&
@@ -818,6 +825,8 @@ rewrite_proc_like_top_form :: proc(top: CST_Top_Form, locals: []string, aliases:
     shadowed_params: [dynamic]string
     filtered_locals: [dynamic]string
     filtered_aliases: [dynamic]Alias_Prefix
+    defer delete(filtered_locals)
+    defer delete(filtered_aliases)
     if params_index < len(form.items) && form.items[params_index].kind == .Vector {
         param_names, err_param_names, ok_param_names := param_names_from_signature_vector(form.items[params_index])
         if !ok_param_names {
@@ -826,10 +835,8 @@ rewrite_proc_like_top_form :: proc(top: CST_Top_Form, locals: []string, aliases:
         shadowed_params = param_names
         defer delete(shadowed_params)
         filtered_locals = locals_without_shadowed_names(locals, shadowed_params[:])
-        defer delete(filtered_locals)
         body_locals = filtered_locals[:]
         filtered_aliases = aliases_without_shadowed_names(aliases, shadowed_params[:])
-        defer delete(filtered_aliases)
         body_aliases = filtered_aliases[:]
     }
 
@@ -1023,7 +1030,7 @@ rewrite_top_form :: proc(top: CST_Top_Form, locals: []string, private_macros: []
        top.form.items[1].kind == .Symbol {
         head := decl_head_name(top.form)
         if head == "defn" || head == "defn-" || head == "defiter" || head == "defiter-" {
-            return rewrite_proc_like_top_form(top, locals, aliases, prefix)
+            return rewrite_proc_like_form(top, locals, aliases, prefix)
         }
         if is_macro_decl_head(head) {
             return rewrite_macro_top_form(top, locals, private_macros, aliases, prefix)
