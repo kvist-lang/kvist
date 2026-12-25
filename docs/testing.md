@@ -615,7 +615,7 @@ KVO004. Run only these fast frontend checks with:
 ```
 
 Property suites are intentionally run locally rather than in CI. The
-deterministic CI suite executes four ownership runtime suites with
+deterministic CI suite runs the following runtime suites with
 `--track-memory --ownership-audit`:
 
 - `ownership-transfer-tests.kvist`: native ownership, control flow and managed callbacks.
@@ -625,6 +625,12 @@ deterministic CI suite executes four ownership runtime suites with
   captured callbacks and decoding.
 - `ownership-data-edge-tests.kvist`: keyword/default/type arguments, short-circuit
   conditions, loop iterations, early returns and partial decoding failures.
+- `ownership-overload-tests.kvist` checks native and Data results, argument
+  capture, local name precedence and a qualified call into a separate package.
+- `ownership-range-tests.kvist` checks materialization, aliasing, explicit
+  cleanup and return from a wrapper.
+- `transform-exit-tests.kvist` checks logical exits, pull counts, iterator
+  disposal, output capacity and loop variable capture.
 
 These files are in `examples/coverage/packages`. Memory tracking requires every
 test to finish with no outstanding allocations and no invalid frees. CI runs
