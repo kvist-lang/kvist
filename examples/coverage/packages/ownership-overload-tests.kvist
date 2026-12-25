@@ -2,6 +2,7 @@
 (import t "kvist:test")
 (import arr "kvist:arr")
 (import data "kvist:data")
+(import ops "overloadops")
 
 (defn map-slice [f: (fn [x: $T] -> $U) xs: []T] -> [dynamic]U
   (arr.map f xs))
@@ -83,3 +84,13 @@
   (let [numbers ([]int [1 2 3])]
     (t.is (= (shadow-group custom-size numbers) 42))
     (t.is (= (shadow-member custom-size numbers) 3))))
+
+(t.deftest imported
+  (let [numbers ([]int [1 2 3])
+        values: Data [1 2 3]
+        a (ops.map inc numbers)
+        b (ops.map wrap values)]
+    (t.is (= (count a) 3))
+    (t.is (= a[2] 4))
+    (t.is (= (count b) 3))
+    (t.is (data.equal? b '[{:n 1} {:n 2} {:n 3}]))))
