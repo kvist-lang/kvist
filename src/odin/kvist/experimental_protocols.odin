@@ -157,7 +157,8 @@ expand_protocol_registration :: proc(
         for pair in items[3:] {
             err := extension_error(top, "expected [operation implementation] in protocol extension")
             err.span = pair.span
-            if pair.kind != .Vector || len(pair.items) != 2 || pair.items[0].kind != .Symbol || pair.items[1].kind != .Symbol {
+            if pair.kind != .Vector || (len(pair.items) != 2 && len(pair.items) != 4) ||
+               pair.items[0].kind != .Symbol || pair.items[1].kind != .Symbol {
                 return err, false
             }
             op := pair.items[0].text
@@ -187,6 +188,16 @@ expand_protocol_registration :: proc(
                 err.message = fmt.tprintf("implementation of %s must receive %s at argument %d", op, extension_display_name(receiver), index+1)
                 return err, false
             }
+            if len(pair.items) == 4 {
+                if pair.items[2].kind != .Keyword || pair.items[2].text != ":source" || pair.items[3].kind != .Symbol ||
+                   len(group.operation.inputs) == 0 {
+                    err.message = "expected :source and a defiter name on a callback operation"
+                    return err, false
+                }
+                if failure, ok := register_protocol_source(top, decls, receiver, group.name, pair.items[3]); !ok {
+                    return failure, false
+                }
+            }
             entry := top
             entry.form.items = nil
             entry.form.span = pair.span
@@ -203,4 +214,64 @@ expand_protocol_registration :: proc(
         return {}, true
     }
     return extension_error(top, fmt.tprintf("unknown protocol %s", extension_display_name(name))), false
+}
+
+// An adapter can offer a pull iterator alongside a callback operation.
+// Resolve it after parsing, under exactly the same visibility as the adoption.
+register_protocol_source :: proc(top: CST_Top_Form, decls: []AST_Decl, receiver, operation: string, item: CST_Form) -> (Compile_Error, bool) {
+    name := map_name(item.text)
+    err := extension_error(top, "protocol source must name a defiter in the adapter package")
+    err.span = item.span
+    candidate: ^Source_Decl
+    for &decl in decls {
+        if decl.kind != .Source { continue }
+        source := &decl.source_decl
+        if source.protocol_operation != "" && source.params[0].ty == receiver {
+            err.message = fmt.tprintf("duplicate protocol source for %s", extension_display_name(receiver))
+            return err, false
+        }
+        if source.name != name { continue }
+        adapter, _, local := source_package_dir(top.source_path)
+        dir, _, known := source_package_dir(decl.source_path)
+        if !local || !known || dir != adapter { return err, false }
+        if len(source.params) != 1 || source.params[0].ty != receiver || source.params[0].has_default {
+            err.message = fmt.tprintf("protocol source must take one %s argument", extension_display_name(receiver))
+            return err, false
+        }
+        candidate = source
+    }
+    if candidate == nil { return err, false }
+    candidate.protocol_operation = operation
+    return {}, true
+}
+
+check_protocol_sources :: proc(e: ^Emitter) -> (Compile_Error, bool) {
+    for &decl in e.decls {
+        if decl.kind != .Source || decl.source_decl.protocol_operation == "" { continue }
+        source := &decl.source_decl
+        err := Compile_Error{span = decl.span, source_path = decl.source_path, source_file = decl.source_file}
+        contract := operation_contract(e, source.protocol_operation)
+        item := ""
+        if contract != nil {
+            for member in contract.members {
+                if callback_type_texts_equivalent(e, member.receiver, source.params[0].ty) {
+                    item = member.item
+                    break
+                }
+            }
+        }
+        if item == "" {
+            err.message = "protocol source requires a matching callback operation"
+            return err, false
+        }
+        if !callback_type_texts_equivalent(e, item, source.item_ty) {
+            err.message = fmt.tprintf("protocol source %s must yield %s for %s", extension_display_name(source.name), item, contract.source_name)
+            return err, false
+        }
+        if failure, valid := validate_source_protocol(e, source, source.state_ty, decl.span); !valid {
+            err.message = failure.message
+            return err, false
+        }
+    }
+    return {}, true
 }

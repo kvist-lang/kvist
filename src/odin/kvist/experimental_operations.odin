@@ -206,6 +206,7 @@ link_operation_contracts :: proc(decls: []IR_Decl, protocols, result_types: []AS
             }
         }
     }
+    if err, ok := check_protocol_sources(&e); !ok { return err, false }
     return link_protocols(&e, protocols, result_types)
 }
 

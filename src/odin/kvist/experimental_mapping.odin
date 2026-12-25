@@ -34,6 +34,16 @@ forwarded_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, req
     if !known || strings.contains(ty, "$") {
         return {}, Compile_Error{message = fmt.tprintf("cannot infer collection type for %s", op), span = span}
     }
+    if req.operation == ITERATION_REQUIREMENT {
+        ensure_emitter_indexes(e)
+        // Leave native iteration rules (including maps and strings) to
+        // the consumer. A Kvist struct needs an explicit iterator.
+        _, opaque := find_struct_decl(e, ty)
+        if _, found := e.protocol_source_indices[ty]; !found && opaque {
+            return {}, Compile_Error{message = fmt.tprintf("no iteration source for %s", extension_display_name(ty)), span = span}
+        }
+        return {}, {}
+    }
     impl, err := mapping_implementation(e, req.operation, ty, span)
     if impl == nil { return {}, err }
     if req.callback_index < 0 || req.callback_index >= len(args) { return {}, {} }

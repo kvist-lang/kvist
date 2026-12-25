@@ -97,6 +97,9 @@
   (let [rows ([]billing.Invoice [(billing.Invoice 8) (billing.Invoice 9)])
         batch (billing.Batch rows)
         interval (adapter.Interval 0 5)
+        stats (zero stream.Stats)
+        xs (stream.Stream 50 (addr stats))
+        target 3
         allocator context.allocator
         track: mem.Tracking-Allocator (zero mem.Tracking-Allocator)]
     (mem.tracking-allocator-init (addr track) allocator allocator)
@@ -105,11 +108,19 @@
     (let [row (report.final-item batch)
           accepted (algorithms.every? recent? batch)
           hits (algorithms.count-if positive? interval)
+          found (algorithms.some? (fn [x: int] -> bool (= x target)) xs)
+          subtotal (report.subtotal xs)
+          direct (transduce (take 3) + 0 (stream.items xs))
           allocations track.total-allocation-count]
       (set! context.allocator allocator)
       (t.is (= 9 row.serial))
       (t.is accepted)
       (t.is (= 4 hits))
+      (t.is found)
+      (t.is (= 6 subtotal))
+      (t.is (= direct subtotal))
+      (t.is (= 9 stats.pulls))
+      (t.is (= 3 stats.closes))
       (t.is (= allocations 0)))))
 
 (defn below-three? [x: int] -> bool (< x 3))
@@ -304,3 +315,104 @@
         (t.is (= stats.opens 1))
         (t.is (= stats.pulls (min (+ size 1) stop)))
         (t.is (= stats.closes 1))))))
+
+(t.deftest captured-predicates
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 20 (addr stats))
+        lo 2
+        hi 5]
+    (t.is (algorithms.some? (fn [x: int] -> bool (= x lo)) xs))
+    (t.is (= 2 stats.pulls))
+    (t.is (not (report.all? (fn [x: int] -> bool (< x hi)) xs)))
+    (t.is (= 7 stats.pulls))
+    (t.is (= 2 stats.closes))
+    (t.is (= 3 (algorithms.count-if (fn [x: int] -> bool (and (>= x lo) (< x hi))) xs)))
+    (t.is (= 3 stats.closes))))
+
+(t.deftest captured-mapper
+  (let [offset 11
+        xs (adapter.Interval 2 5)
+        ys (algorithms.collect (fn [x: int] -> int (+ x offset)) xs) :defer]
+    (t.is (= 3 (count ys)))
+    (t.is (= 13 ys[0]))
+    (t.is (= 15 ys[2]))))
+
+(t.deftest transform-stream
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 100 (addr stats))
+        ys (into [dynamic]int (comp (filter positive?) (map twice) (take 3)) xs) :defer]
+    (t.is (= 3 (count ys)))
+    (t.is (= 6 ys[2]))
+    (t.is (= 3 stats.pulls))
+    (t.is (= 1 stats.closes))))
+
+(defn new-stream [stats: ^stream.Stats] -> stream.Stream
+  (inc! evaluations)
+  (stream.Stream 50 stats))
+
+(t.deftest stream-quota-and-receiver
+  (let [stats (zero stream.Stats)]
+    (set! evaluations 0)
+    (let [ys (into [dynamic]int (take 0) (new-stream (addr stats))) :defer]
+      (t.is (= 0 (count ys)))
+      (t.is (= 1 evaluations))
+      (t.is (= 1 stats.opens))
+      (t.is (= 0 stats.pulls))
+      (t.is (= 1 stats.closes)))))
+
+(t.deftest stream-loop-exits
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 100 (addr stats))
+        out ([dynamic]int [8]) :defer]
+    (arr.into! out (comp (drop 2) (take 1)) xs)
+    (t.is (= 2 (count out)))
+    (t.is (= 3 out[1]))
+    (t.is (= 3 stats.pulls))
+    (for [x xs] (when (= x 2) (break)))
+    (t.is (= 5 stats.pulls))
+    (for [x xs :transform (filter third?)] (break))
+    (t.is (= 8 stats.pulls))
+    (let [total (transduce (map twice)
+                  (fn [sum: int, x: int] -> int
+                    (if (= x 4) (reduced (+ sum x)) sum))
+                  3 xs)]
+      (t.is (= 7 total))
+      (t.is (= 10 stats.pulls))
+      (t.is (= 4 stats.opens))
+      (t.is (= 4 stats.closes)))))
+
+(t.deftest generic-stream-consumer
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 100 (addr stats))]
+    (t.is (= 6 (report.subtotal xs)))
+    (t.is (= 3 stats.pulls))
+    (t.is (= 1 stats.closes))
+    (t.is (= 0 (algorithms.sum-first 0 xs)))
+    (t.is (= 3 stats.pulls))
+    (t.is (= 2 stats.closes))
+    (t.is (= 9 (report.subtotal ([]int [2 3 4 5]))))))
+
+(t.deftest captured-data-predicates
+  (let [xs: Data [1 2 3 4]
+        limit: Data 3]
+    (t.is (algorithms.some? (fn [x: Data] -> bool (= x limit)) xs))
+    (t.is (= 2 (algorithms.count-if (fn [x: Data] -> bool (< (data.int x) (data.int limit))) xs)))))
+
+(t.deftest filtered-stream-stops-at-quota
+  (for [size (arr.range 0 9)]
+    (for [quota (arr.range 0 7)]
+      (let [stats (zero stream.Stats)
+            xs (stream.Stream size (addr stats))
+            start 2
+            ys (into [dynamic]int
+                 (comp (filter (fn [x: int] -> bool (> x start)))
+                       (map twice)
+                       (take quota))
+                 xs) :defer
+            expected (min quota (max 0 (- size start)))]
+        (t.is (= expected (count ys)))
+        (when (> expected 0)
+          (t.is (= (* 2 (+ start expected)) ys[(- expected 1)])))
+        (t.is (= 1 stats.opens))
+        (t.is (= (if (= quota 0) 0 (min (+ size 1) (+ start quota))) stats.pulls))
+        (t.is (= 1 stats.closes))))))

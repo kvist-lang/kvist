@@ -53,10 +53,33 @@ require_extension :: proc(e: ^Emitter, caller: ^Proc_Decl, generics: []string, o
     })
 }
 
+// Iteration specializes on the receiver, without selecting a callback.
+// Native collections and explicit iterator calls retain their existing loops.
+ITERATION_REQUIREMENT :: ":source"
+
+iteration_receiver :: proc(head: string, args: []CST_Form) -> CST_Form {
+    if (head == "into" || head == "transform-into!" || head == "transduce") && len(args) >= 3 {
+        return args[len(args)-1]
+    }
+    if head == "for" && len(args) >= 2 && args[0].kind == .Vector {
+        binding := args[0].items
+        if len(binding) == 2 || len(binding) == 3 { return binding[len(binding)-1] }
+        if (len(binding) == 4 || len(binding) == 5) && binding[len(binding)-2].text == ":transform" {
+            return binding[len(binding)-3]
+        }
+    }
+    return {}
+}
+
 collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics: []string, form: CST_Form) {
     if head, call := form_head_symbol_text(form); call {
         if head == "quote" || head == "quasiquote" { return }
         args := form.items[1:]
+        if receiver := iteration_receiver(head, args); receiver.kind == .Symbol {
+            if ty, known := lookup_local_type(e, map_name(receiver.text)); known {
+                require_mapping(caller, generics, ITERATION_REQUIREMENT, ty, {})
+            }
+        }
         if head == "for" && len(args) >= 2 && args[0].kind == .Vector {
             binding := args[0].items
             if (len(binding) == 2 || len(binding) == 3 && binding[1].kind == .Symbol) &&

@@ -29,3 +29,6 @@
                 dst)
         (addr out) xs))
     out))
+
+(defn sum-first [n: int, xs: $C] -> int
+  (transduce (take n) + 0 xs))

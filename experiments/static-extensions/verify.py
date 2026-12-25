@@ -220,6 +220,27 @@ def test_mapping(compiler, work, app):
         result = run(compiler, "build", main, "--out", work / "invalid-map",
                      "--generated", generated, failure=message)
         assert f"main.kvist:{line}:" in result.stderr and not generated.exists(), result.stderr
+    # A generic wrapper forwards this callback twice. The selected adapter
+    # still has to prove it uses the captured argument without saving it.
+    adapter = app / "invoicemap/adapter.kvist"
+    original = adapter.read_text()
+    main.write_text("""(package main)
+(import billing "billing")
+(import batches "invoicemap")
+(import report "report")
+(defn main []
+  (let [batch (billing.Batch ([]billing.Invoice [(billing.Invoice 4)]))
+        offset 3
+        ys (report.rows (fn [x: billing.Invoice] -> int (+ offset x.serial)) batch)]
+    (println ys[0])))
+""")
+    try:
+        assert run(compiler, "run", main).stdout.strip() == "7"
+        adapter.write_text(original.replace("(arr.map f batch.invoices)",
+                                            "(let [saved f] (arr.map saved batch.invoices))"))
+        run(compiler, "run", main, failure="callback parameter f may escape")
+    finally:
+        adapter.write_text(original)
     print("Eager collection operations, transforms, callback order, ownership and source errors passed.")
 
 
@@ -644,6 +665,11 @@ def test_access(compiler, work, app):
         assert stream_fold and "stream__pull(" in stream_fold[0] and "stream__close(" in stream_fold[0]
         assert "stream__reduce_stream__kvist_capture_" in output
         assert "ops__nth(" not in stream_fold[0] and "ops__count(" not in stream_fold[0]
+        loop = re.search(r"transform_stream :: proc\(.*?\n\}", output, re.S)[0]
+        for token in ("stream__items(", "stream__pull(", "stream__close(", "for {", "make("):
+            assert loop.count(token) == 1, loop
+        assert "reduce_stream" not in loop
+        assert "pred(kvist_capture_1, kvist_capture_2, x)" in output
         main.write_text(reverse_imports(source))
         check()
         main.write_text(source)
@@ -756,6 +782,12 @@ def test_reduction(compiler, app):
         stream.write_text(adapter)
         compare_cache("false 3 1")
         for before, after, expected in [
+            (":source items", ":source open", "must name a defiter"),
+            (":source items", ":iterator items", "expected :source"),
+            (":yield int", ":yield bool", "must yield int"),
+            (":next pull", ":next close", ":next must return"),
+            (":dispose close", ":dispose pull", ":dispose must not return"),
+            ("items [source: Stream]", "items [source: Cursor]", "must take one Stream"),
             ("[next: State, stop?: bool]", "State", "callback must return 2 values"),
             ("next: State", "next: int", "callback result 1 must be State"),
             ("stop?: bool", "stop?: int", "callback result 2 must be bool"),
@@ -764,6 +796,24 @@ def test_reduction(compiler, app):
             stream.write_text(adapter.replace(before, after))
             p = run(compiler, "run", main, failure=expected)
             assert "stream/stream.kvist:" in p.stderr
+        # Change only the selected source. Both openers stay in the package.
+        alternate = adapter + """
+(defiter short [source: Stream] -> Cursor :yield int
+  :next pull :dispose close
+  (open (Stream 1 source.stats)))
+"""
+        main.write_text(source.replace("(algorithms.every? small? xs)", "(algorithms.sum-first 3 xs)"))
+        stream.write_text(alternate)
+        compare_cache("6 3 1")
+        stream.write_text(alternate.replace(":source items", ":source short"))
+        compare_cache("1 2 1")
+        stream.write_text(alternate.replace(" :source items", ""))
+        run(compiler, "run", main, failure="no iteration source for Stream")
+        stream.write_text(alternate)
+        compare_cache("6 3 1")
+        registration = next(line for line in adapter.splitlines() if line.startswith("(experimental-extend"))
+        stream.write_text(adapter + "\n" + registration + "\n")
+        run(compiler, "run", main, failure="duplicate protocol source for Stream")
     finally:
         main.write_text(client)
         stream.write_text(adapter)
@@ -827,8 +877,23 @@ def test_repl(compiler, main, adapter):
         access = main.parent / "access/adapter/adapter.kvist"
         before = access.read_text()
         evaluate("reduce-only", "(accessalg.some? keep? (access.Interval 0 4))", "true")
+        evaluate("nested-capture", "(let [target 3] (accessalg.some? "
+                 "(fn [x: int] -> bool (= x target)) (access.Interval 1 5)))", "true")
+        evaluate("forwarded-capture", "(let [limit 3] (accessreport.all? "
+                 "(fn [x: int] -> bool (< x limit)) (access.Interval 1 5)))", "false")
         evaluate("early-reduce", "(accessops.reduce (fn [n: int, x: int] -> int "
                  "(if (= x 2) (reduced (+ n x)) (+ n x))) 0 (access.Interval 1 10))", "3")
+        stream = main.parent / "access/stream/stream.kvist"
+        original_stream = stream.read_text()
+        subtotal = ("(let [stats (zero accessstream.Stats) "
+                    "xs (accessstream.Stream 20 (addr stats))] (accessreport.subtotal xs))")
+        evaluate("stream-subtotal", subtotal, "6")
+        try:
+            stream.write_text(original_stream.replace(" :source items", ""))
+            evaluate("source-removed", subtotal, failure="no iteration source for Stream")
+        finally:
+            stream.write_text(original_stream)
+        evaluate("stream-restored", subtotal, "6")
         evaluate("count-feed", "(count (access.Feed 3))", "3")
         evaluate("nth-batch", "(let [rows ([]billing.Invoice [(billing.Invoice 9)]) "
                  "row (accessreport.final-item (billing.Batch rows))] row.serial)", "9")
@@ -962,6 +1027,7 @@ def verify(work):
 (import access "access/adapter")
 (import accessreport "access/report")
 (import accessalg "access/algorithms")
+(import accessstream "access/stream")
 (import search "search")
 (import identity "identity")
 (import model "model")

@@ -218,6 +218,7 @@ Source_Decl :: struct {
     next_name:   string,
     dispose_name: string,
     has_dispose: bool,
+    protocol_operation: string,
 }
 
 AST_Decl_Kind :: enum {

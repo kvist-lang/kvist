@@ -7,3 +7,6 @@
 
 (defn all? [$pred: (fn [x: $T] -> bool), xs: $Items] -> bool
   (algorithms.every? pred xs))
+
+(defn subtotal [xs: $Items] -> int
+  (algorithms.sum-first 3 xs))

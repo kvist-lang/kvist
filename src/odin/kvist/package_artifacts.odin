@@ -854,6 +854,10 @@ emit_ir_program_with_package_artifacts :: proc(
     extension_hash: u64
     when EXPERIMENTAL_EXTENSIONS {
         for decl in program.decls {
+            if decl.kind == .Source && decl.source_decl.protocol_operation != "" {
+                extension_hash = package_artifact_hash_text(extension_hash, decl.source_decl.protocol_operation)
+                extension_hash = package_artifact_hash_text(extension_hash, decl.source_decl.name)
+            }
             // Callback captures and managed results can specialize the
             // implementation itself in the caller, as well as its wrappers.
             if decl.kind == .Proc && (decl.proc_decl.operation_member || len(decl.proc_decl.mapping_requirements) > 0) {

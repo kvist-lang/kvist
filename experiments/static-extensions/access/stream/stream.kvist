@@ -28,4 +28,4 @@
 (defn reduce-stream [step: (fn [acc: $State, x: int] -> [next: State, stop?: bool]), init: State, xs: Stream] -> State
   (ops.reduce-source step init (items xs)))
 
-(experimental-extend-protocol ops.Reducible Stream [reduce-step reduce-stream])
+(experimental-extend-protocol ops.Reducible Stream [reduce-step reduce-stream :source items])

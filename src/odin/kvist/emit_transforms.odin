@@ -61,6 +61,26 @@ source_call_decl :: proc(e: ^Emitter, form: CST_Form) -> (^Source_Decl, bool) {
     return find_source_decl(e, name)
 }
 
+// Only iteration positions may implicitly open a registered source. A
+// receiver used as an ordinary value keeps its own type and ownership.
+iteration_source :: proc(e: ^Emitter, form: CST_Form) -> (CST_Form, ^Source_Decl, bool) {
+    if source, ok := source_call_decl(e, form); ok { return form, source, true }
+    when EXPERIMENTAL_EXTENSIONS {
+        ensure_emitter_indexes(e)
+        if len(e.protocol_source_indices) > 0 {
+            if ty, known := obvious_form_type(e, form); known {
+                if idx, found := e.protocol_source_indices[ty]; found {
+                    source := &e.decls[idx].source_decl
+                    call := CST_Form{kind = .List, span = form.span}
+                    append(&call.items, CST_Form{kind = .Symbol, text = source.name, span = form.span}, form)
+                    return call, source, true
+                }
+            }
+        }
+    }
+    return form, nil, false
+}
+
 form_is_direct_transform_source_call :: proc(form: CST_Form) -> bool {
     return false
 }
@@ -1349,7 +1369,7 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
         err_output_spec.span = form.items[1].span
         return "", err_output_spec, false
     }
-    if source, ok_source_call := source_call_decl(e, source_form); ok_source_call {
+    if source_form, source, ok_source_call := iteration_source(e, source_form); ok_source_call {
         if output_spec.kind != .Dynamic_Array {
             return "", Compile_Error{message = "into transform over defiter sources currently expects a dynamic array output type", span = form.items[1].span}, false
         }
@@ -1544,7 +1564,7 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_target {
         return "", err_target, false
     }
-    if source, ok_source_call := source_call_decl(e, source_form); ok_source_call {
+    if source_form, source, ok_source_call := iteration_source(e, source_form); ok_source_call {
         return emit_transform_into_bang_source_expr(e, form, target_ty, target_elem_ty, target_text, transform_form, source_form, source)
     }
     source_ty := ""
@@ -1738,8 +1758,8 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_init {
         return "", err_init, false
     }
-    if source, ok_source_call := source_call_decl(e, form.items[4]); ok_source_call {
-        return emit_transform_transduce_source_expr(e, form, form.items[1], reducer, init_text, acc_ty, form.items[4], source)
+    if source_form, source, ok_source_call := iteration_source(e, form.items[4]); ok_source_call {
+        return emit_transform_transduce_source_expr(e, form, form.items[1], reducer, init_text, acc_ty, source_form, source)
     }
     source_ty := ""
     source_elem_ty := ""

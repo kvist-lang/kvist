@@ -313,7 +313,8 @@ implementation.
    init: State, xs: Stream] -> State
   (ops.reduce-source step init (items xs)))
 
-(experimental-extend-protocol ops.Reducible Stream [reduce-step reduce-stream])
+(experimental-extend-protocol ops.Reducible Stream
+  [reduce-step reduce-stream :source items])
 ```
 
 The library helper `reduce-source` expands to a `for` loop that saves the
@@ -332,23 +333,67 @@ The [tracked tests](access/main.kvist) count calls to the source's
 | `some?` finds no match | 2 | 3 | 1 |
 | Full reduction on an empty stream | 0 | 1 | 1 |
 | `into` with `take 0` on the explicit iterator | 5 | 0 | 1 |
+| `into` with `take 0` on the stream itself | 50 | 0 | 1 |
+| Filter out 1 and 2, double the rest, take 3 | 8 | 5 | 1 |
 
 `collect` uses the address of a local dynamic array as its accumulator.
 It appends mapped values directly, including owned Data. This can grow
 the result buffer when the size is unknown. The adapter itself adds no
-runtime protocol lookup. The existing transform consumers still require
-`(stream.items xs)` to consume that iterator directly.
+runtime protocol lookup.
 
-One limitation concerns nested captures. A named predicate works with
-`some?`. Passing `(fn [x: int] -> bool (= x target))` to the generic
-`some?` currently reports `cannot infer all type arguments for generic
-mapping` when `target` is a local. An inline reducer can capture it
-directly.
+### Capturing a local in a generic algorithm
+
+The predicate below can use a local even though `some?` calls it from
+another anonymous function inside `reduce`.
 
 ```clojure
-(reduce (fn [found: bool, x: int] -> bool
-          (if (= x target) (reduced true) found))
-  false xs)
+(let [target 3]
+  (algorithms.some? (fn [x: int] -> bool (= x target)) xs))
+```
+
+The compiler infers the item type from the typed function literal.
+It passes the captured values as extra Odin arguments. Forwarding through
+`report.all?` and capturing multiple values also work. A function that
+saves the callback for later is rejected. The experiment still supports
+one capturing callback per call.
+
+### Using a protocol source in a transform
+
+With the stream registration above, the same value can go straight into
+a transform. For a stream starting at 1 with at least five items, this
+returns `[6 8 10]` and closes the cursor after reading 5.
+
+```clojure
+(let [start 2]
+  (into [dynamic]int
+    (comp (filter (fn [x: int] -> bool (> x start)))
+          (map twice)
+          (take 3))
+    xs))
+```
+
+The optional `:source items` names a unary `defiter` in the adapter
+package. Its parameter must match the receiver and its yield type must
+match the callback item. The compiler checks `:next` and any `:dispose`
+when linking the adapter. Each receiver can have one visible source.
+The adapter author is responsible for producing the same items in the
+same order through both interfaces.
+
+Only iteration positions open the source. `for`, `for :transform`,
+`into`, `arr.into!` and `transduce` use the existing iterator loops.
+An explicit `(stream.items xs)` still works. The receiver is evaluated
+once. A zero quota opens and closes the cursor without a pull. A push
+reducer alone cannot check that quota before it sends the first item.
+`Interval` demonstrates that a reduction-only type remains useful on
+its own. For iterator inputs, `into` currently builds a dynamic array.
+
+The [generic algorithm](access/algorithms/algorithms.kvist) below works
+unchanged with a slice or a stream of integers. The [caller](access/report/report.kvist)
+can forward its own type parameter. Neither package imports the adapter.
+
+```clojure
+(defn sum-first [n: int, xs: $C] -> int
+  (transduce (take n) + 0 xs))
 ```
 
 ## Generic map

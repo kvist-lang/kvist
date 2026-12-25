@@ -203,6 +203,7 @@ Emitter_Indexes :: struct {
     const_indices: map[string]int,
     transform_indices: map[string]int,
     source_indices: map[string]int,
+    protocol_source_indices: map[string]int,
     enum_indices: map[string]int,
     struct_indices: map[string]int,
     union_indices: map[string]int,
@@ -314,6 +315,14 @@ ensure_emitter_indexes :: proc(e: ^Emitter) {
                 e.transform_indices[decl.transform_decl.name] = idx
             }
         case .Source:
+            when EXPERIMENTAL_EXTENSIONS {
+                if decl.source_decl.protocol_operation != "" {
+                    if e.protocol_source_indices == nil {
+                        e.protocol_source_indices = make(map[string]int, context.temp_allocator)
+                    }
+                    e.protocol_source_indices[decl.source_decl.params[0].ty] = idx
+                }
+            }
             if _, found := e.source_indices[decl.source_decl.name]; !found {
                 e.source_indices[decl.source_decl.name] = idx
             }

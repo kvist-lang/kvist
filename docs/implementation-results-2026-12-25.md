@@ -206,8 +206,46 @@ The 29 access tests and 89 ownership transfer tests passed with memory
 tracking and ownership audit. The latter emitted the same six KVO008
 warnings as the baseline. All 23 CLI and 17 LLVM REPL tests passed.
 The isolated verifier also checked changed signatures, imports and cache
-recovery. Nested captured predicates and direct protocol sources for
-transform consumers remain open.
+recovery.
+
+## Captured predicates and direct iteration
+
+The [access fixture](../experiments/static-extensions/access/main.kvist)
+now calls `some?` with a local target and forwards a captured predicate
+through `report.all?`. Two values can be captured together, and a Data
+predicate can borrow a local Data value. The compiler keeps the declared
+callback signature for type inference and passes the extra arguments to
+the generated Odin procedures. For a compile-time callback the capture
+types must be bound before the callback parameter. Otherwise Odin reports
+a partially polymorphic procedure when forwarding the callback.
+
+The [stream adapter](../experiments/static-extensions/access/stream/stream.kvist)
+opts into direct iteration with `[reduce-step reduce-stream :source items]`.
+The generated `filter`, `map`, `take` example has one loop, one output
+allocation site and direct calls to open, pull and close. It creates no
+intermediate collection. The same generic `sum-first` accepts a native
+slice and a stream through another package. A tracking allocator recorded
+zero allocations across a captured `some?`, a forwarded `sum-first` and
+the equivalent direct iterator transduction. Each consumed three items
+and closed its cursor once.
+
+The test varies the stream length from 0 through 8 and the quota from 0
+through 6. The filter skips the first two items. All 63 combinations open
+and close once. A zero quota requests nothing. Positive quotas request
+exactly `min(size + 1, 2 + quota)` items including an EOF check when needed.
+Changing only the registered iterator changes the sum, pull count and
+close count from `6 3 1` to `1 2 1` on both cold and warm builds. The
+live REPL rejects a missing source and recovers when it is restored.
+
+The source annotation is provisional. An adapter must keep its reduction
+and iterator in agreement. The compiler checks their types, while tests
+establish their order and stopping behavior.
+
+Both compiler configurations passed 1,045 tests each. The 37 access tests,
+23 collection tests, 8 transform exit tests and 89 ownership transfer tests
+passed with memory tracking and ownership audit. The same six KVO008
+warnings remain in the ownership transfer fixture. All 23 CLI and 17 LLVM
+REPL tests passed, as did the isolated extension verifier.
 
 ## Other behavior changes
 
