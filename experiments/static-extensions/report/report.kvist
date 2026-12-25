@@ -16,5 +16,5 @@
 (defn refresh [xs: $Items] -> Items
   (projection.update-all key-for xs))
 
-(defn rows [$render: (fn [x: $T] -> $U), items: $Items] -> [dynamic]U
+(defn rows [$render: (fn [x: $T] -> $U), items: $Items] -> (projection.Mapped Items U)
   (projection.project render items))

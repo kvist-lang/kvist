@@ -66,13 +66,15 @@ managed_proc_specialization_for_args :: proc(
             return decl, true
         }
     }
+    returns := specialize_return_spec(e, original.returns, names[:], types[:])
+    if returns.kind != original.returns.kind { return nil, false }
     concrete := new(Proc_Decl)
     concrete^ = original^
     concrete.mapping_requirements = nil
     kind := "mapping" if mapping else "managed"
     concrete.name = strings.clone(fmt.tprintf("%s__kvist_%s_%d", original.name, kind, len(e.captured_proc_specializations^)))
     concrete.params = specialize_params(original.params[:], names[:], types[:])
-    concrete.returns = specialize_return_spec(original.returns, names[:], types[:])
+    concrete.returns = returns
     concrete.body = nil
     concrete.where_constraints = nil
     for form in original.body {

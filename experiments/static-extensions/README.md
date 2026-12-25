@@ -86,17 +86,21 @@ forwards the collection and a compile-time callback.
 
 ```clojure
 ;; projection
-(defn project [$f: (fn [x: $T] -> $U), xs: $C] -> [dynamic]U
+(def Mapped (experimental-result map))
+
+(defn project [$f: (fn [x: $T] -> $U), xs: $C] -> (Mapped C U)
   (map f xs))
 
 ;; report
-(defn rows [$render: (fn [x: $T] -> $U), items: $Items] -> [dynamic]U
+(defn rows [$render: (fn [x: $T] -> $U), items: $Items] -> (projection.Mapped Items U)
   (projection.project render items))
 
 ;; application
 (report.rows render numbers)  ; [dynamic]string
 (report.rows render batch)    ; [dynamic]Document
 (report.rows .serial batch)   ; [dynamic]int
+(report.rows as-data batch)   ; [dynamic]Data
+(report.rows render values)   ; Data
 ```
 
 For the second call, Batch selects the application adapter. Its callback
@@ -105,9 +109,39 @@ input is Invoice. The compiler can now select `render-invoice` and bind
 procedure as a constant through both wrappers. The adapter call is direct.
 The field selector follows the same path and reads `x.serial` in the loop.
 
-The return annotation still matters. `project` promises a dynamic array.
-The following function also accepts Data because the mapped value stays
-local and the declared result is always an integer.
+### Associated result types
+
+`Mapped` is a name chosen by the library. The [declaration](projection/projection.kvist)
+associates it with a particular overload. In `(Mapped C U)`, `C` is the
+input collection type and `U` is the callback's result for **one** item.
+The [resolver](../../src/odin/kvist/experimental_results.odin) selects the
+implementation for `C` and substitutes `U` into its declared return type.
+The application needs no type annotation at the call site.
+
+| Explicit signature | Promise | Example |
+|---|---|---|
+| `-> [dynamic]U` | Always return a dynamic array | A native array of rendered documents |
+| `-> C` | Preserve the input type | `report.refresh` on dynamic integers or Data |
+| `-> (Mapped C U)` | Use the result of the selected map implementation | `report.rows` on slices, Batch or Data |
+
+The last two application calls above both produce Data **elements**.
+Mapping over Batch returns an array whose elements each need a release
+before deleting the buffer. Mapping over Data returns one Data value
+with one release. The test also nests two Data calls and checks the
+result with memory tracking enabled.
+
+To check that the implementation controls the result, the [verifier](verify.py)
+keeps the caller, Batch type and callback fixed. It changes the adapter
+to collect the rows with `data.vector-from-array`, then restores the
+original. The caller's generated count changes from `len` to
+`kvist_data_count` and back. All three runs return 2. Renaming `Mapped`
+to `Rows` in the two packages also works. The declaration and its type
+applications disappear from the emitted Odin.
+
+### Local results
+
+When the mapped value stays local, the signature can describe just the
+integer returned to the caller.
 
 ```clojure
 (defn mapped-count [$f: (fn [x: $T] -> $U), xs: $C] -> int
@@ -148,7 +182,7 @@ return a fresh dynamic integer array and a fresh Data value through
    the generic templates.
 
 This trades generated code for type-specific cleanup. The verifier counts
-four distinct `project` signatures in the application. Calls that bind the
+six distinct `project` signatures in the application. Calls that bind the
 same types in a different order share a body within a package. Separate
 calling packages can still generate their own copies. No cross-package
 code size or execution time comparison has been made for this approach.
@@ -237,7 +271,7 @@ python3 experiments/static-extensions/verify.py
 
 The script builds a separate CLI with
 `-define:KVIST_EXPERIMENTAL_EXTENSIONS=true`. It copies the inputs, edits
-the copies and uses a private cache. The normal compiler leaves both
+the copies and uses a private cache. The normal compiler leaves the
 experimental forms disabled. To keep the generated Odin for inspection, run
 
 ```sh
@@ -324,7 +358,7 @@ only check scale. The dependency graph is the reason to pursue B.
 
 ## Before making this a language feature
 
-The two compiler forms are internal probes. The registration form links a
+The experimental forms are internal probes. The registration form links a
 named procedure to a known overload after expansion. Direct dispatch uses
 the exact type of the last positional argument and the arity. The lookup
 form accepts a local witness for a unary operation. The experiment covers
@@ -339,7 +373,11 @@ Forwarding covers calls to named functions with all arguments supplied
 positionally. The outer call must determine the receiver and callback
 types. Unary lookup uses the experimental macro. Mapping recognizes the
 slice and Data overload shape directly. The compiler does not infer
-arbitrary constraints from ordinary Odin overloads. A single function
-returning either Data or a differently typed native array would still
-need a way to express that relationship in its signature. Public
-protocol syntax remains open.
+arbitrary constraints from ordinary Odin overloads.
+
+The associated result is currently supported as the entire single return
+type of a named function. Both arguments must be type parameters that
+match an inferred mapping requirement with a callback parameter. The
+prototype covers the native array and Data result shapes above. Nested
+type applications, arbitrary protocol operations and public syntax are
+still open.

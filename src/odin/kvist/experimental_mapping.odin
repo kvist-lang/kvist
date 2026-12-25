@@ -33,26 +33,52 @@ forwarded_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, req
     if !known || strings.contains(ty, "$") {
         return {}, Compile_Error{message = fmt.tprintf("cannot infer collection type for %s", op), span = span}
     }
-    group, found := find_overload_decl(e, req.operation)
-    if !found { return {}, Compile_Error{message = "expected a mapping overload", span = span} }
+    impl, err := mapping_implementation(e, req.operation, ty, span)
+    if impl == nil { return {}, err }
+    if req.callback_index < 0 || req.callback_index >= len(args) { return {}, {} }
+    callback := args[req.callback_index]
+    mapping, err_mapping := mapping_callback_for_type(e, impl, callback, ty)
+    if err_mapping.message != "" || mapping.output != "" { return mapping, err_mapping }
+    // A single named function or a literal needs the same result check
+    // as an overload when the implementation fixes the element type.
+    if expected, single := proc_type_single_return_type(impl.params[0].ty); single && !strings.has_prefix(expected, "$") {
+        actual, known := source_callback_return_item_type(e, callback)
+        if callback.kind == .Symbol {
+            if local, bound := lookup_local_type(e, map_name(callback.text)); bound {
+                actual, known = proc_type_single_return_type(local)
+            }
+        }
+        if known && !strings.contains(actual, "$") && !callback_type_texts_equivalent(e, expected, actual) {
+            return {}, Compile_Error{
+                message = fmt.tprintf("callback must return %s for %s, got %s", expected, extension_display_name(ty), actual),
+                span = callback.span,
+            }
+        }
+    }
+    return {}, {}
+}
+
+mapping_implementation :: proc(e: ^Emitter, operation, ty: string, span: Span) -> (^Proc_Decl, Compile_Error) {
+    op := extension_display_name(operation)
+    group, found := find_overload_decl(e, operation)
+    if !found { return nil, Compile_Error{message = "expected a mapping overload", span = span} }
     impl := extension_for_type(e, group, ty, 2)
     if impl == nil {
         shape := collection_shape(e, ty)
         for member in group.overload_members {
             candidate, ok := find_proc_decl(e, member)
             if !ok || collection_shape(e, candidate.params[1].ty) != shape { continue }
-            if impl != nil { return {}, Compile_Error{message = fmt.tprintf("ambiguous implementation of %s for %s", op, ty), span = span} }
+            if impl != nil { return nil, Compile_Error{message = fmt.tprintf("ambiguous implementation of %s for %s", op, ty), span = span} }
             impl = candidate
         }
     }
     if impl == nil {
-        return {}, Compile_Error{
+        return nil, Compile_Error{
             message = fmt.tprintf("no implementation of %s for %s", op, extension_display_name(ty)),
             span = span,
         }
     }
-    if req.callback_index < 0 || req.callback_index >= len(args) { return {}, {} }
-    return mapping_callback_for_type(e, impl, args[req.callback_index], ty)
+    return impl, {}
 }
 
 // A qualified Odin overload is not a constant argument for $f. Supply
@@ -98,7 +124,8 @@ mapping_result_owned :: proc(e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form) ->
     defer delete(types)
     if !known { return false }
     concrete := decl^
-    concrete.returns = specialize_return_spec(decl.returns, names[:], types[:])
+    concrete.returns = specialize_return_spec(e, decl.returns, names[:], types[:])
+    if concrete.returns.kind != .Single { return false }
     defer delete(concrete.returns.single_ty)
     if type_text_is_managed_value(e, concrete.returns.single_ty) { return false }
     concrete.params = specialize_params(decl.params[:], names[:], types[:])

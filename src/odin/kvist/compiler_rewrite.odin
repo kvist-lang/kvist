@@ -319,7 +319,8 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
         }
         rewritten.items = nil
         for item, idx in form.items {
-            child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix, form.kind == .List && idx == 0)
+            operation := EXPERIMENTAL_EXTENSIONS && idx == 1 && decl_head_name(form) == "experimental-result"
+            child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix, form.kind == .List && (idx == 0 || operation))
             if !ok_child {
                 return CST_Form{}, err_child, false
             }

@@ -59,6 +59,15 @@ callee's parameter against the caller's locals. The regression now uses
 different parameter names across both packages and checks the generated
 cleanup as well as tracked execution.
 
+The [associated result experiment](../experiments/static-extensions/README.md#associated-result-types)
+extends `project` and `report.rows` to return either a native array or Data.
+The library declares `(def Mapped (experimental-result map))` and writes
+`-> (Mapped C U)`. With the caller and callback unchanged, switching only
+the Batch adapter from a native array of Data to a Data vector changed
+the generated counting and cleanup code. Restoring the original adapter
+restored the native path. The compiler rejects mismatched result parameters
+and missing operations in Kvist. This syntax remains experimental.
+
 ## Other behavior changes
 
 | Area | Reproduction and result |

@@ -61,8 +61,11 @@ def test_packages(compiler, work, app):
     assert re.search(r"kvist_data_release\(kvist_place\^\).*\(&ys, .*\n +return kvp_shared.kvist_data_count\(ys\)", output)
     # The typed parameter and the overload group bind T and U in different orders.
     signatures = re.findall(r"__project__kvist_mapping_\d+ :: (proc\(.*)", output)
-    assert len(signatures) == len(set(signatures)) == 4, signatures
+    assert len(signatures) == len(set(signatures)) == 6, signatures
+    assert re.search(r"report__rows__kvist_mapping_\d+ :: proc\(.*items: kvp_shared.Data\) -> kvp_shared.Data ", output)
+    assert re.search(r"report__rows__kvist_mapping_\d+ :: proc\(.*billing__Batch\) -> \[dynamic\]kvp_shared.Data ", output)
     packages = [file.read_text() for file in (work / "main.odin.packages").glob("*/package.odin")]
+    assert all("Mapped(" not in src and "experimental_result" not in src for src in [output, *packages])
     algorithms = [src for src in packages if "same_by_p :: proc" in src]
     assert len(algorithms) == 1 and "$get_id: proc(" in algorithms[0]
     assert "users__user_id" not in algorithms[0]
@@ -133,6 +136,7 @@ def test_mapping(compiler, work, app):
         ("(report.rows wrong batch)", "no overload of wrong accepts Invoice"),
         ("(report.rows conflict batch)", "ambiguous callback conflict for Invoice"),
         ("(report.ids 7)", "no implementation of map for int"),
+        ("(report.rows data-size values)", "callback must return Data for Data, got int"),
     ]
     for call, message in cases:
         fixture = """(package main)
@@ -160,6 +164,80 @@ def test_mapping(compiler, work, app):
                      "--generated", generated, failure=message)
         assert f"main.kvist:{line}:" in result.stderr and not generated.exists(), result.stderr
     print("Eager and transform map, callback order, ownership and source errors passed.")
+
+
+def test_associated_results(compiler, work, app):
+    # Keep both the caller and callback unchanged. Only the registered
+    # implementation changes from an array of Data to one Data vector.
+    client = app / "resultclient"
+    client.mkdir()
+    (client / "client.kvist").write_text("""(package resultclient)
+(import report "../report")
+(import billing "../billing")
+(defn row [x: billing.Invoice] -> Data {:id x.serial})
+(defn measure [] -> int
+  (let [batch (billing.Batch ([]billing.Invoice [(billing.Invoice 8) (billing.Invoice 9)]))
+        result (report.rows row batch)]
+    (count result)))
+""")
+    main = app / "main.kvist"
+    main.write_text("""(package tests)
+(import t "kvist:test")
+(import client "resultclient")
+(import adapter "invoicemap")
+(t.deftest same-call (t.is (= (client.measure) 2)))
+""")
+    adapter = app / "invoicemap/adapter.kvist"
+    original = adapter.read_text()
+    vector = original.replace('(import arr "kvist:arr")',
+                              '(import arr "kvist:arr")\n(import data "kvist:data")')
+    vector = vector.replace("-> $U", "-> Data").replace("-> [dynamic]U", "-> Data")
+    vector = vector.replace("(arr.map f batch.invoices)",
+                            "(let [rows (arr.map f batch.invoices)] (data.vector-from-array rows))")
+    try:
+        for index, source in enumerate((original, vector, original)):
+            adapter.write_text(source)
+            output = work / f"result{index}.odin"
+            run(compiler, "test", main, "--generated", output, "--track-memory", "--ownership-audit")
+            packages = [p.read_text() for p in Path(str(output) + ".packages").glob("*/package.odin")]
+            caller, = [src for src in packages if "client__measure :: proc" in src]
+            expected = "kvp_shared.kvist_data_count(result)" if index == 1 else "len(result)"
+            assert expected in caller, caller
+            cleanup, = [line for line in caller.splitlines() if "(&result, &kvist_owner_" in line]
+            if index == 1:
+                assert "kvist_data_release(kvist_place^)" in cleanup, cleanup
+            else:
+                assert "kvist_data_release(kvist_item)" in cleanup and "delete(kvist_values)" in cleanup, cleanup
+    finally:
+        adapter.write_text(original)
+
+    # The library can rename the result constructor without compiler changes.
+    report = app / "report/report.kvist"
+    wrapper = report.read_text()
+    leaf = app / "projection/projection.kvist"
+    valid = leaf.read_text()
+    try:
+        report.write_text(wrapper.replace("projection.Mapped", "projection.Rows"))
+        leaf.write_text(valid.replace("Mapped", "Rows"))
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+    finally:
+        report.write_text(wrapper)
+        leaf.write_text(valid)
+
+    # Validate the declaration before emitting any specialization.
+    try:
+        for before, after, error in [
+            ("(Mapped C U)", "(Mapped C)", "expects a collection type parameter"),
+            ("(Mapped C U)", "(Mapped C T)", "does not match a call to map"),
+            ("(experimental-result map)", "(experimental-result unknown)", "expected a mapping overload"),
+        ]:
+            leaf.write_text(valid.replace(before, after))
+            generated = work / "invalid-result.odin"
+            result = run(compiler, "test", main, "--generated", generated, failure=error)
+            assert "projection.kvist:" in result.stderr and not generated.exists(), result.stderr
+    finally:
+        leaf.write_text(valid)
+    print("Associated result types, declaration errors and adapter changes passed.")
 
 
 def test_mapping_cache(compiler, app):
@@ -305,6 +383,7 @@ def test_repl(compiler, main, adapter):
                  "ys (map render (billing.Batch xs))] ys[0])", "7")
         evaluate("generic-map", "(let [xs ([]billing.Invoice [(billing.Invoice 7)]) "
                  "ys (report.rows render (billing.Batch xs))] ys[0])", "7")
+        evaluate("data-map", "(let [xs: Data [1 2] ys (report.rows render xs)] (count ys))", "2")
     print("REPL adapter edits, redefinition, direct and forwarded map passed.")
 
 
@@ -375,6 +454,7 @@ def verify(work):
     shutil.copytree(ROOT / ops, work / ops)
     test_packages(compiler, work, app)
     test_mapping(compiler, work, app)
+    test_associated_results(compiler, work, app)
     test_mapping_cache(compiler, app)
     assert run(compiler, "run", "examples/collections/unaliased-arr-import.kvist").stdout.strip() == "300"
     test_forwarding(compiler, app)
@@ -393,7 +473,8 @@ def verify(work):
 (import report "report")
 (defn render-invoice [x: billing.Invoice] -> int x.serial)
 (defn render-number [x: int] -> int (+ x 1))
-(def render (overload render-invoice render-number))
+(defn render-data [x: Data] -> Data {:n x})
+(def render (overload render-invoice render-number render-data))
 """)
     test_repl(compiler, main, app / "userids/adapter.kvist")
 

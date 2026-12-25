@@ -119,6 +119,7 @@ Return_Kind :: enum {
 Return_Spec :: struct {
     kind:             Return_Kind,
     single_ty:        string,
+    associated:       ^Associated_Result,
     single_ownership: Ownership_Mode,
     named:            [dynamic]Named_Return,
 }

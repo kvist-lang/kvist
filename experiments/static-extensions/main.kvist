@@ -233,3 +233,17 @@
     (t.is (= xs[0] 1))
     (t.is (data.equal? b '[{:id 4} {:id 5} {:id 6}]))
     (t.is (data.equal? values '[4 5 6]))))
+
+(t.deftest associated-result
+  (let [values: Data [1 2]
+        absent: Data 'nil
+        wrapped (report.rows render values)
+        empty (report.rows render absent)
+        nested (report.rows render (report.rows render values))
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 7)]))
+        rows (report.rows as-data batch)]
+    (t.is (= (count wrapped) 2))
+    (t.is (data.equal? wrapped '[{:n 1} {:n 2}]))
+    (t.is (data.equal? nested '[{:n {:n 1}} {:n {:n 2}}]))
+    (t.is (data.equal? empty '[]))
+    (t.is (data.equal? rows[0] '{:number 7}))))

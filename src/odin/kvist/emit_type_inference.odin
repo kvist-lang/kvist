@@ -408,7 +408,8 @@ proc_decl_obvious_call_return_type :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, a
     defer delete(names)
     defer delete(types)
 
-    return substitute_type_names(proc_decl.returns.single_ty, names[:], types[:]), true
+    result := specialize_return_spec(e, proc_decl.returns, names[:], types[:])
+    return result.single_ty, result.kind == .Single
 }
 
 // Use the same declaration for argument context, generic inference, callback
@@ -622,10 +623,18 @@ specialize_params :: proc(params: []Param, names, types: []string) -> (out: [dyn
     return out
 }
 
-specialize_return_spec :: proc(returns: Return_Spec, names, types: []string) -> Return_Spec {
+specialize_return_spec :: proc(e: ^Emitter, returns: Return_Spec, names, types: []string) -> Return_Spec {
     specialized := returns
     #partial switch returns.kind {
     case .Single:
+        when EXPERIMENTAL_EXTENSIONS {
+            if returns.associated != nil {
+                specialized.single_ty = associated_result_type(e, returns.associated, names, types)
+                if specialized.single_ty == "" { return {} }
+                specialized.associated = nil
+                return specialized
+            }
+        }
         specialized.single_ty = substitute_type_names(returns.single_ty, names, types)
     case .Named:
         named: [dynamic]Named_Return
@@ -655,7 +664,9 @@ proc_decl_specialized_signature_for_args :: proc(e: ^Emitter, proc_decl: ^Proc_D
         }
         return params, proc_decl.returns, true
     }
-    return specialize_params(proc_decl.params[:], names[:], types[:]), specialize_return_spec(proc_decl.returns, names[:], types[:]), true
+    result := specialize_return_spec(e, proc_decl.returns, names[:], types[:])
+    if result.kind != proc_decl.returns.kind { return params, returns, false }
+    return specialize_params(proc_decl.params[:], names[:], types[:]), result, true
 }
 
 obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {

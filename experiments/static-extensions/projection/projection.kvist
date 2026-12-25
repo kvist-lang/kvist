@@ -1,7 +1,9 @@
 (package projection)
 (import "../../../examples/coverage/packages/overloadops" :refer [map])
 
-(defn project [$f: (fn [x: $T] -> $U), xs: $C] -> [dynamic]U
+(def Mapped (experimental-result map))
+
+(defn project [$f: (fn [x: $T] -> $U), xs: $C] -> (Mapped C U)
   (map f xs))
 
 (defn mapped-count [$f: (fn [x: $T] -> $U), xs: $C] -> int

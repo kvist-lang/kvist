@@ -147,6 +147,10 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
                 hash = package_artifact_hash_param(hash, param)
             }
             when EXPERIMENTAL_EXTENSIONS {
+                if proc_decl.returns.associated != nil {
+                    hash = package_artifact_hash_text(hash, "associated-result")
+                    hash = package_artifact_hash_text(hash, proc_decl.returns.associated.operation)
+                }
                 for requirement in proc_decl.extension_requirements {
                     hash = package_artifact_hash_text(hash, "extension")
                     hash = package_artifact_hash_text(hash, requirement.operation)

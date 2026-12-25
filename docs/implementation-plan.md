@@ -293,8 +293,12 @@ selects overloaded callbacks and infers owned results for native arrays,
 Data and a third-party Batch. The bare eager and transform forms coexist.
 [Generic forwarding](../experiments/static-extensions/README.md#mapping-through-generic-functions)
 also works through two packages when the outer call determines the
-collection and callback. Investigate fixed-array copies, code size across
-calling packages and how to express a collection-dependent result type.
+collection and callback. An [associated result type](../experiments/static-extensions/README.md#associated-result-types)
+now lets one explicit signature cover native and Data results. The library
+names the type and the selected implementation supplies its definition.
+Investigate fixed-array copies and code size across calling packages.
+Check whether another operation needs the same mechanism before settling
+public syntax.
 
 Keep `(map f)` in transform position and test `(map f xs)` as eager mapping.
 Make the collection the dispatch argument. Infer the element type before
