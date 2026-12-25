@@ -131,17 +131,28 @@ emit_implementation :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Err
     if len(items) != 3 || items[1].kind != .Symbol || items[2].kind != .Symbol {
         return "", Compile_Error{message = "experimental-implementation expects an operation and a local binding", span = form.span}, false
     }
-    group, found := find_overload_decl(e, map_name(items[1].text))
+    operation := items[1].text
     ty, known := lookup_local_type(e, map_name(items[2].text))
-    if !found || !known {
+    if !known {
         return "", Compile_Error{message = "expected a known overload and a statically typed local", span = form.span}, false
     }
+    return extension_implementation(e, operation, ty, form.span)
+}
+
+extension_implementation :: proc(e: ^Emitter, operation, ty: string, span: Span) -> (string, Compile_Error, bool) {
+    for requirement in e.extension_requirements {
+        if requirement.operation == operation && requirement.receiver == extension_type_name(ty) {
+            return requirement.param, {}, true
+        }
+    }
+    group, found := find_overload_decl(e, map_name(operation))
+    if !found { return "", Compile_Error{message = "expected a known overload", span = span}, false }
     if member := extension_for_type(e, group, ty, 1); member != nil { return member.name, {}, true }
     selected := ""
     for name in group.overload_members {
         if decl, ok := find_proc_decl(e, name); ok && len(decl.params) == 1 && decl.params[0].ty == ty {
             if selected != "" {
-                return "", Compile_Error{message = "ambiguous unary overload implementation", span = form.span}, false
+                return "", Compile_Error{message = "ambiguous unary overload implementation", span = span}, false
             }
             selected = name
         }
@@ -149,7 +160,7 @@ emit_implementation :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Err
     if selected != "" { return selected, {}, true }
     return "", Compile_Error{
         message = fmt.tprintf("no implementation of %s for %s in directly imported adapters",
-                              extension_display_name(items[1].text), extension_display_name(ty)),
-        span = form.span,
+                              extension_display_name(operation), extension_display_name(ty)),
+        span = span,
     }, false
 }

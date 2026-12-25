@@ -244,6 +244,7 @@ Emitter :: struct {
     current_proc_owns_managed_result: bool,
     current_proc_borrows_managed_result: bool,
     current_proc_returns: Return_Spec,
+    extension_requirements: []Extension_Requirement,
     current_proc_zero_value: string,
     current_ownership_shadow: ^Ownership_IR_Shadow_Proc,
     current_ownership_plan: ^Ownership_IR_Cleanup_Plan,

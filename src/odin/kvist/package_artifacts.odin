@@ -146,6 +146,13 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             for param in proc_decl.params {
                 hash = package_artifact_hash_param(hash, param)
             }
+            when EXPERIMENTAL_EXTENSIONS {
+                for requirement in proc_decl.extension_requirements {
+                    hash = package_artifact_hash_text(hash, "extension")
+                    hash = package_artifact_hash_text(hash, requirement.operation)
+                    hash = package_artifact_hash_text(hash, requirement.receiver)
+                }
+            }
             hash = package_artifact_hash_text(hash, fmt.tprintf("%d", proc_decl.returns.kind))
             hash = package_artifact_hash_text(hash, proc_decl.returns.single_ty)
             hash = package_artifact_hash_text(

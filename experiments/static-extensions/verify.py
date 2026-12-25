@@ -50,6 +50,14 @@ def test_packages(compiler, work, app):
     algorithms = [src for src in packages if "same_by_p :: proc" in src]
     assert len(algorithms) == 1 and "$get_id: proc(" in algorithms[0]
     assert "users__user_id" not in algorithms[0]
+    assert re.search(r"contains_entity_p\(people, next_user\(\), kvp_\w+\.users__user_id\)", output)
+    outer, = [src for src in packages if "contains_entity_p :: proc" in src]
+    inner, = [src for src in packages if "pairs__matches_p :: proc" in src]
+    for src in (outer, inner):
+        assert "$kvist_impl_0: $" in src and "kvist_impl_1" not in src
+        assert "users__user_id" not in src and "customerids__customer_id" not in src
+    assert "pairs__matches_p(x, target, kvist_impl_0)" in outer
+    assert "same_by_p(kvist_impl_0," in inner
     assert "cache: hit" in check().stderr
     assert generated.read_text() == output
     main.write_text(reverse_imports(original))
@@ -93,10 +101,11 @@ def test_selection_cache(compiler, app):
     client = app / "client"
     client.mkdir()
     (client / "client.kvist").write_text("""(package client)
-(import identity "../identity")
 (import billing "../billing")
+(import search "../search")
 (defn matches? [a: billing.Invoice, b: billing.Invoice] -> bool
-  (identity.same-id? a b))
+  (let [xs ([]billing.Invoice [a])]
+    (search.contains-entity? xs b)))
 """)
     main = app / "main.kvist"
     main.write_text("""(package main)
@@ -111,6 +120,8 @@ def test_selection_cache(compiler, app):
 """)
     path = app / "invoiceids/adapter.kvist"
     original = path.read_text()
+    pairs = app / "pairs/pairs.kvist"
+    generic = pairs.read_text()
     candidates = original.replace("(identity.implement invoice-id)",
         "(defn constant-id [value: domain.Invoice] -> int 42)\n(identity.implement invoice-id)")
     try:
@@ -118,9 +129,47 @@ def test_selection_cache(compiler, app):
             path.write_text(candidates.replace("(identity.implement invoice-id)", f"(identity.implement {member})"))
             # Both packages follow the application choice. The explicit key stays fixed.
             assert run(compiler, "run", main).stdout.strip() == f"{expected} {expected} false", member
+            if member == "constant-id":
+                # Change only the body. The generated signatures of both
+                # matches? and contains-entity? lose a compile-time parameter.
+                pairs.write_text(generic.replace("(identity.same-id? a b)", "(= a b)"))
+                assert run(compiler, "run", main).stdout.strip() == "false true false"
+                pairs.write_text(generic)
+                assert run(compiler, "run", main).stdout.strip() == "true true false"
     finally:
         path.write_text(original)
-    print("Changing only the registration invalidated the compiled caller.")
+        pairs.write_text(generic)
+    print("Registration changes and inferred signature changes invalidated compiled callers.")
+
+
+def test_forwarding(compiler, app):
+    main = app / "main.kvist"
+    source = """(package main)
+(import search "search")
+(import model "model")
+(import billing "billing")
+(import users "userids")
+(import invoices "invoiceids")
+(defn main []
+  (println (both? (model.User 1) (billing.Invoice 2) (billing.Invoice 2))
+           (both? (model.User 1) (billing.Invoice 2) (billing.Invoice 3))))
+(defn both? [a: $A, b: $B, c: B] -> bool
+  (and (present? a a) (present? b c) (present? a a)))
+(defn present? [x: $T, y: T] -> bool
+  (let [kvist-impl-0 x
+        items ([]T [kvist-impl-0])]
+    (search.contains-entity? items y)))
+"""
+    # Force two different requirements on one procedure and a forward
+    # reference. Removing only the second adapter must fail at the caller.
+    for variant in (source, reverse_imports(source)):
+        main.write_text(variant)
+        assert run(compiler, "run", main).stdout.strip() == "true false"
+        missing = variant.replace('(import invoices "invoiceids")\n', '')
+        main.write_text(missing)
+        result = run(compiler, "run", main, failure="no implementation of entity-id for Invoice")
+        assert f"main.kvist:{missing.splitlines().index('(defn main []') + 2}:" in result.stderr
+    print("Forward references, two receiver types and missing adapters passed.")
 
 
 def test_repl(compiler, main, adapter):
@@ -143,7 +192,7 @@ def test_repl(compiler, main, adapter):
                     return
             raise AssertionError("REPL closed before completing " + label)
 
-        call = "(identity.same-id? (model.User 1) (model.User 2))"
+        call = "(search.contains-entity? ([]model.User [(model.User 1)]) (model.User 2))"
         try:
             evaluate("base", call, "false")
             adapter.write_text(original.replace("value.id", "17"))
@@ -157,6 +206,8 @@ def test_repl(compiler, main, adapter):
         evaluate("before", invoke, "false")
         evaluate("redefine", definition.format("(not (identity.same-id? a b))"))
         evaluate("after", invoke, "true")
+        evaluate("generic", "(defn has? [xs: []$T, x: T] -> bool (search.contains-entity? xs x))")
+        evaluate("generic-call", "(has? ([]model.User [(model.User 1)]) (model.User 1))", "true")
     print("REPL adapter edits and redefinition passed.")
 
 
@@ -226,9 +277,18 @@ def verify(work):
     ops = Path("examples/coverage/packages/overloadops")
     shutil.copytree(ROOT / ops, work / ops)
     test_packages(compiler, work, app)
+    test_forwarding(compiler, app)
     test_selection_cache(compiler, app)
     compare(compiler, work, app)
-    test_repl(compiler, app / "main.kvist", app / "userids/adapter.kvist")
+    main = app / "main.kvist"
+    # Load identity transitively before its direct import in the REPL.
+    main.write_text("""(package main)
+(import search "search")
+(import identity "identity")
+(import model "model")
+(import users "userids")
+""")
+    test_repl(compiler, main, app / "userids/adapter.kvist")
 
 
 if __name__ == "__main__":

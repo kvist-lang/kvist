@@ -236,8 +236,10 @@ expansions and settle compatibility before turning it on by default.
 ### M5 — Prove open extension across package boundaries
 
 The [opt-in experiment](../experiments/static-extensions/README.md) passes
-the concrete caller cases with B. Continue with caller-side selection and
-test how generic callers forward requirements. Public syntax remains open.
+the concrete caller cases with B. [Generic forwarding](../experiments/static-extensions/README.md#forwarding-through-generic-functions)
+also works across packages for unary operations on values and slice
+elements. Next, check callback selection and generic result types in M6.
+Public syntax remains open.
 
 The test is whether a separate library can add behavior to an existing
 type while the operation, the type and a generic algorithm remain unchanged.

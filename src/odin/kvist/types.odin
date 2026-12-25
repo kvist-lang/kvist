@@ -182,6 +182,7 @@ Union_Decl :: struct {
 
 Proc_Decl :: struct {
     name:              string,
+    extension_requirements: [dynamic]Extension_Requirement,
     calling_convention: string,
     params:            [dynamic]Param,
     returns:           Return_Spec,

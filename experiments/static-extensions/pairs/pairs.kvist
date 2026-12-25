@@ -1,0 +1,5 @@
+(package pairs)
+(import identity "../identity")
+
+(defn matches? [a: $T, b: T] -> bool
+  (identity.same-id? a b))

@@ -44,5 +44,8 @@ lower_program :: proc(program: AST_Program) -> (lowered: IR_Program, err: Compil
     for decl in program.decls {
         append(&lowered.decls, IR_Decl(decl))
     }
+    when EXPERIMENTAL_EXTENSIONS {
+        infer_extension_requirements(lowered.decls[:])
+    }
     return lowered, {}, true
 }

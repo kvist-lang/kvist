@@ -283,6 +283,9 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
         emit_line(e, "}")
     case .Proc:
         lint_defer_in_loop_body(e, decl.proc_decl.body[:], false)
+        previous_requirements := e.extension_requirements
+        defer e.extension_requirements = previous_requirements
+        e.extension_requirements = decl.proc_decl.extension_requirements[:]
         push_local_type_scope(e)
         defer pop_local_type_scope(e)
         for param in decl.proc_decl.params {
@@ -330,6 +333,11 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
             }
             fmt.sbprintf(&e.builder, ": %s", ty)
             idx = next_idx
+        }
+        when EXPERIMENTAL_EXTENSIONS {
+            for requirement in e.extension_requirements {
+                fmt.sbprintf(&e.builder, ", $%s: $%s", requirement.param, requirement.param_type)
+            }
         }
         strings.write_byte(&e.builder, ')')
         emit_return_spec(e, decl.proc_decl.returns)

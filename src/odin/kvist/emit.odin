@@ -617,6 +617,13 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             }
             call_args := form.items[1:]
             resolution := keyword_args_call_resolution(e, proc_decl, call_args)
+            when EXPERIMENTAL_EXTENSIONS {
+                if len(proc_decl.extension_requirements) > 0 {
+                    if _, shadowed := lookup_local_type(e, head_name); !shadowed {
+                        return emit_forwarded_call(e, call_name, proc_decl, form, resolution.mode == .Named)
+                    }
+                }
+            }
             if resolution.mode == .Named {
                 arg_texts_with_named, err_args, ok_args := emit_mixed_call_with_defaults(e, proc_decl, call_args[:resolution.split], call_args[resolution.split:], form.span)
                 if !ok_args {

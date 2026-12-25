@@ -65,6 +65,26 @@ lint_defer_in_loop_body :: proc(e: ^Emitter, forms: []CST_Form, in_loop_scope: b
     }
 }
 
+bind_for_in_types :: proc(e: ^Emitter, coll_form: CST_Form, first_name, second_name: string) {
+    if coll_ty, ok_coll_ty := obvious_form_type(e, coll_form); ok_coll_ty {
+        if key_ty, value_ty, ok_map := map_type_parts(coll_ty); ok_map {
+            if second_name == "" {
+                bind_local_type(e, first_name, value_ty)
+            } else {
+                bind_local_type(e, first_name, key_ty)
+                bind_local_type(e, second_name, value_ty)
+            }
+        } else if item_ty, ok_item_ty := collection_element_type(coll_ty); ok_item_ty {
+            if second_name == "" {
+                bind_local_type(e, first_name, item_ty)
+            } else {
+                bind_local_type(e, first_name, item_ty)
+                bind_local_type(e, second_name, "int")
+            }
+        }
+    }
+}
+
 emit_for_in_loop_body :: proc(e: ^Emitter, coll_form: CST_Form, coll_text, first_name, second_name: string, body: []CST_Form) -> (Compile_Error, bool) {
     emit_indent(e)
     strings.write_string(&e.builder, "for ")
@@ -101,23 +121,7 @@ emit_for_in_loop_body :: proc(e: ^Emitter, coll_form: CST_Form, coll_text, first
     emit_raw_newline(e)
     e.indent += 1
     push_local_type_scope(e)
-    if coll_ty, ok_coll_ty := obvious_form_type(e, coll_form); ok_coll_ty {
-        if key_ty, value_ty, ok_map := map_type_parts(coll_ty); ok_map {
-            if second_name == "" {
-                bind_local_type(e, first_name, value_ty)
-            } else {
-                bind_local_type(e, first_name, key_ty)
-                bind_local_type(e, second_name, value_ty)
-            }
-        } else if item_ty, ok_item_ty := collection_element_type(coll_ty); ok_item_ty {
-            if second_name == "" {
-                bind_local_type(e, first_name, item_ty)
-            } else {
-                bind_local_type(e, first_name, item_ty)
-                bind_local_type(e, second_name, "int")
-            }
-        }
-    }
+    bind_for_in_types(e, coll_form, first_name, second_name)
     err_body, ok_body := emit_body_forms(e, body, Return_Spec{kind = .None})
     pop_local_type_scope(e)
     if !ok_body {
@@ -677,6 +681,7 @@ proc_literal_emitter :: proc(e: ^Emitter, returns: Return_Spec) -> Emitter {
         temp_counter = e.temp_counter,
         captured_proc_specializations = e.captured_proc_specializations,
         current_proc_returns = returns,
+        extension_requirements = e.extension_requirements,
         repl_value_names = e.repl_value_names,
         repl_var_names = e.repl_var_names,
         repl_debug_enabled = e.repl_debug_enabled,

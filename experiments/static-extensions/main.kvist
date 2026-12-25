@@ -14,6 +14,7 @@
 (import batches "invoicemap")
 (import customers "customers")
 (import customerids "customerids")
+(import search "search")
 
 (defn external-id [c: customers.Customer] -> int c.external-id)
 
@@ -60,6 +61,19 @@
 (defn next-user [] -> model.User
   (inc! calls)
   (model.User 42))
+
+(t.deftest generic-search
+  (let [people ([]model.User [(model.User 1) (model.User 42)])
+        clients ([]customers.Customer [(customers.Customer 1 100)])
+        numbers ([]int [1 2 3])
+        empty ([]model.User [])]
+    (set! calls 0)
+    (t.is (search.contains-entity? people (next-user)))
+    (t.is (= calls 1))
+    (t.is (not (search.contains-entity? empty (model.User 42))))
+    (t.is (search.contains-entity? clients (customers.Customer 1 200)))
+    (t.is (not (search.contains-entity? clients (customers.Customer 2 100))))
+    (t.is (search.contains-entity? numbers 2))))
 
 (t.deftest evaluate-once
   (set! calls 0)
