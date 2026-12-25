@@ -214,13 +214,27 @@ semantic_resolve_operator :: proc(
     return canonical, true
 }
 
+// Odin dev-2026-12 reports unquote errors instead of a success flag.
+// Preserve the allocation flag so callers can release escaped strings.
+unquote_odin_string :: proc(text: string) -> (value: string, allocated, ok: bool) {
+    succeeded :: proc(status: $T) -> bool {
+        when T == bool {
+            return status
+        } else {
+            return status == nil
+        }
+    }
+    decoded, owned, status := strconv.unquote_string(text)
+    return decoded, owned, succeeded(status)
+}
+
 semantic_literal_expr :: proc(
     analyzer: ^Repl_Semantic_Analyzer,
     form: CST_Form,
     expected_kind: Semantic_Value_Kind,
 ) -> (int, bool) {
     if form.kind == .String {
-        value, allocated, unquoted := strconv.unquote_string(form.text)
+        value, allocated, unquoted := unquote_odin_string(form.text)
         if !unquoted {
             return 0, false
         }
