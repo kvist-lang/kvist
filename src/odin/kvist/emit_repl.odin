@@ -1508,6 +1508,12 @@ debug_write_rendered_value :: proc(
             builder,
             `fmt.aprintf("<unavailable>")`,
         )
+    } else if type_text_is_proc(local.ty) && strings.contains(local.ty, "$") {
+        // Odin cannot box a polymorphic callback as any. Its type
+        // parameters are already bound inside the procedure body.
+        ty, allocated := strings.replace_all(local.ty, "$", "", context.allocator)
+        defer if allocated { delete(ty) }
+        fmt.sbprintf(builder, `fmt.aprintf("%%#v", (%s)(%s))`, ty, target)
     } else if local.owner_flag != "" {
         fmt.sbprintf(
             builder,

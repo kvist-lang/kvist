@@ -1434,6 +1434,26 @@ compile_repl_generation_emits_typed_conditions :: proc(t: ^testing.T) {
 }
 
 @(test)
+compile_repl_renders_generic_callback_with_bound_types :: proc(t: ^testing.T) {
+    result, err, ok := kvist.compile_eval_path_with_map(
+        "examples/collections/higher-order.kvist",
+        `(defn accepts [pred: (fn [x: $T] -> bool), x: T] -> bool
+  (do (kvist-intrinsic-breakpoint) (pred x)))`,
+        repl_generation = true,
+    )
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect(t, strings.contains(result.output, `fmt.aprintf("%#v", (proc(x: T) -> bool)(pred))`))
+    testing.expect(t, !strings.contains(result.output, `fmt.aprintf("%#v", pred)`))
+}
+
+@(test)
 compile_repl_generation_emits_nested_debug_safe_point :: proc(t: ^testing.T) {
     result, err, ok := kvist.compile_eval_path_with_map(
         "examples/collections/higher-order.kvist",
