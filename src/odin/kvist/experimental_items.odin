@@ -110,9 +110,15 @@ protocol_item_type :: proc(e: ^Emitter, item: ^Protocol_Item, ty: string) -> (st
 protocol_item_callback :: proc(e: ^Emitter, item: ^Protocol_Item, elem, ty: string, arg: CST_Form, validate: bool) -> (Mapping_Callback, Compile_Error) {
     params, valid := proc_type_param_types(ty)
     defer delete(params)
-    if !valid || len(params) != 1 || params[0] != item.name { return {}, {} }
+    if !valid || len(params) == 0 || params[len(params)-1] != item.name { return {}, {} }
+    // Earlier arguments such as the index in (int, T) have fixed types.
+    // Leave signatures with further unbound variables to normal inference.
+    for param in params[:len(params)-1] {
+        if param == item.name || strings.contains(param, "$") { return {}, {} }
+    }
+    params[len(params)-1] = elem
     output, single := proc_type_single_return_type(ty)
     if !single { return {}, {} }
     if output == item.name { output = elem }
-    return resolve_mapping_callback(e, arg, item.protocol, []string{elem}, output, validate)
+    return resolve_mapping_callback(e, arg, item.protocol, params[:], output, validate)
 }

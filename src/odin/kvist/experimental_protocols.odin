@@ -139,7 +139,7 @@ protocol_member_start :: proc(form: CST_Form) -> int {
 // complete, checked block. A lone extension cannot silently fill a gap.
 expand_protocol_registration :: proc(
     top: CST_Top_Form, decls: []AST_Decl, groups: map[string]^Const_Decl,
-    procs: map[string]^AST_Decl, expanded: ^[dynamic]CST_Top_Form,
+    procs, structs: map[string]^AST_Decl, expanded: ^[dynamic]CST_Top_Form,
 ) -> (Compile_Error, bool) {
     items := top.form.items
     if len(items) < 3 || items[1].kind != .Symbol || items[2].kind != .Symbol {
@@ -194,7 +194,7 @@ expand_protocol_registration :: proc(
                     err.message = "expected :source and a defiter name on a callback operation"
                     return err, false
                 }
-                if failure, ok := register_protocol_source(top, decls, receiver, group.name, pair.items[3]); !ok {
+                if failure, ok := register_protocol_source(top, decls, receiver, structs[receiver], group.name, pair.items[3]); !ok {
                     return failure, false
                 }
             }
@@ -218,9 +218,9 @@ expand_protocol_registration :: proc(
 
 // An adapter can offer a pull iterator alongside a callback operation.
 // Resolve it after parsing, under exactly the same visibility as the adoption.
-register_protocol_source :: proc(top: CST_Top_Form, decls: []AST_Decl, receiver, operation: string, item: CST_Form) -> (Compile_Error, bool) {
+register_protocol_source :: proc(top: CST_Top_Form, decls: []AST_Decl, receiver: string, owner: ^AST_Decl, operation: string, item: CST_Form) -> (Compile_Error, bool) {
     name := map_name(item.text)
-    err := extension_error(top, "protocol source must name a defiter in the adapter package")
+    err := extension_error(top, "protocol source must name a defiter in the adapter or receiver package")
     err.span = item.span
     candidate: ^Source_Decl
     for &decl in decls {
@@ -231,9 +231,7 @@ register_protocol_source :: proc(top: CST_Top_Form, decls: []AST_Decl, receiver,
             return err, false
         }
         if source.name != name { continue }
-        adapter, _, local := source_package_dir(top.source_path)
-        dir, _, known := source_package_dir(decl.source_path)
-        if !local || !known || dir != adapter { return err, false }
+        if !extension_implementation_allowed(top, decl.source_path, owner) { return err, false }
         if len(source.params) != 1 || source.params[0].ty != receiver || source.params[0].has_default {
             err.message = fmt.tprintf("protocol source must take one %s argument", extension_display_name(receiver))
             return err, false

@@ -41,6 +41,18 @@ extension_location :: proc(top: CST_Top_Form) -> string {
     return fmt.tprintf("%s:%d:%d", top.source_path, line, col)
 }
 
+// A protocol adapter can reuse the receiver's own exported procedures and
+// iterators. Imports resolve their names before linking. Plain extensions
+// still require a local implementation, as do adapters of opaque Odin types.
+extension_implementation_allowed :: proc(top: CST_Top_Form, path: string, receiver: ^AST_Decl) -> bool {
+    dir, _, known := source_package_dir(path)
+    if !known { return false }
+    if adapter, _, ok := source_package_dir(top.source_path); ok && dir == adapter { return true }
+    if receiver == nil || decl_head_name(top.form) != "experimental-extend-protocol" { return false }
+    owner, _, ok := source_package_dir(receiver.source_path)
+    return ok && dir == owner
+}
+
 // Resolve after parsing so neither a forward declaration nor import order
 // determines the winner. Plain overloads retain their last-argument receiver.
 link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Compile_Error, bool) {
@@ -51,7 +63,7 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
     })
     groups := make(map[string]^Const_Decl)
     procs := make(map[string]^AST_Decl)
-    structs := make(map[string]bool)
+    structs := make(map[string]^AST_Decl)
     defer delete(structs)
     seen := make(map[string]int)
     defer delete(groups)
@@ -60,13 +72,13 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
     for &decl in decls {
         if decl.kind == .Const && decl.const_decl.is_overload { groups[decl.const_decl.name] = &decl.const_decl }
         if decl.kind == .Proc { procs[decl.proc_decl.name] = &decl }
-        if decl.kind == .Struct { structs[decl.struct_decl.name] = true }
+        if decl.kind == .Struct { structs[decl.struct_decl.name] = &decl }
     }
     expanded: [dynamic]CST_Top_Form
     defer delete(expanded)
     for top in registrations {
         if decl_head_name(top.form) == "experimental-extend-protocol" {
-            if err, ok := expand_protocol_registration(top, decls, groups, procs, &expanded); !ok { return err, false }
+            if err, ok := expand_protocol_registration(top, decls, groups, procs, structs, &expanded); !ok { return err, false }
         } else {
             append(&expanded, top)
         }
@@ -81,11 +93,6 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
         if group == nil || impl == nil {
             return extension_error(top, "extension requires a known overload and a named procedure"), false
         }
-        adapter_dir, _, have_adapter := source_package_dir(top.source_path)
-        impl_dir, _, have_impl := source_package_dir(impl.source_path)
-        if !have_adapter || !have_impl || adapter_dir != impl_dir {
-            return extension_error(top, "the adapter must define its implementation"), false
-        }
         params := impl.proc_decl.params
         n := len(params)
         index := n-1
@@ -98,8 +105,14 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
         }
         receiver := params[index].ty
         qualified_odin := strings.contains(receiver, ".") && !strings.contains_any(receiver, "$[]()^ ")
-        if !structs[receiver] && !qualified_odin {
+        if structs[receiver] == nil && !qualified_odin {
             return extension_error(top, "extension receiver must be a named struct or a qualified Odin type"), false
+        }
+        if !extension_implementation_allowed(top, impl.source_path, structs[receiver]) {
+            if decl_head_name(top.form) == "experimental-extend-protocol" {
+                return extension_error(top, "protocol implementation must belong to the adapter or receiver package"), false
+            }
+            return extension_error(top, "the adapter must define its implementation"), false
         }
         compatible := group.operation != nil
         for member in group.overload_members {

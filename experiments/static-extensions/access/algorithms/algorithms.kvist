@@ -22,7 +22,7 @@
             (if (pred x) (reduced true) found))
     false xs))
 
-(defn collect [$f: (fn [x: $T] -> $U), xs: $C] -> [dynamic]U
+(defn collect [$f: (fn [x: T] -> $U), xs: (ops.Reducible $C $T)] -> [dynamic]U
   (let [out (arr.empty U)]
     (discard
       (reduce (fn [dst: (ptr (dynamic U)), x: T] -> (ptr (dynamic U))
@@ -108,3 +108,45 @@
   (if (= (count more) 0)
     `(into-impl ~target ~source)
     `(~(symbol "into") ~target ~source ~@more)))
+
+;; The native paths share the reduction protocol. The Data paths retain
+;; the result representation and validation of the existing Data API.
+(defn- data-map [f: (fn [x: Data] -> Data), xs: Data] -> Data
+  (data.map f xs))
+
+(def map (overload collect data-map))
+
+;; A filtered result may outlive its input. Keep a reference to each
+;; selected Data node. Ordinary values follow native copy semantics.
+(defn- append-native! [dst: (ptr (dynamic $T)), value: T]
+  (append dst value))
+
+(def- append-copy! (overload data.append-retained! append-native!))
+
+(defn- native-filter [$pred: (fn [x: T] -> bool), xs: (ops.Reducible $C $T)] -> [dynamic]T
+  (let [out (arr.empty T)]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
+                (when (pred x) (append-copy! dst x))
+                dst)
+        (addr out) xs))
+    out))
+
+(defn- data-filter [pred: (fn [x: Data] -> bool), xs: Data] -> Data
+  (data.filter pred xs))
+
+(def filter (overload native-filter data-filter))
+
+(defn- native-indexed [$f: (fn [i: int, x: T] -> $U), xs: (ops.Reducible $C $T)] -> [dynamic]U
+  (let [out (arr.empty U)]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic U)), x: T] -> (ptr (dynamic U))
+                (append dst (f (len (deref dst)) x))
+                dst)
+        (addr out) xs))
+    out))
+
+(defn- data-indexed [f: (fn [i: int, x: Data] -> Data), xs: Data] -> Data
+  (data.map-indexed f xs))
+
+(def map-indexed (overload native-indexed data-indexed))

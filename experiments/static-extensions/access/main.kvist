@@ -564,3 +564,63 @@
       (t.is (= 1 counts[50]))
       (t.is (= 51 stats.pulls))
       (t.is (= 1 stats.closes)))))
+
+(defn label-int [i: int, x: int] -> int (+ (* 10 i) x))
+(defn label-invoice [i: int, x: billing.Invoice] -> int (+ (* 10 i) x.serial))
+(def label (overload label-int label-invoice))
+
+(t.deftest reduction-only-mapping
+  (let [xs (adapter.Interval 2 6)
+        threshold 3
+        ys (algorithms.map (fn [x: int] -> bool (> x threshold)) xs) :defer
+        zs (algorithms.filter (fn [x: int] -> bool (> x threshold)) xs) :defer
+        numbered (algorithms.map-indexed label xs) :defer
+        rows ([]billing.Invoice [(billing.Invoice 2) (billing.Invoice 9)])
+        batch (billing.Batch rows)
+        labels (algorithms.map-indexed label batch) :defer
+        serials (algorithms.map .serial batch) :defer]
+    (t.is (not ys[1]))
+    (t.is ys[2])
+    (t.is (= 2 (count zs)))
+    (t.is (= 4 zs[0]))
+    (t.is (= 35 numbered[3]))
+    (t.is (= 19 labels[1]))
+    (t.is (= 9 serials[1]))))
+
+(defn wrap-item [x: Data] -> Data [x])
+(defn indexed-item [i: int, x: Data] -> Data [i x])
+
+(t.deftest eager-data-overloads
+  (let [xs: Data [1 3 2]
+        mapped (algorithms.map wrap-item xs)
+        filtered (algorithms.filter small-data? xs)
+        indexed (algorithms.map-indexed indexed-item xs)
+        want-map: Data [[1] [3] [2]]
+        want-filter: Data [1 2]
+        want-indexed: Data [[0 1] [1 3] [2 2]]]
+    (t.is (= mapped want-map))
+    (t.is (= filtered want-filter))
+    (t.is (= indexed want-indexed))))
+
+(defn keep-row? [x: Data] -> bool (> (data.int (data.nth x 0)) 1))
+(defn filter-rows [] -> [dynamic]Data
+  (let [rows (algorithms.map as-data (adapter.Interval 1 3))]
+    (algorithms.filter keep-row? rows)))
+
+(t.deftest managed-native-filter
+  (let [selected (filter-rows)
+        expected: Data [2]]
+    (t.is (= 1 (count selected)))
+    (t.is (= expected selected[0]))))
+
+(defn select-from-view [] -> [dynamic]Data
+  (let [a: Data [1]
+        b: Data [2 3]
+        rows ([]Data [a b])]
+    (algorithms.filter keep-row? rows)))
+
+(t.deftest filter-retains-borrowed-data
+  (let [expected: Data [2 3]
+        selected (select-from-view)]
+    (t.is (= 1 (count selected)))
+    (t.is (= expected selected[0]))))

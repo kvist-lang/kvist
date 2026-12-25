@@ -485,6 +485,90 @@ hash-based operations on slices with many or few distinct values.
 [Recorded results](../../docs/implementation-results-2026-12-25.md#derived-collection-algorithms)
 show why the input length alone is a poor estimate of the output size.
 
+## An independent rolling window
+
+The [window library](rolling/window/window.kvist) keeps the last N integer
+samples in caller-provided storage. It works with the default compiler.
+It knows how to push a sample, report its size, look up an index and
+iterate in chronological order. A zero-capacity window discards writes.
+Copies and cursors borrow the same storage. Keep it alive and finish
+reading before writing another sample.
+
+The [bridge](rolling/bridge/bridge.kvist) is a separate package. With the
+experimental compiler, importing it opts the application into three
+protocols. The window library imports none of them.
+
+```clojure
+(experimental-extend-protocol ops.Counted window.Window [count window.size])
+(experimental-extend-protocol ops.Indexed window.Window [nth window.at])
+
+(defn reduce-window
+  [step: (fn [acc: $A, x: int] -> [value: A, done?: bool]), init: A, xs: window.Window] -> A
+  (ops.reduce-source step init (window.items xs)))
+
+(experimental-extend-protocol ops.Reducible window.Window
+  [reduce-step reduce-window :source window.items])
+```
+
+The first two registrations use public functions from the package
+defining the receiver. The last shares the same iterator between reduction
+and fused transforms. The adapter supplies just one new procedure.
+An unrelated helper package cannot supply these members. Plain
+`experimental-extend` still requires a local implementation.
+
+### Using the window
+
+Run this example from the `rolling` directory with the experimental
+compiler. The physical storage holds 7, 2, 5, 6 after the fifth write.
+The first item seen by both consumers is 2.
+
+```clojure
+(package main)
+(import window "window")
+(import bridge "bridge")
+(import "../access/ops" :refer [count nth reduce])
+(import "../access/algorithms" :refer [map filter into])
+
+(defn odd? [x: int] -> bool (= (% x 2) 1))
+(defn twice [x: int] -> int (* x 2))
+
+(defn main []
+  (let [storage (zero [4]int)
+        xs (window.create storage[:])]
+    (for [x ([]int [9 2 5 6 7])] (window.push! (addr xs) x))
+    (let [all (map twice xs) :defer
+          top (into [dynamic]int (comp (filter odd?) (map twice) (take 1)) xs) :defer]
+      (println (count xs) (nth xs 0) (reduce + 0 xs) all top))))
+```
+
+The output is `4 2 20 [4, 10, 12, 14] [10]`. The first map builds an
+array. The second runs inside the consumer and stops at the first odd
+sample. The [tests](rolling/main.kvist) also exercise the following calls.
+
+| What the source supplies | What the application can use |
+|---|---|
+| Counted | `count`, `empty?` |
+| Indexed | `nth`, plus `last-item` with Counted |
+| Reducible | `reduce`, `every?`, `some?`, `count-if`, `find`, `collect`, `map`, `filter`, `map-indexed`, `distinct`, `frequencies`, `group-by`, two-argument `into` |
+| Optional iterator on Reducible | `for`, `transduce` and transformed `into` |
+
+### Derived mapping versus dedicated implementations
+
+The [algorithms package](access/algorithms/algorithms.kvist) derives
+eager mapping, filtering and indexed mapping from reduction. The index
+is the number of items already emitted. The compiler uses the item type
+to resolve an overloaded callback such as `(int, Invoice) -> int`.
+Sequential Data uses the existing Data operations. Filtering a native
+array of Data retains the selected nodes so the input can be released.
+
+The [earlier Collection experiment](operations/ops.kvist) requires five
+implementations per new receiver. The smaller protocols let a library
+start with a single reduction and opt into indexing or iteration as
+needed. This is the recommended starting point for the public design.
+The provisional syntax still requires a typed reduction wrapper around
+an existing iterator. Test a Kvist helper that derives this wrapper before
+adding syntax to the compiler. Keep explicit signatures for custom reducers.
+
 ## Generic map
 
 The application opts into the bare name with a normal import. The

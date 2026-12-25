@@ -299,6 +299,50 @@ There is no intermediate array of source items or protocol dispatch table.
 This test does not measure throughput. A bounded capacity hint is worth
 testing before choosing a default.
 
+## Independent collection library
+
+The [rolling window](../experiments/static-extensions/README.md#an-independent-rolling-window)
+provides a test where physical storage order differs from iteration order.
+The library builds with the ordinary compiler. The separate adapter reuses
+its public size, index and iterator declarations and implements one
+reduction procedure. The application imports the adapter directly.
+Reversing imports works. Removing the import, making a member private or
+substituting a compatible member from an unrelated package fails.
+
+The [window tests](../experiments/static-extensions/rolling/main.kvist)
+check capacities 0 through 8 after 0 through 25 writes. In all 234 cases,
+indexing, iteration, reduction and transduction agree with the expected
+suffix of the input. The allocation counter stays at zero across a
+forwarded last-item lookup, sum, search and a fused filter/map/take sum.
+For input 2, 5, 6, 7 these return 7, 20, the first odd value 5 and 10.
+The generated Odin calls the original library procedures directly.
+
+The [algorithm tests](../experiments/static-extensions/access/main.kvist)
+also run eager map, filter and map-indexed on a reduction-only interval.
+The same imports support one-argument transform steps on iterable sources.
+Data keeps its own result representation. A native dynamic array of Data
+can now feed a captured reducer through the required slice view. Filtering
+retains matching Data nodes so they survive cleanup of the source.
+
+Two independent compiler fixes apply in the default configuration.
+An anonymous function in a package defining `map` now resolves
+`(map string int)` in its signature as a type and `(map x)` in the body
+as the package function. A local `([]Data [a b])` with `a: Data [1]` and
+`b: Data [2 3]` previously leaked four allocations totaling 336 bytes on
+arm64. The ownership analysis now treats these elements as borrowed.
+The [regression test](../examples/coverage/packages/ownership-data-edge-tests.kvist)
+also repeats the same binding in the view. The original bindings must
+remain alive for as long as the view is used.
+
+All 1,046 compiler tests passed both with and without the experiment.
+The 7 window, 51 access and 23 collection tests passed with memory
+tracking and ownership auditing. The default compiler passed the seven
+[runtime suites](testing.md) and the package edge suite, 289 tests in
+total. No leaks or invalid frees were reported. The 6 KVO008 warnings in
+ownership transfer and 48 in package edge matched the output of
+`fce2658f` line for line. The 23 CLI and 17 LLVM REPL tests passed, as
+did the live REPL checks in the [verifier](../experiments/static-extensions/verify.py).
+
 ## Other behavior changes
 
 | Area | Reproduction and result |

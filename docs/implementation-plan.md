@@ -317,7 +317,7 @@ while comparing the cost of implementing a new collection in Kvist.
 | P4 | Inline reducers use `reduced` across package boundaries. The source stops before its next pull and retains the final accumulator. Predicates and mappers can capture locals through nested and forwarded callbacks. Investigate named short-circuiting reducers. |
 | P5 | [Protocol sources](../experiments/static-extensions/README.md#using-a-protocol-source-in-a-transform) feed for, into, arr.into! and transduce directly through an optional defiter. Zero demand opens and closes once without pulling. Compare this interface with a push-only reduction for sources that cannot expose a cursor. |
 | P6 | [Five derived algorithms](../experiments/static-extensions/README.md#five-algorithms-from-reducible) now work in Kvist. The [allocation comparison](implementation-results-2026-12-25.md#derived-collection-algorithms) shows the cost of growth versus reserving for every input. Test a bounded initial capacity before changing either policy. |
-| P7 | Review the provisional `(ops.Reducible $C $T)` signature, concrete overload precedence and explicit adoption with an independent adapter. Keep explicit function signatures. |
+| P7 | An [independent rolling window](../experiments/static-extensions/README.md#an-independent-rolling-window) uses three small protocols and one reduction wrapper. Prefer explicit adoption and derive eager map, filter and map-indexed from reduction. Try a Kvist helper for the iterator wrapper before deciding on public syntax. |
 | P8 | Migrate standard library operations incrementally, keeping qualified APIs compatible. |
 
 Keep traversal eager. A short-circuiting consumer must stop the source

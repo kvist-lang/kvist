@@ -2118,7 +2118,7 @@ append_unique_typeid_binding :: proc(bindings: ^[dynamic]Param, binding: Param) 
     append(bindings, binding)
 }
 
-emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, proc_decl: ^Proc_Decl, args: []CST_Form, span: Span) -> (text: string, handled: bool, err: Compile_Error, ok: bool) {
+emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, proc_decl: ^Proc_Decl, args: []CST_Form, span: Span, collection_call: bool) -> (text: string, handled: bool, err: Compile_Error, ok: bool) {
     specialized_index := -1
     proc_text := ""
     capture_names: [dynamic]string
@@ -2217,7 +2217,9 @@ emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, pro
             return "", true, err_arg, false
         }
         when EXPERIMENTAL_EXTENSIONS {
-            if idx == len(args)-1 && mapping_group(e, call_name, len(args)) {
+            // Managed specialization replaces call_name with a generated
+            // procedure. The original operation still expects a slice.
+            if idx == len(args)-1 && collection_call {
                 arg_text = mapping_slice_argument(e, proc_decl, arg, arg_text, true, idx)
             }
         }

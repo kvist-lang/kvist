@@ -1,0 +1,151 @@
+(package tests)
+(import t "kvist:test")
+(import arr "kvist:arr")
+(import mem "core:mem")
+(import report "../access/report")
+(import window "window")
+(import bridge "bridge")
+(import "../access/ops" :refer [count nth reduce])
+(import "../access/algorithms" :as alg :refer [find frequencies group-by distinct into map filter map-indexed])
+
+(t.deftest wrapped-window
+  (let [storage ([3]int [0 0 0])
+        xs (window.create storage[:])]
+    (for [x ([]int [9 2 3 4])] (window.push! (addr xs) x))
+    (t.is (= 3 (count xs)))
+    (t.is (= 2 (nth xs 0)))
+    (t.is (= 9 (reduce + 0 xs)))
+    (t.is (= 5 (transduce (take 2) + 0 xs)))))
+
+(defn add-index [i: int, x: int] -> int (+ (* 10 i) x))
+(defn double-sample [x: int] -> int (* x 2))
+(defn odd? [x: int] -> bool (= (% x 2) 1))
+
+(t.deftest eager-window
+  (let [storage ([3]int [0 0 0])
+        xs (window.create storage[:])]
+    (for [x ([]int [9 2 3 4])] (window.push! (addr xs) x))
+    (let [offset 10
+          shifted (map (fn [x: int] -> int (+ offset x)) xs) :defer
+          odds (filter odd? xs) :defer
+          numbered (map-indexed add-index xs) :defer]
+      (t.is (= 12 shifted[0]))
+      (t.is (= 1 (count odds)))
+      (t.is (= 3 odds[0]))
+      (t.is (= 24 numbered[2])))))
+
+(t.deftest transformed-window
+  (let [storage ([4]int [0 0 0 0])
+        xs (window.create storage[:])]
+    (for [x ([]int [9 1 2 3 5])] (window.push! (addr xs) x))
+    (let [ys (into [dynamic]int
+               (comp (filter odd?) (map double-sample) (map-indexed add-index) (take 2))
+               xs) :defer]
+      (t.is (= 2 (count ys)))
+      (t.is (= 2 ys[0]))
+      (t.is (= 16 ys[1])))))
+
+;; Compare the logical order against the last capacity writes, independently
+;; of the physical head position. Probe before each write, including zero.
+(t.deftest every-wrap-position
+  (for [capacity (arr.range 0 9)]
+    (let [storage (zero [8]int)
+          xs (window.create storage[:capacity])]
+      (for [n (arr.range 0 26)]
+        (let [length (min n capacity)
+              oldest (- n length)
+              seen 0
+              expected 0]
+          (t.is (= length (count xs)))
+          (t.is (= (= length 0) (alg.empty? xs)))
+          (for [x xs]
+            (t.is (= (+ oldest seen) x))
+            (t.is (= x (nth xs seen)))
+            (inc! seen))
+          (t.is (= length seen))
+          (for [i (arr.range oldest n)]
+            (mut! expected += i))
+          (t.is (= expected (reduce + 0 xs)))
+          (t.is (= expected (transduce (take length) + 0 xs)))
+          (when (> length 0)
+            (t.is (= (- n 1) (report.final-item xs)))))
+        (window.push! (addr xs) n)))))
+
+(defn parity [x: int] -> int (% x 2))
+(defvar calls: int 0)
+(defn match? [x: int] -> bool
+  (inc! calls)
+  (= x 2))
+
+(t.deftest aggregates-after-overwrite
+  (let [storage (zero [5]int)
+        xs (window.create storage[:])]
+    (for [x ([]int [2 9 3 2 3 5 2])] (window.push! (addr xs) x))
+    (set! calls 0)
+    (let [[hit ok] (find match? xs)
+          counts (frequencies xs) :defer
+          unique (distinct xs) :defer
+          groups (group-by parity xs)
+          odds groups[1]
+          seed ([dynamic]int [8]) :defer
+          combined (into seed xs) :defer]
+      (defer (for [_ bucket groups] (delete bucket)) (delete groups))
+      (t.is ok)
+      (t.is (= 2 hit))
+      (t.is (= 2 calls))
+      (t.is (= 2 counts[2]))
+      (t.is (= 0 counts[9]))
+      (t.is (= 3 (count unique)))
+      (t.is (= 3 unique[0]))
+      (t.is (= 2 unique[1]))
+      (t.is (= 5 unique[2]))
+      (t.is (= 3 (count odds)))
+      (t.is (= 3 odds[1]))
+      (t.is (= 5 odds[2]))
+      (t.is (= 1 (count seed)))
+      (t.is (= 6 (count combined)))
+      (t.is (= 8 combined[0]))
+      (t.is (= 3 combined[1]))
+      (t.is (= 2 combined[5]))
+      (t.is (= 3 (report.unique-count xs)))
+      (t.is (= 8 (report.subtotal xs)))
+      (t.is (= 3 (alg.count-if odd? xs)))
+      (t.is (not (alg.every? odd? xs)))
+      (t.is (alg.some? odd? xs)))))
+
+(t.deftest zero-capacity
+  (let [xs (window.create ([]int []))]
+    (window.push! (addr xs) 7)
+    (set! calls 0)
+    (let [[_ ok] (find match? xs)
+          ys (map double-sample xs) :defer
+          zs (filter match? xs) :defer
+          indexed (map-indexed add-index xs) :defer]
+      (t.is (not ok))
+      (t.is (= 0 calls))
+      (t.is (alg.empty? ys))
+      (t.is (alg.empty? zs))
+      (t.is (alg.empty? indexed))
+      (t.is (= 42 (reduce + 42 xs))))))
+
+(t.deftest read-without-materializing
+  (let [storage (zero [4]int)
+        xs (window.create storage[:])
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (for [x ([]int [8 9 2 5 6 7])] (window.push! (addr xs) x))
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [last-value (report.final-item xs)
+          total (reduce + 0 xs)
+          [hit ok] (find odd? xs)
+          fused (transduce (comp (filter odd?) (map double-sample) (take 1)) + 0 xs)
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= 7 last-value))
+      (t.is (= 20 total))
+      (t.is ok)
+      (t.is (= 5 hit))
+      (t.is (= 10 fused))
+      (t.is (= allocations 0)))))

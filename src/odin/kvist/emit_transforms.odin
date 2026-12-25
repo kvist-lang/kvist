@@ -469,14 +469,21 @@ validate_source_protocol :: proc(e: ^Emitter, source: ^Source_Decl, state_ty: st
 }
 
 transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_Kind, bool) {
-    // A :refer import qualifies the head before transform parsing. Keep
-    // one-argument map and filter as steps only in an actual transform position.
+    // A :refer import qualifies the head before transform parsing. Only
+    // unwrap known collection operations in an actual transform position.
     when EXPERIMENTAL_EXTENSIONS {
-        if e != nil && strings.has_suffix(head, "__map") && mapping_group(e, map_name(head), 2) {
-            return .Map, true
-        }
-        if e != nil && strings.has_suffix(head, "__filter") && mapping_group(e, map_name(head), 2) {
-            return .Filter, true
+        if e != nil && strings.contains(head, "__") {
+            short := extension_display_name(head)
+            if short == "map" || short == "filter" || short == "map-indexed" {
+                name := map_name(head)
+                if mapping_group(e, name, 2) { return transform_step_kind(short) }
+                if group, ok := find_overload_decl(e, name); ok && group.derived_overload != nil {
+                    if fn, found := find_proc_decl(e, group.derived_overload.generic); found &&
+                       len(fn.params) == 2 && group.derived_overload.index == 1 && type_text_is_proc(fn.params[0].ty) {
+                        return transform_step_kind(short)
+                    }
+                }
+            }
         }
     }
     switch head {

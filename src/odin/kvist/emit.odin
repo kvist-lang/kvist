@@ -660,7 +660,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                     if err_mapping.message != "" { return "", err_mapping, false }
                 }
             }
-            specialized_call, handled_specialized, err_specialized, ok_specialized := emit_specialized_proc_call_if_needed(e, call_name, proc_decl, call_args, form.span)
+            specialized_call, handled_specialized, err_specialized, ok_specialized := emit_specialized_proc_call_if_needed(e, call_name, proc_decl, call_args, form.span, collection_call)
             if handled_specialized {
                 if !ok_specialized {
                     return "", err_specialized, false

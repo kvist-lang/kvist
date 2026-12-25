@@ -1,0 +1,12 @@
+(package bridge)
+(import ops "../../access/ops")
+(import window "../window")
+
+(experimental-extend-protocol ops.Counted window.Window [count window.size])
+(experimental-extend-protocol ops.Indexed window.Window [nth window.at])
+
+(defn reduce-window [step: (fn [acc: $A, x: int] -> [value: A, done?: bool]), init: A, xs: window.Window] -> A
+  (ops.reduce-source step init (window.items xs)))
+
+(experimental-extend-protocol ops.Reducible window.Window
+  [reduce-step reduce-window :source window.items])

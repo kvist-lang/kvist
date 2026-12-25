@@ -818,6 +818,62 @@ def test_derived(compiler, app):
     print("Operation, result size, allocations and requested bytes", *results, sep="\n")
 
 
+def test_window(compiler, work, app):
+    root = app / "rolling"
+    main = root / "main.kvist"
+    adapter = root / "bridge/bridge.kvist"
+    window = root / "window/window.kvist"
+    client, bridge, library = main.read_text(), adapter.read_text(), window.read_text()
+    generated = work / "rolling.odin"
+
+    def check():
+        run(compiler, "test", main, "--generated", generated, "--track-memory", "--ownership-audit")
+
+    try:
+        check()
+        code = generated.read_text()
+        for call in ("window__size(xs)", "window__at(xs, 0)", "window__items(", "window__pull(&"):
+            assert call in code, call
+        main.write_text(reverse_imports(client))
+        check()
+        main.write_text(client.replace('(import bridge "bridge")', ''))
+        run(compiler, "test", main, failure="no implementation of count for Window")
+        main.write_text(client)
+        for decl in ("defn size", "defiter items"):
+            window.write_text(library.replace(decl, decl.replace(" ", "- ")))
+            run(compiler, "test", main, failure="private or undefined: window.")
+        window.write_text(library)
+
+        # Importing a helper with the right signature does not make its
+        # package the owner of Window. The same restriction covers cursors.
+        helpers = root / "helpers"
+        helpers.mkdir()
+        (helpers / "helpers.kvist").write_text("""(package helpers)
+(import w "../window")
+(defn size [xs: w.Window] -> int (w.size xs))
+(defiter items [xs: w.Window] -> w.Cursor :yield int
+  :next w.pull (w.Cursor xs 0))
+""")
+        imported = bridge.replace('(package bridge)', '(package bridge)\n(import h "../helpers")')
+        for before, after, error in [
+            ("window.size", "h.size", "implementation must belong to the adapter or receiver package"),
+            (":source window.items", ":source h.items", "must name a defiter in the adapter or receiver package"),
+        ]:
+            adapter.write_text(imported.replace(before, after))
+            run(compiler, "test", main, failure=error)
+        adapter.write_text(bridge.replace(
+            "(experimental-extend-protocol ops.Counted window.Window [count window.size])",
+            "(experimental-extend ops.count window.size)"))
+        run(compiler, "test", main, failure="the adapter must define its implementation")
+        adapter.write_text(bridge)
+        check()
+    finally:
+        main.write_text(client)
+        adapter.write_text(bridge)
+        window.write_text(library)
+    print("Independent window, direct member calls, import order, visibility and adapter ownership passed.")
+
+
 def test_reduction(compiler, app):
     root = app / "access"
     main = root / "main.kvist"
@@ -1085,6 +1141,7 @@ def verify(work):
     test_access(compiler, work, app)
     test_reduction(compiler, app)
     test_derived(compiler, app)
+    test_window(compiler, work, app)
     test_packages(compiler, work, app)
     test_mapping(compiler, work, app)
     test_renamed_operations(compiler, work, app)
