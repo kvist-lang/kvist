@@ -78,6 +78,17 @@ value_member_error :: proc(e: ^Emitter, op: ^Operation_Contract, impl: ^Proc_Dec
 // A core macro normally wins over :refer. Give priority only to a
 // deliberately imported operation, including a cached transitive package.
 prefer_referred_operations :: proc(aliases: []Alias_Prefix, packages: []Loaded_Source_Package) {
+    for &alias in aliases {
+        if !alias.allow_unqualified_exports { continue }
+        for pkg in packages {
+            if pkg.prefix != alias.prefix { continue }
+            for name in pkg.protocols {
+                if contains_text(alias.refer_names[:], name) && contains_text(alias.exports[:], name) {
+                    append(&alias.referred_protocols, strings.clone(name))
+                }
+            }
+        }
+    }
     for &core in aliases {
         if !core.preserve_qualified_calls { continue }
         for alias in aliases {

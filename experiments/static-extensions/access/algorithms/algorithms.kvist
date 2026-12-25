@@ -3,8 +3,11 @@
 (import data "kvist:data")
 (import "../ops" :as ops :refer [reduce])
 
-(defn empty? [xs: $C] -> bool
+(defn empty? [xs: (ops.Counted $C)] -> bool
   (= 0 (ops.count xs)))
+
+(defn first-item [xs: (ops.Indexed $C $T)] -> T
+  (ops.nth xs 0))
 
 (defn last-item [xs: $C] -> (ops.Item C)
   (ops.nth xs (- (ops.count xs) 1)))

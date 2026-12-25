@@ -131,6 +131,7 @@ parse_user_macro_decl :: proc(top: CST_Top_Form) -> (macro_decl: User_Macro, err
 // Borrowed, expansion-scoped index. Never retain macro names or definitions
 // across compilations/REPL generations. A nested expansion restores its parent.
 Macro_Lookup_Index :: struct {
+    declarations: []CST_Top_Form,
     macros: []User_Macro,
     positions: map[string]int,
 }
@@ -890,6 +891,11 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
         }
         head := form.items[0]
         if head.kind == .Symbol {
+            when EXPERIMENTAL_EXTENSIONS {
+                if head.text == "iterator-signature" {
+                    return macro_iterator_signature(form, macros, bindings)
+                }
+            }
             // Keep recursive evaluator frames small even in unoptimized
             // builds: builtin locals belong to their operation handlers.
             switch head.text {

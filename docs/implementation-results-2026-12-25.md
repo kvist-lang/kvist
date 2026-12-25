@@ -343,6 +343,47 @@ ownership transfer and 48 in package edge matched the output of
 `fce2658f` line for line. The 23 CLI and 17 LLVM REPL tests passed, as
 did the live REPL checks in the [verifier](../experiments/static-extensions/verify.py).
 
+## Protocol syntax trial
+
+The [current experiment](../experiments/static-extensions/README.md#protocol-syntax-under-review)
+uses `defprotocol` to declare a protocol and its operations together. The
+loader makes those names visible before resolving imports. The default
+compiler still accepts ordinary procedures named `defprotocol` and
+`extend-type`. The experiment keeps `extend-type` and `reducible-from`
+in Kvist. The compiler exposes the receiver and yield types of a unary
+iterator to the macro during the current expansion.
+
+The [bridge](../experiments/static-extensions/rolling/bridge/bridge.kvist)
+now needs two existing procedures and a single iterator name. The handwritten
+reduction shown in the earlier trial is gone. Both versions of the stream
+adapter pass the same 52 access tests with memory tracking. With five items
+available, `every?` rejects the third, stops at three pulls and closes once.
+Changing the cleanup function to close twice gives two closes on cold and
+warm builds. Removing the source registration disables generic iteration.
+
+The [verifier](../experiments/static-extensions/verify.py) builds a separate
+Access protocol with two inline implementations. A call to `head` returns a
+Row whose field is 11. Generated Odin calls the selected method directly.
+Both `lib.Access` and an explicit `:refer [Access]` work in the adoption and
+function signature. A third package derives a reduction using an iterator
+that yields Row. Mapping `.n` over the batch produces `[11, 20]`, including
+when the bridge imports the model under a different alias first.
+
+The open design question is whether implementing a larger group should
+automatically satisfy another protocol with a subset of its operations.
+Today a combined Access registration supplies `count` and `nth`, while
+`(Counted $C)` checks for explicit adoption of Counted. Retaining this
+distinction lets a library make promises beyond the shape of a method.
+Functions that only need the operation can still use an unconstrained
+receiver and call it directly.
+
+All 1,046 compiler tests passed in both configurations, along with the
+23 CLI and 17 LLVM REPL tests. The isolated verifier passed, including
+the 7 rolling window and 23 collection tests. The live REPL returned 6
+for the sum of the first three items before and after replacing the
+handwritten reduction with `reducible-from`. The separate Row iterator
+case was added and run again against the same compiler.
+
 ## Other behavior changes
 
 | Area | Reproduction and result |
@@ -388,6 +429,8 @@ from concurrent jobs are unsuitable for a speed comparison.
 
 - Bare `(def map (overload ...))` in the entry package still emits the
   reserved Odin word `map`. The qualified `ops.map` example above works.
+  A local named `dynamic` also reaches Odin unchanged. The indexed-item
+  test uses `buffer` to avoid the resulting syntax error.
   General public name escaping and all generated temporaries remain open.
   The new collision check covers parameters and simple locals, with
   destructuring and cross-package ABI collisions still to cover.

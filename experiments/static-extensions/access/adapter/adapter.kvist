@@ -2,6 +2,7 @@
 (import ops "../ops")
 (import arr "kvist:arr")
 (import domain "../../billing")
+(import "../../protocols" :refer [extend-type])
 
 (defn count-batch [batch: domain.Batch] -> int
   (count batch.invoices))
@@ -13,8 +14,9 @@
 (experimental-extend-protocol ops.Indexed domain.Batch [nth nth-batch])
 
 (defstruct Feed [size: int])
-(defn count-feed [xs: Feed] -> int xs.size)
-(experimental-extend-protocol ops.Counted Feed [count count-feed])
+(extend-type Feed
+  ops.Counted
+  (count [xs: Feed] -> int xs.size))
 
 (defn reduce-batch [step: (fn [acc: $A, x: domain.Invoice] -> [value: A, done?: bool]), init: A, batch: domain.Batch] -> A
   (ops.reduce-slice step init batch.invoices))

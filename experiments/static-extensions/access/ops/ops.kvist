@@ -7,16 +7,14 @@
 (defn nth-fixed [xs: [$N]$T, i: int] -> T (arr.nth i xs))
 (defn nth-slice [xs: []$T, i: int] -> T (arr.nth i xs))
 
-(def count
-  (experimental-operation [xs: $Self] -> int
+(defprotocol Counted
+  (count [xs: $Self] -> int
     (overload arr.count data.count count-fixed)))
 
-(def nth
-  (experimental-operation [xs: $Self, i: int] -> (result Self)
+(defprotocol Indexed
+  (nth [xs: $Self, i: int] -> (result Self)
     (overload nth-slice data.nth nth-fixed)))
 
-(def Counted (experimental-protocol :explicit count))
-(def Indexed (experimental-protocol :explicit nth))
 (def Item (experimental-result nth))
 
 ;; A feed knows its size, but cannot promise random access.
@@ -44,11 +42,23 @@
     (panic "reduce expects nil, list, vector, or set Data"))
   (reduce-source step init xs))
 
-(def reduce-step
-  (experimental-operation [step: (fn [acc: $A, x: $Item] -> [value: A, done?: bool]), init: A, xs: $C] -> A
+(defprotocol Reducible
+  (reduce-step [step: (fn [acc: $A, x: $Item] -> [value: A, done?: bool]), init: A, xs: $C] -> A
     (overload reduce-slice reduce-data)))
 
-(def Reducible (experimental-protocol :explicit reduce-step))
+(defmacro reducible-from
+  "Derive a reduction and its iteration source from a unary defiter."
+  [iterator]
+  (let [signature (iterator-signature iterator)
+        receiver (first signature)
+        item (nth signature 1)
+        impl (gensym "reduce_iter")]
+    (forms
+      `(defn- ~impl [step: (fn [acc: $A, x: ~item] -> [value: A, done?: bool]),
+                     init: A, xs: ~receiver] -> A
+         (reduce-source step init (~iterator xs)))
+      `(experimental-extend-protocol Reducible ~receiver
+         [reduce-step ~impl :source ~iterator]))))
 
 (defn reduce-full [$step: (fn [acc: $A, x: $T] -> A), init: A, xs: $C] -> A
   (reduce-step (fn [acc: A, x: T] -> [value: A, done?: bool]

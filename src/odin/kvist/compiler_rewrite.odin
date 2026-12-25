@@ -193,7 +193,17 @@ append_for_shadow_names :: proc(binding: CST_Form, names: ^[dynamic]string) {
     }
 }
 
-rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, allow_bare_import: bool = false) -> (CST_Form, Compile_Error, bool) {
+// Protocols can occur as arguments of declaration macros and as type
+// constructors. Keep ordinary :refer resolution limited to call heads.
+referred_protocol :: proc(form: CST_Form, aliases: []Alias_Prefix) -> bool {
+    if form.kind != .Symbol { return false }
+    for alias in aliases {
+        if alias.allow_unqualified_exports && contains_text(alias.referred_protocols[:], form.text) { return true }
+    }
+    return false
+}
+
+rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, allow_bare_import: bool = false, top_level := false) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
@@ -328,7 +338,9 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
             operation := EXPERIMENTAL_EXTENSIONS && idx > 0 &&
                 (decl_head_name(form) == "experimental-protocol" ||
                  (idx == 1 && decl_head_name(form) == "experimental-result"))
-            child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix, form.kind == .List && (idx == 0 || operation))
+            protocol := EXPERIMENTAL_EXTENSIONS && top_level && idx > 0 &&
+                !eval_head_is_decl(decl_head_name(form)) && referred_protocol(item, aliases)
+            child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix, form.kind == .List && (idx == 0 || operation || protocol))
             if !ok_child {
                 return CST_Form{}, err_child, false
             }
@@ -546,7 +558,8 @@ rewrite_type_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []A
            form.text == "Data" || form.text == "Data-Kind" || form.text == "Data-Entry" {
             return rewritten, Compile_Error{}, true
         }
-        text, err_text, ok_text := rewrite_symbol_text(form.text, locals, aliases, prefix, form.span)
+        protocol := EXPERIMENTAL_EXTENSIONS && referred_protocol(form, aliases)
+        text, err_text, ok_text := rewrite_symbol_text(form.text, locals, aliases, prefix, form.span, protocol)
         if !ok_text {
             return CST_Form{}, err_text, false
         }
@@ -1130,7 +1143,7 @@ rewrite_top_form :: proc(top: CST_Top_Form, locals: []string, private_macros: []
             return rewritten, Compile_Error{}, true
         }
     }
-    form, err_form, ok_form := rewrite_form_symbols(top.form, locals, aliases, prefix)
+    form, err_form, ok_form := rewrite_form_symbols(top.form, locals, aliases, prefix, top_level = true)
     if !ok_form {
         return CST_Top_Form{}, err_form, false
     }

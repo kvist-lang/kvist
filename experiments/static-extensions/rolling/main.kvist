@@ -14,6 +14,7 @@
     (for [x ([]int [9 2 3 4])] (window.push! (addr xs) x))
     (t.is (= 3 (count xs)))
     (t.is (= 2 (nth xs 0)))
+    (t.is (= 2 (alg.first-item xs)))
     (t.is (= 9 (reduce + 0 xs)))
     (t.is (= 5 (transduce (take 2) + 0 xs)))))
 

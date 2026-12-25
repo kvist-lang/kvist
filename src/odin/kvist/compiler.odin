@@ -33,6 +33,7 @@ repl_context_cache_alias_clone :: proc(alias: Alias_Prefix) -> Alias_Prefix {
         exports = clone_string_slice(alias.exports[:]),
         raw_exports = clone_string_slice(alias.raw_exports[:]),
         refer_names = clone_string_slice(alias.refer_names[:]),
+        referred_protocols = clone_string_slice(alias.referred_protocols[:]),
         preserve_qualified_calls = alias.preserve_qualified_calls,
         allow_unqualified_exports = alias.allow_unqualified_exports,
     }

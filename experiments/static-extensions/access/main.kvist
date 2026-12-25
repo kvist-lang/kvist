@@ -624,3 +624,16 @@
         selected (select-from-view)]
     (t.is (= 1 (count selected)))
     (t.is (= expected selected[0]))))
+
+(t.deftest indexed-item-from-signature
+  (let [fixed ([2]int [7 5])
+        buffer ([dynamic]int [3]) :defer
+        rows ([]billing.Invoice [(billing.Invoice 41)])
+        invoice (algorithms.first-item (billing.Batch rows))
+        values: Data [[1] [2]]
+        first-value (algorithms.first-item values)
+        expected: Data [1]]
+    (t.is (= 7 (algorithms.first-item fixed)))
+    (t.is (= 3 (algorithms.first-item buffer)))
+    (t.is (= 41 invoice.serial))
+    (t.is (= expected first-value))))

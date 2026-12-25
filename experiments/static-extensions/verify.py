@@ -679,9 +679,25 @@ def test_access(compiler, work, app):
         # Explicit adoption of both methods in a single block, in either order.
         counted = "(experimental-extend-protocol ops.Counted domain.Batch [count count-batch])"
         indexed = "(experimental-extend-protocol ops.Indexed domain.Batch [nth nth-batch])"
-        both = "(experimental-extend-protocol ops.Access domain.Batch [nth nth-batch] [count count-batch])"
+        both = "(extend-type domain.Batch ops.Access (nth nth-batch) (count count-batch))"
         adapter.write_text(registrations.replace(counted, both).replace(indexed, ""))
+        # Access provides the same operations, but does not promise Counted.
+        reject("expected Counted receiver, got Batch", "main.kvist")
+        main.write_text("""(package tests)
+(import t "kvist:test")
+(import ops "ops")
+(import billing "../billing")
+(import adapter "adapter")
+(defn first-row [xs: (ops.Access $C $T)] -> T (ops.nth xs 0))
+(t.deftest combined-access
+  (let [rows ([]billing.Invoice [(billing.Invoice 17)])
+        xs (billing.Batch rows)
+        row (first-row xs)]
+    (t.is (= 1 (ops.count xs)))
+    (t.is (= 17 row.serial))))
+""")
         check()
+        main.write_text(source)
         adapter.write_text(registrations)
         for path, before, after, message in [
             (adapter, counted, counted.replace("ops.Counted", "ops.Access"), "incomplete protocol Access for Batch: missing nth"),
@@ -795,7 +811,7 @@ def test_derived(compiler, app):
         run(compiler, "test", main, "--track-memory", "--ownership-audit")
         for old, new, expected in [
             ("(ops.Reducible $C $T)", "(ops.Reducible $C $C)", "distinct receiver and item"),
-            ("(ops.Reducible $C $T)", "(ops.Counted $C $T)", "one callback operation"),
+            ("(ops.Reducible $C $T)", "(ops.Counted $C $T)", "protocol Counted has no item type"),
             ("(overload into-array data.into)", "(overload into-array data.distinct)", "equal arity"),
         ]:
             assert old in library
@@ -818,6 +834,105 @@ def test_derived(compiler, app):
     print("Operation, result size, allocations and requested bytes", *results, sep="\n")
 
 
+def test_protocol_surface(compiler, work, app):
+    # A separate author declares a two-method protocol without built-ins.
+    # The item comes from at, even though size is declared first.
+    root = app / "surface"
+    (root / "lib").mkdir(parents=True)
+    (root / "model").mkdir()
+    lib = root / "lib/lib.kvist"
+    model = root / "model/model.kvist"
+    main = root / "main.kvist"
+    output = work / "surface.odin"
+    declarations = """(package lib)
+(defprotocol Access
+  (size [xs: $Self] -> int)
+  (at [xs: $Self, i: int] -> (result Self)))
+(defn head [xs: (Access $C $T)] -> T (at xs 0))
+"""
+    implementation = """(package model)
+(import lib "../lib")
+(import "../../protocols" :refer [extend-type])
+(defstruct Row [n: int])
+(defstruct Batch [rows: []Row])
+(extend-type Batch
+  lib.Access
+  (size [xs: Batch] -> int (len xs.rows))
+  (at [xs: Batch, i: int] -> Row xs.rows[i]))
+"""
+    client = """(package main)
+(import "lib" :refer [size head])
+(import model "model")
+(defn main []
+  (let [b (model.Batch ([]model.Row [(model.Row 11)]))
+        r (head b)]
+    (println (size b) r.n)))
+"""
+    lib.write_text(declarations)
+    model.write_text(implementation)
+    main.write_text(client)
+    assert run(compiler, "run", main, "--generated", output).stdout.strip() == "1 11"
+    code = output.read_text()
+    assert re.search(r"\.protocol_method_\d+\(xs, 0\)", code) and "Access(" not in code
+    main.write_text(reverse_imports(client))
+    assert run(compiler, "run", main).stdout.strip() == "1 11"
+    # The protocol is a type constructor in one position and an argument
+    # to a library macro in the other. Both resolve the same explicit import.
+    referred = implementation.replace('(import lib "../lib")', '(import "../lib" :refer [Access at])')
+    model.write_text(referred.replace("lib.Access", "Access") +
+                     "\n(defn first-row [xs: (Access $C $T)] -> T (at xs 0))\n")
+    main.write_text(client.replace("(head b)", "(model.first-row b)"))
+    assert run(compiler, "run", main).stdout.strip() == "1 11"
+    model.write_text(implementation)
+    main.write_text(client)
+    for path, original, before, after, message in [
+        (lib, declarations, "at [", "size [", "duplicate name size in defprotocol Access"),
+        (lib, declarations, "-> int", "int", "defprotocol expects (method"),
+        (lib, declarations, "(Access $C $T)", "(Access $C int)", "distinct receiver and item"),
+        (model, implementation, "(size [xs: Batch] -> int (len xs.rows))", "", "missing size"),
+        (model, implementation, "(size [xs: Batch] -> int", "(size [xs: Batch]", "inline protocol methods require"),
+        (model, implementation, "lib.Access", "lib.Access lib.Access", "at least one method"),
+        (model, implementation, "i: int", "i: bool", "argument 2 must be int"),
+    ]:
+        assert before in original
+        path.write_text(original.replace(before, after))
+        result = run(compiler, "run", main, failure=message)
+        assert str(path) + ":" in result.stderr, result.stderr
+        path.write_text(original)
+    assert run(compiler, "run", main).stdout.strip() == "1 11"
+    # Get both nominal types from a third package, reached through a
+    # different alias before the application's direct import.
+    model.write_text(implementation + """
+(defstruct Cursor [xs: Batch, pos: int])
+(defn pull [cursor: ^Cursor] -> [item: Row, ok: bool]
+  (when (= cursor.pos (len cursor.xs.rows)) (return (zero Row) false))
+  (let [row cursor.xs.rows[cursor.pos]]
+    (inc! cursor.pos)
+    (return row true)))
+(defiter items [xs: Batch] -> Cursor :yield Row
+  :next pull
+  (Cursor xs 0))
+""")
+    (root / "bridge").mkdir()
+    (root / "bridge/bridge.kvist").write_text("""(package bridge)
+(import domain "../model")
+(import ops "../../access/ops")
+(ops.reducible-from domain.items)
+""")
+    main.write_text("""(package main)
+(import bridge "bridge")
+(import model "model")
+(import "../access/algorithms" :refer [map])
+(defn main []
+  (let [b (model.Batch ([]model.Row [(model.Row 11) (model.Row 20)]))
+        values (map .n b) :defer]
+    (println values)))
+""")
+    assert run(compiler, "run", main, "--generated", output).stdout.strip() == "[11, 20]"
+    assert "bridge__domain__Row" in output.read_text()
+    print("Protocol declarations, inline methods, associated items and iterator type lookup passed.")
+
+
 def test_window(compiler, work, app):
     root = app / "rolling"
     main = root / "main.kvist"
@@ -834,6 +949,7 @@ def test_window(compiler, work, app):
         code = generated.read_text()
         for call in ("window__size(xs)", "window__at(xs, 0)", "window__items(", "window__pull(&"):
             assert call in code, call
+        assert re.search(r"reduce_iter_\d+__kvist_capture_", code)
         main.write_text(reverse_imports(client))
         check()
         main.write_text(client.replace('(import bridge "bridge")', ''))
@@ -842,6 +958,12 @@ def test_window(compiler, work, app):
         for decl in ("defn size", "defiter items"):
             window.write_text(library.replace(decl, decl.replace(" ", "- ")))
             run(compiler, "test", main, failure="private or undefined: window.")
+        window.write_text(library)
+        adapter.write_text(bridge.replace("reducible-from window.items", "reducible-from window.size"))
+        run(compiler, "test", main, failure="iterator-signature expects a named defiter")
+        adapter.write_text(bridge)
+        window.write_text(library.replace("items [w: Window]", "items [w: Window, n: int]"))
+        run(compiler, "test", main, failure="defiter with one required parameter")
         window.write_text(library)
 
         # Importing a helper with the right signature does not make its
@@ -857,13 +979,12 @@ def test_window(compiler, work, app):
         imported = bridge.replace('(package bridge)', '(package bridge)\n(import h "../helpers")')
         for before, after, error in [
             ("window.size", "h.size", "implementation must belong to the adapter or receiver package"),
-            (":source window.items", ":source h.items", "must name a defiter in the adapter or receiver package"),
+            ("reducible-from window.items", "reducible-from h.items", "must name a defiter in the adapter or receiver package"),
         ]:
             adapter.write_text(imported.replace(before, after))
             run(compiler, "test", main, failure=error)
-        adapter.write_text(bridge.replace(
-            "(experimental-extend-protocol ops.Counted window.Window [count window.size])",
-            "(experimental-extend ops.count window.size)"))
+        adapter.write_text(bridge.replace("  ops.Counted (count window.size)\n", "") +
+                           "\n(experimental-extend ops.count window.size)\n")
         run(compiler, "test", main, failure="the adapter must define its implementation")
         adapter.write_text(bridge)
         check()
@@ -872,6 +993,12 @@ def test_window(compiler, work, app):
         adapter.write_text(bridge)
         window.write_text(library)
     print("Independent window, direct member calls, import order, visibility and adapter ownership passed.")
+
+
+def derived_stream(adapter):
+    # The derivation precedes the iterator and sees its package-qualified types.
+    return adapter.split("(defn reduce-stream")[0].replace(
+        "(defiter items", "(ops.reducible-from items)\n(defiter items")
 
 
 def test_reduction(compiler, app):
@@ -900,6 +1027,12 @@ def test_reduction(compiler, app):
         # The specialization is in the client. Changing only the member
         # body must replace the copied loop even on a warm package graph.
         compare_cache("false 3 1")
+        stream.write_text(derived_stream(adapter))
+        compare_cache("false 3 1")
+        # Reuse the entire tracked suite, including take 0 and nested captures.
+        main.write_text(client)
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+        main.write_text(source)
         stream.write_text(adapter.replace("(items xs)", "(items (Stream 1 xs.stats))"))
         compare_cache("true 2 1")
         # Both possible cleanup procedures exist throughout this edit.
@@ -907,6 +1040,9 @@ def test_reduction(compiler, app):
         stream.write_text(alternate)
         compare_cache("false 3 1")
         stream.write_text(alternate.replace(":dispose close", ":dispose close-twice"))
+        compare_cache("false 3 2")
+        stream.write_text(derived_stream(adapter).replace(":dispose close", ":dispose close-twice") +
+                          "\n(defn close-twice [cursor: ^Cursor] (close cursor) (close cursor))\n")
         compare_cache("false 3 2")
         stream.write_text(adapter)
         compare_cache("false 3 1")
@@ -1021,6 +1157,8 @@ def test_repl(compiler, main, adapter):
                     "xs (accessstream.Stream 20 (addr stats))] (accessreport.subtotal xs))")
         evaluate("stream-subtotal", subtotal, "6")
         try:
+            stream.write_text(derived_stream(original_stream))
+            evaluate("derived-iterator", subtotal, "6")
             stream.write_text(original_stream.replace(" :source items", ""))
             evaluate("source-removed", subtotal, failure="no iteration source for Stream")
         finally:
@@ -1030,7 +1168,7 @@ def test_repl(compiler, main, adapter):
         evaluate("nth-batch", "(let [rows ([]billing.Invoice [(billing.Invoice 9)]) "
                  "row (accessreport.final-item (billing.Batch rows))] row.serial)", "9")
         try:
-            access.write_text(before.replace("ops.Counted Feed", "ops.Access Feed"))
+            access.write_text(before.replace("extend-type Feed\n  ops.Counted", "extend-type Feed\n  ops.Access"))
             evaluate("partial-access", "(count (access.Feed 3))", failure="incomplete protocol Access for Feed: missing nth")
         finally:
             access.write_text(before)
@@ -1141,6 +1279,7 @@ def verify(work):
     test_access(compiler, work, app)
     test_reduction(compiler, app)
     test_derived(compiler, app)
+    test_protocol_surface(compiler, work, app)
     test_window(compiler, work, app)
     test_packages(compiler, work, app)
     test_mapping(compiler, work, app)

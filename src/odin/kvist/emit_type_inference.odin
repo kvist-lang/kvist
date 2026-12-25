@@ -265,7 +265,7 @@ proc_decl_generic_candidates :: proc(proc_decl: ^Proc_Decl) -> (values: [dynamic
         }
     }
     when EXPERIMENTAL_EXTENSIONS {
-        if proc_decl.protocol_item != nil { append_unique_text(&values, proc_decl.protocol_item.name) }
+        if item := proc_decl.protocol_item; item != nil && item.name != "" { append_unique_text(&values, item.name) }
     }
     #partial switch proc_decl.returns.kind {
     case .Single:
@@ -646,7 +646,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                 when EXPERIMENTAL_EXTENSIONS {
                     if item := proc_decl.protocol_item; item != nil && item.index == idx {
                         element, known := protocol_item_type(e, item, actual_ty)
-                        if !known || !bind_generic_candidate(&names, &types, candidates[:], item.name, element) {
+                        if !known || (item.name != "" && !bind_generic_candidate(&names, &types, candidates[:], item.name, element)) {
                             delete(remaining)
                             return names, types, false
                         }
