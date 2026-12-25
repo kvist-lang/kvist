@@ -1,7 +1,9 @@
 (package tests)
 
+(import mem "core:mem")
 (import testing "core:testing")
 (import arr "kvist:arr")
+(import data "kvist:data")
 (import t "kvist:test")
 
 (defn pair [x: int] -> [2]int
@@ -110,3 +112,50 @@
       (t.is (= pulls 6))
       (t.is (= opens 6))
       (t.is (= disposals 6)))))
+
+(defvar limits: int 0)
+
+(defn quota [n: int] -> int
+  (inc! limits)
+  n)
+
+(t.deftest bounded-output
+  (let [xs (arr.range 100000) :defer
+        n 1
+        ys (into [dynamic]int (comp (take 3) (take (quota n))) xs) :defer
+        none (into [dynamic]int (take -1) xs) :defer
+        expanded (into [dynamic]int (comp (take 1) (mapcat pair)) xs) :defer]
+    (t.is (= limits 1))
+    (t.is (= (count ys) 1))
+    (t.is (= (cap ys) 1))
+    (t.is (= (count none) 0))
+    (t.is (= (cap none) 0))
+    (t.is (= (count expanded) 2))
+    (t.is (< (cap expanded) 100000))))
+
+(t.deftest take-allocation
+  (let [xs (arr.range 100000) :defer
+        allocator context.allocator
+        track: mem.Tracking-Allocator (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [ys (into [dynamic]int (take 1) xs) :defer
+          allocated track.total-memory-allocated]
+      (set! context.allocator allocator)
+      (t.is (= (count ys) 1))
+      (t.is (= allocated (size-of int))))
+    (t.is (= track.current-memory-allocated 0))))
+
+(defn duplicate [x: Data] -> Data
+  [x x])
+
+(t.deftest managed-mapcat
+  (let [xs: Data '[1 2 3]
+        ys (into Data (comp (take 1) (mapcat duplicate)) xs)
+        seen 0]
+    (t.is (data.equal? ys '[1 1]))
+    (for [x xs :transform (mapcat duplicate)]
+      (inc! seen)
+      (break))
+    (t.is (= seen 1))))

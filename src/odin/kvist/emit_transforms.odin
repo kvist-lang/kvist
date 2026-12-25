@@ -1375,15 +1375,15 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
     call_args := strings.join(call_texts[:], ", ", context.allocator)
     defer delete(call_args)
     fmt.sbprintf(&builder, "(proc(%s) -> %s %s\n", param_list, output_ty, "{")
-    capacity_text := transform_source_count_text(source_ty, "kvist_source")
+    err_prelude, ok_prelude := emit_transform_state_prelude(e, &builder, steps[:], 1)
+    if !ok_prelude {
+        return "", err_prelude, false
+    }
+    capacity_text := transform_output_capacity_text(source_ty, steps[:])
     fmt.sbprintf(&builder, "    kvist_out := %s\n", transform_into_make_text(output_spec, capacity_text))
     if output_spec.kind == .Data_Vector {
         mark_data_type(e)
         strings.write_string(&builder, "    defer { for kvist_value in kvist_out { kvist_data_release(kvist_value) }; delete(kvist_out) }\n")
-    }
-    err_prelude, ok_prelude := emit_transform_state_prelude(e, &builder, steps[:], 1)
-    if !ok_prelude {
-        return "", err_prelude, false
     }
     emit_transform_collection_open(&builder, source_ty, source_is_loop_source, loop_source_spec, steps[:])
     value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], "kvist_item", source_elem_ty, 2)
@@ -2133,11 +2133,23 @@ transform_source_loop_header :: proc(source_ty, source_text, key_name: string, p
     return fmt.tprintf("%sfor kvist_item in %s %s", prefix, source_text, "{")
 }
 
-transform_source_count_text :: proc(source_ty, source_text: string) -> string {
+// A take quota bounds every downstream non-expanding step. Use the same
+// state initialized for the loop so an effectful limit is evaluated once.
+transform_output_capacity_text :: proc(source_ty: string, steps: []Transform_Step) -> string {
+    capacity := "len(kvist_source)"
     if source_ty == "Data" {
-        return fmt.tprintf("kvist_data_count(%s)", source_text)
+        capacity = "kvist_data_count(kvist_source)"
     }
-    return fmt.tprintf("len(%s)", source_text)
+    for step in steps {
+        if step.kind == .Mapcat {
+            // The output size is unknown. Let the target grow as needed.
+            return "0"
+        }
+        if step.kind == .Take {
+            capacity = fmt.tprintf("min(%s, max(0, int(%s)))", capacity, step.state_name)
+        }
+    }
+    return capacity
 }
 
 emit_transform_iterator_open :: proc(builder: ^strings.Builder, next_name: string, steps: []Transform_Step) {

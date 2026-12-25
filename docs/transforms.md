@@ -133,6 +133,10 @@ Map loops can keep the key while transforming the value:
 
 `into` can create owned dynamic arrays, maps, sets, or vector `Data`.
 
+For a source with a known length, `into` limits its initial reservation
+to that length and any smaller nonnegative `take` quota. A later `mapcat`
+can expand each item, so the result grows on demand instead.
+
 Map output expects `(map.entry K V)` values:
 
 ```clojure
