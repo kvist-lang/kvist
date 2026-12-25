@@ -906,13 +906,14 @@ map_name :: proc(text: string) -> string {
     // Allocate the owned result once. Name mapping is a hot path during
     // emission; a growable builder followed by a clone needlessly allocates
     // and copies every identifier twice.
-    size := 0
-    for ch in text {
-        size += ch == '?' ? 2 : ch == '!' ? 5 : 1
+    // Only ASCII punctuation changes. Copy every other UTF-8 byte verbatim.
+    size := len(text)
+    for ch in transmute([]u8)text {
+        size += ch == '?' ? 1 : ch == '!' ? 4 : 0
     }
     result := make([]u8, size)
     offset := 0
-    for ch in text {
+    for ch in transmute([]u8)text {
         if ch == '-' {
             result[offset] = '_'
             offset += 1
@@ -923,7 +924,7 @@ map_name :: proc(text: string) -> string {
             copy(result[offset:], "_bang")
             offset += 5
         } else {
-            result[offset] = byte(ch)
+            result[offset] = ch
             offset += 1
         }
     }

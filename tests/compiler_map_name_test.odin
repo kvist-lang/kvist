@@ -9,6 +9,9 @@ map_name_preserves_mapping_and_owned_result :: proc(t: ^testing.T) {
     cases := [][2]string{
         {"", ""},
         {"unchanged_123", "unchanged_123"},
+        {"æøå-?!", "æøå__p_bang"},
+        {"λ🙂", "λ🙂"},
+        {"a\xff\xc0?", "a\xff\xc0_p"},
         {"has-value?", "has_value_p"},
         {"set-value!", "set_value_bang"},
         {"-?!?--!!", "__p_bang_p___bang_bang"},
@@ -20,25 +23,22 @@ map_name_preserves_mapping_and_owned_result :: proc(t: ^testing.T) {
         testing.expect_value(t, actual, pair[1])
         delete(actual)
     }
-    // Keep the existing rune-to-byte mapping, including malformed UTF-8;
-    // changing identifier semantics is separate from this optimization.
-    unicode_cases := []string{"æøå-?!", "λ🙂", "a\xff\xc0?"}
-    for source in unicode_cases {
-        builder := strings.builder_make()
-        defer strings.builder_destroy(&builder)
-        for ch in source {
-            if ch == '-' {
-                strings.write_byte(&builder, '_')
-            } else if ch == '?' {
-                strings.write_string(&builder, "_p")
-            } else if ch == '!' {
-                strings.write_string(&builder, "_bang")
-            } else {
-                strings.write_byte(&builder, byte(ch))
-            }
-        }
-        actual := kvist.map_name(source)
-        defer delete(actual)
-        testing.expect_value(t, actual, strings.to_string(builder))
+}
+
+@(test)
+compile_unicode_names :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn øk [beløp: int] -> int
+  (let [påslag 1] (+ beløp påslag)))
+(defn main [] (println (øk 2)))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        testing.expect_value(t, err.message, "")
+        return
     }
+    defer delete(output)
+    testing.expect(t, strings.contains(output, "øk :: proc(beløp: int) -> int"))
+    testing.expect(t, strings.contains(output, "påslag := 1"))
+    testing.expect(t, strings.contains(output, "øk(2)"))
 }
