@@ -69,3 +69,17 @@
     (if (= (count (map-items inc numbers)) 3)
       (t.is true)
       (t.is false))))
+
+(defn size-native [xs: []int] -> int (count xs))
+(defn size-data [xs: Data] -> int (count xs))
+(def size (overload size-native size-data))
+(defn custom-size [xs: []int] -> int 42)
+(defn shadow-group [size: (fn [xs: []int] -> int), xs: []int] -> int
+  (size xs))
+(defn shadow-member [size-native: (fn [xs: []int] -> int), xs: []int] -> int
+  (size xs))
+
+(t.deftest local-precedence
+  (let [numbers ([]int [1 2 3])]
+    (t.is (= (shadow-group custom-size numbers) 42))
+    (t.is (= (shadow-member custom-size numbers) 3))))

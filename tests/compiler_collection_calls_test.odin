@@ -24,7 +24,7 @@ collection_overload_resolution_preserves_odin_choices :: proc(t: ^testing.T) {
     defer delete(output)
     // Two array members remain plausible. Only Data is unambiguous.
     testing.expect(t, strings.contains(output, "return choose(xs)"))
-    testing.expect(t, strings.contains(output, "result := on_data(xs)"))
+    testing.expect(t, strings.contains(output, "result := choose(xs)"))
     testing.expect(t, strings.contains(output, "kvist_data_count(result)"))
 }
 

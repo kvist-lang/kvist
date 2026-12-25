@@ -58,6 +58,8 @@ jobs:
           ./kvist test examples/coverage/packages/ownership-data-matrix-tests.kvist --track-memory --ownership-audit
           ./kvist test examples/coverage/packages/ownership-data-api-tests.kvist --track-memory --ownership-audit
           ./kvist test examples/coverage/packages/ownership-data-edge-tests.kvist --track-memory --ownership-audit
+          ./kvist test examples/coverage/packages/ownership-overload-tests.kvist --track-memory --ownership-audit
+          ./kvist test examples/coverage/packages/ownership-range-tests.kvist --track-memory --ownership-audit
           ./kvist test examples/coverage/packages/transform-exit-tests.kvist --track-memory --ownership-audit
 
       - name: Smoke test CLI

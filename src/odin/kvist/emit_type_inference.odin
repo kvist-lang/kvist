@@ -417,7 +417,9 @@ resolve_call_with_args :: proc(e: ^Emitter, head: string, args: []CST_Form) -> (
     name, direct, ok := resolve_proc_call_decl(e, head)
     if ok { return name, direct, true }
     if member := collection_overload_member(e, name, args); member != nil {
-        return member.name, member, true
+        // Keep Odin's overload group in ordinary calls. A local may shadow
+        // the member name, and Odin still verifies the full signature.
+        return name, member, true
     }
     return name, nil, false
 }
@@ -436,6 +438,7 @@ collection_shape :: proc(e: ^Emitter, ty: string) -> Collection_Shape {
 collection_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc_Decl {
     group, found := find_overload_decl(e, name)
     if !found || first_keyword_arg_tail_start(args) >= 0 { return nil }
+    if _, shadowed := lookup_local_type(e, name); shadowed { return nil }
     for arg, i in args {
         if arg.kind == .Vector || arg.kind == .Brace || arg.kind == .Set { continue }
         candidates: [Collection_Shape]^Proc_Decl
