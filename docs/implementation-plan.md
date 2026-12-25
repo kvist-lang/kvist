@@ -291,8 +291,10 @@ revising specialization. Defer protocol syntax until the experiment passes.
 The [opt-in mapping experiment](../experiments/static-extensions/README.md#generic-map)
 selects overloaded callbacks and infers owned results for native arrays,
 Data and a third-party Batch. The bare eager and transform forms coexist.
-Investigate fixed-array copies and forwarding when the collection itself
-is still generic before generalizing the design.
+[Generic forwarding](../experiments/static-extensions/README.md#mapping-through-generic-functions)
+also works through two packages when the outer call determines the
+collection and callback. Investigate fixed-array copies, code size across
+calling packages and how to express a collection-dependent result type.
 
 Keep `(map f)` in transform position and test `(map f xs)` as eager mapping.
 Make the collection the dispatch argument. Infer the element type before

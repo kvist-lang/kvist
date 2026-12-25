@@ -1014,6 +1014,11 @@ form_is_owned_source_proc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_
         return false
     }
     if _, proc_decl, ok := resolve_call_with_args(e, form.items[0].text, form.items[1:]); ok {
+        when EXPERIMENTAL_EXTENSIONS {
+            if len(proc_decl.mapping_requirements) > 0 {
+                return mapping_result_owned(e, proc_decl, form.items[1:])
+            }
+        }
         return proc_decl.owns_result ||
                proc_decl_infers_owned_alloc_result_depth(e, proc_decl, kind, depth+1)
     }
@@ -1506,6 +1511,11 @@ proc_decl_owned_result_call :: proc(e: ^Emitter, form: CST_Form) -> bool {
     proc_decl, ok := find_proc_decl(e, name)
     if !ok { proc_decl, _ = resolve_overload_member(e, name, form.items[1:]) }
     if proc_decl != nil {
+        when EXPERIMENTAL_EXTENSIONS {
+            if len(proc_decl.mapping_requirements) > 0 {
+                return mapping_result_owned(e, proc_decl, form.items[1:])
+            }
+        }
         // Data ownership is handled by the managed-value path. Treating it as
         // an ordinary native owned result here would reject valid nested Data
         // expressions before contextual management can retain or release them.

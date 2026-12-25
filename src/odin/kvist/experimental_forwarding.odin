@@ -92,7 +92,19 @@ collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics
         }
         name := map_name(head)
         if _, shadowed := lookup_local_type(e, name); !shadowed {
+            if len(args) == 2 && mapping_group(e, name) {
+                if ty, known := obvious_form_type(e, args[1]); known {
+                    require_mapping(caller, generics, name, ty, args[0])
+                }
+            }
             if callee, found := find_proc_decl(e, name); found {
+                for r in callee.mapping_requirements {
+                    if ty, known := extension_actual_type(e, callee, args, r.receiver); known {
+                        callback: CST_Form
+                        if r.callback_index >= 0 && r.callback_index < len(args) { callback = args[r.callback_index] }
+                        require_mapping(caller, generics, r.operation, ty, callback)
+                    }
+                }
                 for r in callee.extension_requirements {
                     if ty, known := extension_actual_type(e, callee, args, r.receiver); known {
                         require_extension(e, caller, generics, r.operation, ty)
@@ -123,12 +135,12 @@ infer_extension_requirements :: proc(decls: []IR_Decl) {
             generics := proc_decl_generic_candidates(caller)
             defer delete(generics)
             if len(generics) == 0 { continue }
-            before := len(caller.extension_requirements)
+            before := len(caller.extension_requirements) + len(caller.mapping_requirements)
             push_local_type_scope(&e)
             for param in caller.params { bind_local_type(&e, param.name, param.ty) }
             for form in caller.body { collect_extension_requirements(&e, caller, generics[:], form) }
             pop_local_type_scope(&e)
-            if len(caller.extension_requirements) != before { changed = true }
+            if len(caller.extension_requirements) + len(caller.mapping_requirements) != before { changed = true }
         }
     }
 }

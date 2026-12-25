@@ -1981,7 +1981,8 @@ field_selector_typeid_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args:
         // An opaque collection need not expose its callback's fields.
         // Generic slice helpers can still use type_of on the element below.
         if callback_index == 0 && len(input_generic_params) == 0 {
-            mapping, err := mapping_callback(e, proc_decl, args)
+            selector := CST_Form{kind = .Symbol, text = fmt.tprintf(".%s", field_selector), span = args[0].span}
+            mapping, err := mapping_callback_for_type(e, proc_decl, selector, "")
             if err.message != "" { return bindings, err, false }
             if mapping.field {
                 for param in return_generic_params {

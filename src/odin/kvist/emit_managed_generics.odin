@@ -7,7 +7,7 @@ import "core:strings"
 // Give Data-bearing instantiations a concrete Kvist body so binding, argument,
 // assignment and return lowering all use the ordinary managed rules.
 managed_proc_specialization_for_args :: proc(
-    e: ^Emitter, original: ^Proc_Decl, args: []CST_Form,
+    e: ^Emitter, original: ^Proc_Decl, args: []CST_Form, for_emission := false,
 ) -> (^Proc_Decl, bool) {
     if e.captured_proc_specializations == nil {
         return nil, false
@@ -27,7 +27,8 @@ managed_proc_specialization_for_args :: proc(
             managed = true
         }
     }
-    if !managed {
+    mapping := EXPERIMENTAL_EXTENSIONS && len(original.mapping_requirements) > 0
+    if !managed && !mapping {
         return nil, false
     }
     candidates := proc_decl_generic_candidates(original)
@@ -40,18 +41,36 @@ managed_proc_specialization_for_args :: proc(
     key_builder := strings.builder_make()
     defer strings.builder_destroy(&key_builder)
     strings.write_string(&key_builder, original.name)
-    for name, idx in names {
-        fmt.sbprintf(&key_builder, "|%s=%s", name, types[idx])
+    // An overload group and a typed callback can bind the same input
+    // and result in opposite orders. Use declaration order for the key.
+    for candidate in candidates {
+        for name, idx in names {
+            if name == candidate {
+                fmt.sbprintf(&key_builder, "|%s=%s", name, types[idx])
+                break
+            }
+        }
     }
     key := strings.to_string(key_builder)
-    for spec in e.captured_proc_specializations^ {
+    for &spec in e.captured_proc_specializations^ {
         if spec.managed_decl != nil && spec.managed_key == key {
-            return spec.managed_decl, true
+            decl := spec.managed_decl
+            // The emission loop may already have skipped this entry.
+            // Move it to the end when a real call first requests its body.
+            if spec.analysis_only && for_emission {
+                queued := spec
+                queued.analysis_only = false
+                spec = Captured_Proc_Specialization{analysis_only = true}
+                append(e.captured_proc_specializations, queued)
+            }
+            return decl, true
         }
     }
     concrete := new(Proc_Decl)
     concrete^ = original^
-    concrete.name = strings.clone(fmt.tprintf("%s__kvist_managed_%d", original.name, len(e.captured_proc_specializations^)))
+    concrete.mapping_requirements = nil
+    kind := "mapping" if mapping else "managed"
+    concrete.name = strings.clone(fmt.tprintf("%s__kvist_%s_%d", original.name, kind, len(e.captured_proc_specializations^)))
     concrete.params = specialize_params(original.params[:], names[:], types[:])
     concrete.returns = specialize_return_spec(original.returns, names[:], types[:])
     concrete.body = nil
@@ -72,6 +91,7 @@ managed_proc_specialization_for_args :: proc(
         callback_param_index = -1,
         managed_decl = concrete,
         managed_key = strings.clone(key),
+        analysis_only = mapping && !for_emission,
     })
     for &param in concrete.params {
         if type_text_has_data_lifecycle(e, param.ty) &&

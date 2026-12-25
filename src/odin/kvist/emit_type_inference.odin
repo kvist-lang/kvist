@@ -560,6 +560,24 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                 }
             }
             when EXPERIMENTAL_EXTENSIONS {
+                if callback_pass == 1 && len(proc_decl.mapping_requirements) > 0 {
+                    resolved := false
+                    for req in proc_decl.mapping_requirements {
+                        if req.callback_index != idx { continue }
+                        mapping, _ := forwarded_mapping(e, proc_decl, args, req, actuals[idx].span)
+                        if mapping.output == "" { continue }
+                        signature := fmt.tprintf("proc(%s) -> %s", mapping.input, mapping.output)
+                        if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, signature) {
+                            delete(remaining)
+                            return names, types, false
+                        }
+                        resolved = true
+                    }
+                    if resolved {
+                        delete(remaining)
+                        continue
+                    }
+                }
                 if callback_pass == 1 && idx == 0 && resolution.mode != .Named {
                     mapping, _ := mapping_callback(e, proc_decl, args)
                     if mapping.output != "" {

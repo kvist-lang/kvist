@@ -51,6 +51,17 @@ def test_packages(compiler, work, app):
     assert re.search(r"\^\[dynamic\]Document, .*delete\(kvist_place\^\).*\(&documents,", output)
     assert re.search(r"kvist_data_release\(kvist_item\).*delete\(kvist_values\).*\(&rows,", output)
     assert "incremented := (proc(" in output
+    assert re.search(r"report__rows__kvist_mapping_\d+\(render_invoice, batch\)", output)
+    assert re.search(r"\^\[dynamic\]Document, .*delete\(kvist_place\^\).*\(&forwarded,", output)
+    assert re.search(r"report__rows__kvist_mapping_\d+\(render_number, xs\)", output)
+    assert re.search(r"report__rows__kvist_mapping_\d+\(kvp_\w+\.report__next_id, xs\)", output)
+    assert re.search(r"__project__kvist_mapping_\d+ :: proc\(\$f: proc\(x: int\) -> string, xs: \[\]int\)", output)
+    assert "batches__map_batch(f, xs)" in output
+    assert re.search(r"delete\(kvist_place\^\).*\(&ys, .*\n +return len\(ys\)", output)
+    assert re.search(r"kvist_data_release\(kvist_place\^\).*\(&ys, .*\n +return kvp_shared.kvist_data_count\(ys\)", output)
+    # The typed parameter and the overload group bind T and U in different orders.
+    signatures = re.findall(r"__project__kvist_mapping_\d+ :: (proc\(.*)", output)
+    assert len(signatures) == len(set(signatures)) == 4, signatures
     packages = [file.read_text() for file in (work / "main.odin.packages").glob("*/package.odin")]
     algorithms = [src for src in packages if "same_by_p :: proc" in src]
     assert len(algorithms) == 1 and "$get_id: proc(" in algorithms[0]
@@ -118,12 +129,17 @@ def test_mapping(compiler, work, app):
         ("(map conflict batch)", "ambiguous callback conflict for Invoice"),
         ("(map .missing batch)", "could not find field .missing"),
         ("(map invalid values)", "callback invalid must return Data, got int"),
+        ("(report.ids batch)", "no implementation of map for Batch"),
+        ("(report.rows wrong batch)", "no overload of wrong accepts Invoice"),
+        ("(report.rows conflict batch)", "ambiguous callback conflict for Invoice"),
+        ("(report.ids 7)", "no implementation of map for int"),
     ]
     for call, message in cases:
         fixture = """(package main)
 (import "../../examples/coverage/packages/overloadops" :refer [map])
 (import billing "billing")
 (import batches "invoicemap")
+(import report "report")
 (defn serial [x: billing.Invoice] -> int x.serial)
 (defn label [x: billing.Invoice] -> string "invoice")
 (defn int-id [x: int] -> int x)
@@ -134,7 +150,7 @@ def test_mapping(compiler, work, app):
 """
         if "conflict" in call:
             fixture += "(def conflict (overload serial label))\n"
-        if "serial batch" in call:
+        if call in ("(map serial batch)", "(report.ids batch)"):
             fixture = fixture.replace('(import batches "invoicemap")\n', '')
         fixture += "(defn main []\n  (let [batch (billing.Batch ([]billing.Invoice []))\n        values: Data [1]\n"
         line = fixture.count("\n") + 1
@@ -144,6 +160,31 @@ def test_mapping(compiler, work, app):
                      "--generated", generated, failure=message)
         assert f"main.kvist:{line}:" in result.stderr and not generated.exists(), result.stderr
     print("Eager and transform map, callback order, ownership and source errors passed.")
+
+
+def test_mapping_cache(compiler, app):
+    # This client specializes a body from two packages away. There is no
+    # external adapter to trigger the registration dependency here.
+    client = app / "mapclient"
+    client.mkdir()
+    (client / "client.kvist").write_text("""(package mapclient)
+(import report "../report")
+(defn measured [] -> int (report.total ([]int [1 2])))
+""")
+    main = app / "main.kvist"
+    main.write_text("""(package main)
+(import client "mapclient")
+(defn main [] (println (client.measured)))
+""")
+    leaf = app / "projection/projection.kvist"
+    original = leaf.read_text()
+    try:
+        for n in (0, 10, 0):
+            leaf.write_text(original.replace("(count ys)", f"(+ {n} (count ys))") if n else original)
+            assert run(compiler, "run", main).stdout.strip() == str(n + 2)
+    finally:
+        leaf.write_text(original)
+    print("A mapping body edit invalidated the compiled client across two packages.")
 
 
 def test_selection_cache(compiler, app):
@@ -262,7 +303,9 @@ def test_repl(compiler, main, adapter):
         evaluate("native-map", "(let [ys (map render ([]int [5]))] ys[0])", "6")
         evaluate("adapter-map", "(let [xs ([]billing.Invoice [(billing.Invoice 7)]) "
                  "ys (map render (billing.Batch xs))] ys[0])", "7")
-    print("REPL adapter edits, redefinition and overloaded map passed.")
+        evaluate("generic-map", "(let [xs ([]billing.Invoice [(billing.Invoice 7)]) "
+                 "ys (report.rows render (billing.Batch xs))] ys[0])", "7")
+    print("REPL adapter edits, redefinition, direct and forwarded map passed.")
 
 
 def compare(compiler, work, app):
@@ -332,6 +375,7 @@ def verify(work):
     shutil.copytree(ROOT / ops, work / ops)
     test_packages(compiler, work, app)
     test_mapping(compiler, work, app)
+    test_mapping_cache(compiler, app)
     assert run(compiler, "run", "examples/collections/unaliased-arr-import.kvist").stdout.strip() == "300"
     test_forwarding(compiler, app)
     test_selection_cache(compiler, app)
@@ -346,6 +390,7 @@ def verify(work):
 (import "../../examples/coverage/packages/overloadops" :refer [map])
 (import billing "billing")
 (import batches "invoicemap")
+(import report "report")
 (defn render-invoice [x: billing.Invoice] -> int x.serial)
 (defn render-number [x: int] -> int (+ x 1))
 (def render (overload render-invoice render-number))

@@ -1202,6 +1202,11 @@ kvist_repl_stabilize_result :: proc "c" (occupied: [^]rawptr, occupied_count: in
         repl_proc_signature_text := ""
         repl_proc_decl: ^Proc_Decl
         if proc_decl, found := find_proc_decl(&e, repl_proc_name); found {
+            // Mapping templates have no runtime address. Each evaluation
+            // emits the concrete versions its calls need.
+            when EXPERIMENTAL_EXTENSIONS {
+                if len(proc_decl.mapping_requirements) > 0 { continue }
+            }
             repl_proc_decl = proc_decl
             repl_proc_signature_text = repl_proc_signature(proc_decl, &e)
         }
@@ -1240,6 +1245,7 @@ kvist_repl_stabilize_result :: proc "c" (occupied: [^]rawptr, occupied_count: in
         emit_line(&e, "// KVIST_REPL_CONTEXT_PROCS_BEGIN")
         for &decl in e.decls {
             if decl.kind != .Proc ||
+               (EXPERIMENTAL_EXTENSIONS && len(decl.proc_decl.mapping_requirements) > 0) ||
                name_in_list(repl_prior_proc_names, decl.proc_decl.name) ||
                name_in_list(repl_proc_names, decl.proc_decl.name) {
                 continue

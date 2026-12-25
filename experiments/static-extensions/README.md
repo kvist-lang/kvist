@@ -70,10 +70,88 @@ maps the same overload over an integer slice and a Batch.
 For the two-element fixture, mapping a fixed array, slice and dynamic
 array together allocated three times the bytes and three times the
 allocation count of one direct `arr.map` call. The direct call allocated
-one buffer. All four buffers were released. Execution time was not measured.
+one buffer. A fifth call through `report.rows` on the same slice allocated
+one buffer of the same size. All five buffers were released. Execution
+time was not measured.
 The current fixed-array conversion makes an addressable
 stack copy, including for a by-value parameter or a function result.
 Pass a slice for large addressable arrays to avoid that copy.
+
+## Mapping through generic functions
+
+The [projection package](projection/projection.kvist) imports only the
+overload library. It has no knowledge of invoices, the Batch adapter or
+the application's Document type. The [report package](report/report.kvist)
+forwards the collection and a compile-time callback.
+
+```clojure
+;; projection
+(defn project [$f: (fn [x: $T] -> $U), xs: $C] -> [dynamic]U
+  (map f xs))
+
+;; report
+(defn rows [$render: (fn [x: $T] -> $U), items: $Items] -> [dynamic]U
+  (projection.project render items))
+
+;; application
+(report.rows render numbers)  ; [dynamic]string
+(report.rows render batch)    ; [dynamic]Document
+(report.rows .serial batch)   ; [dynamic]int
+```
+
+For the second call, Batch selects the application adapter. Its callback
+input is Invoice. The compiler can now select `render-invoice` and bind
+`U` to Document in both functions. The generated Odin passes the selected
+procedure as a constant through both wrappers. The adapter call is direct.
+The field selector follows the same path and reads `x.serial` in the loop.
+
+The return annotation still matters. `project` promises a dynamic array.
+The following function also accepts Data because the mapped value stays
+local and the declared result is always an integer.
+
+```clojure
+(defn mapped-count [$f: (fn [x: $T] -> $U), xs: $C] -> int
+  (let [ys (map f xs)]
+    (count ys)))
+```
+
+| Call | Concrete type of `ys` | Counting and cleanup |
+|---|---|---|
+| `(report.total numbers)` | `[dynamic]int` | `len` and `delete` |
+| `(report.total batch)` | `[dynamic]int` | `len` and `delete` |
+| `(report.total values)` | `Data` | `kvist_data_count` and `kvist_data_release` |
+
+The test deliberately materializes the intermediate to exercise cleanup.
+For a same-type transformation, `update-all` declares `-> C`. The tests
+return a fresh dynamic integer array and a fresh Data value through
+`report.refresh`, then read both original inputs.
+
+### How the compiler handles the call
+
+1. The [inference pass](../../src/odin/kvist/experimental_forwarding.odin)
+   records the operation, receiver type parameter and callback position.
+   It follows calls across package boundaries until the requirements stop
+   changing. It also handles a wrapper that supplies its own callback.
+2. At the concrete call the [resolver](../../src/odin/kvist/experimental_mapping.odin)
+   selects the collection implementation before resolving the callback.
+   Unknown receivers and missing or ambiguous callback overloads in the
+   fixture produce errors at the application call.
+3. The [specializer](../../src/odin/kvist/emit_managed_generics.odin)
+   emits concrete bodies in the caller's package. An extra function
+   parameter alone cannot tell Kvist how to release `ys` before Odin
+   instantiates the function. Lifetime analysis uses each callee's own
+   parameter types. Only actual calls request emitted bodies.
+4. The cache keys include the forwarded bodies, even in programs with no
+   external adapter. Changing only the count expression two packages away
+   changes a compiled client's output from 2 to 12 and back. The REPL
+   emits specializations on demand and skips runtime registration of
+   the generic templates.
+
+This trades generated code for type-specific cleanup. The verifier counts
+four distinct `project` signatures in the application. Calls that bind the
+same types in a different order share a body within a package. Separate
+calling packages can still generate their own copies. No cross-package
+code size or execution time comparison has been made for this approach.
 
 ## One default per program
 
@@ -258,10 +336,10 @@ overlapping signatures remain open. Ordinary unresolved group calls can
 still reach Odin diagnostics.
 
 Forwarding covers calls to named functions with all arguments supplied
-positionally. The receiver type must be evident from a value or a slice
-element. The leaf operation uses the experimental unary lookup in the
-library macro. The compiler does not infer arbitrary constraints from
-ordinary Odin overloads. Selecting a callback for a known collection is
-separate from forwarding a mapping requirement through a function whose
-collection type is still unknown. The latter remains open, along with
-public protocol syntax.
+positionally. The outer call must determine the receiver and callback
+types. Unary lookup uses the experimental macro. Mapping recognizes the
+slice and Data overload shape directly. The compiler does not infer
+arbitrary constraints from ordinary Odin overloads. A single function
+returning either Data or a differently typed native array would still
+need a way to express that relationship in its signature. Public
+protocol syntax remains open.

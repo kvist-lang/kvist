@@ -15,6 +15,7 @@
 (import customers "customers")
 (import customerids "customerids")
 (import search "search")
+(import report "report")
 (import arr "kvist:arr")
 (import mem "core:mem")
 
@@ -101,13 +102,15 @@
   (let [items ([]billing.Invoice [(billing.Invoice 5) (billing.Invoice 9)])
         batch (billing.Batch items)
         documents (map render batch)
+        forwarded (report.rows render batch)
         serials (ops.map .serial batch)
         rows (ops.map as-data batch)
         offset 10
         shifted (ops.map (fn [x: billing.Invoice] -> int (+ offset x.serial)) batch)
         empty (billing.Batch ([]billing.Invoice []))
         nothing (ops.map render empty)]
-    (t.is (= invoices-rendered 2))
+    (t.is (= invoices-rendered 4))
+    (t.is (= forwarded[0].number documents[0].number))
     (t.is (= documents[0].number 5))
     (t.is (= documents[1].number 9))
     (t.is (= serials[1] 9))
@@ -122,13 +125,15 @@
         labels (map render numbers)
         incremented (into [dynamic]int (map inc) numbers)
         labels-fixed (ops.map render (next-pair))
+        fixed-count (report.total (next-pair))
         labels-dynamic (ops.map render dynamic-numbers)
         values: Data [1 2]
         wrapped (map render values)
         reference (data.map wrap values)
         absent: Data 'nil
         empty (ops.map render absent)]
-    (t.is (= pairs-created 1))
+    (t.is (= pairs-created 2))
+    (t.is (= fixed-count 2))
     (t.is (= labels[0] "one"))
     (t.is (= incremented[1] 3))
     (t.is (= labels-fixed[1] "other"))
@@ -163,11 +168,18 @@
           from-slice (ops.map render view)
           from-dynamic (ops.map render buffer)
           total track.total-allocation-count
-          combined track.current-memory-allocated]
+          combined track.current-memory-allocated
+          forwarded (report.rows render view)
+          forwarded-allocations (- track.total-allocation-count total)
+          forwarded-bytes (- track.current-memory-allocated combined)]
       (set! context.allocator allocator)
       (t.is (= allocations 1))
       (t.is (= total (* 4 allocations)))
       (t.is (= combined (* 4 bytes)))
+      (t.is (= forwarded-allocations allocations))
+      (t.is (= forwarded-bytes bytes))
+      (t.is (= forwarded[0] direct[0]))
+      (t.is (= forwarded[1] direct[1]))
       (t.is (= mapped[0] direct[0]))
       (t.is (= mapped[1] direct[1]))
       (t.is (= from-slice[0] direct[0]))
@@ -189,3 +201,35 @@
     (t.is (= labels[0] "one"))
     (t.is (= numbers[0] 2))
     (t.is (= serials[0] 7))))
+
+(t.deftest generic-mapping
+  (let [xs ([]int [1 2])
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 7)]))
+        empty (billing.Batch ([]billing.Invoice []))
+        values: Data [4 5 6]
+        absent: Data 'nil
+        a (report.ids xs)
+        b (report.ids batch)
+        c (report.rows report.key-for xs)
+        labels (report.rows render xs)
+        serials (report.rows .serial batch)]
+    (t.is (= a[0] 2))
+    (t.is (= b[0] 7))
+    (t.is (= c[1] a[1]))
+    (t.is (= labels[0] "one"))
+    (t.is (= serials[0] 7))
+    (t.is (= (report.total xs) 2))
+    (t.is (= (report.total batch) 1))
+    (t.is (= (report.total empty) 0))
+    (t.is (= (report.total values) 3))
+    (t.is (= (report.total absent) 0))))
+
+(t.deftest generic-same-type-result
+  (let [xs (arr.dynamic int [1 2])
+        values: Data [4 5 6]
+        a (report.refresh xs)
+        b (report.refresh values)]
+    (t.is (= a[0] 2))
+    (t.is (= xs[0] 1))
+    (t.is (data.equal? b '[{:id 4} {:id 5} {:id 6}]))
+    (t.is (data.equal? values '[4 5 6]))))

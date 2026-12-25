@@ -838,6 +838,14 @@ emit_ir_program_with_package_artifacts :: proc(
     extension_hash: u64
     when EXPERIMENTAL_EXTENSIONS {
         for decl in program.decls {
+            // A mapping body is specialized in its caller, possibly across
+            // several packages, even when no external adapter is imported.
+            if decl.kind == .Proc && len(decl.proc_decl.mapping_requirements) > 0 {
+                extension_hash = package_artifact_hash_text(extension_hash, decl.proc_decl.name)
+                for form in decl.proc_decl.body {
+                    extension_hash = package_artifact_hash_cst(extension_hash, form)
+                }
+            }
             if decl.kind != .Const || len(decl.const_decl.extension_members) == 0 { continue }
             extension_hash = package_artifact_hash_text(extension_hash, decl.const_decl.name)
             for member in decl.const_decl.extension_members {

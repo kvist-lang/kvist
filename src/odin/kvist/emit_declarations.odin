@@ -282,6 +282,16 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
         e.indent -= 1
         emit_line(e, "}")
     case .Proc:
+        when EXPERIMENTAL_EXTENSIONS {
+            // The body needs concrete result lifetimes. Emit it in the
+            // calling package alongside the other concrete specializations.
+            if len(decl.proc_decl.mapping_requirements) > 0 {
+                if has_pending_proc_directives {
+                    return Compile_Error{message = "generic mapping requires directives on the function itself", span = decl.span}, false
+                }
+                return {}, true
+            }
+        }
         lint_defer_in_loop_body(e, decl.proc_decl.body[:], false)
         previous_requirements := e.extension_requirements
         defer e.extension_requirements = previous_requirements
@@ -289,7 +299,11 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
         push_local_type_scope(e)
         defer pop_local_type_scope(e)
         for param in decl.proc_decl.params {
-            bind_local_type(e, param.name, param.ty, param.ownership)
+            name := param.name
+            when EXPERIMENTAL_EXTENSIONS {
+                if type_text_is_proc(param.ty) { name = extension_type_name(name) }
+            }
+            bind_local_type(e, name, param.ty, param.ownership)
         }
         emit_indent(e)
         fmt.sbprintf(&e.builder, "%s :: ", decl.proc_decl.name)
@@ -512,6 +526,24 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
 
 emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Specialization) -> (Compile_Error, bool) {
     if spec.managed_decl != nil {
+        when EXPERIMENTAL_EXTENSIONS {
+            if idx, found := e.proc_indices[spec.original_name]; found &&
+               len(e.decls[idx].proc_decl.mapping_requirements) > 0 {
+                original := &e.decls[idx]
+                previous := e.current_source_path
+                previous_file := e.current_source_file
+                defer e.current_source_path = previous
+                defer e.current_source_file = previous_file
+                e.current_source_path = original.source_path
+                e.current_source_file = original.source_file
+                err, ok := emit_decl(e, IR_Decl{kind = .Proc, proc_decl = spec.managed_decl^})
+                if !ok {
+                    err.source_path = original.source_path
+                    err.source_file = original.source_file
+                }
+                return err, ok
+            }
+        }
         return emit_decl(e, IR_Decl{kind = .Proc, proc_decl = spec.managed_decl^})
     }
     proc_decl, ok_proc := find_proc_decl(e, spec.original_name)
@@ -603,6 +635,9 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
             if _, ok_field := field_callback_for_param(spec.field_callbacks[:], idx); ok_field {
                 continue
             }
+            when EXPERIMENTAL_EXTENSIONS {
+                bind_local_type(e, param.name, param.ty)
+            }
         } else if param.name == callback_param.name && spec.field_selector != "" {
             continue
         } else if param.name == callback_param.name {
@@ -613,7 +648,15 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
     }
     if has_field_callbacks {
         for field_callback in spec.field_callbacks {
-            bind_field_callback_context(e, proc_decl.params[field_callback.callback_param_index].name, field_callback.field_selector)
+            param := proc_decl.params[field_callback.callback_param_index]
+            name := param.name
+            when EXPERIMENTAL_EXTENSIONS {
+                // A second generic function can forward this selector.
+                // Keep its concrete callback signature available for inference.
+                name = extension_type_name(name)
+                bind_local_type(e, name, param.ty)
+            }
+            bind_field_callback_context(e, name, field_callback.field_selector)
         }
     } else if spec.field_selector != "" {
         bind_field_callback_context(e, callback_param.name, spec.field_selector)
@@ -644,6 +687,10 @@ emit_captured_proc_specializations :: proc(e: ^Emitter) -> (Compile_Error, bool)
     emitted_any := false
     idx := 0
     for idx < len(e.captured_proc_specializations^) {
+        if e.captured_proc_specializations^[idx].analysis_only {
+            idx += 1
+            continue
+        }
         if emitted_any || e.line > 1 {
             strings.write_byte(&e.builder, '\n')
             e.line += 1

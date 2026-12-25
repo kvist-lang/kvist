@@ -1,0 +1,20 @@
+(package report)
+(import projection "../projection")
+(import bills "../billing")
+
+(defn next-id [x: int] -> int (+ x 1))
+(defn invoice-id [x: bills.Invoice] -> int x.serial)
+(defn data-id [x: Data] -> Data {:id x})
+(def key-for (overload next-id invoice-id data-id))
+
+(defn ids [xs: $Items] -> [dynamic]int
+  (projection.project key-for xs))
+
+(defn total [xs: $Items] -> int
+  (projection.mapped-count key-for xs))
+
+(defn refresh [xs: $Items] -> Items
+  (projection.update-all key-for xs))
+
+(defn rows [$render: (fn [x: $T] -> $U), items: $Items] -> [dynamic]U
+  (projection.project render items))

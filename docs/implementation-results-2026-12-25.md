@@ -49,6 +49,16 @@ on arm64. The lifetime pass now binds the parameters and resolves overloads
 with their arguments. The tracked regression covers a direct tail call,
 an explicit return and a result passed through a local binding.
 
+The [forwarding experiment](../experiments/static-extensions/README.md#mapping-through-generic-functions)
+specializes two generic functions when the caller supplies a collection
+and an overloaded callback. The same local `(count ys)` uses native
+array cleanup or Data release according to the selected implementation.
+Moving `(report.rows render batch)` into a scope without a local named
+`xs` exposed a second 16-byte leak. Lifetime analysis had resolved the
+callee's parameter against the caller's locals. The regression now uses
+different parameter names across both packages and checks the generated
+cleanup as well as tracked execution.
+
 ## Other behavior changes
 
 | Area | Reproduction and result |
