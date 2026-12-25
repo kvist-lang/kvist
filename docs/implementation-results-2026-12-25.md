@@ -106,15 +106,38 @@ adds a sixth operation after the compiler build. Its two receiver types
 are Packet and Batch. A three-argument callback takes an index, a bound
 and an item. Switching the bound from an integer to a boolean changes
 the selected procedure at compile time. The experiment still requires
-one callback first, one receiver last and positional arguments. It
-checks operations independently. Shared item types across a protocol
-and completeness checks for an implementation remain open.
+one callback first, one receiver last and positional arguments.
 
 Both compiler configurations passed 1,040 tests each. The experimental
 compiler passed all 23 collection and identity examples, 245 runtime
 tests under memory tracking and ownership audit, and the isolated
 verification script. The CLI and mandatory LLVM REPL suites passed
 23 and 17 tests respectively.
+
+## Static protocol checks
+
+The [Collection declaration](../experiments/static-extensions/README.md#grouping-operations-into-a-protocol)
+requires five operations for every receiver that implements any one of
+them. The compiler infers the common callback item from the visible
+implementations. Generic slices, Data and Batch pass. Removing only
+`reduce` from Batch reports the missing operation even in an application
+that calls none of the five. A conflicting predicate reports both item
+types. An alias of Invoice passes and a different type named Invoice fails.
+
+The valid fixture produced byte-identical Odin across 22 files with and
+without the declaration. The protocol currently checks the combined set
+of visible implementations. It does not introduce a runtime value or
+a public constraint syntax for generic signatures.
+
+A separate diagnostic fix preserves the source path of duplicate declarations
+in imported packages. The regression checks the path, line, column and
+source excerpt for the second definition in `ops.kvist`.
+
+The follow-up passed 1,041 compiler tests with the flag off and 1,041
+with it on. The experimental build passed the 23 collection examples
+and 245 runtime tests under memory tracking and ownership audit. The
+isolated verifier passed, including a live REPL edit and recovery.
+The CLI and LLVM REPL suites passed 23 and 17 tests respectively.
 
 ## Other behavior changes
 

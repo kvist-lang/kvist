@@ -87,6 +87,10 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             when EXPERIMENTAL_EXTENSIONS {
                 if decl.const_decl.operation != nil {
                     hash = package_artifact_hash_cst(hash, decl.const_decl.operation.syntax)
+                    for protocol in decl.const_decl.operation.protocols {
+                        hash = package_artifact_hash_text(hash, protocol.name)
+                        hash = package_artifact_hash_cst(hash, protocol.syntax)
+                    }
                 }
             }
         case .Var:

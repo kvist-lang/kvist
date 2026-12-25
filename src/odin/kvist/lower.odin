@@ -41,19 +41,26 @@ lower_program :: proc(program: AST_Program) -> (lowered: IR_Program, err: Compil
         return lowered, err_order, false
     }
 
-    result_types: [dynamic]AST_Decl
+    result_types, protocols: [dynamic]AST_Decl
+    defer delete(protocols)
     defer delete(result_types)
     for decl in program.decls {
         when EXPERIMENTAL_EXTENSIONS {
-            if decl.kind == .Const && decl_head_name(decl.const_decl.value) == "experimental-result" {
-                append(&result_types, decl)
-                continue
+            if decl.kind == .Const {
+                switch decl_head_name(decl.const_decl.value) {
+                case "experimental-result":
+                    append(&result_types, decl)
+                    continue
+                case "experimental-protocol":
+                    append(&protocols, decl)
+                    continue
+                }
             }
         }
         append(&lowered.decls, IR_Decl(decl))
     }
     when EXPERIMENTAL_EXTENSIONS {
-        if link_err, linked := link_operation_contracts(lowered.decls[:]); !linked {
+        if link_err, linked := link_operation_contracts(lowered.decls[:], protocols[:], result_types[:]); !linked {
             return lowered, link_err, false
         }
         infer_extension_requirements(lowered.decls[:])

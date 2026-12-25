@@ -102,6 +102,84 @@ operation declaration and its member list. With two Packet procedures
 present throughout the test, switching only the selected member changes
 the same cached client’s output from 0 to 1 and back to 0.
 
+## Grouping operations into a protocol
+
+The [operations package](operations/ops.kvist) groups its five declared
+operations with one additional form.
+
+```clojure
+(def Collection (experimental-protocol map filter reduce map-indexed every?))
+```
+
+This is an opt-in compiler experiment. The application and the
+[Batch adapter](invoicemap/adapter.kvist) keep their existing calls and
+registrations. The group makes two promises. For each receiver, all five
+operations are available and all five take the same item type in the
+last parameter of their callback.
+
+| Receiver | Shared item | What can still vary |
+|---|---|---|
+| Generic slice | The element type of the slice | Local type variable names such as `$T` and `$Value` |
+| Data | Data | The mapper can return Data and the predicate returns `bool` |
+| Batch | Invoice | The accumulator, the mapper output and the result container |
+
+For example, `(report.numbered label batch)` can return an array of
+Document while `(report.valid? keep-item? batch)` returns a boolean.
+Both callbacks see an Invoice. The compiler derives that fact from the
+implementation signatures. The index and the accumulator are separate
+inputs and do not participate in item equality.
+
+### What fails at compile time
+
+Removing the registration `(experimental-extend ops.reduce reduce-batch)`
+while leaving the other four produces the following diagnostic, even if
+the application never calls `reduce`.
+
+```text
+incomplete protocol Collection for Batch: missing reduce
+```
+
+The error points to the first present implementation in protocol order.
+A receiver implemented only for the last operation still needs the other
+four. The compiler lists every missing name in declaration order.
+
+Changing only the predicate input of `filter-batch` from `domain.Invoice`
+to `int` places the error on that procedure.
+
+```text
+protocol Collection for Batch has inconsistent item types: map uses Invoice, filter uses int
+```
+
+The [checker](../../src/odin/kvist/experimental_protocols.odin) uses the
+same linked members as static call resolution. It compares fully qualified
+types after resolving aliases. A second package's Invoice remains distinct.
+Validation runs after the application selects visible adapters and before
+specialization or Odin emission. A purely transitive adapter import adds
+no registrations. A receiver with no visible implementation of any member
+has made no promise. Calling an unsupported operation still gives the
+ordinary missing implementation error.
+
+### Scope of the experiment
+
+All listed operations are required. Operations outside a protocol stay
+independent. A package may group imported operations and protocols may
+overlap. Obligations apply to the visible set across the compilation, so
+different adapters can contribute to one implementation. In a manual
+check, moving only the Batch reducer into a second adapter kept the
+application working in both import orders. Adding a required operation
+can invalidate an existing adapter. Whether to require explicit adoption
+of a protocol is a design question for the next experiment.
+
+The declaration contributes to package interface hashes. The
+[verifier](verify.py) removes and restores a required operation while
+keeping the same incomplete adapter. In a live REPL it removes the Batch
+implementation of `every?`, observes a compile error during an unrelated
+query and restores the adapter. The same query then succeeds. It also
+compares generated Odin with and without the protocol declaration.
+All 22 emitted files were byte-identical in the recorded run. This check
+isolates the cost of grouping operations. Generic specialization can
+still emit separate procedures for different concrete types.
+
 ## Generic map
 
 The application opts into the bare name with a normal import. The

@@ -11,6 +11,7 @@ import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+COLLECTION = "(def Collection (experimental-protocol map filter reduce map-indexed every?))"
 
 
 def run(*args, failure=None, env=None):
@@ -82,7 +83,9 @@ def test_packages(compiler, work, app):
     assert re.search(r"report__rows__kvist_mapping_\d+ :: proc\(.*items: kvp_shared.Data\) -> kvp_shared.Data ", output)
     assert re.search(r"report__rows__kvist_mapping_\d+ :: proc\(.*billing__Batch\) -> \[dynamic\]kvp_shared.Data ", output)
     packages = [file.read_text() for file in (work / "main.odin.packages").glob("*/package.odin")]
-    assert all(word not in src for src in [output, *packages] for word in ("Mapped(", "Filtered(", "Indexed(", "experimental_result", "experimental_operation"))
+    erased = ("Mapped(", "Filtered(", "Indexed(", "experimental_result", "experimental_operation",
+              "experimental_protocol", "ops__Collection")
+    assert all(word not in src for src in [output, *packages] for word in erased)
     algorithms = [src for src in packages if "same_by_p :: proc" in src]
     assert len(algorithms) == 1 and "$get_id: proc(" in algorithms[0]
     assert "users__user_id" not in algorithms[0]
@@ -98,6 +101,23 @@ def test_packages(compiler, work, app):
                for src in packages)
     assert "cache: hit" in check().stderr
     assert generated.read_text() == output
+
+    # Grouping valid operations should contribute no runtime code.
+    def emitted_sources():
+        files = [generated, *(work / "main.odin.packages").glob("*/package.odin")]
+        return {file.relative_to(work): file.read_bytes() for file in files}
+
+    grouped = emitted_sources()
+    ops = app / "operations/ops.kvist"
+    declarations = ops.read_text()
+    assert COLLECTION in declarations
+    try:
+        ops.write_text(declarations.replace(COLLECTION, ""))
+        check()
+        assert emitted_sources() == grouped
+    finally:
+        ops.write_text(declarations)
+    print(f"Grouping the operations left all {len(grouped)} generated Odin files identical.")
     main.write_text(reverse_imports(original))
     check()
     print("Cold, warm, reversed imports and tracked calls passed.")
@@ -226,6 +246,7 @@ def test_renamed_operations(compiler, work, app):
     try:
         ops.write_text(originals[ops].replace("(def filter", "(def choose")
                                      .replace("(def reduce", "(def combine")
+                                     .replace("map filter reduce map-indexed", "map choose combine map-indexed")
                                      .replace("base.filter-slice base.filter-data", "base.filter-data base.filter-slice")
                                      .replace("base.reduce-slice base.reduce-data", "base.reduce-data base.reduce-slice"))
         leaf.write_text(originals[leaf].replace("filter", "choose").replace("reduce", "combine"))
@@ -279,10 +300,110 @@ def test_operation_contracts(compiler, work, app):
                           r"\1", original, count=1)
         assert ordinary != original
         ops.write_text(ordinary)
+        run(compiler, "test", main, failure="protocol Collection requires a declared operation, got map")
+        ops.write_text(ordinary.replace("experimental-protocol map filter", "experimental-protocol filter"))
         run(compiler, "test", main, failure="expected an operation with an associated result")
     finally:
         ops.write_text(original)
     print("Operation signatures, adapter diagnostics and plain overload isolation passed.")
+
+
+def test_protocols(compiler, work, app):
+    ops = app / "operations/ops.kvist"
+    adapter = app / "invoicemap/adapter.kvist"
+    main = app / "main.kvist"
+    original, complete = ops.read_text(), adapter.read_text()
+    declaration = COLLECTION
+    assert declaration in original
+    # No operation is called. Even an unused partial implementation fails.
+    client = """(package tests)
+(import t "kvist:test")
+(import ops "operations")
+(import batches "invoicemap")
+(t.deftest unrelated (t.is true))
+"""
+    invalid = work / "invalid-protocol.odin"
+
+    def reject(message, location):
+        p = run(compiler, "test", main, "--generated", invalid, failure=message)
+        assert location + ":" in p.stderr and not invalid.exists(), p.stderr
+
+    def check():
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+
+    main.write_text(client)
+    try:
+        check()
+        for spec, message in [
+            ("", "expects one or more operations"),
+            ("map map", "duplicate operation map in protocol Collection"),
+            ("map missing", "requires a declared operation, got missing"),
+            ("map indexed-slice", "requires a declared operation"),
+            ("map 7", "expected an operation name"),
+        ]:
+            ops.write_text(original.replace(declaration, f"(def Collection (experimental-protocol {spec}))"))
+            reject(message, "operations/ops.kvist")
+        ops.write_text(original + "\n" + declaration + "\n")
+        reject("duplicate top-level declaration in package: Collection", "operations/ops.kvist")
+        # The receiver set comes from every operation, including the last.
+        ops.write_text(original)
+        only_last = re.sub(r"^\(experimental-extend ops\.(?!every\?).*\n", "", complete, flags=re.M)
+        adapter.write_text(only_last)
+        reject("incomplete protocol Collection for Batch: missing map, filter, reduce, map-indexed",
+               "invoicemap/adapter.kvist")
+        partial = complete.replace("(experimental-extend ops.reduce reduce-batch)", "")
+        adapter.write_text(partial)
+        for source in (client, reverse_imports(client)):
+            main.write_text(source)
+            reject("incomplete protocol Collection for Batch: missing reduce", "invoicemap/adapter.kvist")
+        # Edit only the protocol, keeping all members and registrations unchanged.
+        smaller = declaration.replace(" filter reduce ", " filter ")
+        ops.write_text(original.replace(declaration, smaller))
+        check()
+        ops.write_text(original)
+        reject("incomplete protocol Collection for Batch: missing reduce", "invoicemap/adapter.kvist")
+        # A transitive import loads declarations without opting into the adapter.
+        via = app / "protocolbridge"
+        via.mkdir()
+        (via / "bridge.kvist").write_text('(package protocolbridge)\n(import batches "../invoicemap")\n')
+        main.write_text(client.replace('(import batches "invoicemap")', '(import via "protocolbridge")'))
+        check()
+        main.write_text(client)
+        wrong = complete.replace("invoice: domain.Invoice] -> bool", "invoice: int] -> bool", 1)
+        adapter.write_text(wrong)
+        reject("protocol Collection for Batch has inconsistent item types: map uses Invoice, filter uses int",
+               "invoicemap/adapter.kvist")
+        # Distinct types with the same short name must not unify.
+        other = complete.replace("(defn map-batch", "(defstruct Invoice [serial: int])\n(defn map-batch")
+        adapter.write_text(other.replace("invoice: domain.Invoice] -> bool", "invoice: Invoice] -> bool", 1))
+        reject("protocol Collection for Batch has inconsistent item types", "invoicemap/adapter.kvist")
+        # Aliases of the same declared type and renamed generic binders agree.
+        alias = complete.replace("(defn map-batch", "(def Line domain.Invoice)\n(defn map-batch")
+        adapter.write_text(alias.replace("invoice: domain.Invoice] -> bool", "invoice: Line] -> bool", 1))
+        ops.write_text(original.replace("x: $T] -> bool), xs: []T", "x: $Value] -> bool), xs: []Value"))
+        check()
+        adapter.write_text(complete)
+        # Built-in members participate too. Drop a slice or Data member.
+        for keep, missing in [("every-data?", "[]"), ("every-slice?", "Data")]:
+            ops.write_text(original.replace("every-slice? every-data?", keep))
+            reject(f"incomplete protocol Collection for {missing}: missing every?", "overloadops/ops.kvist")
+        # A separate package may refer to the operations. Two protocols may
+        # overlap, and operations outside either protocol are independent.
+        ops.write_text(original.replace(declaration, ""))
+        main.write_text(client.replace('(import ops "operations")',
+                                      '(import "operations" :as ops :refer [map filter])') +
+                        "(def Pair (experimental-protocol map filter))\n"
+                        "(def Views (experimental-protocol filter ops.map-indexed))\n")
+        adapter.write_text(partial)
+        check()
+        adapter.write_text(wrong)
+        reject("protocol Pair for Batch has inconsistent item types", "invoicemap/adapter.kvist")
+    finally:
+        ops.write_text(original)
+        adapter.write_text(complete)
+        main.write_text(client)
+    check()
+    print("Protocol completeness, shared items, aliases, imports and declaration edits passed.")
 
 
 def test_new_operation(compiler, app):
@@ -527,7 +648,7 @@ def test_repl(compiler, main, adapter):
     original = adapter.read_text()
     with subprocess.Popen([compiler, "repl", main, "--protocol", "jsonl"], cwd=ROOT,
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
-        def evaluate(label, source, expected=None):
+        def evaluate(label, source, expected=None, failure=None):
             print(json.dumps(dict(id=label, op="eval", source=source)), file=p.stdin, flush=True)
             output = ""
             for line in p.stdout:
@@ -537,6 +658,9 @@ def test_repl(compiler, main, adapter):
                 if event["kind"] == "output":
                     output += event["text"]
                 if event["kind"] == "complete":
+                    if failure is not None:
+                        assert not event["success"] and failure in event.get("message", ""), event
+                        return
                     assert event["success"], event
                     if expected is not None:
                         assert output.strip() == expected, (label, output)
@@ -551,6 +675,14 @@ def test_repl(compiler, main, adapter):
         finally:
             adapter.write_text(original)
         evaluate("restore", call, "false")
+        batches = main.parent / "invoicemap/adapter.kvist"
+        complete = batches.read_text()
+        try:
+            batches.write_text(complete.replace("(experimental-extend ops.every? every-batch?)", ""))
+            evaluate("partial-protocol", call, failure="incomplete protocol Collection for Batch: missing every?")
+        finally:
+            batches.write_text(complete)
+        evaluate("restored-protocol", call, "false")
         definition = "(defn compare-users [a: model.User, b: model.User] -> bool {})"
         invoke = "(compare-users (model.User 1) (model.User 2))"
         evaluate("define", definition.format("(identity.same-id? a b)"))
@@ -645,6 +777,7 @@ def verify(work):
     test_associated_results(compiler, work, app)
     test_mapping_cache(compiler, app)
     test_operation_contracts(compiler, work, app)
+    test_protocols(compiler, work, app)
     test_new_operation(compiler, app)
     assert run(compiler, "run", "examples/collections/unaliased-arr-import.kvist").stdout.strip() == "300"
     test_forwarding(compiler, app)

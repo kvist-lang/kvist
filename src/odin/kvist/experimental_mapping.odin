@@ -53,17 +53,11 @@ mapping_implementation :: proc(e: ^Emitter, operation, ty: string, span: Span) -
 // Direct calls and forwarded calls must select the same member. Only a
 // generic slice accepts an entire family. Other receivers match exactly.
 operation_member_for_type :: proc(e: ^Emitter, group: ^Const_Decl, ty: string) -> (^Proc_Decl, bool) {
-    n := len(group.operation.params)
-    if impl := extension_for_type(e, group, ty, n); impl != nil { return impl, true }
-    for member in group.overload_members {
-        candidate, ok := find_proc_decl(e, member)
-        if !ok || len(candidate.params) != n { continue }
-        receiver := candidate.params[n-1].ty
-        if type_text_is_slice(receiver) {
-            if collection_shape(e, ty) == .Array { return candidate, false }
-        } else if callback_type_texts_equivalent(e, receiver, ty) {
-            return candidate, false
-        }
+    for member in group.operation.members {
+        if member.receiver == "[]" {
+            if collection_shape(e, ty) != .Array { continue }
+        } else if !callback_type_texts_equivalent(e, member.receiver, ty) { continue }
+        if impl, ok := find_proc_decl(e, member.name); ok { return impl, member.external }
     }
     return nil, false
 }

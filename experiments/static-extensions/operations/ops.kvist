@@ -34,3 +34,5 @@
 (def every?
   (experimental-operation [pred: (fn [x: $Item] -> bool), xs: $C] -> bool
     (overload every-slice? every-data?)))
+
+(def Collection (experimental-protocol map filter reduce map-indexed every?))

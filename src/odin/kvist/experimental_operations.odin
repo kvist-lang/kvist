@@ -12,6 +12,15 @@ Operation_Contract :: struct {
     inputs: []string,
     output, result: string,
     associated, with_output: bool,
+    members: [dynamic]Operation_Member,
+    protocols: [dynamic]^Protocol_Contract,
+}
+
+// The linked member table is shared by protocol checks and call resolution.
+// Names remain fully qualified until we format a diagnostic.
+Operation_Member :: struct {
+    name, receiver, item: string,
+    external: bool,
 }
 
 parse_operation_contract :: proc(name, source_name: string, form: CST_Form) -> (Const_Decl, Compile_Error, bool) {
@@ -79,7 +88,7 @@ parse_operation_contract :: proc(name, source_name: string, form: CST_Form) -> (
 
 // Match type variables by their positions, so an implementation may rename
 // them or fix them to concrete types. Repeated uses must agree.
-operation_member_error :: proc(contract: ^Operation_Contract, impl: ^Proc_Decl) -> string {
+operation_member_error :: proc(e: ^Emitter, contract: ^Operation_Contract, impl: ^Proc_Decl, member: ^Operation_Member) -> string {
     n := len(contract.params)
     if len(impl.params) != n || impl.returns.kind != .Single { return "expected matching arity and a single result" }
     for p in impl.params { if p.has_default { return "expected fixed arity" } }
@@ -100,6 +109,14 @@ operation_member_error :: proc(contract: ^Operation_Contract, impl: ^Proc_Decl) 
         if !strings.has_prefix(item, "$") || receiver[2:] != extension_type_name(item) { return "callback item must match the slice element" }
     } else if strings.contains(receiver, "$") || strings.has_prefix(item, "$") {
         return "opaque collection requires a concrete receiver and item type"
+    }
+    if type_text_is_slice(receiver) {
+        // The binder is local to the procedure. []T and []U describe
+        // the same receiver family and the same item relationship.
+        member.receiver, member.item = "[]", "$Item"
+    } else {
+        member.receiver = resolve_callback_type_aliases(e, receiver)
+        member.item = resolve_callback_type_aliases(e, item)
     }
     for p, i in contract.params[1:n-1] {
         expected := bindings[p.ty] if p.ty in bindings else p.ty
@@ -127,16 +144,21 @@ operation_member_error :: proc(contract: ^Operation_Contract, impl: ^Proc_Decl) 
     return ""
 }
 
-link_operation_contracts :: proc(decls: []IR_Decl) -> (Compile_Error, bool) {
+link_operation_contracts :: proc(decls: []IR_Decl, protocols, result_types: []AST_Decl) -> (Compile_Error, bool) {
     features: Emitter_Features
     e := Emitter{decls = decls, features = &features}
-    for decl in decls {
+    for &decl in decls {
         if decl.kind != .Const || decl.const_decl.operation == nil { continue }
-        group := decl.const_decl
+        group := &decl.const_decl
+        // The source AST may be reused in another compilation with a
+        // different set of visible adapters. Link only on the IR copy.
+        contract := new(Operation_Contract)
+        contract^ = group.operation^
+        group.operation = contract
         receivers := make(map[string]bool)
         defer delete(receivers)
         sets := [2][]string{group.overload_members[:], group.extension_members[:]}
-        for members in sets {
+        for members, set_index in sets {
             for name in members {
                 impl, found := find_proc_decl(&e, name)
                 err := Compile_Error{span = decl.span, source_path = decl.source_path, source_file = decl.source_file}
@@ -144,24 +166,22 @@ link_operation_contracts :: proc(decls: []IR_Decl) -> (Compile_Error, bool) {
                     err.message = fmt.tprintf("unknown operation member %s", extension_display_name(name))
                     return err, false
                 }
-                reason := operation_member_error(group.operation, impl)
-                if reason == "" {
-                    receiver := impl.params[len(impl.params)-1].ty
-                    key := "[]" if type_text_is_slice(receiver) else receiver
-                    if key in receivers { reason = "overlapping operation receivers" }
-                    receivers[key] = true
-                }
+                member := Operation_Member{name = name, external = set_index == 1}
+                reason := operation_member_error(&e, contract, impl, &member)
+                if reason == "" && member.receiver in receivers { reason = "overlapping operation receivers" }
                 if reason != "" {
                     origin := &decls[e.proc_indices[name]]
                     err.span, err.source_path, err.source_file = origin.span, origin.source_path, origin.source_file
                     err.message = fmt.tprintf("invalid implementation %s of %s: %s", extension_display_name(name), group.operation.source_name, reason)
                     return err, false
                 }
+                receivers[member.receiver] = true
+                append(&contract.members, member)
                 impl.operation_member = true
             }
         }
     }
-    return {}, true
+    return link_protocols(&e, protocols, result_types)
 }
 
 operation_contract :: proc(e: ^Emitter, name: string) -> ^Operation_Contract {
