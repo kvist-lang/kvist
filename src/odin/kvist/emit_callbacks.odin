@@ -412,12 +412,13 @@ emit_transform_for_collection_loop_body :: proc(e: ^Emitter, coll_form: CST_Form
         emit_line(e, fmt.tprintf("%s := 0", loop_index_name))
     }
     prefix := transform_for_label_prefix(e, steps[:])
-    emit_line(e, transform_source_loop_header(coll_ty, coll_text, key_name, prefix))
+    item_name := transform_item_name(e, []string{index_name, value_name}, body)
+    emit_line(e, transform_source_loop_header(coll_ty, coll_text, key_name, item_name, prefix))
     e.indent += 1
     if guard := transform_pull_guard(steps[:]); guard != "" {
         emit_line(e, guard)
     }
-    err_body, ok_body := emit_transform_for_body(e, steps[:], "kvist_item", source_elem_ty, loop_index_name, value_name, key_name, key_ty, body)
+    err_body, ok_body := emit_transform_for_body(e, steps[:], item_name, source_elem_ty, loop_index_name, value_name, key_name, key_ty, body)
     e.indent -= 1
     if !ok_body {
         return err_body, false
@@ -449,8 +450,9 @@ emit_transform_for_collection_loop :: proc(e: ^Emitter, coll_form: CST_Form, ind
         if guard := transform_pull_guard(steps[:]); guard != "" {
             emit_line(e, guard)
         }
-        emit_line(e, fmt.tprintf("kvist_item := %s", spec.item_text))
-        err_body, ok_body := emit_transform_for_body(e, steps[:], "kvist_item", spec.item_ty, index_name, value_name, "", "", body)
+        item_name := transform_item_name(e, []string{index_name, value_name, spec.key_name, spec.value_name}, body)
+        emit_line(e, fmt.tprintf("%s := %s", item_name, spec.item_text))
+        err_body, ok_body := emit_transform_for_body(e, steps[:], item_name, spec.item_ty, index_name, value_name, "", "", body)
         if !ok_body {
             return err_body, false
         }
@@ -540,13 +542,14 @@ emit_transform_for_source_loop :: proc(e: ^Emitter, source_form: CST_Form, sourc
     if guard := transform_pull_guard(steps[:]); guard != "" {
         emit_line(e, guard)
     }
-    emit_line(e, fmt.tprintf("kvist_item, %s := %s(&%s)", ok_name, source.next_name, temp))
+    item_name := transform_item_name(e, []string{index_name, value_name}, body)
+    emit_line(e, fmt.tprintf("%s, %s := %s(&%s)", item_name, ok_name, source.next_name, temp))
     emit_line(e, fmt.tprintf("if !%s %s", ok_name, "{"))
     e.indent += 1
     emit_line(e, "break")
     e.indent -= 1
     emit_line(e, "}")
-    err_body, ok_body := emit_transform_for_body(e, steps[:], "kvist_item", item_ty, index_name, value_name, "", "", body)
+    err_body, ok_body := emit_transform_for_body(e, steps[:], item_name, item_ty, index_name, value_name, "", "", body)
     e.indent -= 1
     if !ok_body {
         return err_body, false

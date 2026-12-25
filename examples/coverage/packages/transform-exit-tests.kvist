@@ -4,6 +4,7 @@
 (import testing "core:testing")
 (import arr "kvist:arr")
 (import data "kvist:data")
+(import map "kvist:map")
 (import t "kvist:test")
 
 (defn pair [x: int] -> [2]int
@@ -92,8 +93,10 @@
     (t.is (= (count out) 0))
     (t.is (= pulls 1))
     (t.is (= disposals 2))
-    (for [x (numbers) :transform (take 1)]
-      (t.is (= x 1)))
+    (let [kvist-item 42]
+      (for [x (numbers) :transform (take 1)]
+        (t.is (= kvist-item 42))
+        (t.is (= x 1))))
     (t.is (= pulls 2))
     (t.is (= disposals 3))
     (for [x (numbers) :transform (mapcat pair)]
@@ -159,3 +162,30 @@
       (inc! seen)
       (break))
     (t.is (= seen 1))))
+
+(t.deftest transform-item-names
+  (let [kvist-item 42
+        kvist-loop-item-1 7
+        xs ([]int [1 2])
+        scores (map.of string int {"a" 1}) :defer
+        total (transduce (map (fn [x: int] -> int (+ x kvist-item))) + 0 xs)]
+    (t.is (= total 87))
+    (for [x xs :transform (take 1)]
+      (t.is (= kvist-item 42))
+      (t.is (= x 1))
+      (for [y xs :transform (map (fn [v: int] -> int (+ v kvist-item)))]
+        (t.is (= kvist-loop-item-1 7))
+        (t.is (= kvist-item 42))
+        (t.is (= x 1))
+        (t.is (> y 42))))
+    (for [entry (map.entries scores) :transform (take 1)]
+      (t.is (= kvist-item 42))
+      (t.is (= entry.value 1)))))
+
+(t.deftest transform-item-binding
+  (let [xs ([]int [1 2])]
+    (for [kvist-item xs :transform (take 1)]
+      (t.is (= kvist-item 1))
+      (for [other xs :transform (drop 1)]
+        (t.is (= kvist-item 1))
+        (t.is (= other 2))))))

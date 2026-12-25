@@ -2263,6 +2263,29 @@ reject_take_after_mapcat :: proc(t: ^testing.T) {
 }
 
 @(test)
+compile_transform_avoids_user_item_and_fallback_names :: proc(t: ^testing.T) {
+    source := `(package main)
+
+(defn main []
+  (let [kvist-item 42
+        kvist-loop-item-2 99
+        xs ([]int [1 2])]
+    (for [x xs :transform (take 1)]
+      (println kvist-item x kvist-loop-item-2))))`
+
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    testing.expect_value(t, strings.contains(output, "for kvist_item in xs"), false)
+    testing.expect_value(t, strings.contains(output, "for kvist_loop_item_2 in xs"), false)
+    testing.expect_value(t, strings.contains(output, "fmt.println(kvist_item, x, kvist_loop_item_2)"), true)
+}
+
+@(test)
 compile_for_functional_transform :: proc(t: ^testing.T) {
     source := `(package main)
 
