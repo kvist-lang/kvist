@@ -693,9 +693,8 @@ emit_proc_literal_text :: proc(e: ^Emitter, params: []Param, returns: Return_Spe
     sub := proc_literal_emitter(e, returns)
     defer strings.builder_destroy(&sub.builder)
 
-    for local in e.local_types {
-        bind_local_type(&sub, local.name, local.ty)
-    }
+    // Captures are explicit parameters. Other enclosing bindings are not
+    // in scope in the generated Odin proc, including at debug pauses.
     for param in params {
         bind_local_type(&sub, param.name, param.ty)
     }

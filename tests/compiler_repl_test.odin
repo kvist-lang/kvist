@@ -9708,3 +9708,27 @@ compile_repl_omits_compile_time_parameters_from_runtime_locals :: proc(t: ^testi
     testing.expect(t, !strings.contains(result.output, `fmt.aprintf("%#v", $f)`))
     testing.expect(t, !strings.contains(result.output, "kvist_repl_dispatch_apply_static"))
 }
+
+@(test)
+compile_repl_nested_proc_only_inspects_bound_locals :: proc(t: ^testing.T) {
+    result, err, ok := kvist.compile_eval_path_with_map(
+        "examples/collections/higher-order.kvist",
+        `(defn nested [x: int, outer: int] -> bool
+           (not (let [inner x] (= inner 42))))`,
+        repl_generation = true,
+    )
+    testing.expect(t, ok)
+    if !ok { testing.expect_value(t, err.message, ""); return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    start := strings.index(result.output, "return !((proc(x: int)")
+    testing.expect(t, start >= 0)
+    if start < 0 { return }
+    body := result.output[start:]
+    binding := strings.index(body, "inner := x")
+    testing.expect(t, binding >= 0)
+    if binding < 0 { return }
+    testing.expect(t, !strings.contains(body[:binding], `fmt.aprintf("%#v", outer)`))
+    testing.expect(t, strings.index(body, `fmt.aprintf("%#v", inner)`) > binding)
+}
