@@ -1315,7 +1315,7 @@ compile_eval_path_with_map :: proc(
             append(&all_repl_var_names, name)
         }
     }
-    if repl_execution_plan != nil && repl_generation &&
+    if repl_execution_plan != nil && repl_generation && len(reads) == 0 &&
        repl_batch.has_runtime && len(repl_batch.definitions) == 0 {
         semantic_plan, planned := repl_build_semantic_execution_plan(
             program,
@@ -1370,7 +1370,7 @@ compile_eval_path_with_map :: proc(
         repl_inspection_page_limit,
         repl_debug_capture_values,
     )
-    if !ok || repl_incremental_program == nil || !repl_generation ||
+    if !ok || repl_incremental_program == nil || !repl_generation || len(reads) != 0 ||
        repl_batch.has_runtime || len(repl_batch.definitions) == 0 {
         return
     }
