@@ -1,0 +1,100 @@
+# First Kvist implementation results
+
+25 December 2026 · [Design review](design-review-2026-12-25.md) · [Implementation plan](implementation-plan.md)
+
+## What the map experiment established
+
+A [separate package](../examples/coverage/packages/overloadops/ops.kvist)
+defines a generic slice procedure and a Data procedure under one overload
+named `map`. The [caller](../examples/coverage/packages/ownership-overload-tests.kvist)
+can write both calls without annotating either result.
+
+```clojure
+(let [numbers ([]int [1 2 3])
+      values: Data [1 2 3]
+      a (ops.map inc numbers)
+      b (ops.map wrap values)]
+  (t.is (= (count a) 3))
+  (t.is (= (count b) 3)))
+```
+
+The native result is `[2 3 4]`. The Data result is
+`[{:n 1} {:n 2} {:n 3}]`. Generated Odin uses the qualified procedure
+group, one native delete for `a` and one Data release for `b`. No runtime
+type switch is involved. The original overload leaked 768 bytes across
+eight allocations with `data.count`. Plain `count` emitted an invalid
+`len(b)`. Both paths now use the result type the compiler inferred.
+
+The [resolver](../src/odin/kvist/emit_type_inference.odin) looks for one
+positional argument that separates a unique member from all candidates of
+the opposite collection shape. Untyped collection literals, opaque
+parameters and two remaining array candidates provide no such proof.
+A local procedure value takes precedence. Normal calls preserve the Odin
+group name, so a local with the same name as a group member cannot redirect
+the call. Captured callbacks can use the selected member's specialization.
+
+This covers the first M2 experiment. Several compiler passes still ask
+the same resolver for a declaration. There is no persistent call identity
+or general protocol mechanism yet. The package defining the overload still
+lists its members. The next experiment should add a third type in a separate
+adapter without editing that package, and diagnose overlapping adapters
+independently of import order.
+
+## Other behavior changes
+
+| Area | Reproduction and result |
+|---|---|
+| Names | `øk` prints 3. Lookup and editor symbols show the original spelling. The transformed loop with `kvist-item` prints `42 1`. A visible `user-id` and `user_id` now produce a diagnostic identifying both bindings instead of printing `2 2`. |
+| Transforms | [Runtime cases](../examples/coverage/packages/transform-exit-tests.kvist) cover `reduced` inside `mapcat`, transformed `break`, nested user loops, callback counts, pulls and disposal. `take 0` opens and closes a source without calling its next operation. The measured output allocation for 100,000 integers and `take 1` fell from 800,000 to 8 bytes on arm64. |
+| Macro inputs | [One script](../scripts/test_macro_cache.sh) checks changed contents with unchanged size and timestamp, dependency selection, deletion, imported macros and a live REPL. The cache hashes the bytes read. A file-dependent REPL evaluation uses native execution. |
+| Source ownership | [Range cases](../examples/coverage/packages/ownership-range-tests.kvist) previously leaked 64 bytes each with and without an alias. Automatic cleanup, explicit cleanup and a returning wrapper pass memory tracking. A source in a streaming slot still streams. |
+| Assertions | Two Data operands use structural equality with or without a message. The [CLI regression](../tests/compiler_tooling_test.odin) also checks failing assertions, native failure text and single evaluation. |
+
+## Verification
+
+The source baseline was `0142e82e`. The integrated compiler was
+`1a6e7a20`, with the extra imported-package fixture in `dab69390`.
+Runs used macOS 15.5 arm64, Homebrew Odin `dev-2026-09:a2fb372b7`,
+LLVM 22.1.8 and PBT `3b46533`. The Odin root was
+`/opt/homebrew/Cellar/odin/2026-09/libexec/`. Each toolchain used a private
+temporary directory and cache. See the [Odin trial](odin-compatibility-2026-12-25.md)
+for archive revisions, build flags, warnings and promotion criteria.
+
+| Check | Result |
+|---|---|
+| Baseline compiler suite, four threads | 1,027 passed in 135.0 s, including the earlier interrupted case |
+| Integrated compiler suite, four threads | 1,036 passed in 135.2 s |
+| CLI and mandatory LLVM REPL suites, one thread | 23 and 17 passed on Homebrew September |
+| Seven tracked runtime suites | 235 passed per toolchain on August, September and December. Zero leaks or bad frees reported |
+| Macro cache regression | Passed on all three toolchains |
+| Property tests, seed 20261030 | 24,000 checks across 24 properties, plus 750 checks across 15 compiler ownership properties |
+| Reference tools | 17 Python and 6 Emacs tests passed |
+| Eval and REPL | Both returned 6 for the sum of the two counts. The workflow transcript matched native results in all four modes |
+
+Run the [verification commands](implementation-plan.md#verification-and-release)
+with the [seven runtime suites](testing.md) and `./scripts/test_macro_cache.sh`.
+Build `./kvist` after `odin test src/cli/kvist`, or give the test binary a
+different output path. The first combined cache check found the executable
+missing after that test command and passed after rebuilding. One development
+Odin build exited with signal 11 and succeeded on retry. The property run
+preceded the final local-shadowing guard. The compiler suite, ownership
+properties and tracked calls were checked again with that guard. Timings
+from concurrent jobs are unsuitable for a speed comparison.
+
+## Remaining limits
+
+- Bare `(def map (overload ...))` in the entry package still emits the
+  reserved Odin word `map`. The qualified `ops.map` example above works.
+  General public name escaping and all generated temporaries remain open.
+  The new collision check covers parameters and simple locals, with
+  destructuring and cross-package ABI collisions still to cover.
+- A bare literal in `(t.is (= a {:n 1}))` with `a: Data` can still get
+  expected type `T`. Adding a message exposed a 184-byte leak in the literal
+  path. Bind both operands as Data as shown in [testing](testing.md#assertions).
+- Graph-wide macro inputs can invalidate unrelated package artifacts.
+  A symlinked entry bypasses graph reuse. A separate fresh-build package
+  grouping error can still produce an invalid dotted Odin package name for
+  a symlinked entry. Use the actual source path for now.
+- Keep the August CI pin while testing December with compatible LLVM.
+  Neither official macOS archive supplied both required LLVM symbols.
+  The full cross-platform and external consumer release matrix remains open.

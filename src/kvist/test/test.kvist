@@ -1,6 +1,5 @@
 (package test)
 
-(import intrinsics "base:intrinsics")
 (import reflect "core:reflect")
 (import rt "base:runtime")
 (import strings "core:strings")
@@ -87,14 +86,15 @@
    expected: T,
    loc: rt.Source_Code_Location :default #caller_location,
    value-expr: string :default (#caller_expression value)] -> bool
-  (where (intrinsics.type-is-comparable T))
+  ;; Managed specialization gives Data its structural equality here. Report
+  ;; the result directly so Odin never compares the operands a second time.
   (let [ok (or (= value expected)
                (and (reflect.is-nil value) (reflect.is-nil expected)))]
     (if ok
       (return true))
     (let [prefix (__kvist_test_context_prefix t)]
       (if (= prefix "")
-        (return (otesting.expect-value t value expected :loc loc :value-expr value-expr)))
+        (return (otesting.expectf t ok "expected %v to be %v, got %v" value-expr expected value :loc loc)))
       (otesting.expectf t ok "%s: expected %v to be %v, got %v" prefix value-expr expected value :loc loc))))
 
 (defmacro- __kvist_test_wrap_each
@@ -247,8 +247,8 @@
 
   `(t.is expr)` records a test failure when `expr` is false. `(t.is expr
   \"message\")` uses the message in the failure report. Equality forms of shape
-  `(= actual expected)` lower to Odin's value-aware expectation helper so reports
-  include both values. Equality against implicit selectors such as `.OK` lowers
+  `(= actual expected)` use Kvist equality and report both values when no
+  message is supplied. Equality against implicit selectors such as `.OK` lowers
   as a boolean expression so Odin can infer the selector type; `(not expr)` also
   gets direct specialized lowering.
 

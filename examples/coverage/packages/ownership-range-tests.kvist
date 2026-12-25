@@ -1,0 +1,25 @@
+(package tests)
+(import arr "kvist:arr")
+(import t "kvist:test")
+
+(t.deftest materialized
+  (let [a (arr.range 3)]
+    (t.is (= (+ (count a) (count a)) 6))))
+
+(t.deftest alias
+  (let [a (arr.range 3)
+        b a]
+    (t.is (= (+ (count a) (count b)) 6))))
+
+(t.deftest explicit
+  (let [a (arr.range 3) :defer
+        b a]
+    (t.is (= (+ (count a) (count b)) 6))))
+
+(defn make-numbers [n: int] -> [dynamic]int
+  (arr.range n))
+
+(t.deftest transferred
+  (let [a (make-numbers 3)]
+    (t.is (= (count a) 3))
+    (t.is (= a[2] 2))))

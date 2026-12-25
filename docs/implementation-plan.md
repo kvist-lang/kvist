@@ -1,0 +1,500 @@
+# Kvist implementation plan
+
+**25 December 2026 · Discussion draft · Baseline `0142e82e`**
+
+Start with reproducible failures and one end-to-end compiler change.
+Make an overloaded `map` call select the right implementation, expose its
+result type to the next expression and release its result correctly. That
+one example tests the connection between generic code, type resolution
+and ownership that static protocols will need.
+
+Run an isolated Odin comparison and a small declaration-reflection experiment
+alongside this work. Neither requires a compiler rewrite. The first release
+can deliver correctness fixes while the language experiments are still open.
+
+This plan proposes an order of work. The [design review](design-review-2026-12-25.md)
+records the decisions, numbered findings and reproductions. The
+[language reference](language.md) describes what works today. No work below
+is marked complete by this plan.
+
+[Milestones](#milestones-and-dependencies) · [First changes](#first-changes) ·
+[Architecture](#shared-compiler-architecture) · [Experiments](#experiments-and-language-work) ·
+[Odin](#odin-compatibility) · [Verification](#verification-and-release) ·
+[Coverage](#coverage-of-the-design-review)
+
+## Milestones and dependencies
+
+Each row has a testable outcome. Dependencies apply to the supported
+implementation. Small experiments can run earlier to challenge the design.
+The IDs are local to this plan and imply no calendar commitment.
+
+| ID | Requires | Deliverable | Exit evidence |
+|---|---|---|---|
+| M0 | Reviewed revision | Reproducible compiler and runtime baseline | Clean and warm results, failure fixtures, toolchain identities |
+| M1 | M0 | Independently releasable correctness fixes | Executable regressions for names, iteration, caching and resource cleanup |
+| O | M0 | Odin compatibility matrix and promotion recommendation | Same revision tested with each toolchain, rollback verified |
+| M2 | M0 and overload fixtures | Resolved bindings, calls and result facts for a narrow subset | Overloaded map passes type and memory checks in both declaration orders |
+| M3 | M2, corresponding M1 fixes | Shared ownership and control-flow decisions | Cleanup verified at each exit, no silent loss of a known obligation |
+| M4 | M1 cache and naming fixes, M2 declaration identities | Hygienic expansion and library-driven derivation | External Kvist macro generates working code for a caller-defined type |
+| M5 | M2, M3 call contracts, M4 package identities | Open extension with static dispatch | Add a type through a separate adapter without editing existing libraries |
+| M6 | M5, M1 transform semantics | Generic collection operations | Qualified and generic calls agree on results, effects, cost and ownership |
+| M7 | M2, M4 dependency tracking, M3 for owned results | Ordinary Kvist functions during compilation | Same helper runs at build time and runtime with equivalent results |
+| M8 | M2 for coverage, M3 for control flow and captures | Independent language increments | Per-feature acceptance cases below |
+| M9 | Relevant earlier milestone | Measured library, editor and build improvements | Benefit demonstrated on a named workload or user task |
+
+**Two independent design questions matter early.** Can the compiler select
+a callable across package boundaries and retain its ownership facts? Can a
+Kvist library inspect a type without depending on the emitter? Test both
+before choosing protocol syntax or a general compile-time execution engine.
+M5 can start with hand-written adapters. M7 is not a prerequisite for M5.
+
+## First changes
+
+### M0 — Freeze the comparison
+
+1. Record the exact compiler source revision, platform, Odin binary and root,
+   LLVM version, build flags, dependency revisions and cache settings. Use
+   disposable source copies and a short private temporary root per run.
+2. Build the CLI from that revision. Run the [verification commands](#verification-and-release)
+   and save elapsed times, peak memory where available, generated Odin,
+   warnings, stdout and exit status for the small reproductions.
+3. Repeat the mixed Kvist/Odin directory test with a clean temporary root
+   and the CLI in its expected package layout. The previous run had 1,026
+   passes and one interrupted child. The isolated pass does not establish
+   a fully green baseline.
+4. Preserve each observed failure as a runnable fixture. Pair a failing test
+   with its repair before integration. Record known failures explicitly
+   during comparison. Never count a timeout, missing dependency or retry as
+   a clean pass.
+5. Extend the generated tests with two invariants. Renaming a local while
+   preserving scope cannot change output. A composed transform must match
+   a reference loop on values, side effects, pulls and cleanup. Save failing
+   seeds and reduce each divergence to a deterministic case. Run the same
+   programs with a warm cache and a new cache.
+
+### M1 — Repair behavior in small, reversible changes
+
+Use the [numbered programs](design-review-2026-12-25.md#reproductions-and-observations)
+as test inputs. Each row can land with its own tests and documentation.
+Protect externally visible behavior first. Keep long-term internal changes
+separate so a small fix can be released on its own.
+
+| Order | Change and first code to inspect | Required observation |
+|---|---|---|
+| 1 | Names, findings 1, 2, 5. [Name mapping](../src/odin/kvist/reader.odin#L905), [generated names](../src/odin/kvist/emit_transforms.odin) | `kvist-item` prints `42 1`, `øk` returns 3. Distinct source names produce `1 2` or a diagnostic at both declarations, never `2 2`. Preserve ordinary public Odin symbols. Cover reserved `map`. |
+| 2 | Early exit, findings 3 and 6. [Transform loops](../src/odin/kvist/emit_transforms.odin) and [statement emission](../src/odin/kvist/emit_statements.odin) | Reduction returns 1, transformed break prints only 1. For the proposed strict pull rule the three callbacks run 0, 1 and 1 times. Test nested user loops, downstream rejection, zero quota, iterator pulls and exactly one disposal. |
+| 3 | Build dependencies, finding 4. [Macro file reads](../src/odin/kvist/macro_eval_builtins.odin#L486), [fingerprints](../src/cli/kvist/fingerprint_cache.odin), [package artifacts](../src/odin/kvist/package_artifacts.odin) | After a template change, cold/warm/fresh outputs are `hello`, `world!`, `world!`. Test same-length edits, deletion, imported macros and a changed dependency set. Explain invalidation and correct the `read-file` guide. |
+| 4 | [Range cleanup](design-review-2026-12-25.md#follow-up-evidence-for-the-cleanup-contract) and overload leak | Reproduce the 64-byte leak with and without the second binding. Both reach zero leaks and zero bad frees with automatic cleanup. Explicit `:defer` still destroys once. Preserve the overload fixture for M2. |
+| 5 | [Assertion expansion](../src/kvist/test/test.kvist#L133), finding 9 | Both message variants of `t.is` use Data equality. Check a failure as well as a pass, with each operand evaluated once. |
+| 6 | Output sizing, finding 7 | For 100,000 inputs and `take 1`, capacity is bounded independently of source length. Measure bytes. Do not apply a stale bound across a later expanding step or evaluate the limit twice. |
+
+Before changing `take`, confirm whether zero quota may initialize a source
+and which effects initialization can have. In all cases distinguish opening
+an iterator from calling its next operation. Preserve currently unsupported
+combinations as explicit diagnostics until their cleanup and exit tests pass.
+
+For macro inputs, persist the last expansion's resolved files per artifact.
+Validate them before a graph hit, including on the fast path. Invalidate
+old manifests that cannot establish their dependencies. If a read cannot be
+tracked, bypass reuse for that artifact. Retest the same sequence in a
+persistent REPL session.
+
+## Shared compiler architecture
+
+### M2 — Resolve a call once
+
+The current [lowering pass](../src/odin/kvist/lower.odin) largely forwards
+declarations. [Overload return inference](../src/odin/kvist/emit_type_inference.odin#L414)
+can lose information when same-arity members return different types.
+First capture binding and call facts beside the current forms. Convert
+one family at a time. Keep readable Odin as the output.
+
+| Boundary | Information produced once | Consumers |
+|---|---|---|
+| Source expansion | Original span, expansion parent, definition and use context, files read | Diagnostics, hygiene, cache |
+| Binding resolution | Package and scope identity, binding ID, source spelling, emitted name | References, captures, generated names |
+| Type and call resolution | Structural type ID, selected declaration, substitutions, ordered results and failure convention | Contextual typing, protocols, ownership, REPL |
+| Ownership and flow | Per-result ownership, borrowed places, mutation effects, logical exits and cleanup actions | Odin emission, lifetime inspection, verification |
+| Code generation | Odin expressions, specialization symbols and source maps | Native build, debugging and error mapping |
+
+Start with locals, parameters, calls, slices, dynamic arrays, Data and named
+types. Keep source spellings for diagnostics. Treat unknown Odin types as
+opaque and continue forwarding ordinary interop that needs no extra proof.
+When correctness requires a missing fact, report it at the Kvist call site.
+Avoid guessing a type from overload order. Keep IDs local to the compilation.
+Persistent cache keys use stable qualified identities and dependency content.
+
+**First experiment.** Recreate the [overloaded map experiment](design-review-2026-12-25.md#open-extension-with-static-dispatch)
+with a generic slice wrapper and a `Data` wrapper. Call each wrapper directly
+and through the same overload, in both member orders. Use an integer increment
+and a Data callback producing `{:n x}` over three elements. Test annotated
+and unannotated bindings, nested `count`, a named callback and a capturing
+callback. Isolate failure to resolve the result from failure to release it.
+
+Use the following core of the reproducer with `kvist:arr`, `kvist:data`
+and `kvist:test` imported as `arr`, `data` and `t`. Calling the overload
+directly isolates dispatch from the reserved spelling `map`.
+
+```clojure
+(defn map-slice [f: (fn [x: $T] -> $U) xs: []T] -> [dynamic]U
+  (arr.map f xs))
+(defn map-data [f: (fn [x: Data] -> Data) xs: Data] -> Data
+  (data.map f xs))
+(def map-items (overload map-slice map-data))
+(defn wrap [x: Data] -> Data {:n x})
+
+(t.deftest overload-cleanup
+  (let [values: Data [1 2 3]
+        result (map-items wrap values)]
+    (t.is (= (data.count result) 3))))
+```
+
+First compare `map-items` with `map-data` using `data.count`. Then replace
+it with unqualified `count` to exercise contextual type propagation.
+
+**Planning check, 25 December.** The isolated example above was run with
+the review CLI and `--track-memory --ownership-audit`. The direct
+`map-data` control passed. The `map-items` variant leaked 768 bytes in
+eight allocations with zero bad frees. The reduced test reproduces the
+failure without a native array call or a macro named `map`.
+
+**Accept** when the native result is `[2, 3, 4]`, the Data result contains
+three correct maps, both counts are 3, and tracked execution has zero leaks
+and bad frees. The earlier Data case leaked eight allocations totalling
+768 bytes. Compare generated cleanup against direct calls. A type annotation
+or a wrapper must not be required to hide an unresolved result.
+
+**Migration rule.** Compare old and new decisions on existing valid programs
+before switching a family. Compare in-memory source, [package compilation](../src/odin/kvist/compiler.odin#L754),
+eval and REPL paths. Share the selected declaration with the ownership
+pass. Retire the old inference path for a family once covered. If resolution
+disagrees with Odin, minimize the case and narrow the supported subset before
+adding more syntax. Never silently select a different implementation.
+
+### M3 — Make cleanup a checked contract
+
+Feed resolved calls into the existing [ownership lowering](../src/odin/kvist/ownership_ir_lowering.odin)
+and [flow analysis](../src/odin/kvist/ownership_ir.odin). Keep the independent
+cleanup verifier. One recognizably owned result must be destroyed once,
+transferred once or produce a visible unresolved-obligation diagnostic.
+Start by collecting diagnostics on existing consumers before choosing
+which uncertain cases block a build.
+
+- Distinguish value copies, borrowed views and storage owners. Reassignment,
+  branch joins, early returns, break, continue and loop back edges must
+  preserve obligations for each result and owned field.
+- Model growth, replacement and deletion separately. A later use of a
+  potentially invalidated slice produces an audit finding. A refreshed
+  view and an unused stale view stay quiet. Include definite destruction as
+  a positive control. Check foreign contracts against exact signatures.
+- Replace arbitrary recursion cutoffs incrementally with memoized queries,
+  cycle detection and conservative fixed points. Test wrappers on both
+  sides of current cutoffs and borrowing base cases.
+- Give transformed loops logical exit targets and shared step facts for
+  cardinality, pulls, captures and cleanup. Compare `for`, `into`,
+  `arr.into!` and `transduce` with a reference model before supporting
+  termination after arbitrary nested `mapcat`.
+
+**Accept** when agreement holds between the verified plan and runtime
+tracking on success, failure, aliasing and transfer cases. Include the
+[existing ownership suites](testing.md) and show the local reasoning in
+`kvist lifetimes`. Preserve native descriptor copies, explicit allocators
+and ordinary pointer access. No inferred deep copies or general native
+reference counting.
+
+## Experiments and language work
+
+### M4 — Let a library generate code from declarations
+
+[Source expansion](../src/odin/kvist/compiler.odin#L169) currently precedes
+program parsing. [Struct metadata](../src/odin/kvist/emit.odin#L325) is
+available during emission. Test a read-only interface between those stages.
+
+1. Expand ordinary declaration-producing macros. Index the resulting
+   visible declarations with the existing [field parser](../src/odin/kvist/parse.odin#L989).
+   Return ordered source names, type forms and spans. Preserve package
+   identity through alias rewriting.
+2. Run explicitly requested derivations against that snapshot. Pass the
+   resulting source forms through ordinary parsing and ownership checks.
+   For the first experiment reject requests depending cyclically on their
+   own output and show the dependency chain.
+3. From a separate package, generate `user-to-data` for a caller's `User`.
+   Put a different `User` in the library. Change a field, rebuild with warm
+   caches and redefine in the REPL. Verify keys, order, ownership and source
+   locations against a handwritten function.
+4. Exercise a second use, such as deriving enum labels, before freezing the
+   interface. Keep key policy and generated bodies in Kvist. A new compiler
+   branch for each derived operation fails this experiment.
+
+Test macro hygiene separately. Two expansions of `value#` must get distinct
+identities. A macro's private helper and the caller's identically named
+unquoted call must resolve independently. Test nested quasiquotes, splices
+and intentional bindings from existing macros. Keep explicit `gensym`.
+If changing lookup would capture existing code, document the affected
+expansions and settle compatibility before turning it on by default.
+
+### M5 — Prove open extension across package boundaries
+
+The test is whether a separate library can add behavior to an existing
+type while the operation, the type and a generic algorithm remain unchanged.
+The [earlier experiment](design-review-2026-12-25.md#open-extension-with-static-dispatch)
+proved static overloads with a central list. Remove that last requirement.
+
+| Fixture package | Responsibility |
+|---|---|
+| identity | Declares the ID operation and a generic same-ID algorithm. Knows no domain packages. |
+| model, sales, billing | Define unrelated User, Order and Invoice structs. Know no protocol. |
+| Three adapter packages | Each supplies one implementation for one type. |
+| app | Imports the algorithm, types and adapters. Calls it on equal and unequal pairs. |
+
+**Experiment A.** Assemble Odin procedure groups from visible implementations.
+Check whether an independently compiled generic body can see a new adapter
+without creating a dependency cycle. An overload group visible only inside
+the application is insufficient.
+
+**Experiment B.** At specialization, resolve the operation against the
+visible implementations and pass the selected declaration as a compile-time
+parameter or emit a specialized body with a direct call. Check visibility
+of private helpers, stable symbol names and duplicate code across packages.
+Compare emitted size and build time with A. Try library macros for declarations
+and registration on top of the smaller successful compiler interface.
+
+**Proposed rule to test.** Adapters are explicitly imported. A concrete
+operation and receiver type must resolve uniquely in the specialization
+context. Reject ambiguity with both locations. Never use import order as
+a tie breaker. Record the selected implementation in the specialization key
+and track visible candidates, including additions, in invalidation. Decide
+whether different choices across packages are legal before publishing an API.
+
+**Pass** when adding billing support changes only the new adapter and the
+application imports and calls. Removing it must report a missing implementation.
+Two competing adapters must fail deterministically. Repeat in reversed import
+order, clean and warm builds, and REPL redefinition. Inspect generated Odin
+for a direct call or a statically resolved group. No runtime registry,
+protocol lookup, object wrapping or layout change is allowed. Repeat with
+an owned result and an imported Odin type before calling the design general.
+If neither alternative passes, keep explicit overloads and adapters while
+revising specialization. Defer protocol syntax until the experiment passes.
+
+### M6 — Validate generic collections with map
+
+Keep `(map f)` in transform position and test `(map f xs)` as eager mapping.
+Make the collection the dispatch argument. Infer the element type before
+resolving an overloaded callback such as `render`. Derive output type and
+ownership from both. Preserve `arr.map`, `data.map` and existing `:refer`
+imports. Start as an opt-in library to detect name conflicts.
+
+| Input | Reference | Check |
+|---|---|---|
+| Fixed array, slice, dynamic array | `arr.map` | Same native result, callback count and buffer allocations |
+| Sequential Data or nil | `data.map` | Same immutable result, structural equality and reference balance |
+| Unsupported static type | No candidate | Located compile error before Odin generation |
+| Data containing an unsupported kind | Current Data contract | Same runtime validation as qualified Data operations |
+
+Include empty inputs, field selectors, captured locals and callbacks whose
+result type differs from the input. Compare costs to the same qualified
+call. A Data kind check is inherent to Data. No extra runtime selection
+between native and Data paths is allowed. Expand to filter and reduce
+only after parity. Review borrowed results such as `take` separately.
+Automatic fusion remains optional and requires equivalent effects and lifetime.
+
+### M7 — Execute ordinary Kvist at build time
+
+Compare the [resident expression subset](../src/odin/kvist/semantic_expr.odin)
+with a separately compiled host worker. Measure cold startup, repeated calls,
+incremental edits, cleanup and diagnostics on identical inputs. Start with a
+pure integer helper, then a field-name conversion shared by a runtime importer
+and the M4 generator. Use one ordinary typed definition for both evaluations.
+
+- Keep syntax objects and computed values distinct. Serialize supported
+  results by value. Reject host pointers and escaping worker allocations.
+- Begin with deterministic operations. Define the trust and effect policy
+  before broadening native execution. Process separation alone cannot
+  enforce file or network restrictions. Any allowed external read must
+  participate in M1 dependency validation.
+- Record host, target, compiler, transitive helper inputs and evaluation
+  mode. Test a target-dependent property under cross-compilation. Resolve
+  it using target semantics or reject the operation with a precise error.
+- Reject cyclic stage dependencies. Test a worker failure, time limit,
+  changed helper, deleted input and independent REPL session. No application
+  initialization or historical interactive state may leak into the build.
+
+**Pass** when runtime and build-time values agree, generated constants need
+no runtime helper execution, and a warm build after each change agrees
+with a fresh build. Decide on a single engine or hybrid only from those
+results. Keep a narrow supported subset if broader execution cannot be
+made predictable.
+
+### M8 — Deliver individual language features
+
+Each row can be reviewed separately. Add runnable positive and negative
+examples, mapped diagnostics, memory tests and REPL parity before updating
+the language reference. Keep explicit signatures and mutable `let` bindings.
+
+| Feature and prerequisite | First deliverable and acceptance test |
+|---|---|
+| Exhaustive `case` after M2 | Preserve the final unpaired default and literal `:else`. Adding an enum variant names each missing case. Decide nil and foreign enum coverage before widening. Keep structure available until coverage is checked, since the [core macro](../src/kvist/core/core.kvist#L626) currently expands value cases early. |
+| Native `match` after coverage and M3 | Compare constructor patterns with ordinary field tests before settling syntax. Check nested constraints, first match, one subject evaluation, borrowed captures and incomplete payloads. Preserve dot access and Data-only `:keys`. |
+| Sequence patterns after M3 | Explore rest slices and nested patterns. Check short inputs, temporary owners and exact multiple-return arity separately. |
+| `loop` and direct `recur` after M3 | Reject non-tail positions, arity and type errors. Evaluate replacements before rebinding. Swap two owned values, exercise nested targets and run a million iterations with bounded stack. |
+| `try` after M3 | Target the source function even inside generated helpers. Failure on save 43 returns 42 and the error. Free discarded partial buffers and prior locals exactly once. Keep `:or-return` forwarding. Test boolean status, multiple results, error-only calls and incompatible errors before accepting each form. |
+| `clone` after M3 | Clone owned children recursively, retain Data, preserve external pointers and copy visible slice contents. Destroy the original first. Inject partial allocation failure and reject unknown resource contracts. Decide internal self-references before supporting them. |
+| Closures after M3 | First preserve value captures and allocation-free local calls. Then return a captured scalar and an owned buffer safely. Reject expired loans. Compare against [callback benchmarks](../benchmarks/closure_helpers.kvist) before choosing a stored environment ABI. Preserve ordinary `fn` and test library `partial` and composition. |
+| Checked decoding after policy decision | Agree whether strict mode changes or a separate checked mode is needed. Test -1, 0, 255 and 256 for u8, nested paths and agreement between validation and decoding. Avoid silent behavior changes for existing consumers. |
+
+### M9 — Improve the library and development loop where measured
+
+- **Data.** Establish the [consumer baseline](../benchmarks/README.md) first.
+  Compare scoped builders with existing bulk operations, indexing during map
+  construction and hashed distinct with linear scans. Test 31, 32 and 33
+  entries, duplicates and collisions. Preserve order, ownership and abort
+  cleanup. Keep persistent typed collections in independent libraries.
+- **Diagnostics.** Use M2 and M3 facts for type and lifetime inspection,
+  macro traces, stable CLI/editor JSON and explanations. Check a non-ASCII
+  source line and the same error through the CLI and an editor overlay.
+  Report estimated cost separately from measured allocations.
+- **Tools.** Require idempotence and unchanged expansion for formatting,
+  individually selectable lint checks, and consistent symbol identity for
+  LSP navigation. Test multiline REPL recovery and execute documentation
+  examples. Add a toolchain diagnostic command alongside O if useful.
+- **Builds.** Measure building the CLI once per test configuration in isolated
+  fixture layouts. Cache parsed/expanded forms only after dependency parity.
+  Try manifests and lockfiles on one mixed project with local overrides
+  and an offline rebuild. Keep single-file use working.
+- **CI.** Start with automatic focused tests on changes and the full
+  tracked suites at integration. Move longer generated and downstream
+  comparisons to scheduled runs once repeatability and cost are known.
+  Verify an intentionally failing fixture makes each new job fail.
+
+## Odin compatibility
+
+Follow the [review's compatibility checklist](design-review-2026-12-25.md#odin-10-readiness).
+The versions below are the recorded baseline and proposed comparison.
+No installation, promotion, scheduled job or upstream publication is part
+of this document.
+
+| Lane | Purpose | Acceptance |
+|---|---|---|
+| CI pin `dev-2026-08` | Reproduce the four existing workflow configurations | Record each supported platform's actual coverage and failures |
+| Review build `dev-2026-09:a2fb372b7` | Reproduce local observations independently of CI | Match M0 or explain the difference |
+| Candidate `dev-2026-12` | First isolated upgrade trial | Pass the same matrix and downstream checks after documented fixes |
+| Upstream revision | Proposed weekly early warning and per-release trial | Record exact commit, first failing release and reduced example |
+
+Use separate compiler roots, PATH, build outputs and caches. Verify the
+Odin invoked by Kvist and subprocesses. Compare old and new tools on the
+same Kvist source, then run each needed compatibility patch on both.
+Test unquoting, sorting, SOA, encoding and allocator return contracts,
+defines, LLVM discovery, editor protocols, reload and Darwin initialization.
+Classify failures as compiler build, emitted Odin, library/API, runtime,
+tooling or test assumptions. Reproduce the smallest failure with intervening
+monthly versions when necessary.
+
+**Promotion decision.** Keep the supported pin until the candidate meets
+its baseline on macOS and Linux, the existing Windows subset, and the
+consumer tests below. Record unsupported combinations. Update pins and
+installation advice together. Prove rollback by restoring the former pin
+and rebuilding in isolation. Recheck cached artifacts across the version
+boundary. Repeat for 1.0 candidates and the final release. Continue testing
+core and vendor libraries separately from language stability.
+
+## Verification and release
+
+Run these checks during implementation from a disposable checkout with the
+chosen Odin first on PATH. Some scripts rebuild `./kvist`. Keep fixtures
+that test automatic package discovery free of inherited `KVIST_ROOT`.
+Use an isolated temporary directory and cache per compiler. The commands
+below are the proposed POSIX baseline, not results of this planning pass.
+
+```sh
+set -eu
+unset KVIST_ROOT
+run_dir=$(mktemp -d /tmp/kvist-plan.XXXXXXXX)
+export TMPDIR="$run_dir/" KVIST_CACHE_DIR="$run_dir/cache"
+export KVIST_PBT_CACHE_DIR="$run_dir/pbt-cache"
+odin version
+odin build src/cli/kvist -o:speed -out:./kvist
+./kvist root
+odin test tests -define:ODIN_TEST_THREADS=4
+odin test src/cli/kvist -define:ODIN_TEST_THREADS=1
+KVIST_TEST_REQUIRE_ODIN_LLVM=1 odin test src/odin/kvist_repl -define:ODIN_TEST_THREADS=1
+for suite in ownership-transfer ownership-data-matrix ownership-data-api ownership-data-edge
+do
+  ./kvist test "examples/coverage/packages/${suite}-tests.kvist" --track-memory --ownership-audit
+done
+KVIST_WORKFLOW_COMPILER="$PWD/kvist" ./scripts/repl_workflow_report.sh \
+  benchmarks/repl_native_packages.kvist benchmarks/repl_workflow.jsonl
+```
+
+Use the [testing guide](testing.md) for the separate PBT dependency and
+[benchmark guide](../benchmarks/README.md) for Vev and HTML checkout paths.
+Set overrides when running from a temporary checkout. Record every dependency
+revision and any retries, including those performed by scripts.
+
+```sh
+set -eu
+./scripts/test_pbt.sh --num-tests 1000 --seed 20261030 --text
+./scripts/test_pbt_compiler.sh --tag ownership --num-tests 50 --text
+./scripts/check_examples.sh
+./scripts/test_tooling.sh
+./scripts/test_references.sh
+./scripts/test_nrepl.sh
+./scripts/profile_data_consumers.sh
+./scripts/bench_data_consumers.sh 7
+```
+
+| Point in delivery | Required evidence |
+|---|---|
+| Each change | Minimal failing case before the fix, passing case after, adjacent counterexample, generated Odin or diagnostic and relevant focused tests |
+| Integration | Compiler and CLI suites, tracked runtime tests, property seed and counts, batch/eval/REPL parity, cold and warm equivalence |
+| Toolchain or language release | Platform-specific [CI](../.github/workflows/ci.yml), [smoke and installer](../.github/workflows/smoke.yml), [nREPL](../.github/workflows/nrepl.yml) and [editor](../.github/workflows/editor-nrepl.yml) coverage, pinned Vev memory/unit/sanitizer runs and HTML consumer checks |
+
+**Performance policy for discussion.** On the same machine and optimization
+level, compare seven paired samples of cold build, warm build, single-file
+edit, REPL submission and affected runtime workloads. Report medians and
+ranges. Investigate a repeatable median slowdown above 10% or additional
+allocations in equivalent work. A small timing difference inside run-to-run
+variation is inconclusive. Require zero new leaks, bad frees or sanitizer
+failures. Compare each consumer's post-teardown memory to its setup contract.
+
+**Rollout.** Keep correctness, toolchain and language changes separately
+reversible. Version cache formats when meaning changes. Maintain a short
+record with revision pair, environment, command, results, remaining gaps
+and decision. Roll back a failing change independently, invalidate affected
+artifacts and repeat its reproducer. For new public syntax, record the
+chosen semantics and examples before removing experimental alternatives.
+
+## Coverage of the design review
+
+Each [review number](design-review-2026-12-25.md) appears once below under
+its primary milestone. Supporting tests travel with the relevant change.
+The table includes decisions to preserve existing behavior.
+
+| Review IDs | Primary owner in this plan |
+|---|---|
+| 1–7, 9 | M1 names, transformations, cache and assertion behavior |
+| 8 | M8 numeric boundary policy |
+| 10, 14–16, 28–31 | M3 ownership, invalidation, foreign and worker contracts, lifetime inspection and transform analysis |
+| 11–13, 17 | M2 typed facts and shared REPL semantics |
+| 18–22, 26–27 | M8 coverage, patterns, recurrence, error propagation, signatures and mutation |
+| 23 | M5 generic constraints and static extension |
+| 24–25 | M4 hygiene and derivation, extended by M7 |
+| 32–35, 37–50 | M9 costs, library performance, tools and builds |
+| 36 | M6 explicit versus automatic fusion |
+| 51–54 | M0 executable behavior, generated pipelines, renaming and cache equivalence |
+| 55–56 | M9 test setup and CI, coordinated with O |
+
+Additional discussion outcomes are included in O (Odin readiness), M3
+(cleanup contract), M5–M6 (protocols and collections), M7 (compile-time
+execution) and M8 (clone and closures).
+
+## Decisions for the first review
+
+1. **First compiler change.** Use the overload leak as the first end-to-end
+   acceptance case. Keep the smaller M1 fixes independent. Compare a
+   protocol adapter and a declaration reader early, before fixing syntax.
+2. **Semantics to settle before releasing fixes.** Confirm the zero-quota
+   iterator rule and diagnostic severity for uncertain ownership. Keep
+   numeric range policy a separate compatibility decision.
+3. **Decisions to defer until evidence exists.** Choose the protocol
+   specialization strategy, compile-time evaluator and closure ABI after
+   the experiments. Review native match syntax before implementation.

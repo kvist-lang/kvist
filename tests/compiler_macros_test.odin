@@ -426,6 +426,7 @@ compile_extended_shipped_test_macro_package :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(output, "t____kvist_test_push_context(t, \"parity\")"), true)
     testing.expect_value(t, strings.contains(output, "defer t____kvist_test_pop_context(t)"), true)
     testing.expect_value(t, strings.contains(output, "t____kvist_test_expect_value(t, 1, 1)"), true)
+    testing.expect(t, !strings.contains(output, "kvist_data_equal"))
     testing.expect_value(t, strings.contains(output, "t____kvist_test_expect(t, !(false), \"\")"), true)
     testing.expect_value(t, strings.contains(output, "t____kvist_test_expect_value(t, (1) + (1), 2)"), true)
     testing.expect_value(t, strings.contains(output, "t____kvist_test_expect_value(t, 2, 2)"), true)

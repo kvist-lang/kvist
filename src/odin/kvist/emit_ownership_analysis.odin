@@ -793,7 +793,7 @@ call_arg_targets_owned_param :: proc(e: ^Emitter, form: CST_Form, arg_index: int
        arg_index <= 0 {
         return false
     }
-    _, proc_decl, ok_proc := resolve_proc_call_decl(e, form.items[0].text)
+    _, proc_decl, ok_proc := resolve_call_with_args(e, form.items[0].text, form.items[1:])
     if !ok_proc || proc_decl == nil || arg_index-1 >= len(proc_decl.params) {
         return false
     }
@@ -835,7 +835,8 @@ call_arg_transfers_owned_result :: proc(e: ^Emitter, form: CST_Form, arg_index: 
     name := map_name(form.items[0].text)
     defer delete(name)
     proc_decl, ok := find_proc_decl(e, name)
-    if ok {
+    if !ok { proc_decl = collection_overload_member(e, name, form.items[1:]) }
+    if proc_decl != nil {
         if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:]); specialized {
             proc_decl = concrete
         }

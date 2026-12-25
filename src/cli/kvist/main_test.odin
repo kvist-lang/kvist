@@ -874,3 +874,43 @@ repl_odin_generation_build_handles_darwin_entrypoint_linking :: proc(
         testing.expect_value(t, command[7], "-out:/tmp/generation.dylib")
     }
 }
+
+@(test)
+repl_reexpands_context_with_macro_file_reads :: proc(t: ^testing.T) {
+    dir, dir_err := os.make_directory_temp("", "kvist-repl-read-file-*", context.allocator)
+    testing.expect_value(t, dir_err == nil, true)
+    if dir_err != nil {
+        return
+    }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    input := fmt.aprintf("%s/context.kvist", dir)
+    defer delete(input)
+    asset := fmt.aprintf("%s/template.txt", dir)
+    defer delete(asset)
+    source := `(package context)
+(defmacro text []
+  (let [value (read-file "template.txt")]
+    (quasiquote (unquote value))))
+(defn answer [] -> string (text))`
+    testing.expect_value(t, os.write_entire_file_from_string(input, source) == nil, true)
+    values := []string{"hello", "world"}
+    for value in values {
+        testing.expect_value(t, os.write_entire_file_from_string(asset, value) == nil, true)
+        read_files := false
+        result, err, ok := kvist.compile_eval_path_with_map(
+            input,
+            "(answer)",
+            repl_generation = true,
+            repl_context_cache_key = input,
+            read_macro_files = &read_files,
+        )
+        defer kvist.compile_error_delete(&err)
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        testing.expect_value(t, ok, true)
+        testing.expect_value(t, read_files, true)
+        testing.expect_value(t, strings.contains(result.output, fmt.tprintf("\"%s\"", value)), true)
+    }
+}

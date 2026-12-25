@@ -158,7 +158,7 @@ repl_proc_is_concrete :: proc(proc_decl: ^Proc_Decl) -> bool {
         // Kvist defaults are expanded by each caller.  The registered native
         // slot still has the complete concrete parameter ABI, so defaults do
         // not make a persistent procedure unsafe to version or replace.
-        if strings.contains(param.ty, "$") {
+        if strings.has_prefix(param.name, "$") || strings.contains(param.ty, "$") {
             return false
         }
     }
@@ -1203,6 +1203,9 @@ debug_local_ownership_text :: proc(local: Param) -> string {
 debug_visible_local_indices :: proc(e: ^Emitter) -> [dynamic]int {
     visible: [dynamic]int
     for i := len(e.local_types)-1; i >= 0; i -= 1 {
+        // Compile-time parameters have no runtime slot to inspect. The $
+        // spelling belongs to a declaration and is invalid in a value read.
+        if strings.has_prefix(e.local_types[i].name, "$") { continue }
         shadowed := false
         for visible_i in visible {
             if e.local_types[visible_i].name == e.local_types[i].name {

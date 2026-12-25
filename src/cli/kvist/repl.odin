@@ -7281,6 +7281,11 @@ repl_latest_generation_dependencies_valid :: proc(
         return false
     }
     latest := &session.compiled_generations[len(session.compiled_generations)-1]
+    // Direct scalar calls bypass the compiler entirely. A generation without
+    // a reusable frontend key (including read-file) must be expanded first.
+    if latest.request_hash == 0 {
+        return false
+    }
     for record in latest.dependency_files {
         if !file_fingerprint_matches_metadata(record) {
             return false
@@ -7436,7 +7441,7 @@ repl_quoted_value_at :: proc(
             continue
         }
         parsed, allocated, parsed_ok :=
-            strconv.unquote_string(value[start:end+1])
+            kvist.unquote_odin_string(value[start:end+1])
         if !parsed_ok {
             return "", start, false
         }
@@ -7773,7 +7778,7 @@ repl_direct_scalar_invocation :: proc(
             if arg.kind != .String {
                 return "", false
             }
-            value, allocated, ok := strconv.unquote_string(arg.text)
+            value, allocated, ok := kvist.unquote_odin_string(arg.text)
             if !ok {
                 return "", false
             }
@@ -9343,6 +9348,7 @@ repl_compile_generation :: proc(
         allow_execution_plan && session != nil && pause_id == "" &&
         !inspect_only && !native_debug_symbols && !capture_debug_values &&
         kvist_repl.incremental_native_backend_supported()
+    read_macro_files := false
     result, compile_err, compiled := kvist.compile_eval_path_with_map(
         input,
         source,
@@ -9365,7 +9371,14 @@ repl_compile_generation :: proc(
         repl_scalar_invokes = session.resident_scalar_invokes[:],
         repl_incremental_program = &incremental_program if
             incremental_program_eligible else nil,
+        read_macro_files = &read_macro_files,
     )
+    if read_macro_files {
+        // Session and submitted forms may read files outside the context
+        // graph. Only reuse native code after re-expanding these forms.
+        frontend_cacheable = false
+        request_hash = 0
+    }
     if timings != nil {
         timings.frontend_ns =
             time.duration_nanoseconds(time.tick_since(frontend_start))
@@ -9587,7 +9600,7 @@ repl_compile_generation :: proc(
     defer delete(result_abi)
     if session != nil && len(session.generations) > 0 &&
        !inspect_only && pause_id == "" && !native_debug_symbols &&
-       !capture_debug_values {
+       !capture_debug_values && !read_macro_files {
         thin_source = repl_thin_generation_source(
             generation_source,
             &result.source_map,

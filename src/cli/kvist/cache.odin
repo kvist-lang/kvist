@@ -89,31 +89,34 @@ compile_cache_disabled :: proc() -> bool {
     return value != "" && value != "0" && value != "false"
 }
 
-explain_compile_cache :: proc(input, key, output_path, status: string) {
+explain_compile_cache :: proc(
+    input, key, output_path, status: string,
+    manifest: Dependency_Fingerprint_Manifest,
+) {
     if !explain_cache_enabled {
         return
     }
     fmt.eprintf("cache: %s\n  key: %s\n  entry: %s\n  input: %s\n", status, key, output_path, input)
-    dependencies, _, dependencies_ok := kvist.source_dependency_paths(input)
-    if dependencies_ok {
-        defer kvist.delete_string_slice(&dependencies)
-        fmt.eprintln("  inputs:")
-        for dependency in dependencies {
-            fmt.eprintln("    ", dependency)
-        }
+    fmt.eprintln("  inputs:")
+    for file in manifest.files {
+        fmt.eprintln("    ", file.path)
+    }
+    for file in manifest.macro_files {
+        fmt.eprintln("    ", file.path, "(read-file)")
     }
 }
 
-compile_cache_key :: proc(input: string) -> (key: string, ok: bool) {
-    return cached_compile_cache_key(input)
-}
+compile_cache_key :: cached_compile_cache_key
 
-compile_path_for_command :: proc(input: string) -> (result: kvist.Emit_Result, err: kvist.Compile_Error, ok: bool) {
+compile_path_for_command :: proc(
+    input: string,
+    macro_files: ^[dynamic]kvist.Macro_File_Dependency = nil,
+) -> (result: kvist.Emit_Result, err: kvist.Compile_Error, ok: bool) {
     if !timing_started {
-        return kvist.compile_path_with_map(input)
+        return kvist.compile_path_with_map(input, macro_files = macro_files)
     }
     start := time.tick_now()
-    result, err, ok = kvist.compile_path_with_map(input, &timing_compile_profile)
+    result, err, ok = kvist.compile_path_with_map(input, &timing_compile_profile, macro_files)
     timing_report.frontend_ms += duration_ms(start)
     return
 }
@@ -159,7 +162,10 @@ package_frontend_cache_dir :: proc() -> string {
     return dir
 }
 
-compile_package_path_for_command :: proc(input: string) -> (result: kvist.Package_Emit_Result, err: kvist.Compile_Error, ok: bool) {
+compile_package_path_for_command :: proc(
+    input: string,
+    macro_files: ^[dynamic]kvist.Macro_File_Dependency = nil,
+) -> (result: kvist.Package_Emit_Result, err: kvist.Compile_Error, ok: bool) {
     artifact_cache_dir := ""
     if !compile_cache_disabled() {
         artifact_cache_dir = package_frontend_cache_dir()
@@ -171,6 +177,7 @@ compile_package_path_for_command :: proc(input: string) -> (result: kvist.Packag
         result, err, ok = kvist.compile_path_with_package_artifacts(
             input,
             cache_dir = artifact_cache_dir,
+            macro_files = macro_files,
         )
     } else {
         start := time.tick_now()
@@ -178,6 +185,7 @@ compile_package_path_for_command :: proc(input: string) -> (result: kvist.Packag
             input,
             &timing_compile_profile,
             artifact_cache_dir,
+            macro_files,
         )
         timing_report.frontend_ms += duration_ms(start)
         timing_report.packages_reused += result.packages_reused
@@ -291,7 +299,9 @@ compile_path_with_execution_cache :: proc(input: string) -> (result: kvist.Emit_
         }
         return compile_path_for_command(input)
     }
-    key, key_ok := compile_cache_key(input)
+    manifest: Dependency_Fingerprint_Manifest
+    defer delete_dependency_fingerprint_manifest(&manifest)
+    key, key_ok := compile_cache_key(input, &manifest)
     if !key_ok {
         timing_report.cache_status = "bypassed"
         if explain_cache_enabled {
@@ -319,7 +329,7 @@ compile_path_with_execution_cache :: proc(input: string) -> (result: kvist.Emit_
                     timing_report.cache_io_ms += duration_ms(cache_io_start)
                     timing_report.cache_status = "hit"
                 }
-                explain_compile_cache(input, key, cache_path, "hit")
+                explain_compile_cache(input, key, cache_path, "hit", manifest)
                 return kvist.Emit_Result{
                     output = string(cached),
                     source_map = metadata.source_map,
@@ -346,11 +356,19 @@ compile_path_with_execution_cache :: proc(input: string) -> (result: kvist.Emit_
     } else if os.exists(cache_path) && os.exists(metadata_path) {
         reason = "miss: cached metadata invalid"
     }
-    explain_compile_cache(input, key, cache_path, reason)
-    result, err, ok = compile_path_for_command(input)
+    kvist.delete_macro_file_reads(&manifest.macro_files)
+    result, err, ok = compile_path_for_command(input, &manifest.macro_files)
     if ok {
         publish_start := timing_phase_start()
-        publish_compile_cache_result(cache_path, metadata_path, result)
+        final_key := expanded_compile_cache_key(manifest)
+        defer delete(final_key)
+        output, metadata, paths_ok := compile_cache_paths(final_key)
+        if paths_ok {
+            defer delete(output)
+            defer delete(metadata)
+            explain_compile_cache(input, final_key, output, reason, manifest)
+            publish_compile_cache_result(output, metadata, result)
+        }
         if timing_started {
             timing_report.cache_publish_ms += duration_ms(publish_start)
         }
@@ -768,7 +786,9 @@ compile_package_path_with_execution_cache :: proc(input: string) -> (result: kvi
         timing_report.cache_status = "disabled"
         return compile_package_path_for_command(input)
     }
-    key, key_ok := compile_cache_key(input)
+    manifest: Dependency_Fingerprint_Manifest
+    defer delete_dependency_fingerprint_manifest(&manifest)
+    key, key_ok := compile_cache_key(input, &manifest)
     if !key_ok {
         timing_report.cache_status = "bypassed"
         return compile_package_path_for_command(input)
@@ -794,7 +814,7 @@ compile_package_path_with_execution_cache :: proc(input: string) -> (result: kvi
                 timing_report.cache_status = "hit"
                 timing_report.packages_reused += result.packages_reused
             }
-            explain_compile_cache(input, key, cache_path, "hit: generated package graph")
+            explain_compile_cache(input, key, cache_path, "hit: generated package graph", manifest)
             set_deferred_package_maps_path(cache_path)
             return result, {}, true
         }
@@ -803,11 +823,18 @@ compile_package_path_with_execution_cache :: proc(input: string) -> (result: kvi
         timing_report.cache_io_ms += duration_ms(cache_start)
         timing_report.cache_status = "miss"
     }
-    explain_compile_cache(input, key, cache_path, "miss: generated package graph absent")
-    result, err, ok = compile_package_path_for_command(input)
+    kvist.delete_macro_file_reads(&manifest.macro_files)
+    result, err, ok = compile_package_path_for_command(input, &manifest.macro_files)
     if ok {
         publish_start := timing_phase_start()
-        publish_package_compile_cache_result(cache_path, result)
+        final_key := expanded_compile_cache_key(manifest)
+        defer delete(final_key)
+        output, output_ok := package_compile_cache_path(final_key)
+        if output_ok {
+            defer delete(output)
+            explain_compile_cache(input, final_key, output, "miss: generated package graph absent", manifest)
+            publish_package_compile_cache_result(output, result)
+        }
         if timing_started {
             timing_report.cache_publish_ms += duration_ms(publish_start)
         }

@@ -507,6 +507,7 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
         if read_err != nil {
             return Macro_Value{}, Compile_Error{message = fmt.tprintf("compile-time read-file could not read file: %s", path), span = form.items[1].span}, false
         }
+        record_macro_file_read(path, data)
         text := strings.clone(string(data))
         delete(data)
         return macro_owned_string_value(text), Compile_Error{}, true

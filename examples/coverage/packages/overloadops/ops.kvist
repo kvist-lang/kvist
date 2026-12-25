@@ -1,0 +1,11 @@
+(package overloadops)
+(import arr "kvist:arr")
+(import data "kvist:data")
+
+(defn map-slice [f: (fn [x: $T] -> $U) xs: []T] -> [dynamic]U
+  (arr.map f xs))
+
+(defn map-data [f: (fn [x: Data] -> Data) xs: Data] -> Data
+  (data.map f xs))
+
+(def map (overload map-slice map-data))

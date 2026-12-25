@@ -291,6 +291,11 @@ For example, `route-add`, `active?`, and `push!` become `route_add`,
 `active_p`, and `push_bang`. This usually matters only when reading generated
 code or calling Kvist declarations from Odin.
 
+UTF-8 letters retain their original bytes. Both `user-id` and `user_id` map
+to `user_id`. In a function, Kvist diagnoses distinct spellings that collide
+across visible parameters, simple `let` bindings and simple `for` bindings.
+Separate scopes may reuse the same Odin spelling.
+
 ### Imports And Exports
 
 Imports are uniform:
@@ -1212,6 +1217,14 @@ render :: proc{render_int, render_user}
 Overload members are written with normal Kvist names. Resolution happens at
 each specialized call site. If no overload matches, the generated program
 reports the supported overloads.
+
+A known positional argument can distinguish a `Data` overload from a native
+array or slice overload. Kvist uses that declaration to infer the result,
+specialize captured callbacks and select cleanup. An untyped collection
+literal alone cannot disambiguate the call. Odin still checks the full
+signature. See the [two implementations](../examples/coverage/packages/overloadops/ops.kvist)
+and the [calls to `ops.map`](../examples/coverage/packages/ownership-overload-tests.kvist).
+The package prefix avoids emitting `map` as a standalone Odin identifier.
 
 Anonymous functions use `fn`:
 

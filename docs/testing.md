@@ -56,6 +56,18 @@ Equality forms of shape `(= actual expected)` use value-aware reporting when
 possible, so failures can show both sides. Ordinary boolean expressions are
 checked as true or false.
 
+Two `Data` operands use structural equality with or without a message. Each
+operand is evaluated once. Bind collection literals as `Data` before comparing
+them so that the compiler knows their type and manages their lifetime.
+
+```clojure
+(t.deftest same-map
+  (let [actual: Data {:n 1}
+        expected: Data {:n 1}]
+    (t.is (= actual expected))
+    (t.is (= actual expected) "same contents")))
+```
+
 ## Context
 
 Use `t.testing` to add a message around a group of assertions:
@@ -603,7 +615,7 @@ KVO004. Run only these fast frontend checks with:
 ```
 
 Property suites are intentionally run locally rather than in CI. The
-deterministic CI suite executes four ownership runtime suites with
+deterministic CI suite runs the following runtime suites with
 `--track-memory --ownership-audit`:
 
 - `ownership-transfer-tests.kvist`: native ownership, control flow and managed callbacks.
@@ -613,6 +625,12 @@ deterministic CI suite executes four ownership runtime suites with
   captured callbacks and decoding.
 - `ownership-data-edge-tests.kvist`: keyword/default/type arguments, short-circuit
   conditions, loop iterations, early returns and partial decoding failures.
+- `ownership-overload-tests.kvist` checks native and Data results, argument
+  capture, local name precedence and a qualified call into a separate package.
+- `ownership-range-tests.kvist` checks materialization, aliasing, explicit
+  cleanup and return from a wrapper.
+- `transform-exit-tests.kvist` checks logical exits, pull counts, iterator
+  disposal, output capacity and loop variable capture.
 
 These files are in `examples/coverage/packages`. Memory tracking requires every
 test to finish with no outstanding allocations and no invalid frees. CI runs

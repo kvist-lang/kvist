@@ -1424,6 +1424,82 @@ cli_test_command_runs_filtered_kvist_tests :: proc(t: ^testing.T) {
 }
 
 @(test)
+cli_test_command_compares_data_once :: proc(t: ^testing.T) {
+    dir, dir_err := os.make_directory_temp("", "kvist-assertions-*", context.allocator)
+    testing.expect_value(t, dir_err == nil, true)
+    if dir_err != nil do return
+    defer delete(dir)
+    defer os.remove_all(dir)
+
+    path, join_err := os.join_path({dir, "tests.kvist"}, context.allocator)
+    testing.expect_value(t, join_err == nil, true)
+    if join_err != nil do return
+    defer delete(path)
+
+    source := `(package tests)
+(import t "kvist:test")
+
+(defn counted [calls: ^int n: int] -> Data
+  (inc! calls^)
+  {:n n})
+
+(t.deftest passing
+  (let [left 0 right 0 a: Data {:n 1} b: Data {:n 1}]
+    (t.is (= a b))
+    (t.is (= a b) "equal maps")
+    (t.is (= (counted &left 1) (counted &right 1)))
+    (t.is (= left 1))
+    (t.is (= right 1))
+    (t.is (= (counted &left 1) (counted &right 1)) "equal calls")
+    (t.is (= left 2))
+    (t.is (= right 2))))
+
+(t.deftest failing
+  (let [left 0 right 0]
+    (t.testing "maps"
+      (t.is (= (counted &left 1) (counted &right 2)))
+      (t.is (= (counted &left 1) (counted &right 2)) "different maps"))
+    (t.is (= left 2) "left evaluated wrong number of times")
+    (t.is (= right 2) "right evaluated wrong number of times")
+    (t.is (= 1 2))))`
+    write_err := os.write_entire_file_from_string(path, source)
+    testing.expect_value(t, write_err == nil, true)
+    if write_err != nil do return
+
+    root := compiler_test_repo_root()
+    binary, built := build_test_kvist_binary(t, root, dir)
+    if !built do return
+    defer delete(binary)
+
+    names := [?]string{"passing", "failing"}
+    for name in names {
+        state, stdout, stderr, err := os.process_exec(
+            os.Process_Desc{
+                command = {binary, "test", path, "--names", name, "--track-memory"},
+                working_dir = root,
+            },
+            context.allocator,
+        )
+        defer delete(stdout)
+        defer delete(stderr)
+        testing.expect_value(t, err == nil, true)
+        if err != nil do return
+        testing.expect(t, state.exited)
+        if name == "passing" {
+            testing.expect_value(t, state.exit_code, 0)
+            continue
+        }
+        testing.expect_value(t, state.exit_code, 1)
+        log := fmt.tprintf("%s%s", string(stdout), string(stderr))
+        testing.expect(t, strings.contains(log, "maps: expected "))
+        testing.expect(t, strings.contains(log, "maps: different maps"))
+        testing.expect(t, strings.contains(log, "expected 1 to be 2, got 1"))
+        testing.expect(t, !strings.contains(log, "evaluated wrong number of times"))
+        testing.expect(t, !strings.contains(log, "Memory failure"))
+    }
+}
+
+@(test)
 cli_test_command_reports_testing_context :: proc(t: ^testing.T) {
     dir, dir_err := os.make_directory_temp("", "kvist-test-*", context.allocator)
     testing.expect_value(t, dir_err == nil, true)

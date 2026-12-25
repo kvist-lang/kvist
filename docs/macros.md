@@ -205,17 +205,34 @@ Errors raised while expanding macros include the macro expansion context.
 
 ## Compile-Time Files
 
-`kvist.read-file` is available to macros and resolves relative paths against the
-source file being compiled:
+Use the unqualified `read-file` helper in macros. Relative paths start in the
+directory of the entry file being compiled, including when the macro is
+imported from another package.
 
 ```clojure
 (defmacro def-template []
-  (let [text (kvist.read-file "template.html")]
+  (let [text (read-file "template.html")]
     `(def template: string ~text)))
 ```
 
 Use this for small source assets or generated constants. Runtime file work
 belongs in ordinary Kvist code such as `io.read`.
+
+Kvist records each path and a hash of the bytes read during expansion.
+Before a cache hit, it checks the contents again, even when file size and
+timestamp match.
+A changed file triggers expansion again, and a missing file reports the
+ordinary `read-file` error. A macro may read one file to choose another.
+Only the files read by the latest successful expansion remain dependencies.
+Use `kvist run main.kvist --explain-cache` to see the paths marked
+`(read-file)` and which file invalidated a cached build. A symbolic link to
+the entry file can change the base directory, so Kvist skips the graph cache
+for that entry.
+
+Generated package artifacts share the graph's macro inputs. When a REPL
+context or expression reads files, Kvist expands it again and uses the
+native execution path. Use the default execution mode or `--execution native`
+for these evaluations. Resident-only execution cannot refresh these inputs.
 
 ## Hygiene
 

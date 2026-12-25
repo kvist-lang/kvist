@@ -18,3 +18,11 @@
 - [parallel.md](parallel.md) - thread-backed parallel helpers
 - [tooling.md](tooling.md) - CLI and editor tooling
 - [Emacs guide](../emacs/README.md) - editor integration with the REPL
+
+## Design discussions
+
+- [First implementation results](implementation-results-2026-12-25.md) — compiler fixes, verification and remaining decisions.
+- [Odin compatibility trial](odin-compatibility-2026-12-25.md) — August, September and December on macOS arm64.
+
+- [Implementation plan](implementation-plan.md) — dependencies, experiments, acceptance tests and rollout.
+- [Language and compiler review, 25 December 2026](design-review-2026-12-25.md) — 56 proposals, reproductions, priorities and Odin 1.0 readiness.

@@ -729,12 +729,21 @@ compile_path :: proc(path: string) -> (output: string, err: Compile_Error, ok: b
     return result.output, {}, true
 }
 
-compile_path_with_map :: proc(path: string, profile: ^Compile_Profile = nil) -> (result: Emit_Result, err: Compile_Error, ok: bool) {
+compile_path_with_map :: proc(
+    path: string,
+    profile: ^Compile_Profile = nil,
+    macro_files: ^[dynamic]Macro_File_Dependency = nil,
+) -> (result: Emit_Result, err: Compile_Error, ok: bool) {
     result_allocator := context.allocator
     old_allocator := result_allocator
     temp_scope := runtime.default_temp_allocator_temp_begin()
     defer runtime.default_temp_allocator_temp_end(temp_scope)
     context.allocator = context.temp_allocator
+
+    reads: [dynamic]Macro_File_Dependency
+    previous_reads := macro_file_reads
+    macro_file_reads = &reads
+    defer macro_file_reads = previous_reads
 
     program, err_program, ok_program := load_path_program(path, profile)
     if !ok_program {
@@ -748,6 +757,7 @@ compile_path_with_map :: proc(path: string, profile: ^Compile_Profile = nil) -> 
     if !ok_compile {
         return result, err_compile, false
     }
+    copy_macro_file_reads(macro_files, reads[:])
     return result, {}, true
 }
 
@@ -755,12 +765,18 @@ compile_path_with_package_artifacts :: proc(
     path: string,
     profile: ^Compile_Profile = nil,
     cache_dir := "",
+    macro_files: ^[dynamic]Macro_File_Dependency = nil,
 ) -> (result: Package_Emit_Result, err: Compile_Error, ok: bool) {
     result_allocator := context.allocator
     old_allocator := result_allocator
     temp_scope := runtime.default_temp_allocator_temp_begin()
     defer runtime.default_temp_allocator_temp_end(temp_scope)
     context.allocator = context.temp_allocator
+
+    reads: [dynamic]Macro_File_Dependency
+    previous_reads := macro_file_reads
+    macro_file_reads = &reads
+    defer macro_file_reads = previous_reads
     defer context.allocator = old_allocator
 
     program, err_program, ok_program := load_path_program(path, profile)
@@ -783,12 +799,14 @@ compile_path_with_package_artifacts :: proc(
         path,
         profile,
         cache_dir,
+        reads[:],
     )
     if !ok_emit {
         return result, clone_compile_error(err_emit, result_allocator), false
     }
 
     context.allocator = result_allocator
+    copy_macro_file_reads(macro_files, reads[:])
     result.packages_reused = temp_result.packages_reused
     result.packages_emitted = temp_result.packages_emitted
     result.root.output = strings.clone(temp_result.root.output, result_allocator)
@@ -975,12 +993,21 @@ compile_eval_path_with_map :: proc(
     repl_stale_proc_names: []string = nil,
     repl_scalar_invokes: []Repl_Scalar_Invoke_Metadata = nil,
     repl_incremental_program: ^Repl_Incremental_Program = nil,
+    read_macro_files: ^bool = nil,
 ) -> (result: Emit_Result, err: Compile_Error, ok: bool) {
     result_allocator := context.allocator
     old_allocator := result_allocator
     temp_scope := runtime.default_temp_allocator_temp_begin()
     defer runtime.default_temp_allocator_temp_end(temp_scope)
     context.allocator = context.temp_allocator
+
+    reads: [dynamic]Macro_File_Dependency
+    previous_reads := macro_file_reads
+    macro_file_reads = &reads
+    defer macro_file_reads = previous_reads
+    defer if read_macro_files != nil {
+        read_macro_files^ = len(reads) != 0
+    }
 
     eval_form: CST_Form
     repl_batch: Repl_Batch
@@ -1074,12 +1101,15 @@ compile_eval_path_with_map :: proc(
                 rewrite_repl_stream_output_form(&top.form)
             }
         }
-        repl_context_expansion_cache_store(
-            context_cache_key,
-            expanded_forms[:],
-            macros[:],
-            aliases,
-        )
+        // An unchanged REPL context key does not imply unchanged macro input.
+        if len(reads) == 0 {
+            repl_context_expansion_cache_store(
+                context_cache_key,
+                expanded_forms[:],
+                macros[:],
+                aliases,
+            )
+        }
     }
     context_form_count := len(expanded_forms)
     alias_names := alias_prefix_names(aliases)
@@ -1285,7 +1315,7 @@ compile_eval_path_with_map :: proc(
             append(&all_repl_var_names, name)
         }
     }
-    if repl_execution_plan != nil && repl_generation &&
+    if repl_execution_plan != nil && repl_generation && len(reads) == 0 &&
        repl_batch.has_runtime && len(repl_batch.definitions) == 0 {
         semantic_plan, planned := repl_build_semantic_execution_plan(
             program,
@@ -1340,7 +1370,7 @@ compile_eval_path_with_map :: proc(
         repl_inspection_page_limit,
         repl_debug_capture_values,
     )
-    if !ok || repl_incremental_program == nil || !repl_generation ||
+    if !ok || repl_incremental_program == nil || !repl_generation || len(reads) != 0 ||
        repl_batch.has_runtime || len(repl_batch.definitions) == 0 {
         return
     }

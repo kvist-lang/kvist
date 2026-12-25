@@ -19,7 +19,7 @@ IR_Package_Group :: struct {
     cache_hit:   bool,
 }
 
-PACKAGE_ARTIFACT_CACHE_VERSION :: 6
+PACKAGE_ARTIFACT_CACHE_VERSION :: 7
 
 Cached_IR_Package_Group :: struct {
     version: int,
@@ -806,6 +806,7 @@ emit_ir_program_with_package_artifacts :: proc(
     root_path: string,
     profile: ^Compile_Profile = nil,
     cache_dir := "",
+    macro_files: []Macro_File_Dependency = nil,
 ) -> (result: Package_Emit_Result, err: Compile_Error, ok: bool) {
     err_prepare, ok_prepare := prepare_ir_decls_for_emission(program.decls[:], profile)
     if !ok_prepare {
@@ -855,6 +856,12 @@ emit_ir_program_with_package_artifacts :: proc(
     }
     for &group, idx in groups {
         source_hash, hash_ok := package_group_source_hash(group)
+        // Imported macros can change procedure bodies without changing the
+        // declared interface. Conservatively cover the entire expansion.
+        for file in macro_files {
+            source_hash = package_artifact_hash_text(source_hash, file.path)
+            source_hash = package_artifact_hash_text(source_hash, fmt.tprintf("%016x", file.content_hash))
+        }
         group.source_hash = source_hash
         previous_dependencies: []string
         if previous_manifest_ok {

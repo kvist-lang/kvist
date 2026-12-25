@@ -1167,6 +1167,7 @@ parse_let_bindings :: proc(form: CST_Form) -> (bindings: [dynamic]Binding, err: 
                 name := discard_mapped_name(typed_source_name)
                 append(&bindings, Binding{
                     name               = name,
+                    target             = target,
                     is_typed           = true,
                     ty                 = type_text,
                     deferred_delete    = deferred_delete,
@@ -1203,6 +1204,7 @@ parse_let_bindings :: proc(form: CST_Form) -> (bindings: [dynamic]Binding, err: 
                 name := discard_mapped_name(target.text)
                 append(&bindings, Binding{
                     name               = name,
+                    target             = target,
                     deferred_delete    = deferred_delete,
                     defer_with_cleanup = defer_with_cleanup,
                     cleanup            = cleanup,

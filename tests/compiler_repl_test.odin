@@ -14,6 +14,24 @@ import kvist_repl "../src/odin/kvist_repl"
 import repl_program "../src/odin/kvist_repl_program"
 import olive_reload "../src/odin/olive_reload"
 
+@(test)
+repl_unquote_odin_string :: proc(t: ^testing.T) {
+    plain, plain_owned, plain_ok := kvist.unquote_odin_string(`"blå"`)
+    testing.expect(t, plain_ok)
+    testing.expect_value(t, plain, "blå")
+    testing.expect(t, !plain_owned)
+    if plain_owned do delete(plain)
+
+    escaped, escaped_owned, escaped_ok := kvist.unquote_odin_string(`"a\nb"`)
+    testing.expect(t, escaped_ok)
+    testing.expect_value(t, escaped, "a\nb")
+    testing.expect(t, escaped_owned)
+    if escaped_owned do delete(escaped)
+
+    _, _, invalid_ok := kvist.unquote_odin_string(`"\q"`)
+    testing.expect(t, !invalid_ok)
+}
+
 Console_Test_Client :: struct {
     endpoint: string,
     request:  olive_reload.Console_Request,
@@ -9671,4 +9689,46 @@ cli_repl_attach_proxies_olive_capabilities :: proc(t: ^testing.T) {
     testing.expect_value(t, calls, 1)
     testing.expect_value(t, replacement_started, true)
     testing.expect_value(t, host.console_reload_requested, false)
+}
+
+@(test)
+compile_repl_omits_compile_time_parameters_from_runtime_locals :: proc(t: ^testing.T) {
+    result, err, ok := kvist.compile_eval_path_with_map(
+        "examples/collections/higher-order.kvist",
+        `(defn apply-static [$f: (fn [arg: int] -> int), x: int] -> int
+           (do (kvist-intrinsic-breakpoint) (f x)))`,
+        repl_generation = true,
+    )
+    testing.expect(t, ok)
+    if !ok { testing.expect_value(t, err.message, ""); return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect(t, strings.contains(result.output, `fmt.aprintf("%#v", x)`))
+    testing.expect(t, !strings.contains(result.output, `fmt.aprintf("%#v", $f)`))
+    testing.expect(t, !strings.contains(result.output, "kvist_repl_dispatch_apply_static"))
+}
+
+@(test)
+compile_repl_nested_proc_only_inspects_bound_locals :: proc(t: ^testing.T) {
+    result, err, ok := kvist.compile_eval_path_with_map(
+        "examples/collections/higher-order.kvist",
+        `(defn nested [x: int, outer: int] -> bool
+           (not (let [inner x] (= inner 42))))`,
+        repl_generation = true,
+    )
+    testing.expect(t, ok)
+    if !ok { testing.expect_value(t, err.message, ""); return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    start := strings.index(result.output, "return !((proc(x: int)")
+    testing.expect(t, start >= 0)
+    if start < 0 { return }
+    body := result.output[start:]
+    binding := strings.index(body, "inner := x")
+    testing.expect(t, binding >= 0)
+    if binding < 0 { return }
+    testing.expect(t, !strings.contains(body[:binding], `fmt.aprintf("%#v", outer)`))
+    testing.expect(t, strings.index(body, `fmt.aprintf("%#v", inner)`) > binding)
 }
