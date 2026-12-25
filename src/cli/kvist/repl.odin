@@ -7281,6 +7281,11 @@ repl_latest_generation_dependencies_valid :: proc(
         return false
     }
     latest := &session.compiled_generations[len(session.compiled_generations)-1]
+    // Direct scalar calls bypass the compiler entirely. A generation without
+    // a reusable frontend key (including read-file) must be expanded first.
+    if latest.request_hash == 0 {
+        return false
+    }
     for record in latest.dependency_files {
         if !file_fingerprint_matches_metadata(record) {
             return false
@@ -9595,7 +9600,7 @@ repl_compile_generation :: proc(
     defer delete(result_abi)
     if session != nil && len(session.generations) > 0 &&
        !inspect_only && pause_id == "" && !native_debug_symbols &&
-       !capture_debug_values {
+       !capture_debug_values && !read_macro_files {
         thin_source = repl_thin_generation_source(
             generation_source,
             &result.source_map,

@@ -88,3 +88,40 @@ if ./kvist frontend-check "$work/alias/main.kvist" 2>"$work/log"; then
     exit 1
 fi
 grep -Fq '/alias/template.html' "$work/log"
+
+# A direct scalar call can bypass both the frontend and the native cache.
+# Use one live session, and change a macro inside the called procedure.
+cat > "$work/local/main.kvist" <<'KVIST'
+(package main)
+(defmacro text []
+  (let [value (read-file "template.html")]
+    (quasiquote (unquote value))))
+(defn answer [] -> string (text))
+KVIST
+python3 - "$work/local" <<'PY'
+import json
+from pathlib import Path
+import subprocess
+import sys
+
+root = Path(sys.argv[1])
+command = ["./kvist", "repl", root / "main.kvist", "--protocol", "jsonl"]
+with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as repl:
+    for value in ("alpha", "bravo"):
+        (root / "template.html").write_text(value)
+        request = {"id": value, "op": "eval", "source": "(answer)"}
+        print(json.dumps(request), file=repl.stdin, flush=True)
+        output = ""
+        for line in repl.stdout:
+            event = json.loads(line)
+            if event["id"] != value:
+                continue
+            if event["kind"] == "output":
+                output += event["text"]
+            if event["kind"] == "complete":
+                if not event["success"] or output.strip() != value:
+                    raise SystemExit(f"expected {value}, got {output!r}, {event}")
+                break
+        else:
+            raise SystemExit("REPL exited before completing the request")
+PY

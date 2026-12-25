@@ -229,9 +229,10 @@ Use `kvist run main.kvist --explain-cache` to see the paths marked
 the entry file can change the base directory, so Kvist skips the graph cache
 for that entry.
 
-Generated package artifacts share the graph's macro inputs. In the REPL,
-contexts and expressions that read files are expanded again before native
-code can be reused.
+Generated package artifacts share the graph's macro inputs. When a REPL
+context or expression reads files, Kvist expands it again and uses the
+native execution path. Use the default execution mode or `--execution native`
+for these evaluations. Resident-only execution cannot refresh these inputs.
 
 ## Hygiene
 
