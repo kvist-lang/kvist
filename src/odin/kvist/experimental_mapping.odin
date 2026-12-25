@@ -64,7 +64,14 @@ mapping_implementation :: proc(e: ^Emitter, operation, ty: string, span: Span) -
 // Direct calls and forwarded calls must select the same member. Only a
 // generic slice accepts an entire family. Other receivers match exactly.
 operation_member_for_type :: proc(e: ^Emitter, group: ^Const_Decl, ty: string) -> (^Proc_Decl, bool) {
-    for member in group.operation.members {
+    if member := operation_binding_for_type(e, group, ty); member != nil {
+        if impl, ok := find_proc_decl(e, member.name); ok { return impl, member.external }
+    }
+    return nil, false
+}
+
+operation_binding_for_type :: proc(e: ^Emitter, group: ^Const_Decl, ty: string) -> ^Operation_Member {
+    for &member in group.operation.members {
         if member.receiver == "[]" {
             if collection_shape(e, ty) != .Array { continue }
             // Value operations use a separate family for fixed arrays to
@@ -73,9 +80,9 @@ operation_member_for_type :: proc(e: ^Emitter, group: ^Const_Decl, ty: string) -
         } else if member.receiver == "[$N]" {
             if !type_text_is_fixed_array(ty) { continue }
         } else if !callback_type_texts_equivalent(e, member.receiver, ty) { continue }
-        if impl, ok := find_proc_decl(e, member.name); ok { return impl, member.external }
+        return &member
     }
-    return nil, false
+    return nil
 }
 
 // A qualified Odin overload is not a constant argument for $f. Supply
@@ -88,6 +95,24 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
     call := form
     call.items = nil
     append(&call.items, ..form.items[:])
+    if item := callee.protocol_item; item != nil {
+        ty, known := obvious_form_type(e, args[item.index])
+        if !known {
+            return {}, Compile_Error{message = fmt.tprintf("cannot infer receiver type for %s", extension_display_name(item.protocol)), span = args[item.index].span}
+        }
+        element, valid := protocol_item_type(e, item, ty)
+        if !valid {
+            return {}, Compile_Error{message = fmt.tprintf("expected %s receiver, got %s", extension_display_name(item.protocol), extension_display_name(ty)), span = args[item.index].span}
+        }
+        for p, idx in callee.params {
+            if !type_text_is_proc(p.ty) { continue }
+            mapping, err := protocol_item_callback(e, item, element, p.ty, args[idx], true)
+            if err.message != "" { return {}, err }
+            if mapping.member != "" {
+                if _, local := lookup_local_type(e, mapping.member); !local { call.items[idx+1].text = mapping.member }
+            }
+        }
+    }
     for req in callee.mapping_requirements {
         mapping, err := forwarded_mapping(e, callee, args, req, form.span)
         if err.message != "" { return {}, err }
@@ -190,6 +215,12 @@ mapping_callback_for_type :: proc(
         }
     }
 
+    return resolve_mapping_callback(e, callback, collection, inputs[:], output, validate_result)
+}
+
+resolve_mapping_callback :: proc(
+    e: ^Emitter, callback: CST_Form, collection: string, inputs: []string, output: string, validate_result: bool,
+) -> (Mapping_Callback, Compile_Error) {
     name := map_name(callback.text)
     _, field := field_from_selector(callback)
     group, overloaded := find_overload_decl(e, name)
@@ -225,12 +256,12 @@ mapping_callback_for_type :: proc(
 
     display := strings.builder_make()
     defer strings.builder_destroy(&display)
-    if last > 0 { strings.write_byte(&display, '(') }
+    if len(inputs) > 1 { strings.write_byte(&display, '(') }
     for input, i in inputs {
         if i > 0 { strings.write_string(&display, ", ") }
         strings.write_string(&display, extension_display_name(input))
     }
-    if last > 0 { strings.write_byte(&display, ')') }
+    if len(inputs) > 1 { strings.write_byte(&display, ')') }
     selected: ^Proc_Decl
     members: for member in group.overload_members {
         candidate, known := find_proc_decl(e, member)

@@ -122,7 +122,15 @@ collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics
                     require_mapping(caller, generics, name, ty, callback)
                 }
             }
-            if callee, found := find_proc_decl(e, name); found {
+            // A generic caller cannot choose the concrete overload yet.
+            // Forward its receiver requirement until the type is known.
+            callee, found := find_proc_decl(e, name)
+            if !found {
+                if group, ok := find_overload_decl(e, name); ok && group.derived_overload != nil {
+                    callee, found = find_proc_decl(e, group.derived_overload.generic)
+                }
+            }
+            if found {
                 for r in callee.mapping_requirements {
                     if ty, known := extension_actual_type(e, callee, args, r.receiver); known {
                         callback: CST_Form

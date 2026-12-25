@@ -316,8 +316,8 @@ while comparing the cost of implementing a new collection in Kvist.
 | P3 | [Reducible](../experiments/static-extensions/README.md#early-termination-through-reducible) now supports count-if, every?, some? and collect from one typed step. Tests cover managed accumulators, array results containing Data and invalid step signatures. |
 | P4 | Inline reducers use `reduced` across package boundaries. The source stops before its next pull and retains the final accumulator. Predicates and mappers can capture locals through nested and forwarded callbacks. Investigate named short-circuiting reducers. |
 | P5 | [Protocol sources](../experiments/static-extensions/README.md#using-a-protocol-source-in-a-transform) feed for, into, arr.into! and transduce directly through an optional defiter. Zero demand opens and closes once without pulling. Compare this interface with a push-only reduction for sources that cannot expose a cursor. |
-| P6 | Write generic algorithms as ordinary Kvist, measuring generated code and allocations against the qualified library calls. |
-| P7 | Choose public protocol and extension syntax after testing independent libraries. Keep explicit function signatures. |
+| P6 | [Five derived algorithms](../experiments/static-extensions/README.md#five-algorithms-from-reducible) now work in Kvist. The [allocation comparison](implementation-results-2026-12-25.md#derived-collection-algorithms) shows the cost of growth versus reserving for every input. Test a bounded initial capacity before changing either policy. |
+| P7 | Review the provisional `(ops.Reducible $C $T)` signature, concrete overload precedence and explicit adoption with an independent adapter. Keep explicit function signatures. |
 | P8 | Migrate standard library operations incrementally, keeping qualified APIs compatible. |
 
 Keep traversal eager. A short-circuiting consumer must stop the source

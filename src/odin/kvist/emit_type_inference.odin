@@ -264,6 +264,9 @@ proc_decl_generic_candidates :: proc(proc_decl: ^Proc_Decl) -> (values: [dynamic
             append_unique_text(&values, param.name[1:])
         }
     }
+    when EXPERIMENTAL_EXTENSIONS {
+        if proc_decl.protocol_item != nil { append_unique_text(&values, proc_decl.protocol_item.name) }
+    }
     #partial switch proc_decl.returns.kind {
     case .Single:
         append_proc_generic_candidates(&values, proc_decl.returns.single_ty)
@@ -441,6 +444,16 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
     if !found || first_keyword_arg_tail_start(args) >= 0 { return nil, false }
     if _, shadowed := lookup_local_type(e, name); shadowed { return nil, false }
     when EXPERIMENTAL_EXTENSIONS {
+        if derived := group.derived_overload; derived != nil {
+            if derived.index >= len(args) { return nil, false }
+            concrete, found := find_proc_decl(e, derived.concrete)
+            if !found { return nil, false }
+            if ty, known := obvious_form_type(e, args[derived.index]); known &&
+               callback_type_texts_equivalent(e, concrete.params[derived.index].ty, ty) {
+                return concrete, true
+            }
+            return find_proc_decl(e, derived.generic)
+        }
         if group.operation != nil {
             if len(args) != len(group.operation.params) { return nil, false }
             receiver := args[group.operation.receiver_index]
@@ -583,6 +596,21 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                         }
                         resolved = true
                     }
+                    if item := proc_decl.protocol_item; item != nil && !resolved {
+                        for name, i in names {
+                            if name != item.name { continue }
+                            mapping, _ := protocol_item_callback(e, item, types[i], param.ty, actuals[idx], false)
+                            if mapping.output != "" {
+                                result, _ := proc_type_single_return_type(param.ty)
+                                if !bind_generic_candidate(&names, &types, remaining[:], result, mapping.output) {
+                                    delete(remaining)
+                                    return names, types, false
+                                }
+                                resolved = true
+                            }
+                            break
+                        }
+                    }
                     // A callback used inside another reducer has no direct
                     // operation requirement. Its literal can still bind T.
                     if !resolved && decl_head_name(actuals[idx]) == "fn" {
@@ -615,6 +643,15 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                 return names, types, false
             }
             if actual_ty, ok_actual_ty := obvious_form_type(e, actuals[idx]); ok_actual_ty {
+                when EXPERIMENTAL_EXTENSIONS {
+                    if item := proc_decl.protocol_item; item != nil && item.index == idx {
+                        element, known := protocol_item_type(e, item, actual_ty)
+                        if !known || !bind_generic_candidate(&names, &types, candidates[:], item.name, element) {
+                            delete(remaining)
+                            return names, types, false
+                        }
+                    }
+                }
                 if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, actual_ty) {
                     delete(remaining)
                     return names, types, false

@@ -661,6 +661,9 @@ def test_access(compiler, work, app):
         assert "(&[1][3]int" not in output
         assert "adapter__reduce_interval__kvist_capture_" in output and "adapter__reduce_batch__kvist_capture_" in output
         assert "experimental_" not in output
+        assert "native_group_by__kvist_mapping_" in output and "key := x.serial" in output
+        assert "data__frequencies(xs)" in output and "native_frequencies__kvist_mapping_" in output
+        assert "Reducible(" not in output
         stream_fold = re.search(r"stream__reduce_stream__kvist_capture_\d+_\d+ :: proc\(.*?\n\}", output, re.S)
         assert stream_fold and "stream__pull(" in stream_fold[0] and "stream__close(" in stream_fold[0]
         assert "stream__reduce_stream__kvist_capture_" in output
@@ -743,6 +746,76 @@ def test_access(compiler, work, app):
         adapter.write_text(registrations)
     check()
     print("Value operations, explicit adoption, derived algorithms, dispatch positions and cache edits passed.")
+
+
+def test_derived(compiler, app):
+    root = app / "access"
+    main = root / "main.kvist"
+    algorithms = root / "algorithms/algorithms.kvist"
+    adapter = root / "adapter/adapter.kvist"
+    client, library, registration = main.read_text(), algorithms.read_text(), adapter.read_text()
+    program = """(package tests)
+(import t "kvist:test")
+(import "algorithms" :refer [find frequencies group-by distinct into])
+(import ad "adapter")
+(defn key-int [x: int] -> int (% x 2))
+(defn key-string [x: string] -> string x)
+(def key-of (overload key-string key-int))
+(t.deftest derived
+  (let [xs (ad.Interval 1 5)
+        seed ([dynamic]int [42]) :defer
+        out (into seed xs) :defer
+        items: Data [1 2 2 3]
+        want: Data [1 2 3]
+        stripped (into Data (distinct) items)
+        freq (frequencies xs) :defer
+        groups (group-by key-of xs)
+        odd groups[1]
+        unique (distinct xs) :defer
+        [x ok] (find (fn [n: int] -> bool (= n 2)) xs)
+        limited (into [dynamic]int (take 1) out) :defer]
+    (defer (for [_ bucket groups] (delete bucket)) (delete groups))
+    (t.is (= 2 x))
+    (t.is ok)
+    (t.is (= 3 odd[1]))
+    (t.is (= 1 freq[3]))
+    (t.is (= 4 unique[3]))
+    (t.is (= 42 limited[0]))
+    (t.is (= stripped want))))
+"""
+    try:
+        main.write_text(program)
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+        # A raw method registration does not adopt the explicit protocol.
+        adapter.write_text(registration.replace(
+            "(experimental-extend-protocol ops.Reducible Interval [reduce-step reduce-interval])",
+            "(experimental-extend ops.reduce-step reduce-interval)"))
+        run(compiler, "test", main, failure="expected Reducible receiver, got Interval")
+        adapter.write_text(registration)
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+        for old, new, expected in [
+            ("(ops.Reducible $C $T)", "(ops.Reducible $C $C)", "distinct receiver and item"),
+            ("(ops.Reducible $C $T)", "(ops.Counted $C $T)", "one callback operation"),
+            ("(overload into-array data.into)", "(overload into-array data.distinct)", "equal arity"),
+        ]:
+            assert old in library
+            algorithms.write_text(library.replace(old, new, 1))
+            p = run(compiler, "test", main, failure=expected)
+            assert "algorithms/algorithms.kvist:" in p.stderr, p.stderr
+        algorithms.write_text(library.replace("native-frequencies data.frequencies",
+                                             "data.frequencies native-frequencies"))
+        main.write_text(client)
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+        main.write_text(client.replace("group-by .serial", "group-by .missing"))
+        run(compiler, "test", main, failure="could not find field .missing")
+    finally:
+        main.write_text(client)
+        algorithms.write_text(library)
+        adapter.write_text(registration)
+    results = run(compiler, "run", root / "measure/main.kvist").stdout.splitlines()
+    assert [int(line.split()[1]) for line in results] == [1024] * 4 + [4] * 4, results
+    print("Derived operations, selectors, typed empty inputs and explicit protocol checks passed.")
+    print("Operation, result size, allocations and requested bytes", *results, sep="\n")
 
 
 def test_reduction(compiler, app):
@@ -876,6 +949,9 @@ def test_repl(compiler, main, adapter):
         call = "(search.contains-entity? ([]model.User [(model.User 1)]) (model.User 2))"
         access = main.parent / "access/adapter/adapter.kvist"
         before = access.read_text()
+        evaluate("derived-find", "(let [[x ok] (accessalg.find keep? (access.Interval 0 6))] x)", "2")
+        evaluate("derived-count", "(accessreport.unique-count (access.Interval 1 8))", "7")
+        evaluate("derived-data", "(let [xs: Data [[1] [2] [1]]] (accessreport.unique-count xs))", "2")
         evaluate("reduce-only", "(accessalg.some? keep? (access.Interval 0 4))", "true")
         evaluate("nested-capture", "(let [target 3] (accessalg.some? "
                  "(fn [x: int] -> bool (= x target)) (access.Interval 1 5)))", "true")
@@ -1008,6 +1084,7 @@ def verify(work):
     shutil.copytree(ROOT / ops, work / ops)
     test_access(compiler, work, app)
     test_reduction(compiler, app)
+    test_derived(compiler, app)
     test_packages(compiler, work, app)
     test_mapping(compiler, work, app)
     test_renamed_operations(compiler, work, app)

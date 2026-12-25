@@ -1,12 +1,13 @@
 (package algorithms)
 (import arr "kvist:arr")
-(import "../ops" :as ops :refer [count nth reduce])
+(import data "kvist:data")
+(import "../ops" :as ops :refer [reduce])
 
 (defn empty? [xs: $C] -> bool
-  (= 0 (count xs)))
+  (= 0 (ops.count xs)))
 
 (defn last-item [xs: $C] -> (ops.Item C)
-  (nth xs (- (count xs) 1)))
+  (ops.nth xs (- (ops.count xs) 1)))
 
 (defn count-if [$pred: (fn [x: $T] -> bool), xs: $C] -> int
   (reduce (fn [n: int, x: T] -> int (if (pred x) (+ n 1) n)) 0 xs))
@@ -32,3 +33,78 @@
 
 (defn sum-first [n: int, xs: $C] -> int
   (transduce (take n) + 0 xs))
+
+(defn find [$pred: (fn [x: T] -> bool), xs: (ops.Reducible $C $T)] -> [value: T, ok: bool]
+  (let [hit false
+        found (addr hit)
+        answer (reduce (fn [prior: T, x: T] -> T
+                         (if (pred x)
+                           (do (set! found^ true) (reduced x))
+                           prior))
+                 (zero T) xs)]
+    (return answer hit)))
+
+(defn- native-frequencies [xs: (ops.Reducible $C $T)] -> (map T int)
+  (let [counts (make (map T int))]
+    (discard
+      (reduce (fn [dst: (ptr (map T int)), x: T] -> (ptr (map T int))
+                (mut! (deref dst)[x] += 1)
+                dst)
+        (addr counts) xs))
+    counts))
+
+(def frequencies (overload native-frequencies data.frequencies))
+
+(defn- native-distinct [xs: (ops.Reducible $C $T)] -> [dynamic]T
+  (let [keys (make (map T bool)) :defer
+        seen (addr keys)
+        out (arr.empty T)]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
+                (when (not (deref seen)[x])
+                  (set! (deref seen)[x] true)
+                  (append dst x))
+                dst)
+        (addr out) xs))
+    out))
+
+(def- distinct-impl (overload native-distinct data.distinct))
+
+(defmacro distinct [& args]
+  (cond
+    (= (count args) 0) (list (symbol "distinct"))
+    (= (count args) 1) `(distinct-impl ~(first args))
+    :else (error "distinct expects a collection or no arguments in a transform")))
+
+(defn- native-group-by [$f: (fn [x: T] -> $K), xs: (ops.Reducible $C $T)] -> (map K (dynamic T))
+  (let [groups (make (map K (dynamic T)))]
+    (discard
+      (reduce (fn [dst: (ptr (map K (dynamic T))), x: T] -> (ptr (map K (dynamic T)))
+                (let [key (f x)
+                      bucket (deref dst)[key]]
+                  (append (addr bucket) x)
+                  (set! (deref dst)[key] bucket))
+                dst)
+        (addr groups) xs))
+    groups))
+
+(defn- data-group-by [f: (fn [x: Data] -> Data), xs: Data] -> Data
+  (data.group-by f xs))
+
+(def group-by (overload native-group-by data-group-by))
+
+(defn- into-array [target: [dynamic]T, xs: (ops.Reducible $C $T)] -> [dynamic]T
+  (let [out (arr.into [dynamic]T target)]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
+                (append dst x)
+                dst)
+        (addr out) xs))
+    out))
+
+(def- into-impl (overload into-array data.into))
+
+(defmacro into [target source & more]
+  (if (= (count more) 0)
+    `(into-impl ~target ~source)
+    `(~(symbol "into") ~target ~source ~@more)))

@@ -698,6 +698,16 @@ emit_proc_literal_text :: proc(e: ^Emitter, params: []Param, returns: Return_Spe
     sub := proc_literal_emitter(e, returns)
     defer strings.builder_destroy(&sub.builder)
 
+    when EXPERIMENTAL_EXTENSIONS {
+        // A selector is compile-time information. Make it available to
+        // the inner reducer without capturing a nonexistent procedure.
+        for ctx in e.callback_contexts {
+            if ctx.field_selector == "" { continue }
+            if _, active := lookup_callback_context(e, ctx.name); active {
+                bind_field_callback_context(&sub, ctx.name, ctx.field_selector)
+            }
+        }
+    }
     // Captures are explicit parameters. Other enclosing bindings are not
     // in scope in the generated Odin proc, including at debug pauses.
     for param, idx in params {
@@ -800,6 +810,9 @@ collect_proc_literal_captures_from_form :: proc(e: ^Emitter, form: CST_Form, bou
         name := map_name(form.text)
         if name_in_list(bound_names, name) {
             return
+        }
+        when EXPERIMENTAL_EXTENSIONS {
+            if ctx, known := lookup_callback_context(e, name); known && ctx.field_selector != "" { return }
         }
         if ty, ok := lookup_local_type(e, name); ok {
             append_capture_param_unique(

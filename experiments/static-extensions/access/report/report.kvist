@@ -10,3 +10,7 @@
 
 (defn subtotal [xs: $Items] -> int
   (algorithms.sum-first 3 xs))
+
+(defn unique-count [xs: $Items] -> int
+  (let [values (algorithms.distinct xs)]
+    (ops.count values)))

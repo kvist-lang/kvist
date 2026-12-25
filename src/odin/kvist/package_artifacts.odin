@@ -85,6 +85,9 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             hash = package_artifact_hash_text(hash, fmt.tprintf("%d", decl.const_decl.init_kind))
             hash = package_artifact_hash_cst(hash, decl.const_decl.value)
             when EXPERIMENTAL_EXTENSIONS {
+                if derived := decl.const_decl.derived_overload; derived != nil {
+                    hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%s/%d", derived.generic, derived.concrete, derived.index))
+                }
                 if decl.const_decl.operation != nil {
                     hash = package_artifact_hash_cst(hash, decl.const_decl.operation.syntax)
                     for protocol in decl.const_decl.operation.protocols {
@@ -151,6 +154,12 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
                 hash = package_artifact_hash_text(hash, "owned-leaf")
                 hash = package_artifact_hash_text(hash, leaf.name)
                 hash = package_artifact_hash_text(hash, leaf.ty)
+            }
+            when EXPERIMENTAL_EXTENSIONS {
+                if item := proc_decl.protocol_item; item != nil {
+                    hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%s/%s/%d/%t", item.protocol, item.operation, item.name, item.index, item.explicit))
+                    for receiver in item.receivers { hash = package_artifact_hash_text(hash, receiver) }
+                }
             }
             for param in proc_decl.params {
                 hash = package_artifact_hash_param(hash, param)

@@ -207,7 +207,8 @@ link_operation_contracts :: proc(decls: []IR_Decl, protocols, result_types: []AS
         }
     }
     if err, ok := check_protocol_sources(&e); !ok { return err, false }
-    return link_protocols(&e, protocols, result_types)
+    if err, ok := link_protocols(&e, protocols, result_types); !ok { return err, false }
+    return link_protocol_items(&e, protocols)
 }
 
 operation_contract :: proc(e: ^Emitter, name: string) -> ^Operation_Contract {

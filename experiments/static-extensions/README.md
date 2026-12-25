@@ -396,6 +396,95 @@ can forward its own type parameter. Neither package imports the adapter.
   (transduce (take n) + 0 xs))
 ```
 
+### Five algorithms from Reducible
+
+The [algorithms package](access/algorithms/algorithms.kvist) adds five
+operations. A new source only implements `reduce-step`. The [interval
+adapter](access/adapter/adapter.kvist) has no iterator registration, count
+or indexing. This example works even when the interval is empty.
+
+```clojure
+(import "algorithms" :refer [find frequencies group-by distinct into])
+(import adapter "adapter")
+
+(defn parity [x: int] -> int (% x 2))
+
+(defn example []
+  (let [xs (adapter.Interval 1 6)
+        target 3
+        [x ok] (find (fn [n: int] -> bool (= n target)) xs)
+        counts (frequencies xs) :defer
+        unique (distinct xs) :defer
+        groups (group-by parity xs)
+        seed ([dynamic]int [0]) :defer
+        out (into seed xs) :defer]
+    (defer
+      (for [_ bucket groups] (delete bucket))
+      (delete groups))
+    (println x ok counts[3] unique out)))
+```
+
+| Call | Native result | Sequential Data result |
+|---|---|---|
+| `(find pred xs)` | First matching item and a boolean | Same pair with a Data item |
+| `(frequencies xs)` | `map[T]int` | Data map with structural keys |
+| `(group-by f xs)` | `map[K][dynamic]T` | Data map of vectors, with a Data key function |
+| `(distinct xs)` | `[dynamic]T` in first-seen order | Data vector in first-seen order |
+| `(into seed xs)` | A fresh dynamic array containing the seed and then the inputs | Data list, vector, set or map according to the seed |
+
+`find` follows the existing Kvist `arr.find` convention. The boolean
+distinguishes a match on zero or nil from an exhausted source. The
+reducer stops at the match. The native aggregate implementations use local
+mutable buffers and Odin map keys. Groups preserve input order within
+each bucket. The caller owns the native result, including the separate
+arrays in a grouped map. A seed retains its original contents.
+
+The Data overloads reuse the existing Data operations for structural
+equality and collection-specific insertion. A list prepends each input,
+a vector appends, a set deduplicates and a map consumes two-item entries.
+The two-argument `into` expects a matching native dynamic array for a native
+source or a Data target for a Data source. Conversions between the two
+families remain explicit. The macros preserve `(distinct)` in a transform
+and `(into [dynamic]int (take 3) xs)` with the same imports.
+
+#### Binding the item type
+
+`frequencies` has no callback or initial value that could tell the compiler
+what type to use as a key. Its experimental signature names both types.
+
+```clojure
+(defn- native-frequencies [xs: (ops.Reducible $C $T)] -> (map T int)
+  (let [counts (make (map T int))]
+    (discard
+      (reduce (fn [dst: (ptr (map T int)), x: T] -> (ptr (map T int))
+                (mut! (deref dst)[x] += 1)
+                dst)
+        (addr counts) xs))
+    counts))
+
+(def frequencies (overload native-frequencies data.frequencies))
+```
+
+`C` is the original receiver. `T` is the item type in the selected
+implementation's callback. Both are known before the first read.
+For example, `(group-by .serial batch)` uses the Invoice field even when
+the batch has no rows. An overloaded key function resolves against the
+same item type. A wrapper such as [unique-count](access/report/report.kvist)
+can forward the call and get the correct cleanup for an array or Data.
+
+This prototype accepts one constrained parameter per procedure and one
+callback operation in its protocol. An explicit protocol requires an
+actual adoption for external members. A lone method registration is
+insufficient. A two-member overload can pair the generic implementation
+with one concrete receiver. An exact match wins in either declaration
+order. This rule only applies to groups containing a protocol parameter.
+It introduces no runtime protocol object or dispatch table.
+
+The [allocation comparison](access/measure/main.kvist) measures the two
+hash-based operations on slices with many or few distinct values.
+[Recorded results](../../docs/implementation-results-2026-12-25.md#derived-collection-algorithms)
+show why the input length alone is a poor estimate of the output size.
+
 ## Generic map
 
 The application opts into the bare name with a normal import. The

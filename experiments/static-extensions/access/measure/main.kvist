@@ -1,0 +1,35 @@
+(package main)
+(import mem "core:mem")
+(import arr "kvist:arr")
+(import algorithms "../algorithms")
+
+(defn report [label: string, size: int, stats: ^mem.Tracking-Allocator]
+  (println label size stats.total-allocation-count stats.total-memory-allocated))
+
+;; Exclude input creation and printing. Record requests to the active
+;; allocator, including any growth while constructing the result.
+(defmacro measure [label expression]
+  (let [parent (gensym "parent")
+        stats (gensym "stats")
+        out (gensym "out")]
+    `(let [~parent context.allocator
+           ~stats (zero mem.Tracking-Allocator)]
+       (mem.tracking-allocator-init (addr ~stats) ~parent ~parent)
+       (defer (mem.tracking-allocator-destroy (addr ~stats)))
+       (set! context.allocator (mem.tracking-allocator (addr ~stats)))
+       (let [~out ~expression :defer]
+         (set! context.allocator ~parent)
+         (report ~label (len ~out) (addr ~stats))))))
+
+(defn measure-slice [xs: []int]
+  (measure "arr.frequencies" (arr.frequencies xs))
+  (measure "frequencies" (algorithms.frequencies xs))
+  (measure "arr.distinct" (arr.distinct xs))
+  (measure "distinct" (algorithms.distinct xs)))
+
+(defn main []
+  (let [xs (arr.range 0 1024) :defer]
+    (measure-slice xs[:])
+    (for [i (arr.range 0 1024)]
+      (set! xs[i] (% i 4)))
+    (measure-slice xs[:])))

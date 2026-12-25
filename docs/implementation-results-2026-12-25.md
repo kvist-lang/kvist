@@ -247,6 +247,58 @@ passed with memory tracking and ownership audit. The same six KVO008
 warnings remain in the ownership transfer fixture. All 23 CLI and 17 LLVM
 REPL tests passed, as did the isolated extension verifier.
 
+## Derived collection algorithms
+
+The [five algorithms](../experiments/static-extensions/README.md#five-algorithms-from-reducible)
+use the existing reduction protocol. The new experimental parameter
+`xs: (ops.Reducible $C $T)` binds the concrete receiver and item type
+together. A generic wrapper can call `distinct` and then `count` on a
+reduction-only interval, a dynamic array or Data. In the generated Odin,
+the first two paths delete the native result and the last releases Data.
+The field-selector specialization of `group-by .serial` reads `x.serial`
+inside the reducer, including when the caller supplies an empty batch.
+
+A stream of 100 elements closed after three pulls when `find` matched
+the third item. Each complete pass through `frequencies`, `distinct` and
+`group-by` took 101 pulls including EOF and one close. The algorithms
+also work with the interval that has no pull iterator. Tests check
+structural Data keys, grouping order, nil as a successful search result,
+unchanged array seeds, and Data list, vector, map and set destinations.
+
+The compiler suite passed all 1,046 tests with the experiment enabled and
+again with it disabled. All 23 CLI and 17 LLVM REPL tests passed. The
+[verifier](../experiments/static-extensions/verify.py) also checked a live
+REPL, reversed overload order and removal and restoration of an adapter.
+Memory tracking and the ownership audit passed for 47 access tests, 23
+collection tests, 89 ownership transfer tests and 8 transform exit tests.
+The ownership transfer suite still reports six conservative KVO008
+warnings about cleanup of returned fields.
+
+### Allocation measurements
+
+The [measurement program](../experiments/static-extensions/access/measure/main.kvist)
+runs the same 1,024-element integer slice twice, first with unique values,
+then with values repeating modulo four. Each operation gets a fresh Odin
+tracking allocator. The table gives allocation requests and cumulative
+bytes requested during construction, excluding input setup and printing.
+These figures are from macOS arm64 with Odin `dev-2026-09:a2fb372b7`.
+
+| Operation | Unique keys | Qualified arr calls / bytes | Generic calls / bytes |
+|---|---:|---:|---:|
+| frequencies | 1,024 | 2 / 73,984 | 9 / 99,264 |
+| frequencies | 4 | 1 / 24,704 | 1 / 320 |
+| distinct | 1,024 | 3 / 60,672 | 17 / 87,104 |
+| distinct | 4 | 2 / 25,728 | 2 / 384 |
+
+The qualified implementations reserve space based on input length. The
+generic implementations start small, so repeated keys cost less memory
+and unique keys cause additional growth. Generated slice specializations
+call the reduction loop directly with a typed step and a pointer to the
+output. The distinct step also receives a pointer to its temporary map.
+There is no intermediate array of source items or protocol dispatch table.
+This test does not measure throughput. A bounded capacity hint is worth
+testing before choosing a default.
+
 ## Other behavior changes
 
 | Area | Reproduction and result |

@@ -153,6 +153,7 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
         }
     case .Const:
         if decl.const_decl.is_overload {
+            if EXPERIMENTAL_EXTENSIONS && decl.const_decl.derived_overload != nil { return {}, true }
             // A pure protocol operation can have all its implementations in adapters.
             if EXPERIMENTAL_EXTENSIONS && decl.const_decl.operation != nil && len(decl.const_decl.overload_members) == 0 {
                 return {}, true

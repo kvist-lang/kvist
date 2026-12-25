@@ -156,6 +156,7 @@ Const_Decl :: struct {
     extension_members: [dynamic]string,
     protocol_receivers: [dynamic]string,
     operation: ^Operation_Contract,
+    derived_overload: ^Derived_Overload,
 }
 
 Var_Decl :: struct {
@@ -188,6 +189,7 @@ Proc_Decl :: struct {
     extension_requirements: [dynamic]Extension_Requirement,
     mapping_requirements: [dynamic]Mapping_Requirement,
     operation_member: bool,
+    protocol_item: ^Protocol_Item,
     calling_convention: string,
     params:            [dynamic]Param,
     returns:           Return_Spec,
