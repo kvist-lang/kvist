@@ -9343,6 +9343,7 @@ repl_compile_generation :: proc(
         allow_execution_plan && session != nil && pause_id == "" &&
         !inspect_only && !native_debug_symbols && !capture_debug_values &&
         kvist_repl.incremental_native_backend_supported()
+    read_macro_files := false
     result, compile_err, compiled := kvist.compile_eval_path_with_map(
         input,
         source,
@@ -9365,7 +9366,14 @@ repl_compile_generation :: proc(
         repl_scalar_invokes = session.resident_scalar_invokes[:],
         repl_incremental_program = &incremental_program if
             incremental_program_eligible else nil,
+        read_macro_files = &read_macro_files,
     )
+    if read_macro_files {
+        // Session and submitted forms may read files outside the context
+        // graph. Only reuse native code after re-expanding these forms.
+        frontend_cacheable = false
+        request_hash = 0
+    }
     if timings != nil {
         timings.frontend_ns =
             time.duration_nanoseconds(time.tick_since(frontend_start))

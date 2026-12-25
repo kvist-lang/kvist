@@ -181,6 +181,9 @@ if ! grep -q '"detail_available":true' "$tmp_dir/run-timings.json" ||
     exit 1
 fi
 
+printf 'tooling: macro file dependencies\n'
+sh scripts/test_macro_cache.sh
+
 printf 'tooling: content-addressed compile cache\n'
 compile_cache_dir="$tmp_dir/compile-cache"
 mkdir -p "$tmp_dir/cache-package/support"
