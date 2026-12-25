@@ -42,3 +42,40 @@ compile_unicode_names :: proc(t: ^testing.T) {
     testing.expect(t, strings.contains(output, "påslag := 1"))
     testing.expect(t, strings.contains(output, "øk(2)"))
 }
+
+@(test)
+reject_colliding_local_spellings :: proc(t: ^testing.T) {
+    sources := []string{
+        `(package main)
+(defn f [user-id: int, yes: bool]
+  (when yes (let [user_id 2] (println user-id user_id))))`,
+        `(package main)
+(defn f [user-id: int, user_id: int] (println user-id user_id))`,
+        `(package main)
+(defn f [] (let [user-id 1 user_id: int 2] (println user-id user_id)))`,
+        `(package main)
+(defn f [user-id: int] (for [user_id ([]int [2])] (println user-id user_id)))`,
+        `(package main)
+(defn f [user-id: int] (let [g (fn [user_id: int] -> int user-id)] (println (g 1))))`,
+    }
+    for source in sources {
+        _, err, ok := kvist.compile_source(source)
+        testing.expect_value(t, ok, false)
+        testing.expect(t, strings.contains(err.message, "'user_id' conflicts with 'user-id'"))
+        testing.expect_value(t, err.span.start, strings.index(source, "user_id"))
+        delete(err.message)
+    }
+}
+
+@(test)
+allow_separate_local_scopes_and_quoted_bindings :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn f []
+  (let [user-id 1] (println user-id))
+  (let [user_id 2] (println user_id))
+  (println '(let [user-id 1 user_id 2] user-id)))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok { testing.expect_value(t, err.message, ""); return }
+    delete(output)
+}

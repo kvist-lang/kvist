@@ -769,7 +769,7 @@ expect_kind :: proc(form: CST_Form, kind: CST_Form_Kind, message: string) -> (Co
     return {}, true
 }
 
-parse_param_vector :: proc(form: CST_Form) -> (params: [dynamic]Param, err: Compile_Error, ok: bool) {
+parse_param_vector :: proc(form: CST_Form, scope: ^Local_Name_Scope = nil) -> (params: [dynamic]Param, err: Compile_Error, ok: bool) {
     if form.kind != .Vector {
         return params, Compile_Error{message = "expected parameter vector", span = form.span}, false
     }
@@ -781,7 +781,7 @@ parse_param_vector :: proc(form: CST_Form) -> (params: [dynamic]Param, err: Comp
         next_i := 0
         #partial switch target.kind {
         case .Symbol:
-            param_name, _, type_start, ok_typed := typed_name_parts(form.items[:], i)
+            param_name, spelling, type_start, ok_typed := typed_name_parts(form.items[:], i)
             if !ok_typed {
                 return params, Compile_Error{message = "expected typed parameter such as name: Type", span = target.span}, false
             }
@@ -802,6 +802,11 @@ parse_param_vector :: proc(form: CST_Form) -> (params: [dynamic]Param, err: Comp
                 parse_type_text_from_forms(form.items[:], type_start)
             if !ok_type {
                 return params, err_type, false
+            }
+            if scope != nil {
+                if collision, bad := check_local_name(scope, spelling, param_name, target.span); bad {
+                    return params, collision, false
+                }
             }
             param = Param{
                 name      = param_name,
@@ -1125,7 +1130,7 @@ parse_enum_variants :: proc(form: CST_Form) -> (variants: [dynamic]Enum_Variant,
     return variants, Compile_Error{message = "expected enum variant vector or brace form", span = form.span}, false
 }
 
-parse_proc_decl :: proc(form: CST_Form) -> (decl: Proc_Decl, err: Compile_Error, ok: bool) {
+parse_proc_decl :: proc(form: CST_Form, source: string = "") -> (decl: Proc_Decl, err: Compile_Error, ok: bool) {
     if len(form.items) < 3 {
         return decl, Compile_Error{message = "defn requires name, params, and body", span = form.span}, false
     }
@@ -1147,7 +1152,9 @@ parse_proc_decl :: proc(form: CST_Form) -> (decl: Proc_Decl, err: Compile_Error,
     if params_index >= len(form.items) {
         return decl, Compile_Error{message = "defn requires a parameter vector", span = form.span}, false
     }
-    params, err_params, ok_params := parse_param_vector(form.items[params_index])
+    scope := Local_Name_Scope{source = source}
+    defer delete(scope.names)
+    params, err_params, ok_params := parse_param_vector(form.items[params_index], &scope)
     if !ok_params {
         return decl, err_params, false
     }
@@ -1239,6 +1246,7 @@ parse_proc_decl :: proc(form: CST_Form) -> (decl: Proc_Decl, err: Compile_Error,
     }
     body: [dynamic]CST_Form
     for item in form.items[body_index:] {
+        if collision, bad := check_local_names(&scope, item); bad { return decl, collision, false }
         append(&body, item)
     }
     return Proc_Decl{
@@ -1772,7 +1780,7 @@ parse_decl :: proc(top_form: CST_Top_Form) -> (decl: AST_Decl, err: Compile_Erro
             }
             proc_form = CST_Form{kind = .List, items = items, span = form.span}
         }
-        proc_decl, err_proc, ok_proc := parse_proc_decl(proc_form)
+        proc_decl, err_proc, ok_proc := parse_proc_decl(proc_form, top_form.source_file)
         if !ok_proc {
             return decl, err_proc, false
         }
