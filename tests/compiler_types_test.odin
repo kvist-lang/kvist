@@ -2865,3 +2865,21 @@ reject_escaping_captured_compile_time_callback :: proc(t: ^testing.T) {
     defer delete(err.message)
     testing.expect(t, strings.contains(err.message, "may escape"), err.message)
 }
+
+@(test)
+compile_zero_initializer_supplies_callback_capture_type :: proc(t: ^testing.T) {
+    source := `(package main)
+(defstruct Offset [n: int])
+(defn apply-one [f: (fn [x: int] -> int), x: int] -> int (f x))
+(defn demo [] -> int
+  (let [offset (zero Offset)]
+    (apply-one (fn [x: int] -> int (+ x offset.n)) 5)))`
+    output, err, ok := kvist.compile_source(source)
+    if !ok {
+        defer delete(err.message)
+        testing.expect(t, ok, err.message)
+        return
+    }
+    defer delete(output)
+    testing.expect(t, strings.contains(output, "proc(offset: Offset, x: int) -> int"))
+}

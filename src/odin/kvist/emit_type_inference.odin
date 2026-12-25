@@ -871,6 +871,10 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
             ty, _, ok_ty := parse_type_text(form.items[1])
             return ty, ok_ty
         }
+        if is_symbol(form.items[0], "zero") && len(form.items) >= 2 {
+            ty, next, _, ok := parse_type_text_from_forms(form.items[:], 1)
+            return ty, ok && next == len(form.items)
+        }
         if is_symbol(form.items[0], "zero-of") && len(form.items) == 2 {
             return obvious_form_type(e, form.items[1])
         }
