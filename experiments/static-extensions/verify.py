@@ -46,6 +46,11 @@ def test_packages(compiler, work, app):
     assert "same_by_p(external_id, a, b)" in output
     assert re.search(r"c := kvp_\w+\.batches__map_batch\(serial, batch\)", output)
     assert "delete(kvist_place^)" in output and "(&c, &kvist_owner_" in output
+    assert re.search(r"map_batch\(\(proc\(kvp_\w+\.billing__Invoice\) -> Document\)\(render\), batch\)", output)
+    assert re.search(r"ops__map\(\(proc\(int\) -> string\)\(render\), numbers\)", output)
+    assert re.search(r"\^\[dynamic\]Document, .*delete\(kvist_place\^\).*\(&documents,", output)
+    assert re.search(r"kvist_data_release\(kvist_item\).*delete\(kvist_values\).*\(&rows,", output)
+    assert "incremented := (proc(" in output
     packages = [file.read_text() for file in (work / "main.odin.packages").glob("*/package.odin")]
     algorithms = [src for src in packages if "same_by_p :: proc" in src]
     assert len(algorithms) == 1 and "$get_id: proc(" in algorithms[0]
@@ -58,6 +63,8 @@ def test_packages(compiler, work, app):
         assert "users__user_id" not in src and "customerids__customer_id" not in src
     assert "pairs__matches_p(x, target, kvist_impl_0)" in outer
     assert "same_by_p(kvist_impl_0," in inner
+    assert any(re.search(r"ops__map_data :: proc.*\n +return .*data__map_impl\(f, xs\)", src)
+               for src in packages)
     assert "cache: hit" in check().stderr
     assert generated.read_text() == output
     main.write_text(reverse_imports(original))
@@ -93,6 +100,50 @@ def test_packages(compiler, work, app):
     main.write_text(original)
     check()
     print("Missing, conflicting, transitive and restored adapters passed.")
+
+
+def test_mapping(compiler, work, app):
+    main = app / "main.kvist"
+    source = main.read_text()
+    # Neither the callback group nor the import list has a preferred order.
+    reordered = source.replace("(overload render-invoice render-number wrap)",
+                               "(overload wrap render-number render-invoice)")
+    main.write_text(reverse_imports(reordered))
+    run(compiler, "test", main, "--track-memory", "--ownership-audit")
+    generated = work / "invalid-map.odin"
+    cases = [
+        ("(map serial 7)", "no implementation of map for int"),
+        ("(map serial batch)", "no implementation of map for Batch"),
+        ("(map wrong batch)", "no overload of wrong accepts Invoice"),
+        ("(map conflict batch)", "ambiguous callback conflict for Invoice"),
+        ("(map .missing batch)", "could not find field .missing"),
+        ("(map invalid values)", "callback invalid must return Data, got int"),
+    ]
+    for call, message in cases:
+        fixture = """(package main)
+(import "../../examples/coverage/packages/overloadops" :refer [map])
+(import billing "billing")
+(import batches "invoicemap")
+(defn serial [x: billing.Invoice] -> int x.serial)
+(defn label [x: billing.Invoice] -> string "invoice")
+(defn int-id [x: int] -> int x)
+(defn text-id [x: string] -> string x)
+(defn data-size [x: Data] -> int 0)
+(def invalid (overload int-id data-size))
+(def wrong (overload int-id text-id))
+"""
+        if "conflict" in call:
+            fixture += "(def conflict (overload serial label))\n"
+        if "serial batch" in call:
+            fixture = fixture.replace('(import batches "invoicemap")\n', '')
+        fixture += "(defn main []\n  (let [batch (billing.Batch ([]billing.Invoice []))\n        values: Data [1]\n"
+        line = fixture.count("\n") + 1
+        fixture += f"        result {call}] (println (count result))))\n"
+        main.write_text(fixture)
+        result = run(compiler, "build", main, "--out", work / "invalid-map",
+                     "--generated", generated, failure=message)
+        assert f"main.kvist:{line}:" in result.stderr and not generated.exists(), result.stderr
+    print("Eager and transform map, callback order, ownership and source errors passed.")
 
 
 def test_selection_cache(compiler, app):
@@ -208,7 +259,10 @@ def test_repl(compiler, main, adapter):
         evaluate("after", invoke, "true")
         evaluate("generic", "(defn has? [xs: []$T, x: T] -> bool (search.contains-entity? xs x))")
         evaluate("generic-call", "(has? ([]model.User [(model.User 1)]) (model.User 1))", "true")
-    print("REPL adapter edits and redefinition passed.")
+        evaluate("native-map", "(let [ys (map render ([]int [5]))] ys[0])", "6")
+        evaluate("adapter-map", "(let [xs ([]billing.Invoice [(billing.Invoice 7)]) "
+                 "ys (map render (billing.Batch xs))] ys[0])", "7")
+    print("REPL adapter edits, redefinition and overloaded map passed.")
 
 
 def compare(compiler, work, app):
@@ -277,6 +331,8 @@ def verify(work):
     ops = Path("examples/coverage/packages/overloadops")
     shutil.copytree(ROOT / ops, work / ops)
     test_packages(compiler, work, app)
+    test_mapping(compiler, work, app)
+    assert run(compiler, "run", "examples/collections/unaliased-arr-import.kvist").stdout.strip() == "300"
     test_forwarding(compiler, app)
     test_selection_cache(compiler, app)
     compare(compiler, work, app)
@@ -287,6 +343,12 @@ def verify(work):
 (import identity "identity")
 (import model "model")
 (import users "userids")
+(import "../../examples/coverage/packages/overloadops" :refer [map])
+(import billing "billing")
+(import batches "invoicemap")
+(defn render-invoice [x: billing.Invoice] -> int x.serial)
+(defn render-number [x: int] -> int (+ x 1))
+(def render (overload render-invoice render-number))
 """)
     test_repl(compiler, main, app / "userids/adapter.kvist")
 

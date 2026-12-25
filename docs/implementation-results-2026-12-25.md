@@ -41,6 +41,14 @@ adds a third type in a separate adapter without editing that package and
 diagnoses overlapping adapters independently of import order. It requires
 an opt-in compiler build.
 
+The [generic map experiment](../experiments/static-extensions/README.md#generic-map)
+also exposed a leak in the ordinary compiler. A function returning
+`(ops.map inc xs)` for `xs: []int` lost the result's ownership when the
+lifetime pass could not see the type of `xs`. Two integers leaked 16 bytes
+on arm64. The lifetime pass now binds the parameters and resolves overloads
+with their arguments. The tracked regression covers a direct tail call,
+an explicit return and a result passed through a local binding.
+
 ## Other behavior changes
 
 | Area | Reproduction and result |

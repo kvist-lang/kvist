@@ -3,7 +3,7 @@
 (import ops "../../../examples/coverage/packages/overloadops")
 (import arr "kvist:arr")
 
-(defn map-batch [f: (fn [invoice: domain.Invoice] -> int), batch: domain.Batch] -> [dynamic]int
+(defn map-batch [f: (fn [invoice: domain.Invoice] -> $U), batch: domain.Batch] -> [dynamic]U
   (arr.map f batch.invoices))
 
 (experimental-extend ops.map map-batch)

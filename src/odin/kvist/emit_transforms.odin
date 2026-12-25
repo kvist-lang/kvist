@@ -448,7 +448,14 @@ validate_source_protocol :: proc(e: ^Emitter, source: ^Source_Decl, state_ty: st
     return {}, true
 }
 
-transform_step_kind :: proc(head: string) -> (Transform_Step_Kind, bool) {
+transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_Kind, bool) {
+    // A :refer import qualifies the head before transform parsing. Keep
+    // one-argument map as a step only in an actual transform position.
+    when EXPERIMENTAL_EXTENSIONS {
+        if e != nil && strings.has_suffix(head, "__map") && mapping_group(e, map_name(head)) {
+            return .Map, true
+        }
+    }
     switch head {
     case "map":
         return .Map, true
@@ -490,7 +497,7 @@ transform_spec_form :: proc(e: ^Emitter, form: CST_Form) -> (CST_Form, Compile_E
         if form.items[0].text == "comp" {
             return form, {}, true
         }
-        if _, ok_kind := transform_step_kind(form.items[0].text); ok_kind {
+        if _, ok_kind := transform_step_kind(form.items[0].text, e); ok_kind {
             return form, {}, true
         }
         return {}, Compile_Error{message = "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, take, take-while, drop, drop-while, distinct, and distinct-by", span = form.items[0].span}, false
@@ -515,7 +522,7 @@ parse_transform_steps_into :: proc(e: ^Emitter, form: CST_Form, steps: ^[dynamic
         }
         return {}, true
     }
-    kind, ok_kind := transform_step_kind(spec.items[0].text)
+    kind, ok_kind := transform_step_kind(spec.items[0].text, e)
     if !ok_kind {
         return Compile_Error{message = "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, take, take-while, drop, drop-while, distinct, and distinct-by", span = spec.items[0].span}, false
     }

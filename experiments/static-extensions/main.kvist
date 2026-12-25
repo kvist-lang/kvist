@@ -2,7 +2,7 @@
 (import t "kvist:test")
 (import data "kvist:data")
 (import time "core:time")
-(import ops "../../examples/coverage/packages/overloadops")
+(import "../../examples/coverage/packages/overloadops" :as ops :refer [map])
 (import identity "identity")
 (import model "model")
 (import sales "sales")
@@ -15,6 +15,8 @@
 (import customers "customers")
 (import customerids "customerids")
 (import search "search")
+(import arr "kvist:arr")
+(import mem "core:mem")
 
 (defn external-id [c: customers.Customer] -> int c.external-id)
 
@@ -80,3 +82,110 @@
   (t.is (identity.same-id? (next-user) (next-user)))
   (t.is (= calls 2))
   (t.is (= (identity.entity-id (model.User 17)) 17)))
+
+(defstruct Document [number: int])
+(defvar invoices-rendered: int 0)
+(defn render-invoice [x: billing.Invoice] -> Document
+  (inc! invoices-rendered)
+  (Document x.serial))
+(defn render-number [x: int] -> string (if (= x 1) "one" "other"))
+(def render (overload render-invoice render-number wrap))
+(defn as-data [x: billing.Invoice] -> Data {:number x.serial})
+(defvar pairs-created: int 0)
+(defn next-pair [] -> [2]int
+  (inc! pairs-created)
+  ([2]int [1 2]))
+
+(t.deftest callback-result
+  (set! invoices-rendered 0)
+  (let [items ([]billing.Invoice [(billing.Invoice 5) (billing.Invoice 9)])
+        batch (billing.Batch items)
+        documents (map render batch)
+        serials (ops.map .serial batch)
+        rows (ops.map as-data batch)
+        offset 10
+        shifted (ops.map (fn [x: billing.Invoice] -> int (+ offset x.serial)) batch)
+        empty (billing.Batch ([]billing.Invoice []))
+        nothing (ops.map render empty)]
+    (t.is (= invoices-rendered 2))
+    (t.is (= documents[0].number 5))
+    (t.is (= documents[1].number 9))
+    (t.is (= serials[1] 9))
+    (t.is (= shifted[0] 15))
+    (t.is (data.equal? rows[1] '{:number 9}))
+    (t.is (= (count nothing) 0))))
+
+(t.deftest map-native-and-data
+  (set! pairs-created 0)
+  (let [numbers ([]int [1 2])
+        dynamic-numbers (arr.dynamic int [1 2])
+        labels (map render numbers)
+        incremented (into [dynamic]int (map inc) numbers)
+        labels-fixed (ops.map render (next-pair))
+        labels-dynamic (ops.map render dynamic-numbers)
+        values: Data [1 2]
+        wrapped (map render values)
+        reference (data.map wrap values)
+        absent: Data 'nil
+        empty (ops.map render absent)]
+    (t.is (= pairs-created 1))
+    (t.is (= labels[0] "one"))
+    (t.is (= incremented[1] 3))
+    (t.is (= labels-fixed[1] "other"))
+    (t.is (= labels-dynamic[0] "one"))
+    (t.is (data.equal? wrapped reference))
+    (t.is (data.equal? empty '[]))))
+
+(defn shift-pair [xs: [2]int, offset: int] -> [dynamic]int
+  (map (fn [x: int] -> int (+ x offset)) xs))
+
+(t.deftest map-captured-native
+  (let [offset 7
+        buffer (arr.dynamic int [1 2])
+        a (shift-pair ([2]int [1 2]) offset)
+        b (map (fn [x: int] -> int (+ x offset)) buffer)]
+    (t.is (= a[0] 8))
+    (t.is (= b[1] 9))))
+
+(t.deftest map-allocations
+  (let [xs ([2]int [1 2])
+        view (slice xs 0)
+        buffer (arr.dynamic int [1 2])
+        allocator context.allocator
+        track: mem.Tracking-Allocator (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [direct (arr.map render-number xs)
+          allocations track.total-allocation-count
+          bytes track.current-memory-allocated
+          mapped (ops.map render xs)
+          from-slice (ops.map render view)
+          from-dynamic (ops.map render buffer)
+          total track.total-allocation-count
+          combined track.current-memory-allocated]
+      (set! context.allocator allocator)
+      (t.is (= allocations 1))
+      (t.is (= total (* 4 allocations)))
+      (t.is (= combined (* 4 bytes)))
+      (t.is (= mapped[0] direct[0]))
+      (t.is (= mapped[1] direct[1]))
+      (t.is (= from-slice[0] direct[0]))
+      (t.is (= from-dynamic[1] direct[1])))
+    (t.is (= track.current-memory-allocated 0))))
+
+(defn shadow-member [render-number: (fn [x: int] -> string), xs: []int] -> [dynamic]string
+  (map render xs))
+(defn shadow-group [render: (fn [x: int] -> int), xs: []int] -> [dynamic]int
+  (map render xs))
+(defn other-number [x: int] -> string "shadowed")
+
+(t.deftest callback-scopes
+  (let [xs ([]int [1 2])
+        labels (shadow-member other-number xs)
+        numbers (shadow-group inc xs)
+        items ([]billing.Invoice [(billing.Invoice 7)])
+        serials (map .serial items)]
+    (t.is (= labels[0] "one"))
+    (t.is (= numbers[0] 2))
+    (t.is (= serials[0] 7))))

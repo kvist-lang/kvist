@@ -238,7 +238,7 @@ expansions and settle compatibility before turning it on by default.
 The [opt-in experiment](../experiments/static-extensions/README.md) passes
 the concrete caller cases with B. [Generic forwarding](../experiments/static-extensions/README.md#forwarding-through-generic-functions)
 also works across packages for unary operations on values and slice
-elements. Next, check callback selection and generic result types in M6.
+elements. M6 builds on this with callback selection for concrete collections.
 Public syntax remains open.
 
 The test is whether a separate library can add behavior to an existing
@@ -287,6 +287,12 @@ If neither alternative passes, keep explicit overloads and adapters while
 revising specialization. Defer protocol syntax until the experiment passes.
 
 ### M6 — Validate generic collections with map
+
+The [opt-in mapping experiment](../experiments/static-extensions/README.md#generic-map)
+selects overloaded callbacks and infers owned results for native arrays,
+Data and a third-party Batch. The bare eager and transform forms coexist.
+Investigate fixed-array copies and forwarding when the collection itself
+is still generic before generalizing the design.
 
 Keep `(map f)` in transform position and test `(map f xs)` as eager mapping.
 Make the collection the dispatch argument. Infer the element type before

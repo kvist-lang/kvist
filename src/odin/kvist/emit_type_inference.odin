@@ -559,6 +559,18 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                     append(&remaining, candidate)
                 }
             }
+            when EXPERIMENTAL_EXTENSIONS {
+                if callback_pass == 1 && idx == 0 && resolution.mode != .Named {
+                    mapping, _ := mapping_callback(e, proc_decl, args)
+                    if mapping.output != "" {
+                        result, _ := proc_type_single_return_type(param.ty)
+                        bound := bind_generic_candidate(&names, &types, remaining[:], result, mapping.output)
+                        delete(remaining)
+                        if !bound { return names, types, false }
+                        continue
+                    }
+                }
+            }
             if callback_pass == 1 && !bind_proc_callback_generic_candidates(e, &names, &types, remaining[:], param.ty, actuals[idx]) {
                 delete(remaining)
                 return names, types, false

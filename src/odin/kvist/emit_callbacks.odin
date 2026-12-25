@@ -1977,6 +1977,20 @@ field_selector_typeid_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args:
     }
     return_generic_params := proc_type_return_generic_params(callback_ty)
     input_generic_params := proc_type_param_generic_params(callback_ty)
+    when EXPERIMENTAL_EXTENSIONS {
+        // An opaque collection need not expose its callback's fields.
+        // Generic slice helpers can still use type_of on the element below.
+        if callback_index == 0 && len(input_generic_params) == 0 {
+            mapping, err := mapping_callback(e, proc_decl, args)
+            if err.message != "" { return bindings, err, false }
+            if mapping.field {
+                for param in return_generic_params {
+                    append(&bindings, Param{name = param, ty = mapping.output})
+                }
+                return bindings, {}, true
+            }
+        }
+    }
 
     source_arg_idx := -1
     for param, idx in proc_decl.params {
@@ -2153,6 +2167,11 @@ emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, pro
         arg_text, err_arg, ok_arg := emit_expr(e, arg)
         if !ok_arg {
             return "", true, err_arg, false
+        }
+        when EXPERIMENTAL_EXTENSIONS {
+            if idx == 1 && mapping_group(e, call_name) {
+                arg_text = mapping_slice_argument(e, proc_decl, arg, arg_text, true)
+            }
         }
         append(&arg_texts, arg_text)
     }

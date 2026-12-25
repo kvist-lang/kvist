@@ -1,6 +1,7 @@
 # Static extension across Kvist packages
 
-25 December 2026 · [M5 experiment](../../docs/implementation-plan.md#m5--prove-open-extension-across-package-boundaries)
+25 December 2026 · [M5 extension](../../docs/implementation-plan.md#m5--prove-open-extension-across-package-boundaries)
+and [M6 mapping](../../docs/implementation-plan.md#m6--validate-generic-collections-with-map)
 
 A third package can add a concrete collection to an existing overload.
 The [application](main.kvist) imports [invoicemap](invoicemap/adapter.kvist)
@@ -17,8 +18,62 @@ The first two calls use the original [overload](../../examples/coverage/packages
 for slices and Data. The last generates a direct call to the adapter.
 Neither the overload package nor the [billing package](billing/billing.kvist)
 imports the adapter. The compiler infers the owned `[dynamic]int` result and
-emits cleanup for it. This adapter supports callbacks from Invoice to int.
-A general mapping operation with an arbitrary result type remains open.
+emits cleanup for it. The same adapter also returns arrays of other types.
+
+## Generic map
+
+The application opts into the bare name with a normal import. The
+[fixture](main.kvist) uses one overloaded callback for three input types.
+
+```clojure
+(import "../../examples/coverage/packages/overloadops" :as ops :refer [map])
+
+(def render (overload render-invoice render-number wrap))
+
+(map render numbers)  ; [dynamic]string
+(map render batch)    ; [dynamic]Document
+(map render values)   ; Data
+(map .serial batch)   ; [dynamic]int
+(into [dynamic]int (map inc) numbers)
+```
+
+The last expression uses the existing transform loop. The two-argument
+calls map eagerly. The compiler first selects the operation using the
+collection. For a slice the element type follows from the slice type. For
+a Batch the [adapter](invoicemap/adapter.kvist) supplies it directly.
+
+```clojure
+(defn map-batch [f: (fn [invoice: domain.Invoice] -> $U), batch: domain.Batch] -> [dynamic]U
+  (arr.map f batch.invoices))
+```
+
+The [callback resolver](../../src/odin/kvist/experimental_mapping.odin)
+selects the unique unary overload accepting Invoice. Its declared result
+binds `U`. In generated Odin the call is equivalent to
+`map_batch((proc(Invoice) -> Document)(render), batch)`. The explicit
+procedure type selects a member statically and keeps a local variable
+named like that member from changing the call. Field selectors resolve on
+Invoice, so an empty Batch needs no sample element. A captured function
+can also use a local offset.
+
+The tests check callback counts, a side-effecting input, empty inputs,
+nil Data and cleanup. A native array of Data requires a release for every
+element before deleting the buffer. The Data overload delegates to the
+same implementation as `data.map`, including its runtime kind check.
+A manual check with the scalar Data value `'17` produced the same
+`data.map expects nil, list, vector, or set Data` panic in both cases.
+The verifier also reverses import and overload order and checks source
+locations for missing receivers, ambiguous or missing callbacks, invalid
+fields and a Data callback with the wrong result type. The live REPL
+maps the same overload over an integer slice and a Batch.
+
+For the two-element fixture, mapping a fixed array, slice and dynamic
+array together allocated three times the bytes and three times the
+allocation count of one direct `arr.map` call. The direct call allocated
+one buffer. All four buffers were released. Execution time was not measured.
+The current fixed-array conversion makes an addressable
+stack copy, including for a by-value parameter or a function result.
+Pass a slice for large addressable arrays to avoid that copy.
 
 ## One default per program
 
@@ -195,14 +250,18 @@ The two compiler forms are internal probes. The registration form links a
 named procedure to a known overload after expansion. Direct dispatch uses
 the exact type of the last positional argument and the arity. The lookup
 form accepts a local witness for a unary operation. The experiment covers
-named structs and qualified Odin types. Aliases, richer overlapping generic
-signatures, callback overloads and full signature validation need further
-work. Ordinary unresolved group calls can still reach Odin diagnostics.
+named structs and qualified Odin types. Mapping recognizes a unary
+callback followed by a collection, with a dynamic array or Data result.
+Overload selection requires a concrete input type and a unique matching
+declaration. Ranking polymorphic candidates and resolving arbitrary
+overlapping signatures remain open. Ordinary unresolved group calls can
+still reach Odin diagnostics.
 
 Forwarding covers calls to named functions with all arguments supplied
 positionally. The receiver type must be evident from a value or a slice
 element. The leaf operation uses the experimental unary lookup in the
 library macro. The compiler does not infer arbitrary constraints from
-ordinary Odin overloads. Higher-order callbacks, nested generic types and
-operations with multiple arguments such as generic `map` need further
-experiments. Public protocol syntax remains open.
+ordinary Odin overloads. Selecting a callback for a known collection is
+separate from forwarding a mapping requirement through a function whose
+collection type is still unknown. The latter remains open, along with
+public protocol syntax.

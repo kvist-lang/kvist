@@ -634,6 +634,12 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             if resolution.mode == .Ambiguous {
                 return "", ambiguous_keyword_args_call_error(form.items[resolution.split+1].span), false
             }
+            mapping: Mapping_Callback
+            when EXPERIMENTAL_EXTENSIONS {
+                err_mapping: Compile_Error
+                mapping, err_mapping = mapping_callback(e, proc_decl, call_args)
+                if err_mapping.message != "" { return "", err_mapping, false }
+            }
             specialized_call, handled_specialized, err_specialized, ok_specialized := emit_specialized_proc_call_if_needed(e, call_name, proc_decl, form.items[1:], form.span)
             if handled_specialized {
                 if !ok_specialized {
@@ -645,7 +651,22 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             if !ok_args {
                 return "", err_args, false
             }
+            when EXPERIMENTAL_EXTENSIONS {
+                if len(call_args) == 2 && len(arg_texts_with_defaults) == 2 && mapping_group(e, head_name) {
+                    arg_texts_with_defaults[1] = mapping_slice_argument(e, proc_decl, call_args[1], arg_texts_with_defaults[1], false)
+                }
+                if mapping.output != "" && !mapping.field {
+                    // Keep the group name so a local shadowing one member
+                    // cannot silently redirect the call.
+                    arg_texts_with_defaults[0] = fmt.tprintf("(proc(%s) -> %s)(%s)", mapping.input, mapping.output, arg_texts_with_defaults[0])
+                }
+            }
             return emit_call_text(call_name, arg_texts_with_defaults[:]), {}, true
+        }
+        when EXPERIMENTAL_EXTENSIONS {
+            if err, missing := missing_mapping_receiver(e, head_name, form.items[1:]); missing {
+                return "", err, false
+            }
         }
     }
     if len(form.items) == 2 && symbol_head_needs_type_conversion_parens(head.text) {
