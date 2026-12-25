@@ -224,6 +224,7 @@ Emitter :: struct {
     warnings:                  ^[dynamic]Compile_Warning,
     line:                      int,
     temp_counter:              int,
+    loop_break_label:          string,
     data_literal_prefix:       string,
     data_backing_counter:      int,
     data_literal_names:        map[string]bool,

@@ -341,6 +341,18 @@ emit_source_each_loop :: proc(e: ^Emitter, source_form: CST_Form, source: ^Sourc
     return {}, true
 }
 
+// A mapcat adds physical loops, but a Kvist break still targets the source
+// loop. Each nested user for/while saves and restores its own break target.
+transform_for_label_prefix :: proc(e: ^Emitter, steps: []Transform_Step) -> string {
+    for step in steps {
+        if step.kind == .Mapcat {
+            e.loop_break_label = loop_temp_name(e, "source")
+            return fmt.tprintf("%s: ", e.loop_break_label)
+        }
+    }
+    return ""
+}
+
 emit_transform_for_body :: proc(e: ^Emitter, steps: []Transform_Step, initial_text, initial_ty, index_name, value_name, key_name, key_ty: string, body: []CST_Form) -> (Compile_Error, bool) {
     base_indent := e.indent
     value_text, value_ty, close_count, err_pipeline, ok_pipeline := emit_transform_pipeline_body(e, &e.builder, steps, initial_text, initial_ty, base_indent)
@@ -399,8 +411,12 @@ emit_transform_for_collection_loop_body :: proc(e: ^Emitter, coll_form: CST_Form
     if !is_discard_binding_name(loop_index_name) {
         emit_line(e, fmt.tprintf("%s := 0", loop_index_name))
     }
-    emit_line(e, transform_source_loop_header(coll_ty, coll_text, key_name))
+    prefix := transform_for_label_prefix(e, steps[:])
+    emit_line(e, transform_source_loop_header(coll_ty, coll_text, key_name, prefix))
     e.indent += 1
+    if guard := transform_pull_guard(steps[:]); guard != "" {
+        emit_line(e, guard)
+    }
     err_body, ok_body := emit_transform_for_body(e, steps[:], "kvist_item", source_elem_ty, loop_index_name, value_name, key_name, key_ty, body)
     e.indent -= 1
     if !ok_body {
@@ -427,8 +443,12 @@ emit_transform_for_collection_loop :: proc(e: ^Emitter, coll_form: CST_Form, ind
         if !is_discard_binding_name(index_name) {
             emit_line(e, fmt.tprintf("%s := 0", index_name))
         }
-        emit_line(e, fmt.tprintf("for %s, %s in %s %s", spec.key_name, spec.value_name, spec.source_text, "{"))
+        prefix := transform_for_label_prefix(e, steps[:])
+        emit_line(e, fmt.tprintf("%sfor %s, %s in %s %s", prefix, spec.key_name, spec.value_name, spec.source_text, "{"))
         e.indent += 1
+        if guard := transform_pull_guard(steps[:]); guard != "" {
+            emit_line(e, guard)
+        }
         emit_line(e, fmt.tprintf("kvist_item := %s", spec.item_text))
         err_body, ok_body := emit_transform_for_body(e, steps[:], "kvist_item", spec.item_ty, index_name, value_name, "", "", body)
         if !ok_body {
@@ -514,8 +534,12 @@ emit_transform_for_source_loop :: proc(e: ^Emitter, source_form: CST_Form, sourc
     if !is_discard_binding_name(index_name) {
         emit_line(e, fmt.tprintf("%s := 0", index_name))
     }
-    emit_line(e, "for {")
+    prefix := transform_for_label_prefix(e, steps[:])
+    emit_line(e, fmt.tprintf("%sfor %s", prefix, "{"))
     e.indent += 1
+    if guard := transform_pull_guard(steps[:]); guard != "" {
+        emit_line(e, guard)
+    }
     emit_line(e, fmt.tprintf("kvist_item, %s := %s(&%s)", ok_name, source.next_name, temp))
     emit_line(e, fmt.tprintf("if !%s %s", ok_name, "{"))
     e.indent += 1

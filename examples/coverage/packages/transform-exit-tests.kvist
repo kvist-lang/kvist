@@ -1,0 +1,112 @@
+(package tests)
+
+(import testing "core:testing")
+(import arr "kvist:arr")
+(import t "kvist:test")
+
+(defn pair [x: int] -> [2]int
+  ([2]int [x (+ x 1)]))
+
+(t.deftest logical-exits
+  (let [xs ([]int [1 2 3])
+        first-value (transduce (mapcat pair)
+                      (fn [sum: int x: int] -> int
+                        (if (> x 0) (reduced (+ sum x)) sum))
+                      0 xs)
+        seen 0
+        inner 0]
+    (t.is (= first-value 1))
+    (for [x xs :transform (comp (mapcat pair) (mapcat pair))]
+      (for [y xs]
+        (set! inner (+ inner y))
+        (break))
+      (while true
+        (inc! inner)
+        (break))
+      (set! seen (+ seen x))
+      (break))
+    (t.is (= seen 1))
+    (t.is (= inner 2))))
+
+(defvar visits: int 0)
+
+(defn visit [x: int] -> int
+  (inc! visits)
+  x)
+
+(defn first-only? [x: int] -> bool
+  (= (visit x) 1))
+
+(defn reject? [x: int] -> bool
+  false)
+
+(t.deftest strict-callbacks
+  (let [xs ([]int [1 2 3 4])
+        zero (transduce (comp (map visit) (take 0)) + 0 xs)]
+    (t.is (= zero 0))
+    (t.is (= visits 0))
+    (let [one (transduce (comp (map visit) (take 1)) + 0 xs)]
+      (t.is (= one 1))
+      (t.is (= visits 1)))
+    (set! visits 0)
+    (let [one (transduce (comp (filter first-only?) (take 1)) + 0 xs)]
+      (t.is (= one 1))
+      (t.is (= visits 1)))
+    (set! visits 0)
+    (let [none (transduce (comp (map visit) (take 1) (filter reject?)) + 0 xs)]
+      (t.is (= none 0))
+      (t.is (= visits 1)))))
+
+(defvar opens: int 0)
+(defvar pulls: int 0)
+(defvar disposals: int 0)
+
+(defstruct Counter [index: int])
+
+(defn open-counter [] -> Counter
+  (inc! opens)
+  (Counter :index 0))
+
+(defn next-counter [src: ^Counter] -> [value: int ok: bool]
+  (inc! pulls)
+  (inc! src.index)
+  (return src.index (<= src.index 4)))
+
+(defn dispose-counter [src: ^Counter]
+  (inc! disposals))
+
+(defiter numbers [] -> Counter :yield int
+  :next next-counter
+  :dispose dispose-counter
+  (open-counter))
+
+(t.deftest iterator-exits
+  (let [out (into [dynamic]int (take 0) (numbers)) :defer]
+    (t.is (= (count out) 0))
+    (t.is (= opens 1))
+    (t.is (= pulls 0))
+    (t.is (= disposals 1))
+    (arr.into! out (comp (take 1) (filter reject?)) (numbers))
+    (t.is (= (count out) 0))
+    (t.is (= pulls 1))
+    (t.is (= disposals 2))
+    (for [x (numbers) :transform (take 1)]
+      (t.is (= x 1)))
+    (t.is (= pulls 2))
+    (t.is (= disposals 3))
+    (for [x (numbers) :transform (mapcat pair)]
+      (t.is (= x 1))
+      (break))
+    (t.is (= pulls 3))
+    (t.is (= disposals 4))
+    (let [n (transduce (comp (drop 1) (take 1)) + 0 (numbers))]
+      (t.is (= n 2))
+      (t.is (= pulls 5))
+      (t.is (= disposals 5)))
+    (let [n (transduce (mapcat pair)
+              (fn [sum: int x: int] -> int (reduced (+ sum x)))
+              0 (numbers))]
+      (t.is (= n 1))
+      (t.is (= pulls 6))
+      (t.is (= opens 6))
+      (t.is (= disposals 6)))))
