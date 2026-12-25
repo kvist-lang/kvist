@@ -56,6 +56,18 @@ Equality forms of shape `(= actual expected)` use value-aware reporting when
 possible, so failures can show both sides. Ordinary boolean expressions are
 checked as true or false.
 
+Two `Data` operands use structural equality with or without a message. Each
+operand is evaluated once. Bind collection literals as `Data` before comparing
+them so that the compiler knows their type and manages their lifetime.
+
+```clojure
+(t.deftest same-map
+  (let [actual: Data {:n 1}
+        expected: Data {:n 1}]
+    (t.is (= actual expected))
+    (t.is (= actual expected) "same contents")))
+```
+
 ## Context
 
 Use `t.testing` to add a message around a group of assertions:
