@@ -14,6 +14,24 @@ import kvist_repl "../src/odin/kvist_repl"
 import repl_program "../src/odin/kvist_repl_program"
 import olive_reload "../src/odin/olive_reload"
 
+@(test)
+repl_unquote_odin_string :: proc(t: ^testing.T) {
+    plain, plain_owned, plain_ok := kvist.unquote_odin_string(`"blå"`)
+    testing.expect(t, plain_ok)
+    testing.expect_value(t, plain, "blå")
+    testing.expect(t, !plain_owned)
+    if plain_owned do delete(plain)
+
+    escaped, escaped_owned, escaped_ok := kvist.unquote_odin_string(`"a\nb"`)
+    testing.expect(t, escaped_ok)
+    testing.expect_value(t, escaped, "a\nb")
+    testing.expect(t, escaped_owned)
+    if escaped_owned do delete(escaped)
+
+    _, _, invalid_ok := kvist.unquote_odin_string(`"\q"`)
+    testing.expect(t, !invalid_ok)
+}
+
 Console_Test_Client :: struct {
     endpoint: string,
     request:  olive_reload.Console_Request,

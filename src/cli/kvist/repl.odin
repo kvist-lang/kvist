@@ -7436,7 +7436,7 @@ repl_quoted_value_at :: proc(
             continue
         }
         parsed, allocated, parsed_ok :=
-            strconv.unquote_string(value[start:end+1])
+            kvist.unquote_odin_string(value[start:end+1])
         if !parsed_ok {
             return "", start, false
         }
@@ -7773,7 +7773,7 @@ repl_direct_scalar_invocation :: proc(
             if arg.kind != .String {
                 return "", false
             }
-            value, allocated, ok := strconv.unquote_string(arg.text)
+            value, allocated, ok := kvist.unquote_odin_string(arg.text)
             if !ok {
                 return "", false
             }
