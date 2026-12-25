@@ -744,6 +744,22 @@
   (t.is (exercise-data-pair-exits make-conditional-data-pair true))
   (t.is (not (exercise-data-pair-exits make-conditional-data-pair false))))
 
+(defn- forward-data-pair
+  [maker: (fn [ok: bool] -> [value: Data, success: bool]), seed: Data, stop: bool] -> Data
+  (let [acc seed
+        [item done] (maker stop)]
+    (when done (return item))
+    (set! acc item)
+    acc))
+
+(t.deftest returned-and-assigned-callback-results-release-the-original-owner
+  (let [seed: Data [1]
+        early (forward-data-pair make-conditional-data-pair seed true)
+        full (forward-data-pair make-conditional-data-pair seed false)]
+    (t.is (= (data.string early) "callback"))
+    (t.is (= (data.string full) "callback"))
+    (t.is (= (data.int (data.nth seed 0)) 1))))
+
 (defn- make-box-and-data [] -> [box: Callback-Box, value: Data, ok: bool]
   (return (make-callback-box) (make-callback-data) true))
 

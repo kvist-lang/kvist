@@ -1721,22 +1721,33 @@ emit_managed_destructure_cleanup :: proc(
     if !binding.is_destructure {
         return
     }
-    proc_decl, ok_proc := find_proc_decl(e, head_name)
-    if !ok_proc {
-        return
+    // A callback returns managed values with the same owning ABI as a
+    // named procedure. Returning or assigning a binding can prevent the
+    // conservative scope plan above from handling its original reference.
+    result_types: [dynamic]string
+    defer delete(result_types)
+    if proc_ty, callback := proc_value_call_type(e, binding.value); callback {
+        parsed: bool
+        result_types, parsed = proc_type_return_types(proc_ty)
+        if !parsed { return }
+        // Only Data-bearing callback results carry an ownership guarantee.
+        for &ty in result_types {
+            if !type_text_has_data_lifecycle(e, ty) { ty = "" }
+        }
+    } else {
+        proc_decl, ok_proc := find_proc_decl(e, head_name)
+        if !ok_proc || proc_decl.returns.kind != .Named { return }
+        contract := procedure_result_ownership_contract(proc_decl, e)
+        defer procedure_ownership_contract_delete(&contract)
+        if contract.result_flow == .Borrowed { return }
+        for ret in proc_decl.returns.named { append(&result_types, ret.ty) }
     }
-    contract := procedure_result_ownership_contract(proc_decl, e)
-    defer procedure_ownership_contract_delete(&contract)
-    if contract.result_flow == .Borrowed ||
-       proc_decl.returns.kind != .Named ||
-       len(proc_decl.returns.named) != len(binding.pattern) {
-        return
-    }
+    if len(result_types) != len(binding.pattern) { return }
     for name, idx in binding.pattern {
         if name == "" ||
            binding_has_explicit_cleanup_for_name(binding, name) ||
            lifecycle_cleanup_handled[idx] ||
-           !type_text_has_managed_lifecycle(e, proc_decl.returns.named[idx].ty) ||
+           result_types[idx] == "" || !type_text_has_managed_lifecycle(e, result_types[idx]) ||
            body_deletes_name(body, name) {
             continue
         }
@@ -1746,7 +1757,7 @@ emit_managed_destructure_cleanup :: proc(
         // paths install cleanup releases the same owned Data value twice.
         emit_line(e, fmt.tprintf(
             "defer %s",
-            managed_destroy_value_text(e, proc_decl.returns.named[idx].ty, name),
+            managed_destroy_value_text(e, result_types[idx], name),
         ))
     }
 }
