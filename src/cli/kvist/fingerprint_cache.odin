@@ -9,7 +9,7 @@ import "core:sync"
 import "core:time"
 import kvist "../../odin/kvist"
 
-DEPENDENCY_FINGERPRINT_VERSION :: 1
+DEPENDENCY_FINGERPRINT_VERSION :: 2
 
 running_compiler_fingerprint_mutex: sync.Mutex
 running_compiler_fingerprint_ready: bool
@@ -35,6 +35,7 @@ Dependency_Fingerprint_Manifest :: struct {
     input:       string,
     compiler:    Dependency_File_Fingerprint,
     files:       [dynamic]Dependency_File_Fingerprint,
+    macro_files: [dynamic]kvist.Macro_File_Dependency,
     directories: [dynamic]Dependency_Directory_Fingerprint,
 }
 
@@ -54,6 +55,7 @@ delete_dependency_fingerprint_manifest :: proc(manifest: ^Dependency_Fingerprint
         delete_dependency_file_fingerprint(&record)
     }
     delete(manifest.files)
+    kvist.delete_macro_file_reads(&manifest.macro_files)
     for record in manifest.directories {
         if record.path != "" {
             delete(record.path)
@@ -206,6 +208,12 @@ compile_key_from_manifest :: proc(manifest: Dependency_Fingerprint_Manifest) -> 
         hash = append_fingerprint_hash(hash, record.content_hash)
         hash = fnv1a_update(hash, []byte{255})
     }
+    for record in manifest.macro_files {
+        hash = fnv1a_update(hash, []byte{253})
+        hash = fnv1a_update(hash, transmute([]byte)record.path)
+        hash = fnv1a_update(hash, []byte{0})
+        hash = append_fingerprint_hash(hash, record.content_hash)
+    }
     return strings.clone(fmt.tprintf("%016x", hash))
 }
 
@@ -251,6 +259,19 @@ dependency_fingerprint_manifest_valid :: proc(
        manifest.compiler.content_hash != compiler.content_hash ||
        len(manifest.files) == 0 {
         return false
+    }
+    for record in manifest.macro_files {
+        // A same-size edit can preserve the timestamp. Rehash every read.
+        hash, ok := hash_file_content(record.path)
+        if timing_started {
+            timing_report.fingerprint_files_hashed += 1
+        }
+        if !ok || !os.is_absolute_path(record.path) || hash != record.content_hash {
+            if explain_cache_enabled {
+                fmt.eprintln("cache: macro input changed or unreadable:", record.path)
+            }
+            return false
+        }
     }
     for record in manifest.files {
         if !file_fingerprint_matches_metadata(record) {
@@ -381,7 +402,12 @@ build_dependency_fingerprint_manifest :: proc(
     return manifest, true
 }
 
-cached_compile_cache_key :: proc(input: string) -> (key: string, ok: bool) {
+// Hand the caller the exact source snapshot used for lookup. Expansion may
+// discover more inputs, so publication must use the completed manifest.
+cached_compile_cache_key :: proc(
+    input: string,
+    snapshot: ^Dependency_Fingerprint_Manifest = nil,
+) -> (key: string, ok: bool) {
     fingerprint_start := timing_phase_start()
     dependency_discovery_before := timing_report.dependency_discovery_ms
     defer if timing_started {
@@ -392,6 +418,19 @@ cached_compile_cache_key :: proc(input: string) -> (key: string, ok: bool) {
         }
     }
 
+    // A symlinked entry file can have a different macro anchor than its
+    // canonical source. Never borrow the target's expansion in that case.
+    info, stat_err := os.lstat(input, context.allocator)
+    if stat_err != nil {
+        return "", false
+    }
+    defer os.file_info_delete(info, context.allocator)
+    if info.type == .Symlink {
+        if explain_cache_enabled {
+            fmt.eprintln("cache: bypassed for symlinked entry file:", input)
+        }
+        return "", false
+    }
     canonical_input, canonical_err := os.get_absolute_path(input, context.allocator)
     if canonical_err != nil {
         return "", false
@@ -434,6 +473,10 @@ cached_compile_cache_key :: proc(input: string) -> (key: string, ok: bool) {
             timing_report.fingerprint_cache_status = "hit"
             timing_report.fingerprint_files_reused = len(previous.files)
         }
+        if snapshot != nil {
+            snapshot^ = previous
+            previous_loaded = false
+        }
         return compile_key_from_manifest(previous), true
     }
 
@@ -454,7 +497,24 @@ cached_compile_cache_key :: proc(input: string) -> (key: string, ok: bool) {
     if !built {
         return "", false
     }
-    defer delete_dependency_fingerprint_manifest(&manifest)
     publish_dependency_fingerprint_manifest(manifest_path, manifest)
-    return compile_key_from_manifest(manifest), true
+    key = compile_key_from_manifest(manifest)
+    if snapshot != nil {
+        snapshot^ = manifest
+    } else {
+        delete_dependency_fingerprint_manifest(&manifest)
+    }
+    return key, true
+}
+
+// A macro can use one file to choose the next. Replace the entire previous
+// read set on successful expansion, including when an input disappears.
+expanded_compile_cache_key :: proc(manifest: Dependency_Fingerprint_Manifest) -> string {
+    if len(manifest.macro_files) > 0 {
+        if path, ok := fingerprint_manifest_path(manifest.input); ok {
+            defer delete(path)
+            publish_dependency_fingerprint_manifest(path, manifest)
+        }
+    }
+    return compile_key_from_manifest(manifest)
 }
