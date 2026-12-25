@@ -53,6 +53,9 @@ lower_program :: proc(program: AST_Program) -> (lowered: IR_Program, err: Compil
         append(&lowered.decls, IR_Decl(decl))
     }
     when EXPERIMENTAL_EXTENSIONS {
+        if link_err, linked := link_operation_contracts(lowered.decls[:]); !linked {
+            return lowered, link_err, false
+        }
         infer_extension_requirements(lowered.decls[:])
         if len(result_types) > 0 {
             if link_err, linked := link_associated_results(lowered.decls[:], result_types[:]); !linked {

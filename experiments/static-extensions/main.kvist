@@ -2,7 +2,7 @@
 (import t "kvist:test")
 (import data "kvist:data")
 (import time "core:time")
-(import "../../examples/coverage/packages/overloadops" :as ops :refer [map filter reduce])
+(import "operations" :as ops :refer [map filter reduce map-indexed every?])
 (import identity "identity")
 (import model "model")
 (import sales "sales")
@@ -388,3 +388,36 @@
     (t.is (= active[0].n 2))
     (t.is (data.equal? retained[0] items[1]))
     (t.is (data.equal? as-data reference))))
+
+(defn number-label [i: int, x: int] -> string (if (= i 0) "first" "next"))
+(defn invoice-label [i: int, x: billing.Invoice] -> Document (Document (+ i x.serial)))
+(defn data-label [i: int, x: Data] -> Data {:index i :value x})
+(def label (overload number-label invoice-label data-label))
+
+(t.deftest declared-indexed-operation
+  (let [numbers ([]int [1 2])
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 7) (billing.Invoice 9)]))
+        values: Data ["first" "second"]
+        labels (report.numbered label numbers)
+        rows (report.numbered label batch)
+        indexed (report.numbered label values)
+        reference (data.map-indexed data-label values)
+        direct (map-indexed label batch)]
+    (t.is (= labels[0] "first"))
+    (t.is (= labels[1] "next"))
+    (t.is (= rows[0].number 7))
+    (t.is (= rows[1].number 10))
+    (t.is (= direct[1].number rows[1].number))
+    (t.is (data.equal? indexed reference))
+    (t.is (data.equal? indexed '[{:index 0 :value "first"} {:index 1 :value "second"}]))))
+
+(t.deftest declared-scalar-operation
+  (let [xs ([]int [1 2 3])
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 8)]))
+        values: Data [1 nil 3]
+        absent: Data 'nil]
+    (t.is (not (report.valid? keep-item? xs)))
+    (t.is (report.valid? keep-item? batch))
+    (t.is (every? keep-item? batch))
+    (t.is (not (report.valid? keep-item? values)))
+    (t.is (report.valid? keep-item? absent))))

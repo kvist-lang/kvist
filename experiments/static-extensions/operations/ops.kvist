@@ -1,0 +1,36 @@
+(package operations)
+(import base "../../../examples/coverage/packages/overloadops")
+(import arr "kvist:arr")
+(import data "kvist:data")
+
+(def map
+  (experimental-operation [f: (fn [x: $Item] -> $Out), xs: $C] -> (result C Out)
+    (overload base.map-slice base.map-data)))
+
+(def filter
+  (experimental-operation [pred: (fn [x: $Item] -> bool), xs: $C] -> (result C)
+    (overload base.filter-slice base.filter-data)))
+
+(def reduce
+  (experimental-operation [step: (fn [acc: $Acc, x: $Item] -> Acc), init: Acc, xs: $C] -> Acc
+    (overload base.reduce-slice base.reduce-data)))
+
+(defn indexed-slice [f: (fn [i: int, x: $T] -> $U), xs: []T] -> [dynamic]U
+  (arr.map-indexed f xs))
+
+(defn indexed-data [f: (fn [i: int, x: Data] -> Data), xs: Data] -> Data
+  (data.map-indexed f xs))
+
+(def map-indexed
+  (experimental-operation [f: (fn [i: int, x: $Item] -> $Out), xs: $C] -> (result C Out)
+    (overload indexed-slice indexed-data)))
+
+(defn every-slice? [pred: (fn [x: $T] -> bool), xs: []T] -> bool
+  (arr.every? pred xs))
+
+(defn every-data? [pred: (fn [x: Data] -> bool), xs: Data] -> bool
+  (data.every? pred xs))
+
+(def every?
+  (experimental-operation [pred: (fn [x: $Item] -> bool), xs: $C] -> bool
+    (overload every-slice? every-data?)))

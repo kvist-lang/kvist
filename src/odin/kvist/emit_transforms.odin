@@ -452,10 +452,10 @@ transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_
     // A :refer import qualifies the head before transform parsing. Keep
     // one-argument map and filter as steps only in an actual transform position.
     when EXPERIMENTAL_EXTENSIONS {
-        if e != nil && strings.has_suffix(head, "__map") && mapping_group_kind(e, map_name(head)) == .Map {
+        if e != nil && strings.has_suffix(head, "__map") && mapping_group(e, map_name(head), 2) {
             return .Map, true
         }
-        if e != nil && strings.has_suffix(head, "__filter") && mapping_group_kind(e, map_name(head)) == .Filter {
+        if e != nil && strings.has_suffix(head, "__filter") && mapping_group(e, map_name(head), 2) {
             return .Filter, true
         }
     }

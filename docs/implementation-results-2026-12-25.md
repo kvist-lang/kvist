@@ -77,8 +77,7 @@ that array through the native implementation. With Data the same function
 keeps a Data intermediate. Generated Odin includes the appropriate cleanup
 in each body. Reducing `[1 2 3]` with the same overload and seeds `4` and
 `false` selects different procedures and returns `4123` and `true`.
-The library names are replaceable. The compiler still recognizes the
-signature shapes and their result rules.
+At this stage the compiler recognized three specific signature shapes.
 
 A separate REPL regression reproduced without the experiment. Given
 `(defn accepts [pred: (fn [x: $T] -> bool), x: T] -> bool (pred x))`,
@@ -92,6 +91,30 @@ in each configuration, with the extension flag disabled and enabled.
 The CLI and LLVM REPL suites passed 23 and 17 tests respectively.
 The experimental build passed all 21 tracked examples and the
 [isolated verification script](../experiments/static-extensions/verify.py).
+
+## Declared operations
+
+The [operations package](../experiments/static-extensions/operations/ops.kvist)
+now supplies the signatures for all five operations. The compiler checks
+the member signatures, including registered adapters, and resolves the
+result from the declaration and selected implementation. The previous
+classification of groups as map, filter or reduce has been removed.
+Ordinary overloads with identical signatures remain ordinary overloads.
+
+The [independent library check](../experiments/static-extensions/README.md#an-independent-library)
+adds a sixth operation after the compiler build. Its two receiver types
+are Packet and Batch. A three-argument callback takes an index, a bound
+and an item. Switching the bound from an integer to a boolean changes
+the selected procedure at compile time. The experiment still requires
+one callback first, one receiver last and positional arguments. It
+checks operations independently. Shared item types across a protocol
+and completeness checks for an implementation remain open.
+
+Both compiler configurations passed 1,040 tests each. The experimental
+compiler passed all 23 collection and identity examples, 245 runtime
+tests under memory tracking and ownership audit, and the isolated
+verification script. The CLI and mandatory LLVM REPL suites passed
+23 and 17 tests respectively.
 
 ## Other behavior changes
 

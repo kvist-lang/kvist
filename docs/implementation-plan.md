@@ -299,10 +299,13 @@ names the type and the selected implementation supplies its definition.
 The [filter and reduce experiment](../experiments/static-extensions/README.md#generic-filter-and-reduce)
 reuses the selection and specialization passes. Filtering needs only the
 collection type to determine its result. Reducing returns the accumulator
-type directly. The compiler still recognizes three specific signatures.
-Before settling public syntax, test whether library declarations can
-express those relationships. Investigate fixed-array copies and code
-size across calling packages.
+type directly. [Operation declarations](../experiments/static-extensions/README.md#declaring-an-operation-in-kvist)
+now express those relationships in a Kvist library. The same compiler
+handles `map-indexed`, `every?` and a separately defined operation with
+two named receivers and a three-argument callback. Before settling public
+syntax, test whether operations can share an item type and whether a
+group of operations can require a complete implementation. Investigate
+fixed-array copies and code size across calling packages.
 
 Keep `(map f)` in transform position and test `(map f xs)` as eager mapping.
 Make the collection the dispatch argument. Infer the element type before

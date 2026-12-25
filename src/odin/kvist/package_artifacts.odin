@@ -84,6 +84,11 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             hash = package_artifact_hash_text(hash, decl.const_decl.type_alias)
             hash = package_artifact_hash_text(hash, fmt.tprintf("%d", decl.const_decl.init_kind))
             hash = package_artifact_hash_cst(hash, decl.const_decl.value)
+            when EXPERIMENTAL_EXTENSIONS {
+                if decl.const_decl.operation != nil {
+                    hash = package_artifact_hash_cst(hash, decl.const_decl.operation.syntax)
+                }
+            }
         case .Var:
             hash = package_artifact_hash_text(hash, decl.var_decl.name)
             hash = package_artifact_hash_text(hash, decl.var_decl.ty)

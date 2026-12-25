@@ -14,11 +14,93 @@ and uses the same operation for three different inputs.
   ...)
 ```
 
-The first two calls use the original [overload](../../examples/coverage/packages/overloadops/ops.kvist)
-for slices and Data. The last generates a direct call to the adapter.
+The first two calls use a [declared operation](operations/ops.kvist) with
+the original [slice and Data procedures](../../examples/coverage/packages/overloadops/ops.kvist).
+The last generates a direct call to the adapter.
 Neither the overload package nor the [billing package](billing/billing.kvist)
 imports the adapter. The compiler infers the owned `[dynamic]int` result and
 emits cleanup for it. The same adapter also returns arrays of other types.
+
+## Declaring an operation in Kvist
+
+The [operations package](operations/ops.kvist) declares the relationship
+between a callback, ordinary arguments, the receiver and the result.
+The form is experimental. The package uses existing slice and Data
+procedures, and the application adds a Batch implementation with
+`experimental-extend`.
+
+```clojure
+(def map-indexed
+  (experimental-operation [f: (fn [i: int, x: $Item] -> $Out), xs: $C] -> (result C Out)
+    (overload indexed-slice indexed-data)))
+
+(def every?
+  (experimental-operation [pred: (fn [x: $Item] -> bool), xs: $C] -> bool
+    (overload every-slice? every-data?)))
+```
+
+The compiler reads the signature before specializing a generic caller.
+For example, `map-indexed` and `reduce` both take a binary callback.
+The former supplies an integer index. The latter binds its accumulator
+from a separate argument. Similarly, `filter` and `every?` accept the
+same predicate and have different result rules.
+
+| Operation | Callback | Other inputs before the receiver | Result |
+|---|---|---|---|
+| `map` | `Item → Out` | None | `(result C Out)` |
+| `filter` | `Item → bool` | None | `(result C)` |
+| `reduce` | `Acc, Item → Acc` | `Acc` | `Acc` |
+| `map-indexed` | `int, Item → Out` | None | `(result C Out)` |
+| `every?` | `Item → bool` | None | `bool` |
+
+`(result C Out)` lets the selected implementation specify the actual
+return type using the receiver and the fresh callback output. A wrapper
+can name the type with `(def Indexed (experimental-result map-indexed))`.
+The wrapper stays independent of concrete implementations.
+
+```clojure
+(defn enumerate [$f: (fn [i: int, x: $T] -> $U), xs: $C] -> (Indexed C U)
+  (map-indexed f xs))
+```
+
+In the [application](main.kvist), `(report.numbered label batch)` returns
+`[dynamic]Document`. The same expression with integer input returns
+`[dynamic]string` and with sequential Data returns Data. The caller
+specializes through two packages and supplies one concrete callback.
+The generated Odin contains ordinary procedures and overload groups.
+The operation declarations and associated type constructors disappear.
+
+### An independent library
+
+After the compiler is built, the [verifier](verify.py) writes a new
+`inspection` package in a temporary directory. Its operation returns
+an integer count. Its callback takes an index, a caller-supplied bound
+and an item. The generic wrapper reorders the arguments.
+
+```clojure
+(def inspect
+  (experimental-operation [test: (fn [i: int, limit: $Bound, x: $Item] -> bool),
+                           limit: Bound, xs: $C] -> int
+    (overload inspect-packet inspect-batch)))
+
+(defn count-hits [items: $Items, $test: (fn [i: int, limit: $K, x: $T] -> bool), limit: K] -> int
+  (inspect test limit items))
+```
+
+Both receivers are named domain types. With the same Batch and callback
+group, an integer bound selects one procedure and a boolean bound selects
+another. A Packet selects a third. This exercises the same resolver without
+a slice or Data member in the overload.
+
+The [declaration checker](../../src/odin/kvist/experimental_operations.odin)
+checks fixed arity, concrete callback inputs, repeated type variables,
+the slice element and ordinary return types before a call is required.
+The verifier also removes the declaration from a group whose procedures
+have exactly the old map signatures. Using that plain overload as an
+associated result is rejected. The package interface hash includes the
+operation declaration and its member list. With two Packet procedures
+present throughout the test, switching only the selected member changes
+the same cached client’s output from 0 to 1 and back to 0.
 
 ## Generic map
 
@@ -26,7 +108,7 @@ The application opts into the bare name with a normal import. The
 [fixture](main.kvist) uses one overloaded callback for three input types.
 
 ```clojure
-(import "../../examples/coverage/packages/overloadops" :as ops :refer [map])
+(import "operations" :as ops :refer [map])
 
 (def render (overload render-invoice render-number wrap))
 
@@ -196,8 +278,8 @@ and Data. A manual check with scalar Data `'17` produced the same
 collection-kind panic through the generic wrappers as through
 `data.filter` and `data.reduce`, respectively.
 
-The [adapter](invoicemap/adapter.kvist) supplies three
-operations for Batch. A caller imports the names it wants with
+The [adapter](invoicemap/adapter.kvist) supplies five operations for Batch.
+A caller imports the names it wants with
 `:refer [map filter reduce]`. The single-argument `(filter pred)` still
 denotes a transform inside `into`.
 
@@ -250,8 +332,8 @@ array and deletes that buffer. For Data it reduces Data and releases the
 intermediate. The two passes are eager. The [verifier](verify.py) inspects
 all three specialized bodies, including the integer slice case. It also
 renames the eager operations to `choose` and `combine` and reverses the
-overload members. The compiler recognizes the signatures independently
-of those names. It still knows the three signature shapes.
+overload members. The declared signatures travel with their new names.
+Only the existing transform syntax still uses the names `map` and `filter` here.
 
 The [runtime fixtures](main.kvist) cover the empty slice, empty Batch and
 nil Data, a Data accumulator, retained Data items, boolean field selectors,
@@ -436,9 +518,11 @@ The experimental forms are internal probes. The registration form links a
 named procedure to a known overload after expansion. Direct dispatch uses
 the exact type of the last positional argument and the arity. The lookup
 form accepts a local witness for a unary operation. The experiment covers
-named structs and qualified Odin types. The collection experiment recognizes
-a unary mapper or predicate followed by a collection, or a binary reducer
-followed by a seed and a collection.
+named structs and qualified Odin types. Declared operations currently take one callback
+first and a receiver last. The callback receives its item last. Earlier
+inputs are concrete types or type variables bound by value arguments.
+Each receiver needs a unique implementation. Generic slices accept
+the array family and named receivers match by type.
 Overload selection requires a concrete input type and a unique matching
 declaration. Ranking polymorphic candidates and resolving arbitrary
 overlapping signatures remain open. Ordinary unresolved group calls can
@@ -446,14 +530,12 @@ still reach Odin diagnostics.
 
 Forwarding covers calls to named functions with all arguments supplied
 positionally. The outer call must determine the receiver and callback
-types. Unary lookup uses the experimental macro. Mapping recognizes the
-slice and Data overload shape directly. The compiler does not infer
-arbitrary constraints from ordinary Odin overloads.
+types. Unary lookup uses the experimental macro. Collection operations require an explicit
+declaration. Ordinary Odin overloads retain their normal behavior.
 
 The associated result is currently supported as the entire single return
 type of a named function. Its arguments must be type parameters that
 match an inferred operation with a callback parameter. Filtering takes
-one type argument and mapping takes two. The
-prototype covers the native array and Data result shapes above. Nested
+one type argument and mapping takes two. The prototype covers the native array and Data result shapes above. Nested
 type applications, arbitrary protocol operations and public syntax are
 still open.

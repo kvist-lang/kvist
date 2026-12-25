@@ -1563,6 +1563,14 @@ parse_decl :: proc(top_form: CST_Top_Form) -> (decl: AST_Decl, err: Compile_Erro
         if !ok_binding {
             return decl, err_binding, false
         }
+        when EXPERIMENTAL_EXTENSIONS {
+            if decl_head_name(value) == "experimental-operation" {
+                if has_ty { return decl, Compile_Error{message = "experimental-operation has its own signature", span = value.span}, false }
+                group, err_group, ok_group := parse_operation_contract(name, form.items[1].text, value)
+                if !ok_group { return decl, err_group, false }
+                return AST_Decl{kind = .Const, span = form.span, doc_lines = doc_lines, const_decl = group}, {}, true
+            }
+        }
         if form_is_overload_rhs(value) {
             if has_ty {
                 return decl, Compile_Error{message = "overload def cannot have an explicit type", span = value.span}, false

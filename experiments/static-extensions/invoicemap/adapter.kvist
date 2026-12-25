@@ -1,6 +1,6 @@
 (package invoicemap)
 (import domain "../billing")
-(import ops "../../../examples/coverage/packages/overloadops")
+(import ops "../operations")
 (import arr "kvist:arr")
 
 (defn map-batch [f: (fn [invoice: domain.Invoice] -> $U), batch: domain.Batch] -> [dynamic]U
@@ -16,3 +16,12 @@
 
 (experimental-extend ops.filter filter-batch)
 (experimental-extend ops.reduce reduce-batch)
+
+(defn indexed-batch [f: (fn [i: int, x: domain.Invoice] -> $Row), batch: domain.Batch] -> [dynamic]Row
+  (arr.map-indexed f batch.invoices))
+
+(defn every-batch? [pred: (fn [x: domain.Invoice] -> bool), batch: domain.Batch] -> bool
+  (arr.every? pred batch.invoices))
+
+(experimental-extend ops.map-indexed indexed-batch)
+(experimental-extend ops.every? every-batch?)

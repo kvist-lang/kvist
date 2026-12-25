@@ -154,6 +154,7 @@ Const_Decl :: struct {
     is_overload:   bool,
     overload_members: [dynamic]string,
     extension_members: [dynamic]string,
+    operation: ^Operation_Contract,
 }
 
 Var_Decl :: struct {
@@ -185,6 +186,7 @@ Proc_Decl :: struct {
     name:              string,
     extension_requirements: [dynamic]Extension_Requirement,
     mapping_requirements: [dynamic]Mapping_Requirement,
+    operation_member: bool,
     calling_convention: string,
     params:            [dynamic]Param,
     returns:           Return_Spec,

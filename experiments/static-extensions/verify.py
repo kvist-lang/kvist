@@ -53,6 +53,12 @@ def test_packages(compiler, work, app):
     assert "incremented := (proc(" in output and "transformed := (proc(" in output
     assert "batches__filter_batch(pred, xs)" in output
     assert "batches__reduce_batch(step, init, xs)" in output
+    assert "batches__indexed_batch(f, xs)" in output
+    assert "batches__every_batch_p(pred, xs)" in output
+    assert re.search(r"report__numbered__kvist_mapping_\d+\(invoice_label, batch\)", output)
+    assert re.search(r"report__numbered__kvist_mapping_\d+ :: proc\(.*billing__Batch\) -> \[dynamic\]Document ", output)
+    assert re.search(r"report__numbered__kvist_mapping_\d+ :: proc\(.*items: kvp_shared.Data\) -> kvp_shared.Data ", output)
+    assert re.search(r"report__valid_p__kvist_mapping_\d+ :: proc\(.*billing__Batch\) -> bool ", output)
     assert re.search(r"report__matching__kvist_mapping_\d+\(large_invoice_p, batch\)", output)
     assert re.search(r"report__summarize__kvist_mapping_\d+\(digit, 4, numbers\)", output)
     assert re.search(r"report__summarize__kvist_mapping_\d+\(any_large_p, false, numbers\)", output)
@@ -76,7 +82,7 @@ def test_packages(compiler, work, app):
     assert re.search(r"report__rows__kvist_mapping_\d+ :: proc\(.*items: kvp_shared.Data\) -> kvp_shared.Data ", output)
     assert re.search(r"report__rows__kvist_mapping_\d+ :: proc\(.*billing__Batch\) -> \[dynamic\]kvp_shared.Data ", output)
     packages = [file.read_text() for file in (work / "main.odin.packages").glob("*/package.odin")]
-    assert all(word not in src for src in [output, *packages] for word in ("Mapped(", "Filtered(", "experimental_result"))
+    assert all(word not in src for src in [output, *packages] for word in ("Mapped(", "Filtered(", "Indexed(", "experimental_result", "experimental_operation"))
     algorithms = [src for src in packages if "same_by_p :: proc" in src]
     assert len(algorithms) == 1 and "$get_id: proc(" in algorithms[0]
     assert "users__user_id" not in algorithms[0]
@@ -88,7 +94,7 @@ def test_packages(compiler, work, app):
         assert "users__user_id" not in src and "customerids__customer_id" not in src
     assert "pairs__matches_p(x, target, kvist_impl_0)" in outer
     assert "same_by_p(kvist_impl_0," in inner
-    assert any(re.search(r"ops__map_data :: proc.*\n +return .*data__map_impl\(f, xs\)", src)
+    assert any(re.search(r"ops__base__map_data :: proc.*\n +return .*data__map_impl\(f, xs\)", src)
                for src in packages)
     assert "cache: hit" in check().stderr
     assert generated.read_text() == output
@@ -159,13 +165,16 @@ def test_mapping(compiler, work, app):
         ("(reduce bad-step 0 batch)", "callback bad-step must return int, got bool"),
         ("(report.summarize bad-step false batch)", "no overload of bad-step accepts (bool, Invoice)"),
         ("(report.summarize bad-invoice 0 batch)", "callback must return int for Batch, got bool"),
-        ("(report.summarize .serial 0 batch)", "a reducer needs an accumulator and an item"),
+        ("(report.summarize .serial 0 batch)", "field selector requires a unary callback"),
         ("(report.summarize bad-step 0 batch)", "callback bad-step must return int, got bool"),
+        ("(report.numbered wrong batch)", "no overload of wrong accepts (int, Invoice)"),
+        ("(report.numbered bad-step batch)", "no implementation of map-indexed for Batch"),
+        ("(report.valid? serial batch)", "callback must return bool for Batch, got int"),
         ("(reduce bad-step 0 42)", "no implementation of reduce for int"),
     ]
     for call, message in cases:
         fixture = """(package main)
-(import "../../examples/coverage/packages/overloadops" :refer [map filter reduce])
+(import "operations" :refer [map filter reduce])
 (import billing "billing")
 (import batches "invoicemap")
 (import report "report")
@@ -196,7 +205,7 @@ def test_mapping(compiler, work, app):
 
 def test_renamed_operations(compiler, work, app):
     # Only the single-argument transform syntax depends on the name.
-    ops = work / "examples/coverage/packages/overloadops/ops.kvist"
+    ops = app / "operations/ops.kvist"
     leaf = app / "projection/projection.kvist"
     adapter = app / "invoicemap/adapter.kvist"
     originals = {path: path.read_text() for path in (ops, leaf, adapter)}
@@ -215,10 +224,10 @@ def test_renamed_operations(compiler, work, app):
     (t.is (= (report.summarize add 4 batch) 8))))
 """)
     try:
-        ops.write_text(originals[ops].replace("(def filter (overload filter-slice filter-data)",
-                                              "(def choose (overload filter-data filter-slice)")
-                                     .replace("(def reduce (overload reduce-slice reduce-data)",
-                                              "(def combine (overload reduce-data reduce-slice)"))
+        ops.write_text(originals[ops].replace("(def filter", "(def choose")
+                                     .replace("(def reduce", "(def combine")
+                                     .replace("base.filter-slice base.filter-data", "base.filter-data base.filter-slice")
+                                     .replace("base.reduce-slice base.reduce-data", "base.reduce-data base.reduce-slice"))
         leaf.write_text(originals[leaf].replace("filter", "choose").replace("reduce", "combine"))
         adapter.write_text(originals[adapter].replace("ops.filter", "ops.choose")
                                              .replace("ops.reduce", "ops.combine"))
@@ -227,6 +236,113 @@ def test_renamed_operations(compiler, work, app):
         for path, source in originals.items():
             path.write_text(source)
     print("Renamed operations with reversed members passed.")
+
+
+def test_operation_contracts(compiler, work, app):
+    ops = app / "operations/ops.kvist"
+    adapter = app / "invoicemap/adapter.kvist"
+    main = app / "main.kvist"
+    source = """(package tests)
+(import t "kvist:test")
+(import report "report")
+(import batches "invoicemap")
+(t.deftest check (t.is true))
+"""
+    # Even unused declarations and implementations must be checked.
+    generated = work / "invalid-operation.odin"
+    for path, before, after, diagnostic, origin in [
+        (ops, "(result C Out)", "(result C Item)", "operation result must name", "operations/ops.kvist"),
+        (ops, "(result C)", "(result C Out)", "operation result must name", "operations/ops.kvist"),
+        (ops, "init: Acc", "init: int", "missing operation argument", "operations/ops.kvist"),
+        (ops, "$Item] -> $Out", "$Item] -> $Item", "duplicate operation type", "operations/ops.kvist"),
+        (ops, "base.filter-data", "base.filter-slice", "overlapping operation receivers", "overloadops/ops.kvist"),
+        (ops, "base.reduce-data", "base.filter-data", "expected matching arity", "overloadops/ops.kvist"),
+        (ops, "indexed-slice indexed-data", "indexed-slice missing", "unknown operation member", "operations/ops.kvist"),
+        (adapter, "i: int", "i: bool", "callback input 1 must be int", "invoicemap/adapter.kvist"),
+        (adapter, "-> bool\n  (arr.every?", "-> int\n  (arr.every?", "operation must return bool", "invoicemap/adapter.kvist"),
+        (adapter, "-> A), init: A", "-> bool), init: A", "callback must return A", "invoicemap/adapter.kvist"),
+        (adapter, "init: A", "init: int", "argument 2 must be A", "invoicemap/adapter.kvist"),
+    ]:
+        original = path.read_text()
+        main.write_text(source if path == adapter else source.replace('(import batches "invoicemap")', ''))
+        assert before in original
+        try:
+            path.write_text(original.replace(before, after, 1))
+            p = run(compiler, "test", main, "--generated", generated, failure=diagnostic)
+            assert origin + ":" in p.stderr and not generated.exists(), p.stderr
+        finally:
+            path.write_text(original)
+    # Plain overloads with the old map shape must stay plain.
+    original = ops.read_text()
+    try:
+        ordinary = re.sub(r"\(experimental-operation .*?\n    (\(overload base\.map-slice base\.map-data\))\)",
+                          r"\1", original, count=1)
+        assert ordinary != original
+        ops.write_text(ordinary)
+        run(compiler, "test", main, failure="expected an operation with an associated result")
+    finally:
+        ops.write_text(original)
+    print("Operation signatures, adapter diagnostics and plain overload isolation passed.")
+
+
+def test_new_operation(compiler, app):
+    # Introduce a new library after building the compiler. Neither member
+    # takes Data or a slice. The wrapper changes argument order.
+    library = app / "inspection"
+    library.mkdir()
+    (library / "ops.kvist").write_text("""(package inspection)
+(import billing "../billing")
+(defstruct Packet [code: int])
+
+(defn inspect-packet [test: (fn [i: int, limit: $L, x: int] -> bool), limit: L, p: Packet] -> int
+  (if (test 0 limit p.code) 1 0))
+(defn alternate-packet [test: (fn [i: int, limit: $L, x: int] -> bool), limit: L, p: Packet] -> int
+  (if (test 0 limit p.code) 0 1))
+(defn inspect-batch [test: (fn [i: int, limit: $N, x: billing.Invoice] -> bool), limit: N, b: billing.Batch] -> int
+  (let [hits 0]
+    (for [x i b.invoices]
+      (if (test i limit x) (inc! hits)))
+    hits))
+
+(def inspect
+  (experimental-operation [test: (fn [i: int, limit: $Bound, x: $Item] -> bool), limit: Bound, xs: $C] -> int
+    (overload inspect-packet inspect-batch)))
+
+(defn count-hits [items: $Items, $test: (fn [i: int, limit: $K, x: $T] -> bool), limit: K] -> int
+  (inspect test limit items))
+""")
+    main = app / "main.kvist"
+    main.write_text("""(package tests)
+(import t "kvist:test")
+(import billing "billing")
+(import audit "inspection")
+(defn over-code [i: int, limit: int, x: int] -> bool (> x limit))
+(defn over-invoice [i: int, limit: int, x: billing.Invoice] -> bool (> (+ i x.serial) limit))
+(defn enabled [i: int, limit: bool, x: billing.Invoice] -> bool limit)
+(def check (overload over-code over-invoice enabled))
+(t.deftest third-party-operation
+  (let [batch (billing.Batch ([]billing.Invoice [(billing.Invoice 3) (billing.Invoice 3)]))
+        packet (audit.Packet 7)]
+    (t.is (= (audit.inspect check 3 batch) 1))
+    (t.is (= (audit.count-hits batch check 3) 1))
+    (t.is (= (audit.count-hits batch check true) 2))
+    (t.is (= (audit.count-hits packet check 8) 0))))
+""")
+    run(compiler, "test", main, "--track-memory", "--ownership-audit")
+    # Both procedures are present throughout. Change only the member
+    # selected in the declaration. A cached caller must follow the edit.
+    main.write_text("""(package main)
+(import audit "inspection")
+(defn above [i: int, limit: int, x: int] -> bool (> x limit))
+(defn main [] (println (audit.count-hits (audit.Packet 7) above 8)))
+""")
+    path = library / "ops.kvist"
+    original = path.read_text()
+    alternate = original.replace("(overload inspect-packet", "(overload alternate-packet")
+    for source, expected in [(original, "0"), (alternate, "1"), (original, "0")]:
+        path.write_text(source)
+        assert run(compiler, "run", main).stdout.strip() == expected
+    print("Named receivers, a ternary callback, reordered arguments and operation cache edits passed.")
 
 
 def test_associated_results(compiler, work, app):
@@ -291,10 +407,10 @@ def test_associated_results(compiler, work, app):
     try:
         for before, after, error in [
             ("(Filtered C)", "(Filtered C T)", "expects a collection type parameter"),
-            ("(experimental-result filter)", "(experimental-result reduce)", "expected a mapping overload"),
+            ("(experimental-result filter)", "(experimental-result reduce)", "expected an operation with an associated result"),
             ("(Mapped C U)", "(Mapped C)", "expects a collection type parameter"),
             ("(Mapped C U)", "(Mapped C T)", "does not match a call to map"),
-            ("(experimental-result map)", "(experimental-result unknown)", "expected a mapping overload"),
+            ("(experimental-result map)", "(experimental-result unknown)", "expected an operation with an associated result"),
         ]:
             leaf.write_text(valid.replace(before, after))
             generated = work / "invalid-result.odin"
@@ -449,6 +565,8 @@ def test_repl(compiler, main, adapter):
         evaluate("generic-map", "(let [xs ([]billing.Invoice [(billing.Invoice 7)]) "
                  "ys (report.rows render (billing.Batch xs))] ys[0])", "7")
         evaluate("data-map", "(let [xs: Data [1 2] ys (report.rows render xs)] (count ys))", "2")
+        evaluate("generic-indexed", "(let [ys (report.numbered add ([]int [4 5]))] ys[1])", "6")
+        evaluate("generic-every", "(report.valid? keep? ([]int [2 3]))", "true")
         evaluate("generic-filter", "(let [xs ([]int [1 2]) ys (report.matching keep? xs)] ys[0])", "2")
         evaluate("generic-reduce", "(report.summarize add 4 ([]int [1 2]))", "7")
         evaluate("adapter-reduce", "(let [xs ([]billing.Invoice [(billing.Invoice 7)]) "
@@ -526,6 +644,8 @@ def verify(work):
     test_renamed_operations(compiler, work, app)
     test_associated_results(compiler, work, app)
     test_mapping_cache(compiler, app)
+    test_operation_contracts(compiler, work, app)
+    test_new_operation(compiler, app)
     assert run(compiler, "run", "examples/collections/unaliased-arr-import.kvist").stdout.strip() == "300"
     test_forwarding(compiler, app)
     test_selection_cache(compiler, app)
@@ -537,7 +657,7 @@ def verify(work):
 (import identity "identity")
 (import model "model")
 (import users "userids")
-(import "../../examples/coverage/packages/overloadops" :refer [map filter reduce])
+(import "operations" :refer [map filter reduce])
 (import billing "billing")
 (import batches "invoicemap")
 (import report "report")

@@ -29,3 +29,9 @@
                           init: A, items: $Items] -> A
   (let [selected (projection.select pred items)]
     (projection.fold step init selected)))
+
+(defn numbered [$render: (fn [i: int, x: $T] -> $U), items: $Items] -> (projection.Indexed Items U)
+  (projection.enumerate render items))
+
+(defn valid? [$check: (fn [x: $T] -> bool), items: $Items] -> bool
+  (projection.all? check items))

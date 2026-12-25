@@ -1,0 +1,172 @@
+package kvist
+
+import "core:fmt"
+import "core:strings"
+
+// An operation is an ordinary Odin overload at emission. Only the compiler
+// needs the signature that relates callback, value arguments and result.
+Operation_Contract :: struct {
+    syntax: CST_Form,
+    source_name: string,
+    params: []Param,
+    inputs: []string,
+    output, result: string,
+    associated, with_output: bool,
+}
+
+parse_operation_contract :: proc(name, source_name: string, form: CST_Form) -> (Const_Decl, Compile_Error, bool) {
+    items := form.items
+    if len(items) != 5 || !is_symbol(items[2], "->") || !form_is_overload_rhs(items[4]) {
+        return {}, Compile_Error{message = "experimental-operation expects [parameters] -> result (overload ...)", span = form.span}, false
+    }
+    members, err_members, ok_members := parse_overload_members(items[4])
+    if !ok_members { return {}, err_members, false }
+    params, err_params, ok_params := parse_param_vector(items[1])
+    if !ok_params { return {}, err_params, false }
+    n := len(params)
+    if n < 2 || !type_text_is_proc(params[0].ty) || !strings.has_prefix(params[n-1].ty, "$") {
+        return {}, Compile_Error{message = "operation requires a callback first and a generic collection last", span = items[1].span}, false
+    }
+    for p in params {
+        if p.has_default { return {}, Compile_Error{message = "operation requires fixed arity", span = items[1].span}, false }
+    }
+    inputs, parsed := proc_type_param_types(params[0].ty)
+    output, single := proc_type_single_return_type(params[0].ty)
+    if !parsed || !single || len(inputs) == 0 || !strings.has_prefix(inputs[len(inputs)-1], "$") {
+        return {}, Compile_Error{message = "operation callback requires a generic item last and one result", span = items[1].span}, false
+    }
+    // Each $ introduces a fresh type. Other occurrences use its bare name.
+    variables := make(map[string]bool)
+    defer delete(variables)
+    variables[params[n-1].ty] = true
+    if strings.has_prefix(output, "$") {
+        if output in variables { return {}, Compile_Error{message = "duplicate operation type parameter", span = items[1].span}, false }
+        variables[output] = true
+    }
+    for input in inputs {
+        if !strings.has_prefix(input, "$") { continue }
+        if input in variables { return {}, Compile_Error{message = "duplicate operation type parameter", span = items[1].span}, false }
+        variables[input] = true
+    }
+    // A callback input other than the item is either concrete (e.g. int)
+    // or supplied by a value argument with the same type variable.
+    for input in inputs[:len(inputs)-1] {
+        if !strings.has_prefix(input, "$") { continue }
+        found := false
+        for p in params[1:n-1] { if p.ty == input[1:] { found = true } }
+        if !found {
+            return {}, Compile_Error{message = fmt.tprintf("missing operation argument for %s", input), span = items[1].span}, false
+        }
+    }
+    contract := new(Operation_Contract)
+    contract^ = {syntax = form, source_name = extension_display_name(source_name), params = params[:], inputs = inputs[:], output = output}
+    ret := items[3]
+    if decl_head_name(ret) == "result" {
+        contract.associated = true
+        contract.with_output = strings.has_prefix(output, "$")
+        if len(ret.items) != (3 if contract.with_output else 2) ||
+           !is_symbol(ret.items[1], params[n-1].ty[1:]) ||
+           (contract.with_output && !is_symbol(ret.items[2], output[1:])) {
+            return {}, Compile_Error{message = "operation result must name the collection and any fresh callback output", span = ret.span}, false
+        }
+    } else {
+        result, err, ok := parse_type_text(ret)
+        if !ok { return {}, err, false }
+        contract.result = result
+    }
+    return Const_Decl{name = name, is_overload = true, overload_members = members, operation = contract}, {}, true
+}
+
+// Match type variables by their positions, so an implementation may rename
+// them or fix them to concrete types. Repeated uses must agree.
+operation_member_error :: proc(contract: ^Operation_Contract, impl: ^Proc_Decl) -> string {
+    n := len(contract.params)
+    if len(impl.params) != n || impl.returns.kind != .Single { return "expected matching arity and a single result" }
+    for p in impl.params { if p.has_default { return "expected fixed arity" } }
+    inputs, parsed := proc_type_param_types(impl.params[0].ty)
+    defer delete(inputs)
+    output, single := proc_type_single_return_type(impl.params[0].ty)
+    if !parsed || !single || len(inputs) != len(contract.inputs) { return "callback signature does not match" }
+    bindings := make(map[string]string)
+    defer delete(bindings)
+    for input, i in contract.inputs {
+        if strings.has_prefix(input, "$") {
+            bindings[input[1:]] = extension_type_name(inputs[i])
+        } else if input != inputs[i] { return fmt.tprintf("callback input %d must be %s", i+1, input) }
+    }
+    receiver := impl.params[n-1].ty
+    item := inputs[len(inputs)-1]
+    if type_text_is_slice(receiver) {
+        if !strings.has_prefix(item, "$") || receiver[2:] != extension_type_name(item) { return "callback item must match the slice element" }
+    } else if strings.contains(receiver, "$") || strings.has_prefix(item, "$") {
+        return "opaque collection requires a concrete receiver and item type"
+    }
+    for p, i in contract.params[1:n-1] {
+        expected := bindings[p.ty] if p.ty in bindings else p.ty
+        if impl.params[i+1].ty != expected { return fmt.tprintf("argument %d must be %s", i+2, expected) }
+    }
+    if strings.has_prefix(contract.output, "$") {
+        bindings[contract.output[1:]] = extension_type_name(output)
+    } else {
+        expected := bindings[contract.output] if contract.output in bindings else contract.output
+        if expected != output { return fmt.tprintf("callback must return %s", expected) }
+    }
+    if contract.associated {
+        // A result constructor can only mention variables supplied by
+        // its collection and optional callback result.
+        for input in inputs[:len(inputs)-1] {
+            if !strings.has_prefix(input, "$") { continue }
+            probe := substitute_type_names(impl.returns.single_ty, []string{input[1:]}, []string{"_"})
+            defer delete(probe)
+            if probe != impl.returns.single_ty { return "result depends on an undeclared type parameter" }
+        }
+    } else {
+        expected := bindings[contract.result] if contract.result in bindings else contract.result
+        if impl.returns.single_ty != expected { return fmt.tprintf("operation must return %s", expected) }
+    }
+    return ""
+}
+
+link_operation_contracts :: proc(decls: []IR_Decl) -> (Compile_Error, bool) {
+    features: Emitter_Features
+    e := Emitter{decls = decls, features = &features}
+    for decl in decls {
+        if decl.kind != .Const || decl.const_decl.operation == nil { continue }
+        group := decl.const_decl
+        receivers := make(map[string]bool)
+        defer delete(receivers)
+        sets := [2][]string{group.overload_members[:], group.extension_members[:]}
+        for members in sets {
+            for name in members {
+                impl, found := find_proc_decl(&e, name)
+                err := Compile_Error{span = decl.span, source_path = decl.source_path, source_file = decl.source_file}
+                if !found {
+                    err.message = fmt.tprintf("unknown operation member %s", extension_display_name(name))
+                    return err, false
+                }
+                reason := operation_member_error(group.operation, impl)
+                if reason == "" {
+                    receiver := impl.params[len(impl.params)-1].ty
+                    key := "[]" if type_text_is_slice(receiver) else receiver
+                    if key in receivers { reason = "overlapping operation receivers" }
+                    receivers[key] = true
+                }
+                if reason != "" {
+                    origin := &decls[e.proc_indices[name]]
+                    err.span, err.source_path, err.source_file = origin.span, origin.source_path, origin.source_file
+                    err.message = fmt.tprintf("invalid implementation %s of %s: %s", extension_display_name(name), group.operation.source_name, reason)
+                    return err, false
+                }
+                impl.operation_member = true
+            }
+        }
+    }
+    return {}, true
+}
+
+operation_contract :: proc(e: ^Emitter, name: string) -> ^Operation_Contract {
+    group, found := find_overload_decl(e, name)
+    if !found { return nil }
+    if _, shadowed := lookup_local_type(e, name); shadowed { return nil }
+    return group.operation
+}
