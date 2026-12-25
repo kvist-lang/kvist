@@ -1855,7 +1855,7 @@ compile_functional_transform_reduced_reducer :: proc(t: ^testing.T) {
 
     testing.expect_value(t, strings.contains(output, "sum := kvist_acc"), true)
     testing.expect_value(t, strings.contains(output, "x := kvist_item"), true)
-    testing.expect_value(t, strings.contains(output, "if ((sum) + (x)) > (10) { kvist_acc = (sum) + (x); break } else { kvist_acc = (sum) + (x) }"), true)
+    testing.expect_value(t, strings.contains(output, "if ((sum) + (x)) > (10) { return (sum) + (x) } else { kvist_acc = (sum) + (x) }"), true)
 }
 
 @(test)
@@ -1880,7 +1880,7 @@ compile_functional_transform_reduced_reducer_let :: proc(t: ^testing.T) {
     defer delete(output)
 
     testing.expect_value(t, strings.contains(output, "next := (sum) + (x)"), true)
-    testing.expect_value(t, strings.contains(output, "if (next) > (10) { kvist_acc = next; break } else { kvist_acc = next }"), true)
+    testing.expect_value(t, strings.contains(output, "if (next) > (10) { return next } else { kvist_acc = next }"), true)
 }
 
 @(test)
@@ -2242,6 +2242,47 @@ compile_functional_transform_mapcat :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(output, "pair(kvist_item)"), true)
     testing.expect_value(t, strings.contains(output, "for kvist_xform_"), true)
     testing.expect_value(t, strings.contains(output, "kvist_acc +="), true)
+}
+
+@(test)
+reject_take_after_mapcat :: proc(t: ^testing.T) {
+    source := `(package main)
+
+(defn pair [x: int] -> [2]int
+  ([2]int [x (+ x 1)]))
+
+(defn total [xs: []int] -> int
+  (transduce (comp (mapcat pair) (take 1)) + 0 xs))`
+
+    _, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, false)
+    if !ok {
+        defer delete(err.message)
+        testing.expect_value(t, err.message, "take and take-while after mapcat need cross-loop termination and are not supported yet")
+    }
+}
+
+@(test)
+compile_transform_avoids_user_item_and_fallback_names :: proc(t: ^testing.T) {
+    source := `(package main)
+
+(defn main []
+  (let [kvist-item 42
+        kvist-loop-item-2 99
+        xs ([]int [1 2])]
+    (for [x xs :transform (take 1)]
+      (println kvist-item x kvist-loop-item-2))))`
+
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    testing.expect_value(t, strings.contains(output, "for kvist_item in xs"), false)
+    testing.expect_value(t, strings.contains(output, "for kvist_loop_item_2 in xs"), false)
+    testing.expect_value(t, strings.contains(output, "fmt.println(kvist_item, x, kvist_loop_item_2)"), true)
 }
 
 @(test)

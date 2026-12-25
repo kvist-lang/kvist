@@ -1700,7 +1700,11 @@ emit_stmt :: proc(
             return Compile_Error{message = "break does not take arguments", span = form.span}, false
         }
         ownership_ir_emit_active_edge_cleanups(e, form.span, .Break)
-        emit_line(e, "break")
+        if e.loop_break_label != "" {
+            emit_line(e, fmt.tprintf("break %s", e.loop_break_label))
+        } else {
+            emit_line(e, "break")
+        }
         return {}, true
     case "continue":
         if len(form.items) != 1 {
@@ -1846,6 +1850,9 @@ emit_stmt :: proc(
     case "each":
         return Compile_Error{message = "`each` has been removed; use `for` for collection iteration", span = form.span}, false
     case "for":
+        outer_break_label := e.loop_break_label
+        e.loop_break_label = ""
+        defer e.loop_break_label = outer_break_label
         if len(form.items) >= 3 && form.items[1].kind == .Vector {
             binding := form.items[1]
             body_start := 2
@@ -1938,6 +1945,9 @@ emit_stmt :: proc(
         }
         return Compile_Error{message = "for expects [value collection], [value collection :transform transform], [index value collection :transform transform], or [first second collection] and body", span = form.span}, false
     case "while":
+        outer_break_label := e.loop_break_label
+        e.loop_break_label = ""
+        defer e.loop_break_label = outer_break_label
         if len(form.items) < 3 {
             return Compile_Error{message = "while expects condition and body", span = form.span}, false
         }

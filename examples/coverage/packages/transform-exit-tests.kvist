@@ -1,0 +1,191 @@
+(package tests)
+
+(import mem "core:mem")
+(import testing "core:testing")
+(import arr "kvist:arr")
+(import data "kvist:data")
+(import map "kvist:map")
+(import t "kvist:test")
+
+(defn pair [x: int] -> [2]int
+  ([2]int [x (+ x 1)]))
+
+(t.deftest logical-exits
+  (let [xs ([]int [1 2 3])
+        first-value (transduce (mapcat pair)
+                      (fn [sum: int x: int] -> int
+                        (if (> x 0) (reduced (+ sum x)) sum))
+                      0 xs)
+        seen 0
+        inner 0]
+    (t.is (= first-value 1))
+    (for [x xs :transform (comp (mapcat pair) (mapcat pair))]
+      (for [y xs]
+        (set! inner (+ inner y))
+        (break))
+      (while true
+        (inc! inner)
+        (break))
+      (set! seen (+ seen x))
+      (break))
+    (t.is (= seen 1))
+    (t.is (= inner 2))))
+
+(defvar visits: int 0)
+
+(defn visit [x: int] -> int
+  (inc! visits)
+  x)
+
+(defn first-only? [x: int] -> bool
+  (= (visit x) 1))
+
+(defn reject? [x: int] -> bool
+  false)
+
+(t.deftest strict-callbacks
+  (let [xs ([]int [1 2 3 4])
+        zero (transduce (comp (map visit) (take 0)) + 0 xs)]
+    (t.is (= zero 0))
+    (t.is (= visits 0))
+    (let [one (transduce (comp (map visit) (take 1)) + 0 xs)]
+      (t.is (= one 1))
+      (t.is (= visits 1)))
+    (set! visits 0)
+    (let [one (transduce (comp (filter first-only?) (take 1)) + 0 xs)]
+      (t.is (= one 1))
+      (t.is (= visits 1)))
+    (set! visits 0)
+    (let [none (transduce (comp (map visit) (take 1) (filter reject?)) + 0 xs)]
+      (t.is (= none 0))
+      (t.is (= visits 1)))))
+
+(defvar opens: int 0)
+(defvar pulls: int 0)
+(defvar disposals: int 0)
+
+(defstruct Counter [index: int])
+
+(defn open-counter [] -> Counter
+  (inc! opens)
+  (Counter :index 0))
+
+(defn next-counter [src: ^Counter] -> [value: int ok: bool]
+  (inc! pulls)
+  (inc! src.index)
+  (return src.index (<= src.index 4)))
+
+(defn dispose-counter [src: ^Counter]
+  (inc! disposals))
+
+(defiter numbers [] -> Counter :yield int
+  :next next-counter
+  :dispose dispose-counter
+  (open-counter))
+
+(t.deftest iterator-exits
+  (let [out (into [dynamic]int (take 0) (numbers)) :defer]
+    (t.is (= (count out) 0))
+    (t.is (= opens 1))
+    (t.is (= pulls 0))
+    (t.is (= disposals 1))
+    (arr.into! out (comp (take 1) (filter reject?)) (numbers))
+    (t.is (= (count out) 0))
+    (t.is (= pulls 1))
+    (t.is (= disposals 2))
+    (let [kvist-item 42]
+      (for [x (numbers) :transform (take 1)]
+        (t.is (= kvist-item 42))
+        (t.is (= x 1))))
+    (t.is (= pulls 2))
+    (t.is (= disposals 3))
+    (for [x (numbers) :transform (mapcat pair)]
+      (t.is (= x 1))
+      (break))
+    (t.is (= pulls 3))
+    (t.is (= disposals 4))
+    (let [n (transduce (comp (drop 1) (take 1)) + 0 (numbers))]
+      (t.is (= n 2))
+      (t.is (= pulls 5))
+      (t.is (= disposals 5)))
+    (let [n (transduce (mapcat pair)
+              (fn [sum: int x: int] -> int (reduced (+ sum x)))
+              0 (numbers))]
+      (t.is (= n 1))
+      (t.is (= pulls 6))
+      (t.is (= opens 6))
+      (t.is (= disposals 6)))))
+
+(defvar limits: int 0)
+
+(defn quota [n: int] -> int
+  (inc! limits)
+  n)
+
+(t.deftest bounded-output
+  (let [xs (arr.range 100000) :defer
+        n 1
+        ys (into [dynamic]int (comp (take 3) (take (quota n))) xs) :defer
+        none (into [dynamic]int (take -1) xs) :defer
+        expanded (into [dynamic]int (comp (take 1) (mapcat pair)) xs) :defer]
+    (t.is (= limits 1))
+    (t.is (= (count ys) 1))
+    (t.is (= (cap ys) 1))
+    (t.is (= (count none) 0))
+    (t.is (= (cap none) 0))
+    (t.is (= (count expanded) 2))
+    (t.is (< (cap expanded) 100000))))
+
+(t.deftest take-allocation
+  (let [xs (arr.range 100000) :defer
+        allocator context.allocator
+        track: mem.Tracking-Allocator (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [ys (into [dynamic]int (take 1) xs) :defer
+          allocated track.total-memory-allocated]
+      (set! context.allocator allocator)
+      (t.is (= (count ys) 1))
+      (t.is (= allocated (size-of int))))
+    (t.is (= track.current-memory-allocated 0))))
+
+(defn duplicate [x: Data] -> Data
+  [x x])
+
+(t.deftest managed-mapcat
+  (let [xs: Data '[1 2 3]
+        ys (into Data (comp (take 1) (mapcat duplicate)) xs)
+        seen 0]
+    (t.is (data.equal? ys '[1 1]))
+    (for [x xs :transform (mapcat duplicate)]
+      (inc! seen)
+      (break))
+    (t.is (= seen 1))))
+
+(t.deftest transform-item-names
+  (let [kvist-item 42
+        kvist-loop-item-1 7
+        xs ([]int [1 2])
+        scores (map.of string int {"a" 1}) :defer
+        total (transduce (map (fn [x: int] -> int (+ x kvist-item))) + 0 xs)]
+    (t.is (= total 87))
+    (for [x xs :transform (take 1)]
+      (t.is (= kvist-item 42))
+      (t.is (= x 1))
+      (for [y xs :transform (map (fn [v: int] -> int (+ v kvist-item)))]
+        (t.is (= kvist-loop-item-1 7))
+        (t.is (= kvist-item 42))
+        (t.is (= x 1))
+        (t.is (> y 42))))
+    (for [entry (map.entries scores) :transform (take 1)]
+      (t.is (= kvist-item 42))
+      (t.is (= entry.value 1)))))
+
+(t.deftest transform-item-binding
+  (let [xs ([]int [1 2])]
+    (for [kvist-item xs :transform (take 1)]
+      (t.is (= kvist-item 1))
+      (for [other xs :transform (drop 1)]
+        (t.is (= kvist-item 1))
+        (t.is (= other 2))))))

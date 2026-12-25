@@ -89,6 +89,19 @@ where supported:
 `keep` callbacks return `[value ok]`. `map-indexed` callbacks receive the
 output index and current item.
 
+## Early termination
+
+`take` evaluates its limit once. A zero or negative limit allows a `defiter`
+source to open and runs its declared disposal once, without calling `:next`.
+Only values reaching the step count against its limit. The last admitted
+value finishes all downstream processing, even if a filter rejects it or a
+`mapcat` expands it. No further source pulls or upstream callbacks run.
+
+A reducer's `reduced` ends the whole reduction. A `break` in a transformed
+`for` exits that loop, including all generated `mapcat` loops. A nested
+user-written `for` or `while` keeps its own `break` target. Placing `take`
+or `take-while` after `mapcat` remains unsupported.
+
 ## Sources
 
 Transforms accept:
@@ -119,6 +132,10 @@ Map loops can keep the key while transforming the value:
 ## Outputs
 
 `into` can create owned dynamic arrays, maps, sets, or vector `Data`.
+
+For a source with a known length, `into` limits its initial reservation
+to that length and any smaller nonnegative `take` quota. A later `mapcat`
+can expand each item, so the result grows on demand instead.
 
 Map output expects `(map.entry K V)` values:
 
