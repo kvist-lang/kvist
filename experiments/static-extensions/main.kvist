@@ -1,0 +1,57 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import time "core:time")
+(import ops "../../examples/coverage/packages/overloadops")
+(import identity "identity")
+(import model "model")
+(import sales "sales")
+(import billing "billing")
+(import users "userids")
+(import orders "orderids")
+(import invoices "invoiceids")
+(import durations "durationids")
+(import batches "invoicemap")
+
+(t.deftest identity-adapters
+  (let [u (model.User 42)
+        o (sales.Order 17)
+        i (billing.Invoice 9)
+        d: time.Duration (time.Duration 12)]
+    (t.is (identity.same-id? u (model.User 42)))
+    (t.is (not (identity.same-id? u (model.User 1))))
+    (t.is (identity.same-id? o (sales.Order 17)))
+    (t.is (not (identity.same-id? o (sales.Order 18))))
+    (t.is (identity.same-id? i (billing.Invoice 9)))
+    (t.is (not (identity.same-id? i (billing.Invoice 10))))
+    (t.is (identity.same-id? d (time.Duration 12)))
+    (t.is (not (identity.same-id? d (time.Duration 0))))))
+
+(defn inc [x: int] -> int (+ x 1))
+(defn wrap [x: Data] -> Data {:n x})
+(defn serial [x: billing.Invoice] -> int x.serial)
+
+(t.deftest map-adapters
+  (let [numbers ([]int [1 2 3])
+        values: Data [1 2 3]
+        items ([]billing.Invoice [(billing.Invoice 5) (billing.Invoice 9)])
+        batch (billing.Batch items)
+        a (ops.map inc numbers)
+        b (ops.map wrap values)
+        c (ops.map serial batch)]
+    (t.is (= a[2] 4))
+    (t.is (data.equal? b '[{:n 1} {:n 2} {:n 3}]))
+    (t.is (= (count c) 2))
+    (t.is (= c[0] 5))
+    (t.is (= c[1] 9))))
+
+(defvar calls: int 0)
+(defn next-user [] -> model.User
+  (inc! calls)
+  (model.User 42))
+
+(t.deftest evaluate-once
+  (set! calls 0)
+  (t.is (identity.same-id? (next-user) (next-user)))
+  (t.is (= calls 2))
+  (t.is (= (identity.entity-id (model.User 17)) 17)))

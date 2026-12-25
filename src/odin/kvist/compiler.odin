@@ -143,7 +143,9 @@ load_path_expanded_forms :: proc(
     if profile != nil {
         load_start = time.tick_now()
     }
-    loaded, err_load, ok_load := load_root_file_forms(path, extra_imports)
+    direct_imports: [dynamic]string
+    defer delete(direct_imports)
+    loaded, err_load, ok_load := load_root_file_forms(path, extra_imports, &direct_imports if EXPERIMENTAL_EXTENSIONS else nil)
     if profile != nil {
         profile.load_and_resolve_ns += profile_elapsed_ns(load_start)
     }
@@ -172,6 +174,15 @@ load_path_expanded_forms :: proc(
     }
     if !ok_expand {
         return expanded, macros, err_expand, false
+    }
+    when EXPERIMENTAL_EXTENSIONS {
+        visible := 0
+        for top in expanded_forms {
+            if decl_head_name(top.form) == "experimental-extend" && !extension_visible(top, direct_imports[:]) { continue }
+            expanded_forms[visible] = top
+            visible += 1
+        }
+        resize(&expanded_forms, visible)
     }
     if declarations_only {
         declaration_forms: [dynamic]CST_Top_Form
@@ -574,6 +585,7 @@ eval_form_head :: proc(form: CST_Form) -> string {
 }
 
 eval_head_is_decl :: proc(head: string) -> bool {
+    if EXPERIMENTAL_EXTENSIONS && head == "experimental-extend" { return true }
     switch head {
     case "package", "import", "foreign-import", "def", "def-", "defvar", "defvar-", "defstruct", "defstruct-", "defenum", "defenum-", "defunion", "defunion-", "odin", "@exports", "defn", "defn-", "defmacro", "defmacro-", "deftransform", "deftransform-", "defiter", "defiter-":
         return true

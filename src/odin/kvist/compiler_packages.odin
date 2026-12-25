@@ -660,6 +660,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
 load_root_file_forms :: proc(
     path: string,
     extra_imports: []CST_Top_Form = nil,
+    direct_imports: ^[dynamic]string = nil,
 ) -> (Loaded_Forms, Compile_Error, bool) {
     core_exports_cache := Core_Exports_Cache{}
     defer core_exports_cache_delete(&core_exports_cache)
@@ -720,6 +721,7 @@ load_root_file_forms :: proc(
                 return result, err_resolve, false
             }
             nested_import_keys: [dynamic]string
+            if direct_imports != nil { append(direct_imports, resolved) }
             nested, err_nested, ok_nested := load_source_forms(resolved, alias, &loaded_packages, &nested_import_keys, &visiting, &core_exports_cache)
             if !ok_nested {
                 return result, err_nested, false
@@ -761,6 +763,7 @@ load_root_file_forms :: proc(
             return result, err_resolve, false
         }
         nested_import_keys: [dynamic]string
+        if direct_imports != nil { append(direct_imports, resolved) }
         nested, err_nested, ok_nested := load_source_forms(resolved, alias, &loaded_packages, &nested_import_keys, &visiting, &core_exports_cache)
         if !ok_nested {
             return result, err_nested, false

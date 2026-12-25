@@ -152,6 +152,7 @@ Const_Decl :: struct {
     type_alias:    string,
     is_overload:   bool,
     overload_members: [dynamic]string,
+    extension_members: [dynamic]string,
 }
 
 Var_Decl :: struct {

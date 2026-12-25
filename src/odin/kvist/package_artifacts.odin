@@ -826,6 +826,23 @@ emit_ir_program_with_package_artifacts :: proc(
     for group in groups {
         interfaces[group.id] = package_decls_interface_hash(group.decls[:])
     }
+    // Selection happens at the caller. A new candidate can change a call
+    // even when the previous generation had no edge to that adapter.
+    extension_hash: u64
+    when EXPERIMENTAL_EXTENSIONS {
+        for decl in program.decls {
+            if decl.kind != .Const || len(decl.const_decl.extension_members) == 0 { continue }
+            extension_hash = package_artifact_hash_text(extension_hash, decl.const_decl.name)
+            for member in decl.const_decl.extension_members {
+                extension_hash = package_artifact_hash_text(extension_hash, member)
+            }
+        }
+        if extension_hash != 0 {
+            for group in groups {
+                extension_hash = package_artifact_hash_text(extension_hash, fmt.tprintf("%s/%x", group.id, interfaces[group.id]))
+            }
+        }
+    }
     manifest_path, manifest_path_ok := package_dependency_manifest_path(
         cache_dir,
         root_path,
@@ -862,6 +879,7 @@ emit_ir_program_with_package_artifacts :: proc(
             source_hash = package_artifact_hash_text(source_hash, file.path)
             source_hash = package_artifact_hash_text(source_hash, fmt.tprintf("%016x", file.content_hash))
         }
+        if extension_hash != 0 { source_hash = package_artifact_hash_text(source_hash, fmt.tprintf("%x", extension_hash)) }
         group.source_hash = source_hash
         previous_dependencies: []string
         if previous_manifest_ok {

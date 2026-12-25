@@ -21,6 +21,7 @@
 
 ## Design discussions
 
+- [Static extension experiment](../experiments/static-extensions/README.md) — third-party adapters, generic algorithms and owned map results.
 - [First implementation results](implementation-results-2026-12-25.md) — compiler fixes, verification and remaining decisions.
 - [Odin compatibility trial](odin-compatibility-2026-12-25.md) — August, September and December on macOS arm64.
 

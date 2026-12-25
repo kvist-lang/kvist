@@ -235,6 +235,11 @@ expansions and settle compatibility before turning it on by default.
 
 ### M5 — Prove open extension across package boundaries
 
+[Experiment and reproduction](../experiments/static-extensions/README.md) ·
+The opt-in prototype passes the concrete caller cases with B. Forwarding
+requirements through generic callers and the scope of adapter choices
+remain open. The public syntax is undecided.
+
 The test is whether a separate library can add behavior to an existing
 type while the operation, the type and a generic algorithm remain unchanged.
 The [earlier experiment](design-review-2026-12-25.md#open-extension-with-static-dispatch)

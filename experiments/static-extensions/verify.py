@@ -1,0 +1,231 @@
+"""Build the experimental compiler and exercise isolated copies of the examples."""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+
+
+def run(*args, failure=None, env=None):
+    p = subprocess.run(args, cwd=ROOT, env=env, text=True, capture_output=True, timeout=90)
+    if failure is None:
+        if p.returncode:
+            raise RuntimeError(p.stdout + p.stderr)
+    elif p.returncode == 0 or failure not in p.stderr:
+        raise AssertionError(f"expected {failure!r}, got {p.returncode}\n{p.stdout}{p.stderr}")
+    return p
+
+
+def reverse_imports(source):
+    lines = source.splitlines(keepends=True)
+    imports = [i for i, line in enumerate(lines) if line.startswith("(import ")]
+    lines[imports[0]:imports[-1]+1] = reversed([lines[i] for i in imports])
+    return "".join(lines)
+
+
+def test_packages(compiler, work, app):
+    main = app / "main.kvist"
+    original = main.read_text()
+    generated = work / "main.odin"
+
+    def check(**kwargs):
+        return run(compiler, "test", main, "--track-memory", "--ownership-audit",
+                   "--explain-cache", "--generated", generated, **kwargs)
+
+    assert "cache: miss" in check().stderr
+    output = generated.read_text()
+    assert re.search(r"same_by_p\(kvp_\w+\.users__user_id,", output)
+    assert re.search(r"c := kvp_\w+\.batches__map_batch\(serial, batch\)", output)
+    assert "delete(kvist_place^)" in output and "(&c, &kvist_owner_" in output
+    packages = [file.read_text() for file in (work / "main.odin.packages").glob("*/package.odin")]
+    algorithms = [src for src in packages if "same_by_p :: proc" in src]
+    assert len(algorithms) == 1 and "$get_id: proc(" in algorithms[0]
+    assert "users__user_id" not in algorithms[0]
+    assert "cache: hit" in check().stderr
+    assert generated.read_text() == output
+    main.write_text(reverse_imports(original))
+    check()
+    print("Cold, warm, reversed imports and tracked calls passed.")
+
+    # A transitive import introduces the same declarations but no registration.
+    missing = original.replace('(import invoices "invoiceids")\n', '')
+    for source in [missing, reverse_imports(missing)]:
+        main.write_text(source)
+        check(failure="no implementation of entity-id for Invoice")
+    other = app / "otherids"
+    other.mkdir()
+    adapter = (app / "invoiceids/adapter.kvist").read_text()
+    (other / "adapter.kvist").write_text(adapter.replace("package invoiceids", "package otherids"))
+    conflict = original.replace('(import invoices', '(import alt "otherids")\n(import invoices')
+    errors = []
+    for source in [conflict, reverse_imports(conflict)]:
+        main.write_text(source)
+        result = check(failure="conflicting implementations of entity-id for Invoice")
+        assert "invoiceids/adapter.kvist:" in result.stderr and "otherids/adapter.kvist:" in result.stderr
+        errors.append(result.stderr.split("conflicting implementations", 1)[1].splitlines()[0])
+    assert errors[0] == errors[1]
+
+    bridge = app / "bridge"
+    bridge.mkdir()
+    (bridge / "bridge.kvist").write_text('(package bridge)\n(import indirect "../invoiceids")\n')
+    indirect = missing.replace('(import orders', '(import bridge "bridge")\n(import orders')
+    main.write_text(indirect)
+    check(failure="no implementation of entity-id for Invoice")
+    main.write_text(indirect.replace('(import orders', '(import invoices "invoiceids")\n(import orders'))
+    check()
+    main.write_text(original)
+    check()
+    print("Missing, conflicting, transitive and restored adapters passed.")
+
+
+def test_selection_cache(compiler, app):
+    # The caller has no source-level dependency on invoiceids. Both functions
+    # remain in the interface when only the registration changes.
+    client = app / "client"
+    client.mkdir()
+    (client / "client.kvist").write_text("""(package client)
+(import identity "../identity")
+(import billing "../billing")
+(defn matches? [a: billing.Invoice, b: billing.Invoice] -> bool
+  (identity.same-id? a b))
+""")
+    main = app / "main.kvist"
+    main.write_text("""(package main)
+(import client "client")
+(import billing "billing")
+(import invoices "invoiceids")
+(defn main [] (println (client.matches? (billing.Invoice 4) (billing.Invoice 5))))
+""")
+    path = app / "invoiceids/adapter.kvist"
+    original = path.read_text()
+    candidates = original.replace("(identity.implement invoice-id)",
+        "(defn constant-id [value: domain.Invoice] -> int 42)\n(identity.implement invoice-id)")
+    try:
+        for member, expected in [("invoice-id", "false"), ("constant-id", "true"), ("invoice-id", "false")]:
+            path.write_text(candidates.replace("(identity.implement invoice-id)", f"(identity.implement {member})"))
+            assert run(compiler, "run", main).stdout.strip() == expected, member
+    finally:
+        path.write_text(original)
+    print("Changing only the registration invalidated the compiled caller.")
+
+
+def test_repl(compiler, main, adapter):
+    original = adapter.read_text()
+    with subprocess.Popen([compiler, "repl", main, "--protocol", "jsonl"], cwd=ROOT,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+        def evaluate(label, source, expected=None):
+            print(json.dumps(dict(id=label, op="eval", source=source)), file=p.stdin, flush=True)
+            output = ""
+            for line in p.stdout:
+                event = json.loads(line)
+                if event["id"] != label:
+                    continue
+                if event["kind"] == "output":
+                    output += event["text"]
+                if event["kind"] == "complete":
+                    assert event["success"], event
+                    if expected is not None:
+                        assert output.strip() == expected, (label, output)
+                    return
+            raise AssertionError("REPL closed before completing " + label)
+
+        call = "(identity.same-id? (model.User 1) (model.User 2))"
+        try:
+            evaluate("base", call, "false")
+            adapter.write_text(original.replace("value.id", "17"))
+            evaluate("edit", call, "true")
+        finally:
+            adapter.write_text(original)
+        evaluate("restore", call, "false")
+        definition = "(defn compare-users [a: model.User, b: model.User] -> bool {})"
+        invoke = "(compare-users (model.User 1) (model.User 2))"
+        evaluate("define", definition.format("(identity.same-id? a b)"))
+        evaluate("before", invoke, "false")
+        evaluate("redefine", definition.format("(not (identity.same-id? a b))"))
+        evaluate("after", invoke, "true")
+    print("REPL adapter edits and redefinition passed.")
+
+
+def compare(compiler, work, app):
+    # Use the same three domain types and calls for both builds. Model an
+    # assembled group in a disposable copy, with registration already consumed.
+    main = app / "main.kvist"
+    imports = ['(import identity "identity")', '(import model "model")',
+               '(import sales "sales")', '(import billing "billing")',
+               '(import users "userids")', '(import orders "orderids")']
+    body = """(defn main []
+  (let [u (model.User 1) o (sales.Order 2)]
+    (println (identity.same-id? u (model.User 1))
+             (identity.same-id? o (sales.Order 3)){})))"""
+    main.write_text("\n".join(["(package main)", *imports, body.format("")]))
+    assert run(compiler, "run", main).stdout.strip() == "true false"
+    imports.append('(import invoices "invoiceids")')
+    main.write_text("\n".join(["(package main)", *imports,
+                               body.format(" (identity.same-id? (billing.Invoice 4) (billing.Invoice 4))")]))
+    control = work / "group"
+    shutil.copytree(app, control)
+    algorithm = control / "identity/identity.kvist"
+    algorithm.write_text("""(package identity)
+(import users "../userids")
+(import orders "../orderids")
+(import invoices "../invoiceids")
+(defn integer-id [n: int] -> int n)
+(def entity-id (overload integer-id users.user-id orders.order-id invoices.invoice-id))
+(defn same-id? [a: $T, b: T] -> bool (= (entity-id a) (entity-id b)))
+""")
+    for name in ["userids", "orderids", "invoiceids"]:
+        path = control / name / "adapter.kvist"
+        path.write_text("".join(line for line in path.read_text().splitlines(True)
+                                if not line.startswith(("(import identity", "(identity.implement"))))
+    for label, directory in [("A", control), ("B", app)]:
+        generated = work / (label + ".odin")
+        env = dict(os.environ, KVIST_CACHE_DIR=str(work / ("cache-" + label)))
+        start = time.monotonic()
+        run(compiler, "build", directory / "main.kvist", "--out", work / label,
+            "--generated", generated, env=env)
+        elapsed = time.monotonic() - start
+        assert run(work / label).stdout.strip() == "true false true"
+        size = generated.stat().st_size + sum(f.stat().st_size for f in
+                    (work / (label + ".odin.packages")).rglob("*.odin"))
+        print(f"{label} generated {size} bytes, one cold build took {elapsed:.3f} s")
+    # A real use of a library helper requires the reverse dependency.
+    for directory in (control, app):
+        path = directory / "userids/adapter.kvist"
+        source = path.read_text().replace("value.id", "(identity.integer-id value.id)")
+        if directory == control:
+            source = source.replace('(import domain', '(import identity "../identity")\n(import domain')
+        path.write_text(source)
+    run(compiler, "run", control / "main.kvist", failure="cyclic source import")
+    assert run(compiler, "run", main).stdout.strip() == "true false true"
+    print("The reverse dependency fails with A and succeeds with B.")
+
+
+def verify(work):
+    os.environ.update(KVIST_ROOT=str(ROOT / "src/kvist"), KVIST_CACHE_DIR=str(work / "cache"),
+                      TMPDIR=str(work) + os.sep)
+    os.environ.pop("KVIST_NO_COMPILE_CACHE", None)
+    compiler = work / "kvist"
+    run("odin", "build", "src/cli/kvist", "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true",
+        "-out:" + str(compiler))
+    app = work / "experiments/static-extensions"
+    shutil.copytree(HERE, app, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+    ops = Path("examples/coverage/packages/overloadops")
+    shutil.copytree(ROOT / ops, work / ops)
+    test_packages(compiler, work, app)
+    test_selection_cache(compiler, app)
+    compare(compiler, work, app)
+    test_repl(compiler, app / "main.kvist", app / "userids/adapter.kvist")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run without -O so verification assertions are enabled")
+    with tempfile.TemporaryDirectory(prefix="kvist-ext-") as tmp:
+        verify(Path(tmp))

@@ -936,6 +936,9 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
         if is_symbol(form.items[0], "odin-prefix") {
             return emit_odin_prefix_expr(e, form)
         }
+        if EXPERIMENTAL_EXTENSIONS && is_symbol(form.items[0], "experimental-implementation") {
+            return emit_implementation(e, form)
+        }
         if is_symbol(form.items[0], "odin-call") {
             return emit_odin_call_expr(e, form)
         }

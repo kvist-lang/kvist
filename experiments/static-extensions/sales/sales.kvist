@@ -1,0 +1,2 @@
+(package sales)
+(defstruct Order [number: int])

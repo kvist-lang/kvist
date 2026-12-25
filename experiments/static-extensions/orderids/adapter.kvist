@@ -1,0 +1,7 @@
+(package orderids)
+(import domain "../sales")
+(import identity "../identity")
+
+(defn- read-id [value: domain.Order] -> int value.number)
+(defn order-id [value: domain.Order] -> int (read-id value))
+(identity.implement order-id)

@@ -835,7 +835,7 @@ call_arg_transfers_owned_result :: proc(e: ^Emitter, form: CST_Form, arg_index: 
     name := map_name(form.items[0].text)
     defer delete(name)
     proc_decl, ok := find_proc_decl(e, name)
-    if !ok { proc_decl = collection_overload_member(e, name, form.items[1:]) }
+    if !ok { proc_decl, _ = resolve_overload_member(e, name, form.items[1:]) }
     if proc_decl != nil {
         if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:]); specialized {
             proc_decl = concrete

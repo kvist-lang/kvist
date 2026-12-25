@@ -416,7 +416,8 @@ proc_decl_obvious_call_return_type :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, a
 resolve_call_with_args :: proc(e: ^Emitter, head: string, args: []CST_Form) -> (string, ^Proc_Decl, bool) {
     name, direct, ok := resolve_proc_call_decl(e, head)
     if ok { return name, direct, true }
-    if member := collection_overload_member(e, name, args); member != nil {
+    if member, extension := resolve_overload_member(e, name, args); member != nil {
+        if extension { return member.name, member, true }
         // Keep Odin's overload group in ordinary calls. A local may shadow
         // the member name, and Odin still verifies the full signature.
         return name, member, true
@@ -432,13 +433,29 @@ collection_shape :: proc(e: ^Emitter, ty: string) -> Collection_Shape {
     return .Unknown
 }
 
+// External members live in the caller's import graph, outside the
+// original Odin group. Return whether emission needs a direct call.
+resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> (^Proc_Decl, bool) {
+    group, found := find_overload_decl(e, name)
+    if !found || first_keyword_arg_tail_start(args) >= 0 { return nil, false }
+    if _, shadowed := lookup_local_type(e, name); shadowed { return nil, false }
+    when EXPERIMENTAL_EXTENSIONS {
+        if len(group.extension_members) > 0 && len(args) > 0 {
+            receiver := args[len(args)-1]
+            if receiver.kind != .Vector && receiver.kind != .Brace && receiver.kind != .Set {
+                if ty, known := obvious_form_type(e, receiver); known {
+                    if impl := extension_for_type(e, group, ty, len(args)); impl != nil { return impl, true }
+                }
+            }
+        }
+    }
+    return collection_overload_member(e, group, args), false
+}
+
 // One positional argument must distinguish Data from every native array
 // candidate (or vice versa). Never rank generic, opaque or same-shape
 // alternatives. Bare literals need context and cannot provide that proof.
-collection_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc_Decl {
-    group, found := find_overload_decl(e, name)
-    if !found || first_keyword_arg_tail_start(args) >= 0 { return nil }
-    if _, shadowed := lookup_local_type(e, name); shadowed { return nil }
+collection_overload_member :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form) -> ^Proc_Decl {
     for arg, i in args {
         if arg.kind == .Vector || arg.kind == .Brace || arg.kind == .Set { continue }
         candidates: [Collection_Shape]^Proc_Decl

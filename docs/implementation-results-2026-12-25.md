@@ -36,9 +36,10 @@ the call. Captured callbacks can use the selected member's specialization.
 This covers the first M2 experiment. Several compiler passes still ask
 the same resolver for a declaration. There is no persistent call identity
 or general protocol mechanism yet. The package defining the overload still
-lists its members. The next experiment should add a third type in a separate
-adapter without editing that package, and diagnose overlapping adapters
-independently of import order.
+lists its members. The [follow-up experiment](../experiments/static-extensions/README.md)
+adds a third type in a separate adapter without editing that package and
+diagnoses overlapping adapters independently of import order. It requires
+an opt-in compiler build.
 
 ## Other behavior changes
 

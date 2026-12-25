@@ -1,0 +1,7 @@
+(package userids)
+(import domain "../model")
+(import identity "../identity")
+
+(defn- read-id [value: domain.User] -> int value.id)
+(defn user-id [value: domain.User] -> int (read-id value))
+(identity.implement user-id)

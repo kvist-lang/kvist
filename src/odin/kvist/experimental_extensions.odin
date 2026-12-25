@@ -1,0 +1,155 @@
+package kvist
+
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+
+// M5 prototype. The default compiler does not reserve either experiment form.
+EXPERIMENTAL_EXTENSIONS :: #config(KVIST_EXPERIMENTAL_EXTENSIONS, false)
+
+// A transitive import never opts the application into an adapter. Test the
+// actual resolved package, not its first alias in the depth-first load order.
+extension_visible :: proc(top: CST_Top_Form, imports: []string) -> bool {
+    dir, _, ok := source_package_dir(top.source_path)
+    if !ok { return false }
+    for path in imports {
+        if strings.has_suffix(path, ".kvist") {
+            file, err := os.get_absolute_path(path, context.allocator)
+            actual, actual_err := os.get_absolute_path(top.source_path, context.allocator)
+            if err == nil && actual_err == nil && file == actual { return true }
+        } else if imported, _, resolved := source_package_dir(path); resolved && imported == dir {
+            return true
+        }
+    }
+    return false
+}
+
+extension_error :: proc(top: CST_Top_Form, message: string) -> Compile_Error {
+    return {message = message, span = top.form.span, source_path = top.source_path, source_file = top.source_file}
+}
+
+// Diagnostic names omit generated import-chain prefixes. Resolution always
+// uses the full qualified name.
+extension_display_name :: proc(name: string) -> string {
+    if sep := strings.last_index(name, "__"); sep >= 0 { return name[sep+2:] }
+    return name
+}
+
+extension_location :: proc(top: CST_Top_Form) -> string {
+    line, col, _, _ := source_position(top.source_file, top.form.span.start)
+    return fmt.tprintf("%s:%d:%d", top.source_path, line, col)
+}
+
+// Resolve after parsing so neither a forward declaration nor import order
+// determines the winner. Only a fixed-arity, concrete last parameter can
+// serve as an extension receiver in this experiment.
+link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Compile_Error, bool) {
+    if len(registrations) == 0 { return {}, true }
+    slice.sort_by(registrations, proc(a, b: CST_Top_Form) -> bool {
+        if a.source_path != b.source_path { return a.source_path < b.source_path }
+        return a.form.span.start < b.form.span.start
+    })
+    groups := make(map[string]^Const_Decl)
+    procs := make(map[string]^AST_Decl)
+    structs := make(map[string]bool)
+    defer delete(structs)
+    seen := make(map[string]int)
+    defer delete(groups)
+    defer delete(procs)
+    defer delete(seen)
+    for &decl in decls {
+        if decl.kind == .Const && decl.const_decl.is_overload { groups[decl.const_decl.name] = &decl.const_decl }
+        if decl.kind == .Proc { procs[decl.proc_decl.name] = &decl }
+        if decl.kind == .Struct { structs[decl.struct_decl.name] = true }
+    }
+    for top, i in registrations {
+        items := top.form.items
+        if len(items) != 3 || items[1].kind != .Symbol || items[2].kind != .Symbol {
+            return extension_error(top, "experimental-extend expects an overload and an implementation"), false
+        }
+        op, name := map_name(items[1].text), map_name(items[2].text)
+        group, impl := groups[op], procs[name]
+        if group == nil || impl == nil {
+            return extension_error(top, "extension requires a known overload and a named procedure"), false
+        }
+        adapter_dir, _, have_adapter := source_package_dir(top.source_path)
+        impl_dir, _, have_impl := source_package_dir(impl.source_path)
+        if !have_adapter || !have_impl || adapter_dir != impl_dir {
+            return extension_error(top, "the adapter must define its implementation"), false
+        }
+        params := impl.proc_decl.params
+        n := len(params)
+        if n == 0 || params[n-1].has_default || impl.proc_decl.returns.kind != .Single {
+            return extension_error(top, "extension requires a receiver, fixed arity and a single result"), false
+        }
+        receiver := params[n-1].ty
+        qualified_odin := strings.contains(receiver, ".") && !strings.contains_any(receiver, "$[]()^ ")
+        if !structs[receiver] && !qualified_odin {
+            return extension_error(top, "extension receiver must be a named struct or a qualified Odin type"), false
+        }
+        compatible := false
+        for member in group.overload_members {
+            base := procs[member]
+            if base == nil { return extension_error(top, "cannot check an opaque overload member"), false }
+            if !proc_accepts_positional_arg_count(&base.proc_decl, n) { continue }
+            compatible = true
+            original := base.proc_decl.params[n-1].ty
+            candidates := proc_decl_generic_candidates(&base.proc_decl)
+            defer delete(candidates)
+            if original == receiver || strings.has_prefix(original, "$") || generic_param_in_slice(candidates[:], original) {
+                return extension_error(top, fmt.tprintf("extension overlaps existing member %s for %s", member, receiver)), false
+            }
+        }
+        if !compatible { return extension_error(top, "extension arity does not match the operation"), false }
+        key := fmt.tprintf("%s/%d/%s", op, n, receiver)
+        if previous, duplicate := seen[key]; duplicate {
+            first := registrations[previous]
+            return extension_error(top, fmt.tprintf(
+                "conflicting implementations of %s for %s at %s and %s",
+                extension_display_name(items[1].text), extension_display_name(receiver),
+                extension_location(first), extension_location(top),
+            )), false
+        }
+        seen[key] = i
+        append(&group.extension_members, name)
+    }
+    return {}, true
+}
+
+extension_for_type :: proc(e: ^Emitter, group: ^Const_Decl, receiver: string, arity: int) -> ^Proc_Decl {
+    for name in group.extension_members {
+        decl, ok := find_proc_decl(e, name)
+        if ok && len(decl.params) == arity && decl.params[arity-1].ty == receiver { return decl }
+    }
+    return nil
+}
+
+emit_implementation :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
+    items := form.items
+    // A local witness avoids evaluating a side-effecting expression twice.
+    if len(items) != 3 || items[1].kind != .Symbol || items[2].kind != .Symbol {
+        return "", Compile_Error{message = "experimental-implementation expects an operation and a local binding", span = form.span}, false
+    }
+    group, found := find_overload_decl(e, map_name(items[1].text))
+    ty, known := lookup_local_type(e, map_name(items[2].text))
+    if !found || !known {
+        return "", Compile_Error{message = "expected a known overload and a statically typed local", span = form.span}, false
+    }
+    if member := extension_for_type(e, group, ty, 1); member != nil { return member.name, {}, true }
+    selected := ""
+    for name in group.overload_members {
+        if decl, ok := find_proc_decl(e, name); ok && len(decl.params) == 1 && decl.params[0].ty == ty {
+            if selected != "" {
+                return "", Compile_Error{message = "ambiguous unary overload implementation", span = form.span}, false
+            }
+            selected = name
+        }
+    }
+    if selected != "" { return selected, {}, true }
+    return "", Compile_Error{
+        message = fmt.tprintf("no implementation of %s for %s in directly imported adapters",
+                              extension_display_name(items[1].text), extension_display_name(ty)),
+        span = form.span,
+    }, false
+}

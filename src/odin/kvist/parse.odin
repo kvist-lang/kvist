@@ -1829,7 +1829,13 @@ parse_decl :: proc(top_form: CST_Top_Form) -> (decl: AST_Decl, err: Compile_Erro
 }
 
 parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Compile_Error, ok: bool) {
+    extensions: [dynamic]CST_Top_Form
+    defer delete(extensions)
     for form in forms {
+        if EXPERIMENTAL_EXTENSIONS && decl_head_name(form.form) == "experimental-extend" {
+            append(&extensions, form)
+            continue
+        }
         decl, err_decl, ok_decl := parse_decl(form)
         if !ok_decl {
             err_decl.source_path = form.source_path
@@ -1841,6 +1847,9 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
         if decl.kind != .Ignored {
             append(&decls, decl)
         }
+    }
+    when EXPERIMENTAL_EXTENSIONS {
+        if link_err, linked := link_extensions(decls[:], extensions[:]); !linked { return decls, link_err, false }
     }
     return decls, {}, true
 }

@@ -1517,7 +1517,7 @@ proc_decl_owned_result_call :: proc(e: ^Emitter, form: CST_Form) -> bool {
     name := map_name(form.items[0].text)
     defer delete(name)
     proc_decl, ok := find_proc_decl(e, name)
-    if !ok { proc_decl = collection_overload_member(e, name, form.items[1:]) }
+    if !ok { proc_decl, _ = resolve_overload_member(e, name, form.items[1:]) }
     if proc_decl != nil {
         // Data ownership is handled by the managed-value path. Treating it as
         // an ordinary native owned result here would reject valid nested Data

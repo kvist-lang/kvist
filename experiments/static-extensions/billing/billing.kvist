@@ -1,0 +1,3 @@
+(package billing)
+(defstruct Invoice [serial: int])
+(defstruct Batch [invoices: []Invoice])
