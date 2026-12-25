@@ -235,10 +235,9 @@ expansions and settle compatibility before turning it on by default.
 
 ### M5 — Prove open extension across package boundaries
 
-[Experiment and reproduction](../experiments/static-extensions/README.md) ·
-The opt-in prototype passes the concrete caller cases with B. Forwarding
-requirements through generic callers and the scope of adapter choices
-remain open. The public syntax is undecided.
+The [opt-in experiment](../experiments/static-extensions/README.md) passes
+the concrete caller cases with B. Continue with caller-side selection and
+test how generic callers forward requirements. Public syntax remains open.
 
 The test is whether a separate library can add behavior to an existing
 type while the operation, the type and a generic algorithm remain unchanged.
@@ -264,12 +263,16 @@ of private helpers, stable symbol names and duplicate code across packages.
 Compare emitted size and build time with A. Try library macros for declarations
 and registration on top of the smaller successful compiler interface.
 
-**Proposed rule to test.** Adapters are explicitly imported. A concrete
-operation and receiver type must resolve uniquely in the specialization
-context. Reject ambiguity with both locations. Never use import order as
-a tie breaker. Record the selected implementation in the specialization key
-and track visible candidates, including additions, in invalidation. Decide
-whether different choices across packages are legal before publishing an API.
+**Decision (model 3).** The application explicitly imports adapters. Every
+package in that program uses the same default implementation for a given
+operation and concrete receiver type. A transitive import cannot install
+or override a default. Reject ambiguity with both locations regardless of
+import order. For a different comparison, pass a key function explicitly,
+as in [the customer example](../experiments/static-extensions/README.md#one-default-per-program).
+The explicit choice applies only to that call.
+
+Record the selected implementation in the specialization key and track
+visible candidates, including additions, in invalidation.
 
 **Pass** when adding billing support changes only the new adapter and the
 application imports and calls. Removing it must report a missing implementation.
@@ -500,6 +503,7 @@ execution) and M8 (clone and closures).
 2. **Semantics to settle before releasing fixes.** Confirm the zero-quota
    iterator rule and diagnostic severity for uncertain ownership. Keep
    numeric range policy a separate compatibility decision.
-3. **Decisions to defer until evidence exists.** Choose the protocol
-   specialization strategy, compile-time evaluator and closure ABI after
-   the experiments. Review native match syntax before implementation.
+3. **Decisions to defer until evidence exists.** Test generic forwarding
+   before settling protocol syntax. Choose the compile-time evaluator
+   and closure ABI after the experiments. Review native match syntax
+   before implementation.

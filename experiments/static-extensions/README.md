@@ -20,6 +20,28 @@ imports the adapter. The compiler infers the owned `[dynamic]int` result and
 emits cleanup for it. This adapter supports callbacks from Invoice to int.
 A general mapping operation with an arbitrary result type remains open.
 
+## One default per program
+
+The application selects the default by importing the
+[customer adapter](customerids/adapter.kvist). Every package then uses
+`Customer.id` for `entity-id`. A CRM comparison can supply its own key
+directly to the same generic algorithm. Here two customers have different
+internal IDs and share one external ID.
+
+```clojure
+(defn external-id [c: customers.Customer] -> int c.external-id)
+
+(let [a (customers.Customer 1 100)
+      b (customers.Customer 2 100)]
+  (identity.same-id? a b)              ; false
+  (identity.same-by? external-id a b)  ; true
+  (identity.same-id? a b))             ; false
+```
+
+The [executable test](main.kvist) checks all three results. The explicit
+key is a compile-time argument and affects only the middle call. It needs
+no second registration. Two competing registrations remain an error.
+
 ## Reproduce
 
 From the repository root, with Python 3 and Odin on the path, run
@@ -102,8 +124,9 @@ only check scale. The dependency graph is the reason to pursue B.
 - User, Order, Invoice and Odin's `time.Duration` have equal and unequal
   cases. A counter checks that two side-effecting arguments run twice in total.
   The three mapping calls run under memory tracking and the ownership audit.
-- Cold and warm builds agree. A separate compiled caller changes behavior
-  when only the registration changes and reverts when restored. Package
+- Cold and warm builds agree. Changing only the invoice registration
+  changes the default in both the application and a separate compiled
+  caller. An explicit comparison by serial number stays unchanged. Package
   invalidation currently includes the visible members and every package
   interface whenever extensions are active. This is deliberately broad.
 - A live REPL observes edits and restoration of an adapter, then a caller
@@ -121,9 +144,7 @@ named structs and qualified Odin types. Aliases, richer overlapping generic
 signatures, callback overloads and full signature validation need further
 work. Ordinary unresolved group calls can still reach Odin diagnostics.
 
-The main language decision is whether one program can choose different
-implementations for the same operation and type in different packages.
-Start with one explicit application-wide choice. Two libraries then agree
-on what an ID means for an Invoice, and import order cannot change it.
-Keep public syntax open while testing how a generic caller forwards that
-choice through another generic function.
+The next experiment should pass the program's default through a generic
+function that calls another generic function. The outer function should
+need no knowledge of the customer adapter. Keep public syntax open while
+testing that behavior.

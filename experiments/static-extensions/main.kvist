@@ -12,6 +12,17 @@
 (import invoices "invoiceids")
 (import durations "durationids")
 (import batches "invoicemap")
+(import customers "customers")
+(import customerids "customerids")
+
+(defn external-id [c: customers.Customer] -> int c.external-id)
+
+(t.deftest explicit-key-preserves-default
+  (let [a (customers.Customer 1 100)
+        b (customers.Customer 2 100)]
+    (t.is (not (identity.same-id? a b)))
+    (t.is (identity.same-by? external-id a b))
+    (t.is (not (identity.same-id? a b)))))
 
 (t.deftest identity-adapters
   (let [u (model.User 42)

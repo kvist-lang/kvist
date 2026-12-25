@@ -42,6 +42,8 @@ def test_packages(compiler, work, app):
     assert "cache: miss" in check().stderr
     output = generated.read_text()
     assert re.search(r"same_by_p\(kvp_\w+\.users__user_id,", output)
+    assert re.search(r"same_by_p\(kvp_\w+\.customerids__customer_id,", output)
+    assert "same_by_p(external_id, a, b)" in output
     assert re.search(r"c := kvp_\w+\.batches__map_batch\(serial, batch\)", output)
     assert "delete(kvist_place^)" in output and "(&c, &kvist_owner_" in output
     packages = [file.read_text() for file in (work / "main.odin.packages").glob("*/package.odin")]
@@ -101,7 +103,11 @@ def test_selection_cache(compiler, app):
 (import client "client")
 (import billing "billing")
 (import invoices "invoiceids")
-(defn main [] (println (client.matches? (billing.Invoice 4) (billing.Invoice 5))))
+(import identity "identity")
+(defn serial [v: billing.Invoice] -> int v.serial)
+(defn main []
+  (let [a (billing.Invoice 4) b (billing.Invoice 5)]
+    (println (client.matches? a b) (identity.same-id? a b) (identity.same-by? serial a b))))
 """)
     path = app / "invoiceids/adapter.kvist"
     original = path.read_text()
@@ -110,7 +116,8 @@ def test_selection_cache(compiler, app):
     try:
         for member, expected in [("invoice-id", "false"), ("constant-id", "true"), ("invoice-id", "false")]:
             path.write_text(candidates.replace("(identity.implement invoice-id)", f"(identity.implement {member})"))
-            assert run(compiler, "run", main).stdout.strip() == expected, member
+            # Both packages follow the application choice. The explicit key stays fixed.
+            assert run(compiler, "run", main).stdout.strip() == f"{expected} {expected} false", member
     finally:
         path.write_text(original)
     print("Changing only the registration invalidated the compiled caller.")
