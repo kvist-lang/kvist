@@ -640,6 +640,10 @@ def test_access(compiler, work, app):
         assert "(&[1][3]int" not in output
         assert "adapter__reduce_interval__kvist_capture_" in output and "adapter__reduce_batch__kvist_capture_" in output
         assert "experimental_" not in output
+        stream_fold = re.search(r"stream__reduce_stream__kvist_capture_\d+_\d+ :: proc\(.*?\n\}", output, re.S)
+        assert stream_fold and "stream__pull(" in stream_fold[0] and "stream__close(" in stream_fold[0]
+        assert "stream__reduce_stream__kvist_capture_" in output
+        assert "ops__nth(" not in stream_fold[0] and "ops__count(" not in stream_fold[0]
         main.write_text(reverse_imports(source))
         check()
         main.write_text(source)
@@ -663,6 +667,7 @@ def test_access(compiler, work, app):
             (ops, "xs: $Self", "xs: int", "requires one $Self"),
             (ops, "(result Self)", "(result Other)", "must be (result Self)"),
             (ops, "i: int] -> T", "i: int] -> bool", "associated result must match"),
+            (main, "(reduced next)", "(reduced next next)", "reduced expects one value"),
             (main, "(nth batch 0)", "(nth batch)", "nth expects 2 positional arguments"),
             (main, "(count (adapter.Feed 7))", "(nth (adapter.Feed 7) 0)", "no implementation of nth for Feed"),
             (main, "(count (adapter.Feed 7))", "(report.final-item (adapter.Feed 7))", "no implementation of nth for Feed"),
@@ -712,6 +717,57 @@ def test_access(compiler, work, app):
         adapter.write_text(registrations)
     check()
     print("Value operations, explicit adoption, derived algorithms, dispatch positions and cache edits passed.")
+
+
+def test_reduction(compiler, app):
+    root = app / "access"
+    main = root / "main.kvist"
+    stream = root / "stream/stream.kvist"
+    client, adapter = main.read_text(), stream.read_text()
+    source = """(package main)
+(import stream "stream")
+(import algorithms "algorithms")
+(defn small? [v: int] -> bool (< v 3))
+(defn main []
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 5 (addr stats))
+        ok (algorithms.every? small? xs)]
+    (println ok stats.pulls stats.closes)))
+"""
+
+    def compare_cache(expected):
+        assert run(compiler, "run", main).stdout.strip() == expected
+        cold = dict(os.environ, KVIST_NO_COMPILE_CACHE="1")
+        assert run(compiler, "run", main, env=cold).stdout.strip() == expected
+
+    try:
+        main.write_text(source)
+        # The specialization is in the client. Changing only the member
+        # body must replace the copied loop even on a warm package graph.
+        compare_cache("false 3 1")
+        stream.write_text(adapter.replace("(items xs)", "(items (Stream 1 xs.stats))"))
+        compare_cache("true 2 1")
+        # Both possible cleanup procedures exist throughout this edit.
+        alternate = adapter + "\n(defn close-twice [cursor: ^Cursor] (close cursor) (close cursor))\n"
+        stream.write_text(alternate)
+        compare_cache("false 3 1")
+        stream.write_text(alternate.replace(":dispose close", ":dispose close-twice"))
+        compare_cache("false 3 2")
+        stream.write_text(adapter)
+        compare_cache("false 3 1")
+        for before, after, expected in [
+            ("[next: State, stop?: bool]", "State", "callback must return 2 values"),
+            ("next: State", "next: int", "callback result 1 must be State"),
+            ("stop?: bool", "stop?: int", "callback result 2 must be bool"),
+        ]:
+            assert before in adapter
+            stream.write_text(adapter.replace(before, after))
+            p = run(compiler, "run", main, failure=expected)
+            assert "stream/stream.kvist:" in p.stderr
+    finally:
+        main.write_text(client)
+        stream.write_text(adapter)
+    print("Reduce-only early exit, step signatures and cached iterator disposal passed.")
 
 
 def test_forwarding(compiler, app):
@@ -770,6 +826,9 @@ def test_repl(compiler, main, adapter):
         call = "(search.contains-entity? ([]model.User [(model.User 1)]) (model.User 2))"
         access = main.parent / "access/adapter/adapter.kvist"
         before = access.read_text()
+        evaluate("reduce-only", "(accessalg.some? keep? (access.Interval 0 4))", "true")
+        evaluate("early-reduce", "(accessops.reduce (fn [n: int, x: int] -> int "
+                 "(if (= x 2) (reduced (+ n x)) (+ n x))) 0 (access.Interval 1 10))", "3")
         evaluate("count-feed", "(count (access.Feed 3))", "3")
         evaluate("nth-batch", "(let [rows ([]billing.Invoice [(billing.Invoice 9)]) "
                  "row (accessreport.final-item (billing.Batch rows))] row.serial)", "9")
@@ -883,6 +942,7 @@ def verify(work):
     ops = Path("examples/coverage/packages/overloadops")
     shutil.copytree(ROOT / ops, work / ops)
     test_access(compiler, work, app)
+    test_reduction(compiler, app)
     test_packages(compiler, work, app)
     test_mapping(compiler, work, app)
     test_renamed_operations(compiler, work, app)
@@ -901,6 +961,7 @@ def verify(work):
 (import "access/ops" :as accessops :refer [count nth])
 (import access "access/adapter")
 (import accessreport "access/report")
+(import accessalg "access/algorithms")
 (import search "search")
 (import identity "identity")
 (import model "model")

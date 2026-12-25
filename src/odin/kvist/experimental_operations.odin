@@ -133,6 +133,22 @@ operation_member_error :: proc(e: ^Emitter, contract: ^Operation_Contract, impl:
     }
     if strings.has_prefix(contract.output, "$") {
         bindings[contract.output[1:]] = extension_type_name(output)
+    } else if strings.has_prefix(contract.output, "(") {
+        // Named results are positional at the call site. Local result
+        // names and generic binders may differ across implementations.
+        expected, valid := proc_type_return_types(contract.params[0].ty)
+        actual, known := proc_type_return_types(impl.params[0].ty)
+        defer delete(expected)
+        defer delete(actual)
+        if !valid || !known || len(actual) != len(expected) {
+            return fmt.tprintf("callback must return %d values", len(expected))
+        }
+        for ty, i in expected {
+            result := bindings[ty] if ty in bindings else ty
+            if !callback_type_texts_equivalent(e, result, actual[i]) {
+                return fmt.tprintf("callback result %d must be %s", i+1, result)
+            }
+        }
     } else {
         expected := bindings[contract.output] if contract.output in bindings else contract.output
         if expected != output { return fmt.tprintf("callback must return %s", expected) }

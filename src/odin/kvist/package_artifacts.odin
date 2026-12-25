@@ -185,6 +185,9 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             hash = package_artifact_hash_text(hash, decl.source_decl.name)
             hash = package_artifact_hash_text(hash, decl.source_decl.state_ty)
             hash = package_artifact_hash_text(hash, decl.source_decl.item_ty)
+            // The consuming package emits calls to these procedures directly.
+            hash = package_artifact_hash_text(hash, decl.source_decl.next_name)
+            hash = package_artifact_hash_text(hash, decl.source_decl.dispose_name)
             for param in decl.source_decl.params {
                 hash = package_artifact_hash_param(hash, param)
             }
@@ -851,9 +854,9 @@ emit_ir_program_with_package_artifacts :: proc(
     extension_hash: u64
     when EXPERIMENTAL_EXTENSIONS {
         for decl in program.decls {
-            // A mapping body is specialized in its caller, possibly across
-            // several packages, even when no external adapter is imported.
-            if decl.kind == .Proc && len(decl.proc_decl.mapping_requirements) > 0 {
+            // Callback captures and managed results can specialize the
+            // implementation itself in the caller, as well as its wrappers.
+            if decl.kind == .Proc && (decl.proc_decl.operation_member || len(decl.proc_decl.mapping_requirements) > 0) {
                 extension_hash = package_artifact_hash_text(extension_hash, decl.proc_decl.name)
                 for form in decl.proc_decl.body {
                     extension_hash = package_artifact_hash_cst(extension_hash, form)

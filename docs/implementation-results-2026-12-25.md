@@ -167,6 +167,48 @@ Both compiler configurations passed 1,041 tests each. The access fixture
 passed 11 tests with memory tracking and ownership audit. The CLI and
 LLVM REPL suites passed 23 and 17 tests respectively.
 
+## Short-circuiting a reduce-only source
+
+The [reduction experiment](../experiments/static-extensions/README.md#early-termination-through-reducible)
+replaces the indexed implementation of `every?` in the access fixture.
+A single Kvist operation supports `every?`, `some?`, `count-if` and
+`collect`. Inline `reduce` accepts `reduced` as a tail expression. The
+step returns the new accumulator and a stop flag as ordinary Odin
+results. The loop checks the flag before another pull. No runtime
+protocol lookup or lazy sequence is needed.
+
+The tests cover 110 combinations of 0–9 available items and a stop at
+position 1–11. Each run opened once, made exactly `min(size + 1, stop)`
+requests including any EOF check, and closed once. Direct consumers
+of the same iterator made zero pulls for `take 0` and three each for
+a loop breaking on item 3 and a transduction taking three items.
+`collect` built arrays of integers and owned Data in one pass.
+
+Three compiler issues surfaced during testing.
+
+- A callback returning Data and a boolean leaked the original reference
+  when a caller conditionally returned the Data or assigned it to the
+  accumulator. The reduced example leaked 304 bytes over two steps.
+  A standalone reproduction without experimental extensions leaked
+  152 bytes. Both pass memory tracking after extending the fallback
+  cleanup for destructured callback results.
+- A captured reducer could leave a stale copy in its caller after a
+  body edit. Shortening a stream changed a cold result to `true 2 1`
+  while a warm client kept `false 3 1`. Both now agree. The cache also
+  follows edits to iterator next and disposal names.
+- A REPL abort in a captured specialization emitted an empty return for
+  a procedure with a single result. Generated safe points now use its
+  actual return type. A live REPL evaluates both a reduce-only predicate
+  and an inline reducer with early exit.
+
+Both compiler configurations passed 1,043 tests each.
+The 29 access tests and 89 ownership transfer tests passed with memory
+tracking and ownership audit. The latter emitted the same six KVO008
+warnings as the baseline. All 23 CLI and 17 LLVM REPL tests passed.
+The isolated verifier also checked changed signatures, imports and cache
+recovery. Nested captured predicates and direct protocol sources for
+transform consumers remain open.
+
 ## Other behavior changes
 
 | Area | Reproduction and result |

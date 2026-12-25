@@ -203,11 +203,11 @@ both bodies using the concrete collection and the return type of `nth`.
 
 | Input | Operations available in the example | Result of `last-item` |
 |---|---|---|
-| Slice, dynamic array or fixed array of int | count, nth | int |
-| List or vector Data | count, nth | Data |
+| Slice, dynamic array or fixed array of int | count, nth, reduce | int |
+| List or vector Data | count, nth, reduce | Data |
 | Batch | count, nth, reduce | Invoice |
 | Feed | count | Compile error, missing nth |
-| Interval | reduce | Compile error, missing count or nth |
+| Interval or Stream | reduce | Compile error, missing count or nth |
 
 ### Defining an operation without a callback
 
@@ -268,13 +268,88 @@ zero, including on an empty input.
   (reduce (fn [n: int, x: T] -> int (if (pred x) (+ n 1) n)) 0 xs))
 ```
 
-The indexed path uses `arr.range` over the positions of the collection.
-`every?` uses `transduce` and `reduced` to stop on the first rejection.
-`collect` uses `into` to create an owned dynamic array. Neither needs
-an intermediate collection. This path requires efficient random access.
-Plain `reduce` still traverses the full input. Supporting early exit on
-a reduce-only source and consuming arbitrary sources directly in `into`,
-`transduce` and `for` remain open.
+### Early termination through Reducible
+
+The [access library](access/ops/ops.kvist) derives `count-if`, `every?`,
+`some?` and `collect` from one operation. A source needs neither random
+access nor a known size. These functions are ordinary Kvist definitions
+in the [algorithms package](access/algorithms/algorithms.kvist).
+
+```clojure
+(defn every? [$pred: (fn [x: $T] -> bool), xs: $C] -> bool
+  (reduce (fn [ok: bool, x: T] -> bool
+            (if (pred x) ok (reduced false)))
+    true xs))
+```
+
+An inline reducer can finish with a value computed from the current
+item. The following example returns 6 when fed 1, 2, 3, 4, 5 in order.
+The source never reads 4.
+
+```clojure
+(reduce (fn [sum: int, x: int] -> int
+          (let [next (+ sum x)]
+            (if (>= next 6) (reduced next) next)))
+  0 xs)
+```
+
+`reduce` is a library macro in this experiment. It translates an ordinary
+tail value into two return values, the accumulator and `false`. A tail
+`(reduced value)` returns the accumulator and `true`. The macro follows
+the last expression of a typed inline function through `if`, `let` and
+`do`. Its generated result names are fresh. A named two-argument reducer
+runs to exhaustion. `(reduce + 0 xs)` uses the initial value to type both
+operands. This experiment leaves `arr.reduce`, `data.reduce` and the
+five-operation Collection example unchanged.
+
+The [stream adapter](access/stream/stream.kvist) uses a `defiter` source.
+The compiler checks the type and order of the step results across package
+boundaries. Result names and type parameter names are local to each
+implementation.
+
+```clojure
+(defn reduce-stream
+  [step: (fn [acc: $State, x: int] -> [next: State, stop?: bool]),
+   init: State, xs: Stream] -> State
+  (ops.reduce-source step init (items xs)))
+
+(experimental-extend-protocol ops.Reducible Stream [reduce-step reduce-stream])
+```
+
+The library helper `reduce-source` expands to a `for` loop that saves the
+new accumulator before testing the stop flag. A `break` exits the loop
+and runs normal iterator cleanup. Each implementation must honor the flag.
+The signature alone cannot prove this behavior for a custom loop.
+
+The [tracked tests](access/main.kvist) count calls to the source's
+`:next`, including any final request that discovers exhaustion.
+
+| Consumer | Available items | Requests | Disposals |
+|---|---:|---:|---:|
+| `some?` matches immediately | 100 | 1 | 1 |
+| `every?` rejects item 3 | 100 | 3 | 1 |
+| `some?` matches the last item | 3 | 3 | 1 |
+| `some?` finds no match | 2 | 3 | 1 |
+| Full reduction on an empty stream | 0 | 1 | 1 |
+| `into` with `take 0` on the explicit iterator | 5 | 0 | 1 |
+
+`collect` uses the address of a local dynamic array as its accumulator.
+It appends mapped values directly, including owned Data. This can grow
+the result buffer when the size is unknown. The adapter itself adds no
+runtime protocol lookup. The existing transform consumers still require
+`(stream.items xs)` to consume that iterator directly.
+
+One limitation concerns nested captures. A named predicate works with
+`some?`. Passing `(fn [x: int] -> bool (= x target))` to the generic
+`some?` currently reports `cannot infer all type arguments for generic
+mapping` when `target` is a local. An inline reducer can capture it
+directly.
+
+```clojure
+(reduce (fn [found: bool, x: int] -> bool
+          (if (= x target) (reduced true) found))
+  false xs)
+```
 
 ## Generic map
 

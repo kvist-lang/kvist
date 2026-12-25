@@ -4,3 +4,6 @@
 
 (defn final-item [xs: $Items] -> (ops.Item Items)
   (algorithms.last-item xs))
+
+(defn all? [$pred: (fn [x: $T] -> bool), xs: $Items] -> bool
+  (algorithms.every? pred xs))

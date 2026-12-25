@@ -1,10 +1,12 @@
 (package tests)
 (import t "kvist:test")
 (import mem "core:mem")
+(import arr "kvist:arr")
 (import data "kvist:data")
 (import "../billing" :as billing)
-(import "ops" :refer [count nth])
+(import "ops" :refer [count nth reduce])
 (import adapter "adapter")
+(import stream "stream")
 (import algorithms "algorithms")
 (import report "report")
 
@@ -109,3 +111,196 @@
       (t.is accepted)
       (t.is (= 4 hits))
       (t.is (= allocations 0)))))
+
+(defn below-three? [x: int] -> bool (< x 3))
+(defn third? [x: int] -> bool (= x 3))
+(defn add [acc: int, x: int] -> int (+ acc x))
+
+(t.deftest stop-source-at-first-rejection
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 100 (addr stats))]
+    (t.is (not (algorithms.every? below-three? xs)))
+    (t.is (= 1 stats.opens))
+    (t.is (= 3 stats.pulls))
+    (t.is (= 1 stats.closes))))
+
+(t.deftest stop-source-at-first-match
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 100 (addr stats))]
+    (t.is (algorithms.some? positive? xs))
+    (t.is (= 1 stats.pulls))
+    (t.is (= 1 stats.closes))))
+
+(t.deftest last-item-before-eof
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 3 (addr stats))]
+    (t.is (algorithms.some? third? xs))
+    (t.is (= 3 stats.pulls))
+    (t.is (= 1 stats.closes))))
+
+(t.deftest natural-exhaustion
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 2 (addr stats))]
+    (t.is (not (algorithms.some? third? xs)))
+    (t.is (= 3 stats.pulls))
+    (t.is (= 1 stats.closes))))
+
+(t.deftest reduce-named
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 3 (addr stats))]
+    (t.is (= 16 (reduce add 10 xs)))
+    (t.is (= 4 stats.pulls))
+    (t.is (= 1 stats.closes))))
+
+(t.deftest reduce-to-new-accumulator
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 20 (addr stats))
+        limit 6
+        total (reduce (fn [sum: int, x: int] -> int
+                        (let [next (+ sum x)]
+                          (if (>= next limit) (reduced next) next)))
+                0 xs)]
+    (t.is (= 6 total))
+    (t.is (= 3 stats.pulls))
+    (t.is (= 1 stats.closes))))
+
+(t.deftest empty-stream-keeps-seed
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 0 (addr stats))]
+    (t.is (= 42 (reduce add 42 xs)))
+    (t.is (algorithms.every? positive? xs))
+    (t.is (not (algorithms.some? positive? xs)))
+    (t.is (= 3 stats.opens))
+    (t.is (= 3 stats.pulls))
+    (t.is (= 3 stats.closes))))
+
+(defn small-data? [x: Data] -> bool (< (data.int x) 3))
+
+(t.deftest data-predicates
+  (let [xs: Data [1 2 3 4]
+        empty: Data 'nil]
+    (t.is (not (algorithms.every? small-data? xs)))
+    (t.is (algorithms.some? small-data? xs))
+    (t.is (algorithms.every? small-data? empty))
+    (t.is (not (algorithms.some? small-data? empty)))
+    (t.is (= 2 (algorithms.count-if small-data? xs)))))
+
+(t.deftest native-predicates
+  (let [xs ([]int [1 2 3 4])
+        pair ([2]int [1 2])
+        buffer ([dynamic]int [3 4]) :defer]
+    (t.is (algorithms.every? positive? xs))
+    (t.is (not (algorithms.some? third? pair)))
+    (t.is (algorithms.some? third? buffer))
+    (t.is (= 10 (reduce add 0 xs)))
+    (t.is (= 1 (reduce (fn [s: int, x: int] -> int (reduced x)) 0 xs)))))
+
+(t.deftest managed-accumulator
+  (let [xs: Data [[1] [2] [3]]
+        seed: Data [0]
+        answer (reduce (fn [prior: Data, x: Data] -> Data
+                         (if (= (data.int (data.nth x 0)) 2)
+                           (reduced x)
+                           x))
+                 seed xs)]
+    (t.is (= (data.int (data.nth answer 0)) 2))
+    (t.is (= (data.int (data.nth seed 0)) 0))))
+
+(t.deftest local-names-in-step
+  (let [xs (adapter.Interval 1 4)
+        done? false
+        value 8
+        total (reduce (fn [acc: int, item: int] -> int
+                        (if done? (reduced acc) (+ acc value)))
+                0 xs)]
+    (t.is (= 24 total))))
+
+(t.deftest captured-managed-accumulator
+  (let [xs: Data [[1] [2] [3]]
+        seed: Data [0]
+        limit 2
+        answer (reduce (fn [prior: Data, x: Data] -> Data
+                         (if (= (int (data.int (data.nth x 0))) limit)
+                           (reduced x)
+                           x))
+                 seed xs)]
+    (t.is (= (data.int (data.nth answer 0)) 2))
+    (t.is (= (data.int (data.nth seed 0)) 0))))
+
+(defn twice [x: int] -> int (* x 2))
+
+(t.deftest collect-a-stream
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 5 (addr stats))
+        ys (algorithms.collect twice xs) :defer]
+    (t.is (= 5 (count ys)))
+    (t.is (= 2 ys[0]))
+    (t.is (= 10 ys[4]))
+    (t.is (= 6 stats.pulls))
+    (t.is (= 1 stats.closes))))
+
+(defn as-data [x: int] -> Data [x])
+
+(t.deftest collect-managed-stream
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 3 (addr stats))
+        ys (algorithms.collect as-data xs)]
+    (t.is (= 3 (count ys)))
+    (t.is (= (data.int (data.nth ys[2] 0)) 3))
+    (t.is (= 4 stats.pulls))
+    (t.is (= 1 stats.closes))))
+
+(t.deftest comparable-source-exits
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 5 (addr stats))
+        none (into [dynamic]int (take 0) (stream.items xs)) :defer]
+    (t.is (= 0 (count none)))
+    (t.is (= 1 stats.opens))
+    (t.is (= 0 stats.pulls))
+    (t.is (= 1 stats.closes))
+    (for [x (stream.items xs)]
+      (when (= 3 x) (break)))
+    (t.is (= 3 stats.pulls))
+    (t.is (= 2 stats.closes))
+    (let [total (transduce (take 3) + 0 (stream.items xs))]
+      (t.is (= total 6))
+      (t.is (= 6 stats.pulls))
+      (t.is (= 3 stats.closes)))
+    (t.is (not (report.all? below-three? xs)))
+    (t.is (= 9 stats.pulls))
+    (t.is (= 4 stats.opens))
+    (t.is (= 4 stats.closes))))
+
+(t.deftest reduced-value-once
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 9 (addr stats))]
+    (set! visits 0)
+    (let [total (reduce (fn [sum: int, x: int] -> int
+                          (if (= x 2)
+                            (do (inc! visits) (reduced (+ sum x)))
+                            (+ sum x)))
+                  0 xs)]
+      (t.is (= 3 total))
+      (t.is (= 1 visits))
+      (t.is (= 2 stats.pulls))
+      (t.is (= 1 stats.closes)))))
+
+(t.deftest reduce-plus
+  (t.is (= 10 (reduce + 0 (adapter.Interval 1 5))))
+  (t.is (= 7 (reduce + 7 (adapter.Interval 5 5))))
+  (t.is (= 15 (reduce + 5 ([]int [1 2 3 4])))))
+
+(t.deftest stop-at-every-position
+  ;; An ordinary end needs one extra pull for EOF. A stop on the last
+  ;; element must skip that pull just like an earlier stop.
+  (for [size (arr.range 0 10)]
+    (for [stop (arr.range 1 12)]
+      (let [stats (zero stream.Stats)
+            xs (stream.Stream size (addr stats))
+            answer (reduce (fn [prior: int, x: int] -> int
+                             (if (= x stop) (reduced x) x))
+                     0 xs)]
+        (t.is (= answer (min size stop)))
+        (t.is (= stats.opens 1))
+        (t.is (= stats.pulls (min (+ size 1) stop)))
+        (t.is (= stats.closes 1))))))

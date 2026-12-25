@@ -313,9 +313,9 @@ while comparing the cost of implementing a new collection in Kvist.
 |---|---|
 | P1 | Value operations accept one `$Self` in any position and optional built-in members. Explicit adapter blocks check every required member and its receiver. Callback operations still use the last argument as receiver. |
 | P2 | Counted and Indexed support generic functions across two packages. Fixed arrays use their own generic members for count and nth. Compare code size across callers and examine the existing callback path's fixed-array copy separately. |
-| P3 | A reduce-only Interval supports generic `count-if`. Verify accumulation of owned results and callback type errors before expanding the library. |
-| P4 | Indexed inputs stop early via `transduce` and `reduced`. Design a reduction step that can signal completion across a package boundary. Count actual source pulls as well as predicate calls. |
-| P5 | Compare the indexed experiment with a `defiter` adapter on a source with no random access. Check `take 0`, early exit, disposal, evaluation order and intermediate allocations with `for`, `into` and `transduce`. |
+| P3 | [Reducible](../experiments/static-extensions/README.md#early-termination-through-reducible) now supports count-if, every?, some? and collect from one typed step. Tests cover managed accumulators, array results containing Data and invalid step signatures. |
+| P4 | Inline reducers use `reduced` across package boundaries. The source stops before its next pull and retains the final accumulator. Next, support predicates that capture a local through another generic callback and investigate named short-circuiting reducers. |
+| P5 | The defiter adapter agrees with direct for, into and transduce on exit and disposal. Investigate direct transform consumption of a protocol source, including zero-demand startup before the first pull. |
 | P6 | Write generic algorithms as ordinary Kvist, measuring generated code and allocations against the qualified library calls. |
 | P7 | Choose public protocol and extension syntax after testing independent libraries. Keep explicit function signatures. |
 | P8 | Migrate standard library operations incrementally, keeping qualified APIs compatible. |
