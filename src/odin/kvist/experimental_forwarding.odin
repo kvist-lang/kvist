@@ -92,9 +92,11 @@ collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics
         }
         name := map_name(head)
         if _, shadowed := lookup_local_type(e, name); !shadowed {
-            if mapping_group(e, name, len(args)) {
-                if ty, known := obvious_form_type(e, args[len(args)-1]); known {
-                    require_mapping(caller, generics, name, ty, args[0])
+            if op := operation_contract(e, name); op != nil && len(op.params) == len(args) {
+                if ty, known := obvious_form_type(e, args[op.receiver_index]); known {
+                    callback: CST_Form
+                    if len(op.inputs) > 0 { callback = args[0] }
+                    require_mapping(caller, generics, name, ty, callback)
                 }
             }
             if callee, found := find_proc_decl(e, name); found {

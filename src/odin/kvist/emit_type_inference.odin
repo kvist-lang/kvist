@@ -443,7 +443,7 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
     when EXPERIMENTAL_EXTENSIONS {
         if group.operation != nil {
             if len(args) != len(group.operation.params) { return nil, false }
-            receiver := args[len(args)-1]
+            receiver := args[group.operation.receiver_index]
             if receiver.kind == .Vector || receiver.kind == .Brace || receiver.kind == .Set { return nil, false }
             if ty, known := obvious_form_type(e, receiver); known {
                 return operation_member_for_type(e, group, ty)

@@ -181,7 +181,7 @@ load_path_expanded_forms :: proc(
     when EXPERIMENTAL_EXTENSIONS {
         visible := 0
         for top in expanded_forms {
-            if decl_head_name(top.form) == "experimental-extend" && !extension_visible(top, direct_imports[:]) { continue }
+            if is_extension_registration(decl_head_name(top.form)) && !extension_visible(top, direct_imports[:]) { continue }
             expanded_forms[visible] = top
             visible += 1
         }
@@ -588,7 +588,7 @@ eval_form_head :: proc(form: CST_Form) -> string {
 }
 
 eval_head_is_decl :: proc(head: string) -> bool {
-    if EXPERIMENTAL_EXTENSIONS && head == "experimental-extend" { return true }
+    if EXPERIMENTAL_EXTENSIONS && is_extension_registration(head) { return true }
     switch head {
     case "package", "import", "foreign-import", "def", "def-", "defvar", "defvar-", "defstruct", "defstruct-", "defenum", "defenum-", "defunion", "defunion-", "odin", "@exports", "defn", "defn-", "defmacro", "defmacro-", "deftransform", "deftransform-", "defiter", "defiter-":
         return true

@@ -614,6 +614,106 @@ def test_selection_cache(compiler, app):
     print("Registration changes and inferred signature changes invalidated compiled callers.")
 
 
+def test_access(compiler, work, app):
+    root = app / "access"
+    main = root / "main.kvist"
+    ops = root / "ops/ops.kvist"
+    adapter = root / "adapter/adapter.kvist"
+    source, library, registrations = main.read_text(), ops.read_text(), adapter.read_text()
+    generated = work / "access.odin"
+    invalid = work / "invalid-access.odin"
+
+    def check():
+        run(compiler, "test", main, "--track-memory", "--ownership-audit", "--generated", generated)
+
+    def reject(message, origin):
+        result = run(compiler, "test", main, "--generated", invalid, failure=message)
+        assert origin + ":" in result.stderr and not invalid.exists(), result.stderr
+
+    try:
+        check()
+        output = generated.read_text()
+        for ty in [r"\w+\.billing__Invoice", "int", r"kvp_shared\.Data"]:
+            assert re.search(r"report__final_item__kvist_mapping_\d+ :: proc\(.*\) -> " + ty + r" \{", output)
+        assert "adapter__nth_batch(xs, (" in output and "adapter__count_batch(xs)" in output
+        assert "ops__nth(fixed, 1)" in output and "ops__count(fixed)" in output
+        assert "(&[1][3]int" not in output
+        assert "adapter__reduce_interval__kvist_capture_" in output and "adapter__reduce_batch__kvist_capture_" in output
+        assert "experimental_" not in output
+        main.write_text(reverse_imports(source))
+        check()
+        main.write_text(source)
+        # Explicit adoption of both methods in a single block, in either order.
+        counted = "(experimental-extend-protocol ops.Counted domain.Batch [count count-batch])"
+        indexed = "(experimental-extend-protocol ops.Indexed domain.Batch [nth nth-batch])"
+        both = "(experimental-extend-protocol ops.Access domain.Batch [nth nth-batch] [count count-batch])"
+        adapter.write_text(registrations.replace(counted, both).replace(indexed, ""))
+        check()
+        adapter.write_text(registrations)
+        for path, before, after, message in [
+            (adapter, counted, counted.replace("ops.Counted", "ops.Access"), "incomplete protocol Access for Batch: missing nth"),
+            (adapter, counted, counted.replace("ops.Counted", "domain.Batch"), "unknown protocol Batch"),
+            (adapter, counted, counted.replace("domain.Batch", "Feed"), "must receive Feed at argument 1"),
+            (adapter, counted, counted.replace("[count", "[nth"), "unknown or repeated operation"),
+            (adapter, counted, counted[:-1] + " [count count-batch])", "unknown or repeated operation"),
+            (adapter, counted, counted + "\n" + counted, "conflicting implementations of count for Batch"),
+            (adapter, "i: int", "i: bool", "argument 2 must be int"),
+            (adapter, "-> int", "-> bool", "operation must return int"),
+            (ops, "xs: $Self, i: int", "xs: $Self, i: $Self", "requires one $Self"),
+            (ops, "xs: $Self", "xs: int", "requires one $Self"),
+            (ops, "(result Self)", "(result Other)", "must be (result Self)"),
+            (ops, "i: int] -> T", "i: int] -> bool", "associated result must match"),
+            (main, "(nth batch 0)", "(nth batch)", "nth expects 2 positional arguments"),
+            (main, "(count (adapter.Feed 7))", "(nth (adapter.Feed 7) 0)", "no implementation of nth for Feed"),
+            (main, "(count (adapter.Feed 7))", "(report.final-item (adapter.Feed 7))", "no implementation of nth for Feed"),
+        ]:
+            original = path.read_text()
+            assert before in original
+            path.write_text(original.replace(before, after, 1))
+            reject(message, str(path.relative_to(root)))
+            path.write_text(original)
+        # A transitive import must not enable a registration block.
+        via = root / "bridge"
+        via.mkdir()
+        (via / "bridge.kvist").write_text('(package bridge)\n(import adapter "../adapter")\n')
+        main.write_text("""(package tests)
+(import t "kvist:test")
+(import billing "../billing")
+(import "ops" :refer [count])
+(import bridge "bridge")
+(t.deftest no-adapter (t.is (= 0 (count (billing.Batch ([]billing.Invoice []))))))
+""")
+        reject("no implementation of count for Batch", "main.kvist")
+        # No base overload. The type that selects the method is in the middle.
+        ops.write_text(library + """
+(def bound (experimental-operation [lo: int, xs: $Self, hi: int] -> bool))
+(def Bounded (experimental-protocol :explicit bound))
+(defn inside? [xs: $C] -> bool (bound 1 xs 8))
+""")
+        adapter.write_text(registrations + """
+(defn feed-bound [lo: int, xs: Feed, hi: int] -> bool (and (<= lo xs.size) (< xs.size hi)))
+(experimental-extend-protocol ops.Bounded Feed [bound feed-bound])
+""")
+        main.write_text("""(package main)
+(import ops "ops")
+(import adapter "adapter")
+(defn main []
+  (println (ops.inside? (adapter.Feed 7)) (ops.bound 1 (adapter.Feed 8) 8)))
+""")
+        assert run(compiler, "run", main, "--generated", generated).stdout.strip() == "true false"
+        assert "adapter__feed_bound(1, xs, 8)" in generated.read_text()
+        # Reuse the build cache after changing only the adapter implementation.
+        edited = adapter.read_text().replace("(< xs.size hi)", "(<= xs.size hi)")
+        adapter.write_text(edited)
+        assert run(compiler, "run", main, "--generated", generated).stdout.strip() == "true true"
+    finally:
+        main.write_text(source)
+        ops.write_text(library)
+        adapter.write_text(registrations)
+    check()
+    print("Value operations, explicit adoption, derived algorithms, dispatch positions and cache edits passed.")
+
+
 def test_forwarding(compiler, app):
     main = app / "main.kvist"
     source = """(package main)
@@ -668,6 +768,17 @@ def test_repl(compiler, main, adapter):
             raise AssertionError("REPL closed before completing " + label)
 
         call = "(search.contains-entity? ([]model.User [(model.User 1)]) (model.User 2))"
+        access = main.parent / "access/adapter/adapter.kvist"
+        before = access.read_text()
+        evaluate("count-feed", "(count (access.Feed 3))", "3")
+        evaluate("nth-batch", "(let [rows ([]billing.Invoice [(billing.Invoice 9)]) "
+                 "row (accessreport.final-item (billing.Batch rows))] row.serial)", "9")
+        try:
+            access.write_text(before.replace("ops.Counted Feed", "ops.Access Feed"))
+            evaluate("partial-access", "(count (access.Feed 3))", failure="incomplete protocol Access for Feed: missing nth")
+        finally:
+            access.write_text(before)
+        evaluate("restored-access", "(count (access.Feed 3))", "3")
         try:
             evaluate("base", call, "false")
             adapter.write_text(original.replace("value.id", "17"))
@@ -771,6 +882,7 @@ def verify(work):
     shutil.copytree(HERE, app, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
     ops = Path("examples/coverage/packages/overloadops")
     shutil.copytree(ROOT / ops, work / ops)
+    test_access(compiler, work, app)
     test_packages(compiler, work, app)
     test_mapping(compiler, work, app)
     test_renamed_operations(compiler, work, app)
@@ -786,6 +898,9 @@ def verify(work):
     main = app / "main.kvist"
     # Load identity transitively before its direct import in the REPL.
     main.write_text("""(package main)
+(import "access/ops" :as accessops :refer [count nth])
+(import access "access/adapter")
+(import accessreport "access/report")
 (import search "search")
 (import identity "identity")
 (import model "model")

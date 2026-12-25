@@ -2171,7 +2171,7 @@ emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, pro
         }
         when EXPERIMENTAL_EXTENSIONS {
             if idx == len(args)-1 && mapping_group(e, call_name, len(args)) {
-                arg_text = mapping_slice_argument(e, proc_decl, arg, arg_text, true)
+                arg_text = mapping_slice_argument(e, proc_decl, arg, arg_text, true, idx)
             }
         }
         append(&arg_texts, arg_text)

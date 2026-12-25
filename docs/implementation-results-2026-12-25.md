@@ -139,6 +139,34 @@ and 245 runtime tests under memory tracking and ownership audit. The
 isolated verifier passed, including a live REPL edit and recovery.
 The CLI and LLVM REPL suites passed 23 and 17 tests respectively.
 
+## Small protocols and derived algorithms
+
+The [access fixture](../experiments/static-extensions/access/main.kvist)
+uses separate Counted, Indexed and Reducible protocols. Feed supports
+only count. The compiler rejects `nth` on Feed directly and through a
+generic wrapper. An explicit Access block missing `nth` also fails when
+unused. Restoring the adapter repairs the same running REPL. A separate
+operation with no built-in members selects a receiver in the middle of
+three arguments. Changing only the adapter body updates the cached client.
+
+The generated `last-item` specializations return Invoice for Batch, int
+for native integer arrays and Data for Data. Fixed arrays go directly to
+`[$N]$T` members without a temporary slice conversion. This result applies
+to count and nth. The existing eager mapping path retains its prior
+fixed-array conversion.
+
+The [Kvist algorithms](../experiments/static-extensions/access/algorithms/algorithms.kvist)
+derive `count-if` from reduction alone. Indexed `every?` made two calls
+for three invoices when the second failed and zero for an empty batch.
+The allocator recorded zero allocations for `last-item` and `every?` on
+Batch and `count-if` on Interval together. The observation excludes input
+construction and output-producing operations such as `collect`. It does
+not establish a general timing or allocation guarantee.
+
+Both compiler configurations passed 1,041 tests each. The access fixture
+passed 11 tests with memory tracking and ownership audit. The CLI and
+LLVM REPL suites passed 23 and 17 tests respectively.
+
 ## Other behavior changes
 
 | Area | Reproduction and result |

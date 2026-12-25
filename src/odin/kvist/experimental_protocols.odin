@@ -3,8 +3,8 @@ package kvist
 import "core:fmt"
 import "core:strings"
 
-// A protocol groups existing operations. Every visible receiver of any
-// member must support the whole group with a single associated item type.
+// Implicit groups check every visible receiver. Explicit groups check
+// the receivers named in an adapter and the built-in implementations.
 Protocol_Contract :: struct {
     name: string,
     syntax: CST_Form,
@@ -20,7 +20,8 @@ link_protocols :: proc(e: ^Emitter, definitions, result_types: []AST_Decl) -> (C
         alias := decl.const_decl
         form := alias.value
         err := Compile_Error{span = form.span, source_path = decl.source_path, source_file = decl.source_file}
-        if alias.has_ty || len(form.items) < 2 {
+        start := protocol_member_start(form)
+        if alias.has_ty || len(form.items) <= start {
             err.message = "experimental-protocol expects one or more operations in an untyped def"
             return err, false
         }
@@ -33,7 +34,7 @@ link_protocols :: proc(e: ^Emitter, definitions, result_types: []AST_Decl) -> (C
         protocol.name, protocol.syntax = alias.name, form
         operations: [dynamic]^Operation_Contract
         defer delete(operations)
-        for item in form.items[1:] {
+        for item in form.items[start:] {
             err.span = item.span
             if item.kind != .Symbol {
                 err.message = "expected an operation name in experimental-protocol"
@@ -54,14 +55,14 @@ link_protocols :: proc(e: ^Emitter, definitions, result_types: []AST_Decl) -> (C
             append(&operations, op)
             append(&op.protocols, protocol)
         }
-        if failure, ok := check_protocol_receivers(e, protocol.name, operations[:]); !ok { return failure, false }
+        if failure, ok := check_protocol_receivers(e, alias, operations[:]); !ok { return failure, false }
     }
     return {}, true
 }
 
 Protocol_Receiver :: struct {
     member: Operation_Member,
-    operation: string,
+    item, operation: string,
     provided: []bool,
 }
 
@@ -70,7 +71,7 @@ protocol_member_error :: proc(e: ^Emitter, member: Operation_Member, message: st
     return {message = message, source_path = origin.source_path, source_file = origin.source_file, span = origin.span}
 }
 
-check_protocol_receivers :: proc(e: ^Emitter, protocol_name: string, operations: []^Operation_Contract) -> (Compile_Error, bool) {
+check_protocol_receivers :: proc(e: ^Emitter, protocol: Const_Decl, operations: []^Operation_Contract) -> (Compile_Error, bool) {
     // Keep declaration order for diagnostics. A receiver may first appear
     // in the last operation, so collect the union before checking gaps.
     receivers: [dynamic]Protocol_Receiver
@@ -80,19 +81,25 @@ check_protocol_receivers :: proc(e: ^Emitter, protocol_name: string, operations:
         delete(receivers)
         delete(indices)
     }
-    name := extension_display_name(protocol_name)
+    name := extension_display_name(protocol.name)
+    explicit := protocol_member_start(protocol.value) == 2
     for op, i in operations {
         for member in op.members {
+            if explicit && member.external && !contains_text(protocol.protocol_receivers[:], member.receiver) { continue }
             idx, known := indices[member.receiver]
             if !known {
                 idx = len(receivers)
                 indices[member.receiver] = idx
-                append(&receivers, Protocol_Receiver{member, op.source_name, make([]bool, len(operations))})
+                append(&receivers, Protocol_Receiver{member, member.item, op.source_name, make([]bool, len(operations))})
             }
             row := &receivers[idx]
-            if row.member.item != member.item {
-                expected, actual := extension_display_name(row.member.item), extension_display_name(member.item)
-                if expected == actual { expected, actual = row.member.item, member.item }
+            // Fixed results like count's int impose no item constraint.
+            if row.item == "" && member.item != "" {
+                row.item, row.operation = member.item, op.source_name
+            }
+            if member.item != "" && row.item != member.item {
+                expected, actual := extension_display_name(row.item), extension_display_name(member.item)
+                if expected == actual { expected, actual = row.item, member.item }
                 return protocol_member_error(e, member, fmt.tprintf(
                     "protocol %s for %s has inconsistent item types: %s uses %s, %s uses %s",
                     name, extension_display_name(member.receiver), row.operation, expected, op.source_name, actual,
@@ -117,4 +124,83 @@ check_protocol_receivers :: proc(e: ^Emitter, protocol_name: string, operations:
         }
     }
     return {}, true
+}
+
+is_extension_registration :: proc(head: string) -> bool {
+    return head == "experimental-extend" || head == "experimental-extend-protocol"
+}
+
+protocol_member_start :: proc(form: CST_Form) -> int {
+    if len(form.items) > 1 && form.items[1].kind == .Keyword && form.items[1].text == ":explicit" { return 2 }
+    return 1
+}
+
+// Resolve the protocol before registering its members. An adoption is a
+// complete, checked block. A lone extension cannot silently fill a gap.
+expand_protocol_registration :: proc(
+    top: CST_Top_Form, decls: []AST_Decl, groups: map[string]^Const_Decl,
+    procs: map[string]^AST_Decl, expanded: ^[dynamic]CST_Top_Form,
+) -> (Compile_Error, bool) {
+    items := top.form.items
+    if len(items) < 3 || items[1].kind != .Symbol || items[2].kind != .Symbol {
+        return extension_error(top, "experimental-extend-protocol expects a protocol, a receiver and [operation implementation] pairs"), false
+    }
+    name, receiver := map_name(items[1].text), map_name(items[2].text)
+    for &decl in decls {
+        if decl.kind != .Const || decl.const_decl.name != name { continue }
+        protocol := &decl.const_decl
+        form := protocol.value
+        if decl_head_name(form) != "experimental-protocol" { break }
+        members := form.items[protocol_member_start(form):]
+        provided := make([]bool, len(members))
+        defer delete(provided)
+        for pair in items[3:] {
+            err := extension_error(top, "expected [operation implementation] in protocol extension")
+            err.span = pair.span
+            if pair.kind != .Vector || len(pair.items) != 2 || pair.items[0].kind != .Symbol || pair.items[1].kind != .Symbol {
+                return err, false
+            }
+            op := pair.items[0].text
+            idx := -1
+            for member, i in members {
+                if member.text == op || extension_display_name(member.text) == op {
+                    if idx >= 0 {
+                        err.message = fmt.tprintf("ambiguous protocol operation %s", op)
+                        return err, false
+                    }
+                    idx = i
+                }
+            }
+            if idx < 0 || provided[idx] {
+                err.message = fmt.tprintf("unknown or repeated operation %s in %s", op, extension_display_name(name))
+                return err, false
+            }
+            provided[idx] = true
+            group := groups[map_name(members[idx].text)]
+            impl := procs[map_name(pair.items[1].text)]
+            if group == nil || group.operation == nil || impl == nil {
+                err.message = "protocol extension requires a declared operation and a named procedure"
+                return err, false
+            }
+            index := group.operation.receiver_index
+            if index >= len(impl.proc_decl.params) || impl.proc_decl.params[index].ty != receiver {
+                err.message = fmt.tprintf("implementation of %s must receive %s at argument %d", op, extension_display_name(receiver), index+1)
+                return err, false
+            }
+            entry := top
+            entry.form.items = nil
+            entry.form.span = pair.span
+            append(&entry.form.items, items[0], members[idx], pair.items[1])
+            append(expanded, entry)
+        }
+        for present, i in provided {
+            if !present {
+                return extension_error(top, fmt.tprintf("incomplete protocol %s for %s: missing %s",
+                    extension_display_name(name), extension_display_name(receiver), extension_display_name(members[i].text))), false
+            }
+        }
+        append(&protocol.protocol_receivers, receiver)
+        return {}, true
+    }
+    return extension_error(top, fmt.tprintf("unknown protocol %s", extension_display_name(name))), false
 }

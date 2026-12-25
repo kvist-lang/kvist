@@ -1,0 +1,111 @@
+(package tests)
+(import t "kvist:test")
+(import mem "core:mem")
+(import data "kvist:data")
+(import "../billing" :as billing)
+(import "ops" :refer [count nth])
+(import adapter "adapter")
+(import algorithms "algorithms")
+(import report "report")
+
+(t.deftest batch-access
+  (let [rows ([]billing.Invoice [(billing.Invoice 5) (billing.Invoice 9)])
+        batch (billing.Batch rows)
+        first-row (nth batch 0)
+        last-row (report.final-item batch)]
+    (t.is (= 2 (count batch)))
+    (t.is (not (algorithms.empty? batch)))
+    (t.is (= 5 first-row.serial))
+    (t.is (= 9 last-row.serial))))
+
+(t.deftest native-access
+  (let [xs ([]int [3 7 11])]
+    (t.is (= 3 (count xs)))
+    (t.is (= 7 (nth xs 1)))
+    (t.is (= 11 (report.final-item xs)))))
+
+(t.deftest data-access
+  (let [xs: Data [4 9 12]
+        item (report.final-item xs)]
+    (t.is (= 3 (count xs)))
+    (t.is (= (data.nth xs 2) item))))
+
+(t.deftest counted-without-indexing
+  (t.is (algorithms.empty? (adapter.Feed 0)))
+  (t.is (= 7 (count (adapter.Feed 7)))))
+
+(t.deftest native-array-access
+  (let [fixed ([3]int [1 2 3])
+        buffer ([dynamic]int [7 8 9]) :defer]
+    (t.is (= 3 (count fixed)))
+    (t.is (= 2 (nth fixed 1)))
+    (t.is (= 8 (nth buffer 1)))
+    (t.is (= 9 (report.final-item buffer)))
+    (t.is (= 3 (report.final-item fixed)))))
+
+(defn recent? [x: billing.Invoice] -> bool (> x.serial 4))
+(defn positive? [x: int] -> bool (> x 0))
+
+(t.deftest derived-count-if
+  (let [rows ([]billing.Invoice [(billing.Invoice 2) (billing.Invoice 9)])
+        batch (billing.Batch rows)]
+    (t.is (= 1 (algorithms.count-if recent? batch)))
+    (t.is (= 2 (algorithms.count-if positive? ([]int [1 -2 3]))))))
+
+(defvar visits: int 0)
+(defn visit? [x: billing.Invoice] -> bool
+  (inc! visits)
+  (recent? x))
+(defn serial [x: billing.Invoice] -> int x.serial)
+
+(t.deftest derived-transforms
+  (let [rows ([]billing.Invoice [(billing.Invoice 5) (billing.Invoice 2) (billing.Invoice 9)])
+        batch (billing.Batch rows)
+        numbers (algorithms.collect serial batch) :defer]
+    (set! visits 0)
+    (t.is (not (algorithms.every? visit? batch)))
+    (t.is (= 2 visits))
+    (t.is (= 3 (count numbers)))
+    (t.is (= 9 numbers[2]))))
+
+(t.deftest reduce-only-source
+  (t.is (= 4 (algorithms.count-if positive? (adapter.Interval -2 5))))
+  (t.is (= 0 (algorithms.count-if positive? (adapter.Interval 3 3)))))
+
+(t.deftest empty-batch
+  (let [empty-batch (billing.Batch ([]billing.Invoice []))]
+    (set! visits 0)
+    (t.is (algorithms.empty? empty-batch))
+    (t.is (algorithms.every? visit? empty-batch))
+    (t.is (= 0 visits))))
+
+(defvar evaluations: int 0)
+(defn new-batch [rows: []billing.Invoice] -> billing.Batch
+  (inc! evaluations)
+  (billing.Batch rows))
+
+(t.deftest receiver-evaluated-once
+  (let [rows ([]billing.Invoice [(billing.Invoice 9)])]
+    (set! evaluations 0)
+    (let [row (report.final-item (new-batch rows))]
+      (t.is (= 9 row.serial))
+      (t.is (= 1 evaluations)))))
+
+(t.deftest no-allocation-for-access-and-folds
+  (let [rows ([]billing.Invoice [(billing.Invoice 8) (billing.Invoice 9)])
+        batch (billing.Batch rows)
+        interval (adapter.Interval 0 5)
+        allocator context.allocator
+        track: mem.Tracking-Allocator (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [row (report.final-item batch)
+          accepted (algorithms.every? recent? batch)
+          hits (algorithms.count-if positive? interval)
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= 9 row.serial))
+      (t.is accepted)
+      (t.is (= 4 hits))
+      (t.is (= allocations 0)))))

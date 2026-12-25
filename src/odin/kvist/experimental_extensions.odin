@@ -42,8 +42,7 @@ extension_location :: proc(top: CST_Top_Form) -> string {
 }
 
 // Resolve after parsing so neither a forward declaration nor import order
-// determines the winner. Only a fixed-arity, concrete last parameter can
-// serve as an extension receiver in this experiment.
+// determines the winner. Plain overloads retain their last-argument receiver.
 link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Compile_Error, bool) {
     if len(registrations) == 0 { return {}, true }
     slice.sort_by(registrations, proc(a, b: CST_Top_Form) -> bool {
@@ -63,7 +62,16 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
         if decl.kind == .Proc { procs[decl.proc_decl.name] = &decl }
         if decl.kind == .Struct { structs[decl.struct_decl.name] = true }
     }
-    for top, i in registrations {
+    expanded: [dynamic]CST_Top_Form
+    defer delete(expanded)
+    for top in registrations {
+        if decl_head_name(top.form) == "experimental-extend-protocol" {
+            if err, ok := expand_protocol_registration(top, decls, groups, procs, &expanded); !ok { return err, false }
+        } else {
+            append(&expanded, top)
+        }
+    }
+    for top, i in expanded {
         items := top.form.items
         if len(items) != 3 || items[1].kind != .Symbol || items[2].kind != .Symbol {
             return extension_error(top, "experimental-extend expects an overload and an implementation"), false
@@ -80,21 +88,26 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
         }
         params := impl.proc_decl.params
         n := len(params)
-        if n == 0 || params[n-1].has_default || impl.proc_decl.returns.kind != .Single {
+        index := n-1
+        if group.operation != nil {
+            if n != len(group.operation.params) { return extension_error(top, "extension arity does not match the operation"), false }
+            index = group.operation.receiver_index
+        }
+        if n == 0 || params[index].has_default || impl.proc_decl.returns.kind != .Single {
             return extension_error(top, "extension requires a receiver, fixed arity and a single result"), false
         }
-        receiver := params[n-1].ty
+        receiver := params[index].ty
         qualified_odin := strings.contains(receiver, ".") && !strings.contains_any(receiver, "$[]()^ ")
         if !structs[receiver] && !qualified_odin {
             return extension_error(top, "extension receiver must be a named struct or a qualified Odin type"), false
         }
-        compatible := false
+        compatible := group.operation != nil
         for member in group.overload_members {
             base := procs[member]
             if base == nil { return extension_error(top, "cannot check an opaque overload member"), false }
             if !proc_accepts_positional_arg_count(&base.proc_decl, n) { continue }
             compatible = true
-            original := base.proc_decl.params[n-1].ty
+            original := base.proc_decl.params[index].ty
             candidates := proc_decl_generic_candidates(&base.proc_decl)
             defer delete(candidates)
             if original == receiver || strings.has_prefix(original, "$") || generic_param_in_slice(candidates[:], original) {
@@ -104,7 +117,7 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
         if !compatible { return extension_error(top, "extension arity does not match the operation"), false }
         key := fmt.tprintf("%s/%d/%s", op, n, receiver)
         if previous, duplicate := seen[key]; duplicate {
-            first := registrations[previous]
+            first := expanded[previous]
             return extension_error(top, fmt.tprintf(
                 "conflicting implementations of %s for %s at %s and %s",
                 extension_display_name(items[1].text), extension_display_name(receiver),

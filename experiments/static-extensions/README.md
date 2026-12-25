@@ -167,8 +167,8 @@ overlap. Obligations apply to the visible set across the compilation, so
 different adapters can contribute to one implementation. In a manual
 check, moving only the Batch reducer into a second adapter kept the
 application working in both import orders. Adding a required operation
-can invalidate an existing adapter. Whether to require explicit adoption
-of a protocol is a design question for the next experiment.
+can invalidate an existing adapter. The [small protocols experiment](#small-protocols-and-explicit-adoption)
+compares this behavior with explicit adoption.
 
 The declaration contributes to package interface hashes. The
 [verifier](verify.py) removes and restores a required operation while
@@ -179,6 +179,102 @@ compares generated Odin with and without the protocol declaration.
 All 22 emitted files were byte-identical in the recorded run. This check
 isolates the cost of grouping operations. Generic specialization can
 still emit separate procedures for different concrete types.
+
+## Small protocols and explicit adoption
+
+The [access fixture](access/main.kvist) separates the ability to count,
+index and reduce. Its [algorithms](access/algorithms/algorithms.kvist)
+import the operations and know nothing about the billing types.
+
+```clojure
+(defn empty? [xs: $C] -> bool
+  (= 0 (count xs)))
+
+(defn last-item [xs: $C] -> (ops.Item C)
+  (nth xs (- (count xs) 1)))
+```
+
+The caller of `last-item` must supply a nonempty indexed input. The
+algorithm inherits the underlying bounds behavior. Native arrays keep
+Odin bounds checks and `data.nth` returns nil Data for a missing entry.
+The [report package](access/report/report.kvist) forwards the same
+signature through a second generic function. The compiler specializes
+both bodies using the concrete collection and the return type of `nth`.
+
+| Input | Operations available in the example | Result of `last-item` |
+|---|---|---|
+| Slice, dynamic array or fixed array of int | count, nth | int |
+| List or vector Data | count, nth | Data |
+| Batch | count, nth, reduce | Invoice |
+| Feed | count | Compile error, missing nth |
+| Interval | reduce | Compile error, missing count or nth |
+
+### Defining an operation without a callback
+
+The [library](access/ops/ops.kvist) declares positional operations.
+One `$Self` selects the receiver. All other parameters have fixed types.
+The operation can return a fixed type or its associated element.
+
+```clojure
+(def nth
+  (experimental-operation [xs: $Self, i: int] -> (result Self)
+    (overload nth-slice data.nth nth-fixed)))
+
+(def Indexed (experimental-protocol :explicit nth))
+(def Item (experimental-result nth))
+```
+
+An operation may omit its overload if all members come from adapters.
+The verifier defines one such operation with `$Self` in the middle after
+building the compiler. Callback operations retain their existing order.
+
+An explicit `:refer [count nth]` imports these operations. The normal
+core macro keeps its precedence elsewhere, including ordinary library
+imports. `(nth xs i)` uses collection-first order. The qualified
+`(arr.nth i xs)` retains its existing argument order. Value operations
+use distinct slice and fixed-array signatures. The latter accepts
+`[$N]$T` directly, avoiding the temporary array previously needed to
+turn an array parameter into a slice. Ordinary parameter passing still
+follows Odin rules.
+
+### Choosing which protocols to implement
+
+The [adapter](access/adapter/adapter.kvist) provides typed procedures.
+An explicit registration names one protocol and one receiver.
+
+```clojure
+(experimental-extend-protocol ops.Counted domain.Batch [count count-batch])
+(experimental-extend-protocol ops.Indexed domain.Batch [nth nth-batch])
+```
+
+For a protocol declared with `:explicit`, an external receiver promises
+the entire group only when it adopts that protocol. The library also
+defines `Access` containing both `count` and `nth`. Feed supports Counted
+on its own. Replacing its registration with an incomplete Access block
+fails at the adapter, even without a call. Each block must provide every
+member exactly once. The receiver must match each implementation at the
+declared position. Operations still have a single implementation per
+receiver across the program. Built-in members are checked as a group.
+The earlier implicit form remains available for comparison.
+
+### Deriving algorithms in Kvist
+
+The interval example implements only reduction. A generic `count-if`
+works over this interval, a slice and Batch. Its accumulator starts at
+zero, including on an empty input.
+
+```clojure
+(defn count-if [$pred: (fn [x: $T] -> bool), xs: $C] -> int
+  (reduce (fn [n: int, x: T] -> int (if (pred x) (+ n 1) n)) 0 xs))
+```
+
+The indexed path uses `arr.range` over the positions of the collection.
+`every?` uses `transduce` and `reduced` to stop on the first rejection.
+`collect` uses `into` to create an owned dynamic array. Neither needs
+an intermediate collection. This path requires efficient random access.
+Plain `reduce` still traverses the full input. Supporting early exit on
+a reduce-only source and consuming arbitrary sources directly in `into`,
+`transduce` and `for` remain open.
 
 ## Generic map
 
@@ -514,6 +610,9 @@ odin build src/cli/kvist -define:KVIST_EXPERIMENTAL_EXTENSIONS=true -out:"$work/
 KVIST_ROOT="$PWD/src/kvist" KVIST_CACHE_DIR="$work/cache" "$work/kvist" test \
   experiments/static-extensions/main.kvist --track-memory --ownership-audit \
   --generated "$work/main.odin"
+KVIST_ROOT="$PWD/src/kvist" KVIST_CACHE_DIR="$work/cache" "$work/kvist" test \
+  experiments/static-extensions/access/main.kvist --track-memory --ownership-audit \
+  --generated "$work/access.odin"
 ```
 
 ## Where the generic algorithm gets its implementation
@@ -593,14 +692,14 @@ only check scale. The dependency graph is the reason to pursue B.
 ## Before making this a language feature
 
 The experimental forms are internal probes. The registration form links a
-named procedure to a known overload after expansion. Direct dispatch uses
-the exact type of the last positional argument and the arity. The lookup
+named procedure to a known overload after expansion. Value operations select a receiver by the position of `$Self`.
+Plain extensions use the last positional argument and the arity. The lookup
 form accepts a local witness for a unary operation. The experiment covers
-named structs and qualified Odin types. Declared operations currently take one callback
+named structs and qualified Odin types. Callback operations take one callback
 first and a receiver last. The callback receives its item last. Earlier
 inputs are concrete types or type variables bound by value arguments.
-Each receiver needs a unique implementation. Generic slices accept
-the array family and named receivers match by type.
+Each receiver needs a unique implementation. Callback operations accept the array family via
+slices. Value operations can declare a separate fixed-array member.
 Overload selection requires a concrete input type and a unique matching
 declaration. Ranking polymorphic candidates and resolving arbitrary
 overlapping signatures remain open. Ordinary unresolved group calls can
@@ -613,7 +712,7 @@ declaration. Ordinary Odin overloads retain their normal behavior.
 
 The associated result is currently supported as the entire single return
 type of a named function. Its arguments must be type parameters that
-match an inferred operation with a callback parameter. Filtering takes
-one type argument and mapping takes two. The prototype covers the native array and Data result shapes above. Nested
+match an inferred operation. Indexing and filtering take one type
+argument and mapping takes two. The prototype covers the native array and Data result shapes above. Nested
 type applications, arbitrary protocol operations and public syntax are
 still open.

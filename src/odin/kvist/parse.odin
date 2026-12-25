@@ -1840,7 +1840,7 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
     extensions: [dynamic]CST_Top_Form
     defer delete(extensions)
     for form in forms {
-        if EXPERIMENTAL_EXTENSIONS && decl_head_name(form.form) == "experimental-extend" {
+        if EXPERIMENTAL_EXTENSIONS && is_extension_registration(decl_head_name(form.form)) {
             append(&extensions, form)
             continue
         }

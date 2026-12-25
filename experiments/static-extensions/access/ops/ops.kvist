@@ -1,0 +1,30 @@
+(package ops)
+(import core "kvist:core")
+(import arr "kvist:arr")
+(import base "../../../../examples/coverage/packages/overloadops")
+(import data "kvist:data")
+
+(defn count-fixed [xs: [$N]$T] -> int (core.count xs))
+(defn nth-fixed [xs: [$N]$T, i: int] -> T (arr.nth i xs))
+(defn nth-slice [xs: []$T, i: int] -> T (arr.nth i xs))
+
+(def count
+  (experimental-operation [xs: $Self] -> int
+    (overload arr.count data.count count-fixed)))
+
+(def nth
+  (experimental-operation [xs: $Self, i: int] -> (result Self)
+    (overload nth-slice data.nth nth-fixed)))
+
+(def Counted (experimental-protocol :explicit count))
+(def Indexed (experimental-protocol :explicit nth))
+(def Item (experimental-result nth))
+
+;; A feed knows its size, but cannot promise random access.
+(def Access (experimental-protocol :explicit count nth))
+
+(def reduce
+  (experimental-operation [step: (fn [acc: $A, x: $Item] -> A), init: A, xs: $C] -> A
+    (overload base.reduce-slice base.reduce-data)))
+
+(def Reducible (experimental-protocol :explicit reduce))

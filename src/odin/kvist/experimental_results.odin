@@ -59,20 +59,24 @@ link_associated_results :: proc(decls: []IR_Decl, definitions: []AST_Decl) -> (C
             if !generic_param_in_slice(generics[:], element) { return err, false }
         }
         expected := element if contract.with_output else contract.output
-        // The signature must describe an actual mapping requirement.
+        // The signature must describe an actual operation requirement.
         // A wrapper can forward it without importing the operation itself.
         for r in fn.mapping_requirements {
-            if r.operation != operation || r.receiver != args[0] || r.callback_index < 0 { continue }
-            output, single := proc_type_single_return_type(fn.params[r.callback_index].ty)
-            if !single || extension_type_name(output) != expected { continue }
+            if r.operation != operation || r.receiver != args[0] { continue }
+            if len(contract.inputs) > 0 {
+                if r.callback_index < 0 { continue }
+                output, single := proc_type_single_return_type(fn.params[r.callback_index].ty)
+                if !single || extension_type_name(output) != expected { continue }
+            }
             result := new(Associated_Result)
             result^ = Associated_Result{operation, args[0], element}
             fn.returns.associated = result
             break
         }
         if fn.returns.associated == nil {
-            err.message = fmt.tprintf("%s does not match a call to %s with collection %s and callback result %s",
-                                     extension_display_name(name), extension_display_name(operation), args[0], expected)
+            err.message = fmt.tprintf("%s does not match a call to %s with collection %s",
+                                     extension_display_name(name), extension_display_name(operation), args[0])
+            if len(contract.inputs) > 0 { err.message = fmt.tprintf("%s and callback result %s", err.message, expected) }
             return err, false
         }
     }
@@ -95,11 +99,14 @@ associated_result_type :: proc(e: ^Emitter, result: ^Associated_Result, names, t
     var_names, var_types: [dynamic]string
     defer delete(var_names)
     defer delete(var_types)
-    source := impl.params[len(impl.params)-1].ty
-    if type_text_is_slice(source) {
+    contract := operation_contract(e, result.operation)
+    if contract == nil { return "" }
+    source := impl.params[contract.receiver_index].ty
+    if type_text_is_slice(source) || type_text_is_fixed_array(source) {
+        source_item, _ := collection_element_type(source)
         item, ok := collection_element_type(receiver)
         if !ok { return "" }
-        append(&var_names, extension_type_name(source[2:]))
+        append(&var_names, extension_type_name(source_item))
         append(&var_types, item)
     }
     if result.element != "" {

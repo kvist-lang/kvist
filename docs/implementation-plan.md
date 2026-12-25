@@ -305,9 +305,24 @@ handles `map-indexed`, `every?` and a separately defined operation with
 two named receivers and a three-argument callback. The
 [protocol experiment](../experiments/static-extensions/README.md#grouping-operations-into-a-protocol)
 checks completeness and a shared item type for each visible receiver.
-Compare implicit participation through one operation with explicit
-adoption of a protocol before settling public syntax. Investigate
-fixed-array copies and code size across calling packages.
+The [small protocols experiment](../experiments/static-extensions/README.md#small-protocols-and-explicit-adoption)
+also supports explicit adoption. Keep both modes behind the same flag
+while comparing the cost of implementing a new collection in Kvist.
+
+| Phase | Status and next test |
+|---|---|
+| P1 | Value operations accept one `$Self` in any position and optional built-in members. Explicit adapter blocks check every required member and its receiver. Callback operations still use the last argument as receiver. |
+| P2 | Counted and Indexed support generic functions across two packages. Fixed arrays use their own generic members for count and nth. Compare code size across callers and examine the existing callback path's fixed-array copy separately. |
+| P3 | A reduce-only Interval supports generic `count-if`. Verify accumulation of owned results and callback type errors before expanding the library. |
+| P4 | Indexed inputs stop early via `transduce` and `reduced`. Design a reduction step that can signal completion across a package boundary. Count actual source pulls as well as predicate calls. |
+| P5 | Compare the indexed experiment with a `defiter` adapter on a source with no random access. Check `take 0`, early exit, disposal, evaluation order and intermediate allocations with `for`, `into` and `transduce`. |
+| P6 | Write generic algorithms as ordinary Kvist, measuring generated code and allocations against the qualified library calls. |
+| P7 | Choose public protocol and extension syntax after testing independent libraries. Keep explicit function signatures. |
+| P8 | Migrate standard library operations incrementally, keeping qualified APIs compatible. |
+
+Keep traversal eager. A short-circuiting consumer must stop the source
+itself, including for a reducer that never inspects another item.
+Runtime protocol dispatch and lazy sequences are outside this design.
 
 Keep `(map f)` in transform position and test `(map f xs)` as eager mapping.
 Make the collection the dispatch argument. Infer the element type before

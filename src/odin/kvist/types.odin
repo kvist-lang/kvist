@@ -154,6 +154,7 @@ Const_Decl :: struct {
     is_overload:   bool,
     overload_members: [dynamic]string,
     extension_members: [dynamic]string,
+    protocol_receivers: [dynamic]string,
     operation: ^Operation_Contract,
 }
 

@@ -3,11 +3,12 @@ package kvist
 import "core:fmt"
 import "core:strings"
 
+// Value operations share the same specialization path with no callback.
 // The selected operation determines the result type and cleanup.
 // Resolve the whole body once the collection type is known.
 Mapping_Requirement :: struct {
     operation, receiver: string,
-    callback_index: int, // -1 when the algorithm supplies its own callback
+    callback_index: int, // -1 for a local callback or a value operation
 }
 
 require_mapping :: proc(caller: ^Proc_Decl, generics: []string, operation, ty: string, callback: CST_Form) {
@@ -56,6 +57,11 @@ operation_member_for_type :: proc(e: ^Emitter, group: ^Const_Decl, ty: string) -
     for member in group.operation.members {
         if member.receiver == "[]" {
             if collection_shape(e, ty) != .Array { continue }
+            // Value operations use a separate family for fixed arrays to
+            // avoid making a stack copy solely to obtain a slice.
+            if len(group.operation.inputs) == 0 && type_text_is_fixed_array(ty) { continue }
+        } else if member.receiver == "[$N]" {
+            if !type_text_is_fixed_array(ty) { continue }
         } else if !callback_type_texts_equivalent(e, member.receiver, ty) { continue }
         if impl, ok := find_proc_decl(e, member.name); ok { return impl, member.external }
     }
@@ -240,8 +246,8 @@ mapping_callback_for_type :: proc(
 
 // Restrict conversion to synchronous eager mapping. Captured and field
 // callbacks bypass the normal dynamic-array-to-slice coercion.
-mapping_slice_argument :: proc(e: ^Emitter, decl: ^Proc_Decl, arg: CST_Form, text: string, specialized: bool) -> string {
-    if !decl.operation_member || !type_text_is_slice(decl.params[len(decl.params)-1].ty) { return text }
+mapping_slice_argument :: proc(e: ^Emitter, decl: ^Proc_Decl, arg: CST_Form, text: string, specialized: bool, receiver_index: int) -> string {
+    if !type_text_is_slice(decl.params[receiver_index].ty) { return text }
     ty, known := obvious_form_type(e, arg)
     if !known { return text }
     if specialized && type_text_is_dynamic_array(ty) { return slice_all_expr_text(text) }
@@ -255,14 +261,23 @@ mapping_slice_argument :: proc(e: ^Emitter, decl: ^Proc_Decl, arg: CST_Form, tex
 mapping_group :: proc(e: ^Emitter, name: string, arity: int) -> bool {
     if arity < 2 { return false }
     contract := operation_contract(e, name)
-    return contract != nil && len(contract.params) == arity
+    return contract != nil && len(contract.inputs) > 0 && len(contract.params) == arity
 }
 
-missing_mapping_receiver :: proc(e: ^Emitter, name: string, args: []CST_Form) -> (Compile_Error, bool) {
-    if !mapping_group(e, name, len(args)) { return {}, false }
-    receiver := args[len(args)-1]
+unresolved_operation_call :: proc(e: ^Emitter, name: string, args: []CST_Form, span: Span) -> (Compile_Error, bool) {
+    contract := operation_contract(e, name)
+    if contract == nil { return {}, false }
+    if len(contract.params) != len(args) || first_keyword_arg_tail_start(args) >= 0 {
+        return Compile_Error{message = fmt.tprintf("%s expects %d positional arguments", contract.source_name, len(contract.params)), span = span}, true
+    }
+    receiver := args[contract.receiver_index]
     ty, known := obvious_form_type(e, receiver)
-    if !known || strings.contains(ty, "$") { return {}, false }
+    if !known || strings.contains(ty, "$") {
+        if len(contract.inputs) == 0 {
+            return Compile_Error{message = fmt.tprintf("cannot infer receiver for %s", contract.source_name), span = receiver.span}, true
+        }
+        return {}, false
+    }
     _, err := mapping_implementation(e, name, ty, receiver.span)
     return err, err.message != ""
 }

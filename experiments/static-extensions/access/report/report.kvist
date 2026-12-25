@@ -1,0 +1,6 @@
+(package report)
+(import ops "../ops")
+(import algorithms "../algorithms")
+
+(defn final-item [xs: $Items] -> (ops.Item Items)
+  (algorithms.last-item xs))

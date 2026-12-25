@@ -672,9 +672,9 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                 return "", err_args, false
             }
             when EXPERIMENTAL_EXTENSIONS {
-                if collection_call && len(call_args) == len(arg_texts_with_defaults) {
-                    last := len(call_args)-1
-                    arg_texts_with_defaults[last] = mapping_slice_argument(e, proc_decl, call_args[last], arg_texts_with_defaults[last], false)
+                if op := operation_contract(e, head_name); op != nil && len(call_args) == len(arg_texts_with_defaults) {
+                    idx := op.receiver_index
+                    arg_texts_with_defaults[idx] = mapping_slice_argument(e, proc_decl, call_args[idx], arg_texts_with_defaults[idx], false, idx)
                 }
                 if mapping.output != "" && !mapping.field {
                     // Odin cannot cast a package-qualified procedure group.
@@ -690,7 +690,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             return emit_call_text(call_name, arg_texts_with_defaults[:]), {}, true
         }
         when EXPERIMENTAL_EXTENSIONS {
-            if err, missing := missing_mapping_receiver(e, head_name, form.items[1:]); missing {
+            if err, missing := unresolved_operation_call(e, head_name, form.items[1:], form.span); missing {
                 return "", err, false
             }
         }

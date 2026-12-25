@@ -1,0 +1,22 @@
+(package algorithms)
+(import arr "kvist:arr")
+(import "../ops" :as ops :refer [count nth reduce])
+
+(defn empty? [xs: $C] -> bool
+  (= 0 (count xs)))
+
+(defn last-item [xs: $C] -> (ops.Item C)
+  (nth xs (- (count xs) 1)))
+
+(defn count-if [$pred: (fn [x: $T] -> bool), xs: $C] -> int
+  (reduce (fn [n: int, x: T] -> int (if (pred x) (+ n 1) n)) 0 xs))
+
+(defn every? [$pred: (fn [x: $T] -> bool), xs: $C] -> bool
+  (transduce (map (fn [i: int] -> bool (pred (nth xs i))))
+    (fn [ok: bool, accepted: bool] -> bool
+      (if accepted ok (reduced false)))
+    true (arr.range 0 (count xs))))
+
+(defn collect [$f: (fn [x: $T] -> $U), xs: $C] -> [dynamic]U
+  (into [dynamic]U (map (fn [i: int] -> U (f (nth xs i))))
+    (arr.range 0 (count xs))))
