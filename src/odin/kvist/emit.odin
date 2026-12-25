@@ -649,12 +649,14 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                 return "", ambiguous_keyword_args_call_error(form.items[resolution.split+1].span), false
             }
             mapping: Mapping_Callback
+            collection_call := false
             when EXPERIMENTAL_EXTENSIONS {
                 // A specialized wrapper already has the exact callback type.
                 // Odin can bind the group directly, even for a $f parameter.
                 if !forwarding_map {
                     err_mapping: Compile_Error
-                    mapping, err_mapping = mapping_callback(e, proc_decl, call_args)
+                    collection_call = mapping_group(e, head_name, len(call_args))
+                    mapping, err_mapping = mapping_callback(e, proc_decl, call_args, validate_result = collection_call)
                     if err_mapping.message != "" { return "", err_mapping, false }
                 }
             }
@@ -670,8 +672,9 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                 return "", err_args, false
             }
             when EXPERIMENTAL_EXTENSIONS {
-                if len(call_args) == 2 && len(arg_texts_with_defaults) == 2 && mapping_group(e, head_name) {
-                    arg_texts_with_defaults[1] = mapping_slice_argument(e, proc_decl, call_args[1], arg_texts_with_defaults[1], false)
+                if collection_call && len(call_args) == len(arg_texts_with_defaults) {
+                    last := len(call_args)-1
+                    arg_texts_with_defaults[last] = mapping_slice_argument(e, proc_decl, call_args[last], arg_texts_with_defaults[last], false)
                 }
                 if mapping.output != "" && !mapping.field {
                     // Odin cannot cast a package-qualified procedure group.
@@ -680,7 +683,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                     if strings.contains(mapping.member, "__") && !shadowed {
                         arg_texts_with_defaults[0] = mapping.member
                     } else {
-                        arg_texts_with_defaults[0] = fmt.tprintf("(proc(%s) -> %s)(%s)", mapping.input, mapping.output, arg_texts_with_defaults[0])
+                        arg_texts_with_defaults[0] = fmt.tprintf("(proc(%s) -> %s)(%s)", mapping.inputs, mapping.output, arg_texts_with_defaults[0])
                     }
                 }
             }

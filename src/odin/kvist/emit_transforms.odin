@@ -450,10 +450,13 @@ validate_source_protocol :: proc(e: ^Emitter, source: ^Source_Decl, state_ty: st
 
 transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_Kind, bool) {
     // A :refer import qualifies the head before transform parsing. Keep
-    // one-argument map as a step only in an actual transform position.
+    // one-argument map and filter as steps only in an actual transform position.
     when EXPERIMENTAL_EXTENSIONS {
-        if e != nil && strings.has_suffix(head, "__map") && mapping_group(e, map_name(head)) {
+        if e != nil && strings.has_suffix(head, "__map") && mapping_group_kind(e, map_name(head)) == .Map {
             return .Map, true
+        }
+        if e != nil && strings.has_suffix(head, "__filter") && mapping_group_kind(e, map_name(head)) == .Filter {
+            return .Filter, true
         }
     }
     switch head {

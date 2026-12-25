@@ -50,7 +50,18 @@ def test_packages(compiler, work, app):
     assert re.search(r"ops__map\(\(proc\(int\) -> string\)\(render\), numbers\)", output)
     assert re.search(r"\^\[dynamic\]Document, .*delete\(kvist_place\^\).*\(&documents,", output)
     assert re.search(r"kvist_data_release\(kvist_item\).*delete\(kvist_values\).*\(&rows,", output)
-    assert "incremented := (proc(" in output
+    assert "incremented := (proc(" in output and "transformed := (proc(" in output
+    assert "batches__filter_batch(pred, xs)" in output
+    assert "batches__reduce_batch(step, init, xs)" in output
+    assert re.search(r"report__matching__kvist_mapping_\d+\(large_invoice_p, batch\)", output)
+    assert re.search(r"report__summarize__kvist_mapping_\d+\(digit, 4, numbers\)", output)
+    assert re.search(r"report__summarize__kvist_mapping_\d+\(any_large_p, false, numbers\)", output)
+    assert re.search(r"report__summarize__kvist_mapping_\d+\(last_item, seed, values\)", output)
+    composed = re.findall(r"report__summarize_matching__kvist_mapping_\d+ :: proc\(.*?\n\}", output, re.S)
+    assert len(composed) == 3
+    assert all("__select__" in body and "__fold__" in body and "(&selected," in body for body in composed)
+    assert sum("delete(kvist_place^)" in body for body in composed) == 2
+    assert sum("kvist_data_release(kvist_place^)" in body for body in composed) == 1
     assert re.search(r"report__rows__kvist_mapping_\d+\(render_invoice, batch\)", output)
     assert re.search(r"\^\[dynamic\]Document, .*delete\(kvist_place\^\).*\(&forwarded,", output)
     assert re.search(r"report__rows__kvist_mapping_\d+\(render_number, xs\)", output)
@@ -65,7 +76,7 @@ def test_packages(compiler, work, app):
     assert re.search(r"report__rows__kvist_mapping_\d+ :: proc\(.*items: kvp_shared.Data\) -> kvp_shared.Data ", output)
     assert re.search(r"report__rows__kvist_mapping_\d+ :: proc\(.*billing__Batch\) -> \[dynamic\]kvp_shared.Data ", output)
     packages = [file.read_text() for file in (work / "main.odin.packages").glob("*/package.odin")]
-    assert all("Mapped(" not in src and "experimental_result" not in src for src in [output, *packages])
+    assert all(word not in src for src in [output, *packages] for word in ("Mapped(", "Filtered(", "experimental_result"))
     algorithms = [src for src in packages if "same_by_p :: proc" in src]
     assert len(algorithms) == 1 and "$get_id: proc(" in algorithms[0]
     assert "users__user_id" not in algorithms[0]
@@ -122,6 +133,8 @@ def test_mapping(compiler, work, app):
     # Neither the callback group nor the import list has a preferred order.
     reordered = source.replace("(overload render-invoice render-number wrap)",
                                "(overload wrap render-number render-invoice)")
+    reordered = reordered.replace("(overload digit invoice-digit any-large? tally)",
+                                  "(overload tally any-large? invoice-digit digit)")
     main.write_text(reverse_imports(reordered))
     run(compiler, "test", main, "--track-memory", "--ownership-audit")
     generated = work / "invalid-map.odin"
@@ -137,10 +150,22 @@ def test_mapping(compiler, work, app):
         ("(report.rows conflict batch)", "ambiguous callback conflict for Invoice"),
         ("(report.ids 7)", "no implementation of map for int"),
         ("(report.rows data-size values)", "callback must return Data for Data, got int"),
+        ("(filter .serial batch)", "callback .serial must return bool, got int"),
+        ("(report.matching label batch)", "no implementation of filter for Batch"),
+        ("(report.summarize label 0 batch)", "no implementation of reduce for Batch"),
+        ("(report.matching serial batch)", "callback must return bool for Batch, got int"),
+        ("(report.matching wrong batch)", "no overload of wrong accepts Invoice"),
+        ("(report.matching serial 42)", "no implementation of filter for int"),
+        ("(reduce bad-step 0 batch)", "callback bad-step must return int, got bool"),
+        ("(report.summarize bad-step false batch)", "no overload of bad-step accepts (bool, Invoice)"),
+        ("(report.summarize bad-invoice 0 batch)", "callback must return int for Batch, got bool"),
+        ("(report.summarize .serial 0 batch)", "a reducer needs an accumulator and an item"),
+        ("(report.summarize bad-step 0 batch)", "callback bad-step must return int, got bool"),
+        ("(reduce bad-step 0 42)", "no implementation of reduce for int"),
     ]
     for call, message in cases:
         fixture = """(package main)
-(import "../../examples/coverage/packages/overloadops" :refer [map])
+(import "../../examples/coverage/packages/overloadops" :refer [map filter reduce])
 (import billing "billing")
 (import batches "invoicemap")
 (import report "report")
@@ -149,12 +174,15 @@ def test_mapping(compiler, work, app):
 (defn int-id [x: int] -> int x)
 (defn text-id [x: string] -> string x)
 (defn data-size [x: Data] -> int 0)
+(defn bad-invoice [acc: int, x: billing.Invoice] -> bool false)
+(defn bad-data [acc: int, x: Data] -> bool false)
+(def bad-step (overload bad-invoice bad-data))
 (def invalid (overload int-id data-size))
 (def wrong (overload int-id text-id))
 """
         if "conflict" in call:
             fixture += "(def conflict (overload serial label))\n"
-        if call in ("(map serial batch)", "(report.ids batch)"):
+        if message.startswith("no implementation of ") and message.endswith(" for Batch"):
             fixture = fixture.replace('(import batches "invoicemap")\n', '')
         fixture += "(defn main []\n  (let [batch (billing.Batch ([]billing.Invoice []))\n        values: Data [1]\n"
         line = fixture.count("\n") + 1
@@ -163,7 +191,42 @@ def test_mapping(compiler, work, app):
         result = run(compiler, "build", main, "--out", work / "invalid-map",
                      "--generated", generated, failure=message)
         assert f"main.kvist:{line}:" in result.stderr and not generated.exists(), result.stderr
-    print("Eager and transform map, callback order, ownership and source errors passed.")
+    print("Eager collection operations, transforms, callback order, ownership and source errors passed.")
+
+
+def test_renamed_operations(compiler, work, app):
+    # Only the single-argument transform syntax depends on the name.
+    ops = work / "examples/coverage/packages/overloadops/ops.kvist"
+    leaf = app / "projection/projection.kvist"
+    adapter = app / "invoicemap/adapter.kvist"
+    originals = {path: path.read_text() for path in (ops, leaf, adapter)}
+    main = app / "main.kvist"
+    main.write_text("""(package tests)
+(import t "kvist:test")
+(import billing "billing")
+(import batches "invoicemap")
+(import report "report")
+(defn keep? [x: billing.Invoice] -> bool (> x.serial 2))
+(defn add [acc: int, x: billing.Invoice] -> int (+ acc x.serial))
+(t.deftest renamed
+  (let [batch (billing.Batch ([]billing.Invoice [(billing.Invoice 1) (billing.Invoice 3)]))
+        selected (report.matching keep? batch)]
+    (t.is (= selected[0].serial 3))
+    (t.is (= (report.summarize add 4 batch) 8))))
+""")
+    try:
+        ops.write_text(originals[ops].replace("(def filter (overload filter-slice filter-data)",
+                                              "(def choose (overload filter-data filter-slice)")
+                                     .replace("(def reduce (overload reduce-slice reduce-data)",
+                                              "(def combine (overload reduce-data reduce-slice)"))
+        leaf.write_text(originals[leaf].replace("filter", "choose").replace("reduce", "combine"))
+        adapter.write_text(originals[adapter].replace("ops.filter", "ops.choose")
+                                             .replace("ops.reduce", "ops.combine"))
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+    finally:
+        for path, source in originals.items():
+            path.write_text(source)
+    print("Renamed operations with reversed members passed.")
 
 
 def test_associated_results(compiler, work, app):
@@ -227,6 +290,8 @@ def test_associated_results(compiler, work, app):
     # Validate the declaration before emitting any specialization.
     try:
         for before, after, error in [
+            ("(Filtered C)", "(Filtered C T)", "expects a collection type parameter"),
+            ("(experimental-result filter)", "(experimental-result reduce)", "expected a mapping overload"),
             ("(Mapped C U)", "(Mapped C)", "expects a collection type parameter"),
             ("(Mapped C U)", "(Mapped C T)", "does not match a call to map"),
             ("(experimental-result map)", "(experimental-result unknown)", "expected a mapping overload"),
@@ -384,7 +449,11 @@ def test_repl(compiler, main, adapter):
         evaluate("generic-map", "(let [xs ([]billing.Invoice [(billing.Invoice 7)]) "
                  "ys (report.rows render (billing.Batch xs))] ys[0])", "7")
         evaluate("data-map", "(let [xs: Data [1 2] ys (report.rows render xs)] (count ys))", "2")
-    print("REPL adapter edits, redefinition, direct and forwarded map passed.")
+        evaluate("generic-filter", "(let [xs ([]int [1 2]) ys (report.matching keep? xs)] ys[0])", "2")
+        evaluate("generic-reduce", "(report.summarize add 4 ([]int [1 2]))", "7")
+        evaluate("adapter-reduce", "(let [xs ([]billing.Invoice [(billing.Invoice 7)]) "
+                 "batch (billing.Batch xs)] (report.summarize add 4 batch))", "11")
+    print("REPL adapter edits, redefinition and generic collection operations passed.")
 
 
 def compare(compiler, work, app):
@@ -454,6 +523,7 @@ def verify(work):
     shutil.copytree(ROOT / ops, work / ops)
     test_packages(compiler, work, app)
     test_mapping(compiler, work, app)
+    test_renamed_operations(compiler, work, app)
     test_associated_results(compiler, work, app)
     test_mapping_cache(compiler, app)
     assert run(compiler, "run", "examples/collections/unaliased-arr-import.kvist").stdout.strip() == "300"
@@ -467,7 +537,7 @@ def verify(work):
 (import identity "identity")
 (import model "model")
 (import users "userids")
-(import "../../examples/coverage/packages/overloadops" :refer [map])
+(import "../../examples/coverage/packages/overloadops" :refer [map filter reduce])
 (import billing "billing")
 (import batches "invoicemap")
 (import report "report")
@@ -475,6 +545,10 @@ def verify(work):
 (defn render-number [x: int] -> int (+ x 1))
 (defn render-data [x: Data] -> Data {:n x})
 (def render (overload render-invoice render-number render-data))
+(defn keep? [x: int] -> bool (> x 1))
+(defn add-number [acc: int, x: int] -> int (+ acc x))
+(defn add-invoice [acc: int, x: billing.Invoice] -> int (+ acc x.serial))
+(def add (overload add-number add-invoice))
 """)
     test_repl(compiler, main, app / "userids/adapter.kvist")
 

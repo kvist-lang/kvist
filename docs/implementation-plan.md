@@ -296,9 +296,13 @@ also works through two packages when the outer call determines the
 collection and callback. An [associated result type](../experiments/static-extensions/README.md#associated-result-types)
 now lets one explicit signature cover native and Data results. The library
 names the type and the selected implementation supplies its definition.
-Investigate fixed-array copies and code size across calling packages.
-Check whether another operation needs the same mechanism before settling
-public syntax.
+The [filter and reduce experiment](../experiments/static-extensions/README.md#generic-filter-and-reduce)
+reuses the selection and specialization passes. Filtering needs only the
+collection type to determine its result. Reducing returns the accumulator
+type directly. The compiler still recognizes three specific signatures.
+Before settling public syntax, test whether library declarations can
+express those relationships. Investigate fixed-array copies and code
+size across calling packages.
 
 Keep `(map f)` in transform position and test `(map f xs)` as eager mapping.
 Make the collection the dispatch argument. Infer the element type before
@@ -316,8 +320,9 @@ imports. Start as an opt-in library to detect name conflicts.
 Include empty inputs, field selectors, captured locals and callbacks whose
 result type differs from the input. Compare costs to the same qualified
 call. A Data kind check is inherent to Data. No extra runtime selection
-between native and Data paths is allowed. Expand to filter and reduce
-only after parity. Review borrowed results such as `take` separately.
+between native and Data paths is allowed. Preserve the qualified filter
+and reduce contracts, including the initial accumulator on empty inputs.
+Review borrowed results such as `take` separately.
 Automatic fusion remains optional and requires equivalent effects and lifetime.
 
 ### M7 — Execute ordinary Kvist at build time

@@ -567,7 +567,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                         if req.callback_index != idx { continue }
                         mapping, _ := forwarded_mapping(e, proc_decl, args, req, actuals[idx].span)
                         if mapping.output == "" { continue }
-                        signature := fmt.tprintf("proc(%s) -> %s", mapping.input, mapping.output)
+                        signature := fmt.tprintf("proc(%s) -> %s", mapping.inputs, mapping.output)
                         if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, signature) {
                             delete(remaining)
                             return names, types, false

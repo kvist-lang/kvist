@@ -3,8 +3,8 @@ package kvist
 import "core:fmt"
 import "core:strings"
 
-// The selected map can change both the result type and how a local is
-// released. Resolve the whole body once the collection type is known.
+// The selected operation determines the result type and cleanup.
+// Resolve the whole body once the collection type is known.
 Mapping_Requirement :: struct {
     operation, receiver: string,
     callback_index: int, // -1 when the algorithm supplies its own callback
@@ -37,11 +37,35 @@ forwarded_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, req
     if impl == nil { return {}, err }
     if req.callback_index < 0 || req.callback_index >= len(args) { return {}, {} }
     callback := args[req.callback_index]
-    mapping, err_mapping := mapping_callback_for_type(e, impl, callback, ty)
+    accumulator := ""
+    if len(impl.params) == 3 {
+        // Resolve the wrapper's accumulator by type. The wrapper may
+        // reorder its arguments or rename the type parameter.
+        inputs, parsed := proc_type_param_types(callee.params[req.callback_index].ty)
+        defer delete(inputs)
+        if !parsed || len(inputs) != 2 {
+            return {}, Compile_Error{message = "expected a binary reducer", span = callback.span}
+        }
+        accumulator = extension_type_name(inputs[0])
+        if actual, found := extension_actual_type(e, callee, args, accumulator); found {
+            accumulator = actual
+        } else if strings.has_prefix(inputs[0], "$") {
+            return {}, Compile_Error{message = "cannot infer reducer accumulator type", span = callback.span}
+        }
+    }
+    return resolve_mapping_callback(e, impl, callback, ty, accumulator)
+}
+
+resolve_mapping_callback :: proc(
+    e: ^Emitter, impl: ^Proc_Decl, callback: CST_Form, ty, accumulator: string,
+) -> (Mapping_Callback, Compile_Error) {
+    mapping, err_mapping := mapping_callback_for_type(e, impl, callback, ty, accumulator)
     if err_mapping.message != "" || mapping.output != "" { return mapping, err_mapping }
     // A single named function or a literal needs the same result check
     // as an overload when the implementation fixes the element type.
-    if expected, single := proc_type_single_return_type(impl.params[0].ty); single && !strings.has_prefix(expected, "$") {
+    expected, single := proc_type_single_return_type(impl.params[0].ty)
+    if len(impl.params) == 3 { expected = accumulator }
+    if single && expected != "" && !strings.has_prefix(expected, "$") {
         actual, known := source_callback_return_item_type(e, callback)
         if callback.kind == .Symbol {
             if local, bound := lookup_local_type(e, map_name(callback.text)); bound {
@@ -62,12 +86,15 @@ mapping_implementation :: proc(e: ^Emitter, operation, ty: string, span: Span) -
     op := extension_display_name(operation)
     group, found := find_overload_decl(e, operation)
     if !found { return nil, Compile_Error{message = "expected a mapping overload", span = span} }
-    impl := extension_for_type(e, group, ty, 2)
+    kind := mapping_group_kind(e, operation)
+    if kind == .Unknown { return nil, Compile_Error{message = "expected a collection overload", span = span} }
+    arity := 3 if kind == .Reduce else 2
+    impl := extension_for_type(e, group, ty, arity)
     if impl == nil {
         shape := collection_shape(e, ty)
         for member in group.overload_members {
             candidate, ok := find_proc_decl(e, member)
-            if !ok || collection_shape(e, candidate.params[1].ty) != shape { continue }
+            if !ok || len(candidate.params) != arity || collection_shape(e, candidate.params[arity-1].ty) != shape { continue }
             if impl != nil { return nil, Compile_Error{message = fmt.tprintf("ambiguous implementation of %s for %s", op, ty), span = span} }
             impl = candidate
         }
@@ -77,6 +104,9 @@ mapping_implementation :: proc(e: ^Emitter, operation, ty: string, span: Span) -
             message = fmt.tprintf("no implementation of %s for %s", op, extension_display_name(ty)),
             span = span,
         }
+    }
+    if mapping_kind(impl) != kind {
+        return nil, Compile_Error{message = fmt.tprintf("incompatible implementation of %s for %s", op, extension_display_name(ty)), span = span}
     }
     return impl, {}
 }
@@ -142,29 +172,53 @@ mapping_result_owned :: proc(e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form) ->
 // The collection selects a procedure before its callback is resolved. The
 // procedure signature supplies the item type even for opaque collections.
 Mapping_Callback :: struct {
-    input, output: string,
+    inputs, output: string,
     field: bool,
     member: string,
 }
 
-mapping_signature :: proc(decl: ^Proc_Decl) -> bool {
-    if len(decl.params) != 2 || decl.returns.kind != .Single { return false }
-    result, single := proc_type_single_return_type(decl.params[0].ty)
-    if !single { return false }
-    elem, is_dynamic := dynamic_array_element_type(decl.returns.single_ty)
-    return (is_dynamic && elem == extension_type_name(result)) ||
-           (result == "Data" && decl.returns.single_ty == "Data")
+// Recognize the contract of the declared procedures, independent of the
+// spelling of the group. A map returning bool still maps to its output type.
+Mapping_Kind :: enum { Unknown, Map, Filter, Reduce }
+
+mapping_kind :: proc(decl: ^Proc_Decl) -> Mapping_Kind {
+    n := len(decl.params)
+    if (n != 2 && n != 3) || decl.returns.kind != .Single { return .Unknown }
+    callback := decl.params[0].ty
+    result, single := proc_type_single_return_type(callback)
+    if !single { return .Unknown }
+    inputs, parsed := proc_type_param_types(callback)
+    defer delete(inputs)
+    if !parsed || len(inputs) != n-1 { return .Unknown }
+    ret := decl.returns.single_ty
+    if n == 3 {
+        if extension_type_name(inputs[0]) == result && decl.params[1].ty == result && ret == result {
+            return .Reduce
+        }
+        return .Unknown
+    }
+    elem, is_dynamic := dynamic_array_element_type(ret)
+    if result == "bool" && ((is_dynamic && elem == extension_type_name(inputs[0])) || ret == "Data") { return .Filter }
+    if (is_dynamic && elem == extension_type_name(result)) || (result == "Data" && ret == "Data") { return .Map }
+    return .Unknown
 }
 
-mapping_callback :: proc(e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form) -> (Mapping_Callback, Compile_Error) {
-    if len(args) != 2 || args[0].kind != .Symbol || !mapping_signature(decl) { return {}, {} }
-    return mapping_callback_for_type(e, decl, args[0], "", args[1])
+mapping_callback :: proc(
+    e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form, validate_result := false,
+) -> (Mapping_Callback, Compile_Error) {
+    if len(args) != len(decl.params) || mapping_kind(decl) == .Unknown { return {}, {} }
+    if !validate_result && args[0].kind != .Symbol { return {}, {} }
+    ty, _ := obvious_form_type(e, args[len(args)-1])
+    accumulator := ""
+    if len(args) == 3 { accumulator, _ = obvious_form_type(e, args[1]) }
+    if validate_result { return resolve_mapping_callback(e, decl, args[0], ty, accumulator) }
+    return mapping_callback_for_type(e, decl, args[0], ty, accumulator)
 }
 
 mapping_callback_for_type :: proc(
-    e: ^Emitter, decl: ^Proc_Decl, callback: CST_Form, collection: string, source: CST_Form = {},
+    e: ^Emitter, decl: ^Proc_Decl, callback: CST_Form, collection: string, accumulator: string = "",
 ) -> (Mapping_Callback, Compile_Error) {
-    if callback.kind != .Symbol || !mapping_signature(decl) { return {}, {} }
+    if callback.kind != .Symbol { return {}, {} }
     name := map_name(callback.text)
     _, field := field_from_selector(callback)
     group, overloaded := find_overload_decl(e, name)
@@ -175,24 +229,37 @@ mapping_callback_for_type :: proc(
     result, _ := proc_type_single_return_type(callback_ty)
     inputs, parsed := proc_type_param_types(callback_ty)
     defer delete(inputs)
-    if !parsed || len(inputs) != 1 { return {}, {} }
-    input := inputs[0]
+    if !parsed || len(inputs) != len(decl.params)-1 || len(inputs) == 0 { return {}, {} }
+    last := len(inputs)-1
+    input := inputs[last]
     if strings.has_prefix(input, "$") {
-        if decl.params[1].ty != fmt.tprintf("[]%s", input[1:]) { return {}, {} }
-        ty := collection
-        if ty == "" { ty, _ = obvious_form_type(e, source) }
-        elem, ok := collection_element_type(ty)
+        if decl.params[last+1].ty != fmt.tprintf("[]%s", input[1:]) { return {}, {} }
+        elem, ok := collection_element_type(collection)
         if !ok || strings.has_prefix(elem, "$") { return {}, {} }
         input = elem
     }
 
+    signature := input
+    display := extension_display_name(input)
+    if last == 1 {
+        if field { return {}, Compile_Error{message = "a reducer needs an accumulator and an item", span = callback.span} }
+        if accumulator == "" || strings.contains(accumulator, "$") {
+            return {}, Compile_Error{message = "cannot infer reducer accumulator type", span = callback.span}
+        }
+        result = accumulator
+        signature = fmt.tprintf("%s, %s", accumulator, input)
+        display = fmt.tprintf("(%s, %s)", extension_display_name(accumulator), display)
+    }
     if field {
         fields, ok := field_path_from_selector(callback)
         defer delete(fields)
         if !ok { return {}, {} }
         ty, err, found := struct_field_type_for_update_path(e, input, fields[:], "mapping callback", callback.span)
         if !found { return {}, err }
-        return {input = input, output = ty, field = true}, {}
+        if !strings.has_prefix(result, "$") && !callback_type_texts_equivalent(e, result, ty) {
+            return {}, Compile_Error{message = fmt.tprintf("callback %s must return %s, got %s", callback.text, result, ty), span = callback.span}
+        }
+        return {inputs = signature, output = ty, field = true}, {}
     }
 
     selected := ""
@@ -200,27 +267,28 @@ mapping_callback_for_type :: proc(
     for member in group.overload_members {
         candidate, known := find_proc_decl(e, member)
         if !known { return {}, Compile_Error{message = "cannot inspect mapping callback overload", span = callback.span} }
-        if len(candidate.params) != 1 || candidate.returns.kind != .Single { continue }
-        if !callback_type_texts_equivalent(e, candidate.params[0].ty, input) { continue }
+        if len(candidate.params) != len(inputs) || candidate.returns.kind != .Single { continue }
+        if last == 1 && !callback_type_texts_equivalent(e, candidate.params[0].ty, accumulator) { continue }
+        if !callback_type_texts_equivalent(e, candidate.params[last].ty, input) { continue }
         if selected != "" {
-            return {}, Compile_Error{message = fmt.tprintf("ambiguous callback %s for %s", callback.text, extension_display_name(input)), span = callback.span}
+            return {}, Compile_Error{message = fmt.tprintf("ambiguous callback %s for %s", callback.text, display), span = callback.span}
         }
         selected = candidate.returns.single_ty
         selected_member = member
     }
     if selected == "" {
-        return {}, Compile_Error{message = fmt.tprintf("no overload of %s accepts %s", callback.text, extension_display_name(input)), span = callback.span}
+        return {}, Compile_Error{message = fmt.tprintf("no overload of %s accepts %s", callback.text, display), span = callback.span}
     }
     if !strings.has_prefix(result, "$") && !callback_type_texts_equivalent(e, result, selected) {
         return {}, Compile_Error{message = fmt.tprintf("callback %s must return %s, got %s", callback.text, result, selected), span = callback.span}
     }
-    return {input = input, output = selected, member = selected_member}, {}
+    return {inputs = signature, output = selected, member = selected_member}, {}
 }
 
 // Restrict conversion to synchronous eager mapping. Captured and field
 // callbacks bypass the normal dynamic-array-to-slice coercion.
 mapping_slice_argument :: proc(e: ^Emitter, decl: ^Proc_Decl, arg: CST_Form, text: string, specialized: bool) -> string {
-    if !mapping_signature(decl) || !type_text_is_slice(decl.params[1].ty) { return text }
+    if mapping_kind(decl) == .Unknown || !type_text_is_slice(decl.params[len(decl.params)-1].ty) { return text }
     ty, known := obvious_form_type(e, arg)
     if !known { return text }
     if specialized && type_text_is_dynamic_array(ty) { return slice_all_expr_text(text) }
@@ -231,30 +299,40 @@ mapping_slice_argument :: proc(e: ^Emitter, decl: ^Proc_Decl, arg: CST_Form, tex
     return fmt.tprintf("(&[1]%s{{%s}})^[0][:]", ty, text)
 }
 
-// Only recognize groups where every candidate is a collection mapping.
-mapping_group :: proc(e: ^Emitter, name: string) -> bool {
+mapping_group_kind :: proc(e: ^Emitter, name: string) -> Mapping_Kind {
     group, found := find_overload_decl(e, name)
-    if !found { return false }
-    if _, local := lookup_local_type(e, name); local { return false }
+    if !found { return .Unknown }
+    if _, local := lookup_local_type(e, name); local { return .Unknown }
     native, data := false, false
+    kind: Mapping_Kind
     for member in group.overload_members {
         decl, known := find_proc_decl(e, member)
-        if !known || !mapping_signature(decl) { return false }
-        switch collection_shape(e, decl.params[1].ty) {
+        if !known { return .Unknown }
+        current := mapping_kind(decl)
+        if current == .Unknown || (kind != .Unknown && current != kind) { return .Unknown }
+        kind = current
+        switch collection_shape(e, decl.params[len(decl.params)-1].ty) {
         case .Array: native = true
         case .Data:  data = true
-        case .Unknown: return false
+        case .Unknown: return .Unknown
         }
     }
-    return native && data
+    return kind if native && data else .Unknown
+}
+
+mapping_group :: proc(e: ^Emitter, name: string, arity: int) -> bool {
+    if arity != 2 && arity != 3 { return false }
+    kind := mapping_group_kind(e, name)
+    return kind != .Unknown && arity == (3 if kind == .Reduce else 2)
 }
 
 missing_mapping_receiver :: proc(e: ^Emitter, name: string, args: []CST_Form) -> (Compile_Error, bool) {
-    if len(args) != 2 || !mapping_group(e, name) { return {}, false }
-    ty, known := obvious_form_type(e, args[1])
+    if !mapping_group(e, name, len(args)) { return {}, false }
+    receiver := args[len(args)-1]
+    ty, known := obvious_form_type(e, receiver)
     if !known || collection_shape(e, ty) != .Unknown || strings.contains(ty, "$") { return {}, false }
     return Compile_Error{
         message = fmt.tprintf("no implementation of %s for %s", extension_display_name(name), extension_display_name(ty)),
-        span = args[1].span,
+        span = receiver.span,
     }, true
 }

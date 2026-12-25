@@ -68,6 +68,31 @@ the generated counting and cleanup code. Restoring the original adapter
 restored the native path. The compiler rejects mismatched result parameters
 and missing operations in Kvist. This syntax remains experimental.
 
+## Filtering and reducing across packages
+
+The [collection experiment](../experiments/static-extensions/README.md#generic-filter-and-reduce)
+adds `filter` and `reduce` to the same opt-in library and Batch adapter.
+One generic function can filter a Batch into an invoice array and reduce
+that array through the native implementation. With Data the same function
+keeps a Data intermediate. Generated Odin includes the appropriate cleanup
+in each body. Reducing `[1 2 3]` with the same overload and seeds `4` and
+`false` selects different procedures and returns `4123` and `true`.
+The library names are replaceable. The compiler still recognizes the
+signature shapes and their result rules.
+
+A separate REPL regression reproduced without the experiment. Given
+`(defn accepts [pred: (fn [x: $T] -> bool), x: T] -> bool (pred x))`,
+rendering `pred` in a debugger snapshot failed when Odin tried to pass a
+polymorphic procedure to `any`. The debugger now uses the already bound
+type `proc(x: T) -> bool` when formatting the value. The original REPL
+case with a positive integer now returns `true`.
+
+The follow-up passed 1,040 compiler tests and 245 tracked runtime tests
+in each configuration, with the extension flag disabled and enabled.
+The CLI and LLVM REPL suites passed 23 and 17 tests respectively.
+The experimental build passed all 21 tracked examples and the
+[isolated verification script](../experiments/static-extensions/verify.py).
+
 ## Other behavior changes
 
 | Area | Reproduction and result |

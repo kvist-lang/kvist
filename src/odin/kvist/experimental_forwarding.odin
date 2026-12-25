@@ -92,8 +92,8 @@ collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics
         }
         name := map_name(head)
         if _, shadowed := lookup_local_type(e, name); !shadowed {
-            if len(args) == 2 && mapping_group(e, name) {
-                if ty, known := obvious_form_type(e, args[1]); known {
+            if mapping_group(e, name, len(args)) {
+                if ty, known := obvious_form_type(e, args[len(args)-1]); known {
                     require_mapping(caller, generics, name, ty, args[0])
                 }
             }

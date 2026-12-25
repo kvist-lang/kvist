@@ -187,6 +187,80 @@ same types in a different order share a body within a package. Separate
 calling packages can still generate their own copies. No cross-package
 code size or execution time comparison has been made for this approach.
 
+## Generic filter and reduce
+
+The [library](../../examples/coverage/packages/overloadops/ops.kvist) delegates
+to `arr` and `data`. The [qualified calls](../../examples/coverage/packages/ownership-overload-tests.kvist)
+with individually named callbacks work in the normal compiler for slices
+and Data. A manual check with scalar Data `'17` produced the same
+collection-kind panic through the generic wrappers as through
+`data.filter` and `data.reduce`, respectively.
+
+The [adapter](invoicemap/adapter.kvist) supplies three
+operations for Batch. A caller imports the names it wants with
+`:refer [map filter reduce]`. The single-argument `(filter pred)` still
+denotes a transform inside `into`.
+
+The [projection package](projection/projection.kvist) expresses two
+different result rules with explicit signatures.
+
+```clojure
+(def Filtered (experimental-result filter))
+
+(defn select [$pred: (fn [x: $T] -> bool), xs: $C] -> (Filtered C)
+  (filter pred xs))
+
+(defn fold [$step: (fn [acc: $A, x: $T] -> A), init: A, xs: $C] -> A
+  (reduce step init xs))
+```
+
+| Operation | What selects the callback | What determines the return type |
+|---|---|---|
+| `map` | Item type | The implementation and callback output, expressed as `(Mapped C U)` |
+| `filter` | Item type, with a required `bool` result | The implementation for `C`, expressed as `(Filtered C)` |
+| `reduce` | Accumulator and item types, in that order | The type `A` of the initial value, which the step must also return |
+
+A Batch contains invoices. Filtering it produces `[dynamic]Invoice`.
+Filtering sequential Data produces Data. Returning `C` from `select` would
+incorrectly promise a Batch for the first call and a slice for a slice input.
+Reducing either result needs no associated type. The following calls use
+the same overloaded callback and the same slice of integers.
+
+```clojure
+(defn digit [acc: int, x: int] -> int (+ (* 10 acc) x))
+(defn any-large? [acc: bool, x: int] -> bool (or acc (> x 1)))
+(def collect (overload digit any-large?))
+
+(let [numbers ([]int [1 2 3])]
+  (report.summarize collect 4 numbers)      ; 4123
+  (report.summarize collect false numbers)) ; true
+```
+
+The [report package](report/report.kvist) also combines the two operations.
+
+```clojure
+(defn summarize-matching [$pred: (fn [x: $T] -> bool), $step: (fn [acc: $A, x: T] -> A),
+                          init: A, items: $Items] -> A
+  (let [selected (projection.select pred items)]
+    (projection.fold step init selected)))
+```
+
+For Batch the generated body filters through the adapter, reduces a native
+array and deletes that buffer. For Data it reduces Data and releases the
+intermediate. The two passes are eager. The [verifier](verify.py) inspects
+all three specialized bodies, including the integer slice case. It also
+renames the eager operations to `choose` and `combine` and reverses the
+overload members. The compiler recognizes the signatures independently
+of those names. It still knows the three signature shapes.
+
+The [runtime fixtures](main.kvist) cover the empty slice, empty Batch and
+nil Data, a Data accumulator, retained Data items, boolean field selectors,
+captured locals and single evaluation of fixed-array and seed expressions.
+For a slice of three integers the qualified and forwarded filters each
+allocate one equally sized buffer. Both integer reductions allocate
+nothing. These are allocation checks for that fixture. They do not
+measure throughput.
+
 ## One default per program
 
 The application selects the default by importing the
@@ -362,8 +436,9 @@ The experimental forms are internal probes. The registration form links a
 named procedure to a known overload after expansion. Direct dispatch uses
 the exact type of the last positional argument and the arity. The lookup
 form accepts a local witness for a unary operation. The experiment covers
-named structs and qualified Odin types. Mapping recognizes a unary
-callback followed by a collection, with a dynamic array or Data result.
+named structs and qualified Odin types. The collection experiment recognizes
+a unary mapper or predicate followed by a collection, or a binary reducer
+followed by a seed and a collection.
 Overload selection requires a concrete input type and a unique matching
 declaration. Ranking polymorphic candidates and resolving arbitrary
 overlapping signatures remain open. Ordinary unresolved group calls can
@@ -376,8 +451,9 @@ slice and Data overload shape directly. The compiler does not infer
 arbitrary constraints from ordinary Odin overloads.
 
 The associated result is currently supported as the entire single return
-type of a named function. Both arguments must be type parameters that
-match an inferred mapping requirement with a callback parameter. The
+type of a named function. Its arguments must be type parameters that
+match an inferred operation with a callback parameter. Filtering takes
+one type argument and mapping takes two. The
 prototype covers the native array and Data result shapes above. Nested
 type applications, arbitrary protocol operations and public syntax are
 still open.

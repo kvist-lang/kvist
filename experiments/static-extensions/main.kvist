@@ -2,7 +2,7 @@
 (import t "kvist:test")
 (import data "kvist:data")
 (import time "core:time")
-(import "../../examples/coverage/packages/overloadops" :as ops :refer [map])
+(import "../../examples/coverage/packages/overloadops" :as ops :refer [map filter reduce])
 (import identity "identity")
 (import model "model")
 (import sales "sales")
@@ -247,3 +247,144 @@
     (t.is (data.equal? nested '[{:n {:n 1}} {:n {:n 2}}]))
     (t.is (data.equal? empty '[]))
     (t.is (data.equal? rows[0] '{:number 7}))))
+
+(defn large-number? [x: int] -> bool (> x 1))
+(defn large-invoice? [x: billing.Invoice] -> bool (> x.serial 1))
+(defn present? [x: Data] -> bool (not (data.equal? x 'nil)))
+(def keep-item? (overload large-number? large-invoice? present?))
+
+(defn digit [acc: int, x: int] -> int (+ (* 10 acc) x))
+(defn invoice-digit [acc: int, x: billing.Invoice] -> int (digit acc x.serial))
+(defn any-large? [acc: bool, x: int] -> bool (or acc (large-number? x)))
+(defn tally [acc: int, x: Data] -> int (+ acc 1))
+(def collect (overload digit invoice-digit any-large? tally))
+
+(t.deftest generic-filter
+  (let [numbers ([]int [1 2 3])
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 1) (billing.Invoice 9)]))
+        values: Data [nil {:n 2} nil]
+        selected (report.matching keep-item? numbers)
+        invoices (report.matching keep-item? batch)
+        retained (report.matching keep-item? values)
+        direct (filter keep-item? batch)
+        transformed (into [dynamic]int (filter large-number?) numbers)]
+    (t.is (= (count selected) 2))
+    (t.is (= selected[1] transformed[1]))
+    (t.is (= invoices[0].serial 9))
+    (t.is (= direct[0].serial invoices[0].serial))
+    (t.is (data.equal? retained '[{:n 2}]))
+    (t.is (data.equal? values '[nil {:n 2} nil]))))
+
+(t.deftest generic-reduce
+  (let [numbers ([]int [1 2 3])
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 1) (billing.Invoice 9)]))
+        values: Data [1 2 3]
+        filtered (report.matching keep-item? batch)]
+    (t.is (= (report.summarize collect 4 numbers) 4123))
+    (t.is (report.summarize collect false numbers))
+    (t.is (= (report.summarize collect 2 batch) 219))
+    (t.is (= (reduce collect 2 batch) 219))
+    (t.is (= (report.summarize collect 5 values) 8))
+    (t.is (= (reduce collect 5 values) (data.reduce tally 5 values)))
+    (t.is (= (report.summarize collect 4 filtered) 49))))
+
+(defn last-item [acc: Data, item: Data] -> Data item)
+(defn last-number [acc: Data, item: int] -> Data {:n item})
+(def last-seen (overload last-item last-number))
+
+(t.deftest managed-accumulator
+  (let [seed: Data {:n 0}
+        values: Data [{:n 1} {:n 2}]
+        numbers ([]int [1 2])
+        absent: Data 'nil
+        a (report.summarize last-seen seed values)
+        b (report.summarize last-seen seed numbers)
+        c (report.summarize last-seen seed absent)]
+    (t.is (data.equal? a '{:n 2}))
+    (t.is (data.equal? b a))
+    (t.is (data.equal? c seed))
+    (t.is (data.equal? seed '{:n 0}))
+    (t.is (data.equal? values '[{:n 1} {:n 2}]))))
+
+(defvar seeds: int 0)
+(defn next-seed [] -> int (inc! seeds) 3)
+
+(t.deftest filter-reduce-arrays
+  (set! seeds 0)
+  (set! pairs-created 0)
+  (let [buffer (arr.dynamic int [1 2])
+        a (filter keep-item? (next-pair))
+        b (report.matching keep-item? buffer)
+        c (report.matching keep-item? (next-pair))
+        d (reduce collect (next-seed) (next-pair))
+        e (report.summarize collect (next-seed) (next-pair))
+        limit 1
+        f (filter (fn [x: int] -> bool (> x limit)) buffer)
+        g (reduce (fn [acc: int, x: int] -> int (+ acc x limit)) 0 buffer)]
+    (t.is (= seeds 2))
+    (t.is (= pairs-created 4))
+    (t.is (= a[0] 2))
+    (t.is (= b[0] a[0]))
+    (t.is (= c[0] b[0]))
+    (t.is (= d 312))
+    (t.is (= e d))
+    (t.is (= f[0] a[0]))
+    (t.is (= g 5))))
+
+(t.deftest empty-collections
+  (let [numbers ([]int [])
+        batch (billing.Batch ([]billing.Invoice []))
+        absent: Data 'nil
+        a (report.matching keep-item? numbers)
+        b (report.matching keep-item? batch)
+        c (report.matching keep-item? absent)]
+    (t.is (= (count a) 0))
+    (t.is (= (count b) 0))
+    (t.is (data.equal? c '[]))
+    (t.is (= (report.summarize collect 7 numbers) 7))
+    (t.is (= (report.summarize collect 7 batch) 7))
+    (t.is (= (report.summarize collect 7 absent) 7))))
+
+(t.deftest composed-operations
+  (let [numbers ([]int [1 2 3])
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 1) (billing.Invoice 9)]))
+        values: Data [nil {:n 2} nil]]
+    (t.is (= (report.summarize-matching keep-item? collect 4 numbers) 423))
+    (t.is (= (report.summarize-matching keep-item? collect 4 batch) 49))
+    (t.is (= (report.summarize-matching keep-item? collect 4 values) 5))))
+
+(t.deftest filter-reduce-allocations
+  (let [xs ([]int [1 2 3])
+        allocator context.allocator
+        track: mem.Tracking-Allocator (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [direct (arr.filter large-number? xs)
+          bytes track.current-memory-allocated
+          generic (report.matching keep-item? xs)
+          combined track.current-memory-allocated
+          a (arr.reduce digit 0 xs)
+          b (report.summarize collect 0 xs)
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= direct[0] generic[0]))
+      (t.is (= combined (* 2 bytes)))
+      (t.is (= allocations 2))
+      (t.is (= a b)))
+    (t.is (= track.current-memory-allocated 0))))
+
+(defstruct Flagged [active: bool, n: int])
+
+(t.deftest filter-selectors-and-managed-items
+  (let [flags ([]Flagged [(Flagged false 1) (Flagged true 2)])
+        active (report.matching .active flags)
+        items ([]Data ['nil '{:n 2}])
+        retained (report.matching keep-item? items)
+        values: Data [nil {:n 2}]
+        reference (data.filter present? values)
+        as-data (report.matching keep-item? values)]
+    (t.is (= (count active) 1))
+    (t.is (= active[0].n 2))
+    (t.is (data.equal? retained[0] items[1]))
+    (t.is (data.equal? as-data reference))))

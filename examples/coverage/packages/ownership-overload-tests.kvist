@@ -112,3 +112,18 @@
     (t.is (= a[1] 3))
     (t.is (= b[1] 3))
     (t.is (= c[1] 3))))
+
+(defn large? [x: int] -> bool (> x 1))
+(defn present? [x: Data] -> bool (not (data.equal? x 'nil)))
+(defn digit [acc: int, x: int] -> int (+ (* 10 acc) x))
+(defn tally [acc: int, x: Data] -> int (+ acc 1))
+
+(t.deftest imported-filter-and-reduce
+  (let [xs ([]int [1 2 3])
+        values: Data [nil {:n 2}]
+        a (ops.filter large? xs)
+        b (ops.filter present? values)]
+    (t.is (= a[0] 2))
+    (t.is (data.equal? b '[{:n 2}]))
+    (t.is (= (ops.reduce digit 4 xs) 4123))
+    (t.is (= (ops.reduce tally 4 values) 6))))

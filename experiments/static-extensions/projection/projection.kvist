@@ -1,5 +1,5 @@
 (package projection)
-(import "../../../examples/coverage/packages/overloadops" :refer [map])
+(import "../../../examples/coverage/packages/overloadops" :refer [map filter reduce])
 
 (def Mapped (experimental-result map))
 
@@ -12,3 +12,11 @@
 
 (defn update-all [$f: (fn [x: $T] -> $U), xs: $C] -> C
   (map f xs))
+
+(def Filtered (experimental-result filter))
+
+(defn select [$pred: (fn [x: $T] -> bool), xs: $C] -> (Filtered C)
+  (filter pred xs))
+
+(defn fold [$step: (fn [acc: $A, x: $T] -> A), init: A, xs: $C] -> A
+  (reduce step init xs))

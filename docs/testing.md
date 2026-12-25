@@ -626,7 +626,8 @@ deterministic CI suite runs the following runtime suites with
 - `ownership-data-edge-tests.kvist`: keyword/default/type arguments, short-circuit
   conditions, loop iterations, early returns and partial decoding failures.
 - `ownership-overload-tests.kvist` checks native and Data results, argument
-  capture, local name precedence and a qualified call into a separate package.
+  capture, local name precedence and qualified calls to the separate package
+  defining the `map`, `filter` and `reduce` overloads.
 - `ownership-range-tests.kvist` checks materialization, aliasing, explicit
   cleanup and return from a wrapper.
 - `transform-exit-tests.kvist` checks logical exits, pull counts, iterator

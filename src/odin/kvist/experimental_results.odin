@@ -4,9 +4,10 @@ import "core:fmt"
 import "core:strings"
 
 // A library names the result of its own operation. Keep the qualified
-// operation and the two type parameters until the outer call binds them.
+// operation and the type parameters until the outer call binds them.
 Associated_Result :: struct {
-    operation, receiver, element: string,
+    operation, receiver: string,
+    element: string, // empty when the result only depends on the receiver
 }
 
 link_associated_results :: proc(decls: []IR_Decl, definitions: []AST_Decl) -> (Compile_Error, bool) {
@@ -23,7 +24,8 @@ link_associated_results :: proc(decls: []IR_Decl, definitions: []AST_Decl) -> (C
             return err, false
         }
         operation := map_name(items[1].text)
-        if !mapping_group(&e, operation) {
+        kind := mapping_group_kind(&e, operation)
+        if kind != .Map && kind != .Filter {
             err.message = fmt.tprintf("expected a mapping overload, got %s", extension_display_name(operation))
             return err, false
         }
@@ -43,27 +45,34 @@ link_associated_results :: proc(decls: []IR_Decl, definitions: []AST_Decl) -> (C
         if !found { continue }
         err := Compile_Error{span = decl.span, source_path = decl.source_path, source_file = decl.source_file}
         err.message = fmt.tprintf("%s expects a collection type parameter and a callback result type parameter", extension_display_name(name))
+        filter := mapping_group_kind(&e, operation) == .Filter
+        if filter { err.message = fmt.tprintf("%s expects a collection type parameter", extension_display_name(name)) }
         if open < 1 || !strings.has_suffix(ty, ")") { return err, false }
         args := split_top_level_commas(ty[open+1:len(ty)-1])
         defer delete(args)
         generics := proc_decl_generic_candidates(fn)
         defer delete(generics)
-        if len(args) != 2 || !generic_param_in_slice(generics[:], args[0]) ||
-           !generic_param_in_slice(generics[:], args[1]) { return err, false }
+        if len(args) != (1 if filter else 2) || !generic_param_in_slice(generics[:], args[0]) { return err, false }
+        element := ""
+        if !filter {
+            element = args[1]
+            if !generic_param_in_slice(generics[:], element) { return err, false }
+        }
+        expected := "bool" if filter else element
         // The signature must describe an actual mapping requirement.
         // A wrapper can forward it without importing the operation itself.
         for r in fn.mapping_requirements {
             if r.operation != operation || r.receiver != args[0] || r.callback_index < 0 { continue }
             output, single := proc_type_single_return_type(fn.params[r.callback_index].ty)
-            if !single || extension_type_name(output) != args[1] { continue }
+            if !single || extension_type_name(output) != expected { continue }
             result := new(Associated_Result)
-            result^ = Associated_Result{operation, args[0], args[1]}
+            result^ = Associated_Result{operation, args[0], element}
             fn.returns.associated = result
             break
         }
         if fn.returns.associated == nil {
             err.message = fmt.tprintf("%s does not match a call to %s with collection %s and callback result %s",
-                                     extension_display_name(name), extension_display_name(operation), args[0], args[1])
+                                     extension_display_name(name), extension_display_name(operation), args[0], expected)
             return err, false
         }
     }
@@ -78,9 +87,20 @@ associated_result_type :: proc(e: ^Emitter, result: ^Associated_Result, names, t
         if name == result.receiver { receiver = types[idx] }
         if name == result.element { element = types[idx] }
     }
-    if receiver == "" || element == "" { return "" }
+    if receiver == "" || (result.element != "" && element == "") { return "" }
     impl, _ := mapping_implementation(e, result.operation, receiver, {})
-    if impl == nil || !mapping_signature(impl) { return "" }
+    if impl == nil { return "" }
+    if result.element == "" {
+        // Filtering preserves items. Only the slice implementation needs
+        // substitution. A Data or concrete adapter declares its result.
+        if type_text_is_slice(impl.params[1].ty) {
+            item, ok := collection_element_type(receiver)
+            if !ok { return "" }
+            param := extension_type_name(impl.params[1].ty[2:])
+            return substitute_type_names(impl.returns.single_ty, []string{param}, []string{item})
+        }
+        return strings.clone(impl.returns.single_ty)
+    }
     output, _ := proc_type_single_return_type(impl.params[0].ty)
     if strings.has_prefix(output, "$") {
         return substitute_type_names(impl.returns.single_ty, []string{output[1:]}, []string{element})
