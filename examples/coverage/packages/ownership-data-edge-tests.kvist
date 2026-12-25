@@ -21,6 +21,14 @@
 (def inferred-literal (fn [] -> Data (make-value)))
 (defvar mutable-literal (fn [] -> Data (make-value)))
 
+(t.deftest data-slice-borrows-named-elements
+ (let [a: Data [1]
+       b: Data [2 3]
+       rows ([]Data [a b a])]
+  (t.is (= 1 (data.count rows[0])))
+  (t.is (= 2 (data.count rows[1])))
+  (t.is (= a rows[2]))))
+
 (t.deftest explicit-return-keeps-source-reference
  (let [source (make-value) result (identity-value source)]
   (t.is (data.equal? source result))))

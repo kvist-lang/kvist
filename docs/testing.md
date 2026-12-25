@@ -624,7 +624,8 @@ deterministic CI suite runs the following runtime suites with
 - `ownership-data-api-tests.kvist`: dynamic payloads through Data collection APIs,
   captured callbacks and decoding.
 - `ownership-data-edge-tests.kvist`: keyword/default/type arguments, short-circuit
-  conditions, loop iterations, early returns and partial decoding failures.
+  conditions, loop iterations, early returns, local slices borrowing Data
+  bindings and partial decoding failures.
 - `ownership-overload-tests.kvist` checks native and Data results, argument
   capture, local name precedence and qualified calls to the separate package
   defining the `map`, `filter` and `reduce` overloads.

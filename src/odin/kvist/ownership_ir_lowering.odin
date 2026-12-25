@@ -1282,7 +1282,13 @@ ownership_ir_lower_binding_value :: proc(
     if value.kind == .List && len(value.items) == 2 &&
        value.items[1].kind == .Vector {
         if type_text, _, ok_type := parse_type_text(value.items[0]); ok_type {
-            delete(type_text)
+            defer delete(type_text)
+            // A local []Data literal is a view. It has no element destructor
+            // to take over the references held by its source bindings.
+            if type_text == "[]Data" {
+                ownership_ir_lower_value_uses(lowering, value.items[1], block)
+                return block
+            }
             ownership_ir_lower_owned_sequence_literal(
                 lowering,
                 value.items[1],
