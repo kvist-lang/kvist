@@ -82,6 +82,24 @@
     (t.is (= (map.get mutable "x" 0) 2))
     (t.is (= (map.get mutable "b" 0) 20))))
 
+(defstruct Borrowed-Name [text: string])
+
+(defn- append-borrowed-names [bill: Data, names: (ptr (dynamic Borrowed-Name))]
+  (let [customer (:customer bill)
+        contact (bill :contact)
+        contact-name (get contact :name)
+        alias contact-name]
+    (append names (Borrowed-Name (data.string customer)))
+    (append names (Borrowed-Name :text (data.string alias)))))
+
+(t.deftest data-lookup-text-borrows-document
+  ;; These strings remain readable after the retained lookups are released.
+  (let [bill (edn.read "{:customer \"Nord\" :contact {:name \"Anne\"}}")
+        names (make [dynamic]Borrowed-Name) :defer]
+    (append-borrowed-names bill (addr names))
+    (t.is (= "Nord" names[0].text))
+    (t.is (= "Anne" names[1].text))))
+
 (t.deftest data-package-edge-cases
   (let [message: Data
         {:name "Ada"

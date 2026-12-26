@@ -382,7 +382,9 @@ emit_struct_field_value_text :: proc(e: ^Emitter, field: Struct_Field, value: CS
                 .Store,
             )
         }
-        if ok_owner {
+        // Copying a string view does not transfer a retained lookup when
+        // the caller's document already keeps its text alive.
+        if ok_owner && !(type_text_is_string(field.ty) && local_data_backed_by_caller(e, owner_name)) {
             value_text = managed_move_local_value_text(e, field.ty, value_text, owner_flag)
             moved_local = true
         } else if _, stored := ownership_ir_active_event_place(

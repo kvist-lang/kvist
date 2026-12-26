@@ -25,6 +25,51 @@ hoisted_data_receivers_preserve_lookup_dispatch :: proc(t: ^testing.T) {
 }
 
 @(test)
+data_lookup_reference_survives_only_when_needed_by_native_field :: proc(t: ^testing.T) {
+    cases := [?]struct { binding, prelude: string, caller_backed: bool }{
+        {"customer (:customer bill)", "", true},
+        {"customer (bill :customer)", "", true},
+        {"customer (get bill :customer)", "", true},
+        {"customer (:name (:customer bill))", "", true},
+        {"holder (:customer bill) customer holder", "", true},
+        // In each case below the caller's original document may no longer
+        // hold the text. Do not release the last reference on scope exit.
+        {`customer (data.from-string "local")`, "", false},
+        {`customer (:customer bill (data.from-string "fallback"))`, "", false},
+        {`bill (data.assoc bill :customer (data.from-string "new")) customer (:customer bill)`, "", false},
+        {"customer (:customer bill)", `(set! customer (data.from-string "new"))`, false},
+        {"customer (:customer bill)", "(data.release bill)", false},
+    }
+    for c in cases {
+        source := fmt.aprintf(`(package main)
+(import data "kvist:data")
+(defstruct Entry [text: string])
+(defn extract [bill: Data, out: (ptr (dynamic Entry))]
+  (let [%s]
+    %s
+    (append out (Entry (data.string customer)))))`, c.binding, c.prelude)
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        testing.expect_value(t, ok, true)
+        if !ok {
+            defer delete(err.message)
+            testing.expect_value(t, err.message, "")
+            continue
+        }
+        start := strings.index(output, "extract :: proc(")
+        testing.expect(t, start >= 0)
+        if start < 0 { continue }
+        end := strings.index(output[start:], "\n}")
+        testing.expect(t, end >= 0)
+        if end < 0 { continue }
+        body := output[start:start+end]
+        testing.expect(t, strings.contains(body, "(&customer, &kvist_owner_"))
+        testing.expect_value(t, strings.contains(body, "kvist_owner^ = false"), !c.caller_backed)
+    }
+}
+
+@(test)
 returned_data_literals_copy_deferred_native_text :: proc(t: ^testing.T) {
     source := `(package main)
 (import fmt "core:fmt")
