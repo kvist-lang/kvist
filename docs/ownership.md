@@ -60,6 +60,21 @@ some paths destroyed the owner, the finding is conservative. Reassigning the
 borrower clears the stale relation, and a stale value that is never used does
 not produce a use-after-destroy warning.
 
+### Borrowed collection items
+
+With experimental collections enabled, a fresh native array of strings
+or slices owns the slots. The bytes behind each item can still belong
+to an iterator's source. For example, a `map` that trims a line and a
+`find` that selects it can both preserve the original process buffer.
+Shallow deletion of the array is safe once no slot is needed. Releasing
+stdout before reading the returned line is unsafe.
+
+The [process example](../experiments/static-extensions/consumers/README.md#borrow-check)
+shows the safe and unsafe return paths, including fused transforms.
+The compiler follows direct item-only uses and simple forwarding calls.
+It still rejects escapes of a deferred array itself or an address into
+its storage. Unknown callbacks and mutation can obscure the dependency.
+
 ## Cleanup Planning
 
 Each reachable procedure exit receives a cleanup need:
@@ -93,6 +108,22 @@ KVO001–KVO006 and KVO008 are created as facts by the ownership plan and
 formatted centrally. KVO007 remains a deliberately syntactic warning because
 it explains when a source-level `defer` inside a loop executes rather than
 reasoning about ownership state.
+
+### Returning native strings
+
+A final allocation alone cannot establish ownership across earlier
+returns. A procedure with `(when borrow? (return s))` followed by
+`(strings.clone s)` can return either a borrow or a copy. The caller
+needs a way to distinguish the two. Returning copies on both paths is
+one option. The [return tests](../tests/compiler_result_provenance_test.odin)
+also check deep branches and the first result of `core:net`'s
+`percent_decode` with the default allocator. An explicit allocator
+remains the caller's responsibility.
+
+Replacing a field through a pointer can leave its owner responsible for
+the new string. Kvist recognizes an immediate delete and fresh clone
+into the same field, including one forwarding call. A pointer alias,
+intervening exit or uncertain write prevents this proof.
 
 ## Manual Control
 

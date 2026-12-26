@@ -341,6 +341,7 @@ bind the item type as well. Keep the implementation behind
 | P17 | The [application trial](implementation-results-2026-12-25.md#applications-with-adapters) exercises a circular conveyor and mixed Data pipelines. [Paired builds](../experiments/static-extensions/core-discovery.md#applications-with-adapters) measure signature lookup and package reuse. |
 | P18 | [External consumers and selection](implementation-results-2026-12-25.md#static-collections-in-existing-applications) cover process output, protocol overloads, eager and fused calls, and ownership across return slots. [Private package edits](../experiments/static-extensions/core-discovery.md#private-package-edits) reuse imports while preserving the clean package graph and source maps. |
 | P19 | [Application compatibility](implementation-results-2026-12-25.md#application-compatibility) now covers Ro, Kimen, Vev and twelve other projects. [Paired checks](../experiments/static-extensions/applications/README.md#frontend-cost) measure ownership analysis on a large source tree. Borrow checking follows individual iterator fields through forwarding calls. |
+| P20 | [Collection ownership and linking](implementation-results-2026-12-25.md#collection-ownership-and-linking) covers transformed views, pointer field replacement, native result paths and single-file output. [Ro entry edits](../experiments/static-extensions/ro/README.md#replaying-entry-edits) exercise file-dependent macros and check the warm graph against clean builds. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
@@ -358,12 +359,14 @@ covers adapter edits. Ledger and Dispatch reuse previously resolved
 imports when one local package changes only private procedures.
 Keep checking diagnostics and source maps against clean builds.
 
-Keep the flag while checking views that pass through intermediate
-transformations. Trace the remaining high-volume KVO008 warnings to
-concrete return paths in Vev and Brev. Preserve diagnostics for genuinely
-mixed native ownership. Measure the extra generated code in the
-[Ro trial](../experiments/static-extensions/ro/README.md) and how often
-application edits invalidate the import snapshot before widening reuse.
+Keep the flag while extending coverage to `mapcat` and views returned
+inside records. Check the lifetime of an inner collection separately
+from the outer source and the result buffer. For the remaining KVO008
+diagnostics, separate zero or missing results from live borrowed storage
+before adding automatic cleanup. Compare a bounded initial capacity for `keep` with the current policy on
+dense, sparse and empty inputs. Repeat the [allocation measurements](../experiments/static-extensions/applications/README.md#allocation-measurements)
+across element sizes before changing the default. Keep exact reservation
+for one-to-one `map` when the input size is known.
 Keep the external checks optional and use the smaller in-tree regressions
 in ordinary compiler tests.
 

@@ -51,7 +51,7 @@ the current type check in both modes. At the tested revisions the HTML
 suite emits six conservative `KVO008` warnings and the adapter suite emits
 two. They refer to mixed return paths in HTML rendering.
 
-The five additional experimental tests cover real process output, blank
+The six additional experimental tests cover real process output, blank
 lines, CRLF, a final unterminated record, early termination and ownership
 of the rendered text. The [fixture](fixture/main.kvist) prints a separate
 diagnostic to stderr. The script checks for both concrete Odin procedures,
@@ -61,19 +61,42 @@ recover the cached program and pass all tests.
 
 ## Borrow check
 
-The verifier also checks a deliberately invalid edit without running it.
-Returning `(report.first-failure process)` directly from `badge` would
-release stdout before its borrowed line reached the caller. The ownership
-audit emits a conservative `KVO005` naming `process.stdout`.
+The verifier audits four invalid edits without executing them. Each
+returns a line after the process cleanup releases stdout. Each must
+produce exactly one `KVO005` naming `process.stdout`. The cases cover a
+direct reduction, a forwarded result, an eager `map` followed by `find`
+and a fused `transduce` with `map`, `filter`, `take` and `reduced`.
+
+The [tracked examples](tests/main.kvist) also check the safe paths.
+Here the array owns its slots. Its strings still point into the process.
+
+```clojure
+(defn first-view [process: cli.RunResult] -> string
+  (let [rows (map line-view process) :defer]
+    (report.first-failure rows)))
+```
+
+This result can outlive `rows`. The caller must finish reading it before
+`cli.delete-run-result!`. Both `eager-badge` and `fused-badge` render a
+separate HTML string before releasing the process. The verifier compares
+those strings after cleanup.
 
 The [borrow tests](../../../tests/compiler_reduction_borrows_test.odin)
-cover both positional and named cursor construction, several reference
-fields, and helpers opening or pulling from an iterator. The compiler
-follows the field supplying a returned string or slice. A separate field
-used to compute the length does not become the owner.
+cover positional and named cursor construction, multiple reference
+fields, reordered arguments and helpers opening or pulling from an
+iterator. The check follows the field supplying the text or slice.
+A field used only to compute a length does not own the result.
 
-The check also follows positional forwarding calls, including reordered
-arguments and simple immutable result aliases, with a depth limit of 24.
-It requires an inline reducer and visible deferred cleanup of the source
-field. Mutation, unknown provenance and arbitrary intermediate transforms
-can prevent a proof. Keep the owner alive through the last use.
+The analysis follows simple immutable bindings and forwarding calls up
+to a depth of 24. It checks the value slot of `find` and `keep`, and
+follows item selection through `nth`, indexing and `into`. A predicate
+can inspect an item without borrowing storage for the result. A copied
+or constant result ends the dependency. The shallow array exception
+requires a fresh buffer of strings or slices and uses that only pass
+elements onward. Custom cleanup, mutation, slot addresses and captures
+still require the ordinary escape checks.
+
+The owner cleanup must be visible. Unknown callbacks, arbitrary control
+flow, `mapcat` and views nested in returned aggregates can prevent
+the compiler from proving a dependency. Keep the owner alive through
+the last use even when the audit is silent.

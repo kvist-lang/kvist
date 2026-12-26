@@ -127,4 +127,49 @@ The replacement maps the existing recursive serializer over the elements,
 joins the strings with spaces and frees each original fragment once.
 The array, joined body and returned text have independent lifetimes. This
 removes all three duplicate transfers. There is an extra intermediate
-string for the joined body. We did not measure runtime or peak memory.
+string for the joined body. We measured allocator requests separately.
+
+## Allocation measurements
+
+Run the [paired measurement](../measure_apps.py) from the Kvist root
+with local checkouts of Vev, Ro and the Temporal SDK.
+
+```sh
+python3 -B experiments/static-extensions/measure_apps.py --repos ..
+```
+
+The [serialization probe](measure-serialization.kvist) measures Vev
+serializing a vector of repeated integer sevens. The
+[selection probe](../ro/measure-selection.kvist) measures Ro selecting
+active work and looking up a unit and a host. The Python runner uses
+the experimental compiler for both the original and changed sources.
+It never launches either application. Each line reports the variant,
+operation, input count, stride for selection, allocation count, total
+requested bytes and peak live bytes.
+
+On macOS arm64 with Kvist `3e6afb4f` and Odin `dev-2026-09:a2fb372b7`,
+the probes record requests to `context.allocator` during the operation.
+They exclude fixture construction and printing. Each case checks its
+result length and requires zero outstanding tracked bytes after cleanup.
+Peak bytes are for the tracked allocator. They exclude the stack and
+temporary allocator. No elapsed time was measured.
+
+| Workload | Variant | Allocations | Requested bytes | Peak bytes |
+|---|---|---:|---:|---:|
+| Vev, empty vector | Loop | 5 | 260 | 260 |
+| Vev, empty vector | `map` | 1 | 2 | 2 |
+| Vev, 32 values | Loop | 76 | 8,066 | 4,226 |
+| Vev, 32 values | `map` | 35 | 672 | 640 |
+| Vev, 1,024 values | Loop | 2,070 | 265,986 | 135,170 |
+| Vev, 1,024 values | `map` | 1,027 | 21,504 | 20,480 |
+| Ro, all 1,024 selected | Loop | 8 | 32,640 | 16,384 |
+| Ro, all 1,024 selected | `keep` and `find` | 1 | 16,384 | 16,384 |
+| Ro, 128 of 1,024 selected | Loop | 5 | 3,968 | 2,048 |
+| Ro, 128 of 1,024 selected | `keep` and `find` | 1 | 16,384 | 16,384 |
+
+Vev eliminates two growable arrays and individually allocated separators.
+The replacement holds one array of mapped strings, a joined body and
+the final text. Ro's `keep` reserves enough slots for every input.
+That avoids growth when all items pass and uses eight times the peak
+storage when every eighth item passes. Both selection variants allocate
+zero bytes for empty input. These are specific fixture distributions.

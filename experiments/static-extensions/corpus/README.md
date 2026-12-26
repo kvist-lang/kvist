@@ -34,9 +34,9 @@ listed tests and this demo are executed.
 
 ## Observations on 26 December 2026
 
-Compiler revision `0c04f75e`, macOS arm64, Odin `dev-2026-09:a2fb372b7`.
-The Varemerkeradar row was repeated with `477235d7` after the exchange
-analysis landed. This removed nine KVO003 and KVO004 reports.
+Compiler revision `3e6afb4f`, macOS arm64, Odin `dev-2026-09:a2fb372b7`.
+The earlier application pass is recorded in the
+[compatibility results](../../../docs/implementation-results-2026-12-25.md#application-compatibility).
 Counts are per mode. Files include copied Odin runtime support. Warnings
 come from compiling the original entry points with ownership auditing.
 Several applications share dependencies and can report the same warnings.
@@ -50,17 +50,35 @@ Several applications share dependencies and can report the same warnings.
 | eiendom | `504ac594` | 2 | 0 | 0 |
 | saftlint | `0777b7b3` | 7 | 5 | 0 |
 | temporal-sdk-odin | `b081ec75` | 2 | 0 | 0 |
-| kraftradar | `e1e2327c` | 20 | 39 | 4 |
-| fiskeriradar | `a6645337` | 8 | 16 | 19 |
-| mineralradar | `be0887d6` | 10 | 28 | 31 |
-| varemerkeradar | `9bcc8d12` | 21 | 146 | 6 |
-| brev | `e46f06f3` | 66 | 452 | 9 |
-| Total | | 150 | 686 | 73 |
+| kraftradar | `e1e2327c` | 20 | 15 | 4 |
+| fiskeriradar | `a6645337` | 8 | 15 | 19 |
+| mineralradar | `be0887d6` | 10 | 17 | 31 |
+| varemerkeradar | `9bcc8d12` | 21 | 127 | 6 |
+| brev | `e46f06f3` | 66 | 300 | 9 |
+| Total | | 150 | 479 | 73 |
 
 The selected source programs produced identical code, maps and
 diagnostics with experimental collections enabled. The check covers
 unchanged use of core names. See the [process adapter](../consumers/README.md)
 for an application opting into a new protocol implementation.
+
+## Ownership of returned strings
+
+The earlier total was 686. Of the 207 fewer warnings, 152 were in Brev.
+Its helpers can delete an old string field and immediately replace it
+with a clone through a pointer. The caller still owns the new field.
+The [provenance tests](../../../tests/compiler_result_provenance_test.odin)
+also check the cases where a pointer alias or an intervening return
+prevents that conclusion.
+
+The four radar applications all decode query parameters. Checking every
+early return exposed 184 calls where Kvist could not classify the first
+result of `core:net`'s `percent_decode`. With the default allocator Odin
+returns a new string on success and a zero string on failure. Applying
+that rule to the first result removed those intermediate warnings. The
+compiler still reports uncertain results where a borrowed value and a
+fresh string can leave the same function. The counts include shared
+source and represent call sites across four programs.
 
 ## Brev and Varemerkeradar
 

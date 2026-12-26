@@ -664,6 +664,96 @@ operation. Sorting and counting use indexed writes to pre-sized buffers.
 The [qualified operation](packages.md) now lets code in the same package
 choose native storage explicitly with `(core.append (addr out) x)`.
 
+## Collection ownership and linking
+
+26 December 2026. The P20 follow-up used isolated copies of the same
+15 applications as the [compatibility pass](#application-compatibility).
+The compiler and standard library are at `3e6afb4f`. The new collection
+operations remain behind the experimental flag. No external checkout
+was edited.
+
+### Which values survive a transformation
+
+The [process adapter](../experiments/static-extensions/consumers/README.md#borrow-check)
+allows the caller to release a temporary array of string views while
+the original process still owns the text. A line returned after releasing
+the process gets a KVO005 warning naming `process.stdout`. Four invalid
+edits exercise direct, forwarded, eager and fused paths. Each is audited
+without execution. The corresponding valid paths render a new string
+and compare the results after cleanup. All six adapter tests pass.
+
+A `keep` flag, a `find` predicate or a slice bound can inspect storage
+without borrowing it for the returned text. The [analysis](../src/odin/kvist/experimental_reduction_borrows.odin)
+uses the returned item and the iterator field that supplies it. It
+requires visible cleanup. It cannot yet establish the owner for arbitrary
+callbacks, `mapcat` or a view nested inside a returned record.
+
+### Native returns and cleanup
+
+An early return of borrowed text followed by a clone on the fallthrough
+path previously let the caller delete borrowed storage. Kvist now checks
+the earlier returns before relying on a tail allocation. Deep branches
+can use an already established result contract. A separate fix covers
+a local destructured from `strings.clone` and stored directly in one
+field of a returned record. The [regressions](../tests/compiler_result_provenance_test.odin)
+include mutation, duplicate storage and aliases.
+
+| Application | Prior warnings | Current warnings | Observations |
+|---|---:|---:|---|
+| Vev CLI | 674 | 636 | 41 fewer KVO008 and three newly visible transfers in the serializer |
+| Brev | 452 | 300 | An immediate replacement through a pointer can leave the caller responsible for the new field |
+| [Twelve-project check](../experiments/static-extensions/corpus/README.md#ownership-of-returned-strings), including Brev | 686 | 479 | The remaining 55 fewer reports are across four radar applications |
+
+Vev still reports 454 KVO008. Mixed ownership needs an explicit choice
+where the compiler cannot prove a uniform result. Brev still requires
+the temporary `core.count` qualification explained in the original pass.
+
+### Code size and allocation
+
+[Ro](../experiments/static-extensions/ro/README.md#generated-and-linked-size)
+showed a difference between single-file and split output. Single-file
+compilation used to include every procedure in the collection libraries.
+The compiler now follows references after emitting specializations and
+adjusts source maps for omitted declarations. The client trial adds
+2,265 bytes of Odin, down from 63,105. Only the work-list change reaches
+the generated client source. A standalone program that actually calls
+all three changed operations adds 4,318 bytes of Odin, down from 66,299.
+Its additional machine code remains 2,304 bytes.
+
+The [paired allocation check](../experiments/static-extensions/applications/README.md#allocation-measurements)
+shows why capacity choices depend on the workload. Ro's dense selection
+uses one allocation for 1,024 results. When only 128 entries pass,
+reserving the full input uses eight times the peak bytes of the loop.
+In Vev the [mapped serializer](../experiments/static-extensions/applications/README.md#serializing-nested-values)
+eliminates all three repeated transfers and cuts peak tracked storage
+from 135,170 to 20,480 bytes for a vector of 1,024 small integers.
+
+### Incremental builds
+
+The [Ro replay](../experiments/static-extensions/ro/README.md#replaying-entry-edits)
+uses real entry changes against fixed dependencies. Median time for
+the body edit fell from 2.70 to 1.26 seconds. Two changes to the import
+list triggered fresh resolution. A same-size edit of embedded content
+with its timestamp restored still forced a new expansion. All source
+maps, diagnostics and Odin files matched clean builds at each step.
+
+### P20 verification
+
+Both compiler modes passed 1,149 compiler tests, 29 CLI tests and
+330 tests from twelve memory-tracked package suites apiece. All 17 LLVM
+REPL tests, the static extension verifier and tooling checks passed.
+The macro, frontend and import symlink cache checks passed in both modes.
+
+The [Ro verifier](../experiments/static-extensions/ro/README.md) linked
+the client and ran 266 upstream tests per mode without launching Ro.
+The temporary collection trial repeated the 15 relevant upstream tests
+and two tracked selection tests. Both modes passed Kimen's five CLI
+cases, Vev's SQLite workflow and twelve upstream tests, the twelve-project
+check with 73 tests and the four-library check with 21 upstream tests.
+The experimental Vev serializer passed the same two new tests before
+and after the rewrite. The external checks are optional and require
+the local Git snapshots documented in each verifier.
+
 ## Application compatibility
 
 26 December 2026. The compatibility pass uses pinned local Git objects
