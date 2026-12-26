@@ -1084,8 +1084,11 @@ emit_ir_program_with_package_artifacts :: proc(
     when EXPERIMENTAL_EXTENSIONS {
         link = collection_link_view(groups[:], program, &import_cache)
     }
+    linked_sources: [dynamic]IR_Package_Group
+    defer delete(linked_sources)
     for group, i in groups {
         if link.active && i == link.data { continue }
+        if link.active { append(&linked_sources, group) }
         if link.active && i == link.coll {
             merge_emitter_features(&shared_features, link.selected)
         } else {
@@ -1101,7 +1104,7 @@ emit_ir_program_with_package_artifacts :: proc(
         program.decls[:],
         []IR_Decl{shared_package},
         initial_features = &shared_features,
-        data_helper_sources = groups[:],
+        data_helper_sources = linked_sources[:] if link.active else groups[:],
         analysis_prepared = true,
         profile = profile,
         shared_import_cache = &import_cache,

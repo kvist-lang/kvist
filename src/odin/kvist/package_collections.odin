@@ -20,6 +20,8 @@ collection_group_is_pure :: proc(group: IR_Package_Group) -> bool {
     for decl in group.decls {
         #partial switch decl.kind {
         case .Import:
+            // An arbitrary Odin import could install package initializers.
+            if unquote_string(decl.import_decl.path) != "base:intrinsics" { return false }
         case .Proc:
             for directive in decl.proc_decl.prefix_directives {
                 if directive != "#force_inline" { return false }
@@ -97,7 +99,8 @@ collection_link_view :: proc(
         aggregate_features = &view.selected, data_literal_prefix = groups[coll].id,
         analysis_prepared = true, shared_import_cache = import_cache,
     )
-    if !ok || len(emitted.warnings) > 0 || view.selected.data_type { return {} }
+    if !ok || len(emitted.warnings) > 0 || view.selected.data_type ||
+       view.selected.runtime_defs || len(view.selected.data_literals) > 0 { return {} }
     // Check the emitted result, including indirect references, against
     // the original symbol tables. Fall back if any dependency is missing.
     referenced := make(map[string]bool)
