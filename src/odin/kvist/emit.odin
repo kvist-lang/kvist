@@ -625,6 +625,16 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
 
     arg_texts: [dynamic]string
     head_name := map_name(head.text)
+    // Only escape field paths rooted in a local value. An unresolved
+    // package call keeps its spelling for Odin's import diagnostic.
+    if dot := strings.index(head.text, "."); dot > 0 {
+        root := map_name(head.text[:dot])
+        defer delete(root)
+        if _, local := lookup_local_type(e, root); local {
+            delete(head_name)
+            head_name = map_value_path(head.text)
+        }
+    }
     if !strings.contains(head_name, ".") || first_keyword_arg_tail_start(form.items[1:]) >= 0 {
         if call_name, proc_decl, ok_proc := resolve_call_with_args(e, head.text, form.items[1:]); ok_proc {
             call := form
@@ -861,7 +871,7 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
         if dot := strings.index(form.text, "."); dot > 0 && dot+1 < len(form.text) {
             root := map_name(form.text[:dot])
             if _, local := lookup_local_type(e, root); !local {
-                field_path := map_name(form.text[dot+1:])
+                field_path := map_value_path(form.text[dot+1:])
                 if name_in_list(e.repl_var_names, root) {
                     return fmt.tprintf("((%s())^).%s", root, field_path), {}, true
                 }
@@ -882,7 +892,7 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
         if symbol_is_simple_deref_suffix(form.text) {
             return deref_expr_text(map_name(form.text[:len(form.text)-1])), {}, true
         }
-        name := map_name(form.text)
+        name := map_value_path(form.text)
         if name_in_list(e.repl_var_names, name) {
             if _, local := lookup_local_type(e, name); !local {
                 return deref_expr_text(fmt.tprintf("%s()", name)), {}, true

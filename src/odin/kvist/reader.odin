@@ -955,11 +955,20 @@ unquote_regex_literal :: proc(text: string) -> string {
 // Odin reserves these names as type constructors. A Kvist declaration
 // can still use either name as a function, parameter or local binding.
 // Package prefixes and source-level names keep their original spelling.
-map_name :: proc(text: string) -> string {
+escaped_odin_keyword :: proc(text: string) -> string {
     switch text {
-    case "map":      return strings.clone("kvist_keyword_map")
-    case "distinct": return strings.clone("kvist_keyword_distinct")
+    case "map":      return "kvist_keyword_map"
+    case "distinct": return "kvist_keyword_distinct"
     }
+    return ""
+}
+
+map_name :: proc(text: string) -> string {
+    if escaped := escaped_odin_keyword(text); escaped != "" { return strings.clone(escaped) }
+    return map_source_name(text)
+}
+
+map_value_path :: proc(text: string) -> string {
     // Dotted field paths must agree with the declaration, even when the
     // receiver or an intermediate component is a keyword.
     if len(text) > 3 && (strings.has_prefix(text, "map.") || strings.has_prefix(text, "distinct.") ||
@@ -977,7 +986,7 @@ map_name :: proc(text: string) -> string {
         }
         return strings.clone(strings.to_string(builder))
     }
-    return map_source_name(text)
+    return map_name(text)
 }
 
 map_source_name :: proc(text: string) -> string {

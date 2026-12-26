@@ -1,0 +1,25 @@
+(package tests)
+(import t "kvist:test")
+(import map "kvist:map")
+(import edn "kvist:edn")
+
+(defstruct Box [value: int])
+(defn read-value [map: Box] -> int map.value)
+(defn inc1 [x: int] -> int (+ x 1))
+
+;; The second initializer calls the local function. Loading core for the
+;; independent reduction below must not change the generated code.
+(defmacro bump [n]
+  `(let [map inc1
+         answer (map ~n)]
+     answer))
+(defn bumped [] -> int (bump 4))
+
+(t.deftest lexical-names
+  (let [spelling (edn.write '(map map.of map.get)) :defer
+        map (Box 5)]
+    (t.is (= "(map map.of map.get)" spelling))
+    (t.is (= 5 map.value))
+    (t.is (= 5 (read-value map)))
+    (t.is (= 5 (bumped)))
+    (t.is (= 3 (reduce + 0 ([]int [1 2]))))))
