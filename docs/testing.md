@@ -56,6 +56,11 @@ Equality forms of shape `(= actual expected)` use value-aware reporting when
 possible, so failures can show both sides. Ordinary boolean expressions are
 checked as true or false.
 
+When exactly one operand is a numeric literal, the other operand supplies
+its type. For an `i64` counter, `(t.is (= 0 allocations))` and
+`(t.is (= allocations 0))` both report the counter's value against an
+expected zero. Two expressions are evaluated once each in source order.
+
 Two `Data` operands use structural equality with or without a message. Each
 operand is evaluated once. Bind collection literals as `Data` before comparing
 them so that the compiler knows their type and manages their lifetime.

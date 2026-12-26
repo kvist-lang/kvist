@@ -36,3 +36,19 @@
     (t.testing "inner"
       (t.is (= once-ran 1))
       (t.is (> each-ran 0) "each fixture should run before each test body"))))
+
+(defn record-operand [calls: ^int, digit: int] -> i64
+  (set! calls^ (+ (* calls^ 10) digit))
+  (i64 0))
+
+(t.deftest numeric-literal-equality
+  (let [allocations: i64 0
+        calls 0]
+    (t.is (= 0 allocations))
+    (t.is (= allocations 0))
+    (t.is (= -1 (i32 -1)))
+    (t.is (= 255 (u8 255)))
+    (t.is (= 0.5 (f32 0.5)))
+    (t.is (= 0 (record-operand &calls 1)))
+    (t.is (= (record-operand &calls 2) (record-operand &calls 3)))
+    (t.is (= 123 calls))))
