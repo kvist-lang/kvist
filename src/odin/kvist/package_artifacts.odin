@@ -88,6 +88,10 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             hash = package_artifact_hash_text(hash, decl.const_decl.type_alias)
             hash = package_artifact_hash_text(hash, fmt.tprintf("%d", decl.const_decl.init_kind))
             hash = package_artifact_hash_cst(hash, decl.const_decl.value)
+            // Parsed overloads store their members separately from the value.
+            for member in decl.const_decl.overload_members {
+                hash = package_artifact_hash_text(hash, member)
+            }
             when EXPERIMENTAL_EXTENSIONS {
                 if derived := decl.const_decl.derived_overload; derived != nil {
                     hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%s/%d", derived.generic, derived.concrete, derived.index))
@@ -107,21 +111,29 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             hash = package_artifact_hash_text(hash, decl.struct_decl.name)
             for field in decl.struct_decl.fields {
                 hash = package_artifact_hash_text(hash, field.name)
+                // Data decoders use the original field and enum spellings as keys.
+                hash = package_artifact_hash_text(hash, field.source_name)
                 hash = package_artifact_hash_text(hash, field.ty)
                 hash = package_artifact_hash_text(
                     hash,
                     fmt.tprintf(
-                        "%t:%t:%t",
+                        "%t:%t:%t:%t",
                         field.is_using,
                         field.owns_string,
                         field.owns_dynamic_array,
+                        field.has_default,
                     ),
                 )
+                // Constructors and decoders embed omitted field values in the caller.
+                if field.has_default {
+                    hash = package_artifact_hash_cst(hash, field.default_value)
+                }
             }
         case .Enum:
             hash = package_artifact_hash_text(hash, decl.enum_decl.name)
             for variant in decl.enum_decl.variants {
                 hash = package_artifact_hash_text(hash, variant.name)
+                hash = package_artifact_hash_text(hash, variant.source_name)
                 if variant.has_value {
                     hash = package_artifact_hash_cst(hash, variant.value)
                 }
