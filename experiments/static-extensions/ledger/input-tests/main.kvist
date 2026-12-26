@@ -56,12 +56,11 @@
         (t.is (rejects? bad ":as-of" 0))))))
 
 (t.deftest invoice-fields
-  (let [escape ([3]byte [65 27 66])
-        doc: Data {:as-of "2026-01-01" :invoices [{:id 1 :customer "Ås" :due "2026-01-31" :amount 1}] :payments []}]
+  (let [doc: Data {:as-of "2026-01-01" :invoices [{:id 1 :customer "Ås" :due "2026-01-31" :amount 1}] :payments []}]
     (t.is (rejects? (data.assoc-in doc [:invoices 0 :id] 0) ":invoices :id" 1))
     (t.is (rejects? (data.assoc-in doc [:invoices 0 :id] 1.0) ":invoices :id" 1))
     (t.is (rejects? (data.assoc-in doc [:invoices 0 :customer] :name) ":invoices :customer" 1))
-    (for [name ([]string ["" "   " "　" "A\nB" "X\tY" (string escape[:])])]
+    (for [name ([]string ["" "   " "　" "A\nB" "X\tY" "A\x1bB"])]
       (let [bad (data.assoc-in doc [:invoices 0 :customer] (data.from-string name))]
         (t.is (rejects? bad ":invoices :customer" 1))))
     (t.is (rejects? (data.assoc-in doc [:invoices 0 :due] "2026-02-29") ":invoices :due" 1))

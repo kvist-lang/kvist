@@ -12,7 +12,7 @@
 ;; The input decoder bounds both amount and record count for 64-bit totals.
 (defn reconcile [as-of: int, invoices: []model.Invoice, payments: []model.Payment]
   -> [rows: [dynamic]model.Row, ignored: int, error: string, row: int]
-  (let [paid (make (map int int) (count invoices))
+  (let [paid (make (map int int) (count invoices)) :defer
         seen (make (map int bool) (count payments)) :defer
         future 0]
     (for [inv i invoices]

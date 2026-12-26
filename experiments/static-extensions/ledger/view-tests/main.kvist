@@ -113,4 +113,4 @@
       (t.is (= 1 late))
       (t.is found)
       (t.is (= 3 hit.invoice.id))
-      (t.is (= allocations 0)))))
+      (t.is (= 0 allocations)))))

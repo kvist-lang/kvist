@@ -36,14 +36,39 @@
 
 ;; Borrow the exact text from doc. Reject control characters and Unicode line
 ;; and paragraph separators so a name cannot break the terminal report.
-(defn- customer-name [value: Data] -> string
-  (when (not (data.string? value)) (return ""))
-  (let [name (data.string value)
-        nonblank false]
+(defn- valid-name? [name: string] -> bool
+  (let [nonblank false]
     (for [r name]
-      (when (or (unicode.is_control r) (= r 0x2028) (= r 0x2029)) (return ""))
+      (when (or (unicode.is_control r) (= r 0x2028) (= r 0x2029)) (return false))
       (when (not (unicode.is_space r)) (set! nonblank true)))
-    (if nonblank name "")))
+    nonblank))
+
+(defn- append-invoice! [invoices: (ptr (dynamic model.Invoice)), bill: Data] -> string
+  (when (not (data.map? bill)) (return ":invoices row must be a map"))
+  (let [id (positive-int (:id bill))
+        customer (:customer bill)
+        due (ordinal (:due bill))
+        total (amount (:amount bill))]
+    (when (= id 0) (return ":invoices :id must be a positive integer"))
+    (when (or (not (data.string? customer)) (not (valid-name? (data.string customer))))
+      (return ":invoices :customer must be a nonblank string without control characters"))
+    (when (= due 0) (return ":invoices :due must be a valid YYYY-MM-DD date"))
+    (when (= total 0) (return ":invoices :amount must be an integer in 1..1000000000000"))
+    (append invoices (model.Invoice id (data.string customer) due total))
+    ""))
+
+(defn- append-payment! [payments: (ptr (dynamic model.Payment)), receipt: Data] -> string
+  (when (not (data.map? receipt)) (return ":payments row must be a map"))
+  (let [id (positive-int (:id receipt))
+        invoice (positive-int (:invoice receipt))
+        paid (ordinal (:paid-on receipt))
+        total (amount (:amount receipt))]
+    (when (= id 0) (return ":payments :id must be a positive integer"))
+    (when (= invoice 0) (return ":payments :invoice must be a positive integer"))
+    (when (= paid 0) (return ":payments :paid-on must be a valid YYYY-MM-DD date"))
+    (when (= total 0) (return ":payments :amount must be an integer in 1..1000000000000"))
+    (append payments (model.Payment id invoice paid total))
+    ""))
 
 (defn decode
   "Append validated rows to caller-owned buffers. Customer strings borrow doc.
@@ -59,29 +84,10 @@
     (when (not (data.vector? receipts)) (return 0 ":payments must be a vector" 0))
     (when (> (count bills) 65536) (return 0 ":invoices exceeds 65536 rows" 0))
     (when (> (count receipts) 65536) (return 0 ":payments exceeds 65536 rows" 0))
-    (for [i (arr.range 0 (count bills))]
-      (let [bill (nth bills i)]
-        (when (not (data.map? bill)) (return 0 ":invoices row must be a map" (+ i 1)))
-        (let [id (positive-int (:id bill))
-              customer (customer-name (:customer bill))
-              due (ordinal (:due bill))
-              total (amount (:amount bill))]
-          (when (= id 0) (return 0 ":invoices :id must be a positive integer" (+ i 1)))
-          (when (empty? customer)
-            (return 0 ":invoices :customer must be a nonblank string without control characters" (+ i 1)))
-          (when (= due 0) (return 0 ":invoices :due must be a valid YYYY-MM-DD date" (+ i 1)))
-          (when (= total 0) (return 0 ":invoices :amount must be an integer in 1..1000000000000" (+ i 1)))
-          (append invoices (model.Invoice :id id :customer customer :due due :amount total)))))
-    (for [i (arr.range 0 (count receipts))]
-      (let [receipt (nth receipts i)]
-        (when (not (data.map? receipt)) (return 0 ":payments row must be a map" (+ i 1)))
-        (let [id (positive-int (:id receipt))
-              invoice (positive-int (:invoice receipt))
-              paid (ordinal (:paid-on receipt))
-              total (amount (:amount receipt))]
-          (when (= id 0) (return 0 ":payments :id must be a positive integer" (+ i 1)))
-          (when (= invoice 0) (return 0 ":payments :invoice must be a positive integer" (+ i 1)))
-          (when (= paid 0) (return 0 ":payments :paid-on must be a valid YYYY-MM-DD date" (+ i 1)))
-          (when (= total 0) (return 0 ":payments :amount must be an integer in 1..1000000000000" (+ i 1)))
-          (append payments (model.Payment :id id :invoice invoice :paid paid :amount total)))))
+    (for [bill i bills]
+      (let [problem (append-invoice! invoices bill)]
+        (when (!= problem "") (return 0 problem (+ i 1)))))
+    (for [receipt i receipts]
+      (let [problem (append-payment! payments receipt)]
+        (when (!= problem "") (return 0 problem (+ i 1)))))
     (return as-of "" 0)))
