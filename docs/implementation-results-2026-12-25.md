@@ -373,9 +373,16 @@ when the bridge imports the model under a different alias first.
 adoption. Access supplies `count` and `nth`, while `(Counted $C)` requires
 the adapter to adopt Counted explicitly. This lets a library make promises
 beyond the shape of a method. Functions that only need the operation can
-still use an unconstrained receiver and call it directly. The prototype
-currently rejects [sharing the same implementation](../experiments/static-extensions/README.md#overlapping-protocols)
-between these two protocols.
+still use an unconstrained receiver and call it directly.
+
+The [overlap test](../experiments/static-extensions/README.md#overlapping-protocols)
+initially failed with `conflicting implementations of count for Batch`
+when both protocols selected `count-batch`. The linker now checks
+adoptions separately from method targets. The [standard library trial](../experiments/static-extensions/README.md#standard-library-trial)
+also exercises two separate adapters. Generated Odin calls the window's
+size and indexing procedures directly in both import orders. Replacing
+the shared size procedure with a separate function in each adapter
+produces the same diagnostic with both source locations in either order.
 
 All 1,046 compiler tests passed in both configurations, along with the
 23 CLI and 17 LLVM REPL tests. The isolated verifier passed, including

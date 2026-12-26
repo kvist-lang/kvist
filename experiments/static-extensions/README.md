@@ -98,9 +98,9 @@ in its body. The experiment allows one constrained parameter per procedure.
 ### Overlapping protocols
 
 In the [access example](access/ops/ops.kvist), Counted and Access share
-the same declared `count` operation. Replace the Counted and Indexed
-registrations in the [adapter](access/adapter/adapter.kvist) with this
-block to reproduce a limitation of the prototype.
+the same declared `count` operation. The [verifier](verify.py) uses the
+[adapter's existing procedures](access/adapter/adapter.kvist) to satisfy
+both protocols in one block.
 
 ```clojure
 (extend-type domain.Batch
@@ -108,10 +108,50 @@ block to reproduce a limitation of the prototype.
   ops.Access  (count count-batch) (nth nth-batch))
 ```
 
-The compiler reports `conflicting implementations of count for Batch`.
-The next experiment should check whether both protocols can use the same
-named function while preserving a single target for `(ops.count batch)`.
-Two different functions for that operation and receiver must still conflict.
+Each group must provide all its methods. The compiler records both
+adoptions and registers one target for `(ops.count batch)`. It resolves
+the function before comparing implementations, so different import
+aliases can name the same function. Two separate functions with identical
+names and signatures still conflict. Inline methods each generate a new
+private function. Use a named procedure when sharing a method.
+
+Adopting the same protocol twice for one receiver is an error. A raw
+`experimental-extend` registration cannot reuse a protocol's slot either.
+
+### Standard library trial
+
+The [verifier](verify.py) copies the standard library to a temporary
+`KVIST_ROOT`. It installs the [operations](access/ops/ops.kvist) and
+[empty?](stdlib/coll/queries.kvist) as `kvist:coll`, and the
+[extend-type macro](protocols/protocols.kvist) as `kvist:protocols`.
+These package names are local to the trial.
+
+```clojure
+(import "kvist:coll" :as coll :refer [count nth reduce])
+
+(defn final-item [xs: (coll.Access $C $T)] -> T
+  (nth xs (- (count xs) 1)))
+```
+
+The [client](stdlib/main.kvist) compares native and Data calls with
+`kvist:arr` and `kvist:data`. It also imports two adapters for a rolling
+window. The [first](stdlib/basic/basic.kvist) supplies Counted, Indexed
+and Reducible. The [second](stdlib/combined/combined.kvist) adopts Access
+using the same size and indexing functions. Removing the second import
+makes `final-item` fail its Access check even though both operations are
+still available. The caller must supply a nonempty input.
+
+Three details affect the current example.
+
+- Write `(coll.empty? xs)`. A bare `empty?` invokes the core length
+  macro even with an explicit `:refer [empty?]`. The prototype gives
+  precedence to referred protocol operations such as `count`. The
+  derived function `empty?` is outside that rule.
+- Bind `xs: []int fixed[:]` explicitly. With `xs fixed[:]` the call to
+  `final-item` reports `cannot infer receiver type for Access`.
+- The trial's `(reduce + 0 xs)` handles the operator directly. Use a
+  typed callback for `arr.reduce`, which otherwise emits a bare `+`
+  as an Odin argument.
 
 ### Deriving a reduction from an iterator
 

@@ -76,9 +76,23 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
     }
     expanded: [dynamic]CST_Top_Form
     defer delete(expanded)
-    for top in registrations {
+    // Record each complete adoption independently of the operation targets.
+    // A third block must not be able to repeat either of two sharing protocols.
+    Adoption :: struct {protocol, receiver: string}
+    adoptions := make(map[Adoption]int)
+    defer delete(adoptions)
+    for top, i in registrations {
         if decl_head_name(top.form) == "experimental-extend-protocol" {
             if err, ok := expand_protocol_registration(top, decls, groups, procs, structs, &expanded); !ok { return err, false }
+            key := Adoption{map_name(top.form.items[1].text), map_name(top.form.items[2].text)}
+            if previous, duplicate := adoptions[key]; duplicate {
+                return extension_error(top, fmt.tprintf(
+                    "duplicate adoption of %s for %s at %s and %s",
+                    extension_display_name(key.protocol), extension_display_name(key.receiver),
+                    extension_location(registrations[previous]), extension_location(top),
+                )), false
+            }
+            adoptions[key] = i
         } else {
             append(&expanded, top)
         }
@@ -131,6 +145,13 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
         key := fmt.tprintf("%s/%d/%s", op, n, receiver)
         if previous, duplicate := seen[key]; duplicate {
             first := expanded[previous]
+            // Both blocks passed completeness and ownership checks. Only
+            // the same resolved procedure may supply their shared operation.
+            if decl_head_name(first.form) == "experimental-extend-protocol" &&
+               decl_head_name(top.form) == "experimental-extend-protocol" &&
+               procs[map_name(first.form.items[2].text)] == impl {
+                continue
+            }
             return extension_error(top, fmt.tprintf(
                 "conflicting implementations of %s for %s at %s and %s",
                 extension_display_name(items[1].text), extension_display_name(receiver),

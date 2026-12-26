@@ -1,0 +1,10 @@
+(package basic)
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+(import window "../../rolling/window")
+
+(extend-type window.Window
+  coll.Counted (count window.size)
+  coll.Indexed (nth window.at))
+
+(coll.reducible-from window.items)

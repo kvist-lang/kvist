@@ -697,6 +697,34 @@ def test_access(compiler, work, app):
     (t.is (= 17 row.serial))))
 """)
         check()
+        # Both constraints must work when two complete adoptions share count.
+        combined = main.read_text() + """
+(defn length [xs: (ops.Counted $C)] -> int (ops.count xs))
+(t.deftest counted-access
+  (let [xs (billing.Batch ([]billing.Invoice []))]
+    (t.is (= 0 (length xs)))))
+"""
+        shared = """(extend-type domain.Batch
+  ops.Counted (count count-batch)
+  ops.Access  (count count-batch) (nth nth-batch))"""
+        overlap = registrations.replace(counted, shared).replace(indexed, "")
+        adapter.write_text(overlap)
+        for client in (combined, reverse_imports(combined)):
+            main.write_text(client)
+            check()
+            code = generated.read_text()
+            assert "adapter__count_batch(xs)" in code and "adapter__nth_batch(xs, 0)" in code
+        adapter.write_text(overlap + "\n" + counted + "\n")
+        reject("duplicate adoption of Counted for Batch", "adapter/adapter.kvist")
+        adapter.write_text(overlap.replace("ops.Counted (count count-batch)", "ops.Counted (count other-count)") +
+                           "\n(defn other-count [xs: domain.Batch] -> int 0)\n")
+        reject("conflicting implementations of count for Batch", "adapter/adapter.kvist")
+        adapter.write_text(overlap.replace("ops.Access  (count count-batch)", "ops.Access"))
+        reject("incomplete protocol Access for Batch: missing count", "adapter/adapter.kvist")
+        adapter.write_text(overlap + "\n(experimental-extend ops.count count-batch)\n")
+        reject("conflicting implementations of count for Batch", "adapter/adapter.kvist")
+        adapter.write_text(registrations.replace(counted, both).replace(indexed, ""))
+        reject("expected Counted receiver, got Batch", "main.kvist")
         main.write_text(source)
         adapter.write_text(registrations)
         for path, before, after, message in [
@@ -705,7 +733,7 @@ def test_access(compiler, work, app):
             (adapter, counted, counted.replace("domain.Batch", "Feed"), "must receive Feed at argument 1"),
             (adapter, counted, counted.replace("[count", "[nth"), "unknown or repeated operation"),
             (adapter, counted, counted[:-1] + " [count count-batch])", "unknown or repeated operation"),
-            (adapter, counted, counted + "\n" + counted, "conflicting implementations of count for Batch"),
+            (adapter, counted, counted + "\n" + counted, "duplicate adoption of Counted for Batch"),
             (adapter, "i: int", "i: bool", "argument 2 must be int"),
             (adapter, "-> int", "-> bool", "operation must return int"),
             (ops, "xs: $Self, i: int", "xs: $Self, i: $Self", "requires one $Self"),
@@ -762,6 +790,60 @@ def test_access(compiler, work, app):
         adapter.write_text(registrations)
     check()
     print("Value operations, explicit adoption, derived algorithms, dispatch positions and cache edits passed.")
+
+
+def test_stdlib(compiler, work, app):
+    # Stage the existing protocol library under kvist: imports without
+    # installing experimental declarations for the default compiler.
+    root = work / "stdlib"
+    trial = app / "stdlib"
+    shutil.copytree(ROOT / "src/kvist", root)
+    shutil.copytree(app / "protocols", root / "protocols")
+    shutil.copytree(trial / "coll", root / "coll")
+    operations = (app / "access/ops/ops.kvist").read_text()
+    (root / "coll/coll.kvist").write_text(operations.replace("(package ops)", "(package coll)", 1))
+    env = dict(os.environ, KVIST_ROOT=str(root))
+    main = trial / "main.kvist"
+    basic = trial / "basic/basic.kvist"
+    combined = trial / "combined/combined.kvist"
+    client, small, large = main.read_text(), basic.read_text(), combined.read_text()
+    generated = work / "stdlib.odin"
+
+    def check():
+        run(compiler, "test", main, "--track-memory", "--ownership-audit",
+            "--generated", generated, env=env)
+        code = generated.read_text()
+        code += "".join(src.read_text() for src in (work / "stdlib.odin.packages").glob("*/package.odin"))
+        # The first import can name the window package either window or w.
+        for call in ("size(xs)", "at(xs, 0)", "items(xs)"):
+            assert re.search(r"(?:window|w)__" + re.escape(call), code), call
+        assert "experimental_" not in code
+
+    try:
+        for source in (client, reverse_imports(client)):
+            main.write_text(source)
+            check()
+        # Removing a promise must invalidate callers even when all operations remain.
+        main.write_text(client.replace('(import combined "combined")', ''))
+        run(compiler, "test", main, env=env, failure="expected Access receiver, got Window")
+        # Two unrelated functions can have identical names and signatures.
+        basic.write_text(small.replace("count window.size", "count size") +
+                         "\n(defn size [xs: window.Window] -> int (window.size xs))\n")
+        combined.write_text(large.replace("count w.size", "count size") +
+                            "\n(defn size [xs: w.Window] -> int (w.size xs))\n")
+        errors = []
+        for source in (client, reverse_imports(client)):
+            main.write_text(source)
+            failure = "conflicting implementations of count for Window"
+            result = run(compiler, "test", main, env=env, failure=failure)
+            errors.append(result.stderr.split(failure, 1)[1].splitlines()[0])
+        assert errors[0] == errors[1] and "basic.kvist:" in errors[0] and "combined.kvist:" in errors[0]
+    finally:
+        main.write_text(client)
+        basic.write_text(small)
+        combined.write_text(large)
+    check()
+    print("Staged standard library, shared methods, independent promises and import order passed.")
 
 
 def test_derived(compiler, app):
@@ -1277,6 +1359,7 @@ def verify(work):
     ops = Path("examples/coverage/packages/overloadops")
     shutil.copytree(ROOT / ops, work / ops)
     test_access(compiler, work, app)
+    test_stdlib(compiler, work, app)
     test_reduction(compiler, app)
     test_derived(compiler, app)
     test_protocol_surface(compiler, work, app)
