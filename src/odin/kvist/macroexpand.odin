@@ -11,7 +11,7 @@ expand_user_macro_call :: proc(macro_decl: User_Macro, call: CST_Form, macros: [
     if !ok_value {
         return CST_Form{}, err_value, false
     }
-    expanded, err_form, ok_form := macro_value_to_owned_form(value, call.span)
+    expanded, err_form, ok_form := macro_take_form(&value, call.span)
     if !ok_form {
         macro_value_delete_backing(&value)
         return CST_Form{}, err_form, false
@@ -28,7 +28,7 @@ expand_user_macro_call_to_forms :: proc(macro_decl: User_Macro, call: CST_Form, 
     if !ok_value {
         return nil, err_value, false
     }
-    forms, err_forms, ok_forms := macro_value_to_owned_forms(value, call.span)
+    forms, err_forms, ok_forms := macro_take_forms(&value, call.span)
     macro_value_delete_backing(&value)
     return forms, err_forms, ok_forms
 }
