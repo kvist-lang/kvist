@@ -605,9 +605,27 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
     // Infer callback input types from the data arguments first. A mismatched
     // callback must be checked against that signature, not erase it through
     // a conflicting inference and leave the call unchecked.
-    for callback_pass in 0..<2 {
-        for param, idx in proc_decl.params {
-            if !provided[idx] || type_text_is_proc(param.ty) != (callback_pass == 1) { continue }
+    // A scalar literal in a bare T slot can take a Data type established
+    // by another argument, in either order. Keep typed expressions, arrays
+    // and callback signatures subject to the usual exact binding checks.
+    Pass :: enum { Values, Literals, Callbacks }
+    for pass in Pass {
+        parameters: for param, idx in proc_decl.params {
+            if !provided[idx] { continue }
+            if type_text_is_proc(param.ty) {
+                if pass != .Callbacks { continue }
+            } else {
+                literal := actuals[idx].kind in bit_set[CST_Form_Kind]{.Number, .String, .Keyword, .Bool}
+                if pass != (.Literals if literal else .Values) { continue }
+            }
+            if pass == .Literals {
+                name := strings.trim_prefix(param.ty, "$")
+                for existing, i in names {
+                    if existing == name && type_text_is_managed_value(e, types[i]) {
+                        continue parameters
+                    }
+                }
+            }
             if param.ty == "typeid" && strings.has_prefix(param.name, "$") {
                 if actual_ty, _, known := parse_type_text(actuals[idx]); known {
                     if !bind_generic_candidate(&names, &types, candidates[:], param.name, actual_ty) {
@@ -621,12 +639,12 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
             }
             remaining: [dynamic]string
             for candidate in candidates {
-                if callback_pass == 0 || !generic_param_in_slice(names[:], candidate) {
+                if pass != .Callbacks || !generic_param_in_slice(names[:], candidate) {
                     append(&remaining, candidate)
                 }
             }
             when EXPERIMENTAL_EXTENSIONS {
-                if callback_pass == 1 && len(proc_decl.mapping_requirements) > 0 {
+                if pass == .Callbacks && len(proc_decl.mapping_requirements) > 0 {
                     resolved := false
                     for req in proc_decl.mapping_requirements {
                         if req.callback_index != idx { continue }
@@ -670,7 +688,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                         continue
                     }
                 }
-                if callback_pass == 1 && idx == 0 && resolution.mode != .Named {
+                if pass == .Callbacks && idx == 0 && resolution.mode != .Named {
                     mapping, _ := mapping_callback(e, proc_decl, args)
                     if mapping.output != "" {
                         result, _ := proc_type_single_return_type(param.ty)
@@ -681,7 +699,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                     }
                 }
             }
-            if callback_pass == 1 && !bind_proc_callback_generic_candidates(e, &names, &types, remaining[:], param.ty, actuals[idx]) {
+            if pass == .Callbacks && !bind_proc_callback_generic_candidates(e, &names, &types, remaining[:], param.ty, actuals[idx]) {
                 delete(remaining)
                 return names, types, false
             }
