@@ -630,7 +630,22 @@ Worker :: struct {
     attached_output_handler: Attached_Output_Handler,
 }
 
+// Native history adapters have the same no-argument ABI as generated
+// result procedures. Select the worker only while invoking one of these
+// callbacks. Nested invocations restore the outer worker on return.
+@(thread_local)
 worker_direct_result_owner: ^Worker
+
+worker_restore_direct_results :: proc(previous: ^Worker) {
+    worker_direct_result_owner = previous
+}
+
+@(deferred_out=worker_restore_direct_results)
+worker_bind_direct_results :: proc(worker: ^Worker) -> ^Worker {
+    previous := worker_direct_result_owner
+    worker_direct_result_owner = worker
+    return previous
+}
 
 worker_direct_int_result_0 :: proc() -> int {
     return worker_direct_result_owner.direct_int_results[0]
@@ -1020,6 +1035,7 @@ worker_render_scalar_result :: proc "c" (
     if address == nil || type_name_ptr == nil {
         return
     }
+    worker_bind_direct_results(worker)
     type_name := string(type_name_ptr)
     rendered := ""
     switch type_name {
@@ -1074,6 +1090,7 @@ worker_invoke_int :: proc(
     worker.abort_requested = false
     worker.last_run_aborted = false
     worker.incremental_call_failed = false
+    worker_bind_direct_results(worker)
     value: int
     switch len(args) {
     case 0: value = (transmute(proc() -> int)address)()
@@ -1090,7 +1107,6 @@ worker_invoke_int :: proc(
     cell := worker.next_direct_int_result % len(worker.direct_int_results)
     worker.next_direct_int_result += 1
     worker.direct_int_results[cell] = value
-    worker_direct_result_owner = worker
     result_address := transmute(rawptr)worker_direct_int_result_0
     if cell == 1 {
         result_address = transmute(rawptr)worker_direct_int_result_1
@@ -1121,7 +1137,6 @@ worker_store_scalar_result :: proc(
     }
     context = runtime.default_context()
     context.allocator = worker.allocator
-    worker_direct_result_owner = worker
     signature_text := ""
     result_address: rawptr
     rendered := ""
@@ -1240,6 +1255,7 @@ worker_execution_plan_result :: proc(
     if slot.address == nil {
         return {}, false
     }
+    worker_bind_direct_results(worker)
     switch slot.signature {
     case "value:bool":
         value := (transmute(proc() -> bool)slot.address)()
@@ -1325,6 +1341,7 @@ worker_call_scalar_invoke :: proc(
     worker.abort_requested = false
     worker.last_run_aborted = false
     worker.incremental_call_failed = false
+    worker_bind_direct_results(worker)
     invoked := invoke_slot.address(raw_data(args), len(args), &result)
     worker.last_run_aborted = worker.abort_requested
     worker.abort_requested = false
@@ -3493,6 +3510,7 @@ worker_run_generation_proc :: proc(
     worker.last_run_aborted = false
     worker.incremental_call_failed = false
     run_start := time.tick_now()
+    worker_bind_direct_results(worker)
     run(&worker.host_api)
     worker.last_run_aborted = worker.abort_requested
     worker.abort_requested = false
