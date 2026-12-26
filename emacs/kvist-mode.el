@@ -12,6 +12,9 @@
 (require 'xref)
 (require 'compile)
 
+(declare-function kvist--repl-tooling-sync "kvist-eval"
+                  (op name source source-file &optional timeout))
+
 ;; Optional popup frontend, loaded only when installed.
 (declare-function company-mode "company" (&optional arg))
 (declare-function company-begin-backend "company" (backend &optional callback))
