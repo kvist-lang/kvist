@@ -741,6 +741,9 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
             return result, err, false
         }
         collect_referred_protocols(aliases[:], loaded_packages[:])
+        if core_exports_cache != nil {
+            record_collection_scope(core_exports_cache.generated, all_forms[:], locals[:], aliases[:])
+        }
     }
     index := index_rewrite_locals(locals[:])
     defer delete(index.declarations)
@@ -801,8 +804,9 @@ load_root_file_forms :: proc(
     eval_aliases: ^[]Alias_Prefix = nil,
     eval_uses_collections := false,
     imports: ^Root_Imports = nil,
+    generated: ^Generated_Collections = nil,
 ) -> (Loaded_Forms, Compile_Error, bool) {
-    core_exports_cache := Core_Exports_Cache{}
+    core_exports_cache := Core_Exports_Cache{generated = generated}
     defer core_exports_cache_delete(&core_exports_cache)
     files, err_files, ok_files := read_root_package_files(path)
     if !ok_files {
@@ -951,7 +955,8 @@ load_root_file_forms :: proc(
         }
 
         when EXPERIMENTAL_EXTENSIONS {
-            if err, ok := append_core_collections(path, all_forms[:], locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result, eval_uses_collections); !ok {
+            eval_macros := eval_aliases != nil && (has_macro_definition(all_forms[:]) || has_macro_definition(result.decls[:]))
+            if err, ok := append_core_collections(path, all_forms[:], locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result, eval_uses_collections || eval_macros); !ok {
                 return result, err, false
             }
             collect_referred_protocols(aliases[:], loaded_packages[:])
@@ -964,6 +969,9 @@ load_root_file_forms :: proc(
             if direct_imports != nil { imports.index.direct_imports = direct_imports^ }
             imports.loaded = result
         }
+    }
+    when EXPERIMENTAL_EXTENSIONS {
+        record_collection_scope(generated, all_forms[:], locals[:], aliases[:])
     }
     if imports != nil {
         imports.explicit = aliases[first_source_alias:explicit_end]
@@ -1017,8 +1025,8 @@ load_root_file_forms :: proc(
     return result, Compile_Error{}, true
 }
 
-load_root_source_forms :: proc(forms: []CST_Top_Form) -> (Loaded_Forms, Compile_Error, bool) {
-    core_exports_cache := Core_Exports_Cache{}
+load_root_source_forms :: proc(forms: []CST_Top_Form, generated: ^Generated_Collections = nil, eval: ^CST_Form = nil) -> (Loaded_Forms, Compile_Error, bool) {
+    core_exports_cache := Core_Exports_Cache{generated = generated}
     defer core_exports_cache_delete(&core_exports_cache)
     aliases: [dynamic]Alias_Prefix
     import_keys: [dynamic]string
@@ -1076,10 +1084,13 @@ load_root_source_forms :: proc(forms: []CST_Top_Form) -> (Loaded_Forms, Compile_
     }
 
     when EXPERIMENTAL_EXTENSIONS {
-        if err, ok := append_core_collections(".", forms, locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result); !ok {
+        eval_uses_collections := eval != nil && (core_collection_call(eval^) || has_macro_definition(forms) || has_macro_definition(result.decls[:]))
+        if err, ok := append_core_collections(".", forms, locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result, eval_uses_collections); !ok {
             return result, err, false
         }
         collect_referred_protocols(aliases[:], loaded_packages[:])
+        record_collection_scope(generated, forms, locals[:], aliases[:])
+        if eval != nil { result.eval_aliases = aliases[:] }
     }
     for top in forms {
         form := top.form

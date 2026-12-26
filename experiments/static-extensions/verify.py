@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 
+from verify_dispatch import test_dispatch
 from verify_native import compile_graph, test_native_edits
 
 HERE = Path(__file__).resolve().parent
@@ -949,8 +950,11 @@ def test_import_snapshots(compiler, work):
   (let [xs ([]int [1 2 3]) ys (invoke bump xs) :defer]
     (println (reduce + 0 xs)) (println ys)))
 """)
+    result = run(compiler, "run", main, env=env)
+    assert result.stdout.strip() == "6\n[2, 3, 4]", result.stdout
+    main.write_text(main.read_text().replace('"k.map"', '"k.missing"'))
     run(compiler, "frontend-check", main, env=env,
-        failure="source package member is private or undefined: k.map")
+        failure="source package member is private or undefined: k.missing")
     print("Import reuse, alias changes, implicit calls, damaged snapshots and full graph equivalence passed.")
 
 
@@ -1602,6 +1606,7 @@ def verify(work):
     shutil.copytree(ROOT / ops, work / ops)
     test_import_snapshots(compiler, work)
     test_native_edits(compiler, work, run)
+    test_dispatch(compiler, work, app, run)
     test_implicit_core(compiler, work, app)
     test_ledger(compiler, work, app)
     test_access(compiler, work, app)

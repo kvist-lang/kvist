@@ -767,7 +767,7 @@ macroexpand_builtin_runtime_form :: proc(form: CST_Form) -> (expanded: CST_Form,
     }
 }
 
-macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool = false, anchor_path: string = ".", prefix: ^Root_Imports = nil) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
+macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool = false, anchor_path: string = ".", prefix: ^Root_Imports = nil, generated: ^Generated_Collections = nil) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
     previous_anchor := macro_eval_set_anchor(anchor_path)
     defer macro_eval_restore_anchor(previous_anchor)
 
@@ -819,6 +819,7 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
             }
             if prefix.reused && top_idx >= prefix.start && top_idx < end { continue }
             if top_idx == end && !prefix.reused && len(macros) == macro_count &&
+               (generated == nil || len(generated.missing) == 0) &&
                macro_file_reads != nil && len(macro_file_reads^) == 0 {
                 // Generated macros change the environment of subsequent
                 // forms. File reads must run again and record their inputs.
@@ -861,6 +862,12 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
                 lookup.positions[macro_decl.name] = len(macros)-1
                 delete_cst_form(rewritten)
                 continue
+            }
+            when EXPERIMENTAL_EXTENSIONS {
+                if err, ok := resolve_generated_collections(generated, top.source_path, rewritten, macros[:]); !ok {
+                    err.source_path, err.source_file = top.source_path, top.source_file
+                    return expanded, macros, err, false
+                }
             }
             append(&expanded, CST_Top_Form{
                 form        = rewritten^,

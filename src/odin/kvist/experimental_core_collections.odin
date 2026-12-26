@@ -120,7 +120,9 @@ core_collection_bootstrap_package :: proc(anchor, dir: string) -> bool {
 // Look for a possible spelling first, then apply the same call, thread and
 // template rules to the original forms. Keep ambiguous sources conservative.
 source_may_use_core_collections :: proc(source: string, multiple_files: bool) -> bool {
-    candidate := false
+    // Even a macro that assembles the name from fragments can add
+    // a library dependency. Only actual calls load it during compilation.
+    candidate := strings.contains(source, "defmacro")
     for name in core_collection_names {
         if strings.contains(source, name) {
             candidate = true
@@ -133,7 +135,7 @@ source_may_use_core_collections :: proc(source: string, multiple_files: bool) ->
     defer runtime.default_temp_allocator_temp_end(scope)
     context.allocator = context.temp_allocator
     forms, _, ok := read_kvist_top_forms(source)
-    if !ok { return true }
+    if !ok || has_macro_definition(forms[:]) { return true }
     // Imports are shared across package files. When a sibling can define
     // an alias, treat every qualified collection call as a possible match.
     aliases: [dynamic]string
@@ -190,6 +192,11 @@ append_core_collections :: proc(
 ) -> (Compile_Error, bool) {
     names, needed := core_collection_referrals(forms, locals, aliases[:], eval_uses_collections)
     defer delete(names)
+    if cache != nil && cache.generated != nil {
+        for top in forms {
+            if cache.generated.missing[top.source_path] { needed = true; break }
+        }
+    }
     if !needed { return {}, true }
     dir, err, ok := resolve_kvist_source_import_path(anchor, "kvist:coll")
     if !ok { return err, false }
