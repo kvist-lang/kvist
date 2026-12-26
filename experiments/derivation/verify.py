@@ -81,6 +81,49 @@ def check_tools(cli, source):
     print("lookup and xref point to the declared name. macroexpand uses the caller's imported type.")
 
 
+def check_rejection(cli, work, source, model):
+    problem = "to-data cannot encode field name"
+    request = "(derive codec.to-data m.User user-to-data)"
+    line = source.read_text().splitlines().index(request) + 1
+    declaration = model.read_text().splitlines()[1]
+    field = "name: []string"
+    column = declaration.index(field) + 1
+    result = run(cli, "frontend-check", source, error=problem)
+    for expected in (f"main.kvist:{line}:1: while expanding macro codec.to-data",
+                     f"model.kvist:2:{column}: note: field declared here",
+                     f"  {declaration}\n  {' ' * (column - 1)}^"):
+        if expected not in result.stderr:
+            raise RuntimeError(result.stderr)
+
+    context = work / "diagnostics/main.kvist"
+    context.parent.mkdir()
+    context.write_text('(package main)\n(import codec "../codec")\n(import m "../model")\n')
+    batch = "(defstruct Article [codes: []int])\n(derive codec.to-data Article convert)"
+    requests = {"import": request, "batch": batch, "store": "(defstruct Draft [codes: []int])",
+                "retained": "(derive codec.to-data Draft convert)"}
+    stdin = "".join(json.dumps(dict(id=key, op="eval", source=text, source_path="draft.kvist",
+                                   line=20, column=3)) + "\n" for key, text in requests.items())
+    result = run(cli, "repl", context, "--protocol", "jsonl", stdin=stdin)
+    events = [json.loads(raw) for raw in result.stdout.splitlines()]
+    diagnostics = {e["id"]: e["diagnostics"] for e in events if e["kind"] == "diagnostics"}
+    for key, origin, row, col, end, request_line, request_col in [
+        ("import", str(model.resolve()), 2, column, column + len(field), 20, 3),
+        ("batch", "draft.kvist", 20, 23, 35, 21, 1),
+        ("retained", "<session>", 1, 19, 31, 20, 3),
+    ]:
+        primary, note = diagnostics[key]
+        if (primary["severity"], primary["source_path"], primary["line"], primary["column"]) != (
+                "error", "draft.kvist", request_line, request_col):
+            raise RuntimeError(primary)
+        path = note["source_path"]
+        if key == "import":
+            path = str(Path(path).resolve())
+        if (note["severity"], path, note["line"], note["column"], note["end_line"],
+                note["end_column"]) != ("note", origin, row, col, row, end):
+            raise RuntimeError(note)
+    print("CLI and REPL errors identify both the request and the field in the model, editor or session.")
+
+
 def check_edits(cli, work):
     source = work / "app/main.kvist"
     model = work / "model/model.kvist"
@@ -119,16 +162,13 @@ def check_edits(cli, work):
             run(cli, "macroexpand", imports, "(derive codec.to-data m__User convert)",
                 error="derive requires a visible defstruct or defenum")
         elif expected is None:
-            result = run(cli, "frontend-check", source, error="to-data cannot encode field name")
-            line = source.read_text().splitlines().index("(derive codec.to-data m.User user-to-data)") + 1
-            if f"main.kvist:{line}:1" not in result.stderr:
-                raise RuntimeError(result.stderr)
+            check_rejection(cli, work, source, model)
         else:
             verify("miss", expected)
             verify("hit", expected)
         path.write_bytes(before)
         verify("hit", original)
-    print("Imported field, enum and library edits invalidate warm results. An unsupported field points to derive.")
+    print("Imported field, enum and library edits invalidate warm results.")
 
 
 def check_repl(cli, work, from_file=False):
@@ -138,6 +178,8 @@ def check_repl(cli, work, from_file=False):
         ("define", "(defstruct Draft [id: i64])"),
         ("derive", "(derive codec.to-data Draft draft-to-data)"),
         ("before", "(count (draft-to-data (Draft 8)))"),
+        ("invalid", "(defstruct Draft [id: []int])"),
+        ("recover", "(count (draft-to-data (Draft 8)))"),
         ("redefine", "(defstruct Draft [id: i64, active?: bool])"),
         ("after", "(count (draft-to-data (Draft 8 true)))"),
     ]
@@ -150,9 +192,25 @@ def check_repl(cli, work, from_file=False):
     for key, _ in requests:
         responses = [event for event in events if event["id"] == key]
         completed = [event for event in responses if event["kind"] == "complete"]
+        if key == "invalid":
+            if len(completed) != 1 or completed[0]["success"]:
+                raise RuntimeError(f"Expected rejection after a bad edit: {completed}")
+            primary, note = next(event["diagnostics"] for event in responses if event["kind"] == "diagnostics")
+            if (primary["line"], primary["column"]) != (4 if from_file else 3, 1):
+                raise RuntimeError(primary)
+            if "(derive codec.to-data Draft draft-to-data)" not in completed[0]["message"]:
+                raise RuntimeError(completed[0]["message"])
+            if from_file:
+                if Path(primary["source_path"]).resolve() != context.resolve():
+                    raise RuntimeError(primary)
+            elif primary["source_path"] != "<session>":
+                raise RuntimeError(primary)
+            if (note["line"], note["column"]) != (1, 19) or note.get("source_path"):
+                raise RuntimeError(note)
+            continue
         if len(completed) != 1 or not completed[0]["success"]:
             raise RuntimeError(f"Failed REPL request {key}: {completed}\n{result.stderr}")
-        expected = {"before": "1", "after": "2"}.get(key)
+        expected = {"before": "1", "recover": "1", "after": "2"}.get(key)
         output = "".join(event["text"] for event in responses if event["kind"] == "output")
         if expected and output.strip() != expected:
             raise RuntimeError(f"Expected {key} = {expected}, got {output!r}")
