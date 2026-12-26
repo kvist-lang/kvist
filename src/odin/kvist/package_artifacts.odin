@@ -108,12 +108,17 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
                 hash = package_artifact_hash_text(
                     hash,
                     fmt.tprintf(
-                        "%t:%t:%t",
+                        "%t:%t:%t:%t",
                         field.is_using,
                         field.owns_string,
                         field.owns_dynamic_array,
+                        field.has_default,
                     ),
                 )
+                // Constructors and decoders embed omitted field values in the caller.
+                if field.has_default {
+                    hash = package_artifact_hash_cst(hash, field.default_value)
+                }
             }
         case .Enum:
             hash = package_artifact_hash_text(hash, decl.enum_decl.name)
