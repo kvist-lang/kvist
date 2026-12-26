@@ -1,0 +1,36 @@
+(package vev-tests)
+
+(import t "kvist:test")
+(import vev "../vev")
+
+;; The first value of each row is a user id. The second is a label.
+;; The returned value slice belongs to the Query-Input until explicit cleanup.
+(t.deftest relation-ids-survive-source-cleanup
+  (let [input (vev.query-input-data-owned (Data [[101 "Ada"] [202 "Grace"] [303 "Katherine"]]))]
+    (defer (vev.delete-owned-query-input input))
+    (t.is input.owns-values)
+    (t.is (= input.width 2))
+    (t.is (= 6 (count input.values)))
+    (let [width input.width
+          ids (keep-indexed
+                (fn [i: int, value: vev.Value] -> [id: i64, include: bool]
+                  (return value.int-value (= 0 (% i width))))
+                input.values) :defer]
+      (t.is (= 3 (count ids)))
+      (t.is (= 101 ids[0]))
+      (t.is (= 303 ids[2]))
+      (t.is (= 606 (reduce + (i64 0) ids)))
+      (t.is (= "Grace" input.values[3].text)))))
+
+(t.deftest select-nested-pull-fields
+  (let [prepared (vev.prepare-pull-pattern-text "[:name {:friend [:name]} :age]")]
+    (defer (vev.delete-prepared-pull-pattern-shallow prepared))
+    (t.is prepared.ok prepared.error)
+    (let [fields (map .a prepared.pattern) :defer
+          [nested found] (find (fn [spec: vev.Pull-Spec] -> bool
+                                 (not (empty? spec.pattern))) prepared.pattern)]
+      (t.is (= 3 (count fields)))
+      (t.is (= ":age" fields[2]))
+      (t.is found)
+      (t.is (= nested.a fields[1]))
+      (t.is (= ":name" nested.pattern[0].a)))))

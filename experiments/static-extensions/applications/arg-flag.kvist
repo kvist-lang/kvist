@@ -1,0 +1,3 @@
+(defn arg-flag? [args: []string, name: string] -> bool
+  (let [[_ found] (find (fn [arg: string] -> bool (= arg name)) args)]
+    found))
