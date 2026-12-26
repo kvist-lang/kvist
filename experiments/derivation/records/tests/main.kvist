@@ -1,0 +1,86 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import edn "kvist:edn")
+(import codec "../codec")
+
+(defstruct Address [city: string, postal-code: i64])
+(defenum Access [Owner Read-Only])
+(defstruct User [user-id: i64, home: Address, role: Access, active?: bool :default true, extra: Data])
+
+(derive codec.child-encoder Address encode-Address)
+(derive codec.enum-encoder Access encode-Access)
+(derive codec.encoder User encode-user)
+(derive codec.decoder User decode-user)
+
+(t.deftest round-trip
+  (let [input (User 7 (Address "Ås" 1430) .Read-Only false '{:notes ["å"]})
+        message (encode-user input)
+        text (edn.pr-str message) :defer
+        [result error ok] (decode-user (edn.read text))]
+    (t.is (data.equal? message '{:id 7 :address {:city "Ås" :postal-code 1430}
+                                 :role :read-only :active false :extra {:notes ["å"]}}))
+    (t.is ok)
+    (t.is (= result.home.city "Ås"))
+    (t.is (data.equal? (encode-user result) message))))
+
+(defn owned-user [] -> User
+  (let [message (edn.read "{:id 11 :address {:city \"Oslo\" :postal-code 466} :role :owner :extra {:active? [1 2]}}")
+        [user failure ok] (decode-user message)]
+    (assert ok)
+    user))
+
+(t.deftest defaults-and-open-data
+  (let [user (owned-user)
+        message (encode-user user)]
+    (t.is (= user.home.city "Oslo"))
+    (t.is (= user.role .Owner))
+    (t.is user.active?)
+    (t.is (data.equal? user.extra '{:active? [1 2]}))
+    (t.is (data.equal? (get message :active) 'true))
+    (t.is (data.equal? (get message :role) ':owner))
+    (t.is (data.equal? (data.keys message) '[:id :address :role :active :extra]))))
+
+(defn issue [source: string] -> data.Decode-Error
+  (let [message (edn.read source)
+        [user error ok] (decode-user message)]
+    (assert (not ok))
+    error))
+
+(defn diagnostic [source: string] -> string
+  (let [failure (issue source)]
+    (data.format-decode-error failure)))
+
+(t.deftest invalid-inputs
+  (let [container (diagnostic "[]") :defer
+        missing (diagnostic "{}") :defer
+        wrong-type (diagnostic "{:id 1 :address {:city true}}") :defer
+        null-flag (diagnostic "{:id 1 :address {:city \"Oslo\" :postal-code 1} :role :owner :active nil}") :defer
+        enum-keyword (diagnostic "{:id 1 :address {:city \"Oslo\" :postal-code 1} :role :guest}") :defer]
+    (t.is (= container "at []: expected :map, got :vector"))
+    (t.is (= missing "at [:id]: expected :int, got :nil"))
+    (t.is (= wrong-type "at [:address :city]: expected :string, got :bool"))
+    (t.is (= null-flag "at [:active]: expected :bool, got :nil"))
+    (t.is (= enum-keyword "at [:role]: expected keyword for Access, got :guest"))))
+
+(t.deftest unknown-keys
+  (let [alias (diagnostic "{:id 1 :user-id 1}") :defer
+        text-key (diagnostic "{\"id\" 1}") :defer
+        nested (diagnostic "{:id 1 :address {:typo 3}}") :defer]
+    (t.is (= alias "at [:user-id]: unknown field :user-id"))
+    (t.is (= text-key "at [\"id\"]: unknown field \"id\""))
+    (t.is (= nested "at [:address :typo]: unknown field :typo"))))
+
+(t.deftest error-owns-its-key
+  (let [problem (issue "{[:unexpected 42] true}")
+        message (data.format-decode-error problem) :defer]
+    (t.is problem.unknown-key?)
+    (t.is (data.equal? problem.path '[[:unexpected 42]]))
+    (t.is (data.equal? problem.actual-value '[:unexpected 42]))
+    (t.is (= message "at [[:unexpected 42]]: unknown field [:unexpected 42]"))))
+
+(t.deftest key-policy-agrees-with-runtime
+  (t.is (= (codec.wire-key "user-id") "id"))
+  (t.is (= (codec.wire-key "home") "address"))
+  (t.is (= (codec.wire-key "active?") "active"))
+  (t.is (= (codec.wire-key "extra") "extra")))
