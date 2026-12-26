@@ -638,6 +638,21 @@
     (t.is (not ok))
     (t.is (= message "at [:users]: expected :vector, got :nil"))))
 
+(defmacro escaped-label [] (str "a\x1b" "b\u00f8\U0001f603"))
+
+(t.deftest string-literal-bytes
+  (let [escape: [3]byte [97 27 98]
+        controls: [8]byte [7 8 27 12 10 13 9 11]
+        octets: [5]byte [0 120 255 255 52]
+        label: [9]byte [97 27 98 195 184 240 159 152 131]
+        doc: Data {:label "a\x1bb"}]
+    (t.is (= (string escape[:]) "a\x1bb"))
+    (t.is (= (string escape[:]) (data.string (:label doc))))
+    (t.is (= (string controls[:]) "\a\b\e\f\n\r\t\v"))
+    (t.is (= (string octets[:]) "\000x\377\xFF4"))
+    (t.is (= (string label[:]) (escaped-label)))
+    (t.is (= (string label[:]) "a\ebø😃"))))
+
 (t.deftest edn-integer-bounds
   (for [text ([]string ["9223372036854775807" "-9223372036854775808"])]
     (let [value (edn.read text)

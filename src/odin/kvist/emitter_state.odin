@@ -966,28 +966,8 @@ surround_with_braces :: proc(prefix, inner: string) -> string {
 }
 
 odin_quote_string_value :: proc(text: string) -> string {
-    builder := strings.builder_make()
-    defer strings.builder_destroy(&builder)
-    strings.write_byte(&builder, '"')
-    for i := 0; i < len(text); i += 1 {
-        ch := text[i]
-        switch ch {
-        case '\\':
-            strings.write_string(&builder, "\\\\")
-        case '"':
-            strings.write_string(&builder, "\\\"")
-        case '\n':
-            strings.write_string(&builder, "\\n")
-        case '\r':
-            strings.write_string(&builder, "\\r")
-        case '\t':
-            strings.write_string(&builder, "\\t")
-        case:
-            strings.write_byte(&builder, ch)
-        }
-    }
-    strings.write_byte(&builder, '"')
-    return strings.clone(strings.to_string(builder))
+    // %q escapes control bytes and invalid UTF-8 without altering their value.
+    return fmt.aprintf("%q", text)
 }
 
 emit_string_literal_text :: proc(form: CST_Form) -> string {

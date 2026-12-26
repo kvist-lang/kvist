@@ -48,6 +48,77 @@ compile_multiline_string_literal :: proc(t: ^testing.T) {
 }
 
 @(test)
+reader_decodes_byte_and_unicode_escapes :: proc(t: ^testing.T) {
+    cases := [?]struct { source, expected: string }{
+        {`"a\x1bb"`, "a\x1bb"},
+        {`"\000x\3774\xfF"`, "\x00x\xff4\xff"},
+        {`"\u00ff\U0001f603"`, "ÿ😃"},
+        {`"\a\b\e\f\n\r\t\v\'\"\\"`, "\a\b\x1b\f\n\r\t\v'\"\\"},
+        {`"ø\u00f8
+\x41"`, "øø\nA"},
+        {`"C:\\tmp\\x1b"`, `C:\tmp\x1b`},
+    }
+    for c in cases {
+        value, owned, ok := kvist.unquote_odin_string(c.source)
+        defer if owned { delete(value) }
+        testing.expect(t, ok, c.source)
+        testing.expect_value(t, value, c.expected)
+        quoted := kvist.odin_quote_string_value(value)
+        defer delete(quoted)
+        decoded := kvist.unquote_string(quoted)
+        defer delete(decoded)
+        testing.expect_value(t, decoded, c.expected)
+    }
+}
+
+@(test)
+reader_roundtrips_arbitrary_bytes_through_odin_quoting :: proc(t: ^testing.T) {
+    bytes: [256]byte
+    for &b, i in bytes { b = byte(i) }
+    quoted := kvist.odin_quote_string_value(string(bytes[:]))
+    defer delete(quoted)
+    decoded := kvist.unquote_string(quoted)
+    defer delete(decoded)
+    testing.expect_value(t, decoded, string(bytes[:]))
+}
+
+@(test)
+reader_rejects_invalid_string_escapes_at_the_backslash :: proc(t: ^testing.T) {
+    invalid := [?]string{`\q`, `\x`, `\x1`, `\xzz`, `\07`, `\128`, `\400`, `\u123`, `\uD800`, `\U00110000`, `\UFFFFFFFF`}
+    for escape in invalid {
+        source := fmt.aprintf(`(package main)
+(def label: string "abc%s")`, escape)
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        testing.expect_value(t, ok, false)
+        if !ok {
+            defer delete(err.message)
+            testing.expect_value(t, err.message, "invalid string escape")
+            testing.expect_value(t, err.span.start, strings.index(source, "\\"))
+            testing.expect(t, err.span.end <= err.span.start + len(escape))
+        }
+    }
+}
+
+@(test)
+string_escapes_preserve_regex_and_embedded_odin :: proc(t: ^testing.T) {
+    source := `(package main)
+(odin "raw :: proc() -> string { return \"\\x1b\" }")
+(defn pattern [] -> string #"\d+\x1b")`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer delete(err.message)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    testing.expect(t, strings.contains(output, `return "\x1b"`))
+    testing.expect(t, strings.contains(output, `return "\\d+\\x1b"`))
+}
+
+@(test)
 reader_supports_hash_underscore_and_comment_form :: proc(t: ^testing.T) {
     source := `(package main)
 #_(defstruct Ignored [
