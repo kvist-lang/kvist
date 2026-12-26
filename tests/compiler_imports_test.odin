@@ -3551,3 +3551,55 @@ empty :: proc() {{}}
         testing.expect(t, visible && len(changed) == 1 && changed[0] == "bool")
     }
 }
+
+@(test)
+imported_odin_field_tags_are_separate_from_types :: proc(t: ^testing.T) {
+    body := "start_text: string `json:\"start,omitempty\" path:\"https://example/}\"`, end_text: string `json:\"end\"`,\r\n" +
+            "x, y: int, /* } */ rows: [dynamic]Row `json:\"rows\"`,\n" +
+            "callback: proc \"c\" (a: int, b: int) -> int, // commas inside a procedure type\n" +
+            "last: bool `json:\"last\"` } Next :: struct { unrelated: i64 }"
+    fields := kvist.odin_struct_fields_from_body("foreign", body)
+    defer kvist.delete_struct_field_slice(&fields)
+    names := [?]string{"start_text", "end_text", "x", "y", "rows", "callback", "last"}
+    types := [?]string{"string", "string", "int", "int", "[dynamic]foreign.Row", "proc \"c\" (a: int, b: int) -> int", "bool"}
+    testing.expect_value(t, len(fields), len(names))
+    if len(fields) != len(names) { return }
+    for field, i in fields {
+        testing.expect_value(t, field.name, names[i])
+        testing.expect_value(t, field.ty, types[i])
+    }
+}
+
+@(test)
+compile_imported_odin_tagged_field_in_conditional :: proc(t: ^testing.T) {
+    dir, dir_err := os.make_directory_temp("", "kvist-odin-tags-*", context.allocator)
+    testing.expect(t, dir_err == nil)
+    if dir_err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    support := fmt.tprintf("%s/calendar", dir)
+    testing.expect(t, os.make_directory_all(support) == nil)
+    odin_source := "package calendar\nChange :: struct { start_text: string `json:\"start\"`, day: int `json:\"day\"` }\n"
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/change.odin", support), odin_source) == nil)
+    main := fmt.tprintf("%s/main.kvist", dir)
+    source := `(package main)
+(import calendar "calendar")
+(import strings "core:strings")
+(defn choose [patch: string, original: calendar.Change] -> string
+  (strings.clone (if (> (count patch) 0) patch original.start-text)))`
+    invalid, _ := strings.replace_all(source, "start-text", "day")
+    defer delete(invalid)
+    for input, i in ([]string{source, invalid}) {
+        valid := i == 0
+        testing.expect(t, os.write_entire_file_from_string(main, input) == nil)
+        output, err, ok := kvist.compile_path(main)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, ok == valid, err.message)
+        if valid {
+            testing.expect(t, strings.contains(output, "original.start_text"))
+        } else {
+            testing.expect_value(t, err.message, "if expression branches have different obvious types: string and int")
+        }
+    }
+}
