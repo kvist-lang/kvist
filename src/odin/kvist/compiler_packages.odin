@@ -28,9 +28,9 @@ package_file_slice_delete :: proc(files: []Package_File) {
     delete(files)
 }
 
-read_package_files :: proc(dir: string) -> ([]Package_File, Compile_Error, bool) {
+read_package_files :: proc(dir: string, cache: ^Core_Exports_Cache = nil) -> ([]Package_File, Compile_Error, bool) {
     if strings.has_suffix(dir, ".kvist") {
-        return read_root_package_files(dir)
+        return read_root_package_files(dir, cache)
     }
 
     entries, err := os.read_directory_by_path(dir, -1, context.allocator)
@@ -617,7 +617,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
     append(visiting, dir)
     defer resize(visiting, len(visiting)-1)
 
-    files, err_files, ok_files := read_package_files(dir)
+    files, err_files, ok_files := read_package_files(dir, core_exports_cache)
     if !ok_files {
         return Loaded_Forms{}, err_files, false
     }
@@ -819,7 +819,7 @@ load_root_file_forms :: proc(
 ) -> (Loaded_Forms, Compile_Error, bool) {
     core_exports_cache := Core_Exports_Cache{generated = generated, imports = imports}
     defer core_exports_cache_delete(&core_exports_cache)
-    files, err_files, ok_files := read_root_package_files(path)
+    files, err_files, ok_files := read_root_package_files(path, &core_exports_cache)
     if !ok_files {
         return Loaded_Forms{}, err_files, false
     }

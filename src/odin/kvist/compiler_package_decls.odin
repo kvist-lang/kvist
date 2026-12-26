@@ -116,6 +116,9 @@ Core_Exports_Cache :: struct {
     generated: ^Generated_Collections,
     imports: ^Root_Imports,
     entries: map[string][dynamic]string,
+    // A directory may contain dozens of separately imported packages.
+    // Only cache the header hint. Always parse matching files in full.
+    sibling_packages: map[string]string,
 }
 
 core_exports_cache_delete :: proc(cache: ^Core_Exports_Cache) {
@@ -125,6 +128,11 @@ core_exports_cache_delete :: proc(cache: ^Core_Exports_Cache) {
         delete_string_slice(&owned)
     }
     delete(cache.entries)
+    for path, name in cache.sibling_packages {
+        delete(path)
+        delete(name)
+    }
+    delete(cache.sibling_packages)
     cache^ = {}
 }
 
@@ -505,7 +513,7 @@ source_package_name_hint :: proc(source: string) -> (name: string, ok: bool) {
     return "", false
 }
 
-read_root_package_files :: proc(path: string) -> ([]Package_File, Compile_Error, bool) {
+read_root_package_files :: proc(path: string, cache: ^Core_Exports_Cache = nil) -> ([]Package_File, Compile_Error, bool) {
     data, read_err := os.read_entire_file_from_path(path, context.allocator)
     if read_err != nil {
         return nil, Compile_Error{message = fmt.tprintf("could not read file: %s", path)}, false
@@ -554,13 +562,25 @@ read_root_package_files :: proc(path: string) -> ([]Package_File, Compile_Error,
         if join_err != nil {
             return nil, Compile_Error{message = fmt.tprintf("could not read package directory: %s", dir)}, false
         }
+        if cache != nil {
+            if hint, found := cache.sibling_packages[file_path]; found && hint != package_name {
+                delete(file_path)
+                continue
+            }
+        }
         data, read_entry_err := os.read_entire_file_from_path(file_path, context.allocator)
         if read_entry_err != nil {
             return nil, Compile_Error{message = fmt.tprintf("could not read file: %s", file_path)}, false
         }
         file_source := string(data)
         file_package_hint, ok_package_hint := source_package_name_hint(file_source)
+        if cache != nil && file_path not_in cache.sibling_packages {
+            if cache.sibling_packages == nil { cache.sibling_packages = make(map[string]string) }
+            cache.sibling_packages[strings.clone(file_path)] = strings.clone(file_package_hint)
+        }
         if !ok_package_hint || file_package_hint != package_name {
+            delete(data)
+            delete(file_path)
             continue
         }
         file_forms, err_file_forms, ok_file_forms := read_kvist_top_forms(file_source, file_path)

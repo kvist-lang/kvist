@@ -3652,3 +3652,31 @@ source_dependency_siblings_keep_links_and_transitive_imports :: proc(t: ^testing
     }
     testing.expect(t, found)
 }
+
+@(test)
+sibling_package_hints_are_local_to_one_compilation :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-sibling-hints-*", context.allocator)
+    testing.expect(t, err == nil)
+    if err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    main := fmt.tprintf("%s/main.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(main, `(package main)
+(import x "first.kvist")
+(import y "second.kvist")
+(defn main [] (println (x.value) (y.value)))`) == nil)
+    first := fmt.tprintf("%s/first.kvist", dir)
+    second := fmt.tprintf("%s/second.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(first, "(package first) (defn value [] -> int 313)") == nil)
+    for name, i in ([]string{"second", "renamed"}) {
+        body := fmt.tprintf(";; (package first)\n(package %s) (defn value [] -> int %d)", name, 821+i)
+        testing.expect(t, os.write_entire_file_from_string(second, body) == nil)
+        output, failure, ok := kvist.compile_path(main)
+        defer kvist.compile_error_delete(&failure)
+        testing.expect(t, ok, failure.message)
+        if !ok { return }
+        defer delete(output)
+        testing.expect(t, strings.contains(output, "return 313"))
+        testing.expect(t, strings.contains(output, fmt.tprintf("return %d", 821+i)))
+    }
+}
