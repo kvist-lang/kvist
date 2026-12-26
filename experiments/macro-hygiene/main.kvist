@@ -1,0 +1,20 @@
+(package tests)
+(import t "kvist:test")
+(import lib "support")
+
+(defn- helper [n: int] -> int (+ 100 n))
+(defmacro- prepare [n] `0)
+(defmacro- twice [n] `(helper ~n))
+(defstruct Row [amount: int])
+
+(defn sum [value: int] -> int
+  (+ (lib.plus-helper value (helper value))
+     (lib.plus-helper 2 value)))
+
+(t.deftest separate-scopes
+  (t.is (= 125 (sum 1)))
+  (t.is (= 6 (lib.triple 2)))
+  (t.is (= 42 (lib.amount-of (Row 42)))))
+
+(t.deftest intentional-binding
+  (t.is (= 42 (lib.with-binding value 40 (+ value 2)))))
