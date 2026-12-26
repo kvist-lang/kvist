@@ -657,6 +657,12 @@ symbols_source :: proc(
                 symbols_write_record_doc(&builder, "union", name, source, form.items[1].span, detail, "", doc_lines[:])
                 symbols_write_union_variants(&builder, source, name, form.items[variant_index])
             }
+        case "derive":
+            if EXPERIMENTAL_DERIVATION && derivation_shape(form) {
+                target := form.items[3]
+                detail := fmt.tprintf("derived by %s for %s", form.items[1].text, form.items[2].text)
+                symbols_write_record_doc(&builder, "proc", target.text, source, target.span, detail, "", top.doc_lines[:])
+            }
         case "defn", "defn-":
             if len(form.items) >= 2 && form.items[1].kind == .Symbol {
                 doc_lines := top.doc_lines

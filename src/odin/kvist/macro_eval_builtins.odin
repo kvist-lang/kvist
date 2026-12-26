@@ -180,6 +180,16 @@ macro_eval_construct_builtin :: proc(form: CST_Form, macros: []User_Macro, bindi
     return Macro_Value{}, Compile_Error{message = "unknown macro builtin", span = form.span}, false
 }
 
+// Top-level macro arguments arrive as syntax. Index literals supplied
+// by a caller must work just like integer values computed by the macro.
+macro_index_value :: proc(value: Macro_Value) -> (int, bool) {
+    if value.kind == .Int { return value.int_value, true }
+    if value.kind == .Form && value.form.kind == .Number {
+        return repl_plan_parse_int(value.form.text)
+    }
+    return 0, false
+}
+
 macro_eval_access_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (Macro_Value, Compile_Error, bool) {
     head := form.items[0]
     switch head.text {
@@ -245,15 +255,17 @@ macro_eval_access_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings
             macro_value_delete_backing(&seq_value)
             return Macro_Value{}, err_index, false
         }
-        if index_value.kind != .Int {
+        defer macro_value_delete_backing(&index_value)
+        index, index_ok := macro_index_value(index_value)
+        if !index_ok {
             macro_value_delete_backing(&seq_value)
             return Macro_Value{}, Compile_Error{message = "nth index must be an integer", span = index_form.span}, false
         }
-        if index_value.int_value < 0 || index_value.int_value >= len(forms) {
+        if index < 0 || index >= len(forms) {
             macro_value_delete_backing(&seq_value)
             return macro_nil_value(), Compile_Error{}, true
         }
-        result := macro_owned_form_value(clone_cst_form(forms[index_value.int_value]))
+        result := macro_owned_form_value(clone_cst_form(forms[index]))
         macro_value_delete_backing(&seq_value)
         return result, Compile_Error{}, true
     case "count":
@@ -293,7 +305,9 @@ macro_eval_access_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings
             macro_value_delete_backing(&seq_value)
             return Macro_Value{}, err_start, false
         }
-        if start_value.kind != .Int {
+        defer macro_value_delete_backing(&start_value)
+        start, start_ok := macro_index_value(start_value)
+        if !start_ok {
             macro_value_delete_backing(&seq_value)
             return Macro_Value{}, Compile_Error{message = "slice start must be an integer", span = form.items[2].span}, false
         }
@@ -304,14 +318,16 @@ macro_eval_access_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings
                 macro_value_delete_backing(&seq_value)
                 return Macro_Value{}, err_end, false
             }
-            if end_value.kind != .Int {
+            defer macro_value_delete_backing(&end_value)
+            stop, stop_ok := macro_index_value(end_value)
+            if !stop_ok {
                 macro_value_delete_backing(&seq_value)
                 return Macro_Value{}, Compile_Error{message = "slice end must be an integer", span = form.items[3].span}, false
             }
-            end = end_value.int_value
+            end = stop
         }
         if seq_value.kind == .String {
-            result := macro_owned_string_value(macro_slice_string(seq_value.string_value, start_value.int_value, end))
+            result := macro_owned_string_value(macro_slice_string(seq_value.string_value, start, end))
             macro_value_delete_backing(&seq_value)
             return result, Compile_Error{}, true
         }
@@ -320,7 +336,7 @@ macro_eval_access_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings
             macro_value_delete_backing(&seq_value)
             return Macro_Value{}, err_forms, false
         }
-        sliced := macro_slice_forms(forms, start_value.int_value, end)
+        sliced := macro_slice_forms(forms, start, end)
         cloned := clone_cst_form_slice(sliced)
         result := macro_owned_forms_value(cloned[:])
         delete(cloned)

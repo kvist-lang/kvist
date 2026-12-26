@@ -543,10 +543,10 @@ compile_source :: proc(source: string) -> (output: string, err: Compile_Error, o
 // The in-memory compiler and eval entry points share the same expansion
 // and collection discovery as file compilation.
 expand_root_source :: proc(
-    forms: []CST_Top_Form, eval: ^CST_Form = nil, required: map[string]bool = nil,
+    forms: []CST_Top_Form, eval: ^CST_Form = nil, required: map[string]bool = nil, anchor_path := ".",
 ) -> (normalized: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, loaded: Loaded_Forms, err: Compile_Error, ok: bool) {
     generated := Generated_Collections{missing = required}
-    loaded, err, ok = load_root_source_forms(forms, &generated, eval)
+    loaded, err, ok = load_root_source_forms(forms, &generated, eval, anchor_path)
     if !ok { return }
     if !loaded.has_package {
         loaded.has_package = true
@@ -561,11 +561,11 @@ expand_root_source :: proc(
         append(&combined, form)
     }
     expanded: [dynamic]CST_Top_Form
-    expanded, macros, err, ok = macroexpand_top_forms(combined[:], true, generated = &generated)
+    expanded, macros, err, ok = macroexpand_top_forms(combined[:], true, anchor_path, generated = &generated)
     if !ok { return }
     when CORE_COLLECTIONS {
         if required == nil && len(generated.missing) > 0 {
-            return expand_root_source(forms, eval, generated.missing)
+            return expand_root_source(forms, eval, generated.missing, anchor_path)
         }
     }
     err, ok = validate_surface_package_slash_access(expanded[:], loaded.source_aliases[:])

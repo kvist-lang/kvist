@@ -962,13 +962,39 @@ macroexpand_eval_source_with_map :: proc(source, eval_source: string, anchor_pat
     if !ok_forms {
         return result, clone_compile_error(err_forms, result_allocator), false
     }
-    _, macros, err_expand, ok_expand := macroexpand_top_forms(forms[:], true, anchor_path)
-    if !ok_expand {
-        return result, clone_compile_error(err_expand, result_allocator), false
-    }
     eval_form, err_eval, ok_eval := read_single_eval_form(eval_source)
     if !ok_eval {
         return result, clone_compile_error(err_eval, result_allocator), false
+    }
+    macros: [dynamic]User_Macro
+    needs_declarations := derivation_request(eval_form)
+    when EXPERIMENTAL_DERIVATION {
+        for top in forms {
+            if derivation_request(top.form) { needs_declarations = true; break }
+        }
+    }
+    if needs_declarations {
+        // Resolve relative imports in the supplied buffer, including
+        // retained REPL definitions. Never reread an older entry file.
+        if derivation_request(eval_form) {
+            append(&forms, CST_Top_Form{form = eval_form, source = eval_source})
+        }
+        expanded, resolved, _, failure, valid := expand_root_source(forms[:], anchor_path = anchor_path)
+        if !valid { return result, clone_compile_error(failure, result_allocator), false }
+        if derivation_request(eval_form) {
+            text := macro_form_text(expanded[len(expanded)-1].form)
+            result.output = strings.clone(fmt.tprintf("%s\n", text), result_allocator)
+            context.allocator = result_allocator
+            append(&result.source_map, Source_Map_Entry{
+                generated_start_line = 1, generated_end_line = macro_output_line_count(text), source_span = eval_form.span,
+            })
+            return result, {}, true
+        }
+        macros = resolved
+    } else {
+        _, local, failure, valid := macroexpand_top_forms(forms[:], true, anchor_path)
+        if !valid { return result, clone_compile_error(failure, result_allocator), false }
+        macros = local
     }
     previous_anchor := macro_eval_set_anchor(anchor_path)
     temp_result, err_macro, ok_macro := macroexpand_form_with_macros(eval_form, macros[:])

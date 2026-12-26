@@ -1039,7 +1039,7 @@ load_root_file_forms :: proc(
     return result, Compile_Error{}, true
 }
 
-load_root_source_forms :: proc(forms: []CST_Top_Form, generated: ^Generated_Collections = nil, eval: ^CST_Form = nil) -> (Loaded_Forms, Compile_Error, bool) {
+load_root_source_forms :: proc(forms: []CST_Top_Form, generated: ^Generated_Collections = nil, eval: ^CST_Form = nil, anchor_path := ".") -> (Loaded_Forms, Compile_Error, bool) {
     core_exports_cache := Core_Exports_Cache{generated = generated}
     defer core_exports_cache_delete(&core_exports_cache)
     aliases: [dynamic]Alias_Prefix
@@ -1052,17 +1052,17 @@ load_root_source_forms :: proc(forms: []CST_Top_Form, generated: ^Generated_Coll
     defer delete(locals)
     private_macros := collect_private_macro_decl_names(forms)
     defer delete(private_macros)
-    err_core_alias, ok_core_alias := append_core_bare_symbol_alias(&aliases, ".", &core_exports_cache)
+    err_core_alias, ok_core_alias := append_core_bare_symbol_alias(&aliases, anchor_path, &core_exports_cache)
     if !ok_core_alias {
         return result, err_core_alias, false
     }
 
     for top in forms {
-        alias, import_path, ok_import := source_import_alias_and_path(top.form)
+        alias, import_path, ok_import := source_import_alias_and_path(top.form, anchor_path)
         if !ok_import {
             continue
         }
-        resolved, err_resolve, ok_resolve := resolve_source_import_form(top, ".", import_path, &core_exports_cache)
+        resolved, err_resolve, ok_resolve := resolve_source_import_form(top, anchor_path, import_path, &core_exports_cache)
         if !ok_resolve {
             return result, err_resolve, false
         }
@@ -1098,8 +1098,8 @@ load_root_source_forms :: proc(forms: []CST_Top_Form, generated: ^Generated_Coll
     }
 
     when CORE_COLLECTIONS {
-        eval_uses_collections := eval != nil && (core_collection_call(eval^) || has_macro_definition(forms) || has_imported_collection_macro(".", result.decls[:]))
-        if err, ok := append_core_collections(".", forms, locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result, eval_uses_collections); !ok {
+        eval_uses_collections := eval != nil && (core_collection_call(eval^) || has_macro_definition(forms) || has_imported_collection_macro(anchor_path, result.decls[:]))
+        if err, ok := append_core_collections(anchor_path, forms, locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result, eval_uses_collections); !ok {
             return result, err, false
         }
         collect_referred_protocols(aliases[:], loaded_packages[:])
@@ -1114,7 +1114,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form, generated: ^Generated_Coll
             result.package_decl = top
             continue
         }
-        source_alias, source_path, is_source_import := source_import_alias_and_path(form, ".")
+        source_alias, source_path, is_source_import := source_import_alias_and_path(form, anchor_path)
         if is_source_import {
             delete(source_alias)
             delete(source_path)
