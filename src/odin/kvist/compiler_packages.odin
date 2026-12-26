@@ -311,6 +311,19 @@ source_dependency_paths :: proc(path: string) -> (paths: [dynamic]string, err: C
         delete_string_slice(&paths)
         return nil, err, false
     }
+    when EXPERIMENTAL_EXTENSIONS {
+        // The dependency scanner sees literal imports only. A cache lookup
+        // precedes name resolution, so include the implicit library and its
+        // dependencies conservatively, including for future REPL forms.
+        if dir, _, exists := resolve_kvist_source_import_path(path, "kvist:coll"); exists {
+            defer delete(dir)
+            err, ok = collect_source_dependency_paths_recursive(dir, &visited_packages, &seen_paths, &paths)
+            if !ok {
+                delete_string_slice(&paths)
+                return nil, err, false
+            }
+        }
+    }
     sorted := sorted_unique_texts(paths[:])
     delete(paths)
     return sorted, Compile_Error{}, true
@@ -435,7 +448,6 @@ validate_package_conflicts :: proc(files: []Package_File) -> (Compile_Error, boo
 }
 
 Loaded_Source_Package :: struct {
-    operations: [dynamic]string,
     protocols: [dynamic]string,
     dir: string,
     prefix: string,
@@ -446,7 +458,6 @@ Loaded_Source_Package :: struct {
 
 loaded_source_package_slice_delete :: proc(packages: ^[dynamic]Loaded_Source_Package) {
     for idx in 0 ..< len(packages^) {
-        delete_string_slice(&packages^[idx].operations)
         delete_string_slice(&packages^[idx].protocols)
         delete(packages^[idx].dir)
         delete(packages^[idx].prefix)
@@ -577,7 +588,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
             if !ok_import {
                 continue
             }
-            resolved, err_resolve, ok_resolve := resolve_source_import_path(file.path, import_path)
+            resolved, err_resolve, ok_resolve := resolve_source_import_form(top, file.path, import_path)
             if !ok_resolve {
                 delete(alias)
                 delete(import_path)
@@ -608,6 +619,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
                 raw_prefix = odin_package_import_alias(imported_prefix),
                 exports = nested_exports,
                 raw_exports = nested_raw_exports,
+                core_import = import_path == "kvist:core",
                 refer_names = source_import_refer_names(top.form),
                 allow_unqualified_exports = source_import_form_has_refer(top.form),
             })
@@ -626,7 +638,12 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
         }
     }
 
-    when EXPERIMENTAL_EXTENSIONS { prefer_referred_operations(aliases[:], loaded_packages[:]) }
+    when EXPERIMENTAL_EXTENSIONS {
+        if err, ok := append_core_collections(dir, all_forms[:], locals[:], &aliases, loaded_packages, visiting, import_keys, core_exports_cache, &result); !ok {
+            return result, err, false
+        }
+        collect_referred_protocols(aliases[:], loaded_packages[:])
+    }
     for file in files {
         for top in file.forms {
             form := top.form
@@ -656,21 +673,17 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
         }
     }
 
-    operations, protocols: [dynamic]string
+    protocols: [dynamic]string
     when EXPERIMENTAL_EXTENSIONS {
         for top in all_forms {
             form := top.form
             if decl_head_name(form) != "def" || len(form.items) < 3 { continue }
-            switch decl_head_name(form.items[len(form.items)-1]) {
-            case "experimental-operation":
-                append(&operations, strings.clone(form.items[1].text))
-            case "experimental-protocol":
+            if decl_head_name(form.items[len(form.items)-1]) == "experimental-protocol" {
                 append(&protocols, strings.clone(form.items[1].text))
             }
         }
     }
     append(loaded_packages, Loaded_Source_Package{
-        operations = operations,
         protocols = protocols,
         dir = strings.clone(dir),
         prefix = strings.clone(canonical_prefix),
@@ -686,6 +699,7 @@ load_root_file_forms :: proc(
     extra_imports: []CST_Top_Form = nil,
     direct_imports: ^[dynamic]string = nil,
     eval_aliases: ^[]Alias_Prefix = nil,
+    eval_uses_collections := false,
 ) -> (Loaded_Forms, Compile_Error, bool) {
     core_exports_cache := Core_Exports_Cache{}
     defer core_exports_cache_delete(&core_exports_cache)
@@ -737,12 +751,15 @@ load_root_file_forms :: proc(
 
     first_source_alias := len(aliases)
     for file in files {
+        // The entry package opts into its own registrations. Use exactly
+        // the selected files, since one folder may hold several packages.
+        if direct_imports != nil { append(direct_imports, file.path) }
         for top in file.forms {
             alias, import_path, ok_import := source_import_alias_and_path(top.form, file.path)
             if !ok_import {
                 continue
             }
-            resolved, err_resolve, ok_resolve := resolve_source_import_path(file.path, import_path)
+            resolved, err_resolve, ok_resolve := resolve_source_import_form(top, file.path, import_path)
             if !ok_resolve {
                 return result, err_resolve, false
             }
@@ -764,6 +781,7 @@ load_root_file_forms :: proc(
                 raw_prefix = odin_package_import_alias(imported_prefix),
                 exports = nested_exports,
                 raw_exports = nested_raw_exports,
+                core_import = import_path == "kvist:core",
                 refer_names = source_import_refer_names(top.form),
                 allow_unqualified_exports = source_import_form_has_refer(top.form),
             })
@@ -784,7 +802,7 @@ load_root_file_forms :: proc(
         if !ok_import {
             continue
         }
-        resolved, err_resolve, ok_resolve := resolve_source_import_path(path, import_path)
+        resolved, err_resolve, ok_resolve := resolve_source_import_form(top, path, import_path)
         if !ok_resolve {
             return result, err_resolve, false
         }
@@ -806,6 +824,7 @@ load_root_file_forms :: proc(
             raw_prefix = odin_package_import_alias(imported_prefix),
             exports = nested_exports,
             raw_exports = nested_raw_exports,
+            core_import = import_path == "kvist:core",
             refer_names = source_import_refer_names(top.form),
             allow_unqualified_exports = source_import_form_has_refer(top.form),
         })
@@ -821,7 +840,12 @@ load_root_file_forms :: proc(
         }
     }
 
-    when EXPERIMENTAL_EXTENSIONS { prefer_referred_operations(aliases[:], loaded_packages[:]) }
+    when EXPERIMENTAL_EXTENSIONS {
+        if err, ok := append_core_collections(path, all_forms[:], locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result, eval_uses_collections); !ok {
+            return result, err, false
+        }
+        collect_referred_protocols(aliases[:], loaded_packages[:])
+    }
     for file in files {
         for top in file.forms {
             form := top.form
@@ -893,7 +917,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form) -> (Loaded_Forms, Compile_
         if !ok_import {
             continue
         }
-        resolved, err_resolve, ok_resolve := resolve_source_import_path(".", import_path)
+        resolved, err_resolve, ok_resolve := resolve_source_import_form(top, ".", import_path)
         if !ok_resolve {
             return result, err_resolve, false
         }
@@ -914,6 +938,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form) -> (Loaded_Forms, Compile_
             raw_prefix = odin_package_import_alias(imported_prefix),
             exports = nested_exports,
             raw_exports = nested_raw_exports,
+            core_import = import_path == "kvist:core",
             refer_names = source_import_refer_names(top.form),
             allow_unqualified_exports = source_import_form_has_refer(top.form),
         })
@@ -929,7 +954,12 @@ load_root_source_forms :: proc(forms: []CST_Top_Form) -> (Loaded_Forms, Compile_
         }
     }
 
-    when EXPERIMENTAL_EXTENSIONS { prefer_referred_operations(aliases[:], loaded_packages[:]) }
+    when EXPERIMENTAL_EXTENSIONS {
+        if err, ok := append_core_collections(".", forms, locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result); !ok {
+            return result, err, false
+        }
+        collect_referred_protocols(aliases[:], loaded_packages[:])
+    }
     for top in forms {
         form := top.form
         head := decl_head_name(form)

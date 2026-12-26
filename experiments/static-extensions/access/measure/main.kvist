@@ -1,7 +1,7 @@
 (package main)
 (import mem "core:mem")
 (import arr "kvist:arr")
-(import algorithms "../algorithms")
+(import coll "kvist:coll")
 
 (defn report [label: string, size: int, stats: ^mem.Tracking-Allocator]
   (println label size stats.total-allocation-count stats.total-memory-allocated))
@@ -23,13 +23,26 @@
 
 (defn measure-slice [xs: []int]
   (measure "arr.frequencies" (arr.frequencies xs))
-  (measure "frequencies" (algorithms.frequencies xs))
+  (measure "frequencies" (coll.frequencies xs))
   (measure "arr.distinct" (arr.distinct xs))
-  (measure "distinct" (algorithms.distinct xs)))
+  (measure "distinct" (coll.distinct xs)))
+
+(defn twice [x: int] -> int (* 2 x))
+(defn even? [x: int] -> bool (= 0 (% x 2)))
+(defn numbered [i: int, x: int] -> int (+ i x))
+
+(defn measure-eager [xs: []int]
+  (measure "arr.map" (arr.map twice xs))
+  (measure "coll.map" (coll.map twice xs))
+  (measure "arr.filter" (arr.filter even? xs))
+  (measure "coll.filter" (coll.filter even? xs))
+  (measure "arr.map-indexed" (arr.map-indexed numbered xs))
+  (measure "coll.map-indexed" (coll.map-indexed numbered xs)))
 
 (defn main []
   (let [xs (arr.range 0 1024) :defer]
     (measure-slice xs[:])
     (for [i (arr.range 0 1024)]
       (set! xs[i] (% i 4)))
-    (measure-slice xs[:])))
+    (measure-slice xs[:])
+    (measure-eager xs[:])))

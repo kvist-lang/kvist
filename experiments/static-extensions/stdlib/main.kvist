@@ -1,0 +1,142 @@
+(package tests)
+(import t "kvist:test")
+(import arr "kvist:arr")
+(import data "kvist:data")
+(import "kvist:coll" :as coll :refer [count nth empty? reduce map map-indexed filter into])
+(import "kvist:protocols" :refer [extend-type])
+(import window "../rolling/window")
+(import basic "basic")
+(import combined "combined")
+
+;; An application can adapt its own types without importing itself.
+(defstruct Report [n: int])
+(extend-type Report
+  coll.Counted (count [r: Report] -> int r.n))
+
+(t.deftest local-adoption
+  (t.is (empty? (Report 0)))
+  (t.is (= 42 (count (Report 42)))))
+
+(defn head [xs: (coll.Indexed $C $T)] -> T
+  (nth xs 0))
+
+(defn final-item [xs: (coll.Access $C $T)] -> T
+  (nth xs (- (count xs) 1)))
+
+(t.deftest existing-collections
+  (let [fixed ([3]int [2 3 4])
+        xs fixed[:]
+        buffer ([dynamic]int [2 3 4]) :defer
+        values: Data [2 3 4]]
+    (t.is (= (arr.count xs) (count fixed)))
+    (t.is (= (arr.nth 0 xs) (head buffer)))
+    (t.is (= (arr.nth 2 xs) (final-item xs)))
+    (t.is (= (arr.reduce + 0 xs) (reduce + 0 xs)))
+    (t.is (= (data.count values) (count values)))
+    (t.is (= (data.nth values 2) (final-item values)))
+    (t.is (coll.empty? ([]int [])))))
+
+(t.deftest shared-window
+  (let [storage (zero [3]int)
+        xs (window.create storage[:])]
+    (t.is (empty? xs))
+    (for [x ([]int [1 2 3 4])] (window.push! (addr xs) x))
+    (t.is (= 3 (coll.count xs)))
+    (t.is (= 2 (head xs)))
+    (t.is (= 4 (final-item xs)))
+    (t.is (= 9 (reduce + 0 xs)))))
+
+(defn twice-int [x: int] -> int (* x 2))
+(defn wrap [x: Data] -> Data [x])
+(def project (overload twice-int wrap))
+(defn odd? [x: int] -> bool (= 1 (% x 2)))
+(defn odd-node? [x: Data] -> bool (= 1 (% (data.int x) 2)))
+(def keep-item? (overload odd? odd-node?))
+(defn number [i: int, x: int] -> int (+ (* i 10) x))
+(defn parity [x: int] -> int (% x 2))
+
+(t.deftest eager-native
+  (let [fixed ([4]int [1 2 3 4])
+        xs fixed[:]
+        buffer ([dynamic]int [1 2 3 4]) :defer
+        mapped (map project fixed) :defer
+        expected (arr.map twice-int xs) :defer
+        odds (filter keep-item? buffer) :defer
+        reference (arr.filter odd? xs) :defer
+        numbered (map-indexed number xs) :defer]
+    (t.is (= (count mapped) (count expected)))
+    (for [x i mapped] (t.is (= x expected[i])))
+    (t.is (= (count odds) (count reference)))
+    (for [x i odds] (t.is (= x reference[i])))
+    (t.is (= 34 numbered[3]))))
+
+(t.deftest eager-data
+  (let [values: Data [1 2 3 4]
+        mapped (map project values)
+        filtered (filter keep-item? values)
+        expected (data.map wrap values)
+        odds (data.filter odd-node? values)]
+    (t.is (= expected mapped))
+    (t.is (= odds filtered))))
+
+(t.deftest eager-and-fused-window
+  (let [storage (zero [4]int)
+        xs (window.create storage[:])]
+    (for [x ([]int [9 1 2 3 4])] (window.push! (addr xs) x))
+    (let [limit 2
+          all (map project xs) :defer
+          kept (filter (fn [x: int] -> bool (> x limit)) xs) :defer
+          top (into [dynamic]int (comp (filter odd?) (map twice-int) (take 1)) xs) :defer
+          [hit found] (coll.find odd? xs)
+          unique (coll.distinct xs) :defer
+          counts (coll.frequencies xs) :defer
+          groups (coll.group-by parity xs)
+          evens groups[0]]
+      (defer (for [_ bucket groups] (delete bucket)) (delete groups))
+      (t.is (= 8 all[3]))
+      (t.is (= 2 (count kept)))
+      (t.is (= 3 kept[0]))
+      (t.is (= 1 (count top)))
+      (t.is (= 2 top[0]))
+      (t.is found)
+      (t.is (= 1 hit))
+      (t.is (coll.some? odd? xs))
+      (t.is (not (coll.every? odd? xs)))
+      (t.is (= 4 (count unique)))
+      (t.is (= 1 counts[2]))
+      (t.is (= 4 evens[1])))))
+
+;; The seed is evaluated before the source. Eager stages must finish in
+;; order, and every temporary array must be released after its last use.
+(defvar pipeline-trace: int 0)
+
+(defn seed [] -> int
+  (set! pipeline-trace (+ 9 (* 10 pipeline-trace)))
+  10)
+
+(defn eligible? [x: int] -> bool
+  (set! pipeline-trace (+ 1 (* 10 pipeline-trace)))
+  (> x 1))
+
+(defn project-value [x: int] -> int
+  (set! pipeline-trace (+ 2 (* 10 pipeline-trace)))
+  (* x 2))
+
+(defn invoice-total [xs: []int] -> int
+  (->> xs (filter eligible?) (map project-value) (reduce + (seed))))
+
+(defn eligible-values [xs: []int] -> [dynamic]int
+  (return (map twice-int (filter eligible? xs))))
+
+(t.deftest eager-pipeline-ownership
+  (set! pipeline-trace 0)
+  (let [xs ([]int [1 2 3])]
+    (t.is (= 20 (invoice-total xs)))
+    (t.is (= 911122 pipeline-trace))
+    (let [values (eligible-values xs) :defer]
+      (t.is (= 2 (count values)))
+      (t.is (= 4 values[0]))
+      (t.is (= 6 values[1]))))
+  (set! pipeline-trace 0)
+  (t.is (= 10 (invoice-total ([]int []))))
+  (t.is (= 9 pipeline-trace)))

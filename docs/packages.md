@@ -8,8 +8,10 @@ packages live directly under the Kvist root and use `kvist:*` imports:
 (import test "kvist:test")
 ```
 
-`core` is referred automatically. Use an explicit `kvist:core` import only to
-disambiguate a package definition that shadows a core name.
+`core` is referred automatically. An explicit [`:refer` import](language.md#imports-and-exports)
+takes precedence over an automatic core name. Use `(import core "kvist:core")`
+and a qualified call such as `(core.count xs)` to select the core helper
+when another package provides the same name.
 
 Run `kvist root` to print the active package root. Resolution uses `KVIST_ROOT`
 when set; otherwise it uses the installed `bin/kvist` layout or `src/kvist`
@@ -18,7 +20,7 @@ importing repository for shipped packages.
 
 ## Shipped Language Packages
 
-- `kvist:core` - auto-referred macros and basic helpers.
+- `kvist:core` - auto-referred macros, basic helpers and [experimental collection operations](#experimental-collections).
 - `kvist:data` - traversal and typed access for first-class quoted `Data`.
 - `kvist:edn` - parse and render first-class `Data` as EDN text.
 - `kvist:bit` - bitwise integer operations.
@@ -33,6 +35,46 @@ importing repository for shipped packages.
 
 See [sequences.md](sequences.md), [parallel.md](parallel.md), and
 [testing.md](testing.md) for the larger package surfaces.
+
+## Experimental collections
+
+Build with `-define:KVIST_EXPERIMENTAL_EXTENSIONS=true` to use
+[`kvist:coll` and `kvist:protocols`](../experiments/static-extensions/README.md#standard-library-trial).
+In that build, the [invoice example](../experiments/static-extensions/stdlib/implicit/main.kvist)
+uses only automatically available core names.
+
+```clojure
+(defn paid-total [invoices: []Invoice] -> int
+  (->> invoices
+       (filter paid?)
+       (map amount)
+       (reduce + 0)))
+```
+
+| Available through core | Operations |
+|---|---|
+| Size and indexing | `count`, `empty?`, `nth` |
+| Traversal | `map`, `map-indexed`, `filter`, `reduce`, `into` |
+| Queries and grouping | `count-if`, `every?`, `find`, `distinct`, `frequencies`, `group-by` |
+
+For qualified access, use `(import core "kvist:core")` and call
+`(core.map f xs)`. An explicit `:refer` wins over the automatic name.
+For example, after `(import "kvist:arr" :refer [nth])`, use `(nth i xs)`
+for the array helper and `(core.nth xs i)` for the generic operation.
+The default compiler retains its existing core and reports the required
+flag when a program imports either experimental package.
+
+`kvist:coll` supplies eager operations for native arrays, sequential Data
+and user-defined collections. A two-argument `map` produces a new dynamic
+array for native inputs or a Data vector for sequential Data. A one-argument
+`map` in a transform runs inside its consumer. See the
+[runnable example](../experiments/static-extensions/stdlib/example/main.kvist).
+
+Use `extend-type` from `kvist:protocols` to register a type with Counted,
+Indexed or Reducible. An existing iterator can supply Reducible through
+`coll.reducible-from`. Declare an adapter in the application package or
+import its package directly. Transitive imports do not activate adapters.
+The compiler selects the target statically.
 
 ## Odin Packages
 

@@ -914,3 +914,96 @@ repl_reexpands_context_with_macro_file_reads :: proc(t: ^testing.T) {
         testing.expect_value(t, strings.contains(result.output, fmt.tprintf("\"%s\"", value)), true)
     }
 }
+
+@(test)
+lookup_prefers_explicitly_referred_public_symbols :: proc(t: ^testing.T) {
+    source := `(package main)
+(import "kvist:arr" :as a :refer [count])`
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        source = `(package main)
+(import "kvist:coll" :as a :refer [count empty? Counted])`
+    }
+    output, err, ok := kvist.editor_symbols_source("lookup.kvist", source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer delete(err.message)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+
+    bare := filter_symbol_output(output, "count", prefer_exact = true)
+    defer delete(bare)
+    testing.expect(t, strings.contains(bare, "kvist package\tcount\t"))
+    testing.expect(t, !strings.contains(bare, "kvist:core"))
+    testing.expect(t, !strings.contains(bare, "a.count"))
+    testing.expect(t, strings.contains(output, "kvist package\tcore.count\t"))
+    testing.expect(t, strings.contains(output, "kvist package\ta.count\t"))
+
+    empty := filter_symbol_output(output, "empty?", prefer_exact = true)
+    defer delete(empty)
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        testing.expect(t, strings.contains(empty, "kvist:coll"))
+        testing.expect(t, strings.contains(empty, "algorithms.kvist"))
+        testing.expect(t, !strings.contains(empty, "kvist:core"))
+        testing.expect(t, strings.contains(output, "kvist package\ta.Counted\t"))
+        testing.expect(t, strings.contains(output, "kvist package\tCounted\t"))
+    } else {
+        testing.expect(t, strings.contains(empty, "kvist helper\tempty?\t"))
+        testing.expect(t, strings.contains(empty, "kvist:core"))
+    }
+}
+
+@(test)
+lookup_implicit_collections_uses_source_definitions_without_importing_coll :: proc(t: ^testing.T) {
+    output, err, ok := kvist.editor_symbols_source("lookup.kvist", "(package main)")
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    testing.expect(t, !strings.contains(output, "\tcoll.map\t"))
+    testing.expect(t, !strings.contains(output, "source import\tcoll\t"))
+    testing.expect(t, !strings.contains(output, "\tReducible\t"))
+    testing.expect(t, !strings.contains(output, "\treduce-step\t"))
+
+    bare := filter_symbol_output(output, "map", prefer_exact = true)
+    defer delete(bare)
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        testing.expect(t, strings.contains(bare, "kvist package\tmap\t"))
+        testing.expect(t, strings.contains(bare, "kvist:coll"))
+        testing.expect(t, strings.contains(bare, "algorithms.kvist"))
+        reduce := filter_symbol_output(output, "reduce", prefer_exact = true)
+        defer delete(reduce)
+        testing.expect(t, strings.contains(reduce, "(reduce [step init xs])"))
+        testing.expect(t, strings.contains(reduce, "coll.kvist"))
+    } else {
+        testing.expect(t, !strings.contains(output, "kvist:coll"))
+    }
+}
+
+@(test)
+lookup_local_and_referred_names_override_implicit_collections :: proc(t: ^testing.T) {
+    source := `(package main)
+(import "kvist:arr" :as a :refer [map])
+(defn filter [n: int] -> int n)`
+    output, err, ok := kvist.editor_symbols_source("lookup.kvist", source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    imported := filter_symbol_output(output, "map", prefer_exact = true)
+    defer delete(imported)
+    testing.expect(t, strings.contains(imported, "kvist:arr"))
+    testing.expect(t, !strings.contains(imported, "kvist:coll"))
+    local := filter_symbol_output(output, "filter", prefer_exact = true)
+    defer delete(local)
+    testing.expect(t, strings.contains(local, "proc\tfilter\t"))
+    testing.expect(t, !strings.contains(local, "kvist:coll"))
+    testing.expect(t, strings.contains(output, "kvist package\ta.filter\t"))
+}

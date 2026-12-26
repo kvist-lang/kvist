@@ -1016,6 +1016,14 @@ compile_leaves_legacy_unqualified_helpers_as_plain_calls :: proc(t: ^testing.T) 
   (return))`
 
     output, err, ok := kvist.compile_source(source)
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        // Automatic filter now checks the predicate's result before Odin.
+        testing.expect_value(t, ok, false)
+        if ok { delete(output); return }
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, strings.contains(err.message, "callback must return bool for Reducible"))
+        return
+    }
     testing.expect_value(t, ok, true)
     if !ok {
         testing.expect_value(t, err.message, "")

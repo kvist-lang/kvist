@@ -5,8 +5,7 @@
 (import report "../access/report")
 (import window "window")
 (import bridge "bridge")
-(import "../access/ops" :refer [count nth reduce])
-(import "../access/algorithms" :as alg :refer [find frequencies group-by distinct into map filter map-indexed])
+(import "kvist:coll" :as alg :refer [count nth reduce find frequencies group-by distinct into map filter map-indexed])
 
 (t.deftest wrapped-window
   (let [storage ([3]int [0 0 0])

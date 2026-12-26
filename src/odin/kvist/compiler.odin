@@ -34,6 +34,7 @@ repl_context_cache_alias_clone :: proc(alias: Alias_Prefix) -> Alias_Prefix {
         raw_exports = clone_string_slice(alias.raw_exports[:]),
         refer_names = clone_string_slice(alias.refer_names[:]),
         referred_protocols = clone_string_slice(alias.referred_protocols[:]),
+        core_import = alias.core_import,
         preserve_qualified_calls = alias.preserve_qualified_calls,
         allow_unqualified_exports = alias.allow_unqualified_exports,
     }
@@ -140,6 +141,7 @@ load_path_expanded_forms :: proc(
     extra_imports: []CST_Top_Form = nil,
     declarations_only := false,
     eval_aliases: ^[]Alias_Prefix = nil,
+    eval_uses_collections := false,
 ) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
     load_start: time.Tick
     if profile != nil {
@@ -148,7 +150,7 @@ load_path_expanded_forms :: proc(
     direct_imports: [dynamic]string
     defer delete(direct_imports)
     loaded, err_load, ok_load := load_root_file_forms(
-        path, extra_imports, &direct_imports if EXPERIMENTAL_EXTENSIONS else nil, eval_aliases,
+        path, extra_imports, &direct_imports if EXPERIMENTAL_EXTENSIONS else nil, eval_aliases, eval_uses_collections,
     )
     if profile != nil {
         profile.load_and_resolve_ns += profile_elapsed_ns(load_start)
@@ -241,10 +243,17 @@ load_path_expanded_forms :: proc(
     return expanded, macros, Compile_Error{}, true
 }
 
-load_path_program :: proc(path: string, profile: ^Compile_Profile = nil) -> (AST_Program, Compile_Error, bool) {
+load_path_program :: proc(
+    path: string,
+    profile: ^Compile_Profile = nil,
+    expanded_out: ^[]CST_Top_Form = nil,
+) -> (AST_Program, Compile_Error, bool) {
     expanded, _, err_expand, ok_expand := load_path_expanded_forms(path, profile)
     if !ok_expand {
         return AST_Program{}, err_expand, false
+    }
+    if expanded_out != nil {
+        expanded_out^ = expanded[:]
     }
     parse_start: time.Tick
     if profile != nil {
@@ -795,7 +804,8 @@ compile_path_with_package_artifacts :: proc(
     defer macro_file_reads = previous_reads
     defer context.allocator = old_allocator
 
-    program, err_program, ok_program := load_path_program(path, profile)
+    expanded: []CST_Top_Form
+    program, err_program, ok_program := load_path_program(path, profile, &expanded)
     if !ok_program {
         return result, clone_compile_error(err_program, result_allocator), false
     }
@@ -816,6 +826,7 @@ compile_path_with_package_artifacts :: proc(
         profile,
         cache_dir,
         reads[:],
+        expanded,
     )
     if !ok_emit {
         return result, clone_compile_error(err_emit, result_allocator), false
@@ -1079,6 +1090,16 @@ compile_eval_path_with_map :: proc(
     aliases: []Alias_Prefix
     context_cache_key :=
         repl_context_cache_key if repl_generation else ""
+    eval_uses_collections := false
+    when EXPERIMENTAL_EXTENSIONS {
+        eval_uses_collections = core_collection_call(eval_form) || uses_core_collections(repl_retained_forms[:])
+        for definition in repl_batch.definitions {
+            if core_collection_call(definition) { eval_uses_collections = true }
+        }
+        if eval_uses_collections && context_cache_key != "" {
+            context_cache_key = fmt.tprintf("%s:core-collections", context_cache_key)
+        }
+    }
     cached_expanded, cached_macros, cached_aliases, context_cache_hit :=
         repl_context_expansion_cache_borrow(context_cache_key)
     defer repl_context_expansion_cache_release(context_cache_hit)
@@ -1099,6 +1120,7 @@ compile_eval_path_with_map :: proc(
                 repl_import_forms[:],
                 declarations_only = repl_generation,
                 eval_aliases = &aliases,
+                eval_uses_collections = eval_uses_collections,
             )
     }
     if !ok_program {

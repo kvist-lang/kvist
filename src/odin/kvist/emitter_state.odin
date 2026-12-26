@@ -204,6 +204,7 @@ Emitter_Indexes :: struct {
     transform_indices: map[string]int,
     source_indices: map[string]int,
     protocol_source_indices: map[string]int,
+    core_counted: ^Const_Decl,
     enum_indices: map[string]int,
     struct_indices: map[string]int,
     union_indices: map[string]int,
@@ -306,6 +307,11 @@ ensure_emitter_indexes :: proc(e: ^Emitter) {
                 e.const_indices[decl.const_decl.name] = idx
             }
             if decl.const_decl.is_overload {
+                when EXPERIMENTAL_EXTENSIONS {
+                    if op := decl.const_decl.operation; op != nil && len(op.core_counted_receivers) > 0 {
+                        e.core_counted = &decl.const_decl
+                    }
+                }
                 if _, found := e.overload_indices[decl.const_decl.name]; !found {
                     e.overload_indices[decl.const_decl.name] = idx
                 }

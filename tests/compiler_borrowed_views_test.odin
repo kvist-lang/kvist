@@ -9,6 +9,155 @@ import "core:testing"
 import kvist "../src/odin/kvist"
 
 @(test)
+infer_attached_slice_types_for_unannotated_locals :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn demo [s: string]
+  (let [fixed ([3]int [2 3 4])
+        xs fixed[:]
+        buf ([dynamic]int [5 6 7]) :defer
+        ys buf[1:]
+        zs xs[:2]
+        part s[1:2]]
+    (println (do xs) (do ys) (do zs) (do part))))`
+
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    // The enclosing block needs a concrete capture and return type.
+    for name in ([]string{"xs", "ys", "zs"}) {
+        testing.expect_value(t, strings.contains(output, fmt.tprintf("proc(%s: []int) -> []int", name)), true)
+    }
+    testing.expect_value(t, strings.contains(output, "proc(part: string) -> string"), true)
+    testing.expect_value(t, strings.contains(output, "defer delete(buf)"), true)
+}
+
+@(test)
+attached_slices_are_borrowed_from_their_source :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn suffix [xs: []int] -> []int xs[1:])
+
+(defn demo [xs: []int, s: string]
+  (let [view xs[:] :defer
+        tail s[1:] :defer
+        wrapped (suffix xs) :defer]
+    (println (count view) tail (count wrapped))))
+
+(defn stale [] -> int
+  (let [buf ([dynamic]int [1 2 3])
+        view buf[:2]]
+    (delete buf)
+    (count view)))`
+
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+
+    testing.expect_value(t, len(result.warnings), 4)
+    if len(result.warnings) != 4 { return }
+    for warning in result.warnings[:3] {
+        testing.expect_value(t, warning.code, kvist.Compile_Warning_Code.Ownership_Delete_Borrowed)
+        testing.expect_value(t, strings.contains(warning.message, "__kvist_slice"), false)
+    }
+    testing.expect_value(t, result.warnings[3].code, kvist.Compile_Warning_Code.Ownership_Borrowed_Escape)
+    testing.expect_value(t, strings.contains(result.warnings[3].message, "after owner `buf`"), true)
+}
+
+@(test)
+transfer_complete_slice_of_fresh_dynamic_array :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn whole [] -> []int
+  (let [buf ([dynamic]int [2 3 4])] buf[:]))
+
+(defn from-zero [] -> []int
+  (let [buf ([dynamic]int [2 3 4])] (return buf[0:])))
+
+(defn by-call [] -> []int
+  (let [buf ([dynamic]int [2 3 4])] (slice buf)))
+
+(defn exact [n: int] -> []int
+  (let [size n buf (make [dynamic]int size)] buf[:]))
+
+(defn exact-capacity [] -> []int
+  (let [buf (make [dynamic]int 3 3)] buf[:]))
+
+(defn borrowed [buf: [dynamic]int] -> []int buf[:])
+
+(defn main []
+  (let [a (whole)
+        b (from-zero)
+        c (by-call)
+        d (exact 3)
+        f (exact-capacity)
+        owner (make [dynamic]int 1 16) :defer
+        view (borrowed owner)]
+    (println a[2] b[0] c[1] d[2] f[0] view[0])))`
+
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+
+    testing.expect_value(t, len(result.warnings), 0)
+    testing.expect_value(t, strings.contains(result.output, "(&buf,"), false)
+    testing.expect_value(t, strings.count(result.output, "defer (proc(kvist_place: ^[]int,"), 5)
+    testing.expect_value(t, strings.contains(result.output, "(&view,"), false)
+}
+
+@(test)
+reject_slice_return_losing_capacity_or_allocator :: proc(t: ^testing.T) {
+    for allocation in ([]string{
+        "(make [dynamic]int 1 16)",
+        "(make [dynamic]int 1 context.temp-allocator)",
+        "(make [dynamic]int 1 1 context.temp-allocator)",
+        "(factory)",
+    }) {
+        source := fmt.tprintf(`(package main)
+(defn factory [] -> [dynamic]int
+  (make [dynamic]int 1 context.temp-allocator))
+
+(defn bad [] -> []int
+  (let [buf %s] buf[:]))`, allocation)
+        _, err, ok := kvist.compile_source(source)
+        testing.expect_value(t, ok, false)
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, strings.contains(err.message, "capacity or allocator may be lost"), true)
+        testing.expect_value(t, source[err.span.start:err.span.end], "buf[:]")
+    }
+}
+
+@(test)
+reject_partial_slice_of_fresh_dynamic_array :: proc(t: ^testing.T) {
+    for view in ([]string{"buf[1:]", "buf[:2]", "buf[0:2]", "(slice buf 1)", "(return buf[1:])"}) {
+        source := fmt.tprintf(`(package main)
+(defn bad [] -> []int
+  (let [buf ([dynamic]int [1 2 3])] %s))`, view)
+        _, err, ok := kvist.compile_source(source)
+        testing.expect_value(t, ok, false)
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, strings.contains(err.message, "cannot return a partial slice of a local allocation"), true)
+        testing.expect_value(t, source[err.span.start:err.span.end], view)
+    }
+}
+
+@(test)
 compile_direct_dynamic_array_expr_borrows_as_slice_argument :: proc(t: ^testing.T) {
     source := `(package main)
 

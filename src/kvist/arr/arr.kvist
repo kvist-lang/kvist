@@ -49,10 +49,27 @@
   "Reduce `xs` from left to right using accumulator function `f`.
 
   `f` receives the current accumulator and one element, and must return the next
-  accumulator. `init` is returned for an empty input. This lowers to a direct
-  loop and does not allocate."
+  accumulator. Use `+` to sum values in the element type. `init` is returned
+  for an empty input. This lowers to a direct loop and does not allocate."
   [f init xs]
-  `(reduce-impl ~f ~init (core.slice ~xs 0)))
+  ;; Odin requires addressable storage to slice a native array literal.
+  ;; Evaluate init before xs, leaving numeric literals for type inference.
+  (let [sum? (= f '+)
+        literal? (and (list? xs) (= (count xs) 2) (vector? (nth xs 1)))
+        bind-init? (and (or sum? literal?) (not (number? init)))
+        seed (if bind-init? (gensym "seed") init)
+        input (if literal? (gensym "input") xs)
+        call (if sum?
+               `(reduce-sum (core.slice ~input 0) ~seed)
+               `(reduce-impl ~f ~seed (core.slice ~input 0)))]
+    (cond
+      (and bind-init? literal?) `(let [~seed ~init ~input ~xs] ~call)
+      bind-init? `(let [~seed ~init] ~call)
+      literal? `(let [~input ~xs] ~call)
+      :else call)))
+
+(defn- reduce-sum [xs: []$T, init: T] -> T #force_inline
+  (reduce-impl (fn [acc: T, x: T] -> T (+ acc x)) init xs))
 
 (defmacro reduce-indexed
   "Reduce `xs` with a callback that also receives the current index.

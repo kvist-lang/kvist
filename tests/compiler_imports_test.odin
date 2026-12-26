@@ -375,6 +375,28 @@ compile_supports_explicit_refer_kvist_package_imports :: proc(t: ^testing.T) {
 }
 
 @(test)
+compile_reports_ambiguous_referred_core_name_in_either_import_order :: proc(t: ^testing.T) {
+    for imports in ([]string{
+        `(import "kvist:arr" :refer [count])
+(import "kvist:data" :refer [count])`,
+        `(import "kvist:data" :refer [count])
+(import "kvist:arr" :refer [count])`,
+    }) {
+        source := fmt.tprintf("(package main)\n%s\n(defn demo [xs: []int] -> int (count xs))", imports)
+        output, err, ok := kvist.compile_source(source)
+        testing.expect_value(t, ok, false)
+        if ok {
+            delete(output)
+            continue
+        }
+        defer delete(err.message)
+        testing.expect_value(t, strings.contains(err.message, "ambiguous bare source package member `count`"), true)
+        testing.expect_value(t, strings.contains(err.message, "arr.count"), true)
+        testing.expect_value(t, strings.contains(err.message, "data.count"), true)
+    }
+}
+
+@(test)
 reject_path_only_imports :: proc(t: ^testing.T) {
     source := `(package main)
 (import "kvist:arr")

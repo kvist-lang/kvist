@@ -123,6 +123,39 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
     return call, {}
 }
 
+// A reduction can consume an owned native array before its deferred
+// delete. The result must stand alone, never a borrowed view of the input.
+// Match the protocol receiver by contract, independent of aliases and names.
+mapping_receiver_temporary :: proc(e: ^Emitter, form: CST_Form, index: int) -> bool {
+    if e == nil || index < 1 || form.kind != .List || form.items[0].kind != .Symbol ||
+       form.items[index].kind != .List { return false }
+    item := form.items[index]
+    if !form_is_owned_result(item, e) { return false }
+    ty, known := obvious_form_type(e, item)
+    elem, is_dynamic := dynamic_array_element_type(ty)
+    if !known || !is_dynamic || type_text_has_managed_lifecycle(e, elem) { return false }
+
+    head := form.items[0].text
+    _, callee, found := resolve_call_with_args(e, head, form.items[1:])
+    if !found || len(callee.params) != len(form.items)-1 { return false }
+    receiver := false
+    name := map_name(head)
+    defer delete(name)
+    if op := operation_contract(e, name); op != nil {
+        receiver = op.receiver_index == index-1
+    }
+    for req in callee.mapping_requirements {
+        if req.receiver == extension_type_name(callee.params[index-1].ty) {
+            receiver = true
+            break
+        }
+    }
+    if !receiver { return false }
+    result, inferred := obvious_form_type(e, form)
+    return inferred && (is_numeric_scalar_type(result) || result == "bool" ||
+                        (type_text_is_dynamic_array(result) && form_is_owned_result(form, e)))
+}
+
 Mapping_Ownership_Query :: struct {
     decl: ^Proc_Decl,
     parent: ^Mapping_Ownership_Query,

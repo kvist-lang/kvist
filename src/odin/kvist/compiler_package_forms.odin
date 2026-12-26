@@ -15,6 +15,7 @@ Alias_Prefix :: struct {
     raw_exports: [dynamic]string,
     refer_names: [dynamic]string,
     referred_protocols: [dynamic]string,
+    core_import: bool,
     preserve_qualified_calls: bool,
     allow_unqualified_exports: bool,
 }

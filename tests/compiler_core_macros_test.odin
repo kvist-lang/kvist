@@ -408,3 +408,30 @@ compile_relative_core_directory_does_not_shadow_installed_core_macros :: proc(t:
     testing.expect_value(t, strings.contains(output, "return 123"), false)
     testing.expect_value(t, strings.contains(output, "return 7"), true)
 }
+
+@(test)
+core_count_requires_shipped_counted_adoption :: proc(t: ^testing.T) {
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        for registrations in ([]string{
+            `(defprotocol Counted (count [xs: $Self] -> int))
+(extend-type Report Counted (count size))`,
+            `(defn value-at [r: Report, i: int] -> int (+ r.n i))
+(extend-type Report sizes.Access (count size) (nth value-at))`,
+        }) {
+            // Neither a same-named protocol nor Access alone changes core.
+            source := fmt.tprintf(`(package main)
+(import core "kvist:core")
+(import "kvist:protocols" :refer [extend-type])
+(import sizes "kvist:coll")
+(defstruct Report [n: int])
+(defn size [r: Report] -> int r.n)
+%s
+(defn measure [r: Report] -> int (core.count r))`, registrations)
+            output, err, ok := kvist.compile_source(source)
+            defer kvist.compile_error_delete(&err)
+            defer delete(output)
+            testing.expect(t, ok, err.message)
+            if ok { testing.expect_value(t, strings.contains(output, "return len(r)"), true) }
+        }
+    }
+}

@@ -51,7 +51,10 @@ normalize_protocol_forms :: proc(forms: ^[dynamic]CST_Top_Form) -> (Compile_Erro
             name := method.items[0]
             operation := directive_list_form("experimental-operation", method.span, method.items[1:])
             member := top
+            // For a single-method protocol the declaration documents
+            // both the protocol and its one callable operation.
             member.doc_lines = nil
+            if len(items) == 3 { member.doc_lines = clone_string_slice(top.doc_lines[:]) }
             member.form = directive_list_form("def", method.span, []CST_Form{name, operation})
             append(&out, member)
             append(&protocol.items, name)

@@ -3,8 +3,9 @@
 25 December 2026 · [M5 extension](../../docs/implementation-plan.md#m5--prove-open-extension-across-package-boundaries)
 and [M6 mapping](../../docs/implementation-plan.md#m6--validate-generic-collections-with-map)
 
-Start with the [protocol syntax](#protocol-syntax)
-and the [rolling window](#an-independent-rolling-window) for the current experiment.
+Start with the [standard library example](#standard-library-trial) to run
+the current implementation, or read the [protocol syntax](#protocol-syntax)
+to implement an adapter.
 
 A third package can add a concrete collection to an existing overload.
 The [application](main.kvist) imports [invoicemap](invoicemap/adapter.kvist)
@@ -54,7 +55,7 @@ assumes a nonempty batch.
 
 ```clojure
 (import lib "../lib")
-(import "../../protocols" :refer [extend-type])
+(import "kvist:protocols" :refer [extend-type])
 
 (defstruct Row [n: int])
 (defstruct Batch [rows: []Row])
@@ -65,11 +66,11 @@ assumes a nonempty batch.
   (at [xs: Batch, i: int] -> Row xs.rows[i]))
 ```
 
-The [extend-type macro](protocols/protocols.kvist) accepts typed bodies
+The [extend-type macro](../../src/kvist/protocols/protocols.kvist) accepts typed bodies
 and references to existing functions. It generates private functions for
 inline methods. A protocol name starts a new group of methods. Missing,
-duplicate and mismatched methods fail at compilation. Only an application
-that directly imports the adapter opts into its registrations.
+duplicate and mismatched methods fail at compilation. The application can
+declare its own adapters or import an adapter package directly.
 
 The import `(import "../lib" :refer [Access at])` also permits the bare
 name `Access` in both `extend-type` and a type such as `(Access $C $T)`.
@@ -97,10 +98,10 @@ in its body. The experiment allows one constrained parameter per procedure.
 
 ### Overlapping protocols
 
-In the [access example](access/ops/ops.kvist), Counted and Access share
-the same declared `count` operation. Replace the Counted and Indexed
-registrations in the [adapter](access/adapter/adapter.kvist) with this
-block to reproduce a limitation of the prototype.
+In the [access example](../../src/kvist/coll/coll.kvist), Counted and Access share
+the same declared `count` operation. The [verifier](verify.py) uses the
+[adapter's existing procedures](access/adapter/adapter.kvist) to satisfy
+both protocols in one block.
 
 ```clojure
 (extend-type domain.Batch
@@ -108,10 +109,108 @@ block to reproduce a limitation of the prototype.
   ops.Access  (count count-batch) (nth nth-batch))
 ```
 
-The compiler reports `conflicting implementations of count for Batch`.
-The next experiment should check whether both protocols can use the same
-named function while preserving a single target for `(ops.count batch)`.
-Two different functions for that operation and receiver must still conflict.
+Each group must provide all its methods. The compiler records both
+adoptions and registers one target for `(ops.count batch)`. It resolves
+the function before comparing implementations, so different import
+aliases can name the same function. Two separate functions with identical
+names and signatures still conflict. Inline methods each generate a new
+private function. Use a named procedure when sharing a method.
+
+Adopting the same protocol twice for one receiver is an error. A raw
+`experimental-extend` registration cannot reuse a protocol's slot either.
+
+### Standard library trial
+
+The experimental compiler now imports [kvist:coll](../../src/kvist/coll/coll.kvist)
+and [kvist:protocols](../../src/kvist/protocols/protocols.kvist) directly from
+the standard library. Build a separate binary and run the [example](stdlib/example/main.kvist)
+from the repository root.
+
+```sh
+work=$(mktemp -d)
+odin build src/cli/kvist -define:KVIST_EXPERIMENTAL_EXTENSIONS=true -out:"$work/kvist"
+export KVIST_ROOT="$PWD/src/kvist" KVIST_CACHE_DIR="$work/cache"
+"$work/kvist" run experiments/static-extensions/stdlib/example/main.kvist
+"$work/kvist" test experiments/static-extensions/stdlib/main.kvist --track-memory --ownership-audit
+```
+
+The example prints `4 20 [4, 10, 12, 14] [10]`. The window holds the
+four latest samples. The eager call maps all four. The transformed call
+stops after doubling the first odd sample.
+
+```clojure
+(import "kvist:coll" :as coll :refer [count nth empty? map filter reduce])
+
+(defn final-item [xs: (coll.Access $C $T)] -> T
+  (nth xs (- (count xs) 1)))
+```
+
+The [tests](stdlib/main.kvist) compare native and Data calls with
+`kvist:arr` and `kvist:data`. They also import two adapters for a rolling
+window. The [first](stdlib/basic/basic.kvist) supplies Counted, Indexed
+and Reducible. The [second](stdlib/combined/combined.kvist) adopts Access
+using the same size and indexing functions. Removing the second import
+makes `final-item` fail its Access check even though both operations are
+still available. The caller must supply a nonempty input.
+
+Explicit `:refer` names take precedence over implicit core macros, so
+`(empty? samples)` uses Counted. Inferred views such as `fixed[:]` work
+as protocol arguments. Both `(arr.reduce + 0 xs)` and `(reduce + 0 xs)`
+sum native integer slices. The [verifier](verify.py) copies the library
+to a private root before testing changes to its declarations.
+
+A type defined in the application can implement just the protocol it
+needs. Here `empty?` uses the local implementation of `count`.
+
+```clojure
+(package main)
+(import "kvist:coll" :as coll :refer [empty?])
+(import "kvist:protocols" :refer [extend-type])
+
+(defstruct Report [n: int])
+(extend-type Report
+  coll.Counted (count [r: Report] -> int r.n))
+
+(defn main [] (println (empty? (Report 0))))
+```
+
+### Collections without imports
+
+With the experimental compiler built above, run the
+[invoice example](stdlib/implicit/main.kvist) from the repository root.
+
+```sh
+"$work/kvist" run experiments/static-extensions/stdlib/implicit/main.kvist --ownership-audit
+```
+
+```clojure
+(defn paid-total [invoices: []Invoice] -> int
+  (->> invoices
+       (filter paid?)
+       (map amount)
+       (reduce + 0)))
+```
+
+The two paid invoices have amounts 120 and 45. The result is 165. Each
+eager step builds its own array. Kvist binds and releases the two temporary
+arrays in the generated procedure. This cleanup applies to native dynamic
+array receivers with unmanaged elements when the consumer produces an
+independent numeric, boolean or owned dynamic array result. Use explicit
+bindings for other ownership patterns. To stop a source early, use a
+transform and `take` as in the [window example](stdlib/example/main.kvist).
+
+The [public list](../../docs/packages.md#experimental-collections) is
+available through core. An explicit import of `kvist:core` also gives
+qualified access. The algorithms and protocol declarations live in
+`kvist:coll`. An implicit call never opts the program into an adapter.
+
+The [collection tests](stdlib/implicit/tests/main.kvist) include eager and
+transform forms, Data, type constructors and `:refer`. The
+[qualified tests](stdlib/implicit/qualified/main.kvist) exercise a renamed
+core import, a local function and a callback. The
+[Counted tests](stdlib/implicit/counted/main.kvist) combine user-defined
+receivers with the existing length operations on arrays, maps, strings
+and Data.
 
 ### Deriving a reduction from an iterator
 
@@ -121,9 +220,9 @@ functions from the package that defines the window.
 
 ```clojure
 (package bridge)
-(import ops "../../access/ops")
+(import ops "kvist:coll")
 (import window "../window")
-(import "../../protocols" :refer [extend-type])
+(import "kvist:protocols" :refer [extend-type])
 
 (extend-type window.Window
   ops.Counted (count window.size)
@@ -132,7 +231,7 @@ functions from the package that defines the window.
 (ops.reducible-from window.items)
 ```
 
-The [reducible-from macro](access/ops/ops.kvist) asks
+The [reducible-from macro](../../src/kvist/coll/coll.kvist) asks
 `(iterator-signature iterator)` for the receiver and yield types.
 It emits one private, typed procedure using `reduce-source` and registers
 the same iterator as the source for transforms. In this case the types
@@ -307,7 +406,7 @@ still emit separate procedures for different concrete types.
 ## Small protocols and explicit adoption
 
 The [access fixture](access/main.kvist) separates the ability to count,
-index and reduce. Its [algorithms](access/algorithms/algorithms.kvist)
+index and reduce. Its [algorithms](../../src/kvist/coll/algorithms.kvist)
 import the operations and know nothing about the billing types.
 
 ```clojure
@@ -338,7 +437,7 @@ both bodies using the concrete collection and the return type of `nth`.
 
 ### Defining an operation without a callback
 
-The [library](access/ops/ops.kvist) declares positional operations.
+The [library](../../src/kvist/coll/coll.kvist) declares positional operations.
 One `$Self` selects the receiver. All other parameters have fixed types.
 The operation can return a fixed type or its associated element.
 
@@ -354,9 +453,8 @@ An operation may omit its overload if all members come from adapters.
 The verifier defines one such operation with `$Self` in the middle after
 building the compiler. Callback operations retain their existing order.
 
-An explicit `:refer [count nth]` imports these operations. The normal
-core macro keeps its precedence elsewhere, including ordinary library
-imports. `(nth xs i)` uses collection-first order. The qualified
+An explicit `:refer [count nth]` imports these operations. With a
+qualified import alone, bare `count` keeps its usual core meaning. `(nth xs i)` uses collection-first order. The qualified
 `(arr.nth i xs)` retains its existing argument order. Value operations
 use distinct slice and fixed-array signatures. The latter accepts
 `[$N]$T` directly, avoiding the temporary array previously needed to
@@ -390,19 +488,19 @@ works over this interval, a slice and Batch. Its accumulator starts at
 zero, including on an empty input.
 
 ```clojure
-(defn count-if [$pred: (fn [x: $T] -> bool), xs: $C] -> int
+(defn count-if [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> int
   (reduce (fn [n: int, x: T] -> int (if (pred x) (+ n 1) n)) 0 xs))
 ```
 
 ### Early termination through Reducible
 
-The [access library](access/ops/ops.kvist) derives `count-if`, `every?`,
+The [access library](../../src/kvist/coll/coll.kvist) derives `count-if`, `every?`,
 `some?` and `collect` from one operation. A source needs neither random
 access nor a known size. These functions are ordinary Kvist definitions
-in the [algorithms package](access/algorithms/algorithms.kvist).
+in the [collection library](../../src/kvist/coll/algorithms.kvist).
 
 ```clojure
-(defn every? [$pred: (fn [x: $T] -> bool), xs: $C] -> bool
+(defn every? [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> bool
   (reduce (fn [ok: bool, x: T] -> bool
             (if (pred x) ok (reduced false)))
     true xs))
@@ -425,8 +523,8 @@ tail value into two return values, the accumulator and `false`. A tail
 the last expression of a typed inline function through `if`, `let` and
 `do`. Its generated result names are fresh. A named two-argument reducer
 runs to exhaustion. `(reduce + 0 xs)` uses the initial value to type both
-operands. This experiment leaves `arr.reduce`, `data.reduce` and the
-five-operation Collection example unchanged.
+operands. The independent `arr.reduce` macro now also accepts `+` and
+infers the element type from the native input.
 
 The [stream adapter](access/stream/stream.kvist) uses a `defiter` source.
 The compiler checks the type and order of the step results across package
@@ -524,13 +622,13 @@ can forward its own type parameter. Neither package imports the adapter.
 
 ### Five algorithms from Reducible
 
-The [algorithms package](access/algorithms/algorithms.kvist) adds five
+The [collection library](../../src/kvist/coll/algorithms.kvist) adds five
 operations. A new source only implements `reduce-step`. The [interval
 adapter](access/adapter/adapter.kvist) has no iterator registration, count
 or indexing. This example works even when the interval is empty.
 
 ```clojure
-(import "algorithms" :refer [find frequencies group-by distinct into])
+(import "kvist:coll" :refer [find frequencies group-by distinct into])
 (import adapter "adapter")
 
 (defn parity [x: int] -> int (% x 2))
@@ -639,8 +737,7 @@ The first item seen by both consumers is 2.
 (package main)
 (import window "window")
 (import bridge "bridge")
-(import "../access/ops" :refer [count nth reduce])
-(import "../access/algorithms" :refer [map filter into])
+(import "kvist:coll" :refer [count nth reduce map filter into])
 
 (defn odd? [x: int] -> bool (= (% x 2) 1))
 (defn twice [x: int] -> int (* x 2))
@@ -667,12 +764,19 @@ sample. The [tests](rolling/main.kvist) also exercise the following calls.
 
 ### Derived mapping versus dedicated implementations
 
-The [algorithms package](access/algorithms/algorithms.kvist) derives
+The [collection library](../../src/kvist/coll/algorithms.kvist) derives
 eager mapping, filtering and indexed mapping from reduction. The index
 is the number of items already emitted. The compiler uses the item type
 to resolve an overloaded callback such as `(int, Invoice) -> int`.
 Sequential Data uses the existing Data operations. Filtering a native
 array of Data retains the selected nodes so the input can be released.
+
+Two Kvist overloads select the capacity policy at compile time. Native
+arrays reserve the input length. Other reducers start at zero capacity
+and grow as needed. This avoids a counting pass over a one-shot
+source. The [allocation test](access/measure/main.kvist) compares the
+number of output items, allocation requests and bytes with the qualified
+array functions for a slice of 1,024 integers.
 
 The [earlier Collection experiment](operations/ops.kvist) requires five
 implementations per new receiver. The smaller protocols let a library
@@ -1072,9 +1176,9 @@ only check scale. The dependency graph is the reason to pursue B.
 
 ## Behavior under test
 
-- The application opts in by directly importing adapters. The prototype
-  uses one set for the whole compilation. A transitive import alone has
-  no effect, even if it loads the package first.
+- The application opts in by declaring adapters locally or importing them
+  directly. One set applies to the whole compilation. A transitive import
+  alone has no effect, even if it loads the package first.
 - A missing invoice adapter gives a Kvist error from the lookup in
   `same-id?`. Two competing adapters give the same conflict with both
   source locations in either import order. Adding the adapter back works.

@@ -1056,7 +1056,7 @@ emit_stmt :: proc(
             return {}, true
         }
         if len(form.items) == 2 {
-            err_owned, bad_owned := owned_result_usage_error(form.items[1], true, e)
+            err_owned, bad_owned := owned_result_usage_error(form.items[1], true, e, materialize_receivers = EXPERIMENTAL_EXTENSIONS)
             if bad_owned {
                 return err_owned, false
             }
@@ -2004,7 +2004,7 @@ emit_stmt :: proc(
             }, false
         }
         if !(discard_owned && !allow_root_owned) {
-            err_owned, bad_owned := owned_result_usage_error(form, allow_root_owned, e)
+            err_owned, bad_owned := owned_result_usage_error(form, allow_root_owned, e, materialize_receivers = EXPERIMENTAL_EXTENSIONS)
             if bad_owned {
                 return err_owned, false
             }

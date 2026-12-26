@@ -3687,12 +3687,20 @@ ownership_ir_lower_form :: proc(
             )
             bind_obvious_binding_types(lowering.emitter, binding)
         }
-        body_flow := ownership_ir_lower_forms(
-            lowering,
-            form.items[2:],
-            binding_block,
-            can_transfer,
-        )
+        body_flow: Ownership_IR_Flow
+        if can_transfer && local_slice_result(lowering.emitter, bindings[:], form.items[2:]) == .Complete {
+            // The direct full slice transfers the allocation just like
+            // returning its local owner. Its bounds perform no evaluation.
+            tail := form.items[2]
+            explicit := is_symbol(tail.items[0], "return")
+            view := tail.items[1] if explicit else tail
+            body_flow = ownership_ir_lower_form(lowering, view.items[1], binding_block, true)
+            body_flow.exits[0].source_form = tail
+            body_flow.exits[0].span = tail.span
+            body_flow.exits[0].source = .Explicit if explicit else .Tail
+        } else {
+            body_flow = ownership_ir_lower_forms(lowering, form.items[2:], binding_block, can_transfer)
+        }
         result := Ownership_IR_Flow{}
         if len(scope_places) == 0 {
             result = body_flow

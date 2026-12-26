@@ -97,6 +97,12 @@ symbols_append_core_helper_alias_records :: proc(builder: ^strings.Builder, seen
             delete(fields)
             continue
         }
+        // The delegated names below get their own bare records with
+        // the underlying declarations and normal shadowing rules.
+        if strings.has_prefix(fields[4], "kvist:coll") {
+            delete(fields)
+            continue
+        }
         bare_name := name[len("core."):]
         key := fmt.tprintf("kvist helper\t%s", bare_name)
         if seen[key] {
@@ -133,7 +139,7 @@ symbols_top_level_kind_exported :: proc(kind: string) -> bool {
     }
 }
 
-symbols_append_source_package_records :: proc(builder: ^strings.Builder, seen: ^map[string]bool, import_path, alias, package_file, output: string, package_kind: string = "") {
+symbols_append_source_package_records :: proc(builder: ^strings.Builder, seen: ^map[string]bool, import_path, alias, package_file, output: string, package_kind: string = "", referred: []string = nil, core_exports_only := false) {
     lines := strings.split_lines(output, context.allocator)
     defer delete(lines)
     for line in lines {
@@ -151,7 +157,7 @@ symbols_append_source_package_records :: proc(builder: ^strings.Builder, seen: ^
         }
         kind := fields[0]
         name := fields[1]
-        if !symbols_top_level_kind_exported(kind) {
+        if !symbols_top_level_kind_exported(kind) || (core_exports_only && !contains_text(core_collection_names, name)) {
             delete(fields)
             continue
         }
@@ -168,25 +174,29 @@ symbols_append_source_package_records :: proc(builder: ^strings.Builder, seen: ^
         if package_kind != "" {
             kind_text = package_kind
         }
+        detail := import_path
+        if source_detail != "" {
+            detail = fmt.tprintf("%s;%s", import_path, source_detail)
+        }
         dot_name := fmt.tprintf("%s.%s", alias, name)
-        if !seen[dot_name] {
+        // An empty alias exposes only the automatic core names.
+        if alias != "" && !seen[dot_name] {
             seen[dot_name] = true
-            detail := import_path
-            if source_detail != "" {
-                detail = fmt.tprintf("%s;%s", import_path, source_detail)
+            seen[fmt.tprintf("%s\t%s", kind_text, dot_name)] = true
+            fmt.sbprintf(builder, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+                         kind_text, dot_name, line_text, column_text, detail, signature, doc, package_file)
+        }
+        // Locals and explicit referrals precede automatic core names.
+        // Preserve both candidates for ambiguous explicit imports.
+        if contains_text(referred, name) {
+            key := fmt.tprintf("refer\t%s", dot_name)
+            helper_key := fmt.tprintf("kvist helper\t%s", name)
+            if !seen[key] && (alias != "" || !seen[helper_key]) {
+                seen[key] = true
+                seen[helper_key] = true
+                fmt.sbprintf(builder, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
+                             kind_text, name, line_text, column_text, detail, signature, doc, package_file)
             }
-            fmt.sbprintf(
-                builder,
-                "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
-                kind_text,
-                dot_name,
-                line_text,
-                column_text,
-                detail,
-                signature,
-                doc,
-                package_file,
-            )
         }
         delete(fields)
     }
@@ -229,6 +239,8 @@ symbols_append_resolved_source_import_records :: proc(
     seen: ^map[string]bool,
     importer_path, import_path, alias, package_kind: string,
     result_allocator: runtime.Allocator,
+    referred: []string = nil,
+    core_exports_only := false,
 ) -> (Compile_Error, bool) {
     resolved, err_resolve, ok_resolve := resolve_source_import_path(importer_path, import_path)
     if !ok_resolve {
@@ -248,7 +260,7 @@ symbols_append_resolved_source_import_records :: proc(
     }
 
     anchor := source_package_anchor_file(files[:])
-    symbols_append_source_package_import_record(builder, seen, alias, import_path, anchor)
+    if !core_exports_only { symbols_append_source_package_import_record(builder, seen, alias, import_path, anchor) }
     analyzed_decls := symbols_analyzed_package_decls(files[:])
     defer delete(analyzed_decls)
     for file in files {
@@ -262,10 +274,18 @@ symbols_append_resolved_source_import_records :: proc(
         if !ok_package_output {
             return package_err, false
         }
-        symbols_append_source_package_records(builder, seen, import_path, alias, file.path, package_output, package_kind)
+        symbols_append_source_package_records(builder, seen, import_path, alias, file.path, package_output, package_kind, referred, core_exports_only)
         context.allocator = result_allocator
         delete(package_output)
         context.allocator = context.temp_allocator
+    }
+    when EXPERIMENTAL_EXTENSIONS {
+        if import_path == "kvist:core" {
+            return symbols_append_resolved_source_import_records(
+                builder, seen, importer_path, "kvist:coll", alias, package_kind,
+                result_allocator, referred, core_exports_only = true,
+            )
+        }
     }
     return Compile_Error{}, true
 }
@@ -299,6 +319,11 @@ symbols_append_local_package_records :: proc(builder: ^strings.Builder, seen: ^m
             continue
         }
         seen[key] = true
+        when EXPERIMENTAL_EXTENSIONS {
+            if symbols_top_level_kind_exported(kind) && contains_text(core_collection_names, name) {
+                seen[fmt.tprintf("kvist helper\t%s", name)] = true
+            }
+        }
         fmt.sbprintf(builder, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", kind, name, line_text, column_text, detail, signature, doc, file_path)
         delete(fields)
     }
@@ -756,6 +781,9 @@ editor_symbols_source :: proc(path, source: string) -> (output: string, err: Com
     }
 
     package_files, ok_package_files := editor_root_package_files(path, source)
+    // Keep an in-memory buffer's forms alive through both import passes.
+    fallback_forms: [dynamic]CST_Top_Form
+    defer delete_borrowed_cst_top_form_slice(&fallback_forms)
     files_for_imports: [dynamic]Package_File
     defer delete(files_for_imports)
     if ok_package_files {
@@ -784,7 +812,7 @@ editor_symbols_source :: proc(path, source: string) -> (output: string, err: Com
         if !ok_forms {
             return "", clone_compile_error(err_forms, result_allocator), false
         }
-        defer delete_borrowed_cst_top_form_slice(&forms)
+        fallback_forms = forms
         context.allocator = result_allocator
         local_output, local_err, ok_local := symbols_source(source)
         context.allocator = context.temp_allocator
@@ -799,8 +827,6 @@ editor_symbols_source :: proc(path, source: string) -> (output: string, err: Com
         append(&files_for_imports, Package_File{path = path, source = source, forms = forms})
     }
 
-    editor_core_package_symbols_append(&builder, &seen, result_allocator)
-
     for import_file in files_for_imports {
         for top in import_file.forms {
             alias, import_path, ok_source_import := source_import_alias_and_path(top.form, import_file.path)
@@ -809,13 +835,27 @@ editor_symbols_source :: proc(path, source: string) -> (output: string, err: Com
                 if strings.has_prefix(import_path, "kvist:") {
                     package_kind = "kvist package"
                 }
-                err_package, ok_package := symbols_append_resolved_source_import_records(&builder, &seen, import_file.path, import_path, alias, package_kind, result_allocator)
+                referred := source_import_refer_names(top.form)
+                defer delete_string_slice(&referred)
+                err_package, ok_package := symbols_append_resolved_source_import_records(
+                    &builder, &seen, import_file.path, import_path, alias, package_kind, result_allocator, referred[:],
+                )
                 if !ok_package {
                     return "", err_package, false
                 }
                 continue
             }
         }
+    }
+
+    editor_core_package_symbols_append(&builder, &seen, result_allocator)
+    when EXPERIMENTAL_EXTENSIONS {
+        // Keep source locations for doc and xref. As with core macros, an
+        // incomplete library installation should not hide local symbols.
+        coll_err, coll_ok := symbols_append_resolved_source_import_records(
+            &builder, &seen, path, "kvist:coll", "", "kvist package", result_allocator, core_collection_names,
+        )
+        if !coll_ok { compile_error_delete(&coll_err, result_allocator) }
     }
 
     for import_file in files_for_imports {
@@ -907,6 +947,15 @@ package_symbols_source :: proc(import_path, alias: string, package_kind: string 
         context.allocator = result_allocator
         delete(package_output)
         context.allocator = context.temp_allocator
+    }
+    when EXPERIMENTAL_EXTENSIONS {
+        if import_path == "kvist:core" {
+            err, loaded := symbols_append_resolved_source_import_records(
+                &builder, &seen, ".", "kvist:coll", resolved_alias, package_kind,
+                result_allocator, core_exports_only = true,
+            )
+            if !loaded { compile_error_delete(&err, result_allocator) }
+        }
     }
     return strings.clone(strings.to_string(builder), result_allocator), true
 }

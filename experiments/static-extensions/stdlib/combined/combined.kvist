@@ -1,0 +1,7 @@
+(package combined)
+(import "kvist:coll" :refer [Access])
+(import "kvist:protocols" :refer [extend-type])
+(import w "../../rolling/window")
+
+(extend-type w.Window
+  Access (count w.size) (nth w.at))

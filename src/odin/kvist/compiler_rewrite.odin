@@ -7,12 +7,22 @@ import "core:strings"
 import "core:time"
 import "base:runtime"
 
-bare_source_import_symbol_text :: proc(body: string, aliases: []Alias_Prefix, span: Span) -> (text: string, matched: bool, err: Compile_Error, ok: bool) {
-    for alias_map in aliases {
-        if alias_map.preserve_qualified_calls && contains_text(alias_map.exports[:], body) {
-            return "", false, Compile_Error{}, true
+source_member_prefix :: proc(alias: Alias_Prefix, member: string, aliases: []Alias_Prefix) -> string {
+    when EXPERIMENTAL_EXTENSIONS {
+        if alias.core_import && contains_text(core_collection_names, member) {
+            for library in aliases {
+                if library.alias == CORE_COLLECTION_ALIAS && contains_text(library.exports[:], member) {
+                    return library.prefix
+                }
+            }
         }
     }
+    return alias.prefix
+}
+
+bare_source_import_symbol_text :: proc(body: string, aliases: []Alias_Prefix, span: Span) -> (text: string, matched: bool, err: Compile_Error, ok: bool) {
+    // Rewrite only explicitly referred exports. Unmatched call heads
+    // remain available to the automatically loaded core macros.
     matched_alias := ""
     matched_prefix := ""
     for alias_map in aliases {
@@ -30,7 +40,7 @@ bare_source_import_symbol_text :: proc(body: string, aliases: []Alias_Prefix, sp
         }
         matched = true
         matched_alias = alias_map.alias
-        matched_prefix = alias_map.prefix
+        matched_prefix = source_member_prefix(alias_map, body, aliases)
     }
     if !matched {
         return "", false, Compile_Error{}, true
@@ -71,6 +81,10 @@ rewrite_symbol_text :: proc(text: string, locals: []string, aliases: []Alias_Pre
             member := body[alias_len+1:]
             if alias_map.preserve_qualified_calls {
                 return text, Compile_Error{}, true
+            }
+            member_prefix := source_member_prefix(alias_map, member, aliases)
+            if member_prefix != alias_map.prefix {
+                return fmt.tprintf("%s%s%s__%s", quote_prefix, operator_prefix, member_prefix, member), {}, true
             }
             raw_member := map_name(member)
             defer delete(raw_member)
@@ -203,10 +217,38 @@ referred_protocol :: proc(form: CST_Form, aliases: []Alias_Prefix) -> bool {
     return false
 }
 
-rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, allow_bare_import: bool = false, top_level := false) -> (CST_Form, Compile_Error, bool) {
+// A let, loop or callback parameter can shadow one referred name without
+// hiding the package's other exports. Scopes borrow the enclosing rewrite's
+// binding lists. Let and for bindings use the names mapped for Odin.
+Refer_Scope :: struct {
+    parent: ^Refer_Scope,
+    names: []string,
+    mapped: bool,
+}
+
+local_shadows_refer :: proc(scope: ^Refer_Scope, aliases: []Alias_Prefix, name: string) -> bool {
+    if scope == nil { return false }
+    for alias in aliases {
+        if !alias.allow_unqualified_exports || !contains_text(alias.refer_names[:], name) ||
+           !contains_text(alias.exports[:], name) { continue }
+        mapped := map_name(name)
+        defer delete(mapped)
+        for current := scope; current != nil; current = current.parent {
+            if contains_text(current.names, mapped if current.mapped else name) { return true }
+        }
+        break
+    }
+    return false
+}
+
+rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, allow_bare_import: bool = false, top_level := false, scope: ^Refer_Scope = nil) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
+        if allow_bare_import && local_shadows_refer(scope, aliases, form.text) {
+            rewritten.local_call = true
+            return rewritten, {}, true
+        }
         text, err_text, ok_text := rewrite_symbol_text(form.text, locals, aliases, prefix, form.span, allow_bare_import)
         if !ok_text {
             return CST_Form{}, err_text, false
@@ -218,14 +260,14 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
             // As in defn, a package member named map is a value in the
             // body but must not replace the type constructor in a signature.
             if head == "fn" && len(form.items) >= 3 && form.items[1].kind == .Vector {
-                literal, err, ok := rewrite_proc_like_form({form = form}, locals, aliases, prefix)
+                literal, err, ok := rewrite_proc_like_form({form = form}, locals, aliases, prefix, scope)
                 return literal.form, err, ok
             }
             if head == "quasiquote" {
                 rewritten.items = nil
                 append(&rewritten.items, form.items[0])
                 for item in form.items[1:] {
-                    child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, aliases, prefix)
+                    child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, aliases, prefix, scope = scope)
                     if !ok_child {
                         return CST_Form{}, err_child, false
                     }
@@ -246,10 +288,20 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
                 binding_form.items = nil
                 shadowed: [dynamic]string
                 defer delete(shadowed)
+                inner := Refer_Scope{parent = scope, mapped = true}
                 binding_index := 0
                 for item in form.items[1].items {
                     active_aliases := aliases_without_shadowed_names(aliases, shadowed[:])
-                    child, err_child, ok_child := rewrite_form_symbols(item, locals, active_aliases[:], prefix)
+                    in_type := binding_index < len(bindings) && bindings[binding_index].is_typed &&
+                        item.span.start < bindings[binding_index].value.span.start && item.kind == .List
+                    child: CST_Form
+                    err_child: Compile_Error
+                    ok_child: bool
+                    if in_type {
+                        child, err_child, ok_child = rewrite_type_form_symbols(item, locals, active_aliases[:], prefix)
+                    } else {
+                        child, err_child, ok_child = rewrite_form_symbols(item, locals, active_aliases[:], prefix, scope = &inner)
+                    }
                     delete(active_aliases)
                     if !ok_child {
                         return CST_Form{}, err_child, false
@@ -258,6 +310,7 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
                     if binding_index < len(bindings) &&
                        item.span == bindings[binding_index].value.span {
                         binding_declared_names_append(bindings[binding_index], &shadowed)
+                        inner.names = shadowed[:]
                         binding_index += 1
                     }
                 }
@@ -266,7 +319,7 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
                 body_aliases := aliases_without_shadowed_names(aliases, shadowed[:])
                 defer delete(body_aliases)
                 for item in form.items[2:] {
-                    child, err_child, ok_child := rewrite_form_symbols(item, locals, body_aliases[:], prefix)
+                    child, err_child, ok_child := rewrite_form_symbols(item, locals, body_aliases[:], prefix, scope = &inner)
                     if !ok_child {
                         return CST_Form{}, err_child, false
                     }
@@ -279,16 +332,17 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
                 append(&rewritten.items, form.items[0])
                 shadowed: [dynamic]string
                 append_for_shadow_names(form.items[1], &shadowed)
+                inner := Refer_Scope{scope, shadowed[:], true}
                 defer delete(shadowed)
                 body_aliases := aliases_without_shadowed_names(aliases, shadowed[:])
                 defer delete(body_aliases)
-                binding_form, err_binding, ok_binding := rewrite_form_symbols(form.items[1], locals, aliases, prefix)
+                binding_form, err_binding, ok_binding := rewrite_form_symbols(form.items[1], locals, aliases, prefix, scope = scope)
                 if !ok_binding {
                     return CST_Form{}, err_binding, false
                 }
                 append(&rewritten.items, binding_form)
                 for item in form.items[2:] {
-                    child, err_child, ok_child := rewrite_form_symbols(item, locals, body_aliases[:], prefix)
+                    child, err_child, ok_child := rewrite_form_symbols(item, locals, body_aliases[:], prefix, scope = &inner)
                     if !ok_child {
                         return CST_Form{}, err_child, false
                     }
@@ -302,7 +356,7 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
                 type_start := 1
                 if head == "type-assert" {
                     if len(form.items) > 1 {
-                        value, err_value, ok_value := rewrite_form_symbols(form.items[1], locals, aliases, prefix)
+                        value, err_value, ok_value := rewrite_form_symbols(form.items[1], locals, aliases, prefix, scope = scope)
                         if !ok_value {
                             return CST_Form{}, err_value, false
                         }
@@ -323,7 +377,7 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
                         append(&rewritten.items, rewritten_type_item)
                     }
                     for item in form.items[next_i:] {
-                        child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix)
+                        child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix, scope = scope)
                         if !ok_child {
                             return CST_Form{}, err_child, false
                         }
@@ -340,7 +394,18 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
                  (idx == 1 && decl_head_name(form) == "experimental-result"))
             protocol := EXPERIMENTAL_EXTENSIONS && top_level && idx > 0 &&
                 !eval_head_is_decl(decl_head_name(form)) && referred_protocol(item, aliases)
-            child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix, form.kind == .List && (idx == 0 || operation || protocol))
+            active := aliases
+            thread_step := false
+            when EXPERIMENTAL_EXTENSIONS {
+                if len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS {
+                    if len(item.items) > 0 && core_collection_syntax(form, idx) {
+                        active = aliases[:len(aliases)-1]
+                    }
+                    thread_step = idx >= 2 && item.kind == .Symbol &&
+                        (decl_head_name(form) == "->>" || decl_head_name(form) == "->")
+                }
+            }
+            child, err_child, ok_child := rewrite_form_symbols(item, locals, active, prefix, form.kind == .List && (idx == 0 || operation || protocol || thread_step), scope = scope)
             if !ok_child {
                 return CST_Form{}, err_child, false
             }
@@ -350,7 +415,7 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
     return rewritten, Compile_Error{}, true
 }
 
-rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, depth: int = 0, allow_bare_import: bool = false) -> (CST_Form, Compile_Error, bool) {
+rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, depth: int = 0, allow_bare_import: bool = false, scope: ^Refer_Scope = nil) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
@@ -367,7 +432,7 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: []string, aliase
                 append(&rewritten.items, form.items[0])
                 if depth == 0 {
                     for item in form.items[1:] {
-                        child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix)
+                        child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix, scope = scope)
                         if !ok_child {
                             return CST_Form{}, err_child, false
                         }
@@ -376,7 +441,7 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: []string, aliase
                     return rewritten, Compile_Error{}, true
                 }
                 for item in form.items[1:] {
-                    child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, aliases, prefix, depth-1)
+                    child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, aliases, prefix, depth-1, scope = scope)
                     if !ok_child {
                         return CST_Form{}, err_child, false
                     }
@@ -388,7 +453,7 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: []string, aliase
                 rewritten.items = nil
                 append(&rewritten.items, form.items[0])
                 for item in form.items[1:] {
-                    child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, aliases, prefix, depth+1)
+                    child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, aliases, prefix, depth+1, scope = scope)
                     if !ok_child {
                         return CST_Form{}, err_child, false
                     }
@@ -402,7 +467,7 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: []string, aliase
                 type_start := 1
                 if head == "type-assert" {
                     if len(form.items) > 1 {
-                        value, err_value, ok_value := rewrite_quasiquote_form_symbols(form.items[1], locals, aliases, prefix)
+                        value, err_value, ok_value := rewrite_quasiquote_form_symbols(form.items[1], locals, aliases, prefix, scope = scope)
                         if !ok_value {
                             return CST_Form{}, err_value, false
                         }
@@ -416,14 +481,14 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: []string, aliase
                         next_i = parsed_next_i
                     }
                     for type_item in form.items[type_start:next_i] {
-                        child, err_child, ok_child := rewrite_quasiquote_type_form_symbols(type_item, locals, aliases, prefix)
+                        child, err_child, ok_child := rewrite_quasiquote_type_form_symbols(type_item, locals, aliases, prefix, scope)
                         if !ok_child {
                             return CST_Form{}, err_child, false
                         }
                         append(&rewritten.items, child)
                     }
                     for item in form.items[next_i:] {
-                        child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, aliases, prefix)
+                        child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, aliases, prefix, scope = scope)
                         if !ok_child {
                             return CST_Form{}, err_child, false
                         }
@@ -436,14 +501,14 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: []string, aliase
         rewritten.items = nil
         for item, idx in form.items {
             if form.kind == .List && idx == 0 && quasiquote_type_form_candidate(item) {
-                child, err_child, ok_child := rewrite_quasiquote_type_form_symbols(item, locals, aliases, prefix)
+                child, err_child, ok_child := rewrite_quasiquote_type_form_symbols(item, locals, aliases, prefix, scope)
                 if !ok_child {
                     return CST_Form{}, err_child, false
                 }
                 append(&rewritten.items, child)
                 continue
             }
-            child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, aliases, prefix, depth, form.kind == .List && idx == 0)
+            child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, aliases, prefix, depth, form.kind == .List && idx == 0, scope)
             if !ok_child {
                 return CST_Form{}, err_child, false
             }
@@ -470,7 +535,7 @@ quasiquote_type_form_candidate :: proc(form: CST_Form) -> bool {
     return false
 }
 
-rewrite_quasiquote_type_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Form, Compile_Error, bool) {
+rewrite_quasiquote_type_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, scope: ^Refer_Scope = nil) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
@@ -487,7 +552,7 @@ rewrite_quasiquote_type_form_symbols :: proc(form: CST_Form, locals: []string, a
             rewritten.items = nil
             append(&rewritten.items, form.items[0])
             for item in form.items[1:] {
-                child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix)
+                child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix, scope = scope)
                 if !ok_child {
                     return CST_Form{}, err_child, false
                 }
@@ -501,7 +566,7 @@ rewrite_quasiquote_type_form_symbols :: proc(form: CST_Form, locals: []string, a
                 append(&rewritten.items, item)
                 continue
             }
-            child, err_child, ok_child := rewrite_quasiquote_type_form_symbols(item, locals, aliases, prefix)
+            child, err_child, ok_child := rewrite_quasiquote_type_form_symbols(item, locals, aliases, prefix, scope)
             if !ok_child {
                 return CST_Form{}, err_child, false
             }
@@ -520,7 +585,7 @@ rewrite_quasiquote_type_form_symbols :: proc(form: CST_Form, locals: []string, a
                     continue
                 }
             }
-            child, err_child, ok_child := rewrite_quasiquote_type_form_symbols(item, locals, aliases, prefix)
+            child, err_child, ok_child := rewrite_quasiquote_type_form_symbols(item, locals, aliases, prefix, scope)
             if !ok_child {
                 return CST_Form{}, err_child, false
             }
@@ -685,7 +750,7 @@ param_names_from_signature_vector :: proc(form: CST_Form) -> (names: [dynamic]st
             i += 1
             continue
         }
-        append(&names, source_name)
+        append(&names, strings.trim_prefix(source_name, "$"))
         _, next_i, err_type, ok_type := parse_type_text_from_forms(form.items[:], type_start)
         if !ok_type {
             return names, err_type, false
@@ -720,11 +785,11 @@ aliases_without_shadowed_names :: proc(aliases: []Alias_Prefix, shadowed: []stri
 
 append_macro_time_helper_names :: proc(names: ^[dynamic]string, private_macros: []string) {
     helpers := [?]string{
-        "not", "and", "or",
+        "not", "and", "or", "cond",
         "list", "vector", "brace", "forms",
         "first", "rest", "nth", "count", "slice", "concat",
         "str", "symbol", "keyword", "gensym",
-        "contains?",
+        "contains?", "map", "filter", "some?", "every?", "reduce-right", "partition",
         "form?", "vector?", "brace?", "list?", "symbol?", "keyword?", "string?", "number?",
         "name", "source", "text",
     }
@@ -780,24 +845,27 @@ rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: []string, private_macr
     shadowed_names: [dynamic]string
     filtered_locals: [dynamic]string
     filtered_aliases: [dynamic]Alias_Prefix
+    defer delete(shadowed_names)
+    defer delete(filtered_locals)
+    defer delete(filtered_aliases)
     if params_index < len(form.items) && form.items[params_index].kind == .Vector {
         param_names, err_param_names, ok_param_names := macro_param_names_from_vector(form.items[params_index])
         if !ok_param_names {
             return CST_Top_Form{}, err_param_names, false
         }
+        // Parameters can shadow an alias. A bare evaluator helper like
+        // map must still allow qualified names such as map.entry.
+        filtered_aliases = aliases_without_shadowed_names(aliases, param_names[:])
+        body_aliases = filtered_aliases[:]
         shadowed_names = param_names
-        defer delete(shadowed_names)
         append_macro_time_helper_names(&shadowed_names, private_macros)
         filtered_locals = locals_without_shadowed_names(locals, shadowed_names[:])
-        defer delete(filtered_locals)
         body_locals = filtered_locals[:]
-        filtered_aliases = aliases_without_shadowed_names(aliases, shadowed_names[:])
-        defer delete(filtered_aliases)
-        body_aliases = filtered_aliases[:]
     }
 
+    inner := Refer_Scope{names = shadowed_names[:]}
     for item, idx in form.items {
-        if idx == 1 && item.kind == .Symbol {
+        if prefix != "" && idx == 1 && item.kind == .Symbol {
             renamed := rewrite_symbol_form_text(item, fmt.tprintf("%s__%s", prefix, item.text))
             append(&rewritten.form.items, renamed)
             continue
@@ -806,7 +874,7 @@ rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: []string, private_macr
             append(&rewritten.form.items, clone_cst_form(item))
             continue
         }
-        child, err_child, ok_child := rewrite_form_symbols(item, body_locals, body_aliases, prefix)
+        child, err_child, ok_child := rewrite_form_symbols(item, body_locals, body_aliases, prefix, scope = &inner)
         if !ok_child {
             return CST_Top_Form{}, err_child, false
         }
@@ -815,7 +883,7 @@ rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: []string, private_macr
     return rewritten, Compile_Error{}, true
 }
 
-rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Top_Form, Compile_Error, bool) {
+rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, scope: ^Refer_Scope = nil) -> (CST_Top_Form, Compile_Error, bool) {
     form := top.form
     rewritten := top
     rewritten.form = form
@@ -836,6 +904,7 @@ rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: []string, aliases: []A
     body_locals := locals
     body_aliases := aliases
     shadowed_params: [dynamic]string
+    defer delete(shadowed_params)
     filtered_locals: [dynamic]string
     filtered_aliases: [dynamic]Alias_Prefix
     defer delete(filtered_locals)
@@ -846,17 +915,17 @@ rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: []string, aliases: []A
             return CST_Top_Form{}, err_param_names, false
         }
         shadowed_params = param_names
-        defer delete(shadowed_params)
         filtered_locals = locals_without_shadowed_names(locals, shadowed_params[:])
         body_locals = filtered_locals[:]
         filtered_aliases = aliases_without_shadowed_names(aliases, shadowed_params[:])
         body_aliases = filtered_aliases[:]
     }
 
+    inner := Refer_Scope{parent = scope, names = shadowed_params[:]}
     i := 0
     for i < len(form.items) {
         item := form.items[i]
-        if i == 1 && item.kind == .Symbol {
+        if prefix != "" && i == 1 && item.kind == .Symbol {
             renamed := rewrite_symbol_form_text(item, fmt.tprintf("%s__%s", prefix, item.text))
             append(&rewritten.form.items, renamed)
             i += 1
@@ -922,7 +991,7 @@ rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: []string, aliases: []A
             continue
         }
 
-        child, err_child, ok_child := rewrite_form_symbols(item, body_locals, body_aliases, prefix)
+        child, err_child, ok_child := rewrite_form_symbols(item, body_locals, body_aliases, prefix, scope = &inner)
         if !ok_child {
             return CST_Top_Form{}, err_child, false
         }
@@ -1037,7 +1106,15 @@ rewrite_top_form :: proc(top: CST_Top_Form, locals: []string, private_macros: []
             return rewritten, Compile_Error{}, true
         }
     }
-    if prefix != "" &&
+    // A root with explicit imports uses the same parameter and macro
+    // scopes as an imported package, retaining its declaration names.
+    scoped := prefix != ""
+    if !scoped {
+        for alias in aliases {
+            if alias.allow_unqualified_exports { scoped = true; break }
+        }
+    }
+    if scoped &&
        top.form.kind == .List &&
        len(top.form.items) >= 2 &&
        top.form.items[1].kind == .Symbol {
@@ -1048,7 +1125,7 @@ rewrite_top_form :: proc(top: CST_Top_Form, locals: []string, private_macros: []
         if is_macro_decl_head(head) {
             return rewrite_macro_top_form(top, locals, private_macros, aliases, prefix)
         }
-        if is_top_level_decl_head(head) {
+        if prefix != "" && is_top_level_decl_head(head) {
             if head == "defstruct" || head == "defstruct-" {
                 return rewrite_struct_top_form(top, locals, aliases, prefix)
             }

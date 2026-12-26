@@ -1,5 +1,5 @@
 (package stream)
-(import ops "../ops")
+(import ops "kvist:coll")
 
 ;; Count requests at the iterator boundary, including requests at EOF.
 (defstruct Stats [opens: int, pulls: int, closes: int])

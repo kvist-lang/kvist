@@ -9,6 +9,26 @@ import "core:testing"
 import kvist "../src/odin/kvist"
 
 @(test)
+compile_experimental_collection_imports :: proc(t: ^testing.T) {
+    for name in ([]string{"coll", "protocols"}) {
+        source := fmt.tprintf(`(package main)
+(import lib "kvist:%s")
+(defn main [] (println 1))`, name)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        when kvist.EXPERIMENTAL_EXTENSIONS {
+            testing.expect_value(t, ok, true)
+            testing.expect_value(t, err.message, "")
+        } else {
+            testing.expect_value(t, ok, false)
+            testing.expect_value(t, strings.has_prefix(source[err.span.start:err.span.end], "(import "), true)
+            testing.expect_value(t, strings.contains(err.message, "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true"), true)
+        }
+    }
+}
+
+@(test)
 compile_leaves_unimported_shipped_package_calls_unresolved :: proc(t: ^testing.T) {
     source := `(package main)
 
@@ -974,4 +994,38 @@ compile_shipped_arr_source_package_uses_hybrid_resolution :: proc(t: ^testing.T)
     testing.expect_value(t, strings.contains(output, "kvist_find"), false)
     testing.expect_value(t, strings.contains(output, "kvist_some_p"), false)
     testing.expect_value(t, strings.contains(output, "kvist_every_p"), false)
+}
+
+@(test)
+core_collection_type_and_transform_forms_do_not_import_coll :: proc(t: ^testing.T) {
+    source := `(package main)
+(def Id (distinct int))
+(defstruct Ledger [totals: (map string int)])
+(defn inc [x: int] -> int (+ 1 x))
+(defn transform-only [xs: []int] -> [dynamic]int
+  (into [dynamic]int (map inc) xs))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, ok, err.message)
+    testing.expect(t, !strings.contains(output, "kvist_core_coll"))
+    testing.expect(t, strings.contains(output, "Id :: distinct int"))
+    testing.expect(t, strings.contains(output, "totals: map[string]int"))
+}
+
+@(test)
+core_collection_alias_and_explicit_refer :: proc(t: ^testing.T) {
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        source := `(package main)
+(import "kvist:core" :as k :refer [nth])
+(import "kvist:arr" :as a :refer [nth])
+(defn head [xs: []int] -> int (nth xs 0))`
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok)
+        testing.expect(t, strings.contains(err.message, "ambiguous bare source package member `nth`"))
+        testing.expect(t, strings.contains(err.message, "k.nth"))
+        testing.expect(t, strings.contains(err.message, "a.nth"))
+    }
 }

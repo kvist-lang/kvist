@@ -1,0 +1,184 @@
+(package coll)
+(import intrinsics "base:intrinsics")
+(import arr "kvist:arr")
+(import data "kvist:data")
+
+(defn empty?
+  "Return true when the collection reports zero items."
+  [xs: (Counted $C)] -> bool
+  (= 0 (count xs)))
+
+(defn first-item
+  "Read index zero. Native inputs must be nonempty. Data uses data.nth bounds behavior."
+  [xs: (Indexed $C $T)] -> T
+  (nth xs 0))
+
+(defn count-if
+  "Count the items for which pred returns true in one pass."
+  [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> int
+  (reduce (fn [n: int, x: T] -> int (if (pred x) (+ n 1) n)) 0 xs))
+
+(defn every?
+  "Stop at the first failing item. Empty inputs return true."
+  [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> bool
+  (reduce (fn [ok: bool, x: T] -> bool
+            (if (pred x) ok (reduced false)))
+    true xs))
+
+(defn some?
+  "Stop at the first matching item. Empty inputs return false."
+  [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> bool
+  (reduce (fn [found: bool, x: T] -> bool
+            (if (pred x) (reduced true) found))
+    false xs))
+
+;; Reserve for native array inputs just as arr.map and arr.filter do.
+;; A reducer can be single-pass. Never traverse it to guess a size.
+(defn- array-capacity [xs: $C] -> int #force_inline
+  (where (intrinsics.type-is-sliceable C))
+  (len xs))
+
+(defn- unknown-capacity [xs: $C] -> int #force_inline
+  (where (not (intrinsics.type-is-sliceable C)))
+  0)
+
+(def- initial-capacity (overload array-capacity unknown-capacity))
+
+(defn collect
+  "Map into a new native dynamic array, including for Data inputs."
+  [$f: (fn [x: T] -> $U), xs: (Reducible $C $T)] -> [dynamic]U
+  (let [out (arr.empty U (initial-capacity xs))]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic U)), x: T] -> (ptr (dynamic U))
+                (append dst (f x))
+                dst)
+        (addr out) xs))
+    out))
+
+(defn find
+  "Return the first match and true, or the zero value of the item type and false."
+  [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> [value: T, ok: bool]
+  (let [hit false
+        found (addr hit)
+        answer (reduce (fn [prior: T, x: T] -> T
+                         (if (pred x)
+                           (do (set! found^ true) (reduced x))
+                           prior))
+                 (zero T) xs)]
+    (return answer hit)))
+
+(defn- native-frequencies [xs: (Reducible $C $T)] -> (map T int)
+  (let [counts (make (map T int))]
+    (discard
+      (reduce (fn [dst: (ptr (map T int)), x: T] -> (ptr (map T int))
+                (mut! (deref dst)[x] += 1)
+                dst)
+        (addr counts) xs))
+    counts))
+
+;; Count the occurrences of each distinct value in the collection.
+(def frequencies (overload native-frequencies data.frequencies))
+
+(defn- native-distinct [xs: (Reducible $C $T)] -> [dynamic]T
+  (let [keys (make (map T bool)) :defer
+        seen (addr keys)
+        out (arr.empty T)]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
+                (when (not (deref seen)[x])
+                  (set! (deref seen)[x] true)
+                  (append dst x))
+                dst)
+        (addr out) xs))
+    out))
+
+(def- distinct-impl (overload native-distinct data.distinct))
+
+(defmacro distinct
+  "Keep the first occurrence of each value, or produce a distinct transform."
+  [& args]
+  (cond
+    (= (count args) 0) (list (symbol "distinct"))
+    (= (count args) 1) `(distinct-impl ~(first args))
+    :else (error "distinct expects a collection or no arguments in a transform")))
+
+(defn- native-group-by [$f: (fn [x: T] -> $K), xs: (Reducible $C $T)] -> (map K (dynamic T))
+  (let [groups (make (map K (dynamic T)))]
+    (discard
+      (reduce (fn [dst: (ptr (map K (dynamic T))), x: T] -> (ptr (map K (dynamic T)))
+                (let [key (f x)
+                      bucket (deref dst)[key]]
+                  (append (addr bucket) x)
+                  (set! (deref dst)[key] bucket))
+                dst)
+        (addr groups) xs))
+    groups))
+
+(defn- data-group-by [f: (fn [x: Data] -> Data), xs: Data] -> Data
+  (data.group-by f xs))
+
+;; Group items by the key returned by f, preserving order within each group.
+(def group-by (overload native-group-by data-group-by))
+
+(defn- into-array [target: [dynamic]T, xs: (Reducible $C $T)] -> [dynamic]T
+  (let [out (arr.into [dynamic]T target)]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
+                (append dst x)
+                dst)
+        (addr out) xs))
+    out))
+
+(def- into-impl (overload into-array data.into))
+
+(defmacro into
+  "Append to a copy of target or apply a transform while consuming the source."
+  [target source & more]
+  (if (= (count more) 0)
+    `(into-impl ~target ~source)
+    `(~(symbol "into") ~target ~source ~@more)))
+
+;; The native paths share the reduction protocol. The Data paths retain
+;; the result representation and validation of the existing Data API.
+(defn- data-map [f: (fn [x: Data] -> Data), xs: Data] -> Data
+  (data.map f xs))
+
+;; Apply f to each item in order. Return a new native dynamic array or a Data vector.
+(def map (overload collect data-map))
+
+;; A filtered result may outlive its input. Keep a reference to each
+;; selected Data node. Ordinary values follow native copy semantics.
+(defn- append-native! [dst: (ptr (dynamic $T)), value: T]
+  (append dst value))
+
+(def- append-copy! (overload data.append-retained! append-native!))
+
+(defn- native-filter [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> [dynamic]T
+  (let [out (arr.empty T (initial-capacity xs))]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
+                (when (pred x) (append-copy! dst x))
+                dst)
+        (addr out) xs))
+    out))
+
+(defn- data-filter [pred: (fn [x: Data] -> bool), xs: Data] -> Data
+  (data.filter pred xs))
+
+;; Keep items that satisfy pred, in input order. Return a new dynamic array or a Data vector.
+(def filter (overload native-filter data-filter))
+
+(defn- native-indexed [$f: (fn [i: int, x: T] -> $U), xs: (Reducible $C $T)] -> [dynamic]U
+  (let [out (arr.empty U (initial-capacity xs))]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic U)), x: T] -> (ptr (dynamic U))
+                (append dst (f (len (deref dst)) x))
+                dst)
+        (addr out) xs))
+    out))
+
+(defn- data-indexed [f: (fn [i: int, x: Data] -> Data), xs: Data] -> Data
+  (data.map-indexed f xs))
+
+;; Apply f to the zero-based index and value of each item in order.
+(def map-indexed (overload native-indexed data-indexed))

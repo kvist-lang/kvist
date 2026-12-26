@@ -34,6 +34,18 @@ let_return_error :: proc(e: ^Emitter, bindings: []Binding, body: []CST_Form) -> 
     if len(body) == 0 {
         return {}, false
     }
+    #partial switch local_slice_result(e, bindings, body) {
+    case .Loses_Allocation_Info:
+        return Compile_Error{
+            message = "cannot return this local dynamic array as a slice because its capacity or allocator may be lost. Return the dynamic array or an owned copy",
+            span = body[0].span,
+        }, true
+    case .Partial:
+        return Compile_Error{
+            message = "cannot return a partial slice of a local allocation that will be released. Return the owner or an owned copy",
+            span = body[0].span,
+        }, true
+    }
     returned_name, ok_name := returned_binding_name(body[len(body)-1])
     if !ok_name {
         return {}, false

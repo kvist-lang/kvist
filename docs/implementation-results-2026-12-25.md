@@ -155,7 +155,7 @@ for native integer arrays and Data for Data. Fixed arrays go directly to
 to count and nth. The existing eager mapping path retains its prior
 fixed-array conversion.
 
-The [Kvist algorithms](../experiments/static-extensions/access/algorithms/algorithms.kvist)
+The [Kvist algorithms](../src/kvist/coll/algorithms.kvist)
 derive `count-if` from reduction alone. Indexed `every?` made two calls
 for three invoices when the second failed and zero for an empty batch.
 The allocator recorded zero allocations for `last-item` and `every?` on
@@ -373,9 +373,16 @@ when the bridge imports the model under a different alias first.
 adoption. Access supplies `count` and `nth`, while `(Counted $C)` requires
 the adapter to adopt Counted explicitly. This lets a library make promises
 beyond the shape of a method. Functions that only need the operation can
-still use an unconstrained receiver and call it directly. The prototype
-currently rejects [sharing the same implementation](../experiments/static-extensions/README.md#overlapping-protocols)
-between these two protocols.
+still use an unconstrained receiver and call it directly.
+
+The [overlap test](../experiments/static-extensions/README.md#overlapping-protocols)
+initially failed with `conflicting implementations of count for Batch`
+when both protocols selected `count-batch`. The linker now checks
+adoptions separately from method targets. The [standard library trial](../experiments/static-extensions/README.md#standard-library-trial)
+also exercises two separate adapters. Generated Odin calls the window's
+size and indexing procedures directly in both import orders. Replacing
+the shared size procedure with a separate function in each adapter
+produces the same diagnostic with both source locations in either order.
 
 All 1,046 compiler tests passed in both configurations, along with the
 23 CLI and 17 LLVM REPL tests. The isolated verifier passed, including
@@ -383,6 +390,85 @@ the 7 rolling window and 23 collection tests. The live REPL returned 6
 for the sum of the first three items before and after replacing the
 handwritten reduction with `reducible-from`. The separate Row iterator
 case was added and run again against the same compiler.
+
+## Collection packages
+
+On 26 December 2026 the [collection algorithms](../src/kvist/coll/algorithms.kvist)
+and [protocol declarations](../src/kvist/coll/coll.kvist) moved into
+`kvist:coll`. The [extension macro](../src/kvist/protocols/protocols.kvist)
+lives in `kvist:protocols`. Both packages require the experimental compiler.
+The [example](../experiments/static-extensions/stdlib/example/main.kvist)
+prints `4 20 [4, 10, 12, 14] [10]`. The [tests](../experiments/static-extensions/stdlib/main.kvist)
+use the same overloaded callbacks with native arrays, Data and a window.
+The verifier copies the library for its negative tests.
+
+A separate application outside the repository used the installed library
+with `KVIST_ROOT` unset. Its local `Report` implementation of Counted,
+a native map/filter pipeline and integer reduction printed `true 42 8`
+on a cache miss and again on a hit. Both `doc` and `lookup` resolved
+`empty?` to the installed algorithms file, and `xref` found `coll.Counted`
+in the protocol declarations. The default compiler diagnosed the missing
+experimental flag at the import. The verifier also checks that an indirect
+import cannot activate an adapter and that REPL edits update dispatch.
+
+The [allocation program](../experiments/static-extensions/access/measure/main.kvist)
+compares a slice of 1,024 integers with values repeating modulo four.
+The filter keeps 512 even values. The table shows allocation requests
+and cumulative requested bytes on macOS arm64 with Odin
+`dev-2026-09:a2fb372b7`. Input construction and printing are excluded.
+
+| Operation | Original derived algorithm | Current `kvist:coll` | Qualified `kvist:arr` |
+|---|---:|---:|---:|
+| map | 8 / 16,320 | 1 / 8,192 | 1 / 8,192 |
+| map-indexed | 8 / 16,320 | 1 / 8,192 | 1 / 8,192 |
+| filter | 7 / 8,128 | 1 / 8,192 | 1 / 8,192 |
+
+The initial capacity is the input length for native arrays. This trades
+64 additional requested bytes for six fewer allocation requests in the
+filter case. A very selective filter can leave most of the buffer unused.
+Other reducers grow the result without a preliminary pass. These are
+allocation measurements only. The distinct and frequencies measurements
+above still apply.
+
+The same trial exposed three issues in regular Kvist. [Explicit imports](language.md#imports-and-exports)
+now win over implicit core macros, including for `empty?`. The [slice rules](language.md#slices)
+now cover type inference and ownership of attached views. The array library
+accepts `(arr.reduce + 0 xs)` as well as typed callbacks. The
+[artifact tests](../tests/compiler_package_artifacts_test.odin) also exercise
+an imported macro changing its expansion without changing its signature.
+The calling package now records the expansion in its cache key.
+
+## Automatic collection names
+
+The [invoice program](../experiments/static-extensions/stdlib/implicit/main.kvist)
+compiles without source imports in the experimental build. Before the
+ownership fix, even an explicit import produced an error asking the caller
+to bind the owned map result. The compiler now binds the filter and map
+results and emits both cleanups. A side-effecting reduction seed runs
+before the receiver. The pipeline still allocates intermediate arrays.
+
+The [resolver](../src/odin/kvist/experimental_core_collections.odin) checks
+for collection calls after loading explicit imports. This avoids an import
+cycle through the macros that the library uses itself. A type-only use of
+`(map K V)` or `(distinct T)` and a standalone transform do not require
+the eager implementation in generated Odin. The experimental CLI still
+tracks the library and its dependencies conservatively in the cache key
+so a new eval form can introduce a call.
+
+The [verifier](../experiments/static-extensions/verify.py) checks a cold
+result of 165, a warm result of 165, a change to 167 after editing the
+copied library, and a restored result of 165. It also checks source
+locations for bare and qualified names. A separate application run against
+the installed layout with `KVIST_ROOT` unset also produced 165 on a miss
+and a hit. Its generated `paid_total` procedure contains two deferred
+deletes. In a fresh REPL with no imports, a direct reduction produced 9,
+and a newly defined function containing `reduce` returned 33 on a later
+evaluation.
+
+A remaining limitation is that a top-level `(defn map [x: int] -> int x)` emits an Odin declaration named
+`map`, which Odin reserves. A package-qualified procedure avoids this
+collision. Add a regression for the emitted identifier before generalizing
+keyword escaping.
 
 ## Other behavior changes
 

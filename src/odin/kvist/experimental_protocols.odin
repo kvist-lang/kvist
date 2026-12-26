@@ -10,6 +10,22 @@ Protocol_Contract :: struct {
     syntax: CST_Form,
 }
 
+// Protocols can also appear as type constructors and declaration arguments.
+// Record these names even if a transitive import loaded the package first.
+collect_referred_protocols :: proc(aliases: []Alias_Prefix, packages: []Loaded_Source_Package) {
+    for &alias in aliases {
+        if !alias.allow_unqualified_exports { continue }
+        for pkg in packages {
+            if pkg.prefix != alias.prefix { continue }
+            for name in pkg.protocols {
+                if contains_text(alias.refer_names[:], name) && contains_text(alias.exports[:], name) {
+                    append(&alias.referred_protocols, strings.clone(name))
+                }
+            }
+        }
+    }
+}
+
 link_protocols :: proc(e: ^Emitter, definitions, result_types: []AST_Decl) -> (Compile_Error, bool) {
     if len(definitions) == 0 { return {}, true }
     ensure_emitter_indexes(e)
@@ -56,6 +72,18 @@ link_protocols :: proc(e: ^Emitter, definitions, result_types: []AST_Decl) -> (C
             append(&op.protocols, protocol)
         }
         if failure, ok := check_protocol_receivers(e, alias, operations[:]); !ok { return failure, false }
+        // Only the shipped Counted declaration supplies core's fallback.
+        // Access may share count without explicitly adopting Counted.
+        if len(alias.protocol_receivers) > 0 && extension_display_name(alias.name) == "Counted" &&
+           len(operations) == 1 && operations[0].source_name == "count" {
+            shipped, installed := resolve_kvist_source_package_from_installed(decl.source_path, "coll")
+            defer delete(shipped)
+            dir, _, known := source_package_dir(decl.source_path)
+            defer delete(dir)
+            if installed && known && paths_refer_to_same_file(dir, shipped) {
+                operations[0].core_counted_receivers = alias.protocol_receivers[:]
+            }
+        }
     }
     return {}, true
 }
