@@ -289,4 +289,19 @@ def test_application_edits(compiler, work, app, run):
         assert renamed != moved
         source.write_text(renamed)
         check(changed, False)
-    print("Private application edits, shifted maps, exact hits and changed aliases passed.")
+
+        # Add an unused helper to the baseline. Moving its return and making
+        # it invalid must give the same diagnostic with and without the cache.
+        helper = "(defn- unused-view [] -> []int (let [buf ([dynamic]int [1 2 3])] buf[:]))"
+        source.write_text(renamed + "\n" + helper + "\n")
+        check(changed, False)
+        broken = renamed + "\n\n" + helper.replace("buf[:]", "buf[1:]") + "\n"
+        source.write_text(broken)
+        error = "cannot return a partial slice of a local allocation"
+        cached = run(compiler, "frontend-check", main, failure=error, env=env)
+        clean = run(compiler, "frontend-check", main, failure=error, env=fresh)
+        assert cached.stderr == clean.stderr, (cached.stderr, clean.stderr)
+        assert f"{source.name}:{len(broken.splitlines())}:" in cached.stderr, cached.stderr
+        source.write_text(broken.replace("buf[1:]", "buf[:]"))
+        check(changed, True)
+    print("Private application edits, diagnostics, shifted maps, exact hits and changed aliases passed.")
