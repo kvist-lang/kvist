@@ -24,11 +24,6 @@ evaluate :: proc(helper: kvist.Proc_Decl, n: int) -> (int, bool) {
     if !ok { return 0, false }
     for expr in analyzer.ir.expressions {
         if expr.value.kind != .Int || !expr.value.constant { return 0, false }
-        // Negating a machine integer cannot produce the minimum value
-        // without overflow. Guard this even on older analyzer revisions.
-        if expr.kind == .Subtract && expr.children_count == 1 && expr.value.int_value == min(int) {
-            return 0, false
-        }
         #partial switch expr.kind {
         case .Local, .Int_Literal, .Let, .Add, .Subtract, .Multiply, .Divide, .Modulo:
         case: return 0, false
