@@ -36,8 +36,12 @@ check_package_interface_edits :: proc(t: ^testing.T, caller: string, edits: []Pa
             return
         }
         defer kvist.package_emit_result_delete(&result)
-        testing.expectf(t, strings.contains(result.root.output, edit.expected), "missing %s after %s", edit.expected, edit.definition)
-        if edit.reuse do testing.expect(t, result.packages_reused >= 2)
+        testing.expectf(
+            t, strings.contains(result.root.output, edit.expected),
+            "missing %s after %s", edit.expected, edit.definition,
+        )
+        // The shared runtime is emitted even on a full cache hit.
+        if edit.reuse do testing.expect_value(t, result.packages_emitted, 1)
     }
 }
 
@@ -85,5 +89,33 @@ package_artifact_cache_tracks_overload_members :: proc(t: ^testing.T) {
 (defn main [] (println (model.render [2])))`, {
         {members + "(def render (overload render-a render-str))", "model__render([]int{2})", false},
         {members + "(def render (overload render-b render-str))", "model__render([]f64{2})", false},
+    })
+}
+
+@(test)
+package_artifact_cache_tracks_managed_specializations :: proc(t: ^testing.T) {
+    // This instantiation leaves no reference to model in the generated Odin.
+    check_package_interface_edits(t, `(package main)
+(import model "model")
+(defn main []
+  (let [obj: Data {:value 1}] (println (model.render obj))))`, {
+        {`(defn render [x: $T] -> int 3)`, "return 3", false},
+        {`(defn render [x: $T] -> int 3)`, "return 3", true},
+        {`(defn render [x: $T] -> int 4)`, "return 4", false},
+        {`(defn render [x: $T] -> int 3)`, "return 3", true},
+    })
+}
+
+@(test)
+package_artifact_cache_tracks_callback_specializations :: proc(t: ^testing.T) {
+    signature :: "(defn render [f: (fn [x: int] -> int)] -> int "
+    check_package_interface_edits(t, `(package main)
+(import model "model")
+(defn main []
+  (let [y 4] (println (model.render (fn [x: int] -> int (+ x y))))))`, {
+        {signature + "(f 3))", "return f(kvist_capture_1, 3)", false},
+        {signature + "(f 3))", "return f(kvist_capture_1, 3)", true},
+        {signature + "(f 4))", "return f(kvist_capture_1, 4)", false},
+        {signature + "(f 3))", "return f(kvist_capture_1, 3)", true},
     })
 }
