@@ -1523,11 +1523,6 @@ proc_parameter_transfers_all_owned_leaves :: proc(
        parameter_index >= len(proc_decl.params) {
         return false
     }
-    for form in proc_decl.body {
-        if form_contains_explicit_return(form) {
-            return false
-        }
-    }
     param := proc_decl.params[parameter_index]
     if type_supports_automatic_native_delete(param.ty) {
         return false
@@ -1547,6 +1542,11 @@ proc_parameter_transfers_all_owned_leaves :: proc(
     )
     if len(leaf_names) == 0 {
         return false
+    }
+    for form in proc_decl.body {
+        if form_contains_explicit_return(form) {
+            return false
+        }
     }
     for name in leaf_names {
         if !body_deletes_or_returns_name(
@@ -2440,112 +2440,150 @@ proc_decl_infer_owned_result_fields :: proc(
     return proc_decl_infer_owned_result_fields_at(e, proc_decl, 0, 1)
 }
 
+Lifetime_Reads :: struct {
+    seen:    []bool,
+    indices: [dynamic]int,
+}
+
+Lifetime_Revision :: struct {
+    checked: int,
+    changed: int,
+    dependencies: [dynamic]int,
+}
+
+lifetime_needs_update :: proc(revisions: []Lifetime_Revision, idx: int) -> bool {
+    revision := revisions[idx]
+    if revision.checked == 0 { return true }
+    // Equality with the current revision covers recursive calls and a
+    // procedure that has learned one of its own parameters is consumed.
+    for dependency in revision.dependencies {
+        if revisions[dependency].changed >= revision.checked { return true }
+    }
+    return false
+}
+
 infer_proc_lifetime_facts :: proc(e: ^Emitter) {
-    // Lifetime contracts are compiler facts derived from ordinary procedure
-    // bodies. Iterate because one procedure may forward an owned or borrowed
-    // result produced by another procedure in the same source package.
+    // Keep the original fixed-point order and iteration bound. A procedure
+    // can be skipped only if all facts it observed are still current.
+    ensure_emitter_indexes(e)
+    revisions := make([]Lifetime_Revision, len(e.decls))
+    reads := Lifetime_Reads{
+        seen = make([]bool, len(e.decls)),
+        indices = make([dynamic]int, 0, len(e.decls)),
+    }
+    previous := e.lifetime_reads
+    e.lifetime_reads = &reads
+    defer {
+        e.lifetime_reads = previous
+        delete(reads.indices)
+        delete(reads.seen)
+        for revision in revisions { delete(revision.dependencies) }
+        delete(revisions)
+    }
+    clock := 0
     for _ in 0..<8 {
         changed := false
-        for &decl in e.decls {
-            if decl.kind != .Proc {
-                continue
-            }
-            proc_decl := &decl.proc_decl
-            // Resolve overloaded return expressions with the same parameter
-            // types that are in scope while emitting the procedure.
-            push_local_type_scope(e)
-            defer pop_local_type_scope(e)
-            for param in proc_decl.params {
-                bind_local_type(e, param.name, param.ty, param.ownership)
-            }
-            borrows_result := proc_decl_infers_borrowed_tail_call(e, proc_decl, 0)
-            owns_result := !borrows_result &&
-                           (proc_decl_infers_owned_result(e, proc_decl) ||
-                            proc_decl_infers_owned_managed_result(e, proc_decl) ||
-                            (len(proc_decl.body) > 0 &&
-                             form_produces_owned_value(
-                                 proc_decl.body[len(proc_decl.body)-1],
-                                 e,
-                             )) ||
-                            (len(proc_decl.body) > 0 &&
-                             form_infers_known_foreign_lifetime(
-                                 proc_decl.body[len(proc_decl.body)-1],
-                                 .Owned,
-                                 0,
-                                 e,
-                             )))
-            if owns_result && !proc_decl.owns_result {
-                proc_decl.owns_result = true
+        for &decl, idx in e.decls {
+            if decl.kind != .Proc || !lifetime_needs_update(revisions, idx) { continue }
+            clock += 1
+            revision := &revisions[idx]
+            revision.checked = clock
+            updated, new_input := infer_proc_lifetime_step(e, &decl.proc_decl)
+            if updated {
+                revision.changed = clock
                 changed = true
             }
-            if borrows_result && !proc_decl.borrows_result {
-                proc_decl.borrows_result = true
-                changed = true
-            }
-            result_uncertain := !owns_result && !borrows_result &&
-                                proc_decl_may_return_owned_result(
-                                    e,
-                                    proc_decl,
-                                )
-            if result_uncertain != proc_decl.owned_result_uncertain {
-                proc_decl.owned_result_uncertain = result_uncertain
-                changed = true
-            }
-            if len(proc_decl.owned_result_fields) == 0 {
-                owned_fields, known_owned_fields, uncertain_owned_fields :=
-                    proc_decl_infer_owned_result_fields(e, proc_decl)
-                if known_owned_fields && len(owned_fields) > 0 {
-                    append(
-                        &proc_decl.owned_result_fields,
-                        ..owned_fields[:],
-                    )
-                    changed = true
-                }
-                if uncertain_owned_fields &&
-                   !proc_decl.owned_result_fields_uncertain {
-                    proc_decl.owned_result_fields_uncertain = true
-                    changed = true
-                }
-                delete(owned_fields)
-            }
-            for &param, param_index in proc_decl.params {
-                if param.ownership == .Owned {
-                    continue
-                }
-                explicit_consumption :=
-                    body_deletes_or_returns_name(e, proc_decl.body[:], param.name, false)
-                if type_text_has_data_lifecycle(e, param.ty) {
-                    explicit_consumption = body_consumes_data_parameter(e, proc_decl.body[:], param.name)
-                }
-                transferred_result :=
-                    !type_text_has_managed_lifecycle(e, param.ty) &&
-                    proc_decl.owns_result &&
-                    body_deletes_or_returns_name(e, proc_decl.body[:], param.name, true)
-                transferred_aggregate :=
-                    proc_parameter_transfers_all_owned_leaves(
-                        e,
-                        proc_decl,
-                        param_index,
-                    )
-                if explicit_consumption || transferred_result ||
-                   transferred_aggregate || proc_native_factory_consumes_parameter(e, proc_decl, param_index) {
-                    param.ownership = .Owned
-                    changed = true
-                }
-            }
-            leaves := infer_proc_native_result_leaves(e, proc_decl)
-            if !ownership_ir_struct_fields_match(leaves[:], proc_decl.owned_result_leaf_fields[:]) {
-                delete_struct_field_slice(&proc_decl.owned_result_leaf_fields)
-                proc_decl.owned_result_leaf_fields = leaves
-                changed = true
-            } else {
-                delete_struct_field_slice(&leaves)
-            }
+            clear(&revision.dependencies)
+            append(&revision.dependencies, ..reads.indices[:])
+            // Parameters are inputs to result inference, which ran before
+            // the parameter checks. Revisit a new input even without a call.
+            if new_input && !reads.seen[idx] { append(&revision.dependencies, idx) }
+            for dependency in reads.indices { reads.seen[dependency] = false }
+            clear(&reads.indices)
         }
-        if !changed {
-            break
+        if !changed { break }
+    }
+}
+
+infer_proc_lifetime_step :: proc(e: ^Emitter, proc_decl: ^Proc_Decl) -> (changed, parameters_changed: bool) {
+    // Resolve overloaded return expressions with the same parameter
+    // types that are in scope while emitting the procedure.
+    push_local_type_scope(e)
+    defer pop_local_type_scope(e)
+    for param in proc_decl.params {
+        bind_local_type(e, param.name, param.ty, param.ownership)
+    }
+    borrows_result := proc_decl_infers_borrowed_tail_call(e, proc_decl, 0)
+    owns_result := !borrows_result &&
+                   (proc_decl_infers_owned_result(e, proc_decl) ||
+                    proc_decl_infers_owned_managed_result(e, proc_decl) ||
+                    (len(proc_decl.body) > 0 &&
+                     form_produces_owned_value(
+                         proc_decl.body[len(proc_decl.body)-1],
+                         e,
+                     )) ||
+                    (len(proc_decl.body) > 0 &&
+                     form_infers_known_foreign_lifetime(
+                         proc_decl.body[len(proc_decl.body)-1],
+                         .Owned,
+                         0,
+                         e,
+                     )))
+    if owns_result && !proc_decl.owns_result {
+        proc_decl.owns_result = true
+        changed = true
+    }
+    if borrows_result && !proc_decl.borrows_result {
+        proc_decl.borrows_result = true
+        changed = true
+    }
+    result_uncertain := !owns_result && !borrows_result &&
+                        proc_decl_may_return_owned_result(
+                            e,
+                            proc_decl,
+                        )
+    if result_uncertain != proc_decl.owned_result_uncertain {
+        proc_decl.owned_result_uncertain = result_uncertain
+        changed = true
+    }
+    if len(proc_decl.owned_result_fields) == 0 {
+        owned_fields, known_owned_fields, uncertain_owned_fields :=
+            proc_decl_infer_owned_result_fields(e, proc_decl)
+        if known_owned_fields && len(owned_fields) > 0 {
+            append(
+                &proc_decl.owned_result_fields,
+                ..owned_fields[:],
+            )
+            changed = true
+        }
+        if uncertain_owned_fields &&
+           !proc_decl.owned_result_fields_uncertain {
+            proc_decl.owned_result_fields_uncertain = true
+            changed = true
+        }
+        delete(owned_fields)
+    }
+    for &param, param_index in proc_decl.params {
+        if param.ownership == .Owned {
+            continue
+        }
+        if procedure_body_consumes_parameter(e, proc_decl.body[:], param, proc_decl.owns_result) ||
+           proc_parameter_transfers_all_owned_leaves(e, proc_decl, param_index) ||
+           proc_native_factory_consumes_parameter(e, proc_decl, param_index) {
+            param.ownership = .Owned
+            parameters_changed = true
+            changed = true
         }
     }
+    leaves := infer_proc_native_result_leaves(e, proc_decl)
+    if !ownership_ir_struct_fields_match(leaves[:], proc_decl.owned_result_leaf_fields[:]) {
+        delete_struct_field_slice(&proc_decl.owned_result_leaf_fields)
+        proc_decl.owned_result_leaf_fields = leaves
+        changed = true
+    } else {
+        delete_struct_field_slice(&leaves)
+    }
+    return
 }
 
 infer_decoded_struct_lifetime :: proc(e: ^Emitter, type_name: string, depth: int = 0) {
@@ -2580,22 +2618,27 @@ infer_decoded_struct_lifetimes_form :: proc(e: ^Emitter, form: CST_Form) {
     if form.kind == .List &&
        len(form.items) >= 2 &&
        form.items[0].kind == .Symbol {
-        head_name := map_name(form.items[0].text)
-        if head_name == "decode_data" || head_name == "decode_data_strict" ||
-           head_name == "validate_data" || head_name == "validate_data_strict" ||
-           head_name == "data_decode" ||
-           head_name == "data_validate" ||
-           head_name == "data_decode_strict" ||
-           head_name == "data_validate_strict" ||
-           head_name == "data.decode" ||
-           head_name == "data.validate" ||
-           head_name == "data.decode_strict" ||
-           head_name == "data.validate_strict" {
-            if target_ty, _, ok_target := parse_type_text(form.items[1]); ok_target {
-                infer_decoded_struct_lifetime(e, target_ty)
+        // Name mapping only rewrites punctuation or escapes a keyword.
+        // The decoder and validator spellings always start with d or v.
+        raw := form.items[0].text
+        if len(raw) > 0 && (raw[0] == 'd' || raw[0] == 'v') {
+            head_name := map_name(form.items[0].text)
+            if head_name == "decode_data" || head_name == "decode_data_strict" ||
+               head_name == "validate_data" || head_name == "validate_data_strict" ||
+               head_name == "data_decode" ||
+               head_name == "data_validate" ||
+               head_name == "data_decode_strict" ||
+               head_name == "data_validate_strict" ||
+               head_name == "data.decode" ||
+               head_name == "data.validate" ||
+               head_name == "data.decode_strict" ||
+               head_name == "data.validate_strict" {
+                if target_ty, _, ok_target := parse_type_text(form.items[1]); ok_target {
+                    infer_decoded_struct_lifetime(e, target_ty)
+                }
             }
+            delete(head_name)
         }
-        delete(head_name)
     }
     for item in form.items {
         infer_decoded_struct_lifetimes_form(e, item)

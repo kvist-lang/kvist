@@ -650,10 +650,21 @@ emit_call_text :: proc(name: string, arg_texts: []string) -> string {
     return strings.clone(strings.to_string(builder))
 }
 
+// Record the actual lookups, including overload candidates and recursive
+// queries made while inferring the caller's result. Nested temporary scopes
+// can rewind their allocator, so this trace has room for every index up front.
+indexed_proc_decl :: proc(e: ^Emitter, idx: int) -> ^Proc_Decl {
+    if reads := e.lifetime_reads; reads != nil && !reads.seen[idx] {
+        reads.seen[idx] = true
+        append(&reads.indices, idx)
+    }
+    return &e.decls[idx].proc_decl
+}
+
 find_proc_decl :: proc(e: ^Emitter, name: string) -> (^Proc_Decl, bool) {
     ensure_emitter_indexes(e)
     if idx, found := e.proc_indices[name]; found {
-        return &e.decls[idx].proc_decl, true
+        return indexed_proc_decl(e, idx), true
     }
     if e.captured_proc_specializations != nil {
         for spec in e.captured_proc_specializations^ {
@@ -670,7 +681,7 @@ find_proc_decl :: proc(e: ^Emitter, name: string) -> (^Proc_Decl, bool) {
             original_name,
         ) {
             if idx, found := e.proc_indices[original_name]; found {
-                return &e.decls[idx].proc_decl, true
+                return indexed_proc_decl(e, idx), true
             }
         }
     }
