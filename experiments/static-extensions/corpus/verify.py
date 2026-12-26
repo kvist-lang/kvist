@@ -150,22 +150,26 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repos", type=Path, required=True)
     parser.add_argument("--project", action="append", choices=PROJECTS)
+    parser.add_argument("--legacy", type=Path)
     parser.add_argument("--default", type=Path)
     parser.add_argument("--experimental", type=Path)
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="kvist-corpus-") as directory:
         work = Path(directory).resolve()
         compilers = []
-        for mode in ("default", "experimental"):
+        for mode in ("legacy", "default", "experimental"):
             env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"),
                        KVIST_CACHE_DIR=str(work / ("cache-" + mode)), TMPDIR=str(work) + os.sep)
             env.pop("KVIST_NO_COMPILE_CACHE", None)
             cli = getattr(args, mode)
             if not cli:
                 cli = work / mode
-                flag = str(mode == "experimental").lower()
-                run(env, work, "odin", "build", ROOT / "src/cli/kvist",
-                    "-define:KVIST_EXPERIMENTAL_EXTENSIONS=" + flag, "-out:" + str(cli))
+                flags = {
+                    "legacy": ["-define:KVIST_CORE_COLLECTIONS=false"],
+                    "default": [],
+                    "experimental": ["-define:KVIST_EXPERIMENTAL_EXTENSIONS=true"],
+                }
+                run(env, work, "odin", "build", ROOT / "src/cli/kvist", *flags[mode], "-out:" + str(cli))
             compilers.append((mode, cli.resolve(), env))
         for name in dict.fromkeys(args.project or PROJECTS):
             verify(work, args.repos.resolve(), name, compilers)
