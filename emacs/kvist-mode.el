@@ -57,7 +57,7 @@ Use a command name on `exec-path' or an explicit executable path."
     "defstruct" "defstruct-" "defenum" "defenum-" "defunion" "defunion-"
     "defn" "defn-" "defmacro" "defmacro-" "fn" "odin"
     "let" "block" "do" "if" "when" "cond" "switch" "set!" "mut!" "return" "defer"
-    "for" "while" "comment" "make" "get" "slice" "nil?" "in" "not-in"
+    "for" "while" "dotimes" "comment" "make" "get" "slice" "nil?" "in" "not-in"
     "type" "typeid" "or-else" "update!" "inc!" "dec!" "toggle!" "negate!"
     "break" "continue" "with-allocator" "with-temp-allocator"
     "when-let" "if-let" "when-ok" "if-ok"
@@ -153,6 +153,7 @@ Use a command name on `exec-path' or an explicit executable path."
                    (return . 0)
                    (defer . 0)
                    (while . 1)
+                   (dotimes . 1)
                    (for . 2)
                    (comment . 0)
                    (with-allocator . 1)

@@ -217,6 +217,26 @@
   [target key]
   `(delete_key (mut ~target) ~key))
 
+(defmacro dotimes
+  "Run the body with index bound to each int from zero up to the exclusive limit.
+
+  Evaluate the limit once. A non-positive limit skips the body. The loop
+  supports break and continue and allocates no sequence."
+  [binding & body]
+  (cond
+    (or (not (vector? binding)) (not (= (count binding) 2)) (not (symbol? (first binding))))
+    (error "dotimes expects [index limit]")
+    (= (count body) 0) (error "dotimes expects a body")
+    :else
+    (let [limit (gensym "kvist_limit")
+          cursor (gensym "kvist_index")]
+      `(let [~limit ~(nth binding 1)
+             ~cursor 0]
+         (while (< ~cursor ~limit)
+           (let [~(first binding) ~cursor]
+             (inc! ~cursor)
+             ~@body))))))
+
 (defmacro when
   "Evaluate `body` only when `test` is true.
 

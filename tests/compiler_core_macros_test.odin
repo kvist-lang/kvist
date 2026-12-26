@@ -435,3 +435,33 @@ core_count_requires_shipped_counted_adoption :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+dotimes_expands_once_and_rejects_invalid_bindings :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn limit [] -> int 5)
+(defn main []
+  (dotimes [i (limit)]
+    (when (= i 1) (continue))
+    (println i)))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect(t, ok)
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    testing.expect_value(t, count_substring(output, "limit()"), 1)
+    testing.expect(t, strings.contains(output, "for (kvist_index_"))
+    testing.expect(t, !strings.contains(output, "make("))
+    cases := []string{"n", "[i]", "[42 3]", "[i 1 2]", "[]"}
+    for binding in cases {
+        invalid := fmt.tprintf("(package main) (defn main [] (dotimes %s (println 1)))", binding)
+        text, failure, valid := kvist.compile_source(invalid)
+        if valid { delete(text) }
+        defer if !valid { kvist.compile_error_delete(&failure) }
+        testing.expect_value(t, valid, false)
+        testing.expect(t, strings.contains(failure.message, "dotimes expects [index limit]"))
+    }
+}

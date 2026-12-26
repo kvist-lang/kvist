@@ -1998,6 +1998,7 @@ The core control forms are:
 (if test then else)
 (when test body...)
 (while test body...)
+(dotimes [index limit] body...)
 (do body...)
 (block body...)
 (return value...)
@@ -2021,6 +2022,20 @@ declarations, `defer`, or early control flow without a `let` binding vector.
   (println i)
   (mut! i += 1))
 ```
+
+Use `dotimes` for a counted loop. It evaluates the integer limit once and
+binds an index of type `int` starting at zero. The limit is exclusive.
+A zero or negative limit skips the body.
+
+```clojure
+(dotimes [i 5]
+  (when (= i 2) (continue))
+  (println i))
+;; Prints 0, 1, 3 and 4 on separate lines.
+```
+
+The macro expands to a loop with a local counter. It allocates no
+sequence. Use `_` when the body does not need the index.
 
 `return`, `break`, and `continue` lower directly to the corresponding Odin
 control flow.

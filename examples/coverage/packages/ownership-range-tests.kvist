@@ -23,3 +23,26 @@
   (let [a (make-numbers 3)]
     (t.is (= (count a) 3))
     (t.is (= a[2] 2))))
+
+(defvar limit-evaluations: int 0)
+
+(defn next-limit [] -> int
+  (inc! limit-evaluations)
+  9)
+
+(t.deftest dotimes-bounds-and-control
+  (let [i 11 total 0]
+    (set! limit-evaluations 0)
+    (dotimes [i (next-limit)]
+      (when (= i 2) (continue))
+      (when (= i 5) (break))
+      (mut! total += i))
+    (t.is (= limit-evaluations 1))
+    (t.is (= i 11))
+    (t.is (= total 8))
+    (dotimes [_ 0] (inc! total))
+    (dotimes [_ -2] (inc! total))
+    (dotimes [row 2]
+      (dotimes [column 3]
+        (mut! total += (+ row column))))
+    (t.is (= total 17))))
