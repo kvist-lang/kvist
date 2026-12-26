@@ -510,6 +510,40 @@ The [frontend profile](../experiments/static-extensions/core-discovery.md#where-
 compares equivalent array, qualified collection and automatic calls. Most
 of the extra compiler work was in Odin emission for library declarations.
 
+### Library reuse
+
+26 December 2026. A [callback edit](../experiments/static-extensions/core-discovery.md#reusing-emitted-libraries-after-a-change)
+now reuses the emitted array, Data and collection packages. Kvist still
+reads the program, expands macros, lowers declarations and infers ownership
+before making a reuse decision. Each file compilation has a fresh counter
+for macro-generated names. Compiling the same program twice in a single
+process now preserves the library keys. Independent interactive expansions
+continue to receive unique IDs.
+
+The [interface tests](../tests/compiler_package_interface_test.odin)
+exercise changes that can alter code at a call site. Struct field defaults,
+the original spellings of decoder keys and enum variants, and overload
+members all participate in the interface. A caller can also emit its own
+copy of a generic procedure for a managed argument or captured callback.
+Such a copy can remove the last Odin import of the provider. Kvist records
+the provider dependency separately and checks its package source hash.
+An unrelated change in that package can recompile a specialized caller.
+Ordinary procedure calls retain interface-based reuse.
+
+The [CLI regression](../scripts/test_frontend_cache.sh) compares cold,
+warm and partially reused diagnostics from an unused library function.
+It compares generated files and source maps with a cache-disabled run,
+checks fallback from malformed maps and exercises both scopes of cache
+clearing. The [collection verifier](../experiments/static-extensions/verify.py)
+switches between two library roots while leaving both source trees intact.
+The unchanged client prints 165, 167 and 165 as the selected root changes.
+
+Both cache levels now use a table of file paths and eight integers per
+source mapping. In a separate nine-pair invoice trial, the package cache
+JSON fell from 628,736 to 224,471 bytes. The ten generated Odin and map
+files matched byte for byte. That trial measured the map change in
+isolation, before split compilation started sharing the graph cache.
+
 ## Ledger application
 
 26 December 2026. The [ledger command](../experiments/static-extensions/ledger/README.md)

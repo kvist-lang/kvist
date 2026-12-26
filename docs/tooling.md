@@ -16,8 +16,8 @@ kvist explain KVO004
 ```
 
 `compile` writes generated Odin. `build`, `check`, `run`, and `test` invoke
-Odin. `frontend-check` stops before Odin and is useful for compiler diagnostics;
-`check` is the authoritative validation command.
+Odin. `frontend-check` reports Kvist diagnostics without running the Odin
+checker. Use `check` to validate the generated Odin too.
 
 Test selection and memory tracking are optional:
 
@@ -210,7 +210,23 @@ kvist cache clear app.kvist
 kvist cache clear
 ```
 
-Set `KVIST_NO_COMPILE_CACHE=1` to force fresh translation.
+`frontend-check`, `check`, `build`, `run`, `test` and `compile --packages`
+share a cache of generated package graphs. A frontend check can prepare
+the graph for a subsequent build. The build still invokes Odin. Plain
+`compile` emits one flattened file and bypasses this cache.
+
+After a source edit, `--timings-json` can report a graph miss and a
+positive `packages_reused` count together. Kvist can reuse individual
+packages after checking their inputs and dependencies. A graph hit replays
+warnings and loads source maps on demand. The selected library root is
+part of the cache key, so switching `KVIST_ROOT` takes effect immediately.
+
+`cache inspect` lists graph keys. `cache clear app.kvist` removes the graph
+for the current version of the file and its dependencies. Other revisions
+and reusable packages remain. `cache clear` removes all compiler caches
+including reusable packages, fingerprints and native REPL entries. Saved
+evaluation output stays in place. Set `KVIST_NO_COMPILE_CACHE=1` to force
+fresh translation without using either level of the compiler cache.
 
 Evaluation output can be saved separately:
 

@@ -97,6 +97,51 @@ One run visited 234 procedures. The 145 Data procedures took 50.5 ms,
 and the four application procedures took 4.6 ms. A procedure's time can
 include shared work triggered on first use.
 
-The next experiment should compare reusing compiled library declarations
-with the current full pass. Preserve diagnostics from unused declarations,
-source maps, specialization, and cache invalidation after a library edit.
+## Reusing emitted libraries after a change
+
+26 December 2026. The [edit benchmark](bench_core_edits.py) starts with
+a fresh cache, changes `(+ x 1)` to `(+ x 2)` in the application's callback
+and runs the edited program again without touching the file. Each command
+uses a fresh process. The benchmark checks cache status and runs every
+native binary, expecting 9, 12 and 12. It alternates the order of the
+array and automatic cases.
+
+```sh
+python3 experiments/static-extensions/bench_core_edits.py --samples 7
+```
+
+These are median total milliseconds on the machine above, using Odin's
+default build flags with experimental extensions enabled. The baseline
+was `2a700dae` and the second run was `22c9f226`. Run the same script
+with `--compiler /path/to/kvist` to measure an older compiler. Both
+versions use the library in the benchmark checkout.
+
+| Command and input | Cold before → after | Callback edit | Exact hit |
+|---|---:|---:|---:|
+| `frontend-check` · automatic | 186.8 → 208.5 | 184.9 → 117.3 | 57.5 → 19.3 |
+| `frontend-check` · array | 72.0 → 72.8 | 72.6 → 51.3 | 29.3 → 18.4 |
+| `build` · automatic | 532.1 → 493.6 | 472.2 → 412.3 | 317.0 → 327.2 |
+| `build` · array | 362.9 → 363.0 | 359.8 → 329.8 | 297.0 → 294.1 |
+
+The first frontend check pays for generating and recording individual
+packages as well as the graph. An application edit then reuses three of
+five packages for automatic calls and one of three for `arr`. Both cases
+emit the application and the shared runtime again. An exact hit reuses
+the whole graph. Native builds still invoke Odin, which took 264 ms on
+the automatic hit in the second run. The timings include other activity
+on the machine and do not establish a speedup for every command.
+
+For automatic calls after the edit, frontend-check emission fell from
+85.4 to 2.8 ms. The package cache accounts for most of the reduction.
+A profile after introducing reuse still spent 20.8 ms in emission,
+including an `odin root` process and a scan of `core:fmt` for `println`.
+The compiler now knows which arguments of the core printing and string
+helpers accept arbitrary values. It can skip that lookup and infer a
+concrete result for block expressions passed as arguments.
+
+The remaining 92.8 ms of frontend work includes 29.5 ms reading and
+resolving the program, 11.8 ms expanding macros, 11.5 ms in analysis
+and 30.4 ms outside the named phases. Measure the costs of package
+validation, loading and output rewriting separately before caching any
+earlier representation. Reusing a generated library still requires
+resolving and analyzing its declarations in the current program.
