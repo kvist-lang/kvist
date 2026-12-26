@@ -715,10 +715,23 @@ can forward the call and get the correct cleanup for an array or Data.
 This prototype accepts one constrained parameter per procedure.
 An explicit protocol requires an
 actual adoption for external members. A lone method registration is
-insufficient. A two-member overload can pair the generic implementation
-with one concrete receiver. An exact match wins in either declaration
-order. This rule only applies to groups containing a protocol parameter.
-It introduces no runtime protocol object or dispatch table.
+insufficient. An overload can pair a single protocol implementation
+with several alternatives of the same arity. An exact receiver wins,
+followed by a fixed array with a matching element type and a variable
+length, then the protocol implementation. Duplicate receiver types are
+rejected even if the length variables have different names. Ordinary
+Odin overloads keep their existing rules.
+
+For example, [`distinct`](../../src/kvist/coll/algorithms.kvist) selects
+separate procedures for Data, `[]Data`, `[dynamic]Data` and `[$N]Data`.
+The native Data arrays need structural equality and retained references.
+An array of integers still uses a native map. Selection happens at
+compile time.
+
+The [process output adapter](consumers/README.md) exercises this model
+across repositories. A generic report can stop at the first failing
+line of a real process or read a slice of strings. Only the application
+imports the adapter.
 
 The [allocation comparison](access/measure/main.kvist) measures the two
 hash-based operations on slices with many or few distinct values.

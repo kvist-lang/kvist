@@ -60,8 +60,8 @@ uses only automatically available core names.
 | Available through core | Operations |
 |---|---|
 | Size and indexing | `count`, `empty?`, `nth` |
-| Traversal | `map`, `map-indexed`, `filter`, `reduce`, `into` |
-| Queries and grouping | `count-if`, `every?`, `find`, `distinct`, `frequencies`, `group-by` |
+| Traversal | `map`, `map-indexed`, `filter`, `remove`, `keep`, `keep-indexed`, `reduce`, `into` |
+| Queries and grouping | `count-if`, `every?`, `not-every?`, `not-any?`, `find`, `distinct`, `frequencies`, `group-by` |
 
 For qualified access, use `(import core "kvist:core")` and call
 `(core.map f xs)`. An explicit `:refer` wins over the automatic name.
@@ -76,8 +76,36 @@ array for native inputs or a Data vector for sequential Data. A one-argument
 `map` in a transform runs inside its consumer. See the
 [runnable example](../experiments/static-extensions/stdlib/example/main.kvist).
 
+### Selecting successful results
+
+On native inputs and user-defined reducers, `keep` expects two results.
+The boolean decides whether to include the first result. The two names
+are up to you. `keep-indexed` also passes the zero-based input index.
+
+```clojure
+(defn select-position [i: int, x: int] -> [position: i64, found: bool]
+  (return (i64 i) (= 0 (% x 2))))
+
+(defn positions [xs: $C] -> [dynamic]i64
+  (keep-indexed select-position xs))
+```
+
+`(positions ([]int [1 2 3 4 5]))` returns the positions `1` and `3`.
+The [same function](../experiments/static-extensions/access/main.kvist)
+also works on a single-pass stream. Each call compiles to a concrete
+procedure. To combine this step with a limit in one traversal, use
+[`(comp (keep-indexed select-position) (take 2))`](transforms.md#steps).
+
+With a sequential Data input, the eager operations follow `data.keep`
+and `data.keep-indexed`. The callback returns a single Data value.
+Only `nil` is omitted. A callback that returns its argument unchanged
+turns `[false nil 0 ""]` into `[false 0 ""]`.
+
+### Keeping the results alive
+
 A native array of built-in `Data` holds a reference to each item. Filtering
-it retains selected items. A function can return the result after a
+it retains selected items. The same rule applies when `remove`, `into`,
+`distinct` or `group-by` copies those items. A function can return the result after a
 temporary input has been released.
 
 ```clojure
@@ -92,6 +120,20 @@ Here `data` is an alias for `kvist:data`. The [memory-tracked tests](../experime
 read the rows after the function returns. A string view into an item
 still needs its owner. Copy the string if it must outlive the item.
 
+For a native map of dynamic Data arrays, clean up each bucket before the
+map. The [grouping test](../experiments/static-extensions/stdlib/implicit/managed/main.kvist)
+uses the following cleanup inside the scope of `groups`.
+
+```clojure
+(defer (for [_ bucket groups] (data.delete-owned-array! bucket))
+       (delete groups))
+```
+
+`distinct` on a slice, fixed array or dynamic array of Data preserves the
+first occurrence using structural equality. It can take quadratic time.
+Native `frequencies` and `group-by` require valid Odin map keys. For
+structural frequency counts, use a sequential Data value as the source.
+
 ### Choosing an operation
 
 | Expression | Contract |
@@ -100,6 +142,9 @@ still needs its owner. Copy the string if it must outlive the item.
 | `(nth xs i)` | Read zero-based index `i`. Native indexing requires an in-bounds index. Data follows `data.nth`. |
 | `(reduce step init xs)` | Start with `init`, including for empty inputs. An inline reducer can stop with `(reduced value)`. |
 | `(find pred xs)` | Stop at the first match and return two values, the item and `true`. On a miss return the item's zero value and `false`. |
+| `(remove pred xs)` | Exclude matching items and preserve the order of the rest. |
+| `(not-any? pred xs)` | Stop and return `false` at the first match. Empty inputs return `true`. |
+| `(not-every? pred xs)` | Stop and return `true` at the first failure. Empty inputs return `false`. |
 | `(every? pred xs)` | Stop at the first failure. Empty inputs return `true`. |
 | `(into target xs)` | Append to a copy of the target. The transform form `(into Target xf xs)` consumes the source in one pass. |
 | `(group-by f xs)` | Preserve input order inside each group. Native results own both a map and the buffers for its groups. |

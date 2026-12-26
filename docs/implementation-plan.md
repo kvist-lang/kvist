@@ -339,6 +339,7 @@ bind the item type as well. Keep the implementation behind
 | P15 | [Resolved imports](implementation-results-2026-12-25.md#reusing-resolved-imports) and expanded library declarations survive an application edit. The [measurements](../experiments/static-extensions/core-discovery.md#reusing-resolved-imports) separate validation, loading, publication and linking. Analysis still checks the current program. |
 | P16 | [Native collection linking](implementation-results-2026-12-25.md#linking-native-collections) keeps the checked library available for reuse and omits unused Data code from native pipelines. The [paired measurements](../experiments/static-extensions/core-discovery.md#linking-native-collections) include cold builds, edits and exact hits. |
 | P17 | The [application trial](implementation-results-2026-12-25.md#applications-with-adapters) exercises a circular conveyor and mixed Data pipelines. [Paired builds](../experiments/static-extensions/core-discovery.md#applications-with-adapters) measure signature lookup and package reuse. |
+| P18 | [External consumers and selection](implementation-results-2026-12-25.md#static-collections-in-existing-applications) cover process output, protocol overloads, eager and fused calls, and ownership across return slots. [Private package edits](../experiments/static-extensions/core-discovery.md#private-package-edits) reuse imports while preserving the clean package graph and source maps. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
@@ -349,13 +350,18 @@ protocols and iterator helpers there and the adapter syntax in
 and `kvist:data`. A package should need imports for implementing protocols
 or choosing a specific representation, never just to call `map`.
 
-Keep the flag while validating the direct-import rule in external consumers.
-The [window trial](../experiments/static-extensions/core-discovery.md#editing-a-window-adapter)
-covers adapter edits. Ledger and Dispatch now cover private changes in
-larger applications. Both still resolve imports again after those edits.
-Measure that work, including conservative dependencies for macro definitions,
-before adding another cache. Preserve unused-body diagnostics, source maps
-and comparisons between clean builds and reused graphs for generated calls.
+The [external process adapter](../experiments/static-extensions/consumers/README.md)
+now checks direct imports, missing registrations and restoration on a warm
+cache. The [window trial](../experiments/static-extensions/core-discovery.md#editing-a-window-adapter)
+covers adapter edits. Ledger and Dispatch reuse previously resolved
+imports when one local package changes only private procedures.
+Keep checking diagnostics and source maps against clean builds.
+
+Keep the flag during the next compatibility pass. Exercise consumers
+with more than one reference in the iterator, and check the lifetime of
+views after intermediate transformations. Measure how often real edits
+invalidate the import snapshot before widening the reuse rules.
+
 The [public names](packages.md#experimental-collections)
 keep the predicate `coll.some?` qualified. A new
 owned buffer can still contain borrowed elements. Keep negative lifetime

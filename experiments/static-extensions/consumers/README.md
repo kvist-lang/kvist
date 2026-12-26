@@ -35,7 +35,7 @@ builds two compilers from this checkout. To reuse matching binaries, add
 
 ## Results on 26 December 2026
 
-Kvist `fe865f9a`, Odin `dev-2026-09:a2fb372b7`, macOS arm64. Both modes
+Kvist `c94bc9fa`, Odin `dev-2026-09:a2fb372b7`, macOS arm64. Both modes
 passed all 21 upstream tests with memory tracking and ownership auditing.
 
 | Repository | Revision | Tests per mode |

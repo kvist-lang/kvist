@@ -384,3 +384,68 @@ Ledger and nine for Dispatch. Seven sites are in the EDN reader. Each
 entry point calls `edn.try-read-file`, and Dispatch also reports the
 mixed return paths of `plan.dispatch`. The memory-tracked application
 tests exercise successful reads, parse failures and invalid manifests.
+
+## Private package edits
+
+26 December 2026. The [same two applications](#applications-with-adapters)
+run on the same machine with Odin dev-2026-09:a2fb372b7. The baseline
+is `fe865f9a`, and the new compiler and library are at `c94bc9fa`.
+Each compiler uses its own standard library. The script alternates
+compiler order, checks all 84 program transcripts and compares emitted
+Odin for the edited build and its exact hit. Run from the repository root.
+
+```sh
+before=$(mktemp -d)
+git archive fe865f9a | tar -xf - -C "$before"
+python3 experiments/static-extensions/bench_apps.py --compare "$before" --samples 7
+```
+
+Medians of seven trials, in milliseconds. Package counts give reused
+and emitted packages in that order. Total time includes Odin.
+
+| Application | Build | Packages | Odin bytes before → after | Frontend before → after | Total before → after |
+|---|---|---|---:|---:|---:|
+| Ledger | cold | 0 / 14 | 251,581 → 252,983 | 243.9 → 246.8 | 594.0 → 601.4 |
+| Ledger | edit | 12 / 2 | 251,581 → 252,983 | 108.5 → 73.6 | 461.1 → 429.9 |
+| Ledger | hit | 14 / 0 | 251,581 → 252,983 | 0.0 → 0.0 | 360.3 → 360.3 |
+| Dispatch | cold | 0 / 10 | 243,993 → 245,302 | 225.4 → 227.6 | 573.7 → 578.7 |
+| Dispatch | edit | 8 / 2 | 243,992 → 245,301 | 88.6 → 57.1 | 436.7 → 403.1 |
+| Dispatch | hit | 10 / 0 | 243,992 → 245,301 | 0.0 → 0.0 | 360.2 → 356.0 |
+
+The edit reuses imports in both applications. Frontend time fell by
+32.2% in Ledger and 35.6% in Dispatch. Reading and resolution fell
+from 25.6 to 9.5 ms and from 22.9 to 8.2 ms respectively. Macro
+expansion fell from about 14 ms to 2.5 ms. Each edit still emits
+two packages. Total build time fell by 6.8% and 7.7%.
+
+Cold builds took 7.4 and 5.0 ms longer in this sample. The two
+applications gained about 1.4 and 1.3 kB of generated Odin. The
+native-only core example still emits 2,530 bytes across three packages.
+These comparisons cover the entire compiler and library change.
+They measure build time and give no estimate of runtime performance.
+The [ownership checks](../../docs/implementation-results-2026-12-25.md#static-collections-in-existing-applications)
+explain the drop from eight and nine warnings to zero.
+
+### What can be reused
+
+When one local file changes in a single-file package of ordinary
+procedures, the [import snapshot](../../src/odin/kvist/import_snapshot.odin)
+can reuse the declarations around that package. The compiler reparses
+and rewrites the entire edited file, including public procedures whose
+source positions may have moved. It re-expands the changed package
+at the original point in the macro name sequence. The number of names
+consumed must still agree with the start of the next package.
+
+The snapshot stays unchanged between successive private edits. A second
+changed file, modified public code, changed imports or a changed implicit
+core binding causes full resolution. A linked path keeps content hashes
+in the import key. Files defining macros or iterators cannot use this
+partial replacement. The complete program cache always checks content.
+
+The [application check](verify_native.py) compares all generated packages
+and source maps against clean builds after editing a private helper,
+moving public declarations down a line, and renaming an import alias.
+It compares diagnostics for a moved, invalid return in an unused private
+function, then checks that repairing the function permits reuse again.
+The [macro check](../../tests/compiler_import_edit_test.odin) places calls
+that generate names on both sides of the changed package.

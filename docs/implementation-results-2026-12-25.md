@@ -664,6 +664,78 @@ operation. Sorting and counting use indexed writes to pre-sized buffers.
 The [qualified operation](packages.md) now lets code in the same package
 choose native storage explicitly with `(core.append (addr out) x)`.
 
+## Static collections in existing applications
+
+26 December 2026. The [external trial](../experiments/static-extensions/consumers/README.md)
+adds a line iterator to an unmodified process library. A generic report
+stops at the first failing line, on a slice or on captured stdout. The
+generated Odin contains one concrete procedure for each receiver. Only the
+entry package needs the adapter import. Removing the import or registration
+fails even after a successful cached build.
+
+The four pinned libraries passed 21 upstream tests in each compiler mode.
+Five experimental tests additionally cover process output and rendering
+owned HTML. The HTML tests still report six KVO008 warnings and the
+adapter reports two. The check reads local Git objects. The pinned HTML
+revision includes the empty-string constructor fix.
+
+### What the ownership audit can prove
+
+* The [text analysis](../src/odin/kvist/emit_result_text.odin) follows
+  named results separately, including destructuring and recursive calls.
+  Static strings are safe. For a text view, the returned record must
+  also carry the Data value backing that view. Computed native text,
+  a different owner or an unknown return path prevents the proof.
+  See the [positive and negative cases](../tests/compiler_result_dependencies_test.odin).
+  Ledger went from eight KVO008 diagnostics to zero and Dispatch from
+  nine to zero. The checks compare cached and freshly generated programs.
+* Returning the first matching line after deferring cleanup of stdout
+  now produces KVO005 naming `process.stdout`. Returning the rendered
+  HTML succeeds. The [borrow check](../tests/compiler_reduction_borrows_test.odin)
+  follows one cursor reference, an inline reducer and at most one
+  forwarding function. Absence of a warning on a more complex adapter
+  does not establish safety.
+* A generic function returning a new buffer can receive automatic cleanup
+  when the concrete call proves ownership on all paths. A conditional
+  return of the caller's buffer still produces KVO008.
+
+### Selection and ownership
+
+The experimental core adds `remove`, `keep`, `keep-indexed`, `not-any?`
+and `not-every?`. The [contracts](packages.md#selecting-successful-results)
+distinguish the flag returned by a native callback from a nil result on
+sequential Data. Overloaded callbacks select the return type from the
+actual receiver. [Tracked examples](../experiments/static-extensions/stdlib/implicit/managed/main.kvist)
+include closures, empty collections, false values, grouped Data arrays
+and chains that outlive a temporary input. Fixed array initializers and
+copies into native result buffers preserve references to Data items.
+
+The default and experimental compilers both support
+[`keep-indexed` in transforms](transforms.md#steps). A four-item
+`transduce` with a `keep` callback returning a fresh one-element Data
+vector used to leak eight allocations, 608 bytes on the test machine.
+Cleanup now runs for each callback result, including rejected items
+and the last item before an early exit. The
+[regression tests](../examples/coverage/packages/transform-exit-tests.kvist)
+check that the collected items remain readable after that cleanup.
+
+See the [paired builds](../experiments/static-extensions/core-discovery.md#private-package-edits)
+for the effect of editing a private helper in each application.
+
+### Verification of the collection changes
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, compiler and library
+revision `c94bc9fa` passed 1,126 compiler tests, 29 CLI tests and 316
+memory-tracked tests across ten packages in each mode. Six conservative
+KVO008 warnings remain in the transfer fixture. Macro cache checks
+passed in both modes. The full static extension verifier, tooling
+integration and 17 LLVM REPL tests passed. The expanded overload
+and private-edit checks also passed separately.
+
+The `Data transforms match sequence model` property passed 250 generated
+cases with seed `26122026` and no discards. It exercises the shared Data
+helpers. The direct compiler and package tests cover the fused steps.
+
 ## Applications with adapters
 
 26 December 2026. [Dispatch](../experiments/static-extensions/dispatch/README.md)
@@ -822,12 +894,11 @@ including nested structs of those types, has known cleanup for each slot.
 The [result tests](../tests/compiler_result_dependencies_test.odin) check
 the generated retains and releases and keep KVO008 for mixed native storage.
 
-The ledger still reports eight conservative KVO008 warnings at
+At this point Ledger still reported eight conservative KVO008 warnings at
 `edn.try-read-file` and within the EDN reader. The native strings in
 `Read-Error` and `Source-Location` can refer to managed backing storage.
-The compiler cannot establish that relation from the field types alone.
-The tracked file tests cover success and early exits. Keep the warnings
-until the compiler can prove the ownership of such fields.
+The [later analysis](#static-collections-in-existing-applications) checks
+the origin of each text field on all return paths.
 
 ### Follow-up verification
 
