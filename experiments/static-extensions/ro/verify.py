@@ -40,6 +40,8 @@ def snapshot(repo, sdk, work):
         data = (work / f"skills/{name}/SKILL.md").read_bytes()
         (work / f"build/{name}-skill.base64").write_bytes(base64.b64encode(data))
     shutil.copyfile(HERE / "selection.kvist", work / "tests/selection.kvist")
+    (work / "probe").mkdir()
+    shutil.copyfile(HERE / "selection_main.kvist", work / "probe/main.kvist")
 
 
 def trial_sources(work):
@@ -74,6 +76,26 @@ def check(args, work):
             raise RuntimeError(f"{cmd} failed\n" + (p.stdout + p.stderr).decode(errors="replace")[-1800:])
         return p
 
+    def text_size(binary):
+        # Mach-O segment and file sizes include padding, debug data and
+        # sections that contain no executable instructions.
+        sections = run("size", "-m", binary).stdout
+        match = re.search(rb"Section __text: (\d+)", sections)
+        if not match:
+            raise RuntimeError("Missing Mach-O __text section")
+        return int(match[1])
+
+    def measure_selection(label):
+        source = work / "build/selection.odin"
+        binary = work / "build/selection"
+        run(compiler, "compile", "probe/main.kvist", "-o", source)
+        run("odin", "build", source, "-file", "-out:" + str(binary), "-no-threaded-checker")
+        if run(binary).stdout.strip() != b"visible 3 true":
+            raise RuntimeError(f"{label}: selection result differs")
+        size = f", {text_size(binary)} __text bytes" if args.link else ""
+        print(f"{label} selection: {source.stat().st_size} Odin bytes{size}")
+        return source.read_bytes()
+
     def compile_cli(label):
         path = work / f"build/{label}.odin"
         p = run(compiler, "compile", "src/native_client/main.kvist", "-o", path)
@@ -82,7 +104,8 @@ def check(args, work):
                 "-no-threaded-checker", "-minimum-os-version:15.5",
                 "-extra-linker-flags:-framework Security -framework SystemConfiguration -framework IOKit -liconv -lresolv",
                 LIBRARY_PATH=str((args.repo / ".deps/ro-link").resolve()))
-        print(f"{label}: {path.stat().st_size} Odin bytes, {p.stderr.count(b'warning[')} warnings")
+        size = f", {text_size(work / 'build' / label)} __text bytes" if args.link else ""
+        print(f"{label}: {path.stat().st_size} Odin bytes, {p.stderr.count(b'warning[')} warnings{size}")
         return path.read_bytes(), p.stderr
 
     def test(name, tracked=False):
@@ -102,7 +125,7 @@ def check(args, work):
             compiler = work / mode
             run("odin", "build", ROOT / "src/cli/kvist", "-out:" + str(compiler),
                 "-define:KVIST_EXPERIMENTAL_EXTENSIONS=" + str(mode == "experimental").lower())
-        built = compile_cli(mode)
+        built = compile_cli(mode), measure_selection(mode)
         if mode == "default":
             reference = built
         elif built != reference:
@@ -123,7 +146,14 @@ def check(args, work):
         print(f"{mode}: {count} upstream tests, {test('selection', True)} tracked selections, both UTF-8 files exact")
 
     trial_sources(work)
-    compile_cli("trial")
+    original, selection = reference
+    trial, diagnostics = compile_cli("trial")
+    changed = measure_selection("trial")
+    if diagnostics != original[1]:
+        raise RuntimeError("Trial introduced different client diagnostics")
+    if trial == original[0] or changed == selection:
+        raise RuntimeError("Expected rewritten selection code")
+    print(f"keep/find: client {len(trial)-len(original[0]):+d}, selection {len(changed)-len(selection):+d} Odin bytes")
     count = sum(test(n + "_test") for n in ("work_list", "service_health"))
     print(f"keep/find: {count} upstream tests, {test('selection', True)} tracked selections")
 
