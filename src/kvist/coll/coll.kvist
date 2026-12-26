@@ -11,6 +11,7 @@
   (count [xs: $Self] -> int
     (overload arr.count data.count count-fixed)))
 
+;; Read the item at zero-based index i with (nth xs i). Native inputs require an in-bounds index.
 (defprotocol Indexed
   (nth [xs: $Self, i: int] -> (result Self)
     (overload nth-slice data.nth nth-fixed)))
