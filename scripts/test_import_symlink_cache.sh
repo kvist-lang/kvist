@@ -119,4 +119,26 @@ KVIST
 compile
 printf '(package sibling)\n(defn num [] -> int 44)\n' > "$work/physical/sibling/lib.kvist"
 check_changed_graph
+# Running the same entry via two linked directories must follow the
+# sibling next to each link. Exercise graph and import snapshot lookups.
+mkdir -p "$work/physical/entry"
+ln -s ../physical/entry "$work/relative/entry"
+ln -s ../../physical/entry "$work/relative/second/entry"
+cat > "$work/physical/entry/main.kvist" <<'KVIST'
+(package main)
+(import sibling "../sibling")
+(defn main [] (println (sibling.num)))
+KVIST
+main="$work/relative/entry/main.kvist"
+check_changed_graph
+main="$work/relative/second/entry/main.kvist"
+check_changed_graph
+printf '(package sibling)\n(defn num [] -> int 555)\n' > "$work/relative/second/sibling/lib.kvist"
+check_changed_graph
+printf '\n;; only the entry changed\n' >> "$main"
+compile
+grep -Fq '"imports_reused":true' "$work/timing.json"
+printf '(package sibling)\n(defn num [] -> int 5555)\n' > "$work/relative/second/sibling/lib.kvist"
+printf '\n;; entry and dependency changed\n' >> "$main"
+check_changed_graph
 printf 'Import symlink fingerprints and relative imports passed.\n'
