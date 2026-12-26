@@ -2018,3 +2018,22 @@ compile_collection_keywords_in_value_and_type_positions :: proc(t: ^testing.T) {
         testing.expect(t, strings.contains(output, fragment), fragment)
     }
 }
+
+@(test)
+compile_unary_overload_named_map :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn inc1 [x: int] -> int (+ x 1))
+(defn negate [x: bool] -> bool (not x))
+(def map (overload inc1 negate))
+(defn main [] (println (map (int 2)) (map true)))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer delete(err.message)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    testing.expect(t, strings.contains(output, "kvist_keyword_map :: proc{inc1, negate}"))
+    testing.expect(t, strings.contains(output, "kvist_keyword_map(int(2)), kvist_keyword_map(true)"))
+}

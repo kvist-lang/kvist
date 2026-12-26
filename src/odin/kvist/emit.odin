@@ -189,7 +189,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         defer delete(name)
         _, local := lookup_local_type(e, name)
         _, declared := find_proc_decl(e, name)
-        if !local && !declared {
+        if !local && !declared && !call_head_is_overload(e, head) {
             return "", Compile_Error{message = fmt.tprintf("transform step `%s` cannot be used as a runtime value; use it with into, transduce, or for :transform", display_head_name(head.text)), span = head.span}, false
         }
     }
