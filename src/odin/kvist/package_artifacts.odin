@@ -174,7 +174,7 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
                 hash = package_artifact_hash_text(hash, leaf.ty)
             }
             when CORE_COLLECTIONS {
-                if item := proc_decl.protocol_item; item != nil {
+                for item in proc_decl.protocol_items {
                     hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%s/%s/%d/%t", item.protocol, item.operation, item.name, item.index, item.explicit))
                     for receiver in item.receivers { hash = package_artifact_hash_text(hash, receiver) }
                 }

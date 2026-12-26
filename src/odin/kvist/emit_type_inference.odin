@@ -265,7 +265,9 @@ proc_decl_generic_candidates :: proc(proc_decl: ^Proc_Decl) -> (values: [dynamic
         }
     }
     when CORE_COLLECTIONS {
-        if item := proc_decl.protocol_item; item != nil && item.name != "" { append_unique_text(&values, item.name) }
+        for item in proc_decl.protocol_items {
+            if item.name != "" { append_unique_text(&values, item.name) }
+        }
     }
     #partial switch proc_decl.returns.kind {
     case .Single:
@@ -672,19 +674,15 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                         }
                         resolved = true
                     }
-                    if item := proc_decl.protocol_item; item != nil && !resolved {
-                        for name, i in names {
-                            if name != item.name { continue }
-                            mapping, _ := protocol_item_callback(e, item, types[i], param.ty, actuals[idx], false)
-                            if mapping.output != "" {
-                                signature := fmt.tprintf("proc(%s) -> %s", mapping.inputs, mapping.output)
-                                if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, signature) {
-                                    delete(remaining)
-                                    return names, types, false
-                                }
-                                resolved = true
+                    if len(proc_decl.protocol_items) > 0 && !resolved {
+                        mapping, _ := protocol_item_callback(e, proc_decl.protocol_items, names[:], types[:], param.ty, actuals[idx], false)
+                        if mapping.output != "" {
+                            signature := fmt.tprintf("proc(%s) -> %s", mapping.inputs, mapping.output)
+                            if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, signature) {
+                                delete(remaining)
+                                return names, types, false
                             }
-                            break
+                            resolved = true
                         }
                     }
                     // A callback used inside another reducer has no direct
@@ -720,8 +718,9 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
             }
             if actual_ty, ok_actual_ty := obvious_form_type(e, actuals[idx]); ok_actual_ty {
                 when CORE_COLLECTIONS {
-                    if item := proc_decl.protocol_item; item != nil && item.index == idx {
-                        element, known := protocol_item_type(e, item, actual_ty)
+                    for &item in proc_decl.protocol_items {
+                        if item.index != idx { continue }
+                        element, known := protocol_item_type(e, &item, actual_ty)
                         if !known || (item.name != "" && !bind_generic_candidate(&names, &types, candidates[:], item.name, element)) {
                             delete(remaining)
                             return names, types, false

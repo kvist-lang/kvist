@@ -20,7 +20,9 @@ extension_actual_type :: proc(e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form,
     for param, i in callee.params {
         if i >= len(args) { break }
         ty := param.ty
-        slice_param := strings.has_prefix(ty, "[]")
+        // A requirement on []$T needs the whole input. A requirement
+        // on T instead obtains just the element from the same parameter.
+        slice_param := strings.has_prefix(ty, "[]") && ty != receiver
         if slice_param { ty = ty[2:] }
         if extension_type_name(ty) != receiver { continue }
         actual, known := obvious_form_type(e, args[i])

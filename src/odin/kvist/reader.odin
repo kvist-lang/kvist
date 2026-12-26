@@ -955,7 +955,7 @@ unquote_regex_literal :: proc(text: string) -> string {
     return strings.clone(strings.to_string(builder))
 }
 
-// Odin reserves map and distinct as type constructors. Keep user
+// Odin reserves map, distinct and dynamic as type constructors. Keep user
 // declarations named append separate from generated calls to the builtin.
 // Package prefixes and source-level names keep their original spelling.
 escaped_odin_keyword :: proc(text: string) -> string {
@@ -963,6 +963,7 @@ escaped_odin_keyword :: proc(text: string) -> string {
     case "append":   return "kvist_keyword_append"
     case "map":      return "kvist_keyword_map"
     case "distinct": return "kvist_keyword_distinct"
+    case "dynamic":  return "kvist_keyword_dynamic"
     }
     return ""
 }
@@ -989,6 +990,7 @@ map_value_path :: proc(text: string, field := false) -> string {
     // receiver or an intermediate component is a keyword.
     if len(text) > 3 && (strings.has_prefix(text, "map.") || strings.has_prefix(text, "distinct.") ||
                          strings.contains(text, ".map") || strings.contains(text, ".distinct") ||
+                         strings.has_prefix(text, "dynamic.") || strings.contains(text, ".dynamic") ||
                          strings.has_prefix(text, "append.")) {
         builder := strings.builder_make()
         defer strings.builder_destroy(&builder)
