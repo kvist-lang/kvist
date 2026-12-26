@@ -605,6 +605,17 @@ odin_identifier_continue :: proc(ch: u8) -> bool {
     return odin_identifier_start(ch) || (ch >= '0' && ch <= '9')
 }
 
+top_level_odin_symbol :: proc(line: string) -> string {
+    if line == "" || !odin_identifier_start(line[0]) { return "" }
+    end := 1
+    for end < len(line) && odin_identifier_continue(line[end]) { end += 1 }
+    name := line[:end]
+    if name == "package" || name == "import" || !strings.has_prefix(strings.trim_space(line[end:]), ":") {
+        return ""
+    }
+    return name
+}
+
 collect_top_level_odin_symbols :: proc(output: string) -> [dynamic]string {
     symbols: [dynamic]string
     seen := make(map[string]bool)
@@ -612,20 +623,9 @@ collect_top_level_odin_symbols :: proc(output: string) -> [dynamic]string {
     lines := strings.split_lines(output, context.allocator)
     defer delete(lines)
     for line in lines {
-        if line == "" || !odin_identifier_start(line[0]) {
-            continue
-        }
-        end := 1
-        for end < len(line) && odin_identifier_continue(line[end]) {
-            end += 1
-        }
-        rest := strings.trim_space(line[end:])
-        if strings.has_prefix(rest, "::") || strings.has_prefix(rest, ":") {
-            name := line[:end]
-            if name != "package" && name != "import" && !seen[name] {
-                seen[name] = true
-                append(&symbols, strings.clone(name))
-            }
+        if name := top_level_odin_symbol(line); name != "" && !seen[name] {
+            seen[name] = true
+            append(&symbols, strings.clone(name))
         }
     }
     return symbols

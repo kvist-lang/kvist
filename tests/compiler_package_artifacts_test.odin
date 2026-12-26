@@ -657,3 +657,44 @@ out :: proc() {}
         testing.expect_value(t, names[1], "other")
     }
 }
+
+@(test)
+native_selection_packages_follow_indirect_helpers :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    dir, dir_err := os.make_directory_temp("", "kvist-native-selection-*", context.allocator)
+    testing.expect(t, dir_err == nil)
+    if dir_err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    main := fmt.tprintf("%s/main.kvist", dir)
+    cache := fmt.tprintf("%s/cache", dir)
+    testing.expect(t, os.make_directory_all(cache) == nil)
+    testing.expect(t, os.write_entire_file_from_string(main, `(package main)
+(defn odd? [x: int] -> bool (= 1 (% x 2)))
+(defn main []
+  (let [xs ([]int [1 2 3]) ys (filter odd? xs) :defer]
+    (println (len ys))))`) == nil)
+
+    // Only reserve-selection! occurs directly in the specialized caller.
+    // Its dependency on selection-capacity must survive linking on both paths.
+    for pass in 0..<2 {
+        result, err, ok := kvist.compile_path_with_package_artifacts(main, cache_dir = cache)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, ok, err.message)
+        if !ok { return }
+        defer kvist.package_emit_result_delete(&result)
+        if pass > 0 { testing.expect(t, result.packages_reused > 0) }
+        testing.expect(t, strings.contains(result.root.output, "__reserve_selection_bang("))
+        testing.expect(t, !strings.contains(result.root.output, "kvist_data_"))
+        found := false
+        for artifact in result.artifacts {
+            testing.expect(t, !strings.contains(artifact.output, "kvist_data_"))
+            if strings.contains(artifact.output, "__reserve_selection_bang ::") {
+                found = true
+                testing.expect(t, strings.contains(artifact.output, "__selection_capacity ::"))
+                testing.expect(t, !strings.contains(artifact.output, "__distinct_nodes ::"))
+            }
+        }
+        testing.expect(t, found)
+    }
+}
