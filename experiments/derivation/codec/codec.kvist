@@ -1,0 +1,25 @@
+(package codec)
+
+;; A name collision with the caller is deliberate.
+(defstruct User [internal-code: int])
+
+(defmacro- entry [field]
+  (let [key (name (first field))]
+    (if (and (= (count field) 2)
+             (contains? '["int" "i64" "string" "bool" "Data"] (source (nth field 1))))
+      (forms (keyword key) (symbol (str "row." key)))
+      (error (str "to-data cannot encode field " key)))))
+
+(defmacro to-data [T fn-name]
+  (let [entries (map entry (struct-fields T))]
+    `(defn ~fn-name [row: ~T] -> Data
+       {~@entries})))
+
+(defmacro- label [variant]
+  (let [text (name variant)]
+    (forms (symbol (str "." text)) text)))
+
+(defmacro enum-label [T fn-name]
+  (let [branches (map label (enum-variants T))]
+    `(defn ~fn-name [value: ~T] -> string
+       (case value ~@branches "unknown"))))

@@ -1,0 +1,53 @@
+# Generating Kvist functions from declarations
+
+A [small library](codec/codec.kvist) generates a Data encoder and a
+function that names an enum variant. The [caller](app/main.kvist) chooses
+the type and the public procedure name.
+
+```clojure
+(import codec "../codec")
+(import m "../model")
+
+(derive codec.to-data m.User user-to-data)
+(derive codec.enum-label m.Mode mode-label)
+```
+
+The model and the library both declare a type named `User`. The caller's
+alias `m` selects the [model](model/model.kvist). The encoder makes a Data
+map with keyword keys in field order. Its policy accepts `int`, `i64`,
+`string`, `bool` and `Data` fields. The enum generator uses source names
+for labels and returns `"unknown"` for an unrecognized value. Both
+policies live in Kvist macros.
+
+## Reproduce
+
+Run the [verifier](verify.py) from the repository root with Python 3 and
+Odin on the path. It builds a temporary CLI, copies the fixtures and uses
+a private cache. Pass `--compiler /path/to/kvist` to reuse a build with
+`-define:KVIST_EXPERIMENTAL_DERIVATION=true`.
+
+```sh
+python3 -B experiments/derivation/verify.py
+```
+
+The [four tests](tests/main.kvist) cover the two `User` types, a retained
+Data child and cloned text after the source leaves scope, a declaration
+from an ordinary macro, and explicit enum values. They run with memory
+tracking and ownership auditing. The verifier compares the generated
+encoder with a handwritten function after renumbering temporary variables
+in order of use. The generated procedure maps to the caller's `derive`
+form. Editor navigation points to its requested name.
+
+The program prints two lines.
+
+```text
+{:id 7 :name "Ada"}
+Write
+```
+
+Without changing the caller, the verifier renames an imported field and
+an enum variant in separate runs. Both edits preserve file size and
+modification time. It also changes the library's key policy, checks a
+rejected field type and a private type, and restores the original inputs
+between trials. A final REPL session redefines a one-field struct with a
+second field and checks that the generated encoder sees it immediately.
