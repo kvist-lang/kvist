@@ -3952,6 +3952,12 @@ ownership_ir_lower_form :: proc(
                         form.items[1].text,
                     )
             }
+            // Whole-record assignment can replace fields independently of
+            // whether the replacement has a known cleanup contract. For
+            // tracked sources Store below copies the actual liveness, so
+            // a moved-from field must stay dead at the destination.
+            replace_fields := !found_target && form.items[1].kind == .Symbol &&
+                              ownership_ir_has_owner_group(lowering, form.items[1].text)
             if form.items[2].kind == .Symbol {
                 source, found_source := ownership_ir_lookup_name(
                     lowering,
@@ -3972,6 +3978,9 @@ ownership_ir_lower_form :: proc(
                     // Native structs can own tracked field places without
                     // having a root place. Assignment moves those fields to
                     // the destination, just as storing a constructor does.
+                    if replace_fields && !ownership_ir_has_owner_group(lowering, form.items[2].text) {
+                        ownership_ir_add_tracked_aggregate_events(lowering, form.items[1], block, .Replace_Value)
+                    }
                     ownership_ir_store_tracked_aggregate(
                         lowering, form.items[2], block, form.items[1],
                     )
@@ -3982,6 +3991,16 @@ ownership_ir_lower_form :: proc(
                     form.items[2],
                     block,
                 )
+                if replace_fields {
+                    // Only a direct producer is known to replace the value.
+                    // A control expression could yield the old record itself.
+                    if head, call := form_head_symbol_text(form.items[2]); call {
+                        _, decl, _ := resolve_proc_call_decl(lowering.emitter, head)
+                        if _, record := proc_single_struct_return(lowering.emitter, decl); record {
+                            ownership_ir_add_tracked_aggregate_events(lowering, form.items[1], block, .Replace_Value)
+                        }
+                    }
+                }
             }
             if found_target {
                 _ = ownership_ir_add_event(
@@ -4442,7 +4461,7 @@ ownership_ir_event_requires_live_value :: proc(
     #partial switch kind {
     case .Borrow, .Copy, .Move, .Store, .Destroy, .Transfer, .Return:
         return true
-    case .Acquire, .Reassign, .Schedule_Destroy, .Discard, .Call,
+    case .Acquire, .Reassign, .Replace_Value, .Schedule_Destroy, .Discard, .Call,
          .Borrow_Assign, .Borrow_Copy, .Borrow_Clear, .Borrow_Escape,
          .Borrow_Use, .Borrow_Delete, .Borrow_Owner_Exit:
         return false
