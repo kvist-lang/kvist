@@ -1211,3 +1211,40 @@ compile_deletes_discarded_owned_result :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(result.output, "kvist_thread_1 := make_values()"), true)
     testing.expect_value(t, strings.contains(result.output, "delete(kvist_thread_1)"), true)
 }
+
+@(test)
+lifetime_inference_revisits_forward_calls_and_selected_overloads :: proc(t: ^testing.T) {
+    // Both consuming procedures are declared after their callers. The first
+    // procedure needs another visit after the second one learns its contract.
+    source := `(package main)
+(defn outer [xs: [dynamic]int] (inner xs))
+(defn inner [xs: [dynamic]int] (consume xs))
+(defn consume [xs: [dynamic]int] (delete xs))
+(defn recurse [xs: [dynamic]int] (loop-back xs))
+(defn loop-back [xs: [dynamic]int] (recurse xs))
+(defn pass-data [value: Data] (take-any value))
+(defn pass-arr [xs: [dynamic]int] (take-any xs))
+(def take-any (overload take-data peek-arr))
+(defn take-data [value: Data] (data.release value))
+(defn peek-arr [xs: [dynamic]int] (println (count xs)))
+(defn data-forward [value: Data] -> Data value)`
+    output, err, ok := kvist.lifetimes_source(source)
+    testing.expect(t, ok)
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    for expected in ([]string{
+        "(outer [xs: [dynamic]int])\n  xs: consumed",
+        "(inner [xs: [dynamic]int])\n  xs: consumed",
+        "(recurse [xs: [dynamic]int])\n  xs: borrowed",
+        "(loop-back [xs: [dynamic]int])\n  xs: borrowed",
+        "(pass-data [value: Data])\n  value: consumed",
+        "(pass-arr [xs: [dynamic]int])\n  xs: borrowed",
+        "value: borrowed; no consuming path",
+    }) {
+        testing.expect(t, strings.contains(output, expected), expected)
+    }
+}

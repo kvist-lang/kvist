@@ -198,6 +198,7 @@ emitter_odin_root :: proc(e: ^Emitter) -> (string, bool) {
 // parent. Share the index object (not copies of mutable map headers), while
 // keeping local scopes and all other emission state on the individual emitter.
 Emitter_Indexes :: struct {
+    lifetime_reads: ^Lifetime_Reads,
     proc_indices: map[string]int,
     overload_indices: map[string]int,
     const_indices: map[string]int,
