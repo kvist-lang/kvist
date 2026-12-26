@@ -149,8 +149,7 @@ expand_derivation_requests :: proc(
     }
     if !pending { return {}, true }
     helpers: Build_Helpers
-    defer delete(helpers.procedures)
-    defer delete(helpers.plans)
+    defer build_helpers_delete(&helpers)
     types := make(map[string]int)
     defer delete(types)
     for top, i in forms {

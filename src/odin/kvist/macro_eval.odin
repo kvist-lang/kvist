@@ -194,7 +194,7 @@ invoke_user_macro_value :: proc(macro_decl: User_Macro, call: CST_Form, macros: 
     previous_call_span_set := active_macro_call_span_set
     active_macro_call_span = call.span
     active_macro_call_span_set = true
-    value, err, ok := macro_eval_sequence(macro_decl.body[:], macros, bindings[:])
+    value, err, ok := macro_eval_user_body(macro_decl, macros, bindings[:])
     active_macro_call_span = previous_call_span
     active_macro_call_span_set = previous_call_span_set
     if !ok {
@@ -287,6 +287,21 @@ macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form,
         delete(rest_out)
     }
     return out[:], Compile_Error{}, true
+}
+
+macro_eval_user_body :: proc(
+    decl: User_Macro, macros: []User_Macro, bindings: []Macro_Binding,
+) -> (Macro_Value, Compile_Error, bool) {
+    when EXPERIMENTAL_BUILD_CALL {
+        if active_derivation != nil {
+            helpers := active_derivation.helpers
+            previous := helpers.imported_macro
+            helpers.imported_macro = decl.package_qualified
+            defer helpers.imported_macro = previous
+            return macro_eval_sequence(decl.body[:], macros, bindings)
+        }
+    }
+    return macro_eval_sequence(decl.body[:], macros, bindings)
 }
 
 macro_eval_sequence :: proc(forms: []CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (Macro_Value, Compile_Error, bool) {
@@ -865,7 +880,7 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
                 if !ok_bindings {
                     return Macro_Value{}, err_bindings, false
                 }
-                value, err, ok := macro_eval_sequence(user_macro.body[:], macros, local_bindings[:])
+                value, err, ok := macro_eval_user_body(user_macro, macros, local_bindings[:])
                 if !ok {
                     macro_binding_slice_delete_backing(&local_bindings)
                     return Macro_Value{}, macro_error_with_expansion_context(user_macro, err), false
