@@ -113,6 +113,7 @@ collect_public_decl_names :: proc(forms: []CST_Top_Form) -> (names: [dynamic]str
 // Scoped to one root load, not shared across compilations or REPL reloads.
 // Keys and values are owned; callers receive independent copies of exports.
 Core_Exports_Cache :: struct {
+    extension_dirs: Extension_Directories,
     generated: ^Generated_Collections,
     imports: ^Root_Imports,
     entries: map[string][dynamic]string,
@@ -122,6 +123,7 @@ Core_Exports_Cache :: struct {
 }
 
 core_exports_cache_delete :: proc(cache: ^Core_Exports_Cache) {
+    extension_directories_delete(&cache.extension_dirs)
     for path, exports in cache.entries {
         delete(path)
         owned := exports

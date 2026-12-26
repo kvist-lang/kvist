@@ -1858,7 +1858,7 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
                 switch value {
                 case "experimental-operation", "experimental-protocol", "experimental-result":
                     if !core_protocol_source(form.source_path, &library) {
-                        return decls, extension_required(form, "protocol declarations"), false
+                        return decls, extension_required(form, "declaring a protocol"), false
                     }
                 }
             }

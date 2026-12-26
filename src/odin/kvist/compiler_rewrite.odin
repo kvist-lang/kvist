@@ -102,6 +102,9 @@ rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Al
             continue
         }
         if body[alias_len] == '.' {
+            if alias_map.alias == CORE_COLLECTION_ALIAS {
+                return "", Compile_Error{message = "use an explicit kvist:core alias for qualified collection calls", span = span}, false
+            }
             member := body[alias_len+1:]
             if alias_map.preserve_qualified_calls {
                 return text, Compile_Error{}, true

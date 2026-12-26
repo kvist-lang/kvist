@@ -1119,3 +1119,53 @@ protocol_registration_including_macro_output_needs_opt_in :: proc(t: ^testing.T)
         testing.expect(t, err.span.end > err.span.start, declaration)
     }
 }
+
+@(test)
+explicit_extension_imports_check_resolved_package_identity :: proc(t: ^testing.T) {
+    when kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for path in ([]string{"kvist:coll/", "kvist:./coll", "kvist:core/../coll", "kvist:protocols/."}) {
+        source := fmt.tprintf(`(package app) (import x "%s")`, path)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok, path)
+        testing.expect(t, strings.contains(err.message, "KVIST_EXPERIMENTAL_EXTENSIONS=true"), err.message)
+    }
+    for name in ([]string{"coll", "protocols"}) {
+        dir, _, found := kvist.resolve_kvist_source_import_path(".", fmt.tprintf("kvist:%s", name))
+        testing.expect(t, found, name)
+        if !found { continue }
+        defer delete(dir)
+        file, join_err := os.join_path({dir, fmt.tprintf("%s.kvist", name)}, context.allocator)
+        defer delete(file)
+        testing.expect(t, join_err == nil)
+        for path in ([]string{dir, file}) {
+            resolved, err, ok := kvist.resolve_source_import_form({}, ".", path)
+            defer delete(resolved)
+            testing.expect(t, !ok && strings.contains(err.message, "KVIST_EXPERIMENTAL_EXTENSIONS=true"), path)
+        }
+    }
+    dir, path := core_exports_fixture(t, "(package coll) (defn answer [] -> int 42)")
+    defer delete(dir)
+    defer delete(path)
+    defer os.remove_all(dir)
+    resolved, err, ok := kvist.resolve_source_import_form({}, ".", dir)
+    defer delete(resolved)
+    testing.expect(t, ok, err.message)
+}
+
+@(test)
+internal_collection_alias_and_eval_do_not_enable_protocols :: proc(t: ^testing.T) {
+    when kvist.EXPERIMENTAL_EXTENSIONS || !kvist.CORE_COLLECTIONS { return }
+    source := `(package main)
+(defn check [xs: []int]
+  (println (reduce + 0 xs) (__kvist_core_collections.some? (fn [x: int] -> bool true) xs)))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, !ok && strings.contains(err.message, "kvist:core"), err.message)
+    eval_output, failure, evaluated := kvist.compile_eval_source("(package main)", "(defprotocol Sized (size [xs: $Self] -> int))")
+    defer delete(eval_output)
+    defer kvist.compile_error_delete(&failure)
+    testing.expect(t, !evaluated && strings.contains(failure.message, "KVIST_EXPERIMENTAL_EXTENSIONS=true"), failure.message)
+}

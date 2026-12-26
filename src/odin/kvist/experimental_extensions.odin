@@ -22,12 +22,8 @@ extension_required :: proc(top: CST_Top_Form, name: string) -> Compile_Error {
 core_protocol_source :: proc(path: string, library: ^string) -> bool {
     if path == "" { return false }
     if library^ == "" {
-        dir, _, found := resolve_kvist_source_import_path(path, "kvist:coll")
-        if !found { return false }
-        defer delete(dir)
-        canonical, _, ok := source_package_dir(dir)
-        if !ok { return false }
-        library^ = canonical
+        library^ = installed_source_directory(path, "kvist:coll")
+        if library^ == "" { return false }
     }
     source_dir, _, ok := source_package_dir(path)
     defer delete(source_dir)

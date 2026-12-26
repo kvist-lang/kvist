@@ -128,15 +128,67 @@ resolve_kvist_source_import_path :: proc(importer_path, import_path: string) -> 
     return "", Compile_Error{message = fmt.tprintf("could not resolve source package import: %s", import_path)}, false
 }
 
-// Check opt-in packages at the actual import. Dependency scans also
-// resolve paths, but cannot report a diagnostic at the source form.
-resolve_source_import_form :: proc(top: CST_Top_Form, importer_path, import_path: string) -> (string, Compile_Error, bool) {
+// Cache the installed directories for one compilation. Explicit imports may
+// use a relative path, a symlink or a single file from either package.
+Extension_Directories :: struct {
+    loaded: bool,
+    coll, protocols: string,
+}
+
+extension_directories_delete :: proc(dirs: ^Extension_Directories) {
+    delete(dirs.coll)
+    delete(dirs.protocols)
+    dirs^ = {}
+}
+
+installed_source_directory :: proc(anchor, name: string) -> string {
+    dir, _, found := resolve_kvist_source_import_path(anchor, name)
+    if !found { return "" }
+    defer delete(dir)
+    canonical, err := os.get_absolute_path(dir, context.allocator)
+    if err != nil { return "" }
+    return canonical
+}
+
+explicit_extension_import :: proc(path: string, cache: ^Core_Exports_Cache) -> bool {
+    local: Extension_Directories
+    dirs := &local
+    if cache != nil { dirs = &cache.extension_dirs }
+    defer if cache == nil { extension_directories_delete(&local) }
+    if !dirs.loaded {
+        dirs.coll = installed_source_directory(path, "kvist:coll")
+        dirs.protocols = installed_source_directory(path, "kvist:protocols")
+        dirs.loaded = true
+    }
+    canonical, err := os.get_absolute_path(path, context.allocator)
+    if err != nil { return false }
+    defer delete(canonical)
+    dir := canonical
+    if strings.has_suffix(canonical, ".kvist") && !os.is_dir(canonical) {
+        dir, _ = os.split_path(canonical)
+        dir = strings.trim_right(dir, "/\\")
+    }
+    return dir != "" && (dir == dirs.coll || dir == dirs.protocols)
+}
+
+// Dependency discovery and the implicit core implementation resolve paths
+// directly. Report opt-in errors only at an actual source import.
+resolve_source_import_form :: proc(
+    top: CST_Top_Form, importer_path, import_path: string, cache: ^Core_Exports_Cache = nil,
+) -> (string, Compile_Error, bool) {
     when !EXPERIMENTAL_EXTENSIONS {
         if import_path == "kvist:coll" || import_path == "kvist:protocols" {
             return "", extension_required(top, import_path), false
         }
     }
-    return resolve_source_import_path(importer_path, import_path)
+    path, err, ok := resolve_source_import_path(importer_path, import_path)
+    when !EXPERIMENTAL_EXTENSIONS {
+        if ok && explicit_extension_import(path, cache) {
+            delete(path)
+            return "", extension_required(top, import_path), false
+        }
+    }
+    return path, err, ok
 }
 
 resolve_source_import_path :: proc(importer_path, import_path: string) -> (string, Compile_Error, bool) {
