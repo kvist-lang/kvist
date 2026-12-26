@@ -1232,3 +1232,37 @@
     (t.is (= "unescaped" plain))
     (t.is (= "missing%" invalid))
     (t.is (= "" empty))))
+
+(defn- optional-copy [s: string, found: bool] -> [value: string, ok: bool]
+  (when (not found) (return "" false))
+  (return (strings.clone s) true))
+
+(defn- optional-label [n: int] -> [ok: bool, label: string]
+  (let [present (> n 0)]
+    (if present
+      (return true (fmt.aprintf "item %d" n))
+      (return false (zero string)))))
+
+(t.deftest optional-text-cleans-only-the-returned-string
+  (let [[copied copied?] (optional-copy "abc" true)
+        [missing found?] (optional-copy "abc" false)
+        [present? label] (optional-label 123)
+        [absent? blank] (optional-label 0)
+        [_ discarded?] (optional-copy "discard" true)]
+    (t.is (and copied? present? discarded?))
+    (t.is (not (or found? absent?)))
+    (t.is (= copied "abc"))
+    (t.is (= label "item 123"))
+    (t.is (= missing ""))
+    (t.is (= blank ""))))
+
+(defn- remember-key! [seen: (ptr (map string int)), s: string]
+  (let [[key present] (optional-copy s true)]
+    (when present
+      (set! (get seen^ key) 42))))
+
+(t.deftest map-keeps-a-copied-key-after-the-producing-scope
+  (let [seen (make (map string int)) :defer]
+    (remember-key! (addr seen) "stored")
+    (t.is (= 42 (get seen "stored")))
+    (for [key _ seen] (delete key))))

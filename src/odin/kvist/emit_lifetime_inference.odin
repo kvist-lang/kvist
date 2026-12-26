@@ -1624,7 +1624,7 @@ proc_decl_may_return_owned_result :: proc(
         )
         delete(scoped_names)
         if may_own {
-            return !named_results_have_only_data_cleanup(e, proc_decl)
+            return !named_results_have_only_data_cleanup(e, proc_decl) && optional_text_slot(e, proc_decl) < 0
         }
     }
     return false
