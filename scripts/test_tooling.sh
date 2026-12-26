@@ -485,6 +485,9 @@ assert_eq "6" "$saved_output" "saved eval output"
 saved_path=$(KVIST_CACHE_DIR="$cache_dir" ./kvist cache path sum)
 assert_eq "$cache_dir/sum" "$saved_path" "cache path"
 assert_eq "6" "$(cat "$saved_path")" "saved cache content"
+saved_output=$(KVIST_CACHE_DIR="$cache_dir" ./kvist eval examples/collections/higher-order.kvist '(+ 1 (threaded-total))' --save sum)
+assert_eq "7" "$saved_output" "save again in existing cache directory"
+assert_eq "7" "$(cat "$saved_path")" "updated cache content"
 assert_eq "sum" "$(KVIST_CACHE_DIR="$cache_dir" ./kvist cache list)" "cache list"
 KVIST_CACHE_DIR="$cache_dir" ./kvist cache rm sum
 assert_eq "" "$(KVIST_CACHE_DIR="$cache_dir" ./kvist cache list)" "cache list after rm"
