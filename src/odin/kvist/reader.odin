@@ -223,6 +223,9 @@ scan_number :: proc(source: string, start: int) -> (end: int, ok: bool) {
 }
 
 tokenize_with_origin :: proc(source: string, source_kind: Source_Kind) -> (tokens: [dynamic]Token, err: Compile_Error, ok: bool) {
+    // Most package sources use several bytes per token. Cap the initial
+    // reservation for files dominated by a large literal or comment.
+    reserve(&tokens, min(len(source)/4, 8192))
     i := 0
     for i < len(source) {
         ch := source[i]
@@ -743,6 +746,10 @@ parse_form :: proc(tokens: []Token, index: ^int) -> (form: CST_Form, err: Compil
     if !ok_primary {
         return form, err_primary, false
     }
+    if index^ >= len(tokens) || tokens[index^].span.start != primary.span.end ||
+       (tokens[index^].kind != .L_Bracket && tokens[index^].kind != .Symbol) {
+        return primary, {}, true
+    }
     return parse_attached_postfix(tokens, index, primary)
 }
 
@@ -789,10 +796,6 @@ read_top_forms_with_origin :: proc(source: string, source_kind: Source_Kind, sou
         return forms, err_tok, false
     }
     defer delete(tokens)
-
-    for &token in tokens {
-        token.span.source = source_kind
-    }
 
     index := 0
     pending_docs: [dynamic]string
