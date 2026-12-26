@@ -468,9 +468,17 @@ macro_value_to_forms :: proc(value: Macro_Value, span: Span) -> ([]CST_Form, Com
     }
 }
 
-macro_value_to_owned_form :: proc(value: Macro_Value, span: Span) -> (CST_Form, Compile_Error, bool) {
+// A temporary macro result can give its storage directly to the expansion.
+// Borrowed syntax still needs an independent copy. The caller releases the
+// remaining backing (for example a converted string) after taking the form.
+macro_take_form :: proc(value: ^Macro_Value, span: Span) -> (CST_Form, Compile_Error, bool) {
     switch value.kind {
     case .Form:
+        if value.owns_form {
+            owned := value.form
+            value^ = {}
+            return owned, {}, true
+        }
         return clone_cst_form(value.form), Compile_Error{}, true
     case .Nil:
         return CST_Form{kind = .Nil, text = strings.clone("nil"), span = span}, Compile_Error{}, true
@@ -495,23 +503,22 @@ macro_value_to_owned_form :: proc(value: Macro_Value, span: Span) -> (CST_Form, 
     return CST_Form{}, Compile_Error{message = "unsupported macro value", span = span}, false
 }
 
-macro_value_to_owned_forms :: proc(value: Macro_Value, span: Span) -> ([]CST_Form, Compile_Error, bool) {
-    #partial switch value.kind {
-    case .Forms:
-        out: [dynamic]CST_Form
-        for form in value.forms {
-            append(&out, clone_cst_form(form))
+macro_take_forms :: proc(value: ^Macro_Value, span: Span) -> ([]CST_Form, Compile_Error, bool) {
+    if value.kind == .Forms {
+        if value.owns_forms && value.owns_form_contents {
+            owned := value.forms[:]
+            value^ = {}
+            return owned, {}, true
         }
-        return out[:], Compile_Error{}, true
-    case:
-        form, err, ok := macro_value_to_owned_form(value, span)
-        if !ok {
-            return nil, err, false
-        }
-        out: [dynamic]CST_Form
-        append(&out, form)
-        return out[:], Compile_Error{}, true
+        return clone_cst_form_slice(value.forms[:])[:], {}, true
     }
+    form, err, ok := macro_take_form(value, span)
+    if !ok {
+        return nil, err, false
+    }
+    out := make([]CST_Form, 1)
+    out[0] = form
+    return out, {}, true
 }
 
 macro_value_to_string :: proc(value: Macro_Value, span: Span) -> (string, Compile_Error, bool) {

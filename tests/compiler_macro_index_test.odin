@@ -144,3 +144,53 @@ macro_expansion_preserves_single_form_slots_and_nested_errors :: proc(t: ^testin
         }
     }
 }
+
+@(test)
+macro_result_ownership_distinguishes_rest_arguments_from_generated_forms :: proc(t: ^testing.T) {
+    // A rest argument list owns only the outer buffer. Each expansion of
+    // that list must survive the original syntax and all other expansions.
+    original := kvist.CST_Form{kind = .List}
+    append(&original.items, kvist.CST_Form{kind = .Symbol, text = "foo"})
+    rest := kvist.macro_forms_value([]kvist.CST_Form{original})
+    copies, _, copied := kvist.macro_take_forms(&rest, {})
+    testing.expect(t, copied && len(copies) == 1)
+    kvist.macro_value_delete_backing(&rest)
+    delete(original.items)
+    if !copied || len(copies) != 1 { return }
+    defer delete(copies)
+    defer kvist.delete_cst_form(&copies[0])
+    testing.expect_value(t, copies[0].items[0].text, "foo")
+
+    // A constructed sequence owns both levels. Its previous owner must
+    // tolerate normal cleanup after the ownership transfer.
+    generated := kvist.macro_owned_forms_value([]kvist.CST_Form{kvist.clone_cst_form(copies[0])})
+    address := raw_data(generated.forms)
+    moved, _, moved_ok := kvist.macro_take_forms(&generated, {})
+    testing.expect(t, moved_ok && len(moved) == 1)
+    testing.expect(t, raw_data(moved) == address)
+    kvist.macro_value_delete_backing(&generated)
+    if !moved_ok || len(moved) != 1 { return }
+    defer delete(moved)
+    defer kvist.delete_cst_form(&moved[0])
+    testing.expect_value(t, moved[0].items[0].text, "foo")
+}
+
+@(test)
+macro_expansion_can_use_owned_bindings_more_than_once :: proc(t: ^testing.T) {
+    source := `(package main)
+(defmacro- twice [xs] (concat xs xs))
+(defmacro twice-pair [x]
+  (let [expr (quasiquote (+ (unquote x) 2))
+        pair (forms expr expr)]
+    (twice pair)))
+(defn main [] (println (twice-pair 3)))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect(t, ok)
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    testing.expect_value(t, strings.count(output, "(3) + (2)"), 4)
+}
