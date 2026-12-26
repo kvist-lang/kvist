@@ -786,6 +786,18 @@ call_arg_expected_type :: proc(e: ^Emitter, call: CST_Form, item_index: int) -> 
        item_index >= len(call.items) {
         return "", false
     }
+    // Equality uses the other operand as context. Tell the lifetime
+    // pass as well, so it can scope and release Data literals exactly
+    // like temporaries passed to a borrowing procedure.
+    if len(call.items) == 3 && (call.items[item_index].kind in bit_set[CST_Form_Kind]{.Brace, .Vector, .Set}) {
+        op := call.items[0].text
+        if canonical, _, _, known := resolve_kvist_head(e, op); known { op = canonical }
+        if op == "=" || op == "==" || op == "!=" {
+            if ty, ok := obvious_form_type(e, call.items[3-item_index]); ok && ty == "Data" {
+                return strings.clone(ty), true
+            }
+        }
+    }
     arg_index := item_index-1
     if proc_ty, known := proc_value_call_type(e, call); known {
         if callback_ctx, captured := lookup_callback_context(e, map_name(call.items[0].text)); captured {

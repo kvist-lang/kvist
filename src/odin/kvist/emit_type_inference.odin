@@ -605,7 +605,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
     // Infer callback input types from the data arguments first. A mismatched
     // callback must be checked against that signature, not erase it through
     // a conflicting inference and leave the call unchecked.
-    // A scalar literal in a bare T slot can take a Data type established
+    // A contextual literal in a bare T slot can take a Data type established
     // by another argument, in either order. Keep typed expressions, arrays
     // and callback signatures subject to the usual exact binding checks.
     Pass :: enum { Values, Literals, Callbacks }
@@ -615,7 +615,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
             if type_text_is_proc(param.ty) {
                 if pass != .Callbacks { continue }
             } else {
-                literal := actuals[idx].kind in bit_set[CST_Form_Kind]{.Number, .String, .Keyword, .Bool}
+                literal := actuals[idx].kind in bit_set[CST_Form_Kind]{.Number, .String, .Keyword, .Bool, .Nil, .Vector, .Brace, .Set}
                 if pass != (.Literals if literal else .Values) { continue }
             }
             if pass == .Literals {
@@ -854,6 +854,11 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
         return ty, ok_ty
     }
     if form.kind == .Symbol {
+        if len(form.text) > 1 && form.text[0] == '&' {
+            if ty, ok := lookup_local_type(e, map_name(form.text[1:])); ok {
+                return fmt.tprintf("^%s", ty), true
+            }
+        }
         if ty, ok := known_form_type(e, form); ok {
             return ty, true
         }

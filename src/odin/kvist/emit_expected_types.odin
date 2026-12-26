@@ -12,6 +12,38 @@ emit_condition_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Err
     return value, err, ok
 }
 
+// A cleanup scope is an implementation detail. Taking the address of a
+// local inside it must address the caller's storage. Normalize &x to (addr x)
+// so capture collection and lexical substitution see the same binding.
+// Copy only the paths that contain shorthand, leaving the input CST intact.
+scoped_address_forms :: proc(form: CST_Form, addressed: ^[dynamic]string) -> CST_Form {
+    if form.kind == .Symbol && len(form.text) > 1 && form.text[0] == '&' {
+        target := form.text[1:]
+        if !strings.contains(target, "^") { append(addressed, map_name(proc_literal_capture_root(target))) }
+        return make_list_form({make_symbol_form("addr", form.span), make_symbol_form(target, form.span)}, form.span)
+    }
+    if form.kind == .List && len(form.items) > 0 {
+        if is_symbol(form.items[0], "quote") || is_symbol(form.items[0], "fn") { return form }
+        if len(form.items) == 2 && is_symbol(form.items[0], "addr") && form.items[1].kind == .Symbol {
+            target := form.items[1].text
+            if !strings.contains(target, "^") { append(addressed, map_name(proc_literal_capture_root(target))) }
+        }
+    }
+    result := form
+    copied := false
+    for item, idx in form.items {
+        normalized := scoped_address_forms(item, addressed)
+        if normalized.kind == item.kind && raw_data(normalized.items) == raw_data(item.items) { continue }
+        if !copied {
+            result.items = nil
+            append(&result.items, ..form.items[:])
+            copied = true
+        }
+        result.items[idx] = normalized
+    }
+    return result
+}
+
 emit_scoped_nested_expr :: proc(e: ^Emitter, form: CST_Form, expected_type: string) -> (string, bool, Compile_Error, bool) {
     result_type := expected_type
     if result_type == "" {
@@ -21,12 +53,26 @@ emit_scoped_nested_expr :: proc(e: ^Emitter, form: CST_Form, expected_type: stri
         value, err, ok := emit_expr_for_expected_type(e, form, expected_type)
         return value, false, err, ok
     }
-    captures := collect_proc_literal_captures(e, []CST_Form{form}, nil)
+    addressed: [dynamic]string
+    defer delete_string_slice(&addressed)
+    scoped := scoped_address_forms(form, &addressed)
+    captures := collect_proc_literal_captures(e, []CST_Form{scoped}, nil)
     defer delete(captures)
+    push_local_type_scope(e)
+    defer pop_local_type_scope(e)
     params, args: [dynamic]string
     defer delete(params)
     defer delete(args)
     for capture in captures {
+        if contains_text(addressed[:], capture.name) {
+            ptr := thread_temp_name(e)
+            ty := fmt.tprintf("^%s", capture.ty)
+            bind_local_type(e, ptr, ty)
+            scoped = replace_symbol_in_form(scoped, capture.name, fmt.tprintf("%s^", ptr))
+            append(&params, fmt.tprintf("%s: %s", ptr, ty))
+            append(&args, addr_expr_text(capture.name))
+            continue
+        }
         append(&params, fmt.tprintf("%s: %s", capture.name, capture.ty))
         append(&args, capture.name)
     }
@@ -46,7 +92,7 @@ emit_scoped_nested_expr :: proc(e: ^Emitter, form: CST_Form, expected_type: stri
         e.line = previous_line
         e.source_map = previous_source_map
     }
-    value, err, ok := emit_expr_with_owned_nested_temps(e, form, result_type)
+    value, err, ok := emit_expr_with_owned_nested_temps(e, scoped, result_type)
     if !ok { return "", false, err, false }
     if type_text_has_managed_lifecycle(e, result_type) &&
        !form_produces_owned_managed_type(e, form, result_type) {

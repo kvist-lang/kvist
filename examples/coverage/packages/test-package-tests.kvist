@@ -62,3 +62,24 @@
     (t.is (= :ready (:status doc)))
     (t.is (= (:status doc) :ready))
     (t.is (= true (:loaded doc)))))
+
+(t.deftest contextual-data-collections
+  (let [a: Data {:n 1}
+        xs: Data [{:n 1} nil]
+        tags: Data #{:a :b}
+        calls 0
+        counter &calls]
+    (t.is (= a {:n 1}))
+    (t.is (= {:n 1} a))
+    (t.is (= a {:n 1}) "map with a message")
+    (t.is (= [{:n 1} nil] xs))
+    (t.is (= xs [{:n 1} nil]) "nested vector")
+    (t.is (= tags #{:b :a}))
+    (t.is (not (!= #{:b :a} tags)))
+    (t.is (= nil (:missing a)))
+    (t.is (or true (= a {:n (record-operand &calls 1)})))
+    (t.is (= 0 calls))
+    (t.is (and true (!= a {:n (record-operand &calls 2)})))
+    (t.is (and true (!= a {:n (record-operand (addr calls) 3)})))
+    (t.is (and true (!= a {:n (record-operand counter 4)})))
+    (t.is (= 234 calls))))

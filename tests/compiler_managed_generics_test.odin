@@ -172,15 +172,18 @@ managed_generic_contextual_literals_follow_explicit_and_inferred_data :: proc(t:
   (println (same? 2 (:count doc)))
   (println (same? (:ready doc) true))
   (println (same? :expected :ok :value (:status doc)))
+  (println (same? {:n 1} doc))
+  (println (same? doc [nil {:n 1}]))
+  (println (same? #{:done} doc))
   (println (same? 1 2))
   (println (copy Data "box")))`
     output, err, ok := kvist.compile_source(source)
     testing.expect(t, ok)
     if !ok { testing.expect_value(t, err.message, ""); return }
     defer delete(output)
-    // The three Data calls reuse a concrete procedure. The native call
+    // The six Data calls reuse a concrete procedure. The native call
     // keeps Odin's polymorphic procedure.
-    testing.expect_value(t, strings.count(output, "same_p__kvist_managed_"), 4)
+    testing.expect_value(t, strings.count(output, "same_p__kvist_managed_"), 7)
     testing.expect(t, strings.contains(output, "same_p(1, 2)"))
     testing.expect(t, strings.contains(output, "copy__kvist_managed_"))
     testing.expect(t, strings.contains(output, "return kvist_data_retain(value)"))
