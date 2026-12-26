@@ -133,7 +133,7 @@ mapping_receiver_temporary :: proc(e: ^Emitter, form: CST_Form, index: int) -> b
     if !form_is_owned_result(item, e) { return false }
     ty, known := obvious_form_type(e, item)
     elem, is_dynamic := dynamic_array_element_type(ty)
-    if !known || !is_dynamic || type_text_has_managed_lifecycle(e, elem) { return false }
+    if !known || !is_dynamic { return false }
 
     head := form.items[0].text
     _, callee, found := resolve_call_with_args(e, head, form.items[1:])
@@ -152,8 +152,13 @@ mapping_receiver_temporary :: proc(e: ^Emitter, form: CST_Form, index: int) -> b
     }
     if !receiver { return false }
     result, inferred := obvious_form_type(e, form)
-    return inferred && (is_numeric_scalar_type(result) || result == "bool" ||
-                        (type_text_is_dynamic_array(result) && form_is_owned_result(form, e)))
+    if !inferred { return false }
+    if is_numeric_scalar_type(result) || result == "bool" { return true }
+    out, is_array := dynamic_array_element_type(result)
+    if !is_array || !form_is_owned_result(form, e) { return false }
+    // Ownership of the output buffer alone does not prove independence
+    // of its elements, e.g. strings borrowed from a temporary Data array.
+    return !type_text_has_managed_lifecycle(e, elem) || type_text_is_plain_value(e, out)
 }
 
 Mapping_Ownership_Query :: struct {

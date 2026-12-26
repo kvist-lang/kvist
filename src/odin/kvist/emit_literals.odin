@@ -1089,6 +1089,9 @@ resolve_proc_call_decl :: proc(e: ^Emitter, head: string) -> (call_name: string,
     head_name := map_name(head)
     found_proc, ok_proc := find_proc_decl(e, head_name)
     if ok_proc {
+        // A lexical binding wins over a procedure declaration, including
+        // when a callback parameter shares a name with an application proc.
+        if _, local := lookup_local_type(e, head_name); local { return head_name, nil, false }
         return head_name, found_proc, true
     }
 

@@ -862,6 +862,22 @@ def test_implicit_core(compiler, work, app):
     for suite in ("tests", "qualified", "counted"):
         run(compiler, "test", trial / suite / "main.kvist", "--track-memory", "--ownership-audit")
 
+    managed = work / "managed.odin"
+    run(compiler, "test", trial / "managed/main.kvist", "--track-memory",
+        "--ownership-audit", "--generated", managed)
+    assert re.search(r"kvist_data_release\(kvist_item\).*delete\(kvist_values\)", managed.read_text())
+
+    # The new native buffer can still contain views into the input elements.
+    borrowed = work / "borrowed.kvist"
+    borrowed.write_text("""(package main)
+(import data "kvist:data")
+(defn wrap [x: int] -> Data (data.from-string "Nord"))
+(defn name-of [x: Data] -> string (data.string x))
+(defn names [xs: []int] -> [dynamic]string (map name-of (map wrap xs)))
+(defn main [] (println "unused"))
+""")
+    run(compiler, "build", borrowed, "--out", work / "borrowed", failure="returns an owned result")
+
     def total(expected, cache):
         result = run(compiler, "run", main, "--ownership-audit", "--explain-cache")
         assert result.stdout.strip() == str(expected), result.stdout

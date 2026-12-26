@@ -1,0 +1,28 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+
+(defn wrap [x: int] -> Data [x])
+(defn value [x: Data] -> int (int (data.int (nth x 0))))
+(defn add [acc: int, x: Data] -> int (+ acc (value x)))
+(defn positive? [x: Data] -> bool (> (value x) 0))
+
+;; The name f also occurs as a callback parameter in the library.
+(defn f [xs: []int] -> int (reduce add 0 (map wrap xs)))
+
+(t.deftest managed-receivers
+  (let [xs ([]int [1 2 3])]
+    (t.is (= 6 (f xs)))
+    (t.is (= 0 (f xs[:0])))
+    (t.is (= 6 (->> xs (map wrap) (map value) (reduce + 0))))
+    (t.is (= 3 (count (map wrap xs))))
+    (t.is (every? positive? (map wrap xs)))))
+
+(defn keep? [x: Data] -> bool (> (data.int x) 1))
+(defn nest [x: Data] -> Data [x])
+
+(t.deftest immutable-data
+  (let [xs: Data [1 2 3]
+        result (->> xs (filter keep?) (map nest))
+        expected: Data [[2] [3]]]
+    (t.is (= expected result))))
