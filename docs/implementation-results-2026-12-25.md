@@ -451,9 +451,12 @@ The [resolver](../src/odin/kvist/experimental_core_collections.odin) checks
 for collection calls after loading explicit imports. This avoids an import
 cycle through the macros that the library uses itself. A type-only use of
 `(map K V)` or `(distinct T)` and a standalone transform do not require
-the eager implementation in generated Odin. The experimental CLI still
-tracks the library and its dependencies conservatively in the cache key
-so a new eval form can introduce a call.
+the eager implementation in generated Odin. Static builds now scan the
+candidate forms before adding the implicit dependency. The REPL uses a
+separate manifest because a future expression can introduce a call. The
+[measurements](../experiments/static-extensions/core-discovery.md#after-narrowing-static-dependencies)
+show a reduction from 15 files to one for a plain program, a type-only
+use or a transform. Eager calls still visit all 15.
 
 The [verifier](../experiments/static-extensions/verify.py) checks a cold
 result of 165, a warm result of 165, a change to 167 after editing the
@@ -463,12 +466,49 @@ the installed layout with `KVIST_ROOT` unset also produced 165 on a miss
 and a hit. Its generated `paid_total` procedure contains two deferred
 deletes. In a fresh REPL with no imports, a direct reduction produced 9,
 and a newly defined function containing `reduce` returned 33 on a later
-evaluation.
+evaluation. The verifier now also edits the library while a plain static
+program and an eval context share a source file. Static runs keep hitting
+the cache while the same eval expression produces 6, then 9, then 6 again.
 
-A remaining limitation is that a top-level `(defn map [x: int] -> int x)` emits an Odin declaration named
-`map`, which Odin reserves. A package-qualified procedure avoids this
-collision. Add a regression for the emitted identifier before generalizing
-keyword escaping.
+The compiler now gives `map` and `distinct` safe Odin identifiers when
+used as values, including procedure names, parameters and struct fields.
+It preserves type constructors, package aliases and quoted Data. A
+[regression](../experiments/static-extensions/stdlib/implicit/shadow/main.kvist)
+makes a local `map` in a macro template visible from the next initializer,
+even when an independent reduction loads the whole collection library.
+The [imported macro tests](../experiments/static-extensions/stdlib/implicit/templates/main.kvist)
+cover statically spelled calls in templates. Discovery cannot in general
+predict a name assembled at expansion time.
+
+The [managed pipeline](../experiments/static-extensions/stdlib/implicit/managed/main.kvist)
+reduces an array of Data values and maps it back to integers. The emitted
+cleanup releases each element before freeing the temporary buffer. When
+a callback returns a string into a temporary Data element, owning the
+output array alone is insufficient. The verifier checks that this case
+still requires a binding. Keep the backing values alive through the last
+use of the strings.
+
+Two loops over `(map wrap xs)`, one binding each item and one destructuring
+it, used to leak 912 bytes for three input integers. A loop over
+`(map value (map wrap xs))` leaked 552 bytes including the inner buffer.
+Both now pass memory tracking. Loop exit releases all elements, including
+unvisited ones after `take` or an early return. Returning Data retains the
+result. Returning a native string into an element of the temporary array
+now gets a source diagnostic. Returning a newly allocated string works.
+The checks cover direct uses and local aliases. They do not prove arbitrary
+effects through foreign procedures.
+
+A borrowed loop item and an outer Data owner can have the same name.
+In that case a return from inside the loop retains the item and still
+releases the outer owner. A [tracked test](../examples/coverage/packages/ownership-data-matrix-tests.kvist)
+also covers an empty input where the outer value is returned instead.
+Storing the item in a Data variable uses the normal managed assignment.
+For a native array, retain a reference for storage with `data.retain` or
+`data.append-retained!`.
+
+The [frontend profile](../experiments/static-extensions/core-discovery.md#where-eager-compilation-spends-time)
+compares equivalent array, qualified collection and automatic calls. Most
+of the extra compiler work was in Odin emission for library declarations.
 
 ## Ledger application
 
@@ -504,46 +544,75 @@ Two failures exposed by the command now have regressions.
   followed by letters can still be a symbol. The [edge tests](../examples/coverage/packages/package-edge-tests.kvist)
   cover both endpoints, signed overflow, large prefixes and error locations.
 
-Both compiler configurations passed all 1,062 compiler tests on Odin
+At the end of the first ledger trial, both configurations passed 1,062 compiler tests on Odin
 dev-2026-09. During the first parallel run, the Odin process building
 the CLI for one root-lookup test crashed in code generation. The isolated
 test and a clean four-thread rerun both passed. The tracked package edge
 suite passed 51 tests in each configuration. The static extension verifier
 passed, including the four ledger suites and tracked file processing.
 
-### Remaining friction in the ledger
+### Ledger follow-up
 
-* In [reconcile](../experiments/static-extensions/ledger/balance/balance.kvist),
-  adding `:defer` to `paid` causes `returned value depends on paid`.
-  The closure passed to `map` copies only an integer from the map. Automatic
-  cleanup emits the correct delete and passes memory tracking on success
-  and error. A future escape analysis test should distinguish this case
-  from returning a borrowed field through a captured lookup.
-* Given a parsed bill held alive by the caller and a native Invoice with
-  a string field, the following code retained an extra Data node and its
-  text. The generated append clears the local ownership flag. The tracker
-  reported 120 plus 4 bytes for the name Nord.
+The application now uses all five forms that exposed problems during the
+first trial.
+
+* [Reconciliation](../experiments/static-extensions/ledger/balance/balance.kvist)
+  declares `:defer` on `paid`. Its callback copies an integer from the map.
+  The compiler still rejects escaping addresses and borrowed fields.
+* The [decoder](../experiments/static-extensions/ledger/input/input.kvist)
+  binds `customer` before validation and appends the string to an Invoice.
 
   ```clojure
   (let [customer (:customer bill)]
     (append invoices (Invoice (data.string customer))))
   ```
 
-  [The decoder](../experiments/static-extensions/ledger/input/input.kvist)
-  passes the lookup directly to a validating accessor. Its result borrows
-  the document. Keep the document alive through the last read. Releasing
-  every local owner unconditionally would be unsafe when that local holds
-  the last reference. A regression should exercise both lifetimes.
-* `(for [bill i bills] ...)` on a Data vector emits an Odin loop over Data,
-  which Odin rejects. The decoder uses an index range and `nth`. Check
-  indexed Data traversal and give a source diagnostic for unsupported
-  receivers. The audit still emits KVO008 at the EDN file read and inside
-  the reader. The tracked CLI test covers successful reads and early exits.
-* Two test-writing issues remain. For an `i64` allocation counter,
-  `(t.is (= 0 allocations))` expects an `int` second operand. Putting the
-  counter first works. A Kvist string literal written as `"a\x1bb"` produced
-  `"ax1bb"` instead of an embedded escape byte. The input test constructs
-  the control character from bytes.
+  This used to retain an extra 120-byte Data node and four bytes of text
+  for Nord. The tracked reproduction now finishes with zero bytes retained.
+  The compiler follows immutable lookups back to a caller-held Data argument.
+  The caller must keep the original document alive through the final read.
+  If a fallback or reassignment could leave the local as the only owner,
+  the compiler stays conservative and can retain storage longer.
+* `(for [bill i bills] ...)` reads Data items and their zero-based indices
+  directly. Temporary inputs stay alive through loop exit. The existing
+  `[index pattern source]` order for destructuring stays unchanged.
+* The [allocation test](../experiments/static-extensions/ledger/view-tests/main.kvist)
+  now uses `(t.is (= 0 allocations))` with an `i64` counter. A single numeric
+  literal takes its type from the other operand.
+* The [input test](../experiments/static-extensions/ledger/input-tests/main.kvist)
+  writes `"A\x1bB"` directly. Kvist decodes the escape to byte 27 and
+  preserves the final B. Invalid escapes now fail at the backslash.
+  Regular expressions retain their pattern escapes.
+
+### Ownership audit
+
+A multi-result procedure that returns only built-in Data and plain scalars,
+including nested structs of those types, has known cleanup for each slot.
+The [result tests](../tests/compiler_result_dependencies_test.odin) check
+the generated retains and releases and keep KVO008 for mixed native storage.
+
+The ledger still reports eight conservative KVO008 warnings at
+`edn.try-read-file` and within the EDN reader. The native strings in
+`Read-Error` and `Source-Location` can refer to managed backing storage.
+The compiler cannot establish that relation from the field types alone.
+The tracked file tests cover success and early exits. Keep the warnings
+until the compiler can prove the ownership of such fields.
+
+### Follow-up verification
+
+On Odin `dev-2026-09:a2fb372b7`, revision `be00d5ad` passed 1,077
+compiler tests, 27 CLI tests and 309 memory-tracked package tests in
+each configuration. The ten package suites were the [seven ownership
+and transform suites](testing.md), array helpers, package edge cases
+and the test library. The static extension verifier passed, including
+the four ledger suites, cache edits and REPL checks.
+
+After the final change to unary overload resolution at `70f5a0df`, 201
+compiler tests for transforms, packages, resolution and imports passed
+in each configuration. The program overloading `map` for `int` and `bool`
+printed `3 false`. The managed, keyword and shadowing fixtures passed
+with memory tracking. The ownership property suite passed 750 checks
+across 15 properties with seed 20261030.
 
 ## Other behavior changes
 
@@ -588,9 +657,9 @@ from concurrent jobs are unsuitable for a speed comparison.
 
 ## Remaining limits
 
-- Bare `(def map (overload ...))` in the entry package still emits the
-  reserved Odin word `map`. The qualified `ops.map` example above works.
-  A local named `dynamic` also reaches Odin unchanged. The indexed-item
+- Entry packages can now use `(def map (overload ...))`, including unary
+  overloads that share their spelling with a transform. A local named
+  `dynamic` still reaches Odin unchanged. The indexed-item
   test uses `buffer` to avoid the resulting syntax error.
   General public name escaping and all generated temporaries remain open.
   The new collision check covers parameters and simple locals, with

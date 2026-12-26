@@ -2188,6 +2188,12 @@ including when its original binding is reassigned. The loop walks the
 existing elements directly. Data patterns also work on native arrays,
 slices and dynamic arrays of `Data`.
 
+When a loop consumes a temporary dynamic array of Data, scope exit
+releases each element and the buffer, even on `break` or `return`.
+Returning a Data item retains it. A string such as `(data.string item)`
+borrows storage from the item. To return that text, copy it into owned
+storage or arrange for the caller to keep the source alive.
+
 ## Places, Mutation, And Value Updates
 
 Kvist exposes direct Odin-style places:

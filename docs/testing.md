@@ -625,7 +625,8 @@ deterministic CI suite runs the following runtime suites with
 
 - `ownership-transfer-tests.kvist`: native ownership, control flow and managed callbacks.
 - `ownership-data-matrix-tests.kvist`: Data and struct returns, procedure aliases,
-  generic accumulators, assignment and ignored results.
+  generic accumulators, assignment, ignored results and a borrowed loop
+  item shadowing a managed local.
 - `ownership-data-api-tests.kvist`: dynamic payloads through Data collection APIs,
   captured callbacks and decoding.
 - `ownership-data-edge-tests.kvist`: keyword/default/type arguments, short-circuit

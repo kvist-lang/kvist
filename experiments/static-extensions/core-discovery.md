@@ -51,9 +51,52 @@ and 282.01 / 283.34 ms warm. The experimental eager program took 501.60 ms
 cold and 304.98 ms warm, compared with 364.50 and 288.90 ms for explicit
 arr in that mode.
 
-The first optimization to check is skipping implicit dependencies only
-where the scanner can rule out eager calls. Keep macro expansion, imported
-packages and future evaluation forms covered by cache invalidation tests.
-Then profile the eager frontend separately. In the experimental frontend
-check its 144.48 ms cold phase exceeded explicit arr's 48.52 ms even
-though discovery took 2.43 ms for both.
+## After narrowing static dependencies
+
+At `1e99874c`, nine more pairs per case on the same machine gave these
+medians for the experimental frontend check. All warm runs skipped discovery.
+
+| Source | Files before → after | Cold discovery before → after (ms) | Cold total (ms) | Warm total (ms) |
+|---|---:|---:|---:|---:|
+| Plain program | 15 → 1 | 2.32 → 0.29 | 20.31 | 16.11 |
+| Map type only | 15 → 1 | 2.39 → 0.31 | 20.03 | 15.99 |
+| Map transform | 15 → 1 | 2.37 → 0.32 | 20.09 | 16.02 |
+| Explicit arr | 15 → 8 | 2.43 → 1.17 | 71.95 | 27.86 |
+| Eager map and reduce | 15 → 15 | 2.43 → 2.15 | 182.80 | 53.96 |
+
+A cold static scan now checks candidate source files for the same call
+forms used by the resolver, including transitive macro templates. It can
+still include extra dependencies for shadowed names and aliases shared
+across files. Interactive sessions keep a separate manifest with the
+whole library because the next expression can introduce a new call.
+
+## Where eager compilation spends time
+
+A second nine-pair run added an explicit `coll` case to isolate the cost
+of automatic names. All three programs map the same three integers and
+reduce the result. These are cold medians in milliseconds for selected
+phases in the experimental compiler at `1e99874c`. The benchmark prints
+each frontend phase separately. Medians do not sum to the median total.
+
+| Call spelling | Read and resolve | Expand macros | Analyze | Emit Odin | Whole frontend |
+|---|---:|---:|---:|---:|---:|
+| `arr.map`, `arr.reduce` | 11.38 | 4.29 | 2.34 | 24.14 | 46.23 |
+| `coll.map`, `coll.reduce` | 27.92 | 11.46 | 10.80 | 81.32 | 141.66 |
+| `map`, `reduce` | 27.83 | 11.34 | 11.44 | 84.16 | 143.53 |
+
+Both collection spellings cost about the same. Emission accounts for
+roughly 60 ms of the 97 ms gap between the array and automatic versions.
+This measures compiler work. The [allocation comparison](../../docs/implementation-results-2026-12-25.md#collection-packages)
+measures the resulting programs.
+
+To locate that work, a temporary instrumented build timed each `.Proc`
+around `emit_decl` in [emit_program.odin](../../src/odin/kvist/emit_program.odin)
+during a cache-disabled frontend check of the [invoice example](stdlib/implicit/main.kvist).
+One run visited 234 procedures. The 145 Data procedures took 50.5 ms,
+58 array procedures took 25.4 ms, 27 collection procedures took 1.2 ms
+and the four application procedures took 4.6 ms. A procedure's time can
+include shared work triggered on first use.
+
+The next experiment should compare reusing compiled library declarations
+with the current full pass. Preserve diagnostics from unused declarations,
+source maps, specialization, and cache invalidation after a library edit.
