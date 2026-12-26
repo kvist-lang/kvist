@@ -13,6 +13,7 @@ Build_Helpers :: struct {
     procedures: map[string]CST_Form,
     plans: map[string]^Build_String_Plan,
     stack: [dynamic]string,
+    scratch: [dynamic]Build_Value,
     imported_macro: bool,
 }
 
@@ -31,6 +32,7 @@ build_helpers_delete :: proc(helpers: ^Build_Helpers) {
         delete(plan.callees)
         free(plan)
     }
+    delete(helpers.scratch)
     delete(helpers.stack)
     delete(helpers.procedures)
     delete(helpers.plans)
@@ -251,9 +253,11 @@ macro_build_call :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro
     if !ok { return {}, failure, false }
     defer macro_value_delete_backing(&arg)
     if arg.kind != .String { return {}, err, false }
-    scratch := make([]Build_Value, plan.steps)
-    defer delete(scratch)
-    result, evaluated := build_string_result(plan, arg.string_value, scratch)
+    // Arguments may themselves use build-call. Reserve space only after
+    // evaluating them, and copy the result before the next invocation.
+    // Freeing per field would still grow the compiler's temporary arena.
+    if len(helpers.scratch) < plan.steps { resize(&helpers.scratch, plan.steps) }
+    result, evaluated := build_string_result(plan, arg.string_value, helpers.scratch[:plan.steps])
     if !evaluated { return {}, err, false }
     if plan.declaration.returns.single_ty == "bool" { return macro_bool_value(result.flag), {}, true }
     return macro_owned_string_value(strings.clone(result.text)), {}, true
