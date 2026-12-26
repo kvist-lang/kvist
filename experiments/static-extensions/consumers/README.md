@@ -58,3 +58,16 @@ diagnostic to stderr. The script checks for both concrete Odin procedures,
 then removes the entry import and the registration separately. Each edit
 must reject the receiver even with a warm cache. Restoring the file must
 recover the cached program and pass all tests.
+
+## Borrow check
+
+The verifier also checks a deliberately invalid edit without running it.
+Returning `(report.first-failure process)` directly from `badge` would
+release stdout before its borrowed line reached the caller. The ownership
+audit emits a conservative `KVO005` naming `process.stdout`.
+
+The check covers direct reductions and a consumer forwarding its collection
+to a reduction. It follows a cursor with one reference field, an iterator
+that can return a view of that field, and an inline reducer that can return
+its item. It requires a visible deferred cleanup of the source field.
+Keep the owner alive even when more complex adapters produce no warning.

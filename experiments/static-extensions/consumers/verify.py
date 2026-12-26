@@ -88,6 +88,8 @@ def verify_adapter(work, compiler, run, flags):
         receivers = re.findall(r"report__first_failure__kvist_mapping_\d+ :: proc\(rows: ([^)]+)\)", code)
         if "[]string" not in receivers or not any(ty.endswith("cli__RunResult") for ty in receivers):
             raise RuntimeError(f"Expected concrete process and slice receivers, got {receivers}")
+        if "warning[KVO005/" in log:
+            raise RuntimeError(f"Owned report incorrectly diagnosed as borrowed\n{log}")
         print(f"RunResult adapter passed on {cache} ({log.count('warning[')} warnings)")
 
     verify("miss")
@@ -103,6 +105,16 @@ def verify_adapter(work, compiler, run, flags):
         run(*command, failure="expected Reducible receiver, got RunResult")
         path.write_bytes(original)
         verify("hit")
+
+    # Never execute this invalid version. The returned line would point
+    # into the stdout buffer that delete-run-result! is about to release.
+    original = source.read_bytes()
+    source.write_bytes(original.replace(b"(report.render (report.first-failure process))",
+                                        b"(report.first-failure process)"))
+    audit = run(compiler, "frontend-check", source, "--ownership-audit")
+    if not any("warning[KVO005/" in line and "process.stdout" in line for line in audit.splitlines()):
+        raise RuntimeError(f"Missing borrowed stdout warning\n{audit}")
+    print("Returning the borrowed line was diagnosed before execution")
 
 
 if __name__ == "__main__":
