@@ -122,6 +122,11 @@ def test_native_edits(compiler, work, run):
     root = shutil.copytree(Path(env["KVIST_ROOT"]), trial / "library")
     extra = root / "data/collections/extra.kvist"
     main.write_text(native)
+    # A package with mutable state must be kept, even for a native call.
+    extra.write_text("(package collections)\n(defvar- link-marker: int 17)\n")
+    library_env = dict(env, KVIST_ROOT=str(root))
+    full = compile_graph(run, compiler, main, trial, library_env)
+    assert any(b"link_marker" in code for path, code in full.items() if path.suffix == ".odin")
     extra.write_text("(package collections)\n" + unused.replace("buf[:]", "buf[1:]"))
     for settings in (env, fresh):
         result = run(compiler, "frontend-check", main, failure=error,
