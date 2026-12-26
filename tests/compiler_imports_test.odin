@@ -3459,3 +3459,20 @@ compile_native_append_is_distinct_from_odin_fields_and_import_aliases :: proc(t:
     testing.expect(t, strings.contains(editor, "kvist package\tk.append\t"))
     testing.expect(t, strings.contains(editor, "Call native Odin append"))
 }
+
+@(test)
+compile_core_append_escapes_procedure_alias :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import core "kvist:core")
+(defn inc-val [x: int] -> int (+ x 1))
+(def append inc-val)
+(defn main []
+  (let [xs (make [dynamic]int) :defer]
+    (core.append (addr xs) (append 4))
+    (println xs[0])))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect(t, ok, err.message)
+    if !ok { return }
+    defer delete(output)
+    testing.expect(t, strings.contains(output, "append(&xs, kvist_keyword_append(4))"))
+}

@@ -684,9 +684,9 @@ form_is_native_append :: proc(e: ^Emitter, form: CST_Form) -> bool {
     if e == nil { return true }
     name := escaped_odin_keyword("append")
     if _, local := lookup_local_type(e, name); local { return false }
-    if _, declared := find_proc_decl(e, name); declared { return false }
-    if _, overloaded := find_overload_decl(e, name); overloaded { return false }
-    return true
+    ensure_emitter_indexes(e)
+    _, declared := e.decl_indices[name]
+    return !declared
 }
 
 // The reader preserves omitted bounds in attached syntax. Only a full
