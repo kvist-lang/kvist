@@ -206,6 +206,7 @@ emitter_odin_root :: proc(e: ^Emitter) -> (string, bool) {
 // keeping local scopes and all other emission state on the individual emitter.
 Emitter_Indexes :: struct {
     lifetime_reads: ^Lifetime_Reads,
+    cleanup_sites: ^Parameter_Cleanup_Sites,
     proc_indices: map[string]int,
     overload_indices: map[string]int,
     const_indices: map[string]int,

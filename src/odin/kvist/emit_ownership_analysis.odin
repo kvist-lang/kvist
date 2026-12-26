@@ -231,66 +231,78 @@ call_cleans_parameter_field :: proc(
     return false
 }
 
-form_may_clean_parameter_field :: proc(
+// A parameter can be forwarded through many procedures, even recursively.
+// Index only syntax. Resolution, lexical lookup, dependency recording and
+// the current parameter contracts still run at each point of use.
+Parameter_Cleanup_Site :: struct {
     form: CST_Form,
-    parameter_name, field_name: string,
-    depth: int = 0,
-    e: ^Emitter = nil,
-    cache: ^Parameter_Field_Cleanup_Query = nil,
-) -> bool {
-    if depth > 32 || form.kind != .List || len(form.items) == 0 ||
-       form.items[0].kind != .Symbol {
-        return false
-    }
-    head := form.items[0].text
-    if head == "fn" || head == "quote" || head == "quasiquote" {
-        return false
-    }
-    if head == "delete" || cleanup_call_head(head) {
-        for item in form.items[1:] {
-            if cleanup_arg_names_direct_field(
-                item,
-                parameter_name,
-                field_name,
-            ) {
-                return true
-            }
-        }
-    }
-    if call_cleans_parameter_field(e, form, parameter_name, field_name, false, depth, cache) {
-        return true
-    }
-    if head == "let" && len(form.items) >= 3 {
-        bindings, _, ok_bindings := parse_let_bindings(form.items[1])
-        if !ok_bindings { return false }
-        defer delete(bindings)
-        mapped_parameter := map_name(parameter_name)
-        defer delete(mapped_parameter)
-        for binding in bindings {
-            if form_may_clean_parameter_field(
-                binding.value, parameter_name, field_name, depth+1, e, cache,
-            ) { return true }
-            if binding_declares_mapped_name(binding, mapped_parameter) { return false }
-        }
-        for item in form.items[2:] {
-            if form_may_clean_parameter_field(
-                item, parameter_name, field_name, depth+1, e, cache,
-            ) { return true }
-        }
-        return false
-    }
+    depth: int,
+}
+
+Parameter_Cleanup_Key :: struct {
+    decl: ^Proc_Decl,
+    parameter_index: int,
+}
+
+Parameter_Cleanup_Sites :: map[Parameter_Cleanup_Key][dynamic]Parameter_Cleanup_Site
+
+collect_parameter_cleanup_sites :: proc(
+    sites: ^[dynamic]Parameter_Cleanup_Site, form: CST_Form, name: string, depth: int,
+) {
+    head, ok := form_head_symbol_text(form)
+    if !ok || depth > 32 || head == "fn" || head == "quote" || head == "quasiquote" { return }
     for item in form.items[1:] {
-        if form_may_clean_parameter_field(
-            item,
-            parameter_name,
-            field_name,
-            depth+1,
-            e, cache,
-        ) {
-            return true
+        arg := item
+        for arg.kind == .List && len(arg.items) >= 2 &&
+            (is_symbol(arg.items[0], "addr") || is_symbol(arg.items[0], "deref") ||
+             is_symbol(arg.items[0], "__kvist_field")) {
+            arg = arg.items[1]
+        }
+        if arg.kind != .Symbol { continue }
+        root := arg.text
+        if dot := strings.index_byte(root, '.'); dot > 0 { root = root[:dot] }
+        root = strings.trim_suffix(root, "^")
+        mapped := map_name(root)
+        defer delete(mapped)
+        if mapped == name {
+            append(sites, Parameter_Cleanup_Site{form, depth})
+            break
         }
     }
-    return false
+    start := 1
+    if head == "let" && len(form.items) >= 3 {
+        bindings, _, valid := parse_let_bindings(form.items[1])
+        defer delete(bindings)
+        if !valid { return }
+        for binding in bindings {
+            collect_parameter_cleanup_sites(sites, binding.value, name, depth+1)
+            if binding_declares_mapped_name(binding, name) { return }
+        }
+        start = 2
+    }
+    for item in form.items[start:] {
+        collect_parameter_cleanup_sites(sites, item, name, depth+1)
+    }
+}
+
+parameter_cleanup_sites :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int) -> []Parameter_Cleanup_Site {
+    key := Parameter_Cleanup_Key{decl, index}
+    // Only cache canonical declarations. A specialization may live on the
+    // stack, and its address can be reused by the very next query.
+    cache: ^Parameter_Cleanup_Sites
+    if e != nil && e.cleanup_sites != nil {
+        if i, known := e.proc_indices[decl.name]; known && &e.decls[i].proc_decl == decl {
+            cache = e.cleanup_sites
+            if sites, found := cache^[key]; found { return sites[:] }
+        }
+    }
+    sites: [dynamic]Parameter_Cleanup_Site
+    if cache != nil { sites.allocator = runtime.heap_allocator() }
+    for form in decl.body {
+        collect_parameter_cleanup_sites(&sites, form, decl.params[index].name, 1)
+    }
+    if cache != nil { cache^[key] = sites }
+    return sites[:]
 }
 
 form_definitely_cleans_parameter_field :: proc(
@@ -485,10 +497,18 @@ procedure_may_clean_parameter_field :: proc(
     key := Parameter_Field_Cleanup_Key{decl, parameter_index, field_name, false, 0}
     if previous, seen := cache.visited[key]; seen && previous <= depth { return false }
     cache.visited[key] = depth
-    for form in decl.body {
-        if form_may_clean_parameter_field(
-            form, decl.params[parameter_index].name, field_name, depth+1, e, cache,
-        ) { return true }
+    name := decl.params[parameter_index].name
+    for site in parameter_cleanup_sites(e, decl, parameter_index) {
+        if depth+site.depth > 32 { continue }
+        head := site.form.items[0].text
+        if head == "delete" || cleanup_call_head(head) {
+            for item in site.form.items[1:] {
+                if cleanup_arg_names_direct_field(item, name, field_name) { return true }
+            }
+        }
+        if call_cleans_parameter_field(e, site.form, name, field_name, false, depth+site.depth, cache) {
+            return true
+        }
     }
     return false
 }
@@ -2474,6 +2494,16 @@ infer_proc_lifetime_facts :: proc(e: ^Emitter) {
     // Keep the original fixed-point order and iteration bound. A procedure
     // can be skipped only if all facts it observed are still current.
     ensure_emitter_indexes(e)
+    // Cleanup queries rewind the temporary allocator. Keep only the site
+    // lists outside those scopes, with borrowed forms from the current IR.
+    sites := make(Parameter_Cleanup_Sites, runtime.heap_allocator())
+    previous_sites := e.cleanup_sites
+    e.cleanup_sites = &sites
+    defer {
+        e.cleanup_sites = previous_sites
+        for _, list in sites { delete(list) }
+        delete(sites)
+    }
     revisions := make([]Lifetime_Revision, len(e.decls))
     reads := Lifetime_Reads{
         seen = make([]bool, len(e.decls)),
