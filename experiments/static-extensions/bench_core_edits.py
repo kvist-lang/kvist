@@ -18,14 +18,25 @@ PROGRAM = """(package main)
         ys ({prefix}map bump xs) :defer]
     (println ({prefix}reduce + 0 ys))))
 """
+DATA_PROGRAM = """(package main)
+(import data "kvist:data")
+(defn bump [x: int] -> int (+ x {increment}))
+(defn main [] (let [xs: Data [1 2 3]] (println (* 3 (bump (- (data.count xs) 1))))))
+"""
 CASES = {
     "arr": ('(import arr "kvist:arr")', "arr."),
     "core": ("", ""),
+    "data": ("", ""),
 }
 
 
-def measure(work, compiler, command, case, env):
+def program(case, increment):
     imports, prefix = CASES[case]
+    template = DATA_PROGRAM if case == "data" else PROGRAM
+    return template.format(imports=imports, prefix=prefix, increment=increment)
+
+
+def measure(work, compiler, command, case, env):
     source = work / "main.kvist"
     timing = work / "timing.json"
     binary = work / "program"
@@ -37,7 +48,7 @@ def measure(work, compiler, command, case, env):
     # imports and the library unchanged. Do not touch the file on a hit.
     for step, increment in (("cold", 1), ("edit", 2), ("hit", 2)):
         if step != "hit":
-            source.write_text(PROGRAM.format(imports=imports, prefix=prefix, increment=increment))
+            source.write_text(program(case, increment))
         if command == "build":
             binary.unlink(missing_ok=True)
         subprocess.run(args, cwd=work, env=env, check=True)
@@ -68,11 +79,11 @@ def measure_sizes(work, compiler, env):
     # Keep file and binary names identical. The name of the generated
     # file contributes to the relative package imports in the root.
     print("case packages odin_bytes binary_bytes")
-    for case, (imports, prefix) in CASES.items():
+    for case in CASES:
         trial = work / case
         trial.mkdir()
         source, binary = trial / "main.kvist", trial / "app"
-        source.write_text(PROGRAM.format(imports=imports, prefix=prefix, increment=1))
+        source.write_text(program(case, 1))
         graph = trial / "out/main.odin"
         subprocess.run([compiler, "build", source, "--out", binary, "--generated", graph],
                        env=dict(env, KVIST_CACHE_DIR=str(trial / "cache")), cwd=trial, check=True)
@@ -86,31 +97,45 @@ def measure_sizes(work, compiler, env):
             print(" ", path.relative_to(graph.parent), path.stat().st_size)
 
 
-def benchmark(work, compiler, samples, sizes_only=False):
-    env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"), TMPDIR=str(work) + os.sep)
-    env.pop("KVIST_NO_COMPILE_CACHE", None)
-    if compiler is None:
-        compiler = work / "kvist"
-        subprocess.run(["odin", "build", "src/cli/kvist",
-                        "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true", "-out:" + str(compiler)],
-                       env=env, cwd=ROOT, check=True)
-
+def benchmark(work, compiler, samples, sizes_only=False, compare=None):
+    variants = {}
+    roots = {"before": compare, "after": ROOT} if compare else {"current": ROOT}
+    for label, root in roots.items():
+        folder = work / label
+        folder.mkdir()
+        env = dict(os.environ, KVIST_ROOT=str(root / "src/kvist"), TMPDIR=str(folder) + os.sep)
+        env.pop("KVIST_NO_COMPILE_CACHE", None)
+        cli = compiler if label != "before" else None
+        if cli is None:
+            cli = folder / "kvist"
+            subprocess.run(["odin", "build", "src/cli/kvist",
+                            "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true", "-out:" + str(cli)],
+                           env=env, cwd=root, check=True)
+        variants[label] = cli, env
+        if sizes_only:
+            if compare:
+                print(label)
+            measure_sizes(folder, cli, env)
     if sizes_only:
-        return measure_sizes(work, compiler, env)
+        return
+
     print(f"Samples per row = {samples}, median package counts and times in milliseconds")
     for command in ("frontend-check", "build"):
         rows = defaultdict(lambda: defaultdict(list))
         for i in range(samples):
             for case in (reversed(CASES) if i % 2 else CASES):
-                trial = work / f"{command}-{case}-{i}"
-                trial.mkdir()
-                env["KVIST_CACHE_DIR"] = str(trial / "cache")
-                for step, data in measure(trial, compiler, command, case, env):
-                    for name, value in data.items():
-                        rows[case, step][name].append(value)
+                for label in (reversed(variants) if i % 2 else variants):
+                    cli, env = variants[label]
+                    trial = work / label / f"{command}-{case}-{i}"
+                    trial.mkdir()
+                    env["KVIST_CACHE_DIR"] = str(trial / "cache")
+                    for step, data in measure(trial, cli, command, case, env):
+                        key = (case, label, step) if compare else (case, step)
+                        for name, value in data.items():
+                            rows[key][name].append(value)
         # Exact hits omit the frontend phases in --timings-json.
         fields = dict.fromkeys(field for row in rows.values() for field in row)
-        print("command case step", *fields)
+        print("command case version step" if compare else "command case step", *fields)
         for key, data in rows.items():
             cells = []
             for field in fields:
@@ -122,12 +147,13 @@ def benchmark(work, compiler, samples, sizes_only=False):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, help="prebuilt experimental Kvist CLI")
+    parser.add_argument("--compare", type=Path, help="previous Kvist source checkout to build and measure alongside this one")
     parser.add_argument("--samples", type=int, default=5)
     parser.add_argument("--sizes-only", action="store_true",
-                        help="build both cold cases once and report generated and native byte counts")
+                        help="build all cold cases once and report generated and native byte counts")
     args = parser.parse_args()
     if args.samples < 1:
         parser.error("--samples must be positive")
     with tempfile.TemporaryDirectory(prefix="kvist-core-edits-") as tmp:
         benchmark(Path(tmp).resolve(), args.compiler.resolve() if args.compiler else None,
-                  args.samples, args.sizes_only)
+                  args.samples, args.sizes_only, args.compare.resolve() if args.compare else None)

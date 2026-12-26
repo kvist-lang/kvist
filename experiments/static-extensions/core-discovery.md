@@ -245,11 +245,81 @@ builds.
 | Explicit array | 350 | 22,009 | — | — | 47 | 22,406 | 330,080 |
 | Automatic | 1,546 | 23,709 | 5,587 | 122,737 | 35,870 | 189,449 | 330,800 |
 
-The automatic version emits 167,043 additional source bytes. Its executable
-is only 720 bytes larger in this run. The collection package imports the
-Data package even for this integer pipeline. Data and the shared helpers
-account for most of the source difference. A useful next experiment is to
-measure which Data declarations can be omitted from a native-only build
-while preserving overloaded calls, cleanup, source maps and diagnostics
-for unused declarations. These sizes alone do not measure the time saved
-by skipping any particular declaration.
+The automatic version emitted 167,043 additional source bytes. Data
+and the shared helpers accounted for most of the difference. The next
+trial changes the library dependencies and the linked graph.
+
+## Linking native collections
+
+26 December 2026. Compare the current tree with the previous revision
+using a clean source snapshot. The benchmark builds both experimental
+compilers. Each uses its own matching standard library. The optional
+`--compiler` argument supplies a prebuilt current CLI.
+
+```sh
+before=$(mktemp -d)
+git archive ee0ad4d5 | tar -xf - -C "$before"
+python3 experiments/static-extensions/bench_core_edits.py --compare "$before" --samples 7
+python3 experiments/static-extensions/bench_core_edits.py --compare "$before" --sizes-only
+```
+
+The automatic and explicit array cases map an integer callback over
+three items and sum the results. The explicit Data control calls
+`data.count` on a three-element vector. All three print 9 before the
+edit and 12 after it. The benchmark runs each binary and checks its
+output, the cache status and import reuse. Compiler order alternates
+between pairs. Each cold run starts with a fresh Kvist cache.
+
+### Generated files
+
+One pair of builds at `ee0ad4d5` and `be03f98c` on the machine above,
+in bytes. The executable size can vary slightly between builds.
+
+| Input | Odin before | Odin after | Executable before | Executable after |
+|---|---:|---:|---:|---:|
+| Automatic | 189,449 | 2,530 | 330,800 | 330,800 |
+| Explicit array | 22,406 | 22,406 | 330,064 | 330,080 |
+| Explicit Data | 170,621 | 138,537 | 331,696 | 331,200 |
+
+The automatic case contains 1,548 bytes of application code, 963 bytes
+of collection procedures and a 19-byte shared package. No Data helper
+or array library is needed. The explicit Data case keeps the public
+library and uses the same collection implementation as `kvist:coll`.
+
+### Compilation time
+
+Medians from seven pairs of fresh processes in milliseconds. These
+timings compare `ee0ad4d5` and `351a34f7`, before the final lifetime
+tests for filtering. The first three columns of measurements are total
+CLI times from `--timings-json`. The last two isolate the frontend.
+
+| Command and input | Cold | Edit | Hit | Cold frontend | Edit frontend |
+|---|---:|---:|---:|---:|---:|
+| Automatic check before | 154.15 | 52.85 | 19.47 | 131.06 | 29.88 |
+| Automatic check after | 52.44 | 29.34 | 17.73 | 33.34 | 10.74 |
+| Array check before | 63.11 | 28.84 | 17.77 | 43.27 | 9.46 |
+| Array check after | 62.62 | 29.13 | 17.74 | 42.79 | 9.95 |
+| Data check before | 135.31 | 45.47 | 18.74 | 112.77 | 23.46 |
+| Data check after | 105.32 | 41.05 | 17.95 | 83.87 | 19.86 |
+| Automatic build before | 436.16 | 337.44 | 313.17 | 130.31 | 30.31 |
+| Automatic build after | 313.19 | 288.41 | 280.86 | 31.82 | 10.60 |
+
+The automatic and explicit array checks now take about 29 ms after
+an edit. Odin still runs for a build on an exact hit. These timings
+measure compilation only. No runtime speedup follows from them.
+
+### What the cache keeps
+
+On a cold automatic build the frontend processes four packages. After
+the callback edit it reuses two and emits two. The exact hit reads
+three linked packages. The complete library entries remain available
+when the next edit introduces a Data receiver.
+
+The [link step](../../src/odin/kvist/package_collections.odin) runs
+after the compiler has checked the full Kvist program. It emits a
+smaller collection package only when it can account for the remaining
+references. State, warnings or unresolved dependencies can keep the
+full packages. This costs a second emission of the selected procedures
+on a miss. The edit check spent 1.08 ms in package linking in this run.
+The compiler also skips starting `odin root` when looking up intrinsics
+or absolute package paths.
