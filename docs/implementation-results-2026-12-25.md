@@ -610,6 +610,61 @@ and the Emacs integration. The [adapter benchmark](../experiments/static-extensi
 checks the result of reversing the indexing order without changing the
 client or any public signature.
 
+### Linking native collections
+
+26 December 2026. The [paired trials](../experiments/static-extensions/core-discovery.md#linking-native-collections)
+compare the previous compiler and library with the smaller generated
+graph. The integer pipeline now emits 2,530 bytes of Odin across the
+application, collection package and shared package. The same source
+previously emitted 189,449 bytes.
+
+The library shares the [collection subset](../src/kvist/data/collections/collections.kvist)
+of Data between `kvist:coll` and `kvist:data`. Public Data operations
+remain available through their usual import. Neither package needs
+`kvist:arr`. The core macro `dotimes` evaluates its limit once, supports
+`break` and `continue` and allocates no sequence. It works in both modes.
+The Data implementations of `keys`, `vals`, `vec` and `list` reuse a
+retained buffer. With four items the tracking allocator recorded two
+allocations totalling 248 bytes per call, down from three totalling 376.
+
+The experimental compiler can call a statically selected operation
+directly. For a plain value, it can distinguish writing to a native array
+from retaining an item in an array of Data. The [linker](../src/odin/kvist/package_collections.odin)
+examines all callers, including cached packages and specializations. It
+keeps unresolved overload candidates and falls back to the complete
+library for stateful packages or unresolved dependencies. It still
+checks unused Kvist bodies and saves complete library entries. Both
+modes [select shared Data helpers](../src/odin/kvist/emit_shared_data.odin)
+from the linked packages, literal initializers and transitive helper
+references. An unrecognized runtime template keeps the full helper set.
+
+The [edit tests](../experiments/static-extensions/verify_native.py)
+compare generated Odin and source maps byte for byte with caching
+disabled. They switch between slices, inferred native arrays and
+explicit Data, change an adapter, and introduce an error in an unused
+library procedure. The [managed tests](../experiments/static-extensions/stdlib/implicit/managed/main.kvist)
+also return filtered and remapped Data arrays after cleaning up the
+source. Returning views into temporary items still fails.
+
+Passing a procedure that consumes an argument through an ordinary
+borrowing callback previously allowed cleanup twice. The compiler now
+reports the known mismatch at the callback argument. The
+[ownership tests](../tests/compiler_ownership_inference_test.odin) cover
+named and anonymous procedures, aliases, overloads and direct calls.
+
+Both modes passed 1,108 compiler tests and 28 CLI tests each. The
+experimental verifier and the tooling suite passed, including REPL and
+Emacs integration. A clean install outside the checkout passed the 67
+Data API tests in both modes with memory tracking and ownership auditing.
+The installed experimental CLI printed 165 for the invoice example.
+
+One library issue remains. Inside `kvist:data`, the public immutable
+`append` shadows the native operation. A call such as
+`(append (addr out) x)` can report
+`runtime Data unquote does not support native type ^`. The sorting and
+counting code uses indexed writes to pre-sized buffers. A future change
+to name resolution should test both meanings in the same package.
+
 ## Ledger application
 
 26 December 2026. The [ledger command](../experiments/static-extensions/ledger/README.md)

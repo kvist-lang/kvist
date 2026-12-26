@@ -337,6 +337,7 @@ bind the item type as well. Keep the implementation behind
 | P13 | [Automatic names](implementation-results-2026-12-25.md#automatic-collection-names) now cover macro templates, local bindings, Odin keywords and managed intermediates. The [discovery measurements](../experiments/static-extensions/core-discovery.md#after-narrowing-static-dependencies) separate cold dependency scanning from the cost of compiling eager calls. |
 | P14 | [Package reuse](../experiments/static-extensions/core-discovery.md#reusing-emitted-libraries-after-a-change) now spans frontend checks, native commands and split compilation. A callback edit reuses three of five packages. The [cache regressions](implementation-results-2026-12-25.md#library-reuse) cover caller specializations, defaults, decoder keys, macro names and library selection. |
 | P15 | [Resolved imports](implementation-results-2026-12-25.md#reusing-resolved-imports) and expanded library declarations survive an application edit. The [measurements](../experiments/static-extensions/core-discovery.md#reusing-resolved-imports) separate validation, loading, publication and linking. Analysis still checks the current program. |
+| P16 | [Native collection linking](implementation-results-2026-12-25.md#linking-native-collections) keeps the checked library available for reuse and omits unused Data code from native pipelines. The [paired measurements](../experiments/static-extensions/core-discovery.md#linking-native-collections) include cold builds, edits and exact hits. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
@@ -349,11 +350,11 @@ or choosing a specific representation, never just to call `map`.
 
 Keep the flag while testing more applications with their own adapters.
 The [window trial](../experiments/static-extensions/core-discovery.md#editing-a-window-adapter)
-checks edits to an adapter and the set of automatic operations. The
-[generated source comparison](../experiments/static-extensions/core-discovery.md#generated-source-and-executable-size)
-points to Data and shared helpers as the largest sources of extra Odin
-code. Test how much work a native-only pipeline can avoid while keeping
-diagnostics and lifetime checks for all declarations.
+checks edits to an adapter and the set of automatic operations. Repeat the
+[paired measurements](../experiments/static-extensions/core-discovery.md#linking-native-collections)
+on larger applications mixing Data with native adapters. Check whether
+linking or checking the whole library still dominates before adding
+another cache. Keep the unused-body diagnostics and source map comparisons.
 The [public names](packages.md#experimental-collections)
 keep the predicate `coll.some?` qualified. Test code that builds call heads
 dynamically in macros separately from statically spelled templates. A new

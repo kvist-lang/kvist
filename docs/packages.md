@@ -70,6 +70,22 @@ array for native inputs or a Data vector for sequential Data. A one-argument
 `map` in a transform runs inside its consumer. See the
 [runnable example](../experiments/static-extensions/stdlib/example/main.kvist).
 
+A native array of built-in `Data` holds a reference to each item. Filtering
+it retains selected items. A function can return the result after a
+temporary input has been released.
+
+```clojure
+(defn wrap [x: int] -> Data [x])
+(defn positive? [row: Data] -> bool (> (data.int (nth row 0)) 0))
+
+(defn selected-rows [xs: []int] -> [dynamic]Data
+  (->> xs (map wrap) (filter positive?)))
+```
+
+Here `data` is an alias for `kvist:data`. The [memory-tracked tests](../experiments/static-extensions/stdlib/implicit/managed/main.kvist)
+read the rows after the function returns. A string view into an item
+still needs its owner. Copy the string if it must outlive the item.
+
 ### Choosing an operation
 
 | Expression | Contract |
