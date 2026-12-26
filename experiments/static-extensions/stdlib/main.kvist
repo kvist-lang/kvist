@@ -105,3 +105,38 @@
       (t.is (= 4 (count unique)))
       (t.is (= 1 counts[2]))
       (t.is (= 4 evens[1])))))
+
+;; The seed is evaluated before the source. Eager stages must finish in
+;; order, and every temporary array must be released after its last use.
+(defvar pipeline-trace: int 0)
+
+(defn seed [] -> int
+  (set! pipeline-trace (+ 9 (* 10 pipeline-trace)))
+  10)
+
+(defn eligible? [x: int] -> bool
+  (set! pipeline-trace (+ 1 (* 10 pipeline-trace)))
+  (> x 1))
+
+(defn project-value [x: int] -> int
+  (set! pipeline-trace (+ 2 (* 10 pipeline-trace)))
+  (* x 2))
+
+(defn invoice-total [xs: []int] -> int
+  (->> xs (filter eligible?) (map project-value) (reduce + (seed))))
+
+(defn eligible-values [xs: []int] -> [dynamic]int
+  (return (map twice-int (filter eligible? xs))))
+
+(t.deftest eager-pipeline-ownership
+  (set! pipeline-trace 0)
+  (let [xs ([]int [1 2 3])]
+    (t.is (= 20 (invoice-total xs)))
+    (t.is (= 911122 pipeline-trace))
+    (let [values (eligible-values xs) :defer]
+      (t.is (= 2 (count values)))
+      (t.is (= 4 values[0]))
+      (t.is (= 6 values[1]))))
+  (set! pipeline-trace 0)
+  (t.is (= 10 (invoice-total ([]int []))))
+  (t.is (= 9 pipeline-trace)))

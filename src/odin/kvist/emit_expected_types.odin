@@ -123,6 +123,17 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
             }
         }
 
+        // Hoisting an owned receiver must not move it before an earlier
+        // argument, e.g. the seed in (reduce + (seed) (map f xs)).
+        receiver := -1
+        when EXPERIMENTAL_EXTENSIONS {
+            for i in start ..< len(rewritten.items) {
+                if mapping_receiver_temporary(e, form, i) {
+                    receiver = i
+                    break
+                }
+            }
+        }
         for idx in start ..< len(rewritten.items) {
             item := rewritten.items[idx]
             if owned_direct_source_allowed_in_transform_source_slot(rewritten, idx, e) {
@@ -153,7 +164,13 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
                 managed_ty = expected_type
                 item_is_owned_managed = true
             }
-            if !(item_is_owned_native ||
+            earlier_scalar := false
+            if idx < receiver && (item.kind == .List || item.kind == .Symbol) {
+                ty, known := obvious_form_type(e, item)
+                earlier_scalar = known && (is_numeric_scalar_type(ty) || ty == "bool")
+            }
+            if !(earlier_scalar ||
+                 item_is_owned_native ||
                  item_is_owned_managed ||
                  form_has_nested_owned_value(item, e)) {
                 if has_expected_type {

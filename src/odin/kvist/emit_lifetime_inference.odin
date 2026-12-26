@@ -1761,7 +1761,12 @@ owned_let_result_usage_error :: proc(
     return {}, false
 }
 
-owned_result_usage_error :: proc(form: CST_Form, allow_root_owned: bool, e: ^Emitter = nil) -> (Compile_Error, bool) {
+owned_result_usage_error :: proc(
+    form: CST_Form,
+    allow_root_owned: bool,
+    e: ^Emitter = nil,
+    materialize_receivers := false,
+) -> (Compile_Error, bool) {
     if form_is_owned_result(form, e) {
         _, compiler_managed := owned_managed_form_type(e, form)
         if !allow_root_owned && !compiler_managed {
@@ -1884,7 +1889,15 @@ owned_result_usage_error :: proc(form: CST_Form, allow_root_owned: bool, e: ^Emi
             counted_temp := form.kind == .List && absolute_index == 2 && len(form.items) == 3 &&
                              is_symbol(form.items[0], "odin-call") && form.items[1].kind == .String &&
                              form.items[1].text == `"len"` && form_supports_automatic_native_delete(item, e)
-            err_item, bad_item := owned_result_usage_error(item, transfers_arg || counted_temp, e)
+            // The nested-temporary emitter keeps an eager collection alive
+            // through its consumer. Do not relax checks in contexts that
+            // emit arguments inline, or for callbacks and other arguments.
+            receiver_temp := materialize_receivers && !transfers_arg && !counted_temp &&
+                             mapping_receiver_temporary(e, form, absolute_index)
+            nested := materialize_receivers && item.kind == .List && form_has_nested_owned_value(item, e)
+            err_item, bad_item := owned_result_usage_error(
+                item, transfers_arg || counted_temp || receiver_temp, e, nested,
+            )
             if bad_item {
                 return err_item, true
             }
