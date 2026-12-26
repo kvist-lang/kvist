@@ -10,6 +10,22 @@ Protocol_Contract :: struct {
     syntax: CST_Form,
 }
 
+// Protocols can also appear as type constructors and declaration arguments.
+// Record these names even if a transitive import loaded the package first.
+collect_referred_protocols :: proc(aliases: []Alias_Prefix, packages: []Loaded_Source_Package) {
+    for &alias in aliases {
+        if !alias.allow_unqualified_exports { continue }
+        for pkg in packages {
+            if pkg.prefix != alias.prefix { continue }
+            for name in pkg.protocols {
+                if contains_text(alias.refer_names[:], name) && contains_text(alias.exports[:], name) {
+                    append(&alias.referred_protocols, strings.clone(name))
+                }
+            }
+        }
+    }
+}
+
 link_protocols :: proc(e: ^Emitter, definitions, result_types: []AST_Decl) -> (Compile_Error, bool) {
     if len(definitions) == 0 { return {}, true }
     ensure_emitter_indexes(e)

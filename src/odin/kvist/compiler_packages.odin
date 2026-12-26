@@ -435,7 +435,6 @@ validate_package_conflicts :: proc(files: []Package_File) -> (Compile_Error, boo
 }
 
 Loaded_Source_Package :: struct {
-    operations: [dynamic]string,
     protocols: [dynamic]string,
     dir: string,
     prefix: string,
@@ -446,7 +445,6 @@ Loaded_Source_Package :: struct {
 
 loaded_source_package_slice_delete :: proc(packages: ^[dynamic]Loaded_Source_Package) {
     for idx in 0 ..< len(packages^) {
-        delete_string_slice(&packages^[idx].operations)
         delete_string_slice(&packages^[idx].protocols)
         delete(packages^[idx].dir)
         delete(packages^[idx].prefix)
@@ -626,7 +624,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
         }
     }
 
-    when EXPERIMENTAL_EXTENSIONS { prefer_referred_operations(aliases[:], loaded_packages[:]) }
+    when EXPERIMENTAL_EXTENSIONS { collect_referred_protocols(aliases[:], loaded_packages[:]) }
     for file in files {
         for top in file.forms {
             form := top.form
@@ -656,21 +654,17 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
         }
     }
 
-    operations, protocols: [dynamic]string
+    protocols: [dynamic]string
     when EXPERIMENTAL_EXTENSIONS {
         for top in all_forms {
             form := top.form
             if decl_head_name(form) != "def" || len(form.items) < 3 { continue }
-            switch decl_head_name(form.items[len(form.items)-1]) {
-            case "experimental-operation":
-                append(&operations, strings.clone(form.items[1].text))
-            case "experimental-protocol":
+            if decl_head_name(form.items[len(form.items)-1]) == "experimental-protocol" {
                 append(&protocols, strings.clone(form.items[1].text))
             }
         }
     }
     append(loaded_packages, Loaded_Source_Package{
-        operations = operations,
         protocols = protocols,
         dir = strings.clone(dir),
         prefix = strings.clone(canonical_prefix),
@@ -821,7 +815,7 @@ load_root_file_forms :: proc(
         }
     }
 
-    when EXPERIMENTAL_EXTENSIONS { prefer_referred_operations(aliases[:], loaded_packages[:]) }
+    when EXPERIMENTAL_EXTENSIONS { collect_referred_protocols(aliases[:], loaded_packages[:]) }
     for file in files {
         for top in file.forms {
             form := top.form
@@ -929,7 +923,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form) -> (Loaded_Forms, Compile_
         }
     }
 
-    when EXPERIMENTAL_EXTENSIONS { prefer_referred_operations(aliases[:], loaded_packages[:]) }
+    when EXPERIMENTAL_EXTENSIONS { collect_referred_protocols(aliases[:], loaded_packages[:]) }
     for top in forms {
         form := top.form
         head := decl_head_name(form)

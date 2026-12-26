@@ -8,8 +8,10 @@ packages live directly under the Kvist root and use `kvist:*` imports:
 (import test "kvist:test")
 ```
 
-`core` is referred automatically. Use an explicit `kvist:core` import only to
-disambiguate a package definition that shadows a core name.
+`core` is referred automatically. An explicit [`:refer` import](language.md#imports-and-exports)
+takes precedence over an automatic core macro. Use `(import core "kvist:core")`
+and a qualified call such as `(core.count xs)` to select the core helper
+when another package provides the same name.
 
 Run `kvist root` to print the active package root. Resolution uses `KVIST_ROOT`
 when set; otherwise it uses the installed `bin/kvist` layout or `src/kvist`

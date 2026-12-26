@@ -240,7 +240,7 @@ compile_eval_source_reports_eval_origin :: proc(t: ^testing.T) {
 }
 
 @(test)
-compile_core_helpers_and_source_refer_collisions_resolve_by_core_surface :: proc(t: ^testing.T) {
+compile_explicit_refer_precedes_implicit_core_macros :: proc(t: ^testing.T) {
     dir, dir_err := os.make_directory_temp("", "kvist-core-refer-collision-*", context.allocator)
     testing.expect_value(t, dir_err == nil, true)
     if dir_err != nil {
@@ -261,7 +261,11 @@ compile_core_helpers_and_source_refer_collisions_resolve_by_core_surface :: proc
   (quasiquote 999))
 
 (defmacro cond-> [x & forms]
-  (quasiquote 999))`
+  (quasiquote 123))
+
+(defn empty? [n: int] -> bool (= n 7))
+
+(defn count [n: int] -> int (+ n 100))`
     shadow_write_err := os.write_entire_file_from_string(shadow_path, shadow_source)
     testing.expect_value(t, shadow_write_err == nil, true)
     if shadow_write_err != nil {
@@ -275,14 +279,23 @@ compile_core_helpers_and_source_refer_collisions_resolve_by_core_surface :: proc
     }
     defer delete(main_path)
     main_source := `(package main)
-(import "./shadow" :refer [len cond->])
+(import "./shadow" :refer [len cond-> empty? count])
+(import core "kvist:core")
+
+(defmacro arity [& args]
+  (quasiquote (+ 900 (unquote (count args)))))
+
+(defn invoke [count: (fn [n: int] -> int)] -> int
+  (count 3))
 
 (defn demo [] -> int
-  (let [xs ([]int [1 2 3])]
-    (+ (count xs)
-       (len xs)
-       (cond-> 1
-         true (+ 1)))))`
+  (let [xs ([]int [1 2 3])
+        first-count (count 5)
+        count (fn [n: int] -> int n)
+        second-count (count 4)]
+    (+ first-count second-count (count 6) (core.count xs)
+       (if (empty? 7) (len xs) 0) (arity 1 2 3)
+       (cond-> 1 true (+ 1)) (core.cond-> 1 true (+ 1)))))`
     main_write_err := os.write_entire_file_from_string(main_path, main_source)
     testing.expect_value(t, main_write_err == nil, true)
     if main_write_err != nil {
@@ -297,9 +310,21 @@ compile_core_helpers_and_source_refer_collisions_resolve_by_core_surface :: proc
     }
     defer delete(output)
 
-    testing.expect_value(t, strings.contains(output, "len(xs)"), true)
-    testing.expect_value(t, strings.contains(output, "kvist_cond_thread"), true)
-    testing.expect_value(t, strings.contains(output, "999"), true)
+    for expected in ([]string{
+        "first_count := shadow__count(5)", "second_count := count(4)", "count(6)",
+        "return count(3)", "shadow__empty_p(7)", "len(xs)", "kvist_cond_thread", "999", "123", "(900) + (3)",
+    }) {
+        testing.expect(t, strings.contains(output, expected), expected)
+    }
+    eval, eval_err, eval_ok := kvist.compile_eval_path(main_path, "(count 8)")
+    testing.expect_value(t, eval_ok, true)
+    if eval_ok {
+        defer delete(eval)
+        testing.expect_value(t, strings.contains(eval, "shadow__count(8)"), true)
+    } else {
+        defer delete(eval_err.message)
+        testing.expect_value(t, eval_err.message, "")
+    }
 }
 
 @(test)

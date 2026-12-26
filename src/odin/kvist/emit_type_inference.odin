@@ -987,7 +987,7 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
         if form_head_is_as_thread(form) {
             return obvious_as_thread_type(e, form)
         }
-        if head_name == "odin_slice" && len(form.items) >= 2 {
+        if (head_name == "odin_slice" || head_name == "__kvist_slice") && len(form.items) >= 2 {
             source_ty, ok_source_ty := obvious_form_type(e, form.items[1])
             if ok_source_ty {
                 if type_text_is_string(source_ty) {
