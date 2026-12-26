@@ -48,7 +48,31 @@ bare_source_import_symbol_text :: proc(body: string, aliases: []Alias_Prefix, sp
     return fmt.tprintf("%s__%s", matched_prefix, body), true, Compile_Error{}, true
 }
 
-rewrite_symbol_text :: proc(text: string, locals: []string, aliases: []Alias_Prefix, prefix: string, span: Span = {}, allow_bare_import: bool = false) -> (string, Compile_Error, bool) {
+// Index declarations once for the whole package. Each procedure and
+// macro borrows the same index, masking just its parameter names.
+Rewrite_Locals :: struct {
+    declarations: map[string]bool,
+    shadowed: []string,
+    outer: ^Rewrite_Locals,
+}
+
+index_rewrite_locals :: proc(names: []string) -> (locals: Rewrite_Locals) {
+    if len(names) > 0 {
+        locals.declarations = make(map[string]bool, len(names))
+        for name in names { locals.declarations[name] = true }
+    }
+    return
+}
+
+rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string) -> bool {
+    for current := locals; current != nil; current = current.outer {
+        if current.outer == nil do return current.declarations[name]
+        if contains_text(current.shadowed, name) do return false
+    }
+    return false
+}
+
+rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, span: Span = {}, allow_bare_import: bool = false) -> (string, Compile_Error, bool) {
     quote_prefix := ""
     body := text
     if len(body) > 0 && body[0] == '\'' {
@@ -106,22 +130,25 @@ rewrite_symbol_text :: proc(text: string, locals: []string, aliases: []Alias_Pre
             return "", Compile_Error{message = fmt.tprintf("use `%s.%s` for package access", alias_map.alias, member), span = span}, false
         }
     }
-    if prefix != "" {
+    // Only already-qualified symbols can carry the mapped self prefix.
+    // Most symbols are bare. Avoid mapping and allocating the package
+    // name for every occurrence in the body.
+    if prefix != "" && strings.contains(body, "__") {
         for alias_map in aliases {
             if alias_map.prefix != prefix || alias_map.alias == "" {
                 continue
             }
             package_name := map_source_name(alias_map.alias)
-            package_prefix := fmt.tprintf("%s__", package_name)
-            if strings.has_prefix(body, package_prefix) && len(body) > len(package_prefix) {
-                member := body[len(package_prefix):]
+            split := len(package_name)
+            if len(body) > split+2 && body[:split] == package_name && body[split:split+2] == "__" {
+                member := body[split+2:]
                 delete(package_name)
                 return fmt.tprintf("%s%s%s__%s", quote_prefix, operator_prefix, prefix, member), Compile_Error{}, true
             }
             delete(package_name)
         }
     }
-    if prefix != "" && contains_text(locals, body) {
+    if prefix != "" && rewrite_has_local(locals, body) {
         return fmt.tprintf("%s%s%s__%s", quote_prefix, operator_prefix, prefix, body), Compile_Error{}, true
     }
     if allow_bare_import && quote_prefix == "" && operator_prefix == "" && !strings.contains_any(body, "./") {
@@ -261,7 +288,7 @@ local_shadows_refer :: proc(scope: ^Refer_Scope, aliases: []Alias_Prefix, name: 
 // Bind each name only after its initializer. Templates and ordinary lets
 // share the same order, while unquotes keep their evaluator scope.
 rewrite_let_symbols :: proc(
-    form: CST_Form, bindings: []Binding, locals: []string, aliases: []Alias_Prefix,
+    form: CST_Form, bindings: []Binding, locals: ^Rewrite_Locals, aliases: []Alias_Prefix,
     prefix: string, scope: ^Refer_Scope, template := false, evaluator: ^Refer_Scope = nil,
 ) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
@@ -273,23 +300,24 @@ rewrite_let_symbols :: proc(
     defer delete(shadowed)
     inner := Refer_Scope{parent = scope, mapped = true}
     binding_index := 0
+    filtered: [dynamic]Alias_Prefix
+    defer delete(filtered)
+    active := aliases
     for item in form.items[1].items {
-        active_aliases := aliases_without_shadowed_names(aliases, shadowed[:], mapped = true)
         in_type := binding_index < len(bindings) && bindings[binding_index].is_typed &&
             item.span.start < bindings[binding_index].value.span.start && item.kind == .List
         child: CST_Form
         err_child: Compile_Error
         ok_child: bool
         if template && in_type {
-            child, err_child, ok_child = rewrite_quasiquote_type_form_symbols(item, locals, active_aliases[:], prefix, evaluator)
+            child, err_child, ok_child = rewrite_quasiquote_type_form_symbols(item, locals, active, prefix, evaluator)
         } else if template {
-            child, err_child, ok_child = rewrite_quasiquote_form_symbols(item, locals, active_aliases[:], prefix, scope = evaluator, generated = &inner)
+            child, err_child, ok_child = rewrite_quasiquote_form_symbols(item, locals, active, prefix, scope = evaluator, generated = &inner)
         } else if in_type {
-            child, err_child, ok_child = rewrite_type_form_symbols(item, locals, active_aliases[:], prefix)
+            child, err_child, ok_child = rewrite_type_form_symbols(item, locals, active, prefix)
         } else {
-            child, err_child, ok_child = rewrite_form_symbols(item, locals, active_aliases[:], prefix, scope = &inner)
+            child, err_child, ok_child = rewrite_form_symbols(item, locals, active, prefix, scope = &inner)
         }
-        delete(active_aliases)
         if !ok_child {
             return CST_Form{}, err_child, false
         }
@@ -298,21 +326,22 @@ rewrite_let_symbols :: proc(
            item.span == bindings[binding_index].value.span {
             binding_declared_names_append(bindings[binding_index], &shadowed)
             inner.names = shadowed[:]
+            delete(filtered)
+            filtered = aliases_without_shadowed_names(aliases, shadowed[:], mapped = true)
+            active = filtered[:]
             binding_index += 1
         }
     }
     append(&rewritten.items, binding_form)
 
-    body_aliases := aliases_without_shadowed_names(aliases, shadowed[:], mapped = true)
-    defer delete(body_aliases)
     for item in form.items[2:] {
         child: CST_Form
         err_child: Compile_Error
         ok_child: bool
         if template {
-            child, err_child, ok_child = rewrite_quasiquote_form_symbols(item, locals, body_aliases[:], prefix, scope = evaluator, generated = &inner)
+            child, err_child, ok_child = rewrite_quasiquote_form_symbols(item, locals, active, prefix, scope = evaluator, generated = &inner)
         } else {
-            child, err_child, ok_child = rewrite_form_symbols(item, locals, body_aliases[:], prefix, scope = &inner)
+            child, err_child, ok_child = rewrite_form_symbols(item, locals, active, prefix, scope = &inner)
         }
         if !ok_child {
             return CST_Form{}, err_child, false
@@ -322,7 +351,7 @@ rewrite_let_symbols :: proc(
     return rewritten, Compile_Error{}, true
 }
 
-rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, allow_bare_import: bool = false, top_level := false, scope: ^Refer_Scope = nil) -> (CST_Form, Compile_Error, bool) {
+rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, allow_bare_import: bool = false, top_level := false, scope: ^Refer_Scope = nil) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
@@ -430,25 +459,26 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
                 return rewritten, Compile_Error{}, true
             }
         }
-        rewritten.items = nil
+        rewritten.items = make([dynamic]CST_Form, len(form.items), len(form.items))
+        head := decl_head_name(form)
         for item, idx in form.items {
             operation := EXPERIMENTAL_EXTENSIONS && idx > 0 &&
-                (decl_head_name(form) == "experimental-protocol" ||
-                 (idx == 1 && decl_head_name(form) == "experimental-result"))
+                (head == "experimental-protocol" ||
+                 (idx == 1 && head == "experimental-result"))
             protocol := EXPERIMENTAL_EXTENSIONS && top_level && idx > 0 &&
-                !eval_head_is_decl(decl_head_name(form)) && referred_protocol(item, aliases)
+                !eval_head_is_decl(head) && referred_protocol(item, aliases)
             active, thread_step := collection_child_context(form, idx, aliases)
             child, err_child, ok_child := rewrite_form_symbols(item, locals, active, prefix, form.kind == .List && (idx == 0 || operation || protocol || thread_step), scope = scope)
             if !ok_child {
                 return CST_Form{}, err_child, false
             }
-            append(&rewritten.items, child)
+            rewritten.items[idx] = child
         }
     }
     return rewritten, Compile_Error{}, true
 }
 
-rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, depth: int = 0, allow_bare_import: bool = false, scope: ^Refer_Scope = nil, generated: ^Refer_Scope = nil) -> (CST_Form, Compile_Error, bool) {
+rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, depth: int = 0, allow_bare_import: bool = false, scope: ^Refer_Scope = nil, generated: ^Refer_Scope = nil) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
@@ -611,7 +641,7 @@ quasiquote_type_form_candidate :: proc(form: CST_Form) -> bool {
     return false
 }
 
-rewrite_quasiquote_type_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, scope: ^Refer_Scope = nil) -> (CST_Form, Compile_Error, bool) {
+rewrite_quasiquote_type_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, scope: ^Refer_Scope = nil) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
@@ -689,7 +719,7 @@ type_constructor_symbol :: proc(text: string) -> bool {
     return false
 }
 
-rewrite_type_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Form, Compile_Error, bool) {
+rewrite_type_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
@@ -745,7 +775,7 @@ rewrite_type_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []A
     return rewritten, Compile_Error{}, true
 }
 
-rewrite_param_vector_signature :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Form, Compile_Error, bool) {
+rewrite_param_vector_signature :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string) -> (CST_Form, Compile_Error, bool) {
     if form.kind != .Vector {
         return form, Compile_Error{}, true
     }
@@ -839,16 +869,6 @@ param_names_from_signature_vector :: proc(form: CST_Form) -> (names: [dynamic]st
     return names, Compile_Error{}, true
 }
 
-locals_without_shadowed_names :: proc(locals: []string, shadowed: []string) -> (out: [dynamic]string) {
-    for local in locals {
-        if contains_text(shadowed, local) {
-            continue
-        }
-        append(&out, local)
-    }
-    return out
-}
-
 aliases_without_shadowed_names :: proc(aliases: []Alias_Prefix, shadowed: []string, mapped := false) -> (out: [dynamic]Alias_Prefix) {
     for alias in aliases {
         name := alias.alias
@@ -916,7 +936,7 @@ macro_param_names_from_vector :: proc(form: CST_Form) -> (names: [dynamic]string
     return names, Compile_Error{}, true
 }
 
-rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: []string, private_macros: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Top_Form, Compile_Error, bool) {
+rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, private_macros: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Top_Form, Compile_Error, bool) {
     form := top.form
     rewritten := top
     rewritten.form = form
@@ -927,13 +947,11 @@ rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: []string, private_macr
         params_index += 1
     }
 
-    body_locals := locals
+    body_locals := Rewrite_Locals{outer = locals}
     body_aliases := aliases
     shadowed_names: [dynamic]string
-    filtered_locals: [dynamic]string
     filtered_aliases: [dynamic]Alias_Prefix
     defer delete(shadowed_names)
-    defer delete(filtered_locals)
     defer delete(filtered_aliases)
     if params_index < len(form.items) && form.items[params_index].kind == .Vector {
         param_names, err_param_names, ok_param_names := macro_param_names_from_vector(form.items[params_index])
@@ -946,8 +964,7 @@ rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: []string, private_macr
         body_aliases = filtered_aliases[:]
         shadowed_names = param_names
         append_macro_time_helper_names(&shadowed_names, private_macros)
-        filtered_locals = locals_without_shadowed_names(locals, shadowed_names[:])
-        body_locals = filtered_locals[:]
+        body_locals.shadowed = shadowed_names[:]
     }
 
     inner := Refer_Scope{names = shadowed_names[:], macro_evaluator = true}
@@ -961,7 +978,7 @@ rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: []string, private_macr
             append(&rewritten.form.items, clone_cst_form(item))
             continue
         }
-        child, err_child, ok_child := rewrite_form_symbols(item, body_locals, body_aliases, prefix, scope = &inner)
+        child, err_child, ok_child := rewrite_form_symbols(item, &body_locals, body_aliases, prefix, scope = &inner)
         if !ok_child {
             return CST_Top_Form{}, err_child, false
         }
@@ -970,7 +987,7 @@ rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: []string, private_macr
     return rewritten, Compile_Error{}, true
 }
 
-rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, scope: ^Refer_Scope = nil) -> (CST_Top_Form, Compile_Error, bool) {
+rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, scope: ^Refer_Scope = nil) -> (CST_Top_Form, Compile_Error, bool) {
     form := top.form
     rewritten := top
     rewritten.form = form
@@ -988,13 +1005,11 @@ rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: []string, aliases: []A
         params_index += 1
     }
 
-    body_locals := locals
+    body_locals := Rewrite_Locals{outer = locals}
     body_aliases := aliases
     shadowed_params: [dynamic]string
     defer delete(shadowed_params)
-    filtered_locals: [dynamic]string
     filtered_aliases: [dynamic]Alias_Prefix
-    defer delete(filtered_locals)
     defer delete(filtered_aliases)
     if params_index < len(form.items) && form.items[params_index].kind == .Vector {
         param_names, err_param_names, ok_param_names := param_names_from_signature_vector(form.items[params_index])
@@ -1002,8 +1017,7 @@ rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: []string, aliases: []A
             return CST_Top_Form{}, err_param_names, false
         }
         shadowed_params = param_names
-        filtered_locals = locals_without_shadowed_names(locals, shadowed_params[:])
-        body_locals = filtered_locals[:]
+        body_locals.shadowed = shadowed_params[:]
         filtered_aliases = aliases_without_shadowed_names(aliases, shadowed_params[:])
         body_aliases = filtered_aliases[:]
     }
@@ -1078,7 +1092,7 @@ rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: []string, aliases: []A
             continue
         }
 
-        child, err_child, ok_child := rewrite_form_symbols(item, body_locals, body_aliases, prefix, scope = &inner)
+        child, err_child, ok_child := rewrite_form_symbols(item, &body_locals, body_aliases, prefix, scope = &inner)
         if !ok_child {
             return CST_Top_Form{}, err_child, false
         }
@@ -1088,7 +1102,7 @@ rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: []string, aliases: []A
     return rewritten, Compile_Error{}, true
 }
 
-rewrite_struct_top_form :: proc(top: CST_Top_Form, locals: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Top_Form, Compile_Error, bool) {
+rewrite_struct_top_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string) -> (CST_Top_Form, Compile_Error, bool) {
     rewritten := top
     rewritten.form = top.form
     rewritten.form.items = nil
@@ -1166,6 +1180,14 @@ rewrite_struct_top_form :: proc(top: CST_Top_Form, locals: []string, aliases: []
 }
 
 rewrite_top_form :: proc(top: CST_Top_Form, locals: []string, private_macros: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Top_Form, Compile_Error, bool) {
+    // Root declarations keep their unqualified names.
+    index: Rewrite_Locals
+    if prefix != "" { index = index_rewrite_locals(locals) }
+    defer delete(index.declarations)
+    return rewrite_package_top_form(top, &index, private_macros, aliases, prefix)
+}
+
+rewrite_package_top_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, private_macros: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Top_Form, Compile_Error, bool) {
     rewritten := top
     if prefix != "" &&
        top.form.kind == .List &&

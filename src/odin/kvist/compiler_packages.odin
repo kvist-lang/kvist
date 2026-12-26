@@ -701,6 +701,8 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
         }
         collect_referred_protocols(aliases[:], loaded_packages[:])
     }
+    index := index_rewrite_locals(locals[:])
+    defer delete(index.declarations)
     for file in files {
         for top in file.forms {
             form := top.form
@@ -722,7 +724,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
                 append_import_form_unique(&result.imports, import_keys, rewrite_relative_odin_import_form(file.path, top))
                 continue
             }
-            rewritten, err_rewrite, ok_rewrite := rewrite_top_form(top, locals[:], private_macros[:], aliases[:], canonical_prefix)
+            rewritten, err_rewrite, ok_rewrite := rewrite_package_top_form(top, &index, private_macros[:], aliases[:], canonical_prefix)
             if !ok_rewrite {
                 return result, err_rewrite, false
             }
