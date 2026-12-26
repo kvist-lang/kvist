@@ -259,6 +259,16 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
         }
         return false
     }
+    if query.projected && len(form.items) == 2 && form.items[1].kind == .Vector {
+        // A typed native array literal copies its slots. Each descriptor
+        // in those slots may still point into a callback's argument.
+        if element, array := collection_element_type(head); array {
+            for slot in form.items[1].items {
+                if result_dependency_expr(e, slot, names, element, 0, 1, query, depth+1) { return true }
+            }
+            return false
+        }
+    }
     if query.reduced && head == "reduced" && len(form.items) == 2 {
         return result_dependency_expr(e, form.items[1], names, ty, index, count, query, depth+1)
     }

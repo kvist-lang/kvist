@@ -296,3 +296,62 @@ deferred_view_array_still_protects_its_slots :: proc(t: ^testing.T) {
         testing.expectf(t, !ok && strings.contains(err.message, "returned value depends on `rows`"), "%s - %s", body, err.message)
     }
 }
+
+@(test)
+borrowed_reduction_tracks_mapcat_elements :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    prefix :: `(package main)
+(import coll "kvist:coll")
+(import strings "core:strings")
+(defstruct Log [events: []byte, metadata: []byte])
+(defstruct Scan [text: string])
+(defn read [it: ^Scan] -> [item: string, ok: bool] (return it.text true))
+(defiter entries [log: Log] -> Scan :yield string
+  :next read (Scan (string log.events)))
+(coll.reducible-from entries)
+(defn copied [s: string] -> string (strings.concatenate ([]string [s ""])))
+(defn pair [s: string] -> [2]string ([2]string ["" (slice s 0 (count s))]))
+(defn nested [s: string] -> [1][2]string ([1][2]string [(pair s)]))
+(defn flatten [xs: [2]string] -> [2]string xs)
+(defn first-line [old: string, s: string] -> string s)
+(deftransform pairs (comp (mapcat pair) (filter (fn [s: string] -> bool (> (count s) 1)))))
+(defn demo [input: Log] -> string
+  (let [log input`
+    for c in ([]struct{body, owner: string}{
+        {`] (defer (delete log.events)) (transduce pairs first-line "" log)))`, "log.events"},
+        {`] (defer (delete log.metadata)) (transduce pairs first-line "" log)))`, ""},
+        {`] (defer (delete log.events)) (transduce (comp (mapcat nested) (mapcat flatten)) first-line "" log)))`, "log.events"},
+        {`] (defer (delete log.events)) (transduce (comp (map copied) (mapcat pair)) first-line "" log)))`, ""},
+        {`] (defer (delete log.events)) (transduce (comp (mapcat pair) (map copied)) first-line "" log)))`, ""},
+        {`] (defer (delete log.events)) (transduce (mapcat (fn [x: string] -> [1]string ([1]string [x]))) first-line "" log)))`, "log.events"},
+        {`] (defer (delete log.events)) (transduce (mapcat (fn [x: string] -> [1]string ([1]string ["independent"]))) first-line "" log)))`, ""},
+        {`] (defer (delete log.events)) (transduce (mapcat (fn [x: string] -> [1]string ([1]string [(slice "literal" 0 (count x))]))) first-line "" log)))`, ""},
+        {` rows (into [dynamic]string pairs log) :defer] (defer (delete log.events)) (nth rows 0)))`, "log.events"},
+    }) {
+        check_reduction_borrow(t, prefix, c.body, c.owner)
+    }
+}
+
+@(test)
+borrowed_reduction_distinguishes_mapcat_slots_from_views :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    prefix :: `(package main)
+(import coll "kvist:coll")
+(defstruct Log [rows: []string, bytes: []byte])
+(defstruct Scan [rows: []string, text: string])
+(defiter entries [log: Log] -> Scan :yield []string
+  :next read (Scan log.rows (string log.bytes)))
+(coll.reducible-from entries)
+(defn unpack [xs: []string] -> []string xs)
+(defn pick [old: string, s: string] -> string s)
+(defn read [it: ^Scan] -> [item: []string, ok: bool] (return it.rows true))
+(defn demo [input: Log] -> string
+  (let [log input] `
+    check_reduction_borrow(t, prefix, `(defer (delete log.rows)) (transduce (mapcat unpack) pick "" log)))`, "")
+    direct, _ := strings.replace_all(prefix, "input: Log] -> string", "input: Log] -> []string", context.temp_allocator)
+    check_reduction_borrow(t, direct, `(defer (delete log.rows))
+      (reduce (fn [old: []string, xs: []string] -> []string (reduced xs)) (zero []string) log)))`, "log.rows")
+    fixed, _ := strings.replace_all(prefix, "[]string", "[1]string", context.temp_allocator)
+    values, _ := strings.replace_all(fixed, "(return it.rows true)", "(return ([1]string [it.text]) true)", context.temp_allocator)
+    check_reduction_borrow(t, values, `(defer (delete log.bytes)) (transduce (mapcat unpack) pick "" log)))`, "log.bytes")
+}

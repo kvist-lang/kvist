@@ -20,7 +20,7 @@ ownership_ir_check_reduction_escape :: proc(
         if decl_head_name(stmt) != "defer" { continue }
         for ty, source_index in e.protocol_source_indices {
             source := &e.decls[source_index].source_decl
-            if !reduction_view_type(source.item_ty) { continue }
+            if !reduction_contains_views(source.item_ty) { continue }
             receiver, reduced := reduction_item_receiver(e, source, result, bindings, body)
             if !reduced || receiver.kind != .Symbol { continue }
             owner := map_name(receiver.text)
@@ -171,11 +171,22 @@ reduction_view_type :: proc(ty: string) -> bool {
     return ty == "string" || type_text_is_slice(ty)
 }
 
+// Fixed arrays are copied by value. Only their descriptors can borrow.
+reduction_contains_views :: proc(ty: string) -> bool {
+    item := ty
+    for type_text_is_fixed_array(item) {
+        inner, valid := collection_element_type(item)
+        if !valid { return false }
+        item = inner
+    }
+    return reduction_view_type(item)
+}
+
 // The item is last for reducers as well as indexed callbacks. Only the
 // first result of a keep callback carries storage. Its flag can freely
 // inspect the input, as can a reducer's early-termination condition.
 reduction_callback_borrows :: proc(
-    e: ^Emitter, callback: CST_Form, arity, outputs: int, reduced := false,
+    e: ^Emitter, callback: CST_Form, arity, outputs: int, reduced := false, flatten := false,
 ) -> bool {
     fn: Proc_Literal
     if callback.kind == .Symbol {
@@ -194,7 +205,16 @@ reduction_callback_borrows :: proc(
         if len(fn.returns.named) != 2 || fn.returns.named[1].ty != "bool" { return false }
         ty = fn.returns.named[0].ty
     }
-    if !reduction_view_type(ty) { return false }
+    if flatten {
+        // A slice of descriptors owns only its slots. Flattening it
+        // copies the descriptors, so their backing is not proven to
+        // depend on the slot allocation. Fixed arrays are values.
+        input := fn.params[0].ty
+        if inner, array := collection_element_type(input); type_text_is_slice(input) &&
+           array && !type_text_is_plain_value(e, inner) && ty == input { return false }
+        item, array := collection_element_type(ty)
+        if !array || type_text_is_dynamic_array(ty) || !reduction_contains_views(item) { return false }
+    } else if !reduction_contains_views(ty) { return false }
     query := Result_Dependency_Query{
         states = make(map[Result_Dependency_Key]Result_Dependency_State),
         projected = true,
@@ -225,7 +245,7 @@ transform_passes_borrow :: proc(e: ^Emitter, form: CST_Form) -> bool {
         case .Filter, .Remove, .Take, .Take_While, .Drop, .Drop_While, .Distinct, .Distinct_By:
             // Selecting or skipping items preserves their backing storage.
         case .Mapcat:
-            return false
+            if !reduction_callback_borrows(e, step.callback, 1, 1, flatten = true) { return false }
         }
     }
     return true
