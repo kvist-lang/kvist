@@ -767,7 +767,7 @@ macroexpand_builtin_runtime_form :: proc(form: CST_Form) -> (expanded: CST_Form,
     }
 }
 
-macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool = false, anchor_path: string = ".", prefix: ^Root_Imports = nil, generated: ^Generated_Collections = nil) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
+macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool = false, anchor_path: string = ".", prefix: ^Root_Imports = nil, generated: ^Generated_Collections = nil, retain_derivations := false) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
     previous_anchor := macro_eval_set_anchor(anchor_path)
     defer macro_eval_restore_anchor(previous_anchor)
 
@@ -900,7 +900,7 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
         }
         if recording != nil { recording.after = program_gensym_counter^ }
     }
-    when EXPERIMENTAL_DERIVATION {
+    if EXPERIMENTAL_DERIVATION && !retain_derivations {
         if err, ok := expand_derivation_requests(expanded[:], macros[:], generated); !ok {
             return expanded, macros, err, false
         }

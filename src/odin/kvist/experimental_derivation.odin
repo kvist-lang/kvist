@@ -134,10 +134,10 @@ expand_derivation :: proc(
 // reruns generators when all of the imported macro code was reused.
 expand_derivation_requests :: proc(
     forms: []CST_Top_Form, macros: []User_Macro, generated: ^Generated_Collections = nil,
-    start := 0, aliases: []Alias_Prefix = nil,
+    aliases: []Alias_Prefix = nil, interactive := false,
 ) -> (Compile_Error, bool) {
     pending := false
-    for top in forms[start:] {
+    for top in forms {
         if derivation_request(top.form) { pending = true; break }
     }
     if !pending { return {}, true }
@@ -149,7 +149,7 @@ expand_derivation_requests :: proc(
             if name, ok := decl_symbol_name(top.form); ok { types[name] = i }
         }
     }
-    for &top in forms[start:] {
+    for &top in forms {
         request := top.form
         if !derivation_request(request) { continue }
         err := Compile_Error{source_path = top.source_path, source_file = top.source_file, span = request.span}
@@ -168,8 +168,17 @@ expand_derivation_requests :: proc(
         if ok && CORE_COLLECTIONS {
             failure, ok = resolve_generated_collections(generated, top.source_path, &output, macros)
         }
-        if ok && len(aliases) > 0 {
-            output, failure, ok = rewrite_form_symbols(output, nil, aliases, "")
+        if ok && interactive {
+            if len(aliases) > 0 {
+                resolved, rewrite_err, valid := rewrite_top_form({form = output}, nil, nil, aliases, "")
+                output, failure, ok = resolved.form, rewrite_err, valid
+            }
+            if ok && CORE_COLLECTIONS && len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS {
+                state: Generated_Collections
+                record_collection_scope(&state, []CST_Top_Form{{form = request}}, nil, aliases)
+                failure, ok = resolve_generated_collections(&state, "", &output, macros)
+            }
+            if ok && request.span.source == .File { rewrite_repl_stream_output_form(&output) }
         }
         if !ok {
             failure.source_path, failure.source_file = top.source_path, top.source_file

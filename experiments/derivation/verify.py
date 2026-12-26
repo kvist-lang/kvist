@@ -129,7 +129,7 @@ def check_edits(cli, work):
     print("Imported field, enum and library edits invalidate warm results. An unsupported field points to derive.")
 
 
-def check_repl(cli, work):
+def check_repl(cli, work, from_file=False):
     context = work / "session.kvist"
     context.write_text('(package main)\n(import codec "codec")\n')
     requests = [
@@ -139,6 +139,9 @@ def check_repl(cli, work):
         ("redefine", "(defstruct Draft [id: i64, active?: bool])"),
         ("after", "(count (draft-to-data (Draft 8 true)))"),
     ]
+    if from_file:
+        context.write_text(context.read_text() + "".join(form + "\n" for _, form in requests[:2]))
+        requests = requests[2:]
     stdin = "".join(json.dumps(dict(id=key, op="eval", source=form)) + "\n" for key, form in requests)
     result = run(cli, "repl", context, "--protocol", "jsonl", stdin=stdin)
     events = [json.loads(line) for line in result.stdout.splitlines()]
@@ -151,7 +154,8 @@ def check_repl(cli, work):
         output = "".join(event["text"] for event in responses if event["kind"] == "output")
         if expected and output.strip() != expected:
             raise RuntimeError(f"Expected {key} = {expected}, got {output!r}")
-    print("Redefining the REPL struct alone updated its derived function.")
+    origin = "context file" if from_file else "prompt"
+    print(f"Redefining the struct updated the function derived in the {origin}.")
 
 
 def check(work, compiler):
@@ -167,6 +171,7 @@ def check(work, compiler):
     check_tests(compiler, work)
     check_edits(compiler, work)
     check_repl(compiler, work)
+    check_repl(compiler, work, from_file=True)
 
 
 if __name__ == "__main__":

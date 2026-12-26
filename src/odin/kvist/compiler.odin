@@ -186,7 +186,9 @@ load_path_expanded_forms :: proc(
     }
     prefix: ^Root_Imports
     if imports.path != "" && (imports.reused || len(imports.loaded.decls) > 0) { prefix = &imports }
-    expanded_forms, expanded_macros, err_expand, ok_expand := macroexpand_top_forms(combined[:], true, path, prefix, &generated)
+    expanded_forms, expanded_macros, err_expand, ok_expand := macroexpand_top_forms(
+        combined[:], true, path, prefix, &generated, retain_derivations = declarations_only,
+    )
     if profile != nil {
         profile.macro_expansion_ns += profile_elapsed_ns(macro_start) - imports.publish_ns
     }
@@ -1332,7 +1334,7 @@ compile_eval_path_with_map :: proc(
             // recent type layout instead of keeping an old native proc slot.
             previous := macro_eval_set_anchor(path)
             defer macro_eval_restore_anchor(previous)
-            if err, ok := expand_derivation_requests(expanded_forms[:], macros[:], start = context_form_count, aliases = aliases); !ok {
+            if err, ok := expand_derivation_requests(expanded_forms[:], macros[:], aliases = aliases, interactive = true); !ok {
                 context.allocator = old_allocator
                 return result, clone_compile_error(err, result_allocator), false
             }
