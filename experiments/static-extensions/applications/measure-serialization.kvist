@@ -1,0 +1,25 @@
+(package main)
+(import v "../src/vev")
+(import arr "kvist:arr")
+(import mem "core:mem")
+
+(defn measure [size: int]
+  (let [items (zero [1024]v.Value)]
+    (for [i (arr.range 0 size)] (set! items[i] (v.value-int 7)))
+    (let [value (v.value-vector items[:size])
+          parent context.allocator
+          track (zero mem.Tracking-Allocator)]
+      (defer (delete value.items))
+      (mem.tracking-allocator-init (addr track) parent parent)
+      (defer (mem.tracking-allocator-destroy (addr track)))
+      (set! context.allocator (mem.tracking-allocator (addr track)))
+      (let [text (v.value-serializable-text value)]
+        (assert (= (len text) (if (= size 0) 2 (+ 1 (* size 2)))))
+        (delete text))
+      (set! context.allocator parent)
+      (assert (= 0 track.current-memory-allocated))
+      (println "serialize" size track.total-allocation-count
+               track.total-memory-allocated track.peak-memory-allocated))))
+
+(defn main []
+  (for [n ([]int [0 1 32 1024])] (measure n)))
