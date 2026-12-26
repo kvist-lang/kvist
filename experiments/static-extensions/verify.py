@@ -1136,6 +1136,37 @@ def test_derived(compiler, work, app):
     try:
         main.write_text(program)
         run(compiler, "test", main, "--track-memory", "--ownership-audit")
+        # Both declaration orders must pick the same receiver. A variable
+        # length is less specific than an exact length, more than a protocol.
+        shapes = """(package tests)
+(import t "kvist:test")
+(import coll "kvist:coll")
+(defn generic [xs: (coll.Reducible $C $T)] -> int 0)
+(defn fixed [xs: [$N]int] -> int 1)
+(defn pair [xs: [2]int] -> int 2)
+(defn view [xs: []int] -> int 3)
+(def shape (overload generic fixed pair view))
+(def backwards (overload view pair fixed generic))
+(t.deftest choose
+  (let [a ([2]int [1 2])
+        b ([3]int [1 2 3])
+        c ([]int [1 2])
+        d ([]string ["a"])]
+    (t.is (= 2 (shape a)))
+    (t.is (= 2 (backwards a)))
+    (t.is (= 1 (shape b)))
+    (t.is (= 1 (backwards b)))
+    (t.is (= 3 (shape c)))
+    (t.is (= 0 (shape d)))))
+"""
+        main.write_text(shapes)
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+        for receiver in ("[$M]int", "[]int"):
+            duplicate = f"(defn other [xs: {receiver}] -> int 4)\n"
+            main.write_text(shapes.replace("(def shape", duplicate + "(def shape")
+                            .replace("generic fixed pair view", "generic fixed pair view other"))
+            run(compiler, "test", main, failure="duplicate receiver")
+        main.write_text(program)
         # A raw method registration does not adopt the explicit protocol.
         adapter.write_text(registration.replace(
             "(experimental-extend-protocol ops.Reducible Interval [reduce-step reduce-interval])",
