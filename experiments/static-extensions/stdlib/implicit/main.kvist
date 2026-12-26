@@ -1,0 +1,18 @@
+(package main)
+
+(defstruct Invoice [amount: int, paid: bool])
+
+(defn paid? [invoice: Invoice] -> bool invoice.paid)
+(defn amount [invoice: Invoice] -> int invoice.amount)
+
+(defn paid-total [invoices: []Invoice] -> int
+  (->> invoices
+       (filter paid?)
+       (map amount)
+       (reduce + 0)))
+
+(defn main []
+  (let [invoices ([]Invoice [(Invoice 120 true)
+                             (Invoice 90 false)
+                             (Invoice 45 true)])]
+    (println (paid-total invoices))))
