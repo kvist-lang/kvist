@@ -9,6 +9,34 @@ import "core:testing"
 import kvist "../src/odin/kvist"
 
 @(test)
+infer_attached_slice_types_for_unannotated_locals :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn demo [s: string]
+  (let [fixed ([3]int [2 3 4])
+        xs fixed[:]
+        buf ([dynamic]int [5 6 7]) :defer
+        ys buf[1:]
+        zs xs[:2]
+        part s[1:2]]
+    (println (do xs) (do ys) (do zs) (do part))))`
+
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    // The enclosing block needs a concrete capture and return type.
+    for name in ([]string{"xs", "ys", "zs"}) {
+        testing.expect_value(t, strings.contains(output, fmt.tprintf("proc(%s: []int) -> []int", name)), true)
+    }
+    testing.expect_value(t, strings.contains(output, "proc(part: string) -> string"), true)
+    testing.expect_value(t, strings.contains(output, "defer delete(buf)"), true)
+}
+
+@(test)
 compile_direct_dynamic_array_expr_borrows_as_slice_argument :: proc(t: ^testing.T) {
     source := `(package main)
 
