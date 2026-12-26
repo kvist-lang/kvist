@@ -191,7 +191,7 @@ def exercise_adapter(client: Client) -> None:
     )[-1]
     assert [text(namespace) for namespace in namespaces["ns-list"]] == ["user"]
 
-    client.request(
+    defined = client.request(
         {
             "id": "define",
             "op": "eval",
@@ -207,7 +207,10 @@ def exercise_adapter(client: Client) -> None:
             "code": "(+ adapter-value 2)",
         }
     )
-    assert any(text(response.get("value", b"")) == "42" for response in evaluated)
+    assert any(text(response.get("value", b"")) == "42" for response in evaluated), (
+        f"Expected 42 after defining adapter-value. Define returned {defined!r}. "
+        f"Eval returned {evaluated!r}."
+    )
 
     # Calva's "Copy last result" command evaluates *1 in the active session.
     last_result = client.request(
