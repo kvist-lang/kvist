@@ -203,23 +203,10 @@ lifetimes_source :: proc(source: string) -> (output: string, err: Compile_Error,
         return "", clone_compile_error(err_lower, result_allocator), false
     }
 
+    features := Emitter_Features{}
     import_cache := Emitter_Import_Cache{}
-    emitter_import_cache_init(&import_cache)
     defer emitter_import_cache_delete(&import_cache)
-    emitter := Emitter{
-        decls = lowered.decls[:],
-        import_cache = &import_cache,
-    }
-    for decl in lowered.decls {
-        if decl.kind == .Struct {
-            append(&emitter.structs, decl.struct_decl)
-        }
-        if decl.kind == .Union {
-            append(&emitter.unions, decl.union_decl)
-        }
-    }
-    infer_decoded_struct_lifetimes(&emitter)
-    infer_proc_lifetime_facts(&emitter)
+    emitter := analyze_lifetime_decls(lowered.decls[:], &features, &import_cache)
 
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
@@ -258,23 +245,10 @@ lifetimes_path :: proc(path: string) -> (output: string, err: Compile_Error, ok:
         return "", clone_compile_error(err_lower, result_allocator), false
     }
 
+    features := Emitter_Features{}
     import_cache := Emitter_Import_Cache{}
-    emitter_import_cache_init(&import_cache)
     defer emitter_import_cache_delete(&import_cache)
-    emitter := Emitter{
-        decls = lowered.decls[:],
-        import_cache = &import_cache,
-    }
-    for decl in lowered.decls {
-        if decl.kind == .Struct {
-            append(&emitter.structs, decl.struct_decl)
-        }
-        if decl.kind == .Union {
-            append(&emitter.unions, decl.union_decl)
-        }
-    }
-    infer_decoded_struct_lifetimes(&emitter)
-    infer_proc_lifetime_facts(&emitter)
+    emitter := analyze_lifetime_decls(lowered.decls[:], &features, &import_cache)
 
     canonical_path, canonical_err := os.get_absolute_path(path, context.allocator)
     if canonical_err != nil {
