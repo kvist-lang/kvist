@@ -520,3 +520,85 @@ package_artifact_cache_tracks_imported_macro_expansions :: proc(t: ^testing.T) {
         if i >= 2 do testing.expect(t, result.packages_reused >= 2)
     }
 }
+
+@(test)
+package_artifact_cache_preserves_emission_and_compacts_paths :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-cache-map-*", context.allocator)
+    testing.expect_value(t, err == nil, true)
+    if err != nil do return
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path := fmt.tprintf("%s/group.json", dir)
+
+    emitted := kvist.Emit_Result{
+        output = "package main\n// blåbær \"x\"\n",
+        ownership_plan_adoptions = 17,
+    }
+    defer delete(emitted.source_map)
+    defer delete(emitted.warnings)
+    append(&emitted.source_map,
+        kvist.Source_Map_Entry{1, 1, 0, 0, {0, 0, .File}, ""},
+        kvist.Source_Map_Entry{2, 3, 5, 7, {13, 31, .File}, "src/one.kvist"},
+        kvist.Source_Map_Entry{3, 4, 0, 8, {32, 40, .Eval}, "src/two.kvist"},
+        kvist.Source_Map_Entry{4, 4, 3, 9, {41, 47, .File}, "src/one.kvist"},
+    )
+    append(&emitted.warnings, kvist.Compile_Warning{
+        message = "inspect result",
+        span = {13, 31, .File},
+        source_path = "src/two.kvist",
+        line = 2, column = 5,
+        code = .Ownership_Discarded_Result,
+        confidence = .Conservative,
+    })
+    features := kvist.Emitter_Features{keyword_type = true, core_fmt = true}
+    kvist.publish_cached_package_group(path, emitted, features)
+    bytes, read_err := os.read_entire_file_from_path(path, context.allocator)
+    testing.expect_value(t, read_err == nil, true)
+    if read_err != nil do return
+    defer delete(bytes)
+    testing.expect_value(t, strings.count(string(bytes), "src/one.kvist"), 1)
+
+    cached, flags, ok := kvist.load_cached_package_group(path)
+    testing.expect_value(t, ok, true)
+    if !ok do return
+    defer delete(cached.output)
+    defer kvist.source_map_slice_delete(cached.source_map)
+    defer kvist.compile_warning_slice_delete(cached.warnings)
+    defer kvist.delete_cached_emitter_features(&flags)
+    testing.expect_value(t, cached.output, emitted.output)
+    testing.expect_value(t, cached.ownership_plan_adoptions, emitted.ownership_plan_adoptions)
+    testing.expect_value(t, flags.keyword_type && flags.core_fmt && !flags.core_strings, true)
+    testing.expect_value(t, len(cached.warnings), 1)
+    if len(cached.warnings) == 1 {
+        testing.expect_value(t, cached.warnings[0], emitted.warnings[0])
+    }
+    testing.expect_value(t, len(cached.source_map), len(emitted.source_map))
+    if len(cached.source_map) == len(emitted.source_map) {
+        for entry, idx in emitted.source_map {
+            testing.expect_value(t, cached.source_map[idx], entry)
+        }
+    }
+}
+
+@(test)
+package_artifact_cache_rejects_damaged_source_maps :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-cache-invalid-*", context.allocator)
+    testing.expect_value(t, err == nil, true)
+    if err != nil do return
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path := fmt.tprintf("%s/group.json", dir)
+    cases := []string{
+        `{"version":`,
+        `{"version":8,"output":"old"}`,
+        fmt.tprintf(`{"version":%d}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),
+        fmt.tprintf(`{"version":%d,"output":"x","source_map":{"paths":["p"],"values":[1,2,3]}}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),
+        fmt.tprintf(`{"version":%d,"output":"x","source_map":{"paths":["p"],"values":[1,1,0,0,0,0,0,0,2,2,0,0,0,0,0,1]}}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),
+        fmt.tprintf(`{"version":%d,"output":"x","source_map":{"paths":["p"],"values":[1,1,0,0,9,0,0,0]}}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),
+    }
+    for invalid in cases {
+        testing.expect_value(t, os.write_entire_file_from_string(path, invalid) == nil, true)
+        _, _, ok := kvist.load_cached_package_group(path)
+        testing.expect_value(t, ok, false)
+    }
+}
