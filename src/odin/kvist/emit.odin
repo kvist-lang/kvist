@@ -164,6 +164,20 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         texts, err, ok := emit_odin_operator_arg_texts(e, form, 1)
         if !ok { return "", err, false }
         defer delete(texts)
+        // Native append consumes the values after its destination. A local
+        // with conditional scope cleanup holds its flag on the binding.
+        // Move at argument evaluation, including in nested/discarded calls.
+        for arg, i in args {
+            if i == 0 || arg.kind != .Symbol { continue }
+            name := map_name(arg.text)
+            defer delete(name)
+            flag, tracked := lookup_managed_local_owner(e, name)
+            if !tracked { continue }
+            if _, moved := ownership_ir_active_event_place(e, name, arg.span, .Transfer); !moved { continue }
+            if ty, known := lookup_local_type(e, name); known {
+                texts[i] = managed_move_local_value_text(e, ty, texts[i], flag)
+            }
+        }
         return emit_call_text("append", texts[:]), {}, true
     }
     canonical_head, _, err_head, ok_head := resolve_kvist_head(e, head.text)

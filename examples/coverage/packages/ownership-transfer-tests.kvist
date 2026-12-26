@@ -1,6 +1,7 @@
 (package tests)
 
 (import strings "core:strings")
+(import core "kvist:core")
 (import data "kvist:data")
 (import t "kvist:test")
 
@@ -397,6 +398,24 @@
         (when keep?
           (append (addr values) value))))
     (t.is (= (count values) 2))))
+
+(defn- remember-if! [out: ^[dynamic]string, keep?: bool]
+  (let [first (strings.to-lower "ONE")
+        second (strings.to-lower "TWO")
+        third (strings.to-lower "THREE")]
+    (when keep?
+      (append out first)
+      (discard (core.append out second third)))))
+
+(t.deftest conditional-append-moves-only-stored-values
+  (let [items (make [dynamic]string)]
+    (defer (for [item items] (delete item)) (delete items))
+    (remember-if! (addr items) true)
+    (remember-if! (addr items) false)
+    (t.is (= 3 (count items)))
+    (t.is (= "one" items[0]))
+    (t.is (= "two" items[1]))
+    (t.is (= "three" items[2]))))
 
 (t.deftest conditional-owned-union-multi-result-cleans-only-rejected-values
   (let [values (make [dynamic]Owned-Choice) :defer-with delete-choices]
