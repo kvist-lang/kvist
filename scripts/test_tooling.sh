@@ -714,6 +714,8 @@ if command -v emacs >/dev/null 2>&1; then
            (defvar clojure-mode-map (make-sparse-keymap))
            (defvar cider-mode nil)
            (defvar clj-refactor-mode nil)
+           ;; Make the simulated mode visible to completion under emacs -Q.
+           (defvar company-mode nil)
            (define-derived-mode clojure-mode prog-mode \"Clojure\")
            (defun clojure--put-indentation-spec (&rest _args) nil)
            (provide (quote clojure-mode))
@@ -1323,11 +1325,19 @@ if command -v emacs >/dev/null 2>&1; then
                    (set-buffer kvist-test-source-buffer)
                    (goto-char (point-min))
                    (search-forward \"(announce)\")
-                   (call-interactively (quote kvist-insert-form-result))
-                   (kvist-repl-wait)
-                   (goto-char (point-min))
-                   (unless (search-forward \";; => announced\" nil t)
-                     (error \"Expected inserted void-call eval comment\"))
+                   ;; A void call streams stdout separately from its nil result.
+                   (let ((transcript
+                          (kvist--repl-create-interface (kvist--repl-session))))
+                     (call-interactively (quote kvist-insert-form-result))
+                     (kvist-repl-wait)
+                     (forward-line 1)
+                     (unless (looking-at-p \";; => nil$\")
+                       (error \"Expected inserted void-call eval comment\"))
+                     (with-current-buffer transcript
+                       (goto-char (point-min))
+                       (unless (re-search-forward \"^announced$\" nil t)
+                         (error \"Expected void-call stdout in REPL transcript: %s\"
+                                (buffer-string)))))
                    (kvist-repl-generations)
                    (kvist-repl-wait)
                    (with-current-buffer kvist-generations-buffer-name
@@ -1437,7 +1447,7 @@ if command -v emacs >/dev/null 2>&1; then
                                 (< (float-time) deadline))
                          (accept-process-output
                           (kvist--repl-session-process session)
-                          0.1)))
+                          0.1))
                        (unless (get-buffer kvist-debug-frame-buffer-name)
                          (error \"Expected queried Kvist debug frame\")))
                      (with-current-buffer kvist-debug-frame-buffer-name
@@ -1463,11 +1473,14 @@ if command -v emacs >/dev/null 2>&1; then
                                   (cons \"e\" (quote kvist-debug-eval-expression))
                                   (cons \"p\" (quote kvist-debug-page))
                                   (cons \"g\" (quote kvist-debug-show-frame))
-                                  (cons \"q\" (quote kvist-debug-abort))))
+                                  (cons \"q\" (quote kvist-presentation-quit))))
                          (unless (eq (key-binding (kbd (car binding)))
                                      (cdr binding))
                            (error \"Missing debug-frame key %s\"
-                                  (car binding)))))
+                                  (car binding))))
+                       (unless (eq kvist-presentation-quit-command
+                                   (quote kvist-debug-abort))
+                         (error \"Expected q to abort the paused evaluation\")))
                      (kvist--present-debug-value
                       \"x\"
                       (list :success t :type \"int\" :text \"5\"))
@@ -1561,7 +1574,7 @@ if command -v emacs >/dev/null 2>&1; then
                        (error \"Expected Kvist pause to clear after continue\"))
                      (kvist--repl-request
                       \"eval\"
-                      \"(defn condition-value [x: int] -> int (do (condition.signal \\\"inspect x\\\") (+ x 1)))\"
+                      \"(defn condition-value [x: int] -> int (do (condition.signal :kvist/condition \\\"inspect x\\\") (+ x 1)))\"
                       (lambda (result)
                         (unless (plist-get result :success)
                           (error \"Could not define condition-value: %s\"
@@ -1701,7 +1714,7 @@ if command -v emacs >/dev/null 2>&1; then
                      (kvist-repl-wait)
                      (kvist--repl-request
                       \"eval\"
-                      \"(defn retry-region [] -> int (do (defvar attempts: int 0) (condition.restart-case (do (inc! attempts) (condition.signal \\\"retry region\\\") (inc! attempts))) attempts))\"
+                      \"(defn retry-region [] -> int (do (defvar attempts: int 0) (condition.restart-case (do (inc! attempts) (condition.signal :kvist/condition \\\"retry region\\\") (inc! attempts))) attempts))\"
                       (lambda (result)
                         (unless (plist-get result :success)
                           (error \"Could not define retry-region: %s\"
@@ -1803,7 +1816,7 @@ if command -v emacs >/dev/null 2>&1; then
                             (with-current-buffer kvist-test-source-buffer
                               (kvist--repl-session-process
                                (kvist--repl-session)))
-                            0.1)))
+                            0.1))
                          (with-current-buffer kvist-debug-page-buffer-name
                            (unless
                                (and
@@ -1829,7 +1842,7 @@ if command -v emacs >/dev/null 2>&1; then
                             (with-current-buffer kvist-test-source-buffer
                               (kvist--repl-session-process
                                (kvist--repl-session)))
-                            0.1)))
+                            0.1))
                          (with-current-buffer kvist-debug-page-buffer-name
                            (unless
                                (and
@@ -1885,14 +1898,16 @@ if command -v emacs >/dev/null 2>&1; then
                               \"Debug frame did not refresh after stepping\")))
                          (kvist-debug-step-out)
                          (kvist-repl-wait))
-                       (kvist--repl-request
-                        \"eval\"
-                        \"(defn traced-values [x: int] -> int (do (discard (+ x 1)) (+ x 2)))\"
-                        (lambda (result)
-                          (unless (plist-get result :success)
-                            (error \"Could not define traced-values: %s\"
-                                   (plist-get result :message))))
-                        nil file)
+                       ;; The later trace needs capture points in the definition.
+                       (let ((kvist-repl-defer-definition-debug-values nil))
+                         (kvist--repl-request
+                          \"eval\"
+                          \"(defn traced-values [x: int] -> int (do (discard (+ x 1)) (+ x 2)))\"
+                          (lambda (result)
+                            (unless (plist-get result :success)
+                              (error \"Could not define traced-values: %s\"
+                                     (plist-get result :message))))
+                          nil file))
                        (kvist-repl-wait)
                        (kvist--repl-request
                         \"eval\"
