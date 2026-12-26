@@ -1076,8 +1076,19 @@ track_owned_assignment :: proc(form: CST_Form, owned_names: ^[dynamic]string, ki
 }
 
 form_is_owned_source_proc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_Kind, e: ^Emitter, depth: int) -> bool {
-    if e == nil || depth > 8 || form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
+    if e == nil || form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
         return false
+    }
+    // Deeply nested branches can still use a completed single-result
+    // contract. The depth limit guards recursive inference, not lookup.
+    if depth > 8 {
+        if form.items[0].local_call { return false }
+        name := map_name(form.items[0].text)
+        defer delete(name)
+        decl, found := find_proc_decl(e, name)
+        return found && decl.returns.kind == .Single && len(decl.mapping_requirements) == 0 &&
+               decl.owns_result && !decl.borrows_result &&
+               return_type_matches_owned_alloc_kind(decl.returns.single_ty, kind)
     }
     if _, proc_decl, ok := resolve_call_with_args(e, form.items[0].text, form.items[1:]); ok {
         when EXPERIMENTAL_EXTENSIONS {

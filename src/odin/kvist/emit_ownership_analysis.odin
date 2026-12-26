@@ -2543,6 +2543,19 @@ infer_proc_lifetime_facts :: proc(e: ^Emitter) {
     }
 }
 
+// A known allocator in tail position cannot establish the lifetime of
+// a different value returned earlier in the same procedure.
+proc_decl_tail_allocation :: proc(e: ^Emitter, decl: ^Proc_Decl) -> bool {
+    if len(decl.body) == 0 { return false }
+    tail := decl.body[len(decl.body)-1]
+    if !form_produces_owned_value(tail, e) &&
+       !form_infers_known_foreign_lifetime(tail, .Owned, 0, e) { return false }
+    for form in decl.body {
+        if form_contains_explicit_return(form) { return false }
+    }
+    return true
+}
+
 infer_proc_lifetime_step :: proc(e: ^Emitter, proc_decl: ^Proc_Decl) -> (changed, parameters_changed: bool) {
     // Resolve overloaded return expressions with the same parameter
     // types that are in scope while emitting the procedure.
@@ -2555,18 +2568,7 @@ infer_proc_lifetime_step :: proc(e: ^Emitter, proc_decl: ^Proc_Decl) -> (changed
     owns_result := !borrows_result &&
                    (proc_decl_infers_owned_result(e, proc_decl) ||
                     proc_decl_infers_owned_managed_result(e, proc_decl) ||
-                    (len(proc_decl.body) > 0 &&
-                     form_produces_owned_value(
-                         proc_decl.body[len(proc_decl.body)-1],
-                         e,
-                     )) ||
-                    (len(proc_decl.body) > 0 &&
-                     form_infers_known_foreign_lifetime(
-                         proc_decl.body[len(proc_decl.body)-1],
-                         .Owned,
-                         0,
-                         e,
-                     )))
+                    proc_decl_tail_allocation(e, proc_decl))
     if owns_result && !proc_decl.owns_result {
         proc_decl.owns_result = true
         changed = true
