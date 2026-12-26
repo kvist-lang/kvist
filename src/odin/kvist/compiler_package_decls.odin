@@ -114,6 +114,7 @@ collect_public_decl_names :: proc(forms: []CST_Top_Form) -> (names: [dynamic]str
 // Keys and values are owned; callers receive independent copies of exports.
 Core_Exports_Cache :: struct {
     generated: ^Generated_Collections,
+    imports: ^Root_Imports,
     entries: map[string][dynamic]string,
 }
 

@@ -1095,3 +1095,36 @@ repl_context_key_tracks_entry_directory_links :: proc(t: ^testing.T) {
     testing.expect(t, changed != "" && linked != changed)
     testing.expect_value(t, unchanged, original)
 }
+
+@(test)
+import_dependency_key_keeps_graph_and_external_inputs_strict :: proc(t: ^testing.T) {
+    manifest := Dependency_Fingerprint_Manifest{input = "/app/main.kvist"}
+    append(&manifest.files, Dependency_File_Fingerprint{path = "/app/lib/mid.kvist", content_hash = 7},
+        Dependency_File_Fingerprint{path = "/app/lib/bindings.odin", content_hash = 8},
+        Dependency_File_Fingerprint{path = "/sdk/core/core.kvist", content_hash = 9})
+    defer delete(manifest.files)
+    inputs: [dynamic]kvist.Import_Fingerprint
+    defer delete(inputs)
+    graph := compile_key_from_manifest(manifest)
+    defer delete(graph)
+    key := compile_key_from_manifest(manifest, &inputs)
+    defer delete(key)
+    testing.expect(t, len(inputs) == 1 && inputs[0].hash == 7 && inputs[0].path == manifest.files[0].path)
+    for &file, i in manifest.files {
+        file.content_hash += 1
+        changed := compile_key_from_manifest(manifest)
+        defer delete(changed)
+        testing.expect(t, changed != graph)
+        clear(&inputs)
+        imports := compile_key_from_manifest(manifest, &inputs)
+        defer delete(imports)
+        testing.expect(t, (key == imports) == (i == 0))
+        file.content_hash -= 1
+    }
+    append(&manifest.links, kvist.Source_Dependency_Link{"/app/alias", "/app/lib"})
+    defer delete(manifest.links)
+    clear(&inputs)
+    linked := compile_key_from_manifest(manifest, &inputs)
+    defer delete(linked)
+    testing.expect(t, len(inputs) == 0 && linked != key)
+}

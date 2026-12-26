@@ -3,6 +3,7 @@ package kvist
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:time"
 
 // Only the CLI supplies a key from a validated dependency manifest. All
@@ -19,7 +20,11 @@ Root_Imports :: struct {
     loaded: Loaded_Forms,
     expanded: [dynamic]CST_Top_Form,
     start: int,
-    reused: bool,
+    reused, retry: bool,
+    inputs: []Import_Fingerprint,
+    recording: map[string]int,
+    edit: ^Import_Scope,
+    edit_start, changed_forms: int,
 }
 
 Import_Index :: struct {
@@ -27,12 +32,128 @@ Import_Index :: struct {
     first_alias, explicit_end: int,
     direct_imports, source_aliases, import_keys: [dynamic]string,
     gensyms: int,
+    inputs: []Import_Fingerprint,
+    scopes: [dynamic]Import_Scope,
+}
+
+Import_Fingerprint :: struct {
+    path: string,
+    hash: u64,
+}
+
+// A package made up of ordinary procedures produces one contiguous
+// expansion. Other packages can observe its exports and canonical name,
+// but cannot depend on a private procedure body during macro expansion.
+Import_Scope :: struct {
+    path, source_path, prefix: string,
+    aliases: [dynamic]Alias_Prefix,
+    before, after: int,
+}
+
+record_import_scope :: proc(state: ^Root_Imports, file: Package_File, prefix: string, aliases: []Alias_Prefix) {
+    if state == nil || state.path == "" || len(state.inputs) == 0 { return }
+    private := false
+    for top in file.forms {
+        switch decl_head_name(top.form) {
+        case "package", "import", "defn":
+        case "defn-": private = true
+        case: return
+        }
+    }
+    if !private { return }
+    path := file.path
+    if !os.is_absolute_path(path) {
+        absolute, err := os.get_absolute_path(path, context.allocator)
+        if err != nil { return }
+        path = absolute
+    }
+    for input in state.inputs {
+        if input.path != path { continue }
+        scope := Import_Scope{
+            path = input.path, source_path = strings.clone(file.path),
+            prefix = strings.clone(prefix), before = -1,
+        }
+        for alias in aliases { append(&scope.aliases, clone_alias_prefix(alias)) }
+        if state.recording == nil { state.recording = make(map[string]int) }
+        state.recording[scope.source_path] = len(state.index.scopes)
+        append(&state.index.scopes, scope)
+        return
+    }
+}
+
+// The changed package is parsed and rewritten from scratch, including its
+// public procedures, so moving a private body cannot leave stale spans.
+// Only unchanged imports, declarations and collection bindings can reuse
+// the old scope. Macro and iterator declarations are never eligible.
+prepare_import_edit :: proc(
+    state: ^Root_Imports, scope: ^Import_Scope, loaded: ^Loaded_Forms,
+    expanded: []CST_Top_Form, generated: ^Generated_Collections,
+) -> bool {
+    if scope.before < 0 || scope.after < scope.before { return false }
+    previous := ""
+    first, end := -1, -1
+    for top, i in expanded {
+        if top.source_path != scope.source_path { continue }
+        if first < 0 {
+            first, previous = i, top.source_file
+        } else if i != end { return false }
+        end = i+1
+    }
+    if first < 0 { return false }
+    bytes, err := os.read_entire_file_from_path(scope.path, context.allocator)
+    if err != nil { return false }
+    old, _, ok_old := read_kvist_top_forms(previous, scope.source_path)
+    forms, _, ok := read_kvist_top_forms(string(bytes), scope.source_path)
+    if !ok || !ok_old || len(old) != len(forms) { return false }
+    for top, i in forms {
+        prior := old[i]
+        head := decl_head_name(top.form)
+        if head != decl_head_name(prior.form) { return false }
+        switch head {
+        case "package", "import":
+            if top.source != prior.source || top.form.span != prior.form.span { return false }
+        case "defn":
+            if top.source != prior.source { return false }
+        case "defn-":
+            if len(top.form.items) < 2 || len(prior.form.items) < 2 ||
+               !is_symbol(top.form.items[1], prior.form.items[1].text) { return false }
+        case: return false
+        }
+    }
+    files := [?]Package_File{{path = scope.source_path, source = string(bytes), forms = forms}}
+    if _, valid := validate_package_files_surface_internal_call_names(files[:]); !valid { return false }
+    locals := collect_local_decl_names(forms[:])
+    if len(locals) != end-first { return false }
+    when EXPERIMENTAL_EXTENSIONS {
+        aliases := scope.aliases[:]
+        bound := len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS
+        if bound { aliases = aliases[:len(aliases)-1] }
+        _, needed := core_collection_referrals(forms[:], locals[:], aliases)
+        if bound != needed { return false }
+    }
+    index := index_rewrite_locals(locals[:])
+    for top in forms {
+        head := decl_head_name(top.form)
+        if head == "package" || head == "import" { continue }
+        rewritten, _, valid := rewrite_package_top_form(top, &index, nil, scope.aliases[:], scope.prefix)
+        if !valid { return false }
+        append(&loaded.decls, rewritten)
+    }
+    when EXPERIMENTAL_EXTENSIONS {
+        record_collection_scope(generated, forms[:], locals[:], scope.aliases[:], scope.prefix)
+    }
+    for &top in loaded.imports {
+        if top.source_path == scope.source_path { top.source_file = string(bytes) }
+    }
+    state.edit, state.changed_forms = scope, end-first
+    state.edit_start = first
+    return true
 }
 
 // The dependency key excludes the entry file. Check its package, imports
 // and local shadowing here. Root macros and iterators can affect expansion
 // of an earlier library declaration through the whole-program lookup.
-load_import_snapshot :: proc(state: ^Root_Imports, path: string, forms: []CST_Top_Form, locals: []string) {
+load_import_snapshot :: proc(state: ^Root_Imports, path: string, forms: []CST_Top_Form, locals: []string, generated: ^Generated_Collections) {
     if state.key == "" || state.dir == "" || program_gensym_counter == nil { return }
     hash := package_artifact_hash_text(14695981039346656037, state.key)
     hash = package_artifact_hash_text(hash, path)
@@ -53,6 +174,7 @@ load_import_snapshot :: proc(state: ^Root_Imports, path: string, forms: []CST_To
     file, path_err := os.join_path({state.dir, fmt.tprintf("imports-%016x.bin", hash)}, context.allocator)
     if path_err != nil { return }
     state.path = file
+    state.index.inputs = state.inputs
     bytes, read_err := os.read_entire_file_from_path(file, context.allocator)
     if read_err != nil { return }
     index, loaded, expanded, ok := decode_import_snapshot(bytes, file)
@@ -62,6 +184,27 @@ load_import_snapshot :: proc(state: ^Root_Imports, path: string, forms: []CST_To
         // for example if an explicit import already uses the library.
         _, needed := core_collection_referrals(forms, locals, index.aliases[:index.explicit_end])
         if needed != (len(index.aliases) > index.explicit_end) { return }
+    }
+    if len(state.inputs) != len(index.inputs) { return }
+    changed := ""
+    for current, i in state.inputs {
+        saved := index.inputs[i]
+        if current.path != saved.path { return }
+        if current.hash == saved.hash { continue }
+        if changed != "" { return }
+        changed = current.path
+    }
+    if changed != "" {
+        // Keep the snapshot immutable across successive edits of a helper.
+        // A second changed file falls back to a full pass and replaces it.
+        candidate: ^Import_Scope
+        for &scope in index.scopes {
+            if scope.path == changed {
+                if candidate != nil { return }
+                candidate = &scope
+            }
+        }
+        if candidate == nil || !prepare_import_edit(state, candidate, &loaded, expanded[:], generated) { return }
     }
     state.index, state.loaded, state.expanded = index, loaded, expanded
     state.reused = true
