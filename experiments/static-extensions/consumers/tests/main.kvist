@@ -1,5 +1,6 @@
 (package tests)
 (import t "kvist:test")
+(import strings "core:strings")
 (import cli "../kvist-cli")
 (import report "../report")
 (import lines "../lines")
@@ -96,3 +97,28 @@
     (t.is (= "FAIL ø <&>" (first-view process)))
     (t.is (= "<p class=\"error\">FAIL ø &lt;&amp;&gt;</p>" eager))
     (t.is (= eager fused))))
+
+(defn failure? [line: string] -> bool (strings.has_prefix line "FAIL "))
+
+;; Each fixed array is copied by value. Both strings still borrow stdout.
+(defn split-failure [line: string] -> [2]string
+  ([2]string [(slice line 0 4) (slice line 5)]))
+
+(defn first-detail [process: cli.RunResult] -> string
+  (transduce (comp (filter failure?) (mapcat split-failure) (drop 1))
+    (fn [previous: string, part: string] -> string (reduced part))
+    "" process))
+
+(defstruct Detail [html: string])
+(defstruct Badge [detail: Detail])
+
+(defn flattened-badge [] -> Badge
+  (let [process (sample)
+        detail (first-detail process)]
+    (defer (cli.delete-run-result! process))
+    (Badge (Detail (report.render detail)))))
+
+(t.deftest nested-report-outlives-process
+  (let [result (flattened-badge)]
+    (defer (delete result.detail.html))
+    (t.is (= "<p class=\"error\">ø &lt;&amp;&gt;</p>" result.detail.html))))
