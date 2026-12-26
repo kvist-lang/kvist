@@ -853,6 +853,7 @@ def test_ledger(compiler, work, app):
         f"  (t.is (= {code} (run {json.dumps(str(p))} 2)))\n" for p, code in checks) + ")\n"
     tracked.write_text(body)
     run(compiler, "test", tracked, "--track-memory", "--ownership-audit")
+    print("Ledger transcript, two receiver types, input errors and tracked file handling passed.")
 
 
 def test_implicit_core(compiler, work, app):
@@ -883,6 +884,20 @@ def test_implicit_core(compiler, work, app):
         assert result.stdout.strip() == str(expected), result.stdout
         assert f"cache: {cache}" in result.stderr, result.stderr
 
+    # One source has separate static and interactive dependencies. The
+    # library edit changes eval, but this program itself still prints 0.
+    context = work / "eval-context/main.kvist"
+    context.parent.mkdir()
+    context.write_text("(package main)\n(defn main [] (println 0))\n")
+
+    def check_context(expected, cache):
+        result = run(compiler, "run", context, "--explain-cache")
+        assert result.stdout.strip() == "0"
+        assert f"cache: {cache}" in result.stderr, result.stderr
+        evaluated = run(compiler, "eval", context, "(reduce + 0 ([]int [1 2 3]))")
+        assert evaluated.stdout.strip() == str(expected), evaluated.stdout
+
+    check_context(6, "miss")
     total(165, "miss")
     total(165, "hit")
     # A change to the implicit library must invalidate even an import-free client.
@@ -893,20 +908,17 @@ def test_implicit_core(compiler, work, app):
     try:
         library.write_text(edited)
         total(167, "miss")
+        check_context(9, "hit")
     finally:
         library.write_text(original)
     total(165, "hit")
+    check_context(6, "hit")
 
     for name in ("map", "filter", "reduce", "nth"):
         assert "kvist:coll" in run(compiler, "doc", main, name).stdout
         assert "/coll/" in run(compiler, "xref", main, name).stdout
     assert "kvist:coll" in run(compiler, "doc", trial / "qualified/main.kvist", "k.map").stdout
 
-    # A package with no collection calls can still use them in eval.
-    context = work / "eval-context/main.kvist"
-    context.parent.mkdir()
-    context.write_text("(package main)\n(defn main [] (println 0))\n")
-    assert run(compiler, "eval", context, "(reduce + 0 ([]int [1 2 3]))").stdout.strip() == "6"
     print("Implicit core, eager pipeline cleanup, type names, shadowing, Counted, eval and cache edits passed.")
 
 

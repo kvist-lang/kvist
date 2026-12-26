@@ -20,6 +20,7 @@ CASES = {
     "map-type": "(defn size [xs: (map int int)] -> int (count xs))\n(defn main [] (println 9))",
     "transform": INC + "(defn main [] (println (transduce (map bump) + 0 ([]int [1 2 3]))))",
     "arr": '(import arr "kvist:arr")\n' + EAGER.format(prefix="arr."),
+    "coll": '(import coll "kvist:coll")\n' + EAGER.format(prefix="coll."),
     "eager": EAGER.format(prefix=""),
 }
 
@@ -34,6 +35,7 @@ def benchmark(work, command, samples):
                        cwd=ROOT, env=env, check=True)
 
     rows = defaultdict(list)
+    phases = defaultdict(lambda: defaultdict(list))
     timing = work / "timing.json"
     binary = work / "program"
     for case, program in CASES.items():
@@ -42,7 +44,7 @@ def benchmark(work, command, samples):
         source.write_text("(package main)\n" + program + "\n")
         for i in range(samples):
             for mode in (reversed(modes) if i % 2 else modes):
-                if case == "eager" and mode == "default":
+                if case in ("coll", "eager") and mode == "default":
                     continue
                 env["KVIST_CACHE_DIR"] = str(work / f"cache-{case}-{mode}-{i}")
                 args = [work / mode, command, source, "--timings-json", timing]
@@ -53,6 +55,9 @@ def benchmark(work, command, samples):
                     report = json.loads(timing.read_text())
                     if (report["cache_status"], report["fingerprint_cache_status"]) != (status, status):
                         raise RuntimeError(f"expected {status} for {case}/{mode}, got {report}")
+                    if status == "miss":
+                        for phase in report["frontend"]:
+                            phases[case, mode][phase["name"]].append(phase["duration_ms"])
                     rows[case, mode, status].append((
                         report["fingerprint_files_hashed"] + report["fingerprint_files_reused"],
                         report["dependency_discovery_ms"], report["cache_fingerprint_ms"],
@@ -66,6 +71,10 @@ def benchmark(work, command, samples):
     for key, values in rows.items():
         files, *times = map(median, zip(*values))
         print(*key, int(files), *(f"{ms:.3f}" for ms in times))
+
+    print("Cold frontend phases, medians in milliseconds")
+    for key, measurements in phases.items():
+        print(*key, *(f"{name}={median(times):.3f}" for name, times in measurements.items()))
 
 
 if __name__ == "__main__":
