@@ -1523,11 +1523,6 @@ proc_parameter_transfers_all_owned_leaves :: proc(
        parameter_index >= len(proc_decl.params) {
         return false
     }
-    for form in proc_decl.body {
-        if form_contains_explicit_return(form) {
-            return false
-        }
-    }
     param := proc_decl.params[parameter_index]
     if type_supports_automatic_native_delete(param.ty) {
         return false
@@ -1547,6 +1542,11 @@ proc_parameter_transfers_all_owned_leaves :: proc(
     )
     if len(leaf_names) == 0 {
         return false
+    }
+    for form in proc_decl.body {
+        if form_contains_explicit_return(form) {
+            return false
+        }
     }
     for name in leaf_names {
         if !body_deletes_or_returns_name(
@@ -2512,23 +2512,9 @@ infer_proc_lifetime_facts :: proc(e: ^Emitter) {
                 if param.ownership == .Owned {
                     continue
                 }
-                explicit_consumption :=
-                    body_deletes_or_returns_name(e, proc_decl.body[:], param.name, false)
-                if type_text_has_data_lifecycle(e, param.ty) {
-                    explicit_consumption = body_consumes_data_parameter(e, proc_decl.body[:], param.name)
-                }
-                transferred_result :=
-                    !type_text_has_managed_lifecycle(e, param.ty) &&
-                    proc_decl.owns_result &&
-                    body_deletes_or_returns_name(e, proc_decl.body[:], param.name, true)
-                transferred_aggregate :=
-                    proc_parameter_transfers_all_owned_leaves(
-                        e,
-                        proc_decl,
-                        param_index,
-                    )
-                if explicit_consumption || transferred_result ||
-                   transferred_aggregate || proc_native_factory_consumes_parameter(e, proc_decl, param_index) {
+                if procedure_body_consumes_parameter(e, proc_decl.body[:], param, proc_decl.owns_result) ||
+                   proc_parameter_transfers_all_owned_leaves(e, proc_decl, param_index) ||
+                   proc_native_factory_consumes_parameter(e, proc_decl, param_index) {
                     param.ownership = .Owned
                     changed = true
                 }
@@ -2580,22 +2566,27 @@ infer_decoded_struct_lifetimes_form :: proc(e: ^Emitter, form: CST_Form) {
     if form.kind == .List &&
        len(form.items) >= 2 &&
        form.items[0].kind == .Symbol {
-        head_name := map_name(form.items[0].text)
-        if head_name == "decode_data" || head_name == "decode_data_strict" ||
-           head_name == "validate_data" || head_name == "validate_data_strict" ||
-           head_name == "data_decode" ||
-           head_name == "data_validate" ||
-           head_name == "data_decode_strict" ||
-           head_name == "data_validate_strict" ||
-           head_name == "data.decode" ||
-           head_name == "data.validate" ||
-           head_name == "data.decode_strict" ||
-           head_name == "data.validate_strict" {
-            if target_ty, _, ok_target := parse_type_text(form.items[1]); ok_target {
-                infer_decoded_struct_lifetime(e, target_ty)
+        // Name mapping only rewrites punctuation or escapes a keyword.
+        // The decoder and validator spellings always start with d or v.
+        raw := form.items[0].text
+        if len(raw) > 0 && (raw[0] == 'd' || raw[0] == 'v') {
+            head_name := map_name(form.items[0].text)
+            if head_name == "decode_data" || head_name == "decode_data_strict" ||
+               head_name == "validate_data" || head_name == "validate_data_strict" ||
+               head_name == "data_decode" ||
+               head_name == "data_validate" ||
+               head_name == "data_decode_strict" ||
+               head_name == "data_validate_strict" ||
+               head_name == "data.decode" ||
+               head_name == "data.validate" ||
+               head_name == "data.decode_strict" ||
+               head_name == "data.validate_strict" {
+                if target_ty, _, ok_target := parse_type_text(form.items[1]); ok_target {
+                    infer_decoded_struct_lifetime(e, target_ty)
+                }
             }
+            delete(head_name)
         }
-        delete(head_name)
     }
     for item in form.items {
         infer_decoded_struct_lifetimes_form(e, item)

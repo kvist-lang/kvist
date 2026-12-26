@@ -50,6 +50,18 @@ procedure_result_ownership_contract :: proc(
     return contract
 }
 
+// A Data return retains its own reference. For native parameters, enabling
+// transfer of the final expression also checks all explicit consumption.
+procedure_body_consumes_parameter :: proc(
+    e: ^Emitter, body: []CST_Form, param: Param, owned_result: bool,
+) -> bool {
+    if type_text_has_data_lifecycle(e, param.ty) {
+        return body_consumes_data_parameter(e, body, param.name)
+    }
+    transfer_final := owned_result && !type_text_has_managed_lifecycle(e, param.ty)
+    return body_deletes_or_returns_name(e, body, param.name, transfer_final)
+}
+
 procedure_ownership_contract :: proc(
     decl: ^Proc_Decl,
     e: ^Emitter = nil,
@@ -61,16 +73,7 @@ procedure_ownership_contract :: proc(
             append(&contract.consumed_parameters, idx)
             continue
         }
-        explicit_consumption :=
-            body_deletes_or_returns_name(e, decl.body[:], param.name, false)
-        if type_text_has_data_lifecycle(e, param.ty) {
-            explicit_consumption = body_consumes_data_parameter(e, decl.body[:], param.name)
-        }
-        transferred_result :=
-            !type_text_has_managed_lifecycle(e, param.ty) &&
-            contract.result_flow == .Owned &&
-            body_deletes_or_returns_name(e, decl.body[:], param.name, true)
-        if explicit_consumption || transferred_result {
+        if procedure_body_consumes_parameter(e, decl.body[:], param, contract.result_flow == .Owned) {
             append(&contract.consumed_parameters, idx)
         }
     }
