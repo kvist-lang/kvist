@@ -544,6 +544,21 @@ JSON fell from 628,736 to 224,471 bytes. The ten generated Odin and map
 files matched byte for byte. That trial measured the map change in
 isolation, before split compilation started sharing the graph cache.
 
+A fresh frontend check of the invoice example emitted five packages.
+The subsequent build reused all five, recorded zero Kvist frontend time
+and produced a program that printed 165. The full compiler suite passed
+1,088 tests per mode and the CLI suite passed 27 per mode. The experimental
+verifier and tooling integration script also passed. After the final cache
+repair changes, both modes passed the focused package and import checks
+and the CLI suite again.
+
+Profiling exposed a separate variadic argument bug. With `core:fmt`
+imported, `(println (let [x 2] (+ x 1)))` could emit a block returning
+`..any`, which Odin rejects. The block now infers `int` and prints 3.
+A [regression](../tests/compiler_imports_test.odin) also checks that
+later positional arguments use the variadic element type even when the
+procedure declares named options after the variadic parameter.
+
 ## Ledger application
 
 26 December 2026. The [ledger command](../experiments/static-extensions/ledger/README.md)
