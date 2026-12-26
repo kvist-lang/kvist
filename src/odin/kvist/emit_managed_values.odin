@@ -586,7 +586,7 @@ symbol_is_simple_deref_suffix :: proc(text: string) -> bool {
 
 field_from_selector :: proc(form: CST_Form) -> (field: string, ok: bool) {
     if form.kind == .Symbol && len(form.text) > 1 && form.text[0] == '.' {
-        return map_name(form.text[1:]), true
+        return map_name(form.text[1:], field = true), true
     }
     return "", false
 }
@@ -1230,7 +1230,7 @@ stored_struct_constructor_fields :: proc(
     args := form.items[1:]
     if struct_args_use_named_fields(args) {
         for i := 0; i+1 < len(args); i += 2 {
-            field_name, ok_name := brace_key_name(args[i])
+            field_name, ok_name := brace_key_name(args[i], field = true)
             if !ok_name || !form_has_active_store_event(e, args[i+1]) {
                 continue
             }

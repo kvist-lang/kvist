@@ -856,9 +856,11 @@ emit_stmt :: proc(
                     return err_data, false
                 }
             } else if binding_value_is_let(binding) {
-                err_flat, ok_flat := emit_let_value_binding_assignment(e, binding)
-                if !ok_flat {
-                    return err_flat, false
+                if ty, known := obvious_binding_type(e, binding); known && type_text_is_managed_value(e, ty) {
+                    if err, ok := emit_data_let_initializer(e, binding, returns); !ok { return err, false }
+                    managed_ty, managed = ty, true
+                } else if err, ok := emit_let_value_binding_assignment(e, binding); !ok {
+                    return err, false
                 }
             } else {
                 value: string

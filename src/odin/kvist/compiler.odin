@@ -143,6 +143,8 @@ load_path_expanded_forms :: proc(
     eval_aliases: ^[]Alias_Prefix = nil,
     eval_uses_collections := false,
     imports_dir := "", imports_key := "",
+    required: map[string]bool = nil,
+    indirect: ^[dynamic]CST_Top_Form = nil,
 ) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
     load_start: time.Tick
     if profile != nil {
@@ -150,9 +152,12 @@ load_path_expanded_forms :: proc(
     }
     direct_imports: [dynamic]string
     defer delete(direct_imports)
+    generated := Generated_Collections{missing = required}
+    counter := 0
+    if program_gensym_counter != nil { counter = program_gensym_counter^ }
     imports := Root_Imports{dir = imports_dir, key = imports_key, profile = profile}
     loaded, err_load, ok_load := load_root_file_forms(
-        path, extra_imports, &direct_imports if EXPERIMENTAL_EXTENSIONS else nil, eval_aliases, eval_uses_collections, &imports,
+        path, extra_imports, &direct_imports if EXPERIMENTAL_EXTENSIONS else nil, eval_aliases, eval_uses_collections, &imports, &generated,
     )
     if profile != nil {
         profile.imports_reused = imports.reused
@@ -180,7 +185,7 @@ load_path_expanded_forms :: proc(
     }
     prefix: ^Root_Imports
     if imports.path != "" && (imports.reused || len(imports.loaded.decls) > 0) { prefix = &imports }
-    expanded_forms, expanded_macros, err_expand, ok_expand := macroexpand_top_forms(combined[:], true, path, prefix)
+    expanded_forms, expanded_macros, err_expand, ok_expand := macroexpand_top_forms(combined[:], true, path, prefix, &generated)
     if profile != nil {
         profile.macro_expansion_ns += profile_elapsed_ns(macro_start) - imports.publish_ns
     }
@@ -188,9 +193,20 @@ load_path_expanded_forms :: proc(
         return expanded, macros, err_expand, false
     }
     when EXPERIMENTAL_EXTENSIONS {
+        // Only a genuinely new call needs a second resolution. Load the
+        // library in each requesting package through the normal loader,
+        // preserving canonical names and the program's gensym sequence.
+        if required == nil && len(generated.missing) > 0 {
+            if program_gensym_counter != nil { program_gensym_counter^ = counter }
+            return load_path_expanded_forms(path, profile, extra_imports, declarations_only, eval_aliases,
+                                            eval_uses_collections, required = generated.missing, indirect = indirect)
+        }
         visible := 0
         for top in expanded_forms {
-            if is_extension_registration(decl_head_name(top.form)) && !extension_visible(top, direct_imports[:]) { continue }
+            if is_extension_registration(decl_head_name(top.form)) && !extension_visible(top, direct_imports[:]) {
+                if indirect != nil && decl_head_name(top.form) == "experimental-extend-protocol" { append(indirect, top) }
+                continue
+            }
             expanded_forms[visible] = top
             visible += 1
         }
@@ -262,8 +278,10 @@ load_path_program :: proc(
     program_gensym_counter = &counter
     defer program_gensym_counter = previous_counter
 
+    indirect: [dynamic]CST_Top_Form
+    defer delete(indirect)
     expanded, _, err_expand, ok_expand := load_path_expanded_forms(
-        path, profile, imports_dir = imports_dir, imports_key = imports_key,
+        path, profile, imports_dir = imports_dir, imports_key = imports_key, indirect = &indirect,
     )
     if !ok_expand {
         return AST_Program{}, err_expand, false
@@ -276,6 +294,9 @@ load_path_program :: proc(
         parse_start = time.tick_now()
     }
     program, err, ok := parse_program(expanded[:])
+    when EXPERIMENTAL_EXTENSIONS {
+        if ok && len(indirect) > 0 { note_indirect_adapters(program.decls[:], indirect[:]) }
+    }
     if profile != nil {
         profile.ast_parse_ns += profile_elapsed_ns(parse_start)
     }
@@ -511,6 +532,39 @@ compile_source :: proc(source: string) -> (output: string, err: Compile_Error, o
     return result.output, {}, true
 }
 
+// The in-memory compiler and eval entry points share the same expansion
+// and collection discovery as file compilation.
+expand_root_source :: proc(
+    forms: []CST_Top_Form, eval: ^CST_Form = nil, required: map[string]bool = nil,
+) -> (normalized: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, loaded: Loaded_Forms, err: Compile_Error, ok: bool) {
+    generated := Generated_Collections{missing = required}
+    loaded, err, ok = load_root_source_forms(forms, &generated, eval)
+    if !ok { return }
+    if !loaded.has_package {
+        loaded.has_package = true
+        loaded.package_decl = synthetic_package_decl("main")
+    }
+    combined: [dynamic]CST_Top_Form
+    append(&combined, loaded.package_decl)
+    for form in loaded.imports {
+        append(&combined, form)
+    }
+    for form in loaded.decls {
+        append(&combined, form)
+    }
+    expanded: [dynamic]CST_Top_Form
+    expanded, macros, err, ok = macroexpand_top_forms(combined[:], true, generated = &generated)
+    if !ok { return }
+    when EXPERIMENTAL_EXTENSIONS {
+        if required == nil && len(generated.missing) > 0 {
+            return expand_root_source(forms, eval, generated.missing)
+        }
+    }
+    err, ok = validate_surface_package_slash_access(expanded[:], loaded.source_aliases[:])
+    if ok { normalized = normalize_expanded_top_forms(expanded[:]) }
+    return
+}
+
 compile_source_with_map :: proc(source: string) -> (result: Emit_Result, err: Compile_Error, ok: bool) {
     result_allocator := context.allocator
     old_allocator := context.allocator
@@ -535,31 +589,10 @@ compile_source_with_map :: proc(source: string) -> (result: Emit_Result, err: Co
     if !ok_slash {
         return result, clone_compile_error(err_slash, result_allocator), false
     }
-    loaded, err_load, ok_load := load_root_source_forms(forms[:])
+    normalized, _, _, err_load, ok_load := expand_root_source(forms[:])
     if !ok_load {
         return result, clone_compile_error(err_load, result_allocator), false
     }
-    if !loaded.has_package {
-        loaded.has_package = true
-        loaded.package_decl = synthetic_package_decl("main")
-    }
-    combined: [dynamic]CST_Top_Form
-    append(&combined, loaded.package_decl)
-    for form in loaded.imports {
-        append(&combined, form)
-    }
-    for form in loaded.decls {
-        append(&combined, form)
-    }
-    expanded, _, err_expand, ok_expand := macroexpand_top_forms(combined[:], true)
-    if !ok_expand {
-        return result, clone_compile_error(err_expand, result_allocator), false
-    }
-    err_expanded_slash, ok_expanded_slash := validate_surface_package_slash_access(expanded[:], loaded.source_aliases[:])
-    if !ok_expanded_slash {
-        return result, clone_compile_error(err_expanded_slash, result_allocator), false
-    }
-    normalized := normalize_expanded_top_forms(expanded[:])
     program, err_program, ok_program := parse_program(normalized[:])
     if !ok_program {
         return result, clone_compile_error(err_program, result_allocator), false
@@ -656,31 +689,14 @@ compile_eval_source_with_map :: proc(source, eval_source: string, no_print: bool
     if !ok_slash {
         return result, clone_compile_error(err_slash, result_allocator), false
     }
-    loaded, err_load, ok_load := load_root_source_forms(forms[:])
+    eval_form, err_eval, ok_eval := read_single_eval_form(eval_source)
+    if !ok_eval {
+        return result, clone_compile_error(err_eval, result_allocator), false
+    }
+    normalized, macros, loaded, err_load, ok_load := expand_root_source(forms[:], &eval_form)
     if !ok_load {
         return result, clone_compile_error(err_load, result_allocator), false
     }
-    if !loaded.has_package {
-        loaded.has_package = true
-        loaded.package_decl = synthetic_package_decl("main")
-    }
-    combined: [dynamic]CST_Top_Form
-    append(&combined, loaded.package_decl)
-    for form in loaded.imports {
-        append(&combined, form)
-    }
-    for form in loaded.decls {
-        append(&combined, form)
-    }
-    expanded, macros, err_expand, ok_expand := macroexpand_top_forms(combined[:], true)
-    if !ok_expand {
-        return result, clone_compile_error(err_expand, result_allocator), false
-    }
-    err_expanded_slash, ok_expanded_slash := validate_surface_package_slash_access(expanded[:], loaded.source_aliases[:])
-    if !ok_expanded_slash {
-        return result, clone_compile_error(err_expanded_slash, result_allocator), false
-    }
-    normalized := normalize_expanded_top_forms(expanded[:])
     program, err_program, ok_program := parse_program(normalized[:])
     if !ok_program {
         return result, clone_compile_error(err_program, result_allocator), false
@@ -689,12 +705,8 @@ compile_eval_source_with_map :: proc(source, eval_source: string, no_print: bool
     if !ok_lower {
         return result, clone_compile_error(err_lower, result_allocator), false
     }
-    eval_form, err_eval, ok_eval := read_single_eval_form(eval_source)
-    if !ok_eval {
-        return result, clone_compile_error(err_eval, result_allocator), false
-    }
     previous_macro_anchor := macro_eval_set_anchor(".")
-    expanded_eval_form, err_eval_expand, ok_eval_expand := macroexpand_cst_form_with_macros(eval_form, macros[:])
+    expanded_eval_form, err_eval_expand, ok_eval_expand := expand_interactive_form(eval_form, macros[:], loaded.eval_aliases)
     macro_eval_restore_anchor(previous_macro_anchor)
     if !ok_eval_expand {
         if err_eval_expand.span.source != .Eval {
@@ -1109,9 +1121,10 @@ compile_eval_path_with_map :: proc(
         repl_context_cache_key if repl_generation else ""
     eval_uses_collections := false
     when EXPERIMENTAL_EXTENSIONS {
-        eval_uses_collections = core_collection_call(eval_form) || uses_core_collections(repl_retained_forms[:])
+        eval_uses_collections = core_collection_call(eval_form) || uses_core_collections(repl_retained_forms[:]) ||
+                                has_macro_definition(repl_retained_forms[:])
         for definition in repl_batch.definitions {
-            if core_collection_call(definition) { eval_uses_collections = true }
+            if is_defmacro_form(definition) || core_collection_call(definition) { eval_uses_collections = true }
         }
         if eval_uses_collections && context_cache_key != "" {
             context_cache_key = fmt.tprintf("%s:core-collections", context_cache_key)
@@ -1196,7 +1209,7 @@ compile_eval_path_with_map :: proc(
     }
     eval_form = eval_form_rewritten
     previous_macro_anchor := macro_eval_set_anchor(path)
-    expanded_eval_form, err_eval_expand, ok_eval_expand := macroexpand_cst_form_with_macros(eval_form, macros[:])
+    expanded_eval_form, err_eval_expand, ok_eval_expand := expand_interactive_form(eval_form, macros[:], aliases)
     macro_eval_restore_anchor(previous_macro_anchor)
     if !ok_eval_expand {
         context.allocator = old_allocator
@@ -1239,7 +1252,7 @@ compile_eval_path_with_map :: proc(
             }
             previous_session_anchor := macro_eval_set_anchor(path)
             expanded_session, err_expanded, ok_expanded :=
-                macroexpand_cst_form_with_macros(rewritten, macros[:])
+                expand_interactive_form(rewritten, macros[:], aliases)
             macro_eval_restore_anchor(previous_session_anchor)
             if !ok_expanded {
                 context.allocator = old_allocator
@@ -1294,7 +1307,7 @@ compile_eval_path_with_map :: proc(
             }
             previous_definition_anchor := macro_eval_set_anchor(path)
             expanded_definition, err_expanded_definition, ok_expanded_definition :=
-                macroexpand_cst_form_with_macros(rewritten_definition, macros[:])
+                expand_interactive_form(rewritten_definition, macros[:], aliases)
             macro_eval_restore_anchor(previous_definition_anchor)
             if !ok_expanded_definition {
                 context.allocator = old_allocator

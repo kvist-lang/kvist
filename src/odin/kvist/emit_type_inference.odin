@@ -420,8 +420,8 @@ proc_decl_obvious_call_return_type :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, a
 resolve_call_with_args :: proc(e: ^Emitter, head: string, args: []CST_Form) -> (string, ^Proc_Decl, bool) {
     name, direct, ok := resolve_proc_call_decl(e, head)
     if ok { return name, direct, true }
-    if member, extension := resolve_overload_member(e, name, args); member != nil {
-        if extension { return member.name, member, true }
+    if member, selected := resolve_overload_member(e, name, args); member != nil {
+        if selected { return member.name, member, true }
         // Keep Odin's overload group in ordinary calls. A local may shadow
         // the member name, and Odin still verifies the full signature.
         return name, member, true
@@ -437,8 +437,8 @@ collection_shape :: proc(e: ^Emitter, ty: string) -> Collection_Shape {
     return .Unknown
 }
 
-// External members live in the caller's import graph, outside the
-// original Odin group. Return whether emission needs a direct call.
+// The second result distinguishes a statically selected call from a
+// candidate used only for inference while Odin resolves the overload.
 resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> (^Proc_Decl, bool) {
     group, found := find_overload_decl(e, name)
     if !found || first_keyword_arg_tail_start(args) >= 0 { return nil, false }
@@ -459,7 +459,14 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
             receiver := args[group.operation.receiver_index]
             if receiver.kind == .Vector || receiver.kind == .Brace || receiver.kind == .Set { return nil, false }
             if ty, known := obvious_form_type(e, receiver); known {
-                return operation_member_for_type(e, group, ty)
+                member, external := operation_member_for_type(e, group, ty)
+                // The contract selected exactly one receiver. A direct
+                // reference also lets the linker see the chosen operation.
+                if member != nil && !external {
+                    _, shadowed := lookup_local_type(e, member.name)
+                    return member, !shadowed
+                }
+                return member, external
             }
             return nil, false
         }
@@ -471,8 +478,44 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
                 }
             }
         }
+        if member := native_array_writer(e, group, args); member != nil {
+            return member, true
+        }
     }
     return collection_overload_member(e, group, args), false
+}
+
+// A pointer to a dynamic array fixes the element type. In the two-member
+// overload (^[dynamic]$T, T) / (^[dynamic]Data, Data), a known native
+// destination excludes the retaining Data implementation. Keep the group
+// for aliases, generic callers and anything requiring an implicit conversion.
+native_array_writer :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form) -> ^Proc_Decl {
+    if len(args) != 2 || len(group.overload_members) != 2 || len(group.extension_members) != 0 ||
+       args[0].kind != .Symbol || args[1].kind != .Symbol { return nil }
+    dst_name := map_name(args[0].text)
+    defer delete(dst_name)
+    dst, bound := lookup_local_type(e, dst_name)
+    prefix :: "^[dynamic]"
+    if !bound || !strings.has_prefix(dst, prefix) { return nil }
+    elem := dst[len(prefix):]
+    value_name := map_name(args[1].text)
+    defer delete(value_name)
+    value, local := lookup_local_type(e, value_name)
+    // append transfers its input in the generic declaration. Only select
+    // it here when copying a value carries no ownership or borrow.
+    if !local || elem != value || !type_text_is_plain_value(e, elem) { return nil }
+    generic: ^Proc_Decl
+    for name in group.overload_members {
+        decl, found := find_proc_decl(e, name)
+        if !found || len(decl.params) != 2 || decl.returns.kind != .None ||
+           len(decl.where_constraints) != 0 { return nil }
+        a, b := decl.params[0].ty, decl.params[1].ty
+        if a == "^[dynamic]Data" && b == "Data" { continue }
+        if generic != nil || !strings.has_prefix(a, "^[dynamic]$") || a[len(prefix)+1:] != b { return nil }
+        if _, shadowed := lookup_local_type(e, name); shadowed { return nil }
+        generic = decl
+    }
+    return generic
 }
 
 // One positional argument must distinguish Data from every native array
@@ -562,9 +605,27 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
     // Infer callback input types from the data arguments first. A mismatched
     // callback must be checked against that signature, not erase it through
     // a conflicting inference and leave the call unchecked.
-    for callback_pass in 0..<2 {
-        for param, idx in proc_decl.params {
-            if !provided[idx] || type_text_is_proc(param.ty) != (callback_pass == 1) { continue }
+    // A contextual literal in a bare T slot can take a Data type established
+    // by another argument, in either order. Keep typed expressions, arrays
+    // and callback signatures subject to the usual exact binding checks.
+    Pass :: enum { Values, Literals, Callbacks }
+    for pass in Pass {
+        parameters: for param, idx in proc_decl.params {
+            if !provided[idx] { continue }
+            if type_text_is_proc(param.ty) {
+                if pass != .Callbacks { continue }
+            } else {
+                literal := actuals[idx].kind in bit_set[CST_Form_Kind]{.Number, .String, .Keyword, .Bool, .Nil, .Vector, .Brace, .Set}
+                if pass != (.Literals if literal else .Values) { continue }
+            }
+            if pass == .Literals {
+                name := strings.trim_prefix(param.ty, "$")
+                for existing, i in names {
+                    if existing == name && type_text_is_managed_value(e, types[i]) {
+                        continue parameters
+                    }
+                }
+            }
             if param.ty == "typeid" && strings.has_prefix(param.name, "$") {
                 if actual_ty, _, known := parse_type_text(actuals[idx]); known {
                     if !bind_generic_candidate(&names, &types, candidates[:], param.name, actual_ty) {
@@ -578,12 +639,12 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
             }
             remaining: [dynamic]string
             for candidate in candidates {
-                if callback_pass == 0 || !generic_param_in_slice(names[:], candidate) {
+                if pass != .Callbacks || !generic_param_in_slice(names[:], candidate) {
                     append(&remaining, candidate)
                 }
             }
             when EXPERIMENTAL_EXTENSIONS {
-                if callback_pass == 1 && len(proc_decl.mapping_requirements) > 0 {
+                if pass == .Callbacks && len(proc_decl.mapping_requirements) > 0 {
                     resolved := false
                     for req in proc_decl.mapping_requirements {
                         if req.callback_index != idx { continue }
@@ -627,7 +688,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                         continue
                     }
                 }
-                if callback_pass == 1 && idx == 0 && resolution.mode != .Named {
+                if pass == .Callbacks && idx == 0 && resolution.mode != .Named {
                     mapping, _ := mapping_callback(e, proc_decl, args)
                     if mapping.output != "" {
                         result, _ := proc_type_single_return_type(param.ty)
@@ -638,7 +699,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                     }
                 }
             }
-            if callback_pass == 1 && !bind_proc_callback_generic_candidates(e, &names, &types, remaining[:], param.ty, actuals[idx]) {
+            if pass == .Callbacks && !bind_proc_callback_generic_candidates(e, &names, &types, remaining[:], param.ty, actuals[idx]) {
                 delete(remaining)
                 return names, types, false
             }
@@ -793,6 +854,11 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
         return ty, ok_ty
     }
     if form.kind == .Symbol {
+        if len(form.text) > 1 && form.text[0] == '&' {
+            if ty, ok := lookup_local_type(e, map_name(form.text[1:])); ok {
+                return fmt.tprintf("^%s", ty), true
+            }
+        }
         if ty, ok := known_form_type(e, form); ok {
             return ty, true
         }

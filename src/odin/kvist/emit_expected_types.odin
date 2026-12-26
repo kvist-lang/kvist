@@ -12,6 +12,38 @@ emit_condition_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Err
     return value, err, ok
 }
 
+// A cleanup scope is an implementation detail. Taking the address of a
+// local inside it must address the caller's storage. Normalize &x to (addr x)
+// so capture collection and lexical substitution see the same binding.
+// Copy only the paths that contain shorthand, leaving the input CST intact.
+scoped_address_forms :: proc(form: CST_Form, addressed: ^[dynamic]string) -> CST_Form {
+    if form.kind == .Symbol && len(form.text) > 1 && form.text[0] == '&' {
+        target := form.text[1:]
+        if !strings.contains(target, "^") { append(addressed, map_name(proc_literal_capture_root(target))) }
+        return make_list_form({make_symbol_form("addr", form.span), make_symbol_form(target, form.span)}, form.span)
+    }
+    if form.kind == .List && len(form.items) > 0 {
+        if is_symbol(form.items[0], "quote") || is_symbol(form.items[0], "fn") { return form }
+        if len(form.items) == 2 && is_symbol(form.items[0], "addr") && form.items[1].kind == .Symbol {
+            target := form.items[1].text
+            if !strings.contains(target, "^") { append(addressed, map_name(proc_literal_capture_root(target))) }
+        }
+    }
+    result := form
+    copied := false
+    for item, idx in form.items {
+        normalized := scoped_address_forms(item, addressed)
+        if normalized.kind == item.kind && raw_data(normalized.items) == raw_data(item.items) { continue }
+        if !copied {
+            result.items = nil
+            append(&result.items, ..form.items[:])
+            copied = true
+        }
+        result.items[idx] = normalized
+    }
+    return result
+}
+
 emit_scoped_nested_expr :: proc(e: ^Emitter, form: CST_Form, expected_type: string) -> (string, bool, Compile_Error, bool) {
     result_type := expected_type
     if result_type == "" {
@@ -21,12 +53,26 @@ emit_scoped_nested_expr :: proc(e: ^Emitter, form: CST_Form, expected_type: stri
         value, err, ok := emit_expr_for_expected_type(e, form, expected_type)
         return value, false, err, ok
     }
-    captures := collect_proc_literal_captures(e, []CST_Form{form}, nil)
+    addressed: [dynamic]string
+    defer delete_string_slice(&addressed)
+    scoped := scoped_address_forms(form, &addressed)
+    captures := collect_proc_literal_captures(e, []CST_Form{scoped}, nil)
     defer delete(captures)
+    push_local_type_scope(e)
+    defer pop_local_type_scope(e)
     params, args: [dynamic]string
     defer delete(params)
     defer delete(args)
     for capture in captures {
+        if contains_text(addressed[:], capture.name) {
+            ptr := thread_temp_name(e)
+            ty := fmt.tprintf("^%s", capture.ty)
+            bind_local_type(e, ptr, ty)
+            scoped = replace_symbol_in_form(scoped, capture.name, fmt.tprintf("%s^", ptr))
+            append(&params, fmt.tprintf("%s: %s", ptr, ty))
+            append(&args, addr_expr_text(capture.name))
+            continue
+        }
         append(&params, fmt.tprintf("%s: %s", capture.name, capture.ty))
         append(&args, capture.name)
     }
@@ -46,7 +92,7 @@ emit_scoped_nested_expr :: proc(e: ^Emitter, form: CST_Form, expected_type: stri
         e.line = previous_line
         e.source_map = previous_source_map
     }
-    value, err, ok := emit_expr_with_owned_nested_temps(e, form, result_type)
+    value, err, ok := emit_expr_with_owned_nested_temps(e, scoped, result_type)
     if !ok { return "", false, err, false }
     if type_text_has_managed_lifecycle(e, result_type) &&
        !form_produces_owned_managed_type(e, form, result_type) {
@@ -201,7 +247,7 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
             temp := thread_temp_name(e)
             emit_prefixed_expr(e, fmt.tprintf("%s := ", temp), value)
             transfers_owned := rewritten.kind == .List &&
-                               ((form_transfers_owned_args(rewritten) && idx >= 2) ||
+                               ((form_is_native_append(e, rewritten) && idx >= 2) ||
                                 call_arg_transfers_owned_result(e, rewritten, idx))
             if item_is_owned_managed && !transfers_owned {
                 emit_line(e, fmt.tprintf("defer %s", managed_destroy_value_text(e, temp_type, temp)))
@@ -563,26 +609,54 @@ validate_proc_literal_for_expected_type :: proc(e: ^Emitter, form: CST_Form, exp
     return {}, false
 }
 
+// An overload group may mix borrowing and consuming members. Only an
+// unambiguous match can contribute an ownership contract here.
+callback_member_for_inputs :: proc(
+    e: ^Emitter, name: string, expected: []string,
+) -> (selected: ^Proc_Decl) {
+    if _, local := lookup_local_type(e, name); local { return }
+    group, known := find_overload_decl(e, name)
+    if !known { return }
+    members: for member in group.overload_members {
+        decl, found := find_proc_decl(e, member)
+        if !found || len(decl.params) != len(expected) { continue }
+        for ty, idx in expected {
+            if !callback_type_texts_equivalent(e, ty, decl.params[idx].ty) {
+                continue members
+            }
+        }
+        if selected != nil { return nil }
+        selected = decl
+    }
+    return
+}
+
 validate_known_proc_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expected_type: string) -> (Compile_Error, bool) {
-    if expected_type == "" || !type_text_is_proc(expected_type) || form.kind != .Symbol {
+    // Include inferred aliases. Explicit :defer-with cleanup heads
+    // instead emit a direct call and retain their consuming behavior.
+    if form.kind != .Symbol || (expected_type != "" && !type_text_is_proc(expected_type) &&
+                               !strings.has_prefix(expected_type, "$")) {
         return {}, false
     }
-    if strings.contains(expected_type, "$") ||
+    name, proc_decl, ok_proc := resolve_proc_call_decl(e, form.text)
+    if expected_type == "" || strings.contains(expected_type, "$") ||
        type_text_mentions_generic_param(expected_type, "T") ||
        type_text_mentions_generic_param(expected_type, "U") ||
        type_text_mentions_generic_param(expected_type, "K") ||
        type_text_mentions_generic_param(expected_type, "V") {
-        return {}, false
-    }
-    _, proc_decl, ok_proc := resolve_proc_call_decl(e, form.text)
-    if !ok_proc {
-        return {}, false
+        if !ok_proc { return {}, false }
+        err, ok := validate_callback_decl(e, proc_decl, form.span)
+        return err, !ok
     }
     expected_params, ok_expected_params := proc_type_param_types(expected_type)
     if !ok_expected_params {
         return {}, false
     }
     defer delete(expected_params)
+    if !ok_proc {
+        proc_decl = callback_member_for_inputs(e, name, expected_params[:])
+        if proc_decl == nil { return {}, false }
+    }
     if len(expected_params) != len(proc_decl.params) {
         actual := proc_decl_type_text(proc_decl)
         defer delete(actual)
@@ -614,7 +688,8 @@ validate_known_proc_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expec
         defer delete(actual)
         return Compile_Error{message = fmt.tprintf("expected %s callback, got %s", expected_type, actual), span = form.span}, true
     }
-    return {}, false
+    err, ok := validate_callback_decl(e, proc_decl, form.span)
+    return err, !ok
 }
 
 emit_expr_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expected_type := "") -> (string, Compile_Error, bool) {

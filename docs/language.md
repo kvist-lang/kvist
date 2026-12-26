@@ -1280,6 +1280,17 @@ Non-capturing `fn` values lower to ordinary Odin procedure values. Captured
 `fn` literals lower to explicit context-passing calls when the compiler can
 prove the callback does not escape.
 
+An ordinary callback signature borrows its inputs. If Kvist can see that
+the supplied procedure consumes an input, it rejects that argument. For
+example, passing `data.delete-owned-array!` as an ordinary callback
+would leave the caller responsible for a second cleanup. Call
+`(data.delete-owned-array! xs)` directly to transfer ownership. Kvist
+checks known procedures, local aliases, function literals and overloads
+with a unique matching signature. This includes literals bound without a
+type annotation, callbacks passed through a generic `$F` parameter and
+callbacks in transforms such as `(transduce (map f) + 0 xs)`. An opaque
+procedure value can still hide the implementation.
+
 Captured callbacks are not general closure values. They cannot be stored,
 returned, or passed to unknown escaping APIs. Captured locals become extra proc
 parameters in generated Odin, not heap closure objects.
@@ -1998,6 +2009,7 @@ The core control forms are:
 (if test then else)
 (when test body...)
 (while test body...)
+(dotimes [index limit] body...)
 (do body...)
 (block body...)
 (return value...)
@@ -2021,6 +2033,20 @@ declarations, `defer`, or early control flow without a `let` binding vector.
   (println i)
   (mut! i += 1))
 ```
+
+Use `dotimes` for a counted loop. It evaluates the `int` limit once and
+binds an index of type `int` starting at zero. The limit is exclusive.
+A zero or negative limit skips the body.
+
+```clojure
+(dotimes [i 5]
+  (when (= i 2) (continue))
+  (println i))
+;; Prints 0, 1, 3 and 4 on separate lines.
+```
+
+The macro expands to a loop with a local counter. It allocates no
+sequence. Use `_` when the body does not need the index.
 
 `return`, `break`, and `continue` lower directly to the corresponding Odin
 control flow.

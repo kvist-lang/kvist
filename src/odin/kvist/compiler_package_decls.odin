@@ -113,6 +113,7 @@ collect_public_decl_names :: proc(forms: []CST_Top_Form) -> (names: [dynamic]str
 // Scoped to one root load, not shared across compilations or REPL reloads.
 // Keys and values are owned; callers receive independent copies of exports.
 Core_Exports_Cache :: struct {
+    generated: ^Generated_Collections,
     entries: map[string][dynamic]string,
 }
 

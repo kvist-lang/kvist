@@ -2,10 +2,11 @@
 
 (defn- range-vector
   [collection: Data, start: int, end: int] -> Data
-  (let [out (arr.empty Data (- end start))]
+  (let [size (- end start)
+        out (make [dynamic]Data 0 size)]
     (defer (delete-owned-array! out))
-    (for [index (arr.range start end)]
-      (append-retained! (addr out) (item-at collection index)))
+    (dotimes [offset size]
+      (append-retained! (addr out) (item-at collection (+ start offset))))
     (freeze-items! .Vector (addr out))))
 
 (defn split-at
@@ -36,7 +37,7 @@
   (let [capacity 0]
     (if (> n 0)
       (set! capacity (/ (core.count collection) n)))
-    (let [out (arr.empty Data capacity)]
+    (let [out (make [dynamic]Data 0 capacity)]
       (defer (delete-owned-array! out))
       (if (> n 0)
         (let [start 0]
@@ -56,7 +57,7 @@
   (let [capacity 0]
     (if (> n 0)
       (set! capacity (/ (+ (core.count collection) (- n 1)) n)))
-    (let [out (arr.empty Data capacity)]
+    (let [out (make [dynamic]Data 0 capacity)]
       (defer (delete-owned-array! out))
       (if (> n 0)
         (let [start 0]
@@ -78,7 +79,7 @@
   [f: (fn [item: Data] -> Data), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.partition-by expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
+  (let [out (make [dynamic]Data 0 (core.count collection))]
     (defer (delete-owned-array! out))
     (if (= (core.count collection) 0)
       (return (freeze-items! .Vector (addr out))))
@@ -108,9 +109,9 @@
   (let [limit (core.count left)]
     (if (> limit (core.count right))
       (set! limit (core.count right)))
-    (let [out (arr.empty Data (* 2 limit))]
+    (let [out (make [dynamic]Data 0 (* 2 limit))]
       (defer (delete-owned-array! out))
-      (for [index (arr.range 0 limit)]
+      (dotimes [index limit]
         (append-retained! (addr out) (item-at left index))
         (append-retained! (addr out) (item-at right index)))
       (freeze-items! .Vector (addr out)))))
@@ -166,7 +167,7 @@
   (let [capacity 0]
     (if (> n 0)
       (set! capacity (/ (+ (core.count collection) (- n 1)) n)))
-    (let [out (arr.empty Data capacity)]
+    (let [out (make [dynamic]Data 0 capacity)]
       (defer (delete-owned-array! out))
       (if (> n 0)
         (let [index 0]
@@ -194,14 +195,14 @@
     (panic "data.pop expects list or vector Data"))
   (if (= (core.count collection) 0)
     (panic "data.pop expects a non-empty collection"))
-  (let [out (arr.empty Data (- (core.count collection) 1))]
+  (let [is-list (list? collection)
+        start (if is-list 1 0)
+        size (- (core.count collection) 1)
+        out (make [dynamic]Data 0 size)]
     (defer (delete-owned-array! out))
-    (if (list? collection)
-      (for [index (arr.range 1 (core.count collection))]
-        (append-retained! (addr out) (item-at collection index)))
-      (for [index (arr.range 0 (- (core.count collection) 1))]
-        (append-retained! (addr out) (item-at collection index))))
-    (if (list? collection)
+    (dotimes [offset size]
+      (append-retained! (addr out) (item-at collection (+ start offset))))
+    (if is-list
       (freeze-items! .List (addr out))
       (freeze-items! .Vector (addr out)))))
 
@@ -215,7 +216,7 @@
   (if (not (sequential? collection))
     (panic "data.reduce expects nil, list, vector, or set Data"))
   (let [acc init]
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (set! acc (f acc (item-at collection index))))
     acc))
 
@@ -228,7 +229,7 @@
   [pred: (fn [item: Data] -> bool), collection: Data] -> bool
   (if (not (sequential? collection))
     (panic "data.some? expects nil, list, vector, or set Data"))
-  (for [index (arr.range 0 (core.count collection))]
+  (dotimes [index (core.count collection)]
     (if (pred (item-at collection index))
       (return true)))
   false)
@@ -242,7 +243,7 @@
   [pred: (fn [item: Data] -> bool), collection: Data] -> bool
   (if (not (sequential? collection))
     (panic "data.every? expects nil, list, vector, or set Data"))
-  (for [index (arr.range 0 (core.count collection))]
+  (dotimes [index (core.count collection)]
     (if (not (pred (item-at collection index)))
       (return false)))
   true)
@@ -267,7 +268,7 @@
   -> [value: Data, ok: bool]
   (if (not (sequential? collection))
     (panic "data.find expects nil, list, vector, or set Data"))
-  (for [index (arr.range 0 (core.count collection))]
+  (dotimes [index (core.count collection)]
     (let [item (item-at collection index)]
       (if (pred item)
         (return item true))))
@@ -283,7 +284,7 @@
   -> [index: int, value: Data, ok: bool]
   (if (not (sequential? collection))
     (panic "data.find-indexed expects nil, list, vector, or set Data"))
-  (for [index (arr.range 0 (core.count collection))]
+  (dotimes [index (core.count collection)]
     (let [item (item-at collection index)]
       (if (pred index item)
         (return index item true))))
@@ -303,8 +304,8 @@
     (return 'nil false))
   (let [best (item-at collection 0)
         best-key (f best)]
-    (for [index (arr.range 1 (core.count collection))]
-      (let [item (item-at collection index)
+    (dotimes [offset (- (core.count collection) 1)]
+      (let [item (item-at collection (+ offset 1))
             key (f item)]
         (if (< key best-key)
           (do
@@ -326,8 +327,8 @@
     (return 'nil false))
   (let [best (item-at collection 0)
         best-key (f best)]
-    (for [index (arr.range 1 (core.count collection))]
-      (let [item (item-at collection index)
+    (dotimes [offset (- (core.count collection) 1)]
+      (let [item (item-at collection (+ offset 1))
             key (f item)]
         (if (> key best-key)
           (do
@@ -338,51 +339,17 @@
 (defmacro map
   "Eagerly map `f` over sequential Data into owned vector Data."
   [f collection]
-  `(map-impl ~f ~collection))
-
-(defn- map-impl
-  [f: (fn [item: Data] -> Data), collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.map expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
-    (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
-      (let [mapped (f (item-at collection index))]
-        (append-retained! (addr out) mapped)))
-    (freeze-items! .Vector (addr out))))
+  `(ops.map ~f ~collection))
 
 (defmacro map-indexed
   "Eagerly map `(f index item)` into owned vector Data."
   [f collection]
-  `(map-indexed-impl ~f ~collection))
-
-(defn- map-indexed-impl
-  [f: (fn [index: int, item: Data] -> Data), collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.map-indexed expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
-    (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
-      (let [mapped (f index (item-at collection index))]
-        (append-retained! (addr out) mapped)))
-    (freeze-items! .Vector (addr out))))
+  `(ops.map-indexed ~f ~collection))
 
 (defmacro filter
   "Eagerly retain sequential items for which `pred` returns true."
   [pred collection]
-  `(filter-impl ~pred ~collection))
-
-(defn- filter-impl
-  [pred: (fn [item: Data] -> bool), collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.filter expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
-    (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
-      (let [item (item-at collection index)]
-        (if (pred item)
-          (append-retained! (addr out) item))))
-    (freeze-items! .Vector (addr out))))
+  `(ops.filter ~pred ~collection))
 
 (defmacro remove
   "Eagerly retain sequential items for which `pred` returns false."
@@ -393,9 +360,9 @@
   [pred: (fn [item: Data] -> bool), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.remove expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
+  (let [out (make [dynamic]Data 0 (core.count collection))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [item (item-at collection index)]
         (if (not (pred item))
           (append-retained! (addr out) item))))
@@ -410,9 +377,9 @@
   [f: (fn [item: Data] -> Data), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.keep expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
+  (let [out (make [dynamic]Data 0 (core.count collection))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [mapped (f (item-at collection index))]
         (if (not (nil? mapped))
           (append-retained! (addr out) mapped))))
@@ -427,9 +394,9 @@
   [f: (fn [index: int, item: Data] -> Data), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.keep-indexed expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
+  (let [out (make [dynamic]Data 0 (core.count collection))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [mapped (f index (item-at collection index))]
         (if (not (nil? mapped))
           (append-retained! (addr out) mapped))))
@@ -444,13 +411,13 @@
   [f: (fn [item: Data] -> Data), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.mapcat expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
+  (let [out (make [dynamic]Data 0 (core.count collection))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [mapped (f (item-at collection index))]
         (if (not (sequential? mapped))
           (panic "data.mapcat callback expects sequential Data"))
-        (for [nested-index (arr.range 0 (core.count mapped))]
+        (dotimes [nested-index (core.count mapped)]
           (append-retained! (addr out) (item-at mapped nested-index)))))
     (freeze-items! .Vector (addr out))))
 
@@ -458,11 +425,11 @@
   [left: Data, right: Data] -> Data
   (if (not (and (sequential? left) (sequential? right)))
     (panic "data.concat expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (+ (core.count left) (core.count right)))]
+  (let [out (make [dynamic]Data 0 (+ (core.count left) (core.count right)))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count left))]
+    (dotimes [index (core.count left)]
       (append-retained! (addr out) (item-at left index)))
-    (for [index (arr.range 0 (core.count right))]
+    (dotimes [index (core.count right)]
       (append-retained! (addr out) (item-at right index)))
     (freeze-items! .Vector (addr out))))
 
@@ -484,7 +451,7 @@
   [collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.reverse expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
+  (let [out (make [dynamic]Data 0 (core.count collection))]
     (defer (delete-owned-array! out))
     (let [index (- (core.count collection) 1)]
       (while (>= index 0)
@@ -500,43 +467,28 @@
   (let [capacity 0]
     (if (> (core.count collection) 0)
       (set! capacity (- (* (core.count collection) 2) 1)))
-    (let [out (arr.empty Data capacity)]
+    (let [out (make [dynamic]Data 0 capacity)]
       (defer (delete-owned-array! out))
-      (for [index (arr.range 0 (core.count collection))]
+      (dotimes [index (core.count collection)]
         (if (> index 0)
           (append-retained! (addr out) separator))
         (append-retained! (addr out) (item-at collection index)))
       (freeze-items! .Vector (addr out)))))
-
-(defn- retained-array-contains?
-  [values: []Data, value: Data] -> bool
-  (for [existing values]
-    (if (= existing value)
-      (return true)))
-  false)
 
 (defn includes?
   "Return true when sequential Data contains a structurally equal item."
   [collection: Data, value: Data] -> bool
   (if (not (sequential? collection))
     (panic "data.includes? expects nil, list, vector, or set Data"))
-  (for [index (arr.range 0 (core.count collection))]
+  (dotimes [index (core.count collection)]
     (if (= (item-at collection index) value)
       (return true)))
   false)
 
 (defn distinct
   "Return structurally distinct sequential items in first-seen order."
-  [collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.distinct expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
-    (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
-      (let [item (item-at collection index)]
-        (if (not (retained-array-contains? out[:] item))
-          (append-retained! (addr out) item))))
-    (freeze-items! .Vector (addr out))))
+  [collection: Data] -> Data #force_inline
+  (ops.distinct collection))
 
 (defmacro distinct-by
   "Return the first item for each structurally distinct Data key."
@@ -547,10 +499,10 @@
   [f: (fn [item: Data] -> Data), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.distinct-by expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
+  (let [out (make [dynamic]Data 0 (core.count collection))]
     (defer (delete-owned-array! out))
-    (let [seen-keys (arr.empty Data (core.count collection)) :defer-with delete-owned-array!]
-      (for [index (arr.range 0 (core.count collection))]
+    (let [seen-keys (make [dynamic]Data 0 (core.count collection)) :defer-with delete-owned-array!]
+      (dotimes [index (core.count collection)]
         (let [item (item-at collection index)
               key (f item)]
           (if (not (retained-array-contains? seen-keys[:] key))
@@ -598,16 +550,16 @@
   [f: (fn [item: Data] -> $K), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.sort-by expects nil, list, vector, or set Data"))
-  (let [items (arr.empty Data (core.count collection))
-        keys (arr.empty K (core.count collection))]
+  (let [items (make [dynamic]Data 0 (core.count collection))
+        keys (make []K (core.count collection))]
     (defer
       (delete-owned-array! items)
       (delete keys))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [item (item-at collection index)
             key (f item)
-            target (core.count keys)]
-        (arr.push! keys key)
+            target index]
+        (set! keys[index] key)
         (append-retained! (addr items) item)
         (while (and (> target 0) (< key keys[(- target 1)]))
           (let [previous-key keys[(- target 1)]
@@ -628,9 +580,9 @@
   [before?: (fn [left: Data, right: Data] -> bool), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.sort-with expects nil, list, vector, or set Data"))
-  (let [items (arr.empty Data (core.count collection))]
+  (let [items (make [dynamic]Data 0 (core.count collection))]
     (defer (delete-owned-array! items))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [item (item-at collection index)
             target (core.count items)]
         (append-retained! (addr items) item)

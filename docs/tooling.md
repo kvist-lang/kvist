@@ -222,6 +222,13 @@ resolved imports and expanded library declarations while compiling the
 edited program. An exact graph hit skips this step, reports
 `imports_reused: false`, replays warnings and loads source maps on demand.
 
+On an experimental collection build, a graph miss counts the full
+packages checked and emitted or reused before linking. An exact hit counts
+the packages in the saved graph. A native pipeline can therefore report
+four packages on a cold build and three on a hit. The linked graph omits
+the unused Data implementation. The reusable library entry still includes
+it for a later edit that changes the receiver type.
+
 The frontend timings distinguish saving an import snapshot
 (`import_publish`) from checking package inputs (`package_validation`),
 reading and writing generated packages (`package_load` and

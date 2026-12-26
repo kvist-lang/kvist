@@ -245,11 +245,142 @@ builds.
 | Explicit array | 350 | 22,009 | — | — | 47 | 22,406 | 330,080 |
 | Automatic | 1,546 | 23,709 | 5,587 | 122,737 | 35,870 | 189,449 | 330,800 |
 
-The automatic version emits 167,043 additional source bytes. Its executable
-is only 720 bytes larger in this run. The collection package imports the
-Data package even for this integer pipeline. Data and the shared helpers
-account for most of the source difference. A useful next experiment is to
-measure which Data declarations can be omitted from a native-only build
-while preserving overloaded calls, cleanup, source maps and diagnostics
-for unused declarations. These sizes alone do not measure the time saved
-by skipping any particular declaration.
+The automatic version emitted 167,043 additional source bytes. Data
+and the shared helpers accounted for most of the difference. The next
+trial changes the library dependencies and the linked graph.
+
+## Linking native collections
+
+26 December 2026. Compare the current tree with the previous revision
+using a clean source snapshot. The benchmark builds both experimental
+compilers. Each uses its own matching standard library. The optional
+`--compiler` argument supplies a prebuilt current CLI.
+
+```sh
+before=$(mktemp -d)
+git archive ee0ad4d5 | tar -xf - -C "$before"
+python3 experiments/static-extensions/bench_core_edits.py --compare "$before" --samples 7
+python3 experiments/static-extensions/bench_core_edits.py --compare "$before" --sizes-only
+```
+
+The automatic and explicit array cases map an integer callback over
+three items and sum the results. The explicit Data control calls
+`data.count` on a three-element vector. All three print 9 before the
+edit and 12 after it. The benchmark runs each binary and checks its
+output, the cache status and import reuse. Compiler order alternates
+between pairs. Each cold run starts with a fresh Kvist cache.
+
+### Generated files
+
+One pair of builds at `ee0ad4d5` and `be03f98c` on the machine above,
+in bytes. The executable size can vary slightly between builds.
+
+| Input | Odin before | Odin after | Executable before | Executable after |
+|---|---:|---:|---:|---:|
+| Automatic | 189,449 | 2,530 | 330,800 | 330,800 |
+| Explicit array | 22,406 | 22,406 | 330,064 | 330,080 |
+| Explicit Data | 170,621 | 138,537 | 331,696 | 331,200 |
+
+The automatic case contains 1,548 bytes of application code, 963 bytes
+of collection procedures and a 19-byte shared package. No Data helper
+or array library is needed. The explicit Data case keeps the public
+library and uses the same collection implementation as `kvist:coll`.
+
+### Compilation time
+
+Medians from seven pairs of fresh processes in milliseconds. These
+timings compare `ee0ad4d5` and `351a34f7`, before the final lifetime
+tests for filtering. The first three columns of measurements are total
+CLI times from `--timings-json`. The last two isolate the frontend.
+
+| Command and input | Cold | Edit | Hit | Cold frontend | Edit frontend |
+|---|---:|---:|---:|---:|---:|
+| Automatic check before | 154.15 | 52.85 | 19.47 | 131.06 | 29.88 |
+| Automatic check after | 52.44 | 29.34 | 17.73 | 33.34 | 10.74 |
+| Array check before | 63.11 | 28.84 | 17.77 | 43.27 | 9.46 |
+| Array check after | 62.62 | 29.13 | 17.74 | 42.79 | 9.95 |
+| Data check before | 135.31 | 45.47 | 18.74 | 112.77 | 23.46 |
+| Data check after | 105.32 | 41.05 | 17.95 | 83.87 | 19.86 |
+| Automatic build before | 436.16 | 337.44 | 313.17 | 130.31 | 30.31 |
+| Automatic build after | 313.19 | 288.41 | 280.86 | 31.82 | 10.60 |
+
+The automatic and explicit array checks now take about 29 ms after
+an edit. Odin still runs for a build on an exact hit. These timings
+measure compilation only. No runtime speedup follows from them.
+
+### What the cache keeps
+
+On a cold automatic build the frontend processes four packages. After
+the callback edit it reuses two and emits two. The exact hit reads
+three linked packages. The complete library entries remain available
+when the next edit introduces a Data receiver.
+
+The [link step](../../src/odin/kvist/package_collections.odin) runs
+after the compiler has checked the full Kvist program. It emits a
+smaller collection package only when it can account for the remaining
+references. State, warnings or unresolved dependencies can keep the
+full packages. This costs a second emission of the selected procedures
+on a miss. The edit check spent 1.08 ms in package linking in this run.
+The compiler also skips starting `odin root` when looking up intrinsics
+or absolute package paths.
+
+## Applications with adapters
+
+26 December 2026. The [benchmark](bench_apps.py) builds the same
+[Ledger](ledger/README.md) and [Dispatch](dispatch/README.md) sources
+with two experimental compilers and their matching source libraries.
+The comparison uses `7622d559` and `237abc3a` on an Apple M1 Pro with
+Odin dev-2026-09:a2fb372b7. Run from the repository root.
+
+```sh
+before=$(mktemp -d)
+git archive 7622d559 | tar -xf - -C "$before"
+python3 experiments/static-extensions/bench_apps.py --compare "$before" --samples 7
+```
+
+Each pair starts with fresh caches. The script alternates compiler order,
+builds the application, changes a private helper, then builds again with
+no further edits. In Ledger, a tie between two invoices breaks in the
+opposite order. In Dispatch, a parcel that fits exactly no longer qualifies.
+The script checks the entire output of every executable, verifies the cache
+status and compares all generated Odin files between the edit and the hit.
+
+Medians in milliseconds over seven trials per row. Emission is part of
+the frontend. Total includes the Odin process even on a graph hit.
+Package counts show reused and emitted packages in that order.
+
+| Application | Build | Packages | Odin bytes | Emission before → after | Frontend before → after | Total before → after |
+|---|---|---:|---:|---:|---:|---:|
+| Ledger | cold | 0 / 14 | 251,581 | 171.2 → 155.4 | 258.4 → 244.1 | 608.4 → 600.9 |
+| Ledger | edit | 12 / 2 | 251,581 | 21.3 → 21.2 | 104.3 → 107.0 | 445.7 → 453.4 |
+| Ledger | hit | 14 / 0 | 251,581 | — | — | 353.2 → 354.8 |
+| Dispatch | cold | 0 / 10 | 243,993 | 162.8 → 146.0 | 242.1 → 226.6 | 584.5 → 569.0 |
+| Dispatch | edit | 8 / 2 | 243,992 | 9.9 → 10.3 | 86.5 → 87.5 | 421.4 → 428.9 |
+| Dispatch | hit | 10 / 0 | 243,992 | — | — | 348.7 → 351.3 |
+
+### Source of the change
+
+Signature lookup used to scan the same Odin source files once for each
+requested procedure. The [emitter](../../src/odin/kvist/emit_calls.odin)
+now indexes raw signatures on demand within a single compilation. It still
+qualifies types separately for each import and preserves first-match order.
+
+A separate instrumented comparison isolated the signature index. For
+Ledger, file reads for these lookups fell from 203 to 81 and bytes read
+from 2,912,910 to 878,384. For Dispatch the counts fell from 188 to 74
+and bytes from 2,678,950 to 725,389. Generated Odin and source maps
+matched byte for byte. Those counts describe signature lookup alone.
+
+Cold emission fell by 9.3% for Ledger and 10.3% for Dispatch. The
+corresponding reductions in total build time were 1.2% and 2.7%.
+A private edit still resolves imports and emits two packages. Total
+time after an edit increased by 7.7 ms and 7.5 ms respectively. Macro
+expansion rose by about 1–2 ms in each case. The measurements do not
+establish a cause for the entire difference. An exact hit avoids the
+frontend entirely. These are build times, with no runtime speed claim.
+
+Both versions report eight conservative `KVO008` ownership warnings for
+Ledger and nine for Dispatch. Seven sites are in the EDN reader. Each
+entry point calls `edn.try-read-file`, and Dispatch also reports the
+mixed return paths of `plan.dispatch`. The memory-tracked application
+tests exercise successful reads, parse failures and invalid manifests.

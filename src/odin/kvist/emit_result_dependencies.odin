@@ -123,7 +123,7 @@ result_dependency_body :: proc(e: ^Emitter, forms: []CST_Form, names: []string, 
         }
         if form.kind == .List && len(form.items) > 2 && form.items[0].kind == .Symbol {
             head := form.items[0].text
-            if head == "append" || head == "arr.push!" || head == "arr.append!" {
+            if form_is_native_append(e, form) || head == "arr.push!" || head == "arr.append!" {
                 for item in form.items[2:] {
                     if result_dependency_expr(e, item, scoped[:], "", 0, 1, query, depth+1) {
                         target := form.items[1]

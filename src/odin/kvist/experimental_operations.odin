@@ -16,6 +16,7 @@ Operation_Contract :: struct {
     members: [dynamic]Operation_Member,
     protocols: [dynamic]^Protocol_Contract,
     core_counted_receivers: []string,
+    indirect_adapters: [dynamic]Indirect_Adapter,
 }
 
 // The linked member table is shared by protocol checks and call resolution.

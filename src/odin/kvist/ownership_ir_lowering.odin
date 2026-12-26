@@ -1422,7 +1422,7 @@ ownership_ir_struct_field_for_call_arg :: proc(
         if arg_index%2 != 1 {
             return nil, false
         }
-        field_name, ok_name := brace_key_name(args[arg_index-1])
+        field_name, ok_name := brace_key_name(args[arg_index-1], field = true)
         if !ok_name {
             return nil, false
         }
@@ -2635,7 +2635,7 @@ ownership_ir_lower_call :: proc(
                 continue
             }
             field_name, ok_field := brace_key_name(
-                args[item_index-1],
+                args[item_index-1], field = aggregate_constructor,
             )
             if item.kind != .Symbol {
                 if !ownership_ir_lower_nested_struct_arg(
@@ -2866,7 +2866,7 @@ ownership_ir_lower_call :: proc(
                 pair_index+1 < len(item.items);
                 pair_index += 2 {
                 field_name, ok_field := brace_key_name(
-                    item.items[pair_index],
+                    item.items[pair_index], field = true,
                 )
                 value := item.items[pair_index+1]
                 if value.kind != .Symbol {
@@ -2932,7 +2932,7 @@ ownership_ir_lower_call :: proc(
                     item,
                     block,
                 )
-            } else if (form_transfers_owned_args(form) && item_index+1 >= 2) ||
+            } else if (form_is_native_append(lowering.emitter, form) && item_index+1 >= 2) ||
                       (ok_called_proc && called_proc != nil &&
                        item_index < len(called_proc.params) &&
                        called_proc.params[item_index].ownership != .Owned &&
@@ -3001,7 +3001,7 @@ ownership_ir_lower_call :: proc(
             }
         }
         if event_kind == .Borrow &&
-           form_transfers_owned_args(form) &&
+           form_is_native_append(lowering.emitter, form) &&
            item_index+1 >= 2 {
             event_kind = .Transfer
         }

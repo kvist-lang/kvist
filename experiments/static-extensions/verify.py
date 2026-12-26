@@ -9,6 +9,9 @@ import subprocess
 import tempfile
 import time
 
+from verify_dispatch import test_dispatch
+from verify_native import compile_graph, test_generated_calls, test_native_edits
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 COLLECTION = "(def Collection (experimental-protocol map filter reduce map-indexed every?))"
@@ -48,7 +51,7 @@ def test_packages(compiler, work, app):
     assert re.search(r"c := kvp_\w+\.batches__map_batch\(serial, batch\)", output)
     assert "delete(kvist_place^)" in output and "(&c, &kvist_owner_" in output
     assert re.search(r"map_batch\(\(proc\(kvp_\w+\.billing__Invoice\) -> Document\)\(render\), batch\)", output)
-    assert re.search(r"ops__map\(\(proc\(int\) -> string\)\(render\), numbers\)", output)
+    assert re.search(r"ops__base__map_slice\(\(proc\(int\) -> string\)\(render\), numbers\)", output)
     assert re.search(r"\^\[dynamic\]Document, .*delete\(kvist_place\^\).*\(&documents,", output)
     assert re.search(r"kvist_data_release\(kvist_item\).*delete\(kvist_values\).*\(&rows,", output)
     assert "incremented := (proc(" in output and "transformed := (proc(" in output
@@ -97,7 +100,7 @@ def test_packages(compiler, work, app):
         assert "users__user_id" not in src and "customerids__customer_id" not in src
     assert "pairs__matches_p(x, target, kvist_impl_0)" in outer
     assert "same_by_p(kvist_impl_0," in inner
-    assert any(re.search(r"ops__base__map_data :: proc.*\n +return .*data__map_impl\(f, xs\)", src)
+    assert any(re.search(r"ops__base__map_data :: proc.*\n +return .*data__ops__map\(f, xs\)", src)
                for src in packages)
     assert "cache: hit" in check().stderr
     assert generated.read_text() == output
@@ -657,12 +660,12 @@ def test_access(compiler, work, app):
         for ty in [r"\w+\.billing__Invoice", "int", r"kvp_shared\.Data"]:
             assert re.search(r"report__final_item__kvist_mapping_\d+ :: proc\(.*\) -> " + ty + r" \{", output)
         assert "adapter__nth_batch(xs, (" in output and "adapter__count_batch(xs)" in output
-        assert "coll__nth(fixed, 1)" in output and "coll__count(fixed)" in output
+        assert "coll__nth_fixed(fixed, 1)" in output and "coll__count_fixed(fixed)" in output
         assert "(&[1][3]int" not in output
         assert "adapter__reduce_interval__kvist_capture_" in output and "adapter__reduce_batch__kvist_capture_" in output
         assert "experimental_" not in output
         assert "native_group_by__kvist_mapping_" in output and "key := x.serial" in output
-        assert "data__frequencies(xs)" in output and "native_frequencies__kvist_mapping_" in output
+        assert "data__ops__frequencies(xs)" in output and "native_frequencies__kvist_mapping_" in output
         assert "Reducible(" not in output
         stream_fold = re.search(r"stream__reduce_stream__kvist_capture_\d+_\d+ :: proc\(.*?\n\}", output, re.S)
         assert stream_fold and "stream__pull(" in stream_fold[0] and "stream__close(" in stream_fold[0]
@@ -875,14 +878,8 @@ def test_import_snapshots(compiler, work):
 
         # Compare the complete graph including source locations and generated
         # names. Rebuild at the same path because imports are relative.
-        def files(settings):
-            run(compiler, "compile", main, "--packages", "-o", out / "main.odin",
-                "--map", out / "main.map", env=settings)
-            contents = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
-            shutil.rmtree(out)
-            out.mkdir()
-            return contents
-        assert files(env) == files(dict(env, KVIST_NO_COMPILE_CACHE="1"))
+        fresh = dict(env, KVIST_NO_COMPILE_CACHE="1")
+        assert compile_graph(run, compiler, main, out, env) == compile_graph(run, compiler, main, out, fresh)
 
     # The explicit import keeps the same libraries in the fingerprint
     # even when a body stops using the implicit alias, then needs it again.
@@ -953,8 +950,11 @@ def test_import_snapshots(compiler, work):
   (let [xs ([]int [1 2 3]) ys (invoke bump xs) :defer]
     (println (reduce + 0 xs)) (println ys)))
 """)
+    result = run(compiler, "run", main, env=env)
+    assert result.stdout.strip() == "6\n[2, 3, 4]", result.stdout
+    main.write_text(main.read_text().replace('"k.map"', '"k.missing"'))
     run(compiler, "frontend-check", main, env=env,
-        failure="source package member is private or undefined: k.map")
+        failure="source package member is private or undefined: k.missing")
     print("Import reuse, alias changes, implicit calls, damaged snapshots and full graph equivalence passed.")
 
 
@@ -1002,6 +1002,9 @@ def test_implicit_core(compiler, work, app):
     check_context(6, "miss")
     total(165, "miss")
     total(165, "hit")
+    graph = compile_graph(run, compiler, main, work, os.environ)
+    assert b"__append_native_bang" in graph[Path("main.odin")]
+    assert all(b"kvist_data_" not in data for path, data in graph.items() if path.suffix == ".odin")
     # A change to the implicit library must invalidate even an import-free client.
     library = work / "library/coll/coll.kvist"
     original = library.read_text()
@@ -1602,6 +1605,9 @@ def verify(work):
     ops = Path("examples/coverage/packages/overloadops")
     shutil.copytree(ROOT / ops, work / ops)
     test_import_snapshots(compiler, work)
+    test_generated_calls(compiler, work, run)
+    test_native_edits(compiler, work, run)
+    test_dispatch(compiler, work, app, run)
     test_implicit_core(compiler, work, app)
     test_ledger(compiler, work, app)
     test_access(compiler, work, app)

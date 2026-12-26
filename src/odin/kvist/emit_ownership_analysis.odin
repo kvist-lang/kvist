@@ -674,16 +674,19 @@ form_direct_borrow_owner_name :: proc(form: CST_Form, e: ^Emitter = nil) -> (str
     return "", false
 }
 
-form_transfers_owned_args :: proc(form: CST_Form) -> bool {
+// Only native append stores its trailing arguments and preserves
+// ownership of the destination. A shadowing procedure has its own contract.
+form_is_native_append :: proc(e: ^Emitter, form: CST_Form) -> bool {
     head, ok := form_head_symbol_text(form)
-    if !ok {
-        return false
-    }
-    switch head {
-    case "append":
-        return true
-    }
-    return false
+    if !ok { return false }
+    if head == "kvist.append" { return true }
+    if head != "append" || form.items[0].local_call { return false }
+    if e == nil { return true }
+    name := escaped_odin_keyword("append")
+    if _, local := lookup_local_type(e, name); local { return false }
+    ensure_emitter_indexes(e)
+    _, declared := e.decl_indices[name]
+    return !declared
 }
 
 // The reader preserves omitted bounds in attached syntax. Only a full
@@ -986,7 +989,7 @@ form_transfers_owned_name :: proc(e: ^Emitter, form: CST_Form, name: string, can
         }
     }
 
-    if ok && form_transfers_owned_args(form) {
+    if ok && form_is_native_append(e, form) {
         for item in form.items[2:] {
             if item.kind == .Symbol && map_name(item.text) == name {
                 return true

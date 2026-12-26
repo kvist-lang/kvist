@@ -83,6 +83,25 @@ multiple forms with `forms`:
 `concat` also returns a sequence of forms by concatenating evaluated form
 sequences.
 
+### Constructing a collection call
+
+With experimental extensions enabled, a macro may assemble the operation
+name as well as its arguments. This example deliberately builds `reduce`
+from two pieces to exercise lookup after expansion.
+
+```clojure
+(defmacro sum-items [xs]
+  (list (symbol (str "red" "uce")) '+ 0 xs))
+
+(sum-items ([]int [2 4 6]))  ; => 12
+```
+
+The generated call uses the caller's bindings. A local definition or an
+explicit referral can take precedence over the automatic core name.
+The compiler can discover a new dependency during expansion and repeat
+resolution once. Prefer a template with the name spelled out when it is
+known in advance. That also lets readers see which operations it uses.
+
 ## Form Inspection
 
 The macro evaluator provides predicates for source shapes:

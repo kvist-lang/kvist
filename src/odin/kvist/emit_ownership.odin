@@ -15,6 +15,33 @@ binding_value_is_let :: proc(binding: Binding) -> bool {
         binding.value.items[0].text == "let"
 }
 
+// Lower a Data-valued initializer as a real lexical scope. This keeps
+// mutation and early exits in the enclosing procedure. The final binding
+// borrows or takes ownership in the usual way before transferring its
+// reference out, even when the body returns a local from an outer scope.
+emit_data_let_initializer :: proc(e: ^Emitter, binding: Binding, returns: Return_Spec) -> (Compile_Error, bool) {
+    form := binding.value
+    if len(form.items) < 3 {
+        return Compile_Error{message = "let expects bindings and body", span = form.span}, false
+    }
+    mark_data_type(e)
+    dest := thread_temp_name(e)
+    temp := thread_temp_name(e)
+    emit_line_mapped(e, fmt.tprintf("%s: Data", dest), form.span)
+    push_local_type_scope(e)
+    defer pop_local_type_scope(e)
+    bind_local_type(e, dest, "Data", mutable = true)
+    tail := form.items[len(form.items)-1]
+    span := tail.span
+    local := make_vector_form({make_symbol_form(fmt.tprintf("%s:", temp), span), make_symbol_form("Data", span), tail}, span)
+    transfer := make_list_form({make_symbol_form("set!", span), make_symbol_form(dest, span), make_symbol_form(temp, span)}, span)
+    block := make_list_form(form.items[:], form.span)
+    block.items[len(block.items)-1] = make_list_form({make_symbol_form("let", span), local, transfer}, span)
+    if err, ok := emit_stmt(e, block, false, returns); !ok { return err, false }
+    emit_binding_assignment(e, binding, dest)
+    return {}, true
+}
+
 emit_let_value_binding_assignment :: proc(e: ^Emitter, binding: Binding) -> (Compile_Error, bool) {
     let_form := binding.value
     if len(let_form.items) < 3 {

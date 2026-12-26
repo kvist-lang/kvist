@@ -87,3 +87,22 @@
     (t.is (= 3 (count out)))
     (t.is (= 2 (value out[1])))
     (for [row out] (data.release row))))
+
+(defn selected-rows [xs: []int] -> [dynamic]Data
+  (->> xs (map wrap) (filter positive?)))
+
+(t.deftest filtered-rows-outlive-the-source
+  (let [rows (selected-rows ([]int [0 1 -2 3]))]
+    (t.is (= 2 (count rows)))
+    (t.is (= 1 (value rows[0])))
+    (t.is (= 3 (value rows[1])))))
+
+(defn same [x: Data] -> Data x)
+(defn remapped-rows [xs: []int] -> [dynamic]Data
+  (->> xs (map wrap) (map same)))
+
+(t.deftest remapped-rows-outlive-the-source
+  (let [rows (remapped-rows ([]int [0 1 -2 3]))]
+    (t.is (= 4 (count rows)))
+    (t.is (= 1 (value rows[1])))
+    (t.is (= 3 (value rows[3])))))

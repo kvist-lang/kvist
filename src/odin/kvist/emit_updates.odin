@@ -68,7 +68,7 @@ split_field_path_text :: proc(text: string) -> (fields: [dynamic]string, ok: boo
             if i == start {
                 return fields, false
             }
-            append(&fields, map_name(text[start:i]))
+            append(&fields, map_name(text[start:i], field = true))
             start = i + 1
         }
     }

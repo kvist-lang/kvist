@@ -13,6 +13,12 @@ takes precedence over an automatic core name. Use `(import core "kvist:core")`
 and a qualified call such as `(core.count xs)` to select the core helper
 when another package provides the same name.
 
+This also works for native array mutation in both compiler modes. With
+`(import "kvist:data" :refer [append])`, the bare name builds a new Data
+value. Use `(core.append (addr buffer) 1 2)` to append both integers to
+a native dynamic array. The native operation keeps its usual ownership
+transfer rules even when a local function is also named `append`.
+
 Run `kvist root` to print the active package root. Resolution uses `KVIST_ROOT`
 when set; otherwise it uses the installed `bin/kvist` layout or `src/kvist`
 beside a source-built compiler. It never searches the current directory or an
@@ -70,6 +76,22 @@ array for native inputs or a Data vector for sequential Data. A one-argument
 `map` in a transform runs inside its consumer. See the
 [runnable example](../experiments/static-extensions/stdlib/example/main.kvist).
 
+A native array of built-in `Data` holds a reference to each item. Filtering
+it retains selected items. A function can return the result after a
+temporary input has been released.
+
+```clojure
+(defn wrap [x: int] -> Data [x])
+(defn positive? [row: Data] -> bool (> (data.int (nth row 0)) 0))
+
+(defn selected-rows [xs: []int] -> [dynamic]Data
+  (->> xs (map wrap) (filter positive?)))
+```
+
+Here `data` is an alias for `kvist:data`. The [memory-tracked tests](../experiments/static-extensions/stdlib/implicit/managed/main.kvist)
+read the rows after the function returns. A string view into an item
+still needs its owner. Copy the string if it must outlive the item.
+
 ### Choosing an operation
 
 | Expression | Contract |
@@ -98,7 +120,12 @@ Use `extend-type` from `kvist:protocols` to register a type with Counted,
 Indexed or Reducible. An existing iterator can supply Reducible through
 `coll.reducible-from`. Declare an adapter in the application package or
 import its package directly. Transitive imports do not activate adapters.
-The compiler selects the target statically.
+The compiler selects the target statically. In the
+[conveyor application](../experiments/static-extensions/dispatch/README.md)
+the entry package imports both `plan` and `belt`. Importing only `plan`
+leaves the compiler without a reduction for `Belt`. If it can identify
+the indirect registration, the diagnostic points to the file that
+provides the adapter.
 
 ## Odin Packages
 

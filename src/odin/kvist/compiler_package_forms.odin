@@ -21,6 +21,7 @@ Alias_Prefix :: struct {
 }
 
 Loaded_Forms :: struct {
+    eval_aliases: []Alias_Prefix,
     has_package: bool,
     canonical_prefix: string,
     package_decl: CST_Top_Form,

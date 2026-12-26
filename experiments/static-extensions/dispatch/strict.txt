@@ -1,0 +1,1 @@
+{:route "West" :capacity 12 :cursor 5 :parcels [{:id 101 :kg 5 :status :ready} {:id 102 :kg 3 :status :ready :note "fragile"} {:id 103 :kg 2 :status :sent} {:id 104 :kg 9 :status :sent} {:id 105 :kg 2 :status :hold} {:id 106 :kg 7 :status :ready}] :last-load {:loaded [104] :deferred [106 101 102] :kg 9}}

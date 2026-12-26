@@ -1129,14 +1129,25 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "return Data{kind = .Tagged, node = node}")
     e.indent -= 1
     emit_line(e, "}")
-    emit_line(e, "kvist_data_make_items :: proc(kind: Data_Kind, values: []Data, allocator: kvist_runtime.Allocator = context.allocator) -> Data {")
+    // Lists, vectors and pre-deduplicated sets only need to retain the
+    // children. Keep structural equality and map hashing on the set path.
+    emit_line(e, "kvist_data_make_items_copy :: proc(kind: Data_Kind, values: []Data, allocator: kvist_runtime.Allocator = context.allocator) -> Data {")
     e.indent += 1
     emit_line(e, "assert(kind == .List || kind == .Vector || kind == .Set)")
     emit_line(e, "node := kvist_data_new_node(allocator)")
     emit_line(e, "node.items = make([dynamic]Data, 0, len(values), allocator)")
+    emit_line(e, "for value in values { append(&node.items, kvist_data_retain(value)) }")
+    emit_line(e, "return Data{kind = kind, payload = {items = node.items[:]}, node = node}")
+    e.indent -= 1
+    emit_line(e, "}")
+    emit_line(e, "kvist_data_make_items :: proc(kind: Data_Kind, values: []Data, allocator: kvist_runtime.Allocator = context.allocator) -> Data {")
+    e.indent += 1
+    emit_line(e, "if kind != .Set { return kvist_data_make_items_copy(kind, values, allocator) }")
+    emit_line(e, "node := kvist_data_new_node(allocator)")
+    emit_line(e, "node.items = make([dynamic]Data, 0, len(values), allocator)")
     emit_line(e, "for value in values {")
     e.indent += 1
-    emit_line(e, "if kind == .Set { found := false; for item in node.items { if kvist_data_equal(item, value) { found = true; break } }; if found { continue } }")
+    emit_line(e, "if kvist_data_slice_contains(node.items[:], value) { continue }")
     emit_line(e, "append(&node.items, kvist_data_retain(value))")
     e.indent -= 1
     emit_line(e, "}")
@@ -1154,10 +1165,7 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "}")
     emit_line(e, "kvist_data_make_unique_set :: proc(values: []Data, allocator: kvist_runtime.Allocator = context.allocator) -> Data {")
     e.indent += 1
-    emit_line(e, "node := kvist_data_new_node(allocator)")
-    emit_line(e, "node.items = make([dynamic]Data, 0, len(values), allocator)")
-    emit_line(e, "for value in values { append(&node.items, kvist_data_retain(value)) }")
-    emit_line(e, "return Data{kind = .Set, payload = {items = node.items[:]}, node = node}")
+    emit_line(e, "return kvist_data_make_items_copy(.Set, values, allocator)")
     e.indent -= 1
     emit_line(e, "}")
     emit_line(e, "kvist_data_make_items_spliced :: proc(kind: Data_Kind, pieces: []Data_Piece, allocator: kvist_runtime.Allocator = context.allocator) -> Data {")
@@ -1173,7 +1181,7 @@ emit_data_type_helper :: proc(e: ^Emitter) {
     emit_line(e, "if piece.splice { values = piece.value.payload.items }")
     emit_line(e, "for value in values {")
     e.indent += 1
-    emit_line(e, "if kind == .Set { found := false; for item in node.items { if kvist_data_equal(item, value) { found = true; break } }; if found { continue } }")
+    emit_line(e, "if kind == .Set && kvist_data_slice_contains(node.items[:], value) { continue }")
     emit_line(e, "append(&node.items, kvist_data_retain(value))")
     e.indent -= 1
     emit_line(e, "}")
@@ -1672,7 +1680,7 @@ emit_core_helper_separator :: proc(e: ^Emitter, emitted: ^bool) {
     emitted^ = true
 }
 
-emit_core_helpers :: proc(e: ^Emitter, features: Emitter_Features) {
+emit_core_helpers :: proc(e: ^Emitter, features: Emitter_Features, data_helpers: ^Data_Helper_Range = nil) {
     if !core_helpers_needed(features) {
         return
     }
@@ -1685,7 +1693,9 @@ emit_core_helpers :: proc(e: ^Emitter, features: Emitter_Features) {
     }
     if features.data_type {
         emit_core_helper_separator(e, &emitted)
+        if data_helpers != nil { data_helpers.start = len(strings.to_string(e.builder)) }
         emit_data_type_helper(e)
+        if data_helpers != nil { data_helpers.end = len(strings.to_string(e.builder)) }
         emit_data_literals(e, features.data_literals[:])
     }
     if features.core_get_or_default {

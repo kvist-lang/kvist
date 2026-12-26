@@ -1,7 +1,6 @@
 (package coll)
 (import intrinsics "base:intrinsics")
-(import arr "kvist:arr")
-(import data "kvist:data")
+(import data "kvist:data/collections")
 
 (defn empty?
   "Return true when the collection reports zero items."
@@ -47,7 +46,7 @@
 (defn collect
   "Map into a new native dynamic array, including for Data inputs."
   [$f: (fn [x: T] -> $U), xs: (Reducible $C $T)] -> [dynamic]U
-  (let [out (arr.empty U (initial-capacity xs))]
+  (let [out (make [dynamic]U 0 (initial-capacity xs))]
     (discard
       (reduce (fn [dst: (ptr (dynamic U)), x: T] -> (ptr (dynamic U))
                 (append dst (f x))
@@ -82,7 +81,7 @@
 (defn- native-distinct [xs: (Reducible $C $T)] -> [dynamic]T
   (let [keys (make (map T bool)) :defer
         seen (addr keys)
-        out (arr.empty T)]
+        out (make [dynamic]T)]
     (discard
       (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
                 (when (not (deref seen)[x])
@@ -114,14 +113,12 @@
         (addr groups) xs))
     groups))
 
-(defn- data-group-by [f: (fn [x: Data] -> Data), xs: Data] -> Data
-  (data.group-by f xs))
-
 ;; Group items by the key returned by f, preserving order within each group.
-(def group-by (overload native-group-by data-group-by))
+(def group-by (overload native-group-by data.group-by))
 
 (defn- into-array [target: [dynamic]T, xs: (Reducible $C $T)] -> [dynamic]T
-  (let [out (arr.into [dynamic]T target)]
+  (let [out (make [dynamic]T 0 (len target))]
+    (for [x target] (append (addr out) x))
     (discard
       (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
                 (append dst x)
@@ -138,13 +135,8 @@
     `(into-impl ~target ~source)
     `(~(symbol "into") ~target ~source ~@more)))
 
-;; The native paths share the reduction protocol. The Data paths retain
-;; the result representation and validation of the existing Data API.
-(defn- data-map [f: (fn [x: Data] -> Data), xs: Data] -> Data
-  (data.map f xs))
-
 ;; Apply f to each item in order. Return a new native dynamic array or a Data vector.
-(def map (overload collect data-map))
+(def map (overload collect data.map))
 
 ;; A filtered result may outlive its input. Keep a reference to each
 ;; selected Data node. Ordinary values follow native copy semantics.
@@ -154,7 +146,7 @@
 (def- append-copy! (overload data.append-retained! append-native!))
 
 (defn- native-filter [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> [dynamic]T
-  (let [out (arr.empty T (initial-capacity xs))]
+  (let [out (make [dynamic]T 0 (initial-capacity xs))]
     (discard
       (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
                 (when (pred x) (append-copy! dst x))
@@ -162,14 +154,11 @@
         (addr out) xs))
     out))
 
-(defn- data-filter [pred: (fn [x: Data] -> bool), xs: Data] -> Data
-  (data.filter pred xs))
-
 ;; Keep items that satisfy pred, in input order. Return a new dynamic array or a Data vector.
-(def filter (overload native-filter data-filter))
+(def filter (overload native-filter data.filter))
 
 (defn- native-indexed [$f: (fn [i: int, x: T] -> $U), xs: (Reducible $C $T)] -> [dynamic]U
-  (let [out (arr.empty U (initial-capacity xs))]
+  (let [out (make [dynamic]U 0 (initial-capacity xs))]
     (discard
       (reduce (fn [dst: (ptr (dynamic U)), x: T] -> (ptr (dynamic U))
                 (append dst (f (len (deref dst)) x))
@@ -177,8 +166,5 @@
         (addr out) xs))
     out))
 
-(defn- data-indexed [f: (fn [i: int, x: Data] -> Data), xs: Data] -> Data
-  (data.map-indexed f xs))
-
 ;; Apply f to the zero-based index and value of each item in order.
-(def map-indexed (overload native-indexed data-indexed))
+(def map-indexed (overload native-indexed data.map-indexed))

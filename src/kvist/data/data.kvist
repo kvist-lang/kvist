@@ -1,6 +1,8 @@
 (package data)
+(import "kvist:data/collections" :as ops
+  :refer [freeze-items! freeze-map! append-pair-retained!
+          data-index sequential? retained-array-contains?])
 (import core "kvist:core")
-(import arr "kvist:arr")
 (import fmt "core:fmt")
 
 (defstruct Decode-Error
@@ -133,7 +135,7 @@
 (defn from-int
   "Construct integer Data."
   [value: i64] -> Data #force_inline
-  (odin-call "kvist_data_make_int" value))
+  (ops.from-int value))
 
 (defn from-float
   "Construct floating-point Data."
@@ -163,7 +165,7 @@
 (defn vector-from-array
   "Construct vector Data from a native array, retaining each element."
   [values: []Data] -> Data #force_inline
-  (odin-call "kvist_data_make_items" .Vector values))
+  (ops.vector-from-array values))
 
 (defn set-from-array
   "Construct set Data from a native array, retaining each distinct element."

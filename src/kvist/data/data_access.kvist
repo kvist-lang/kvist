@@ -158,7 +158,7 @@
 (defn nil?
   "Return true when `value` is nil Data."
   [value: Data] -> bool #force_inline
-  (odin-call "kvist_data_nil_p" value))
+  (ops.nil? value))
 
 (defn bool?
   "Return true when `value` contains a boolean."
@@ -193,31 +193,27 @@
 (defn list?
   "Return true when `value` contains a list."
   [value: Data] -> bool #force_inline
-  (odin-call "kvist_data_list_p" value))
+  (ops.list? value))
 
 (defn vector?
   "Return true when `value` contains a vector."
   [value: Data] -> bool #force_inline
-  (odin-call "kvist_data_vector_p" value))
+  (ops.vector? value))
 
 (defn map?
   "Return true when `value` contains a map."
   [value: Data] -> bool #force_inline
-  (odin-call "kvist_data_map_p" value))
+  (ops.map? value))
 
 (defn set?
   "Return true when `value` contains a set."
   [value: Data] -> bool #force_inline
-  (odin-call "kvist_data_set_p" value))
+  (ops.set? value))
 
 (defn tagged?
   "Return true when `value` is a tagged element."
   [value: Data] -> bool #force_inline
   (odin-call "kvist_data_tagged_p" value))
-
-(defn- sequential?
-  [value: Data] -> bool #force_inline
-  (or (nil? value) (list? value) (vector? value) (set? value)))
 
 (defn- path?
   [value: Data] -> bool #force_inline
@@ -233,19 +229,19 @@
   Maps count key/value entries; lists, vectors, and sets count items; strings
   count bytes, matching ordinary `count` behavior for Data."
   [value: Data] -> int #force_inline
-  (odin-call "kvist_data_count" value))
+  (ops.count value))
 
 (defn key-at
   "Return the key at `index` in map Data.
 
   Map traversal order is the literal/runtime backing order."
   [value: Data, index: int] -> Data #force_inline
-  (odin-call "kvist_data_key_at" value index))
+  (ops.key-at value index))
 
 (defn value-at
   "Return the value at `index` in map Data."
   [value: Data, index: int] -> Data #force_inline
-  (odin-call "kvist_data_value_at" value index))
+  (ops.value-at value index))
 
 (defn nth
   "Return the value at `index` in list or vector Data.
@@ -257,7 +253,7 @@
 (defn item-at
   "Return the item at `index` in list, vector, or set backing order."
   [value: Data, index: int] -> Data #force_inline
-  (odin-call "kvist_data_item_at" value index))
+  (ops.item-at value index))
 
 (defn- get-in-at
   [value: Data, path: Data, index: int] -> Data
@@ -316,24 +312,16 @@
   [value: Data] -> Data
   (if (not (map-like? value))
     (panic "data.keys expects map or nil Data"))
-  (let [out (arr.empty Data (core.count value))]
-    (for [index (arr.range 0 (core.count value))]
-      (arr.push! out (key-at value index)))
-    (let [result (vector-from-array out[:])]
-      (delete-owned-array! out)
-      result)))
+  (let [out (keys-owned-array value) :defer-with delete-owned-array!]
+    (freeze-items! .Vector (addr out))))
 
 (defn vals
   "Return map values as owned vector Data in backing-entry order."
   [value: Data] -> Data
   (if (not (map-like? value))
     (panic "data.vals expects map or nil Data"))
-  (let [out (arr.empty Data (core.count value))]
-    (for [index (arr.range 0 (core.count value))]
-      (arr.push! out (value-at value index)))
-    (let [result (vector-from-array out[:])]
-      (delete-owned-array! out)
-      result)))
+  (let [out (vals-owned-array value) :defer-with delete-owned-array!]
+    (freeze-items! .Vector (addr out))))
 
 (defn to-owned-array
   "Copy sequential Data into a native array that owns every element reference.
@@ -342,8 +330,8 @@
   [value: Data] -> [dynamic]Data
   (if (not (sequential? value))
     (panic "data.to-owned-array expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count value))]
-    (for [index (arr.range 0 (core.count value))]
+  (let [out (make [dynamic]Data 0 (core.count value))]
+    (dotimes [index (core.count value)]
       (append-retained! (addr out) (item-at value index)))
     out))
 
@@ -352,8 +340,8 @@
   [value: Data] -> [dynamic]Data
   (if (not (map-like? value))
     (panic "data.keys-owned-array expects map or nil Data"))
-  (let [out (arr.empty Data (core.count value))]
-    (for [index (arr.range 0 (core.count value))]
+  (let [out (make [dynamic]Data 0 (core.count value))]
+    (dotimes [index (core.count value)]
       (append-retained! (addr out) (key-at value index)))
     out))
 
@@ -362,8 +350,8 @@
   [value: Data] -> [dynamic]Data
   (if (not (map-like? value))
     (panic "data.vals-owned-array expects map or nil Data"))
-  (let [out (arr.empty Data (core.count value))]
-    (for [index (arr.range 0 (core.count value))]
+  (let [out (make [dynamic]Data 0 (core.count value))]
+    (dotimes [index (core.count value)]
       (append-retained! (addr out) (value-at value index)))
     out))
 
@@ -372,45 +360,33 @@
   [value: Data] -> Data
   (if (not (sequential? value))
     (panic "data.vec expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count value))]
-    (for [index (arr.range 0 (core.count value))]
-      (arr.push! out (item-at value index)))
-    (let [result (vector-from-array out[:])]
-      (delete-owned-array! out)
-      result)))
+  (let [out (to-owned-array value) :defer-with delete-owned-array!]
+    (freeze-items! .Vector (addr out))))
 
 (defn list
   "Convert nil, list, vector, or set Data to owned list Data."
   [value: Data] -> Data
   (if (not (sequential? value))
     (panic "data.list expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count value))]
-    (for [index (arr.range 0 (core.count value))]
-      (arr.push! out (item-at value index)))
-    (let [result (list-from-array out[:])]
-      (delete-owned-array! out)
-      result)))
+  (let [out (to-owned-array value) :defer-with delete-owned-array!]
+    (freeze-items! .List (addr out))))
 
 (defn set
   "Convert nil, list, vector, or set Data to owned set Data."
   [value: Data] -> Data
   (if (not (sequential? value))
     (panic "data.set expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count value))]
-    (for [index (arr.range 0 (core.count value))]
-      (arr.push! out (item-at value index)))
-    (let [result (set-from-array out[:])]
-      (delete-owned-array! out)
-      result)))
+  (let [out (to-owned-array value) :defer-with delete-owned-array!]
+    (set-from-array out[:])))
 
 (defn entries
   "Return map entries as owned `[key value]` vectors in an owned vector."
   [value: Data] -> Data
   (if (not (map-like? value))
     (panic "data.entries expects map or nil Data"))
-  (let [out (arr.empty Data (core.count value))]
+  (let [out (make [dynamic]Data 0 (core.count value))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count value))]
+    (dotimes [index (core.count value)]
       (let [entry: Data [(key-at value index) (value-at value index)]]
         (append-retained! (addr out) entry)))
     (freeze-items! .Vector (addr out))))

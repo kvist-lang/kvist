@@ -10,6 +10,7 @@ emit_selected_decls_with_source_map :: proc(
     suppress_shared_helpers := false,
     aggregate_features: ^Emitter_Features = nil,
     initial_features: ^Emitter_Features = nil,
+    data_helper_sources: []IR_Package_Group = nil,
     data_literal_prefix := "",
     analysis_prepared := false,
     profile: ^Compile_Profile = nil,
@@ -140,15 +141,16 @@ emit_selected_decls_with_source_map :: proc(
             }
         }
     }
+    data_helpers: Data_Helper_Range
     if suppress_shared_helpers && parallel_helpers_needed(features) {
         emit_raw_newline(&e)
         emitted := false
         emit_parallel_helpers(&e, features, &emitted)
     } else if !suppress_shared_helpers {
         emit_data_decode_aliases(&e, features)
-        emit_core_helpers(&e, features)
+        emit_core_helpers(&e, features, &data_helpers)
     }
-    output := strings.clone(strings.to_string(e.builder))
+    output := select_shared_data_helpers(strings.to_string(e.builder), data_helpers, data_helper_sources)
     late_imports: [dynamic]string
     if output_needs_core_slice_import(output, features) &&
        !output_has_import_line(output, "import kvist_slice \"core:slice\"") {

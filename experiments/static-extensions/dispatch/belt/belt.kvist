@@ -1,0 +1,34 @@
+(package belt)
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+
+;; The caller owns the slots. A pass starts at the scanner and wraps once.
+;; Keep the physical slot number so a decision can update the original row.
+(defstruct Parcel [slot: int, id: int, kg: int, ready: bool])
+(defstruct Belt [slots: []Parcel, start: int])
+
+(defn size [belt: Belt] -> int (count belt.slots))
+
+(defn at [belt: Belt, index: int] -> Parcel
+  (when (or (< index 0) (>= index (size belt)))
+    (panic "conveyor index out of bounds"))
+  belt.slots[(% (+ belt.start index) (size belt))])
+
+(extend-type Belt
+  coll.Counted (count size)
+  coll.Indexed (nth at))
+
+(defstruct Cursor [belt: Belt, offset: int])
+
+(defn pull [cursor: ^Cursor] -> [parcel: Parcel, ok: bool]
+  (when (>= cursor.offset (size cursor.belt))
+    (return (zero Parcel) false))
+  (let [item (at cursor.belt cursor.offset)]
+    (inc! cursor.offset)
+    (return item true)))
+
+(defiter items [belt: Belt] -> Cursor :yield Parcel
+  :next pull
+  (Cursor belt 0))
+
+(coll.reducible-from items)

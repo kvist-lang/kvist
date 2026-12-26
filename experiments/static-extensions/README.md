@@ -5,7 +5,10 @@ and [M6 mapping](../../docs/implementation-plan.md#m6--validate-generic-collecti
 
 Start with the [standard library example](#standard-library-trial) to run
 the current implementation, or read the [protocol syntax](#protocol-syntax)
-to implement an adapter.
+to implement an adapter. The [conveyor application](dispatch/README.md)
+uses the same loading algorithm on a custom collection and a native slice.
+The [application measurements](core-discovery.md#applications-with-adapters)
+compare builds and edits for Dispatch and [Ledger](ledger/README.md).
 
 A third package can add a concrete collection to an existing overload.
 The [application](main.kvist) imports [invoicemap](invoicemap/adapter.kvist)

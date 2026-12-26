@@ -99,7 +99,7 @@ lifetimes_write_proc :: proc(
         return
     }
 
-    display_name, display_allocated := strings.replace_all(name, "_", "-")
+    display_name, display_allocated := strings.replace_all(unescape_odin_keyword(name), "_", "-")
     if display_allocated {
         defer delete(display_name)
     }
@@ -167,13 +167,13 @@ lifetimes_write_proc :: proc(
             fmt.sbprintf(
                 builder,
                 "  %s: consumed; the body explicitly deletes it or transfers it through an owned result\n",
-                param.name,
+                unescape_odin_keyword(param.name),
             )
         } else {
             fmt.sbprintf(
                 builder,
                 "  %s: borrowed; no consuming path was inferred\n",
-                param.name,
+                unescape_odin_keyword(param.name),
             )
         }
     }

@@ -1,0 +1,275 @@
+(package collections)
+(import core "kvist:core")
+
+;; Shared implementation for kvist:data and kvist:coll. This package
+;; needs only primitive access, ownership and collection operations.
+;; Import kvist:data for the public API, including decoding and validation.
+
+(defn count
+  [value: Data] -> int #force_inline
+  (odin-call "kvist_data_count" value))
+
+(defn key-at
+  [value: Data, index: int] -> Data #force_inline
+  (odin-call "kvist_data_key_at" value index))
+
+(defn value-at
+  [value: Data, index: int] -> Data #force_inline
+  (odin-call "kvist_data_value_at" value index))
+
+(defn item-at
+  [value: Data, index: int] -> Data #force_inline
+  (odin-call "kvist_data_item_at" value index))
+
+(defn retain
+  [value: Data] -> Data #force_inline
+  (odin-call "kvist_data_retain" value))
+
+(defn append-retained!
+  [values: ^[dynamic]Data, value: Data] #force_inline
+  (odin-call "kvist_data_append_retained" values value))
+
+(defn release
+  [value: Data] #force_inline
+  (odin-call "kvist_data_release" value))
+
+(defn delete-owned-array!
+  [values: [dynamic]Data]
+  (for [value values]
+    (release value))
+  (delete values))
+
+(defn from-int
+  [value: i64] -> Data #force_inline
+  (odin-call "kvist_data_make_int" value))
+
+(defn vector-from-array
+  [values: []Data] -> Data #force_inline
+  (odin-call "kvist_data_make_items" .Vector values))
+
+(defn nil?
+  [value: Data] -> bool #force_inline
+  (odin-call "kvist_data_nil_p" value))
+
+(defn list?
+  [value: Data] -> bool #force_inline
+  (odin-call "kvist_data_list_p" value))
+
+(defn vector?
+  [value: Data] -> bool #force_inline
+  (odin-call "kvist_data_vector_p" value))
+
+(defn map?
+  [value: Data] -> bool #force_inline
+  (odin-call "kvist_data_map_p" value))
+
+(defn set?
+  [value: Data] -> bool #force_inline
+  (odin-call "kvist_data_set_p" value))
+
+(defn freeze-items!
+  "Transfer a retained native item buffer into one immutable Data node."
+  [kind: Data-Kind, values: ^[dynamic]Data] -> Data #force_inline
+  (odin-call "kvist_data_freeze_items" kind values))
+
+(defn freeze-map!
+  "Transfer retained alternating key/value Data into one immutable map node."
+  [values: ^[dynamic]Data] -> Data #force_inline
+  (odin-call "kvist_data_freeze_map" values))
+
+(defn append-pair-retained!
+  [values: ^[dynamic]Data, key: Data, value: Data]
+  (append-retained! values key)
+  (append-retained! values value))
+
+(defn data-index
+  [values: []Data, value: Data] -> i64
+  (for [existing index values]
+    (if (odin-call "kvist_data_equal" existing value)
+      (return (i64 index))))
+  (i64 -1))
+
+(defn sequential?
+  [value: Data] -> bool #force_inline
+  (or (nil? value) (list? value) (vector? value) (set? value)))
+
+(defn retained-array-contains?
+  [values: []Data, value: Data] -> bool
+  (for [existing values]
+    (if (= existing value)
+      (return true)))
+  false)
+
+(defn group-by
+  [f: (fn [item: Data] -> Data), collection: Data] -> Data
+  (if (not (sequential? collection))
+    (panic "data.group-by expects nil, list, vector, or set Data"))
+  (let [group-keys (make [dynamic]Data 0 (core.count collection))
+        counts (make [dynamic]i64 0 (core.count collection))
+        item-groups (make [dynamic]i64 0 (core.count collection))]
+    (defer
+      (for [key group-keys]
+        (release key))
+      (delete group-keys)
+      (delete counts)
+      (delete item-groups))
+    (dotimes [index (core.count collection)]
+      (let [key (f (item-at collection index))
+            group-index (data-index group-keys[:] key)]
+        (if (= group-index -1)
+          (do
+            (set! group-index (i64 (core.count group-keys)))
+            (append-retained! (addr group-keys) key)
+            (append (addr counts) 1))
+          (set! counts[group-index] (+ counts[group-index] 1)))
+        (append (addr item-groups) group-index)))
+    (let [starts (make [dynamic]i64 0 (core.count counts))
+          positions (make [dynamic]i64 0 (core.count counts))
+          next-start (i64 0)]
+      (defer
+        (delete starts)
+        (delete positions))
+      (for [group-count counts]
+        (append (addr starts) next-start)
+        (append (addr positions) 0)
+        (set! next-start (+ next-start group-count)))
+      (let [flat (make [dynamic]Data 0 (core.count collection))]
+        (defer
+          (for [item flat]
+            (release item))
+          (delete flat))
+        (resize (addr flat) (core.count collection))
+        (dotimes [index (core.count collection)]
+          (let [group-index item-groups[index]
+                target (+ starts[group-index] positions[group-index])]
+            (set! flat[target] (retain (item-at collection index)))
+            (set! positions[group-index] (+ positions[group-index] 1))))
+        (let [out (make [dynamic]Data 0 (* 2 (core.count group-keys)))]
+          (defer (delete-owned-array! out))
+          (dotimes [group-index (core.count group-keys)]
+            (let [start starts[group-index]
+                  end (+ start counts[group-index])
+                  group (vector-from-array (core.slice flat start end))]
+              (append-pair-retained!
+               (addr out) group-keys[group-index] group)))
+          (freeze-map! (addr out)))))))
+
+(defn map
+  [f: (fn [item: Data] -> Data), collection: Data] -> Data
+  (if (not (sequential? collection))
+    (panic "data.map expects nil, list, vector, or set Data"))
+  (let [out (make [dynamic]Data 0 (core.count collection))]
+    (defer (delete-owned-array! out))
+    (dotimes [index (core.count collection)]
+      (let [mapped (f (item-at collection index))]
+        (append-retained! (addr out) mapped)))
+    (freeze-items! .Vector (addr out))))
+
+(defn map-indexed
+  [f: (fn [index: int, item: Data] -> Data), collection: Data] -> Data
+  (if (not (sequential? collection))
+    (panic "data.map-indexed expects nil, list, vector, or set Data"))
+  (let [out (make [dynamic]Data 0 (core.count collection))]
+    (defer (delete-owned-array! out))
+    (dotimes [index (core.count collection)]
+      (let [mapped (f index (item-at collection index))]
+        (append-retained! (addr out) mapped)))
+    (freeze-items! .Vector (addr out))))
+
+(defn filter
+  [pred: (fn [item: Data] -> bool), collection: Data] -> Data
+  (if (not (sequential? collection))
+    (panic "data.filter expects nil, list, vector, or set Data"))
+  (let [out (make [dynamic]Data 0 (core.count collection))]
+    (defer (delete-owned-array! out))
+    (dotimes [index (core.count collection)]
+      (let [item (item-at collection index)]
+        (if (pred item)
+          (append-retained! (addr out) item))))
+    (freeze-items! .Vector (addr out))))
+
+(defn frequencies
+  [collection: Data] -> Data
+  (if (not (sequential? collection))
+    (panic "data.frequencies expects nil, list, vector, or set Data"))
+  (let [frequency-keys (make [dynamic]Data 0 (core.count collection))
+        counts (make [dynamic]i64 0 (core.count collection))]
+    (defer
+      (for [key frequency-keys]
+        (release key))
+      (delete frequency-keys)
+      (delete counts))
+    (dotimes [index (core.count collection)]
+      (let [item (item-at collection index)
+            found (data-index frequency-keys[:] item)]
+        (if (= found -1)
+          (do
+            (append-retained! (addr frequency-keys) item)
+            (append (addr counts) 1))
+          (set! counts[found] (+ counts[found] 1)))))
+    (let [out (make [dynamic]Data 0 (* 2 (core.count frequency-keys)))]
+      (defer (delete-owned-array! out))
+      (dotimes [index (core.count frequency-keys)]
+        (let [count-value (from-int (i64 counts[index]))]
+          (append-pair-retained!
+           (addr out) frequency-keys[index] count-value)))
+      (freeze-map! (addr out)))))
+
+(defn into
+  [target: Data, source: Data] -> Data
+  (if (not (sequential? source))
+    (panic "data.into expects sequential source Data"))
+  (if (map? target)
+    (let [out (make [dynamic]Data 0 (* 2 (+ (core.count target) (core.count source))))]
+      (defer
+        (for [item out]
+          (release item))
+        (delete out))
+      (dotimes [index (core.count target)]
+        (append-pair-retained!
+         (addr out) (key-at target index) (value-at target index)))
+      (dotimes [index (core.count source)]
+        (let [entry (item-at source index)]
+          (if (not (and (or (list? entry) (vector? entry))
+                        (= (core.count entry) 2)))
+            (panic "data.into map target expects two-item entry Data"))
+          (append-pair-retained!
+           (addr out) (item-at entry 0) (item-at entry 1))))
+      (return (freeze-map! (addr out)))))
+  (if (not (or (list? target) (vector? target) (set? target)))
+    (panic "data.into target expects list, vector, set, or map Data"))
+  (let [out (make [dynamic]Data 0 (+ (core.count target) (core.count source)))]
+    (defer (delete-owned-array! out))
+    (if (list? target)
+      (do
+        (let [index (- (core.count source) 1)]
+          (while (>= index 0)
+            (append-retained! (addr out) (item-at source index))
+            (set! index (- index 1))))
+        (dotimes [index (core.count target)]
+          (append-retained! (addr out) (item-at target index))))
+      (do
+        (dotimes [index (core.count target)]
+          (append-retained! (addr out) (item-at target index)))
+        (dotimes [index (core.count source)]
+          (let [item (item-at source index)]
+            (if (or (not (set? target))
+                    (not (retained-array-contains? out[:] item)))
+              (append-retained! (addr out) item))))))
+    (if (list? target)
+      (freeze-items! .List (addr out))
+      (if (set? target)
+        (freeze-items! .Set (addr out))
+        (freeze-items! .Vector (addr out))))))
+
+(defn distinct
+  [collection: Data] -> Data
+  (if (not (sequential? collection))
+    (panic "data.distinct expects nil, list, vector, or set Data"))
+  (let [out (make [dynamic]Data 0 (core.count collection))]
+    (defer (delete-owned-array! out))
+    (dotimes [index (core.count collection)]
+      (let [item (item-at collection index)]
+        (if (not (retained-array-contains? out[:] item))
+          (append-retained! (addr out) item))))
+    (freeze-items! .Vector (addr out))))

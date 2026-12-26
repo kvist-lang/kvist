@@ -34,7 +34,7 @@ emit_brace_pair_texts :: proc(e: ^Emitter, form: CST_Form, keyword_fields := tru
         #partial switch key.kind {
         case .Keyword:
             if keyword_fields {
-                field_name, ok_field := brace_key_name(key)
+                field_name, ok_field := brace_key_name(key, field = true)
                 if !ok_field {
                     return pairs, Compile_Error{message = "aggregate field keys must be unqualified keywords such as :name", span = key.span}, false
                 }
@@ -483,7 +483,7 @@ emit_struct_named_literal :: proc(e: ^Emitter, struct_decl: ^Struct_Decl, named_
         }
         key := named_args[i]
         value := named_args[i+1]
-        field_name, ok_key := brace_key_name(key)
+        field_name, ok_key := brace_key_name(key, field = true)
         if !ok_key {
             return "", Compile_Error{message = "named struct construction uses alternating keyword/value pairs such as :name value", span = key.span}, false
         }
@@ -570,7 +570,7 @@ emit_imported_struct_named_literal :: proc(e: ^Emitter, type_text: string, field
         }
         key := named_args[i]
         value := named_args[i+1]
-        field_name, ok_key := brace_key_name(key)
+        field_name, ok_key := brace_key_name(key, field = true)
         if !ok_key {
             return "", Compile_Error{message = "named struct construction uses alternating keyword/value pairs such as :name value", span = key.span}, false
         }
@@ -786,6 +786,18 @@ call_arg_expected_type :: proc(e: ^Emitter, call: CST_Form, item_index: int) -> 
        item_index >= len(call.items) {
         return "", false
     }
+    // Equality uses the other operand as context. Tell the lifetime
+    // pass as well, so it can scope and release Data literals exactly
+    // like temporaries passed to a borrowing procedure.
+    if len(call.items) == 3 && (call.items[item_index].kind in bit_set[CST_Form_Kind]{.Brace, .Vector, .Set}) {
+        op := call.items[0].text
+        if canonical, _, _, known := resolve_kvist_head(e, op); known { op = canonical }
+        if op == "=" || op == "==" || op == "!=" {
+            if ty, ok := obvious_form_type(e, call.items[3-item_index]); ok && ty == "Data" {
+                return strings.clone(ty), true
+            }
+        }
+    }
     arg_index := item_index-1
     if proc_ty, known := proc_value_call_type(e, call); known {
         if callback_ctx, captured := lookup_callback_context(e, map_name(call.items[0].text)); captured {
@@ -821,7 +833,7 @@ call_arg_expected_type :: proc(e: ^Emitter, call: CST_Form, item_index: int) -> 
         args := call.items[1:]
         if struct_args_use_named_fields(args) {
             if arg_index%2 == 1 {
-                field_name, ok_key := brace_key_name(args[arg_index-1])
+                field_name, ok_key := brace_key_name(args[arg_index-1], field = true)
                 if ok_key {
                     if field, ok_field := find_struct_field(struct_decl, field_name); ok_field {
                         return strings.clone(field.ty), true
@@ -1826,7 +1838,8 @@ emit_runtime_data_quasiquote_value :: proc(e: ^Emitter, form: CST_Form, root: bo
         return emit_call_text("kvist_data_make_items_spliced", []string{kind, literal}), true, {}, true
     }
     literal := fmt.tprintf("[]Data{{%s}}", strings.join(values[:], ", ", context.temp_allocator))
-    return emit_call_text("kvist_data_make_items", []string{kind, literal}), true, {}, true
+    constructor := "kvist_data_make_items" if form.kind == .Set else "kvist_data_make_items_copy"
+    return emit_call_text(constructor, []string{kind, literal}), true, {}, true
 }
 
 emit_runtime_data_quasiquote_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
@@ -1917,7 +1930,8 @@ emit_contextual_data_value :: proc(e: ^Emitter, form: CST_Form) -> (text: string
     if form.kind == .Set {
         kind = "Data_Kind.Set"
     }
-    return emit_call_text("kvist_data_make_items", []string{kind, literal}), true, {}, true
+    constructor := "kvist_data_make_items" if form.kind == .Set else "kvist_data_make_items_copy"
+    return emit_call_text(constructor, []string{kind, literal}), true, {}, true
 }
 
 emit_data_lookup_key :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {

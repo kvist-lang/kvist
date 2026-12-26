@@ -955,41 +955,55 @@ unquote_regex_literal :: proc(text: string) -> string {
     return strings.clone(strings.to_string(builder))
 }
 
-// Odin reserves these names as type constructors. A Kvist declaration
-// can still use either name as a function, parameter or local binding.
+// Odin reserves map and distinct as type constructors. Keep user
+// declarations named append separate from generated calls to the builtin.
 // Package prefixes and source-level names keep their original spelling.
 escaped_odin_keyword :: proc(text: string) -> string {
     switch text {
+    case "append":   return "kvist_keyword_append"
     case "map":      return "kvist_keyword_map"
     case "distinct": return "kvist_keyword_distinct"
     }
     return ""
 }
 
-map_name :: proc(text: string) -> string {
+// Diagnostics and editor records should use the Kvist spelling.
+unescape_odin_keyword :: proc(name: string) -> string {
+    prefix :: "kvist_keyword_"
+    if strings.has_prefix(name, prefix) {
+        original := name[len(prefix):]
+        if escaped_odin_keyword(original) == name { return original }
+    }
+    return name
+}
+
+map_name :: proc(text: string, field := false) -> string {
+    // Odin fields can legally be named append, including foreign fields.
+    if field && text == "append" { return strings.clone(text) }
     if escaped := escaped_odin_keyword(text); escaped != "" { return strings.clone(escaped) }
     return map_source_name(text)
 }
 
-map_value_path :: proc(text: string) -> string {
+map_value_path :: proc(text: string, field := false) -> string {
     // Dotted field paths must agree with the declaration, even when the
     // receiver or an intermediate component is a keyword.
     if len(text) > 3 && (strings.has_prefix(text, "map.") || strings.has_prefix(text, "distinct.") ||
-                         strings.contains(text, ".map") || strings.contains(text, ".distinct")) {
+                         strings.contains(text, ".map") || strings.contains(text, ".distinct") ||
+                         strings.has_prefix(text, "append.")) {
         builder := strings.builder_make()
         defer strings.builder_destroy(&builder)
         start := 0
         for i in 0..=len(text) {
             if i < len(text) && text[i] != '.' { continue }
             if start > 0 { strings.write_byte(&builder, '.') }
-            part := map_name(text[start:i])
+            part := map_name(text[start:i], field = field || start > 0)
             strings.write_string(&builder, part)
             delete(part)
             start = i + 1
         }
         return strings.clone(strings.to_string(builder))
     }
-    return map_name(text)
+    return map_name(text, field = field)
 }
 
 map_source_name :: proc(text: string) -> string {

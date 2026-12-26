@@ -477,8 +477,9 @@ It preserves type constructors, package aliases and quoted Data. A
 makes a local `map` in a macro template visible from the next initializer,
 even when an independent reduction loads the whole collection library.
 The [imported macro tests](../experiments/static-extensions/stdlib/implicit/templates/main.kvist)
-cover statically spelled calls in templates. Discovery cannot in general
-predict a name assembled at expansion time.
+cover statically spelled calls in templates. The later
+[application trial](#applications-with-adapters) also covers operations
+whose names only become known during expansion.
 
 The [managed pipeline](../experiments/static-extensions/stdlib/implicit/managed/main.kvist)
 reduces an array of Data values and maps it back to integers. The emitted
@@ -609,6 +610,136 @@ verifier and tooling integration suite also passed, including REPL edits
 and the Emacs integration. The [adapter benchmark](../experiments/static-extensions/core-discovery.md#editing-a-window-adapter)
 checks the result of reversing the indexing order without changing the
 client or any public signature.
+
+### Linking native collections
+
+26 December 2026. The [paired trials](../experiments/static-extensions/core-discovery.md#linking-native-collections)
+compare the previous compiler and library with the smaller generated
+graph. The integer pipeline now emits 2,530 bytes of Odin across the
+application, collection package and shared package. The same source
+previously emitted 189,449 bytes.
+
+The library shares the [collection subset](../src/kvist/data/collections/collections.kvist)
+of Data between `kvist:coll` and `kvist:data`. Public Data operations
+remain available through their usual import. Neither package needs
+`kvist:arr`. The core macro `dotimes` evaluates its limit once, supports
+`break` and `continue` and allocates no sequence. It works in both modes.
+The Data implementations of `keys`, `vals`, `vec` and `list` reuse a
+retained buffer. With four items the tracking allocator recorded two
+allocations totalling 248 bytes per call, down from three totalling 376.
+
+The experimental compiler can call a statically selected operation
+directly. For a plain value, it can distinguish writing to a native array
+from retaining an item in an array of Data. The [linker](../src/odin/kvist/package_collections.odin)
+examines all callers, including cached packages and specializations. It
+keeps unresolved overload candidates and falls back to the complete
+library for stateful packages or unresolved dependencies. It still
+checks unused Kvist bodies and saves complete library entries. Both
+modes [select shared Data helpers](../src/odin/kvist/emit_shared_data.odin)
+from the linked packages, literal initializers and transitive helper
+references. An unrecognized runtime template keeps the full helper set.
+
+The [edit tests](../experiments/static-extensions/verify_native.py)
+compare generated Odin and source maps byte for byte with caching
+disabled. They switch between slices, inferred native arrays and
+explicit Data, change an adapter, and introduce an error in an unused
+library procedure. The [managed tests](../experiments/static-extensions/stdlib/implicit/managed/main.kvist)
+also return filtered and remapped Data arrays after cleaning up the
+source. Returning views into temporary items still fails.
+
+Passing a procedure that consumes an argument through an ordinary
+borrowing callback previously allowed cleanup twice. The compiler now
+reports the known mismatch at the callback argument. The
+[ownership tests](../tests/compiler_ownership_inference_test.odin) cover
+named and anonymous procedures, aliases, overloads and direct calls.
+
+Both modes passed 1,108 compiler tests and 28 CLI tests each. The
+experimental verifier and the tooling suite passed, including REPL and
+Emacs integration. A clean install outside the checkout passed the 67
+Data API tests in both modes with memory tracking and ownership auditing.
+The installed experimental CLI printed 165 for the invoice example.
+
+The public immutable `append` in `kvist:data` shadows the native
+operation. Sorting and counting use indexed writes to pre-sized buffers.
+The [qualified operation](packages.md) now lets code in the same package
+choose native storage explicitly with `(core.append (addr out) x)`.
+
+## Applications with adapters
+
+26 December 2026. [Dispatch](../experiments/static-extensions/dispatch/README.md)
+reads an immutable manifest, scans a circular conveyor once and writes
+a new manifest for the next van. The [belt](../experiments/static-extensions/dispatch/belt/belt.kvist)
+implements `Counted`, `Indexed` and `Reducible`. The [planner](../experiments/static-extensions/dispatch/plan/plan.kvist)
+defines one `load!` over `$C`. It skips parcels that do not fit and
+returns `(reduced 0)` as soon as the van is full.
+
+The [tests](../experiments/static-extensions/dispatch/tests/main.kvist)
+compare the belt and a native slice against a direct scan at each of
+five starting positions and sixteen capacities. The verifier inspects
+both concrete Odin procedures, runs three successive trips and checks
+invalid input. Removing the direct adapter import from the entry package
+reports the missing operation, receiver, protocol and registration file.
+Importing the planner alone still leaves the adapter inactive.
+
+[Paired measurements](../experiments/static-extensions/core-discovery.md#applications-with-adapters)
+cover this application and Ledger. Foreign procedure lookup now scans
+each required Odin file once per compilation and qualifies types for the
+calling import. Edits in a later compilation see fresh signatures.
+
+### Collection names after expansion
+
+The compiler can now resolve a [computed operation name](macros.md#constructing-a-collection-call)
+in the calling package. Lexical bindings and explicit referrals have the
+same priority as in an ordinary call. A missing library triggers one
+resolution retry with the original symbol counter. The static dependency
+probe conservatively includes the library for user macro definitions.
+This can invalidate an otherwise reusable graph. Interactive contexts
+with user macros may load the library before the first generated call.
+The bootstrap packages continue to work independently.
+
+[Cache regressions](../experiments/static-extensions/verify_native.py)
+compare generated packages and source maps against clean compilation.
+Changing the library alters the computed sum from 12 to 15. Restoring
+it recovers 12 from cache. The tests also cover `eval`, a local `nth`,
+an explicit referral, a qualified `(->> xs k.distinct)` and conditional
+threading. A test position in `cond->` never acquires an extra argument.
+
+### Ownership at call boundaries
+
+- In both modes, `core.append` selects the native operation even when
+  `append` names a Data operation or a local procedure. The transfer
+  analysis distinguishes a native store from a user call.
+- Ordinary callbacks borrow their inputs. Inferred literals, generic
+  callback arguments and inline transforms now reject visible consumers.
+  Passing an alias for a callback that deletes its input previously
+  produced a bad free in a tracked run.
+- [Data assertions](testing.md#assertions) accept literals on either side.
+  The other argument can establish a generic `T` as Data before checking
+  a literal. A map assertion used to fail with expected type `T` or leak
+  184 bytes with a message. Tests cover both paths, nested vectors, sets,
+  scalar lookups and short-circuiting with an addressed local.
+- A Data-valued `let` initializer now keeps its own cleanup scope.
+  `(cond-> xs true distinct)` previously lost the result reference
+  and could release the input prematurely. Tracked tests read the input
+  again after both branches and verify mutation of an outer variable.
+
+### Application verification
+
+The compiler and tests at `5ad493de` ran on macOS arm64 with Odin
+`dev-2026-09:a2fb372b7`. Both default and experimental builds passed
+1,117 compiler tests, 28 CLI tests and 313 Kvist tests in ten suites
+with memory tracking and ownership auditing. The ten suites comprise
+the seven CI ownership and transform suites, array helpers, package edge
+cases and the assertion library. The core macro property passed 100
+generated cases per mode with seed `26122026`.
+
+The [static extension verifier](../experiments/static-extensions/verify.py),
+tooling integration, macro file cache checks and 17 REPL integration
+tests passed. Outside the checkout, with `KVIST_ROOT` unset, the installed
+source packages and experimental CLI produced the expected dispatch
+manifest and passed all six conveyor tests. Both modes also passed a
+tracked example combining a referred Data `append` and native
+`core.append` in the same procedure.
 
 ## Ledger application
 
@@ -764,9 +895,6 @@ from concurrent jobs are unsuitable for a speed comparison.
   General public name escaping and all generated temporaries remain open.
   The new collision check covers parameters and simple locals, with
   destructuring and cross-package ABI collisions still to cover.
-- A bare literal in `(t.is (= a {:n 1}))` with `a: Data` can still get
-  expected type `T`. Adding a message exposed a 184-byte leak in the literal
-  path. Bind both operands as Data as shown in [testing](testing.md#assertions).
 - Graph-wide macro inputs can invalidate unrelated package artifacts.
   A symlinked entry bypasses graph reuse. A separate fresh-build package
   grouping error can still produce an invalid dotted Odin package name for
