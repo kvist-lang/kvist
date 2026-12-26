@@ -1,6 +1,7 @@
 package kvist_repl
 
 import "base:runtime"
+import "core:fmt"
 import "core:mem"
 import "core:os"
 import "core:strings"
@@ -447,6 +448,45 @@ worker_loaded_native_results_preserve_typed_history :: proc(t: ^testing.T) {
         result_proc(worker.result_slots[2].address),
         Worker_Test_Loaded_Result{number = 20, values = {20.5, 20.75}},
     )
+}
+
+worker_test_read_direct_int :: proc "c" (host: ^Host_API) {
+    context = runtime.default_context()
+    address := host.lookup_proc(host.ctx, "kvist_repl_star_1", "value:int")
+    if address != nil {
+        // Generated adapters call the returned procedure without an owner argument.
+        value := (transmute(proc() -> int)address)()
+        buffer: [32]byte
+        text := fmt.bprintf(buffer[:], "%v\n", value)
+        host.emit_output(host.ctx, {data = raw_data(text), length = len(text)})
+    }
+}
+
+@(test)
+worker_direct_history_follows_the_reader :: proc(t: ^testing.T) {
+    sync.lock(&worker_execution_plan_test_mutex)
+    defer sync.unlock(&worker_execution_plan_test_mutex)
+    a, b := Worker{}, Worker{}
+    defer worker_delete(&a)
+    defer worker_delete(&b)
+    _, wrote_a := worker_execute_plan(&a, "9|i|r|i:17")
+    _, wrote_b := worker_execute_plan(&b, "9|i|r|i:91")
+    testing.expect(t, wrote_a && wrote_b)
+    _, read_a := worker_execute_plan(&a, "9|i|p|r:0")
+    testing.expect(t, read_a)
+    testing.expect_value(t, a.output, "17\n")
+    testing.expect(t, worker_direct_result_owner == nil)
+    {
+        worker_bind_direct_results(&b)
+        worker_prepare_generation_run(&a)
+        worker_run_generation_proc(&a, worker_test_read_direct_int)
+        testing.expect_value(t, a.output, "17\n")
+        testing.expect(t, worker_direct_result_owner == &b)
+    }
+    testing.expect(t, worker_direct_result_owner == nil)
+    _, read_b := worker_execute_plan(&b, "9|i|p|r:0")
+    testing.expect(t, read_b)
+    testing.expect_value(t, b.output, "91\n")
 }
 
 @(test)
