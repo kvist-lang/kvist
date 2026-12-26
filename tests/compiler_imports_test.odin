@@ -511,6 +511,52 @@ main :: proc() {
 }
 
 @(test)
+compile_imported_odin_grouped_callbacks_per_call :: proc(t: ^testing.T) {
+    source := `(package main)
+(import order "core:slice")
+(defstruct Row [age: int])
+(defn older? [a: Row, b: Row] -> bool (> a.age b.age))
+(defn demo [rows: [dynamic]Row, ns: []int]
+  (order.sort_by rows[:] older?)
+  (order.sort_by ns (fn [a: int, b: int] -> bool (< a b)))
+  (order.stable_sort_by rows[:] older?))`
+
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    testing.expect_value(t, strings.count(output, "order.sort_by("), 2)
+    testing.expect_value(t, strings.contains(output, "order.stable_sort_by("), true)
+}
+
+@(test)
+reject_imported_odin_callback_mismatches :: proc(t: ^testing.T) {
+    cases := [?]struct { callback, actual: string }{
+        {"wrong-type?", "proc(string, string) -> bool"},
+        {"(fn [x: int] -> bool true)", "proc(int) -> bool"},
+        {"(fn [a: int, b: int] -> int 0)", "proc(int, int) -> int"},
+    }
+    for c in cases {
+        source := fmt.aprintf(`(package main)
+(import order "core:slice")
+(defn wrong-type? [a: string, b: string] -> bool (< a b))
+(defn demo [ns: []int] (order.sort_by ns %s))`, c.callback)
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        testing.expect_value(t, ok, false)
+        if ok {
+            delete(output)
+            continue
+        }
+        defer delete(err.message)
+        testing.expect_value(t, err.message, fmt.tprintf("expected proc(i: int, j: int) -> bool callback, got %s", c.actual))
+    }
+}
+
+@(test)
 compile_imported_odin_struct_constructor_uses_field_type_context :: proc(t: ^testing.T) {
     source := `(package main)
 (import rl "vendor:raylib")

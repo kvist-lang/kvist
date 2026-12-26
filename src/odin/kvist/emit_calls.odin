@@ -626,7 +626,46 @@ odin_import_proc_param_types_from_dir :: proc(
     return param_types, false
 }
 
-imported_odin_proc_arg_type :: proc(e: ^Emitter, head_name: string, arg_idx: int) -> (string, bool) {
+// The import cache holds the generic signature. Bind a callback's types
+// separately at each call, using the other arguments with known types.
+imported_odin_arg_type_at_call :: proc(
+    e: ^Emitter, params: []string, arg_idx: int, args: []CST_Form,
+) -> string {
+    ty := params[arg_idx]
+    if !type_text_is_proc(ty) || !strings.contains(ty, "$") {
+        return strings.clone(ty)
+    }
+    candidates := generic_type_params_in_text(ty)
+    defer delete(candidates)
+    names, types: [dynamic]string
+    defer delete(names)
+    defer delete(types)
+    for param, i in params {
+        if i >= len(args) || type_text_is_proc(param) || !strings.contains(param, "$") {
+            continue
+        }
+        actual, known := obvious_form_type(e, args[i])
+        if !known {
+            continue
+        }
+        // In $T/[]$E both T (the slice) and E (its element) can be used.
+        pattern := param
+        if slash := strings.index(param, "/"); slash > 0 && strings.has_prefix(param, "$") {
+            if !bind_generic_candidate(&names, &types, candidates[:], param[:slash], actual) {
+                return strings.clone(ty)
+            }
+            pattern = param[slash+1:]
+        }
+        if !bind_generic_candidates_from_types(&names, &types, candidates[:], pattern, actual) {
+            return strings.clone(ty)
+        }
+    }
+    return substitute_type_names(ty, names[:], types[:])
+}
+
+imported_odin_proc_arg_type :: proc(
+    e: ^Emitter, head_name: string, arg_idx: int, args: []CST_Form = nil,
+) -> (string, bool) {
     alias, member, ok_parts := imported_call_parts(head_name)
     if !ok_parts {
         return "", false
@@ -640,7 +679,7 @@ imported_odin_proc_arg_type :: proc(e: ^Emitter, head_name: string, arg_idx: int
     if e.import_cache != nil && e.import_cache.proc_params_known[cache_key] {
         if cached, found := e.import_cache.proc_param_types[cache_key];
            found && arg_idx < len(cached) {
-            return strings.clone(cached[arg_idx]), true
+            return imported_odin_arg_type_at_call(e, cached[:], arg_idx, args), true
         }
         return "", false
     }
@@ -662,19 +701,23 @@ imported_odin_proc_arg_type :: proc(e: ^Emitter, head_name: string, arg_idx: int
         return "", false
     }
     defer delete_string_slice(&raw_types)
-    qualified_types: [dynamic]string
+    generics: [dynamic]string
+    defer delete(generics)
     for raw_type in raw_types {
-        append(&qualified_types, qualify_imported_odin_type(alias, raw_type))
+        append_proc_generic_candidates(&generics, raw_type)
+    }
+    qualified_types: [dynamic]string
+    defer if e.import_cache == nil { delete_string_slice(&qualified_types) }
+    for raw_type in raw_types {
+        append(&qualified_types, qualify_imported_odin_type(alias, raw_type, generics[:]))
     }
     if e.import_cache != nil {
         e.import_cache.proc_param_types[cache_key] = qualified_types
-    } else {
-        defer delete_string_slice(&qualified_types)
     }
     if arg_idx >= len(qualified_types) {
         return "", false
     }
-    return strings.clone(qualified_types[arg_idx]), true
+    return imported_odin_arg_type_at_call(e, qualified_types[:], arg_idx, args), true
 }
 
 imported_odin_type_fields :: proc(e: ^Emitter, type_text: string) -> (fields: [dynamic]Struct_Field, ok: bool) {
@@ -1174,7 +1217,7 @@ emit_general_mixed_call_arg_texts :: proc(e: ^Emitter, head_name: string, positi
         arg_text := ""
         err_arg: Compile_Error
         ok_arg := false
-        if expected_type, ok_expected := imported_odin_proc_arg_type(e, head_name, arg_idx); ok_expected {
+        if expected_type, ok_expected := imported_odin_proc_arg_type(e, head_name, arg_idx, positional_args); ok_expected {
             arg_text, err_arg, ok_arg = emit_call_arg_for_expected_type(e, arg, expected_type)
             delete(expected_type)
         } else {
