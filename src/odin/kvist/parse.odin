@@ -558,7 +558,7 @@ is_type_separator_form :: proc(form: CST_Form) -> bool {
     return form.kind == .Keyword && form.text == ":"
 }
 
-typed_name_parts :: proc(forms: []CST_Form, index: int) -> (name, source_name: string, type_start: int, ok: bool) {
+typed_name_parts :: proc(forms: []CST_Form, index: int, field := false) -> (name, source_name: string, type_start: int, ok: bool) {
     if index < 0 || index >= len(forms) {
         return "", "", index, false
     }
@@ -568,10 +568,10 @@ typed_name_parts :: proc(forms: []CST_Form, index: int) -> (name, source_name: s
     }
     if len(target.text) > 1 && target.text[len(target.text)-1] == ':' {
         source_name = target.text[:len(target.text)-1]
-        return map_name(source_name), source_name, index+1, true
+        return map_name(source_name, field = field), source_name, index+1, true
     }
     if index+1 < len(forms) && is_type_separator_form(forms[index+1]) {
-        return map_name(target.text), target.text, index+2, true
+        return map_name(target.text, field = field), target.text, index+2, true
     }
     return "", "", index, false
 }
@@ -890,7 +890,7 @@ parse_struct_fields :: proc(form: CST_Form) -> (fields: [dynamic]Struct_Field, e
             return fields, Compile_Error{message = "missing struct field type", span = form.span}, false
         }
         key := form.items[i]
-        field_name, source_name, type_start, ok_typed := typed_name_parts(form.items[:], i)
+        field_name, source_name, type_start, ok_typed := typed_name_parts(form.items[:], i, field = true)
         if !ok_typed {
             return fields, Compile_Error{message = "expected typed struct field such as name: Type", span = key.span}, false
         }
@@ -951,11 +951,11 @@ parse_struct_fields :: proc(form: CST_Form) -> (fields: [dynamic]Struct_Field, e
     return fields, {}, true
 }
 
-brace_key_name :: proc(form: CST_Form) -> (name: string, ok: bool) {
+brace_key_name :: proc(form: CST_Form, field := false) -> (name: string, ok: bool) {
     if form.kind == .Keyword && len(form.text) > 1 {
         source := form.text[1:]
         if strings.index(source, "/") < 0 {
-            return map_name(source), true
+            return map_name(source, field = field), true
         }
     }
     return "", false
@@ -1001,7 +1001,7 @@ parse_defstruct_fields :: proc(form: CST_Form) -> (fields: [dynamic]Struct_Field
             return fields, Compile_Error{message = "missing defstruct field type metadata", span = form.span}, false
         }
         key := form.items[i]
-        field_name, source_name, type_start, ok_typed := typed_name_parts(form.items[:], i)
+        field_name, source_name, type_start, ok_typed := typed_name_parts(form.items[:], i, field = true)
         if !ok_typed {
             return fields, Compile_Error{message = "expected typed defstruct field such as name: Type", span = key.span}, false
         }

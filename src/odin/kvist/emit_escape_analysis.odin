@@ -610,7 +610,7 @@ form_deferred_transfer_span_names :: proc(e: ^Emitter, form: CST_Form, names: []
     }
 
     for item, item_index in form.items[1:] {
-        consumes_arg := (form_transfers_owned_args(form) && item_index+1 >= 2) ||
+        consumes_arg := (form_is_native_append(e, form) && item_index+1 >= 2) ||
                         call_arg_targets_owned_param(e, form, item_index+1)
         if consumes_arg && form_value_carries_deferred_binding_names(e, item, names) {
             return item.span, true
@@ -1133,7 +1133,7 @@ temporary_item_escape :: proc(
             continue
         }
         returned := head == "return" || at_tail
-        stores := head == "set!" || head == "append"
+        stores := head == "set!" || form_is_native_append(e, form)
         if returned || stores {
             values := []CST_Form{form}
             if head == "return" { values = form.items[1:] }

@@ -1911,7 +1911,7 @@ owned_result_usage_error :: proc(
                 continue
             }
             transfers_arg := (form.kind == .List &&
-                              ((form_transfers_owned_args(form) && absolute_index >= 2) ||
+                              ((form_is_native_append(e, form) && absolute_index >= 2) ||
                                call_arg_transfers_owned_result(e, form, absolute_index)))
             // count lowers to len. Its argument cannot escape, and the
             // nested-temporary emitter deletes a known native temporary.

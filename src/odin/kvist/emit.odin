@@ -154,6 +154,18 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         }
     }
 
+    if form_is_native_append(e, form) {
+        args := form.items[1:]
+        if i := first_keyword_arg_tail_start(args); i >= 0 {
+            texts, err, ok := emit_general_mixed_call_arg_texts(e, "append", args[:i], args[i:], form.span)
+            if !ok { return "", err, false }
+            return emit_call_text("append", texts[:]), {}, true
+        }
+        texts, err, ok := emit_odin_operator_arg_texts(e, form, 1)
+        if !ok { return "", err, false }
+        defer delete(texts)
+        return emit_call_text("append", texts[:]), {}, true
+    }
     canonical_head, _, err_head, ok_head := resolve_kvist_head(e, head.text)
     if !ok_head {
         err_head.span = head.span
@@ -625,12 +637,12 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
 
     arg_texts: [dynamic]string
     head_name := map_name(head.text)
-    // Only escape field paths rooted in a local value. An unresolved
+    // Escape local roots and declared package aliases. An unresolved
     // package call keeps its spelling for Odin's import diagnostic.
     if dot := strings.index(head.text, "."); dot > 0 {
         root := map_name(head.text[:dot])
         defer delete(root)
-        if _, local := lookup_local_type(e, root); local {
+        if _, local := lookup_local_type(e, root); local || e.odin_import_aliases[root] {
             delete(head_name)
             head_name = map_value_path(head.text)
         }
@@ -871,7 +883,7 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
         if dot := strings.index(form.text, "."); dot > 0 && dot+1 < len(form.text) {
             root := map_name(form.text[:dot])
             if _, local := lookup_local_type(e, root); !local {
-                field_path := map_value_path(form.text[dot+1:])
+                field_path := map_value_path(form.text[dot+1:], field = true)
                 if name_in_list(e.repl_var_names, root) {
                     return fmt.tprintf("((%s())^).%s", root, field_path), {}, true
                 }

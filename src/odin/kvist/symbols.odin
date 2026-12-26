@@ -15,7 +15,7 @@ symbols_source_signature :: proc(name: string, decl: Source_Decl) -> string {
         if idx > 0 {
             strings.write_string(&builder, ", ")
         }
-        fmt.sbprintf(&builder, "%s: %s", param.name, param.ty)
+        fmt.sbprintf(&builder, "%s: %s", unescape_odin_keyword(param.name), param.ty)
     }
     fmt.sbprintf(&builder, "] -> %s :yield %s)", decl.state_ty, decl.item_ty)
     return strings.to_string(builder)
@@ -272,7 +272,8 @@ symbols_write_local_typed_fields :: proc(
     span: Span,
     ty: string,
 ) {
-    symbols_write_editor_record(builder, seen, "local", local_name, source, span, ty, file_path)
+    display_name := unescape_odin_keyword(local_name)
+    symbols_write_editor_record(builder, seen, "local", display_name, source, span, ty, file_path)
     fields, ok_fields := symbols_struct_fields_for_type(forms, ty)
     if !ok_fields {
         return
@@ -283,7 +284,7 @@ symbols_write_local_typed_fields :: proc(
         if field_name == "" {
             field_name = field.name
         }
-        name := fmt.tprintf("%s.%s", local_name, field_name)
+        name := fmt.tprintf("%s.%s", display_name, field_name)
         symbols_write_editor_record(builder, seen, "field", name, source, span, ty, file_path)
         delete(name)
     }
