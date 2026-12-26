@@ -1995,14 +1995,15 @@ compile_set_package_bang_algebra_helpers :: proc(t: ^testing.T) {
 compile_collection_keywords_in_value_and_type_positions :: proc(t: ^testing.T) {
     source := `(package main)
 (def Tag (distinct int))
-(defstruct Box [map: int, distinct: int])
+(defstruct Box [map: int, distinct: int, dynamic: int])
 (defn map [x: int] -> int (+ x 1))
 (defn distinct [x: int] -> int (* 2 x))
 (defn apply-one [map: (fn [x: int] -> int), x: int] -> int (map x))
 (defn main []
   (let [d: (map int int) {1 4} :defer
-        box (Box :map 3 :distinct 7)]
-    (println (map d[1]) (apply-one distinct box.map) box.distinct)))`
+        dynamic: [dynamic]int ([dynamic]int [9]) :defer
+        box (Box :map 3 :distinct 7 :dynamic dynamic[0])]
+    (println (map d[1]) (apply-one distinct box.map) box.distinct box.dynamic)))`
     output, err, ok := kvist.compile_source(source)
     testing.expect_value(t, ok, true)
     if !ok {
@@ -2013,7 +2014,8 @@ compile_collection_keywords_in_value_and_type_positions :: proc(t: ^testing.T) {
     for fragment in ([]string{
         "Tag :: distinct int", "d: map[int]int", "kvist_keyword_map :: proc(",
         "kvist_keyword_distinct :: proc(", "return kvist_keyword_map(x)",
-        "box.kvist_keyword_map", "box.kvist_keyword_distinct",
+        "box.kvist_keyword_map", "box.kvist_keyword_distinct", "box.kvist_keyword_dynamic",
+        "kvist_keyword_dynamic: [dynamic]int", "delete(kvist_keyword_dynamic)",
     }) {
         testing.expect(t, strings.contains(output, fragment), fragment)
     }
