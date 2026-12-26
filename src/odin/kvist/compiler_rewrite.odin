@@ -816,12 +816,14 @@ rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: []string, private_macr
         if !ok_param_names {
             return CST_Top_Form{}, err_param_names, false
         }
+        // Parameters can shadow an alias. A bare evaluator helper like
+        // map must still allow qualified names such as map.entry.
+        filtered_aliases = aliases_without_shadowed_names(aliases, param_names[:])
+        body_aliases = filtered_aliases[:]
         shadowed_names = param_names
         append_macro_time_helper_names(&shadowed_names, private_macros)
         filtered_locals = locals_without_shadowed_names(locals, shadowed_names[:])
         body_locals = filtered_locals[:]
-        filtered_aliases = aliases_without_shadowed_names(aliases, shadowed_names[:])
-        body_aliases = filtered_aliases[:]
     }
 
     inner := Refer_Scope{names = shadowed_names[:]}
