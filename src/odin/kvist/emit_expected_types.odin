@@ -560,29 +560,61 @@ validate_proc_literal_for_expected_type :: proc(e: ^Emitter, form: CST_Form, exp
         defer delete(actual)
         return Compile_Error{message = fmt.tprintf("expected %s callback, got %s", expected_type, actual), span = form.span}, true
     }
-    return {}, false
+    err, ok := validate_procedure_value_ownership(
+        e, parsed.params[:], parsed.returns, parsed.body[:], form.span, false,
+    )
+    return err, !ok
+}
+
+// An overload group may mix borrowing and consuming members. Only an
+// unambiguous match can contribute an ownership contract here.
+callback_member_for_inputs :: proc(
+    e: ^Emitter, name: string, expected: []string,
+) -> (selected: ^Proc_Decl) {
+    if _, local := lookup_local_type(e, name); local { return }
+    group, known := find_overload_decl(e, name)
+    if !known { return }
+    members: for member in group.overload_members {
+        decl, found := find_proc_decl(e, member)
+        if !found || len(decl.params) != len(expected) { continue }
+        for ty, idx in expected {
+            if !callback_type_texts_equivalent(e, ty, decl.params[idx].ty) {
+                continue members
+            }
+        }
+        if selected != nil { return nil }
+        selected = decl
+    }
+    return
 }
 
 validate_known_proc_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expected_type: string) -> (Compile_Error, bool) {
-    if expected_type == "" || !type_text_is_proc(expected_type) || form.kind != .Symbol {
+    // Include inferred aliases. Explicit :defer-with cleanup heads
+    // instead emit a direct call and retain their consuming behavior.
+    if form.kind != .Symbol || (expected_type != "" && !type_text_is_proc(expected_type)) {
         return {}, false
     }
-    if strings.contains(expected_type, "$") ||
+    name, proc_decl, ok_proc := resolve_proc_call_decl(e, form.text)
+    if expected_type == "" || strings.contains(expected_type, "$") ||
        type_text_mentions_generic_param(expected_type, "T") ||
        type_text_mentions_generic_param(expected_type, "U") ||
        type_text_mentions_generic_param(expected_type, "K") ||
        type_text_mentions_generic_param(expected_type, "V") {
-        return {}, false
-    }
-    _, proc_decl, ok_proc := resolve_proc_call_decl(e, form.text)
-    if !ok_proc {
-        return {}, false
+        if !ok_proc { return {}, false }
+        err, ok := validate_procedure_value_ownership(
+            e, proc_decl.params[:], proc_decl.returns, proc_decl.body[:], form.span, true,
+        )
+        return err, !ok
     }
     expected_params, ok_expected_params := proc_type_param_types(expected_type)
     if !ok_expected_params {
         return {}, false
     }
     defer delete(expected_params)
+    if !ok_proc {
+        proc_decl = callback_member_for_inputs(e, name, expected_params[:])
+        if proc_decl == nil { return {}, false }
+    }
     if len(expected_params) != len(proc_decl.params) {
         actual := proc_decl_type_text(proc_decl)
         defer delete(actual)
@@ -614,7 +646,10 @@ validate_known_proc_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expec
         defer delete(actual)
         return Compile_Error{message = fmt.tprintf("expected %s callback, got %s", expected_type, actual), span = form.span}, true
     }
-    return {}, false
+    err, ok := validate_procedure_value_ownership(
+        e, proc_decl.params[:], proc_decl.returns, proc_decl.body[:], form.span, true,
+    )
+    return err, !ok
 }
 
 emit_expr_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expected_type := "") -> (string, Compile_Error, bool) {
