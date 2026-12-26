@@ -517,6 +517,21 @@ loaded_source_package_forms :: proc(packages: []Loaded_Source_Package, dir: stri
     return Loaded_Forms{}, false
 }
 
+// A resolved package contributes declarations only on its first load.
+// Transfer the rewritten trees through each import boundary. Later loads
+// use the independently stored export lists and canonical prefix.
+append_loaded_declarations :: proc(result, nested: ^Loaded_Forms) {
+    if len(nested.decls) == 0 do return
+    if len(result.decls) == 0 {
+        delete(result.decls)
+        result.decls = nested.decls
+    } else {
+        append(&result.decls, ..nested.decls[:])
+        delete(nested.decls)
+    }
+    nested.decls = nil
+}
+
 load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded_Source_Package, import_keys: ^[dynamic]string, visiting: ^[dynamic]string, core_exports_cache: ^Core_Exports_Cache = nil) -> (Loaded_Forms, Compile_Error, bool) {
     // One resolved source directory must produce one set of Odin declarations.
     // Re-emitting it under another import-chain prefix would split nominal type
@@ -663,9 +678,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
             for form in nested.imports {
                 append_import_form_unique(&result.imports, import_keys, clone_cst_top_form(form))
             }
-            for form in nested.decls {
-                append(&result.decls, clone_cst_top_form(form))
-            }
+            append_loaded_declarations(&result, &nested)
             loaded_forms_delete(&nested)
             delete(import_path)
         }
@@ -982,9 +995,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form) -> (Loaded_Forms, Compile_
         for form in nested.imports {
             append_import_form_unique(&result.imports, &import_keys, clone_cst_top_form(form))
         }
-        for form in nested.decls {
-            append(&result.decls, clone_cst_top_form(form))
-        }
+        append_loaded_declarations(&result, &nested)
     }
 
     when EXPERIMENTAL_EXTENSIONS {

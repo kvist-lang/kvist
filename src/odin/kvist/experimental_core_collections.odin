@@ -216,6 +216,6 @@ append_core_collections :: proc(
     for form in library.imports {
         append_import_form_unique(&result.imports, import_keys, clone_cst_top_form(form))
     }
-    for form in library.decls { append(&result.decls, clone_cst_top_form(form)) }
+    append_loaded_declarations(result, &library)
     return {}, true
 }
