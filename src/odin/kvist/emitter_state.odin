@@ -118,6 +118,7 @@ Data_Literal :: struct {
 Emitter_Import_Cache :: struct {
     odin_root: string,
     odin_root_known: bool,
+    proc_dirs: map[string]Odin_Proc_Directory,
     proc_param_types: map[string][dynamic]string,
     proc_params_known: map[string]bool,
     type_fields: map[string][dynamic]Struct_Field,
@@ -157,6 +158,11 @@ emitter_import_cache_init :: proc(cache: ^Emitter_Import_Cache) {
 
 emitter_import_cache_delete :: proc(cache: ^Emitter_Import_Cache) {
     delete(cache.odin_root)
+    for path, &dir in cache.proc_dirs {
+        delete(path)
+        odin_proc_directory_delete(&dir)
+    }
+    delete(cache.proc_dirs)
     for _, param_types in cache.proc_param_types {
         owned := param_types
         delete_string_slice(&owned)

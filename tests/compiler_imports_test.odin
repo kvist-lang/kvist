@@ -3436,6 +3436,10 @@ compile_core_append_transfers_storage_even_with_local_callback :: proc(t: ^testi
 
 @(test)
 compile_native_append_is_distinct_from_odin_fields_and_import_aliases :: proc(t: ^testing.T) {
+    fields := kvist.odin_struct_fields_from_body("foreign", "append: int,")
+    defer kvist.delete_struct_field_slice(&fields)
+    testing.expect_value(t, len(fields), 1)
+    if len(fields) == 1 { testing.expect_value(t, fields[0].name, "append") }
     source :: `(package main)
 (import append "core:fmt")
 (import k "kvist:core")
@@ -3475,4 +3479,75 @@ compile_core_append_escapes_procedure_alias :: proc(t: ^testing.T) {
     if !ok { return }
     defer delete(output)
     testing.expect(t, strings.contains(output, "append(&xs, kvist_keyword_append(4))"))
+}
+
+@(test)
+odin_proc_signatures_are_lazy_shared_and_compilation_local :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-odin-signatures-*", context.allocator)
+    testing.expect(t, err == nil)
+    if err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    // Both files start with the same declarations. Filesystem order is
+    // intentionally unspecified. A single lookup should read just one.
+    for name in ([]string{"left", "right"}) {
+        path := fmt.tprintf("%s/%s.odin", dir, name)
+        source := fmt.tprintf(`package demo
+first :: proc(value: Entry) {{}}
+second :: proc(x, y: int, f: proc(a, b: int) -> bool) {{}}
+empty :: proc() {{}}
+%s :: proc(s: string) {{}}
+`, name)
+        testing.expect(t, os.write_entire_file_from_string(path, source) == nil)
+    }
+    cache: kvist.Emitter_Import_Cache
+    kvist.emitter_import_cache_init(&cache)
+    defer kvist.emitter_import_cache_delete(&cache)
+    e := kvist.Emitter{import_cache = &cache}
+    kvist.ensure_emitter_indexes(&e)
+    e.odin_import_paths["a"] = dir
+    e.odin_import_paths["b"] = dir
+    for call, i in ([]string{"a.first", "b.first"}) {
+        ty, ok := kvist.imported_odin_proc_arg_type(&e, call, 0)
+        defer delete(ty)
+        testing.expect(t, ok)
+        testing.expect_value(t, ty, "a.Entry" if i == 0 else "b.Entry")
+        testing.expect_value(t, cache.proc_dirs[dir].next, 1)
+    }
+    testing.expect_value(t, len(cache.proc_dirs), 1)
+    first := cache.proc_dirs[dir].entries[0].name
+    path := fmt.tprintf("%s/%s", dir, first)
+    testing.expect(t, os.write_entire_file_from_string(path, "package demo\nsecond :: proc(x: bool) {}\n") == nil)
+
+    params, found := kvist.odin_import_proc_param_types_from_dir(dir, "second", &cache)
+    defer kvist.delete_string_slice(&params)
+    testing.expect(t, found)
+    testing.expect_value(t, len(params), 3)
+    if len(params) == 3 {
+        testing.expect_value(t, params[0], "int")
+        testing.expect_value(t, params[1], "int")
+        testing.expect_value(t, params[2], "proc(a, b: int) -> bool")
+    }
+    empty, present := kvist.odin_import_proc_param_types_from_dir(dir, "empty", &cache)
+    defer kvist.delete_string_slice(&empty)
+    testing.expect(t, present && len(empty) == 0)
+    testing.expect_value(t, cache.proc_dirs[dir].next, 1)
+    other := "right" if first == "left.odin" else "left"
+    rest, later := kvist.odin_import_proc_param_types_from_dir(dir, other, &cache)
+    defer kvist.delete_string_slice(&rest)
+    testing.expect(t, later && len(rest) == 1 && rest[0] == "string")
+    testing.expect_value(t, cache.proc_dirs[dir].next, 2)
+    _, exists := kvist.odin_import_proc_param_types_from_dir(dir, "missing", &cache)
+    testing.expect(t, !exists)
+
+    // A fresh compilation must see a changed file, even after a negative
+    // lookup in the previous compilation.
+    testing.expect(t, os.write_entire_file_from_string(path, "package demo\nmissing :: proc(x: bool) {}\n") == nil)
+    fresh: kvist.Emitter_Import_Cache
+    defer kvist.emitter_import_cache_delete(&fresh)
+    for scope in ([]^kvist.Emitter_Import_Cache{&fresh, nil}) {
+        changed, visible := kvist.odin_import_proc_param_types_from_dir(dir, "missing", scope)
+        defer kvist.delete_string_slice(&changed)
+        testing.expect(t, visible && len(changed) == 1 && changed[0] == "bool")
+    }
 }
