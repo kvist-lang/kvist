@@ -611,12 +611,33 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
     head_name := map_name(head.text)
     if !strings.contains(head_name, ".") || first_keyword_arg_tail_start(form.items[1:]) >= 0 {
         if call_name, proc_decl, ok_proc := resolve_call_with_args(e, head.text, form.items[1:]); ok_proc {
-            if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:]); specialized {
+            call := form
+            forwarding_map := EXPERIMENTAL_EXTENSIONS && len(proc_decl.mapping_requirements) > 0
+            when EXPERIMENTAL_EXTENSIONS {
+                if forwarding_map {
+                    err: Compile_Error
+                    call, err = prepare_mapping_call(e, proc_decl, form)
+                    if err.message != "" { return "", err, false }
+                }
+            }
+            if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:], for_emission = true); specialized {
                 proc_decl = concrete
                 call_name = concrete.name
             }
-            call_args := form.items[1:]
+            when EXPERIMENTAL_EXTENSIONS {
+                if len(proc_decl.mapping_requirements) > 0 {
+                    return "", Compile_Error{message = "cannot infer all type arguments for generic mapping", span = form.span}, false
+                }
+            }
+            call_args := call.items[1:]
             resolution := keyword_args_call_resolution(e, proc_decl, call_args)
+            when EXPERIMENTAL_EXTENSIONS {
+                if len(proc_decl.extension_requirements) > 0 {
+                    if _, shadowed := lookup_local_type(e, head_name); !shadowed {
+                        return emit_forwarded_call(e, call_name, proc_decl, call, resolution.mode == .Named)
+                    }
+                }
+            }
             if resolution.mode == .Named {
                 arg_texts_with_named, err_args, ok_args := emit_mixed_call_with_defaults(e, proc_decl, call_args[:resolution.split], call_args[resolution.split:], form.span)
                 if !ok_args {
@@ -627,18 +648,51 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             if resolution.mode == .Ambiguous {
                 return "", ambiguous_keyword_args_call_error(form.items[resolution.split+1].span), false
             }
-            specialized_call, handled_specialized, err_specialized, ok_specialized := emit_specialized_proc_call_if_needed(e, call_name, proc_decl, form.items[1:], form.span)
+            mapping: Mapping_Callback
+            collection_call := false
+            when EXPERIMENTAL_EXTENSIONS {
+                // A specialized wrapper already has the exact callback type.
+                // Odin can bind the group directly, even for a $f parameter.
+                if !forwarding_map {
+                    err_mapping: Compile_Error
+                    collection_call = mapping_group(e, head_name, len(call_args))
+                    mapping, err_mapping = mapping_callback(e, proc_decl, call_args, validate_result = collection_call)
+                    if err_mapping.message != "" { return "", err_mapping, false }
+                }
+            }
+            specialized_call, handled_specialized, err_specialized, ok_specialized := emit_specialized_proc_call_if_needed(e, call_name, proc_decl, call_args, form.span, collection_call)
             if handled_specialized {
                 if !ok_specialized {
                     return "", err_specialized, false
                 }
                 return specialized_call, {}, true
             }
-            arg_texts_with_defaults, err_args, ok_args := emit_positional_call_with_defaults(e, proc_decl, form.items[1:], form.span)
+            arg_texts_with_defaults, err_args, ok_args := emit_positional_call_with_defaults(e, proc_decl, call_args, form.span)
             if !ok_args {
                 return "", err_args, false
             }
+            when EXPERIMENTAL_EXTENSIONS {
+                if op := operation_contract(e, head_name); op != nil && len(call_args) == len(arg_texts_with_defaults) {
+                    idx := op.receiver_index
+                    arg_texts_with_defaults[idx] = mapping_slice_argument(e, proc_decl, call_args[idx], arg_texts_with_defaults[idx], false, idx)
+                }
+                if mapping.output != "" && !mapping.field {
+                    // Odin cannot cast a package-qualified procedure group.
+                    // Keep the local group when a member name is shadowed.
+                    _, shadowed := lookup_local_type(e, mapping.member)
+                    if strings.contains(mapping.member, "__") && !shadowed {
+                        arg_texts_with_defaults[0] = mapping.member
+                    } else {
+                        arg_texts_with_defaults[0] = fmt.tprintf("(proc(%s) -> %s)(%s)", mapping.inputs, mapping.output, arg_texts_with_defaults[0])
+                    }
+                }
+            }
             return emit_call_text(call_name, arg_texts_with_defaults[:]), {}, true
+        }
+        when EXPERIMENTAL_EXTENSIONS {
+            if err, missing := unresolved_operation_call(e, head_name, form.items[1:], form.span); missing {
+                return "", err, false
+            }
         }
     }
     if len(form.items) == 2 && symbol_head_needs_type_conversion_parens(head.text) {
@@ -935,6 +989,9 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
         }
         if is_symbol(form.items[0], "odin-prefix") {
             return emit_odin_prefix_expr(e, form)
+        }
+        if EXPERIMENTAL_EXTENSIONS && is_symbol(form.items[0], "experimental-implementation") {
+            return emit_implementation(e, form)
         }
         if is_symbol(form.items[0], "odin-call") {
             return emit_odin_call_expr(e, form)

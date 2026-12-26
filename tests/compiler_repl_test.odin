@@ -1434,6 +1434,53 @@ compile_repl_generation_emits_typed_conditions :: proc(t: ^testing.T) {
 }
 
 @(test)
+compile_repl_renders_generic_callback_with_bound_types :: proc(t: ^testing.T) {
+    result, err, ok := kvist.compile_eval_path_with_map(
+        "examples/collections/higher-order.kvist",
+        `(defn accepts [pred: (fn [x: $T] -> bool), x: T] -> bool
+  (do (kvist-intrinsic-breakpoint) (pred x)))`,
+        repl_generation = true,
+    )
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect(t, strings.contains(result.output, `fmt.aprintf("%#v", (proc(x: T) -> bool)(pred))`))
+    testing.expect(t, !strings.contains(result.output, `fmt.aprintf("%#v", pred)`))
+}
+
+@(test)
+compile_repl_capture_uses_specialized_return_type_at_safe_points :: proc(t: ^testing.T) {
+    result, err, ok := kvist.compile_eval_path_with_map(
+        "examples/collections/higher-order.kvist",
+        `(let [offset 3, xs ([]int [1 2])]
+           (arr.reduce (fn [n: int, x: int] -> int (+ n x offset)) 0 xs))`,
+        repl_generation = true,
+    )
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    start := strings.index(result.output, "arr__reduce_impl__kvist_capture_0_1 :: proc")
+    testing.expect(t, start >= 0)
+    if start < 0 { return }
+    end := strings.index(result.output[start:], "\n}")
+    testing.expect(t, end > 0)
+    if end <= 0 { return }
+    body := result.output[start:start+end]
+    testing.expect(t, strings.contains(body, "return U{}"))
+    testing.expect(t, !strings.contains(body, "return\n"))
+}
+
+@(test)
 compile_repl_generation_emits_nested_debug_safe_point :: proc(t: ^testing.T) {
     result, err, ok := kvist.compile_eval_path_with_map(
         "examples/collections/higher-order.kvist",
@@ -9731,4 +9778,35 @@ compile_repl_nested_proc_only_inspects_bound_locals :: proc(t: ^testing.T) {
     if binding < 0 { return }
     testing.expect(t, !strings.contains(body[:binding], `fmt.aprintf("%#v", outer)`))
     testing.expect(t, strings.index(body, `fmt.aprintf("%#v", inner)`) > binding)
+}
+
+@(test)
+compile_repl_preserves_transitive_macro_prefix :: proc(t: ^testing.T) {
+    dir, dir_err := os.make_directory_temp("", "kvist-repl-macro-prefix-*", context.allocator)
+    testing.expect(t, dir_err == nil)
+    if dir_err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    for name in ([]string{"ops", "client"}) {
+        testing.expect(t, os.make_directory_all(fmt.tprintf("%s/%s", dir, name)) == nil)
+    }
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/ops/ops.kvist", dir),
+        "(package ops)\n(defmacro add-one [x] `(+ ~x 1))") == nil)
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/client/client.kvist", dir),
+        `(package client)
+(import indirect "../ops")`) == nil)
+    path := fmt.tprintf("%s/main.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(path, `(package main)
+(import client "client")
+(import ops "ops")`) == nil)
+    result, err, ok := kvist.compile_eval_path_with_map(
+        path, "(defn from-repl [x: int] -> int (ops.add-one x))", repl_generation = true,
+    )
+    testing.expect(t, ok)
+    if !ok { testing.expect_value(t, err.message, ""); return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect(t, !strings.contains(result.output, "add_one("))
+    testing.expect(t, strings.contains(result.output, "return (x) + (1)"))
 }

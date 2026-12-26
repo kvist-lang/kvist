@@ -1,0 +1,27 @@
+(package invoicemap)
+(import domain "../billing")
+(import ops "../operations")
+(import arr "kvist:arr")
+
+(defn map-batch [f: (fn [invoice: domain.Invoice] -> $U), batch: domain.Batch] -> [dynamic]U
+  (arr.map f batch.invoices))
+
+(experimental-extend ops.map map-batch)
+
+(defn filter-batch [pred: (fn [invoice: domain.Invoice] -> bool), batch: domain.Batch] -> [dynamic]domain.Invoice
+  (arr.filter pred batch.invoices))
+
+(defn reduce-batch [step: (fn [acc: $A, invoice: domain.Invoice] -> A), init: A, batch: domain.Batch] -> A
+  (arr.reduce step init batch.invoices))
+
+(experimental-extend ops.filter filter-batch)
+(experimental-extend ops.reduce reduce-batch)
+
+(defn indexed-batch [f: (fn [i: int, x: domain.Invoice] -> $Row), batch: domain.Batch] -> [dynamic]Row
+  (arr.map-indexed f batch.invoices))
+
+(defn every-batch? [pred: (fn [x: domain.Invoice] -> bool), batch: domain.Batch] -> bool
+  (arr.every? pred batch.invoices))
+
+(experimental-extend ops.map-indexed indexed-batch)
+(experimental-extend ops.every? every-batch?)

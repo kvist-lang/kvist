@@ -1,0 +1,15 @@
+(package identity)
+
+(defn integer-id [n: int] -> int n)
+(def entity-id (overload integer-id))
+
+(defn same-by? [$get-id: (fn [item: $T] -> int), a: T, b: T] -> bool
+  (= (get-id a) (get-id b)))
+
+(defmacro same-id? [a b]
+  (let [item (gensym "item")]
+    `(let [~item ~a]
+       (same-by? (experimental-implementation entity-id ~item) ~item ~b))))
+
+(defmacro implement [member]
+  `(experimental-extend entity-id ~member))

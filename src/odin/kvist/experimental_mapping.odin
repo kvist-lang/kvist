@@ -1,0 +1,324 @@
+package kvist
+
+import "core:fmt"
+import "core:strings"
+
+// Value operations share the same specialization path with no callback.
+// The selected operation determines the result type and cleanup.
+// Resolve the whole body once the collection type is known.
+Mapping_Requirement :: struct {
+    operation, receiver: string,
+    callback_index: int, // -1 for a local callback or a value operation
+}
+
+require_mapping :: proc(caller: ^Proc_Decl, generics: []string, operation, ty: string, callback: CST_Form) {
+    receiver := extension_type_name(ty)
+    if !generic_param_in_slice(generics, receiver) { return }
+    idx := -1
+    if callback.kind == .Symbol {
+        name := map_name(callback.text)
+        for p, i in caller.params {
+            if type_text_is_proc(p.ty) && extension_type_name(p.name) == name { idx = i }
+        }
+    }
+    req := Mapping_Requirement{operation, receiver, idx}
+    for r in caller.mapping_requirements {
+        if r == req { return }
+    }
+    append(&caller.mapping_requirements, req)
+}
+
+forwarded_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, req: Mapping_Requirement, span: Span) -> (Mapping_Callback, Compile_Error) {
+    ty, known := extension_actual_type(e, callee, args, req.receiver)
+    op := extension_display_name(req.operation)
+    if !known || strings.contains(ty, "$") {
+        return {}, Compile_Error{message = fmt.tprintf("cannot infer collection type for %s", op), span = span}
+    }
+    if req.operation == ITERATION_REQUIREMENT {
+        ensure_emitter_indexes(e)
+        // Leave native iteration rules (including maps and strings) to
+        // the consumer. A Kvist struct needs an explicit iterator.
+        _, opaque := find_struct_decl(e, ty)
+        if _, found := e.protocol_source_indices[ty]; !found && opaque {
+            return {}, Compile_Error{message = fmt.tprintf("no iteration source for %s", extension_display_name(ty)), span = span}
+        }
+        return {}, {}
+    }
+    impl, err := mapping_implementation(e, req.operation, ty, span)
+    if impl == nil { return {}, err }
+    if req.callback_index < 0 || req.callback_index >= len(args) { return {}, {} }
+    return mapping_callback_for_type(e, impl, args[req.callback_index], ty, callee, args, req.callback_index, true)
+}
+
+mapping_implementation :: proc(e: ^Emitter, operation, ty: string, span: Span) -> (^Proc_Decl, Compile_Error) {
+    group, found := find_overload_decl(e, operation)
+    if !found || group.operation == nil { return nil, Compile_Error{message = "expected a declared operation", span = span} }
+    impl, _ := operation_member_for_type(e, group, ty)
+    if impl != nil { return impl, {} }
+    return nil, Compile_Error{
+        message = fmt.tprintf("no implementation of %s for %s", group.operation.source_name, extension_display_name(ty)),
+        span = span,
+    }
+}
+
+// Direct calls and forwarded calls must select the same member. Only a
+// generic slice accepts an entire family. Other receivers match exactly.
+operation_member_for_type :: proc(e: ^Emitter, group: ^Const_Decl, ty: string) -> (^Proc_Decl, bool) {
+    if member := operation_binding_for_type(e, group, ty); member != nil {
+        if impl, ok := find_proc_decl(e, member.name); ok { return impl, member.external }
+    }
+    return nil, false
+}
+
+operation_binding_for_type :: proc(e: ^Emitter, group: ^Const_Decl, ty: string) -> ^Operation_Member {
+    for &member in group.operation.members {
+        if member.receiver == "[]" {
+            if collection_shape(e, ty) != .Array { continue }
+            // Value operations use a separate family for fixed arrays to
+            // avoid making a stack copy solely to obtain a slice.
+            if len(group.operation.inputs) == 0 && type_text_is_fixed_array(ty) { continue }
+        } else if member.receiver == "[$N]" {
+            if !type_text_is_fixed_array(ty) { continue }
+        } else if !callback_type_texts_equivalent(e, member.receiver, ty) { continue }
+        return &member
+    }
+    return nil
+}
+
+// A qualified Odin overload is not a constant argument for $f. Supply
+// the selected procedure, retaining the group if a local hides its name.
+prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) -> (CST_Form, Compile_Error) {
+    args := form.items[1:]
+    if len(args) != len(callee.params) || first_keyword_arg_tail_start(args) >= 0 {
+        return {}, Compile_Error{message = "experimental mapping requires all arguments in positional order", span = form.span}
+    }
+    call := form
+    call.items = nil
+    append(&call.items, ..form.items[:])
+    if item := callee.protocol_item; item != nil {
+        ty, known := obvious_form_type(e, args[item.index])
+        if !known {
+            return {}, Compile_Error{message = fmt.tprintf("cannot infer receiver type for %s", extension_display_name(item.protocol)), span = args[item.index].span}
+        }
+        element, valid := protocol_item_type(e, item, ty)
+        if !valid {
+            return {}, Compile_Error{message = fmt.tprintf("expected %s receiver, got %s", extension_display_name(item.protocol), extension_display_name(ty)), span = args[item.index].span}
+        }
+        for p, idx in callee.params {
+            if !type_text_is_proc(p.ty) { continue }
+            mapping, err := protocol_item_callback(e, item, element, p.ty, args[idx], true)
+            if err.message != "" { return {}, err }
+            if mapping.member != "" {
+                if _, local := lookup_local_type(e, mapping.member); !local { call.items[idx+1].text = mapping.member }
+            }
+        }
+    }
+    for req in callee.mapping_requirements {
+        mapping, err := forwarded_mapping(e, callee, args, req, form.span)
+        if err.message != "" { return {}, err }
+        if mapping.member == "" { continue }
+        if _, local := lookup_local_type(e, mapping.member); local { continue }
+        call.items[req.callback_index+1].text = mapping.member
+    }
+    return call, {}
+}
+
+Mapping_Ownership_Query :: struct {
+    decl: ^Proc_Decl,
+    parent: ^Mapping_Ownership_Query,
+}
+
+// Lifetime analysis runs before emission and can visit a caller in a
+// different package. Bind the callee's parameters here, without registering
+// an emitted specialization for a speculative ownership query.
+mapping_result_owned :: proc(e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form) -> bool {
+    if decl.returns.kind != .Single { return false }
+    // Bound recursion by the active declarations. Each concrete body
+    // gets the normal expression depth budget of a top-level procedure.
+    for q := e.mapping_ownership_query; q != nil; q = q.parent {
+        if q.decl == decl { return false }
+    }
+    query := Mapping_Ownership_Query{decl, e.mapping_ownership_query}
+    e.mapping_ownership_query = &query
+    defer e.mapping_ownership_query = query.parent
+    names, types, known := proc_decl_call_type_bindings(e, decl, args)
+    defer delete(names)
+    defer delete(types)
+    if !known { return false }
+    concrete := decl^
+    concrete.returns = specialize_return_spec(e, decl.returns, names[:], types[:])
+    if concrete.returns.kind != .Single { return false }
+    defer delete(concrete.returns.single_ty)
+    if type_text_is_managed_value(e, concrete.returns.single_ty) { return false }
+    concrete.params = specialize_params(decl.params[:], names[:], types[:])
+    defer {
+        for p in concrete.params { delete(p.ty) }
+        delete(concrete.params)
+    }
+    push_local_type_scope(e)
+    defer pop_local_type_scope(e)
+    for p in concrete.params { bind_local_type(e, extension_type_name(p.name), p.ty, p.ownership) }
+    return proc_decl_infers_owned_result(e, &concrete)
+}
+
+// The collection selects a procedure before its callback is resolved. The
+// procedure signature supplies the item type even for opaque collections.
+Mapping_Callback :: struct {
+    inputs, output: string,
+    field: bool,
+    member: string,
+}
+
+mapping_callback :: proc(
+    e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form, validate_result := false,
+) -> (Mapping_Callback, Compile_Error) {
+    if !decl.operation_member || len(args) != len(decl.params) { return {}, {} }
+    if !validate_result && args[0].kind != .Symbol { return {}, {} }
+    ty, _ := obvious_form_type(e, args[len(args)-1])
+    return mapping_callback_for_type(e, decl, args[0], ty, decl, args, 0, validate_result)
+}
+
+// Resolve the callback from the selected implementation. The item comes
+// from the receiver, other inputs from constants or the caller's arguments.
+// An index and a seed are distinguished by their types, never by arity.
+mapping_callback_for_type :: proc(
+    e: ^Emitter, impl: ^Proc_Decl, callback: CST_Form, collection: string,
+    callee: ^Proc_Decl = nil, args: []CST_Form = nil, callback_index := 0, validate_result := false,
+) -> (Mapping_Callback, Compile_Error) {
+    inputs, _ := proc_type_param_types(impl.params[0].ty)
+    defer delete(inputs)
+    output, _ := proc_type_single_return_type(impl.params[0].ty)
+    last := len(inputs)-1
+    if last < 0 { return {}, {} }
+    if strings.has_prefix(inputs[last], "$") {
+        elem, ok := collection_element_type(collection)
+        if !ok || strings.has_prefix(elem, "$") { return {}, {} }
+        if output == inputs[last][1:] { output = elem }
+        inputs[last] = elem
+    }
+    if callee != nil {
+        params, parsed := proc_type_param_types(callee.params[callback_index].ty)
+        defer delete(params)
+        if !parsed || len(params) != len(inputs) {
+            return {}, Compile_Error{message = "operation callback arity does not match", span = callback.span}
+        }
+        for input, i in inputs[:last] {
+            if !strings.has_prefix(input, "$") { continue }
+            ty := extension_type_name(params[i])
+            if actual, found := extension_actual_type(e, callee, args, ty); found {
+                ty = actual
+            } else if strings.has_prefix(params[i], "$") {
+                return {}, Compile_Error{message = fmt.tprintf("cannot infer callback input %d", i+1), span = callback.span}
+            }
+            if output == input[1:] { output = ty }
+            inputs[i] = ty
+        }
+    }
+
+    return resolve_mapping_callback(e, callback, collection, inputs[:], output, validate_result)
+}
+
+resolve_mapping_callback :: proc(
+    e: ^Emitter, callback: CST_Form, collection: string, inputs: []string, output: string, validate_result: bool,
+) -> (Mapping_Callback, Compile_Error) {
+    name := map_name(callback.text)
+    _, field := field_from_selector(callback)
+    group, overloaded := find_overload_decl(e, name)
+    local, bound := lookup_local_type(e, name)
+    fixed := !strings.has_prefix(output, "$")
+    if callback.kind != .Symbol || bound || (!field && !overloaded) {
+        if validate_result && fixed {
+            actual, known := source_callback_return_item_type(e, callback)
+            if bound && callback.kind == .Symbol { actual, known = proc_type_single_return_type(local) }
+            if known && !strings.contains(actual, "$") && !callback_type_texts_equivalent(e, output, actual) {
+                return {}, Compile_Error{
+                    message = fmt.tprintf("callback must return %s for %s, got %s", output, extension_display_name(collection), actual),
+                    span = callback.span,
+                }
+            }
+        }
+        return {}, {}
+    }
+
+    signature := strings.join(inputs[:], ", ")
+    if field {
+        if len(inputs) != 1 { return {}, Compile_Error{message = "field selector requires a unary callback", span = callback.span} }
+        fields, ok := field_path_from_selector(callback)
+        defer delete(fields)
+        if !ok { return {}, {} }
+        ty, err, found := struct_field_type_for_update_path(e, inputs[0], fields[:], "mapping callback", callback.span)
+        if !found { return {}, err }
+        if fixed && !callback_type_texts_equivalent(e, output, ty) {
+            return {}, Compile_Error{message = fmt.tprintf("callback %s must return %s, got %s", callback.text, output, ty), span = callback.span}
+        }
+        return {inputs = signature, output = ty, field = true}, {}
+    }
+
+    display := strings.builder_make()
+    defer strings.builder_destroy(&display)
+    if len(inputs) > 1 { strings.write_byte(&display, '(') }
+    for input, i in inputs {
+        if i > 0 { strings.write_string(&display, ", ") }
+        strings.write_string(&display, extension_display_name(input))
+    }
+    if len(inputs) > 1 { strings.write_byte(&display, ')') }
+    selected: ^Proc_Decl
+    members: for member in group.overload_members {
+        candidate, known := find_proc_decl(e, member)
+        if !known { return {}, Compile_Error{message = "cannot inspect mapping callback overload", span = callback.span} }
+        if len(candidate.params) != len(inputs) || candidate.returns.kind != .Single { continue }
+        for input, i in inputs {
+            if !callback_type_texts_equivalent(e, candidate.params[i].ty, input) { continue members }
+        }
+        if selected != nil {
+            return {}, Compile_Error{message = fmt.tprintf("ambiguous callback %s for %s", callback.text, strings.to_string(display)), span = callback.span}
+        }
+        selected = candidate
+    }
+    if selected == nil {
+        return {}, Compile_Error{message = fmt.tprintf("no overload of %s accepts %s", callback.text, strings.to_string(display)), span = callback.span}
+    }
+    actual := selected.returns.single_ty
+    if fixed && !callback_type_texts_equivalent(e, output, actual) {
+        return {}, Compile_Error{message = fmt.tprintf("callback %s must return %s, got %s", callback.text, output, actual), span = callback.span}
+    }
+    return {inputs = signature, output = actual, member = selected.name}, {}
+}
+
+// Restrict conversion to synchronous eager mapping. Captured and field
+// callbacks bypass the normal dynamic-array-to-slice coercion.
+mapping_slice_argument :: proc(e: ^Emitter, decl: ^Proc_Decl, arg: CST_Form, text: string, specialized: bool, receiver_index: int) -> string {
+    if !type_text_is_slice(decl.params[receiver_index].ty) { return text }
+    ty, known := obvious_form_type(e, arg)
+    if !known { return text }
+    if specialized && type_text_is_dynamic_array(ty) { return slice_all_expr_text(text) }
+    if !type_text_is_fixed_array(ty) { return text }
+    // Odin cannot slice a fixed array returned by a function, a literal
+    // or a by-value parameter. A local compound literal gives the value
+    // addressable storage for this call without re-evaluating it.
+    return fmt.tprintf("(&[1]%s{{%s}})^[0][:]", ty, text)
+}
+
+mapping_group :: proc(e: ^Emitter, name: string, arity: int) -> bool {
+    if arity < 2 { return false }
+    contract := operation_contract(e, name)
+    return contract != nil && len(contract.inputs) > 0 && len(contract.params) == arity
+}
+
+unresolved_operation_call :: proc(e: ^Emitter, name: string, args: []CST_Form, span: Span) -> (Compile_Error, bool) {
+    contract := operation_contract(e, name)
+    if contract == nil { return {}, false }
+    if len(contract.params) != len(args) || first_keyword_arg_tail_start(args) >= 0 {
+        return Compile_Error{message = fmt.tprintf("%s expects %d positional arguments", contract.source_name, len(contract.params)), span = span}, true
+    }
+    receiver := args[contract.receiver_index]
+    ty, known := obvious_form_type(e, receiver)
+    if !known || strings.contains(ty, "$") {
+        if len(contract.inputs) == 0 {
+            return Compile_Error{message = fmt.tprintf("cannot infer receiver for %s", contract.source_name), span = receiver.span}, true
+        }
+        return {}, false
+    }
+    _, err := mapping_implementation(e, name, ty, receiver.span)
+    return err, err.message != ""
+}

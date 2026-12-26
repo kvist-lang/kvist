@@ -1,0 +1,30 @@
+(package projection)
+(import "../operations" :refer [map filter reduce map-indexed every?])
+
+(def Mapped (experimental-result map))
+
+(defn project [$f: (fn [x: $T] -> $U), xs: $C] -> (Mapped C U)
+  (map f xs))
+
+(defn mapped-count [$f: (fn [x: $T] -> $U), xs: $C] -> int
+  (let [ys (map f xs)]
+    (count ys)))
+
+(defn update-all [$f: (fn [x: $T] -> $U), xs: $C] -> C
+  (map f xs))
+
+(def Filtered (experimental-result filter))
+
+(defn select [$pred: (fn [x: $T] -> bool), xs: $C] -> (Filtered C)
+  (filter pred xs))
+
+(defn fold [$step: (fn [acc: $A, x: $T] -> A), init: A, xs: $C] -> A
+  (reduce step init xs))
+
+(def Indexed (experimental-result map-indexed))
+
+(defn enumerate [$f: (fn [i: int, x: $T] -> $U), xs: $C] -> (Indexed C U)
+  (map-indexed f xs))
+
+(defn all? [$pred: (fn [x: $T] -> bool), xs: $C] -> bool
+  (every? pred xs))

@@ -24,6 +24,7 @@ Thread_Detach_Spec :: struct {
 Captured_Proc_Specialization :: struct {
     managed_decl:          ^Proc_Decl,
     managed_key:           string,
+    analysis_only:         bool,
     original_name:         string,
     callback_param_index:  int,
     capture_count:         int,
@@ -39,6 +40,8 @@ Field_Proc_Specialization :: struct {
 Callback_Context :: struct {
     name:          string,
     capture_names: [dynamic]string,
+    capture_type:  string,
+    local_count:   int,
     field_selector: string,
 }
 
@@ -200,6 +203,7 @@ Emitter_Indexes :: struct {
     const_indices: map[string]int,
     transform_indices: map[string]int,
     source_indices: map[string]int,
+    protocol_source_indices: map[string]int,
     enum_indices: map[string]int,
     struct_indices: map[string]int,
     union_indices: map[string]int,
@@ -244,6 +248,8 @@ Emitter :: struct {
     current_proc_owns_managed_result: bool,
     current_proc_borrows_managed_result: bool,
     current_proc_returns: Return_Spec,
+    extension_requirements: []Extension_Requirement,
+    mapping_ownership_query: ^Mapping_Ownership_Query,
     current_proc_zero_value: string,
     current_ownership_shadow: ^Ownership_IR_Shadow_Proc,
     current_ownership_plan: ^Ownership_IR_Cleanup_Plan,
@@ -309,6 +315,14 @@ ensure_emitter_indexes :: proc(e: ^Emitter) {
                 e.transform_indices[decl.transform_decl.name] = idx
             }
         case .Source:
+            when EXPERIMENTAL_EXTENSIONS {
+                if decl.source_decl.protocol_operation != "" {
+                    if e.protocol_source_indices == nil {
+                        e.protocol_source_indices = make(map[string]int, context.temp_allocator)
+                    }
+                    e.protocol_source_indices[decl.source_decl.params[0].ty] = idx
+                }
+            }
             if _, found := e.source_indices[decl.source_decl.name]; !found {
                 e.source_indices[decl.source_decl.name] = idx
             }

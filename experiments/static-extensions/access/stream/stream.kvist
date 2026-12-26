@@ -1,0 +1,31 @@
+(package stream)
+(import ops "../ops")
+
+;; Count requests at the iterator boundary, including requests at EOF.
+(defstruct Stats [opens: int, pulls: int, closes: int])
+(defstruct Stream [limit: int, stats: ^Stats])
+(defstruct Cursor [source: Stream, position: int])
+
+(defn open [source: Stream] -> Cursor
+  (inc! source.stats.opens)
+  (Cursor source 0))
+
+(defn pull [cursor: ^Cursor] -> [item: int, ok: bool]
+  (inc! cursor.source.stats.pulls)
+  (when (= cursor.position cursor.source.limit)
+    (return 0 false))
+  (inc! cursor.position)
+  (return cursor.position true))
+
+(defn close [cursor: ^Cursor]
+  (inc! cursor.source.stats.closes))
+
+(defiter items [source: Stream] -> Cursor :yield int
+  :next pull
+  :dispose close
+  (open source))
+
+(defn reduce-stream [step: (fn [acc: $State, x: int] -> [next: State, stop?: bool]), init: State, xs: Stream] -> State
+  (ops.reduce-source step init (items xs)))
+
+(experimental-extend-protocol ops.Reducible Stream [reduce-step reduce-stream :source items])

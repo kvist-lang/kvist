@@ -193,7 +193,17 @@ append_for_shadow_names :: proc(binding: CST_Form, names: ^[dynamic]string) {
     }
 }
 
-rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, allow_bare_import: bool = false) -> (CST_Form, Compile_Error, bool) {
+// Protocols can occur as arguments of declaration macros and as type
+// constructors. Keep ordinary :refer resolution limited to call heads.
+referred_protocol :: proc(form: CST_Form, aliases: []Alias_Prefix) -> bool {
+    if form.kind != .Symbol { return false }
+    for alias in aliases {
+        if alias.allow_unqualified_exports && contains_text(alias.referred_protocols[:], form.text) { return true }
+    }
+    return false
+}
+
+rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_Prefix, prefix: string, allow_bare_import: bool = false, top_level := false) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
@@ -205,6 +215,12 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
     case .List, .Vector, .Brace, .Set:
         if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
             head := form.items[0].text
+            // As in defn, a package member named map is a value in the
+            // body but must not replace the type constructor in a signature.
+            if head == "fn" && len(form.items) >= 3 && form.items[1].kind == .Vector {
+                literal, err, ok := rewrite_proc_like_form({form = form}, locals, aliases, prefix)
+                return literal.form, err, ok
+            }
             if head == "quasiquote" {
                 rewritten.items = nil
                 append(&rewritten.items, form.items[0])
@@ -319,7 +335,12 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
         }
         rewritten.items = nil
         for item, idx in form.items {
-            child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix, form.kind == .List && idx == 0)
+            operation := EXPERIMENTAL_EXTENSIONS && idx > 0 &&
+                (decl_head_name(form) == "experimental-protocol" ||
+                 (idx == 1 && decl_head_name(form) == "experimental-result"))
+            protocol := EXPERIMENTAL_EXTENSIONS && top_level && idx > 0 &&
+                !eval_head_is_decl(decl_head_name(form)) && referred_protocol(item, aliases)
+            child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix, form.kind == .List && (idx == 0 || operation || protocol))
             if !ok_child {
                 return CST_Form{}, err_child, false
             }
@@ -537,7 +558,8 @@ rewrite_type_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []A
            form.text == "Data" || form.text == "Data-Kind" || form.text == "Data-Entry" {
             return rewritten, Compile_Error{}, true
         }
-        text, err_text, ok_text := rewrite_symbol_text(form.text, locals, aliases, prefix, form.span)
+        protocol := EXPERIMENTAL_EXTENSIONS && referred_protocol(form, aliases)
+        text, err_text, ok_text := rewrite_symbol_text(form.text, locals, aliases, prefix, form.span, protocol)
         if !ok_text {
             return CST_Form{}, err_text, false
         }
@@ -793,13 +815,14 @@ rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: []string, private_macr
     return rewritten, Compile_Error{}, true
 }
 
-rewrite_proc_like_top_form :: proc(top: CST_Top_Form, locals: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Top_Form, Compile_Error, bool) {
+rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Top_Form, Compile_Error, bool) {
     form := top.form
     rewritten := top
     rewritten.form = form
     rewritten.form.items = nil
 
     params_index := 2
+    if decl_head_name(form) == "fn" { params_index = 1 }
     if params_index+1 < len(form.items) &&
        form.items[params_index].kind == .Keyword &&
        form.items[params_index].text == ":abi" &&
@@ -815,6 +838,8 @@ rewrite_proc_like_top_form :: proc(top: CST_Top_Form, locals: []string, aliases:
     shadowed_params: [dynamic]string
     filtered_locals: [dynamic]string
     filtered_aliases: [dynamic]Alias_Prefix
+    defer delete(filtered_locals)
+    defer delete(filtered_aliases)
     if params_index < len(form.items) && form.items[params_index].kind == .Vector {
         param_names, err_param_names, ok_param_names := param_names_from_signature_vector(form.items[params_index])
         if !ok_param_names {
@@ -823,10 +848,8 @@ rewrite_proc_like_top_form :: proc(top: CST_Top_Form, locals: []string, aliases:
         shadowed_params = param_names
         defer delete(shadowed_params)
         filtered_locals = locals_without_shadowed_names(locals, shadowed_params[:])
-        defer delete(filtered_locals)
         body_locals = filtered_locals[:]
         filtered_aliases = aliases_without_shadowed_names(aliases, shadowed_params[:])
-        defer delete(filtered_aliases)
         body_aliases = filtered_aliases[:]
     }
 
@@ -1020,7 +1043,7 @@ rewrite_top_form :: proc(top: CST_Top_Form, locals: []string, private_macros: []
        top.form.items[1].kind == .Symbol {
         head := decl_head_name(top.form)
         if head == "defn" || head == "defn-" || head == "defiter" || head == "defiter-" {
-            return rewrite_proc_like_top_form(top, locals, aliases, prefix)
+            return rewrite_proc_like_form(top, locals, aliases, prefix)
         }
         if is_macro_decl_head(head) {
             return rewrite_macro_top_form(top, locals, private_macros, aliases, prefix)
@@ -1120,7 +1143,7 @@ rewrite_top_form :: proc(top: CST_Top_Form, locals: []string, private_macros: []
             return rewritten, Compile_Error{}, true
         }
     }
-    form, err_form, ok_form := rewrite_form_symbols(top.form, locals, aliases, prefix)
+    form, err_form, ok_form := rewrite_form_symbols(top.form, locals, aliases, prefix, top_level = true)
     if !ok_form {
         return CST_Top_Form{}, err_form, false
     }

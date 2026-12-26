@@ -1,0 +1,423 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import time "core:time")
+(import "operations" :as ops :refer [map filter reduce map-indexed every?])
+(import identity "identity")
+(import model "model")
+(import sales "sales")
+(import billing "billing")
+(import users "userids")
+(import orders "orderids")
+(import invoices "invoiceids")
+(import durations "durationids")
+(import batches "invoicemap")
+(import customers "customers")
+(import customerids "customerids")
+(import search "search")
+(import report "report")
+(import arr "kvist:arr")
+(import mem "core:mem")
+
+(defn external-id [c: customers.Customer] -> int c.external-id)
+
+(t.deftest explicit-key-preserves-default
+  (let [a (customers.Customer 1 100)
+        b (customers.Customer 2 100)]
+    (t.is (not (identity.same-id? a b)))
+    (t.is (identity.same-by? external-id a b))
+    (t.is (not (identity.same-id? a b)))))
+
+(t.deftest identity-adapters
+  (let [u (model.User 42)
+        o (sales.Order 17)
+        i (billing.Invoice 9)
+        d: time.Duration (time.Duration 12)]
+    (t.is (identity.same-id? u (model.User 42)))
+    (t.is (not (identity.same-id? u (model.User 1))))
+    (t.is (identity.same-id? o (sales.Order 17)))
+    (t.is (not (identity.same-id? o (sales.Order 18))))
+    (t.is (identity.same-id? i (billing.Invoice 9)))
+    (t.is (not (identity.same-id? i (billing.Invoice 10))))
+    (t.is (identity.same-id? d (time.Duration 12)))
+    (t.is (not (identity.same-id? d (time.Duration 0))))))
+
+(defn inc [x: int] -> int (+ x 1))
+(defn wrap [x: Data] -> Data {:n x})
+(defn serial [x: billing.Invoice] -> int x.serial)
+
+(t.deftest map-adapters
+  (let [numbers ([]int [1 2 3])
+        values: Data [1 2 3]
+        items ([]billing.Invoice [(billing.Invoice 5) (billing.Invoice 9)])
+        batch (billing.Batch items)
+        a (ops.map inc numbers)
+        b (ops.map wrap values)
+        c (ops.map serial batch)]
+    (t.is (= a[2] 4))
+    (t.is (data.equal? b '[{:n 1} {:n 2} {:n 3}]))
+    (t.is (= (count c) 2))
+    (t.is (= c[0] 5))
+    (t.is (= c[1] 9))))
+
+(defvar calls: int 0)
+(defn next-user [] -> model.User
+  (inc! calls)
+  (model.User 42))
+
+(t.deftest generic-search
+  (let [people ([]model.User [(model.User 1) (model.User 42)])
+        clients ([]customers.Customer [(customers.Customer 1 100)])
+        numbers ([]int [1 2 3])
+        empty ([]model.User [])]
+    (set! calls 0)
+    (t.is (search.contains-entity? people (next-user)))
+    (t.is (= calls 1))
+    (t.is (not (search.contains-entity? empty (model.User 42))))
+    (t.is (search.contains-entity? clients (customers.Customer 1 200)))
+    (t.is (not (search.contains-entity? clients (customers.Customer 2 100))))
+    (t.is (search.contains-entity? numbers 2))))
+
+(t.deftest evaluate-once
+  (set! calls 0)
+  (t.is (identity.same-id? (next-user) (next-user)))
+  (t.is (= calls 2))
+  (t.is (= (identity.entity-id (model.User 17)) 17)))
+
+(defstruct Document [number: int])
+(defvar invoices-rendered: int 0)
+(defn render-invoice [x: billing.Invoice] -> Document
+  (inc! invoices-rendered)
+  (Document x.serial))
+(defn render-number [x: int] -> string (if (= x 1) "one" "other"))
+(def render (overload render-invoice render-number wrap))
+(defn as-data [x: billing.Invoice] -> Data {:number x.serial})
+(defvar pairs-created: int 0)
+(defn next-pair [] -> [2]int
+  (inc! pairs-created)
+  ([2]int [1 2]))
+
+(t.deftest callback-result
+  (set! invoices-rendered 0)
+  (let [items ([]billing.Invoice [(billing.Invoice 5) (billing.Invoice 9)])
+        batch (billing.Batch items)
+        documents (map render batch)
+        forwarded (report.rows render batch)
+        serials (ops.map .serial batch)
+        rows (ops.map as-data batch)
+        offset 10
+        shifted (ops.map (fn [x: billing.Invoice] -> int (+ offset x.serial)) batch)
+        empty (billing.Batch ([]billing.Invoice []))
+        nothing (ops.map render empty)]
+    (t.is (= invoices-rendered 4))
+    (t.is (= forwarded[0].number documents[0].number))
+    (t.is (= documents[0].number 5))
+    (t.is (= documents[1].number 9))
+    (t.is (= serials[1] 9))
+    (t.is (= shifted[0] 15))
+    (t.is (data.equal? rows[1] '{:number 9}))
+    (t.is (= (count nothing) 0))))
+
+(t.deftest map-native-and-data
+  (set! pairs-created 0)
+  (let [numbers ([]int [1 2])
+        dynamic-numbers (arr.dynamic int [1 2])
+        labels (map render numbers)
+        incremented (into [dynamic]int (map inc) numbers)
+        labels-fixed (ops.map render (next-pair))
+        fixed-count (report.total (next-pair))
+        labels-dynamic (ops.map render dynamic-numbers)
+        values: Data [1 2]
+        wrapped (map render values)
+        reference (data.map wrap values)
+        absent: Data 'nil
+        empty (ops.map render absent)]
+    (t.is (= pairs-created 2))
+    (t.is (= fixed-count 2))
+    (t.is (= labels[0] "one"))
+    (t.is (= incremented[1] 3))
+    (t.is (= labels-fixed[1] "other"))
+    (t.is (= labels-dynamic[0] "one"))
+    (t.is (data.equal? wrapped reference))
+    (t.is (data.equal? empty '[]))))
+
+(defn shift-pair [xs: [2]int, offset: int] -> [dynamic]int
+  (map (fn [x: int] -> int (+ x offset)) xs))
+
+(t.deftest map-captured-native
+  (let [offset 7
+        buffer (arr.dynamic int [1 2])
+        a (shift-pair ([2]int [1 2]) offset)
+        b (map (fn [x: int] -> int (+ x offset)) buffer)]
+    (t.is (= a[0] 8))
+    (t.is (= b[1] 9))))
+
+(t.deftest map-allocations
+  (let [xs ([2]int [1 2])
+        view (slice xs 0)
+        buffer (arr.dynamic int [1 2])
+        allocator context.allocator
+        track: mem.Tracking-Allocator (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [direct (arr.map render-number xs)
+          allocations track.total-allocation-count
+          bytes track.current-memory-allocated
+          mapped (ops.map render xs)
+          from-slice (ops.map render view)
+          from-dynamic (ops.map render buffer)
+          total track.total-allocation-count
+          combined track.current-memory-allocated
+          forwarded (report.rows render view)
+          forwarded-allocations (- track.total-allocation-count total)
+          forwarded-bytes (- track.current-memory-allocated combined)]
+      (set! context.allocator allocator)
+      (t.is (= allocations 1))
+      (t.is (= total (* 4 allocations)))
+      (t.is (= combined (* 4 bytes)))
+      (t.is (= forwarded-allocations allocations))
+      (t.is (= forwarded-bytes bytes))
+      (t.is (= forwarded[0] direct[0]))
+      (t.is (= forwarded[1] direct[1]))
+      (t.is (= mapped[0] direct[0]))
+      (t.is (= mapped[1] direct[1]))
+      (t.is (= from-slice[0] direct[0]))
+      (t.is (= from-dynamic[1] direct[1])))
+    (t.is (= track.current-memory-allocated 0))))
+
+(defn shadow-member [render-number: (fn [x: int] -> string), xs: []int] -> [dynamic]string
+  (map render xs))
+(defn shadow-group [render: (fn [x: int] -> int), xs: []int] -> [dynamic]int
+  (map render xs))
+(defn other-number [x: int] -> string "shadowed")
+
+(t.deftest callback-scopes
+  (let [xs ([]int [1 2])
+        labels (shadow-member other-number xs)
+        numbers (shadow-group inc xs)
+        items ([]billing.Invoice [(billing.Invoice 7)])
+        serials (map .serial items)]
+    (t.is (= labels[0] "one"))
+    (t.is (= numbers[0] 2))
+    (t.is (= serials[0] 7))))
+
+(t.deftest generic-mapping
+  (let [xs ([]int [1 2])
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 7)]))
+        empty (billing.Batch ([]billing.Invoice []))
+        values: Data [4 5 6]
+        absent: Data 'nil
+        a (report.ids xs)
+        b (report.ids batch)
+        c (report.rows report.key-for xs)
+        labels (report.rows render xs)
+        serials (report.rows .serial batch)]
+    (t.is (= a[0] 2))
+    (t.is (= b[0] 7))
+    (t.is (= c[1] a[1]))
+    (t.is (= labels[0] "one"))
+    (t.is (= serials[0] 7))
+    (t.is (= (report.total xs) 2))
+    (t.is (= (report.total batch) 1))
+    (t.is (= (report.total empty) 0))
+    (t.is (= (report.total values) 3))
+    (t.is (= (report.total absent) 0))))
+
+(t.deftest generic-same-type-result
+  (let [xs (arr.dynamic int [1 2])
+        values: Data [4 5 6]
+        a (report.refresh xs)
+        b (report.refresh values)]
+    (t.is (= a[0] 2))
+    (t.is (= xs[0] 1))
+    (t.is (data.equal? b '[{:id 4} {:id 5} {:id 6}]))
+    (t.is (data.equal? values '[4 5 6]))))
+
+(t.deftest associated-result
+  (let [values: Data [1 2]
+        absent: Data 'nil
+        wrapped (report.rows render values)
+        empty (report.rows render absent)
+        nested (report.rows render (report.rows render values))
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 7)]))
+        rows (report.rows as-data batch)]
+    (t.is (= (count wrapped) 2))
+    (t.is (data.equal? wrapped '[{:n 1} {:n 2}]))
+    (t.is (data.equal? nested '[{:n {:n 1}} {:n {:n 2}}]))
+    (t.is (data.equal? empty '[]))
+    (t.is (data.equal? rows[0] '{:number 7}))))
+
+(defn large-number? [x: int] -> bool (> x 1))
+(defn large-invoice? [x: billing.Invoice] -> bool (> x.serial 1))
+(defn present? [x: Data] -> bool (not (data.equal? x 'nil)))
+(def keep-item? (overload large-number? large-invoice? present?))
+
+(defn digit [acc: int, x: int] -> int (+ (* 10 acc) x))
+(defn invoice-digit [acc: int, x: billing.Invoice] -> int (digit acc x.serial))
+(defn any-large? [acc: bool, x: int] -> bool (or acc (large-number? x)))
+(defn tally [acc: int, x: Data] -> int (+ acc 1))
+(def collect (overload digit invoice-digit any-large? tally))
+
+(t.deftest generic-filter
+  (let [numbers ([]int [1 2 3])
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 1) (billing.Invoice 9)]))
+        values: Data [nil {:n 2} nil]
+        selected (report.matching keep-item? numbers)
+        invoices (report.matching keep-item? batch)
+        retained (report.matching keep-item? values)
+        direct (filter keep-item? batch)
+        transformed (into [dynamic]int (filter large-number?) numbers)]
+    (t.is (= (count selected) 2))
+    (t.is (= selected[1] transformed[1]))
+    (t.is (= invoices[0].serial 9))
+    (t.is (= direct[0].serial invoices[0].serial))
+    (t.is (data.equal? retained '[{:n 2}]))
+    (t.is (data.equal? values '[nil {:n 2} nil]))))
+
+(t.deftest generic-reduce
+  (let [numbers ([]int [1 2 3])
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 1) (billing.Invoice 9)]))
+        values: Data [1 2 3]
+        filtered (report.matching keep-item? batch)]
+    (t.is (= (report.summarize collect 4 numbers) 4123))
+    (t.is (report.summarize collect false numbers))
+    (t.is (= (report.summarize collect 2 batch) 219))
+    (t.is (= (reduce collect 2 batch) 219))
+    (t.is (= (report.summarize collect 5 values) 8))
+    (t.is (= (reduce collect 5 values) (data.reduce tally 5 values)))
+    (t.is (= (report.summarize collect 4 filtered) 49))))
+
+(defn last-item [acc: Data, item: Data] -> Data item)
+(defn last-number [acc: Data, item: int] -> Data {:n item})
+(def last-seen (overload last-item last-number))
+
+(t.deftest managed-accumulator
+  (let [seed: Data {:n 0}
+        values: Data [{:n 1} {:n 2}]
+        numbers ([]int [1 2])
+        absent: Data 'nil
+        a (report.summarize last-seen seed values)
+        b (report.summarize last-seen seed numbers)
+        c (report.summarize last-seen seed absent)]
+    (t.is (data.equal? a '{:n 2}))
+    (t.is (data.equal? b a))
+    (t.is (data.equal? c seed))
+    (t.is (data.equal? seed '{:n 0}))
+    (t.is (data.equal? values '[{:n 1} {:n 2}]))))
+
+(defvar seeds: int 0)
+(defn next-seed [] -> int (inc! seeds) 3)
+
+(t.deftest filter-reduce-arrays
+  (set! seeds 0)
+  (set! pairs-created 0)
+  (let [buffer (arr.dynamic int [1 2])
+        a (filter keep-item? (next-pair))
+        b (report.matching keep-item? buffer)
+        c (report.matching keep-item? (next-pair))
+        d (reduce collect (next-seed) (next-pair))
+        e (report.summarize collect (next-seed) (next-pair))
+        limit 1
+        f (filter (fn [x: int] -> bool (> x limit)) buffer)
+        g (reduce (fn [acc: int, x: int] -> int (+ acc x limit)) 0 buffer)]
+    (t.is (= seeds 2))
+    (t.is (= pairs-created 4))
+    (t.is (= a[0] 2))
+    (t.is (= b[0] a[0]))
+    (t.is (= c[0] b[0]))
+    (t.is (= d 312))
+    (t.is (= e d))
+    (t.is (= f[0] a[0]))
+    (t.is (= g 5))))
+
+(t.deftest empty-collections
+  (let [numbers ([]int [])
+        batch (billing.Batch ([]billing.Invoice []))
+        absent: Data 'nil
+        a (report.matching keep-item? numbers)
+        b (report.matching keep-item? batch)
+        c (report.matching keep-item? absent)]
+    (t.is (= (count a) 0))
+    (t.is (= (count b) 0))
+    (t.is (data.equal? c '[]))
+    (t.is (= (report.summarize collect 7 numbers) 7))
+    (t.is (= (report.summarize collect 7 batch) 7))
+    (t.is (= (report.summarize collect 7 absent) 7))))
+
+(t.deftest composed-operations
+  (let [numbers ([]int [1 2 3])
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 1) (billing.Invoice 9)]))
+        values: Data [nil {:n 2} nil]]
+    (t.is (= (report.summarize-matching keep-item? collect 4 numbers) 423))
+    (t.is (= (report.summarize-matching keep-item? collect 4 batch) 49))
+    (t.is (= (report.summarize-matching keep-item? collect 4 values) 5))))
+
+(t.deftest filter-reduce-allocations
+  (let [xs ([]int [1 2 3])
+        allocator context.allocator
+        track: mem.Tracking-Allocator (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [direct (arr.filter large-number? xs)
+          bytes track.current-memory-allocated
+          generic (report.matching keep-item? xs)
+          combined track.current-memory-allocated
+          a (arr.reduce digit 0 xs)
+          b (report.summarize collect 0 xs)
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= direct[0] generic[0]))
+      (t.is (= combined (* 2 bytes)))
+      (t.is (= allocations 2))
+      (t.is (= a b)))
+    (t.is (= track.current-memory-allocated 0))))
+
+(defstruct Flagged [active: bool, n: int])
+
+(t.deftest filter-selectors-and-managed-items
+  (let [flags ([]Flagged [(Flagged false 1) (Flagged true 2)])
+        active (report.matching .active flags)
+        items ([]Data ['nil '{:n 2}])
+        retained (report.matching keep-item? items)
+        values: Data [nil {:n 2}]
+        reference (data.filter present? values)
+        as-data (report.matching keep-item? values)]
+    (t.is (= (count active) 1))
+    (t.is (= active[0].n 2))
+    (t.is (data.equal? retained[0] items[1]))
+    (t.is (data.equal? as-data reference))))
+
+(defn number-label [i: int, x: int] -> string (if (= i 0) "first" "next"))
+(defn invoice-label [i: int, x: billing.Invoice] -> Document (Document (+ i x.serial)))
+(defn data-label [i: int, x: Data] -> Data {:index i :value x})
+(def label (overload number-label invoice-label data-label))
+
+(t.deftest declared-indexed-operation
+  (let [numbers ([]int [1 2])
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 7) (billing.Invoice 9)]))
+        values: Data ["first" "second"]
+        labels (report.numbered label numbers)
+        rows (report.numbered label batch)
+        indexed (report.numbered label values)
+        reference (data.map-indexed data-label values)
+        direct (map-indexed label batch)]
+    (t.is (= labels[0] "first"))
+    (t.is (= labels[1] "next"))
+    (t.is (= rows[0].number 7))
+    (t.is (= rows[1].number 10))
+    (t.is (= direct[1].number rows[1].number))
+    (t.is (data.equal? indexed reference))
+    (t.is (data.equal? indexed '[{:index 0 :value "first"} {:index 1 :value "second"}]))))
+
+(t.deftest declared-scalar-operation
+  (let [xs ([]int [1 2 3])
+        batch (billing.Batch ([]billing.Invoice [(billing.Invoice 8)]))
+        values: Data [1 nil 3]
+        absent: Data 'nil]
+    (t.is (not (report.valid? keep-item? xs)))
+    (t.is (report.valid? keep-item? batch))
+    (t.is (every? keep-item? batch))
+    (t.is (not (report.valid? keep-item? values)))
+    (t.is (report.valid? keep-item? absent))))

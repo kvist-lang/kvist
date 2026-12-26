@@ -1,0 +1,32 @@
+(package adapter)
+(import ops "../ops")
+(import arr "kvist:arr")
+(import domain "../../billing")
+(import "../../protocols" :refer [extend-type])
+
+(defn count-batch [batch: domain.Batch] -> int
+  (count batch.invoices))
+
+(defn nth-batch [batch: domain.Batch, i: int] -> domain.Invoice
+  batch.invoices[i])
+
+(experimental-extend-protocol ops.Counted domain.Batch [count count-batch])
+(experimental-extend-protocol ops.Indexed domain.Batch [nth nth-batch])
+
+(defstruct Feed [size: int])
+(extend-type Feed
+  ops.Counted
+  (count [xs: Feed] -> int xs.size))
+
+(defn reduce-batch [step: (fn [acc: $A, x: domain.Invoice] -> [value: A, done?: bool]), init: A, batch: domain.Batch] -> A
+  (ops.reduce-slice step init batch.invoices))
+
+(experimental-extend-protocol ops.Reducible domain.Batch [reduce-step reduce-batch])
+
+;; A reducible source without a backing array, count or indexing.
+(defstruct Interval [start: int, stop: int])
+
+(defn reduce-interval [step: (fn [acc: $A, x: int] -> [value: A, done?: bool]), init: A, xs: Interval] -> A
+  (ops.reduce-source step init (arr.range xs.start xs.stop)))
+
+(experimental-extend-protocol ops.Reducible Interval [reduce-step reduce-interval])

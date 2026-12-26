@@ -119,6 +119,7 @@ Return_Kind :: enum {
 Return_Spec :: struct {
     kind:             Return_Kind,
     single_ty:        string,
+    associated:       ^Associated_Result,
     single_ownership: Ownership_Mode,
     named:            [dynamic]Named_Return,
 }
@@ -152,6 +153,10 @@ Const_Decl :: struct {
     type_alias:    string,
     is_overload:   bool,
     overload_members: [dynamic]string,
+    extension_members: [dynamic]string,
+    protocol_receivers: [dynamic]string,
+    operation: ^Operation_Contract,
+    derived_overload: ^Derived_Overload,
 }
 
 Var_Decl :: struct {
@@ -181,6 +186,10 @@ Union_Decl :: struct {
 
 Proc_Decl :: struct {
     name:              string,
+    extension_requirements: [dynamic]Extension_Requirement,
+    mapping_requirements: [dynamic]Mapping_Requirement,
+    operation_member: bool,
+    protocol_item: ^Protocol_Item,
     calling_convention: string,
     params:            [dynamic]Param,
     returns:           Return_Spec,
@@ -211,6 +220,7 @@ Source_Decl :: struct {
     next_name:   string,
     dispose_name: string,
     has_dispose: bool,
+    protocol_operation: string,
 }
 
 AST_Decl_Kind :: enum {

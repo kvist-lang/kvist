@@ -857,6 +857,7 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
         }
     }
     lookup := Macro_Lookup_Index{macros = macros[:], positions = make(map[string]int)}
+    when EXPERIMENTAL_EXTENSIONS { lookup.declarations = forms }
     for macro_decl, position in macros {
         lookup.positions[macro_decl.name] = position
     }

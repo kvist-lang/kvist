@@ -33,6 +33,7 @@ repl_context_cache_alias_clone :: proc(alias: Alias_Prefix) -> Alias_Prefix {
         exports = clone_string_slice(alias.exports[:]),
         raw_exports = clone_string_slice(alias.raw_exports[:]),
         refer_names = clone_string_slice(alias.refer_names[:]),
+        referred_protocols = clone_string_slice(alias.referred_protocols[:]),
         preserve_qualified_calls = alias.preserve_qualified_calls,
         allow_unqualified_exports = alias.allow_unqualified_exports,
     }
@@ -138,12 +139,17 @@ load_path_expanded_forms :: proc(
     profile: ^Compile_Profile = nil,
     extra_imports: []CST_Top_Form = nil,
     declarations_only := false,
+    eval_aliases: ^[]Alias_Prefix = nil,
 ) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
     load_start: time.Tick
     if profile != nil {
         load_start = time.tick_now()
     }
-    loaded, err_load, ok_load := load_root_file_forms(path, extra_imports)
+    direct_imports: [dynamic]string
+    defer delete(direct_imports)
+    loaded, err_load, ok_load := load_root_file_forms(
+        path, extra_imports, &direct_imports if EXPERIMENTAL_EXTENSIONS else nil, eval_aliases,
+    )
     if profile != nil {
         profile.load_and_resolve_ns += profile_elapsed_ns(load_start)
     }
@@ -172,6 +178,15 @@ load_path_expanded_forms :: proc(
     }
     if !ok_expand {
         return expanded, macros, err_expand, false
+    }
+    when EXPERIMENTAL_EXTENSIONS {
+        visible := 0
+        for top in expanded_forms {
+            if is_extension_registration(decl_head_name(top.form)) && !extension_visible(top, direct_imports[:]) { continue }
+            expanded_forms[visible] = top
+            visible += 1
+        }
+        resize(&expanded_forms, visible)
     }
     if declarations_only {
         declaration_forms: [dynamic]CST_Top_Form
@@ -574,6 +589,7 @@ eval_form_head :: proc(form: CST_Form) -> string {
 }
 
 eval_head_is_decl :: proc(head: string) -> bool {
+    if EXPERIMENTAL_EXTENSIONS && is_extension_registration(head) { return true }
     switch head {
     case "package", "import", "foreign-import", "def", "def-", "defvar", "defvar-", "defstruct", "defstruct-", "defenum", "defenum-", "defunion", "defunion-", "odin", "@exports", "defn", "defn-", "defmacro", "defmacro-", "deftransform", "deftransform-", "defiter", "defiter-":
         return true
@@ -1082,6 +1098,7 @@ compile_eval_path_with_map :: proc(
                 profile,
                 repl_import_forms[:],
                 declarations_only = repl_generation,
+                eval_aliases = &aliases,
             )
     }
     if !ok_program {
@@ -1089,13 +1106,6 @@ compile_eval_path_with_map :: proc(
         return result, clone_compile_error(err_program, result_allocator), false
     }
     if !context_cache_hit {
-        loaded_aliases, err_aliases, ok_aliases :=
-            collect_root_source_import_aliases(path, repl_import_forms[:])
-        if !ok_aliases {
-            context.allocator = old_allocator
-            return result, clone_compile_error(err_aliases, result_allocator), false
-        }
-        aliases = loaded_aliases
         if repl_generation {
             for &top in expanded_forms {
                 rewrite_repl_stream_output_form(&top.form)

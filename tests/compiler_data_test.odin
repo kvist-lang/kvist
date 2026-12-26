@@ -1707,6 +1707,28 @@ managed_callback_shapes_follow_the_public_result_convention :: proc(t: ^testing.
 }
 
 @(test)
+managed_callback_result_keeps_one_cleanup_across_return_and_assignment :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn forward [maker: (fn [] -> [value: Data, ok: bool]), seed: Data] -> Data
+  (let [acc seed
+        [item done] (maker)]
+    (when done (return item))
+    (set! acc item)
+    acc))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+
+    testing.expect_value(t, strings.count(output, "defer kvist_data_release(item)"), 1)
+    testing.expect_value(t, strings.contains(output, "return kvist_data_retain(item)"), true)
+    testing.expect_value(t, strings.contains(output, "kvist_data_assign(&(acc), item)"), true)
+}
+
+@(test)
 nested_callback_signatures_keep_outer_parameter_and_result_types :: proc(t: ^testing.T) {
     source := `(package main)
 (import data "kvist:data")

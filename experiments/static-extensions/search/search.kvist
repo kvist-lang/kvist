@@ -1,0 +1,8 @@
+(package search)
+(import pairs "../pairs")
+
+(defn contains-entity? [xs: []$U, target: U] -> bool
+  (for [x xs]
+    (when (pairs.matches? x target)
+      (return true)))
+  false)

@@ -852,6 +852,12 @@ compile_source_package_preserves_type_forms_in_proc_signatures :: proc(t: ^testi
     defer delete(pkg_file)
     pkg_source := `(package groups)
 
+(defn map [n: int] -> int (+ n 1))
+
+(defn lookup [counts: (map string int)] -> int
+  (let [read (fn [table: (map string int)] -> int (map table["a"]))]
+    (read counts)))
+
 (defn make-groups [] -> (map string (dynamic int))
   (let [out (make map[string][dynamic]int)
         group (make [dynamic]int 0 2)]
@@ -890,6 +896,8 @@ compile_source_package_preserves_type_forms_in_proc_signatures :: proc(t: ^testi
     defer delete(output)
 
     testing.expect_value(t, strings.contains(output, "groups__make_groups :: proc() -> map[string][dynamic]int"), true)
+    testing.expect_value(t, strings.contains(output, "proc(table: map[string]int) -> int"), true)
+    testing.expect_value(t, strings.contains(output, "groups__map((table)[\"a\"])"), true)
     testing.expect_value(t, strings.contains(output, "out := make(map[string][dynamic]int)"), true)
     testing.expect_value(t, strings.contains(output, "group := make([dynamic]int, 0, 2)"), true)
     testing.expect_value(t, strings.contains(output, "groups__dynamic"), false)

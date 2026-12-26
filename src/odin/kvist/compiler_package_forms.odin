@@ -14,6 +14,7 @@ Alias_Prefix :: struct {
     exports: [dynamic]string,
     raw_exports: [dynamic]string,
     refer_names: [dynamic]string,
+    referred_protocols: [dynamic]string,
     preserve_qualified_calls: bool,
     allow_unqualified_exports: bool,
 }
@@ -55,6 +56,7 @@ alias_prefix_slice_delete :: proc(aliases: ^[dynamic]Alias_Prefix) {
         delete_string_slice(&aliases^[i].exports)
         delete_string_slice(&aliases^[i].raw_exports)
         delete_string_slice(&aliases^[i].refer_names)
+        delete_string_slice(&aliases^[i].referred_protocols)
     }
     delete(aliases^)
     aliases^ = nil

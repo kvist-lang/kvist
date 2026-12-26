@@ -2833,3 +2833,53 @@ tracked_native_storage_moves_into_ordinary_struct_fields :: proc(t: ^testing.T) 
     testing.expect_value(t, strings.contains(output, "kvist_owner^ = false; return kvist_value"), false)
     testing.expect_value(t, strings.contains(output, "defer delete(box.values)"), true)
 }
+
+@(test)
+compile_nested_callback_preserves_capture_arguments :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn apply-one [f: (fn [x: int] -> int), x: int] -> int (f x))
+(defn inner [$f: (fn [x: int] -> int), x: int] -> int
+  (apply-one (fn [y: int] -> int (f y)) x))
+(defn outer [$f: (fn [x: int] -> int), x: int] -> int (inner f x))
+(defn demo [lo: int, hi: int] -> int
+  (outer (fn [x: int] -> int (+ lo hi x)) 5))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    testing.expect(t, strings.contains(output, "inner__kvist_capture_0_2(kvist_capture_1, kvist_capture_2, f, x)"))
+    testing.expect(t, strings.contains(output, "return f(kvist_capture_1, kvist_capture_2, y)"))
+}
+
+@(test)
+reject_escaping_captured_compile_time_callback :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn escape [$f: (fn [x: int] -> int)] -> (fn [x: int] -> int) f)
+(defn demo [n: int] -> (fn [x: int] -> int)
+  (escape (fn [x: int] -> int (+ x n))))`
+    _, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, false)
+    defer delete(err.message)
+    testing.expect(t, strings.contains(err.message, "may escape"), err.message)
+}
+
+@(test)
+compile_zero_initializer_supplies_callback_capture_type :: proc(t: ^testing.T) {
+    source := `(package main)
+(defstruct Offset [n: int])
+(defn apply-one [f: (fn [x: int] -> int), x: int] -> int (f x))
+(defn demo [] -> int
+  (let [offset (zero Offset)]
+    (apply-one (fn [x: int] -> int (+ x offset.n)) 5)))`
+    output, err, ok := kvist.compile_source(source)
+    if !ok {
+        defer delete(err.message)
+        testing.expect(t, ok, err.message)
+        return
+    }
+    defer delete(output)
+    testing.expect(t, strings.contains(output, "proc(offset: Offset, x: int) -> int"))
+}

@@ -774,6 +774,15 @@ proc_decl_transfers_param_in_result :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, 
     if type_text_has_data_lifecycle(e, proc_decl.params[param_index].ty) {
         return false
     }
+    // Following a forwarded parameter may specialize another generic call.
+    // Resolve its arguments against this declaration, even if the caller
+    // happens to have a different local with the same name.
+    scoped := EXPERIMENTAL_EXTENSIONS && e != nil
+    if scoped {
+        push_local_type_scope(e)
+        for p in proc_decl.params { bind_local_type(e, extension_type_name(p.name), p.ty, p.ownership) }
+    }
+    defer if scoped { pop_local_type_scope(e) }
     name := map_name(proc_decl.params[param_index].name)
     defer delete(name)
     final := proc_decl.body[len(proc_decl.body)-1]
@@ -835,7 +844,7 @@ call_arg_transfers_owned_result :: proc(e: ^Emitter, form: CST_Form, arg_index: 
     name := map_name(form.items[0].text)
     defer delete(name)
     proc_decl, ok := find_proc_decl(e, name)
-    if !ok { proc_decl = collection_overload_member(e, name, form.items[1:]) }
+    if !ok { proc_decl, _ = resolve_overload_member(e, name, form.items[1:]) }
     if proc_decl != nil {
         if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:]); specialized {
             proc_decl = concrete
@@ -2432,6 +2441,13 @@ infer_proc_lifetime_facts :: proc(e: ^Emitter) {
                 continue
             }
             proc_decl := &decl.proc_decl
+            // Resolve overloaded return expressions with the same parameter
+            // types that are in scope while emitting the procedure.
+            push_local_type_scope(e)
+            defer pop_local_type_scope(e)
+            for param in proc_decl.params {
+                bind_local_type(e, param.name, param.ty, param.ownership)
+            }
             borrows_result := proc_decl_infers_borrowed_tail_call(e, proc_decl, 0)
             owns_result := !borrows_result &&
                            (proc_decl_infers_owned_result(e, proc_decl) ||

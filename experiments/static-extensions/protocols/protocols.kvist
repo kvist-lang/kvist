@@ -1,0 +1,39 @@
+(package protocols)
+
+;; Collect one registration per protocol. Inline methods become private,
+;; typed functions and follow the same checks as named implementations.
+(defmacro- extend-groups [receiver protocol members remaining]
+  (if (or (= 0 (count remaining)) (symbol? (first remaining)))
+    (if (= 0 (count members))
+      (error "extend-type expects at least one method after each protocol")
+      (let [group `(experimental-extend-protocol ~protocol ~receiver ~@members)]
+        (if (= 0 (count remaining))
+          (forms group)
+          (concat (forms group)
+                  (extend-groups receiver (first remaining) (forms) (rest remaining))))))
+    (let [method (first remaining)
+          tail (rest remaining)]
+      (cond
+        (not (and (list? method) (>= (count method) 2) (symbol? (first method))))
+        (error "extend-type expects (method implementation) or a typed method body")
+
+        (vector? (nth method 1))
+        (if (and (>= (count method) 5) (= (nth method 2) '->))
+          (let [impl (gensym "protocol_method")]
+            (concat (forms `(defn- ~impl ~@(slice method 1)))
+                    (extend-groups receiver protocol
+                      (concat members (forms `[~(first method) ~impl])) tail)))
+          (error "inline protocol methods require [parameters] -> result and a body"))
+
+        (and (symbol? (nth method 1)) (or (= 2 (count method)) (= 4 (count method))))
+        (extend-groups receiver protocol
+          (concat members (forms `[~@(slice method 0)])) tail)
+
+        :else (error "extend-type expects a named implementation and an optional :source iterator")))))
+
+(defmacro extend-type
+  "Adopt one or more protocols using named procedures or typed methods."
+  [receiver protocol & methods]
+  (if (and (symbol? receiver) (symbol? protocol))
+    (extend-groups receiver protocol (forms) methods)
+    (error "extend-type expects a type followed by a protocol name")))

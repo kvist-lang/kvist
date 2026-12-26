@@ -1,0 +1,37 @@
+(package report)
+(import projection "../projection")
+(import bills "../billing")
+
+(defn next-id [x: int] -> int (+ x 1))
+(defn invoice-id [x: bills.Invoice] -> int x.serial)
+(defn data-id [x: Data] -> Data {:id x})
+(def key-for (overload next-id invoice-id data-id))
+
+(defn ids [xs: $Items] -> [dynamic]int
+  (projection.project key-for xs))
+
+(defn total [xs: $Items] -> int
+  (projection.mapped-count key-for xs))
+
+(defn refresh [xs: $Items] -> Items
+  (projection.update-all key-for xs))
+
+(defn rows [$render: (fn [x: $T] -> $U), items: $Items] -> (projection.Mapped Items U)
+  (projection.project render items))
+
+(defn matching [$pred: (fn [x: $T] -> bool), items: $Items] -> (projection.Filtered Items)
+  (projection.select pred items))
+
+(defn summarize [$step: (fn [acc: $A, x: $T] -> A), init: A, items: $Items] -> A
+  (projection.fold step init items))
+
+(defn summarize-matching [$pred: (fn [x: $T] -> bool), $step: (fn [acc: $A, x: T] -> A),
+                          init: A, items: $Items] -> A
+  (let [selected (projection.select pred items)]
+    (projection.fold step init selected)))
+
+(defn numbered [$render: (fn [i: int, x: $T] -> $U), items: $Items] -> (projection.Indexed Items U)
+  (projection.enumerate render items))
+
+(defn valid? [$check: (fn [x: $T] -> bool), items: $Items] -> bool
+  (projection.all? check items))

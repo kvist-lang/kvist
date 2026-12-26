@@ -36,9 +36,353 @@ the call. Captured callbacks can use the selected member's specialization.
 This covers the first M2 experiment. Several compiler passes still ask
 the same resolver for a declaration. There is no persistent call identity
 or general protocol mechanism yet. The package defining the overload still
-lists its members. The next experiment should add a third type in a separate
-adapter without editing that package, and diagnose overlapping adapters
-independently of import order.
+lists its members. The [follow-up experiment](../experiments/static-extensions/README.md)
+adds a third type in a separate adapter without editing that package and
+diagnoses overlapping adapters independently of import order. It requires
+an opt-in compiler build.
+
+The [generic map experiment](../experiments/static-extensions/README.md#generic-map)
+also exposed a leak in the ordinary compiler. A function returning
+`(ops.map inc xs)` for `xs: []int` lost the result's ownership when the
+lifetime pass could not see the type of `xs`. Two integers leaked 16 bytes
+on arm64. The lifetime pass now binds the parameters and resolves overloads
+with their arguments. The tracked regression covers a direct tail call,
+an explicit return and a result passed through a local binding.
+
+The [forwarding experiment](../experiments/static-extensions/README.md#mapping-through-generic-functions)
+specializes two generic functions when the caller supplies a collection
+and an overloaded callback. The same local `(count ys)` uses native
+array cleanup or Data release according to the selected implementation.
+Moving `(report.rows render batch)` into a scope without a local named
+`xs` exposed a second 16-byte leak. Lifetime analysis had resolved the
+callee's parameter against the caller's locals. The regression now uses
+different parameter names across both packages and checks the generated
+cleanup as well as tracked execution.
+
+The [associated result experiment](../experiments/static-extensions/README.md#associated-result-types)
+extends `project` and `report.rows` to return either a native array or Data.
+The library declares `(def Mapped (experimental-result map))` and writes
+`-> (Mapped C U)`. With the caller and callback unchanged, switching only
+the Batch adapter from a native array of Data to a Data vector changed
+the generated counting and cleanup code. Restoring the original adapter
+restored the native path. The compiler rejects mismatched result parameters
+and missing operations in Kvist. This syntax remains experimental.
+
+## Filtering and reducing across packages
+
+The [collection experiment](../experiments/static-extensions/README.md#generic-filter-and-reduce)
+adds `filter` and `reduce` to the same opt-in library and Batch adapter.
+One generic function can filter a Batch into an invoice array and reduce
+that array through the native implementation. With Data the same function
+keeps a Data intermediate. Generated Odin includes the appropriate cleanup
+in each body. Reducing `[1 2 3]` with the same overload and seeds `4` and
+`false` selects different procedures and returns `4123` and `true`.
+At this stage the compiler recognized three specific signature shapes.
+
+A separate REPL regression reproduced without the experiment. Given
+`(defn accepts [pred: (fn [x: $T] -> bool), x: T] -> bool (pred x))`,
+rendering `pred` in a debugger snapshot failed when Odin tried to pass a
+polymorphic procedure to `any`. The debugger now uses the already bound
+type `proc(x: T) -> bool` when formatting the value. The original REPL
+case with a positive integer now returns `true`.
+
+The follow-up passed 1,040 compiler tests and 245 tracked runtime tests
+in each configuration, with the extension flag disabled and enabled.
+The CLI and LLVM REPL suites passed 23 and 17 tests respectively.
+The experimental build passed all 21 tracked examples and the
+[isolated verification script](../experiments/static-extensions/verify.py).
+
+## Declared operations
+
+The [operations package](../experiments/static-extensions/operations/ops.kvist)
+now supplies the signatures for all five operations. The compiler checks
+the member signatures, including registered adapters, and resolves the
+result from the declaration and selected implementation. The previous
+classification of groups as map, filter or reduce has been removed.
+Ordinary overloads with identical signatures remain ordinary overloads.
+
+The [independent library check](../experiments/static-extensions/README.md#an-independent-library)
+adds a sixth operation after the compiler build. Its two receiver types
+are Packet and Batch. A three-argument callback takes an index, a bound
+and an item. Switching the bound from an integer to a boolean changes
+the selected procedure at compile time. The experiment still requires
+one callback first, one receiver last and positional arguments.
+
+Both compiler configurations passed 1,040 tests each. The experimental
+compiler passed all 23 collection and identity examples, 245 runtime
+tests under memory tracking and ownership audit, and the isolated
+verification script. The CLI and mandatory LLVM REPL suites passed
+23 and 17 tests respectively.
+
+## Static protocol checks
+
+The [Collection declaration](../experiments/static-extensions/README.md#grouping-operations-into-a-protocol)
+requires five operations for every receiver that implements any one of
+them. The compiler infers the common callback item from the visible
+implementations. Generic slices, Data and Batch pass. Removing only
+`reduce` from Batch reports the missing operation even in an application
+that calls none of the five. A conflicting predicate reports both item
+types. An alias of Invoice passes and a different type named Invoice fails.
+
+The valid fixture produced byte-identical Odin across 22 files with and
+without the declaration. The protocol currently checks the combined set
+of visible implementations. It does not introduce a runtime value or
+a public constraint syntax for generic signatures.
+
+A separate diagnostic fix preserves the source path of duplicate declarations
+in imported packages. The regression checks the path, line, column and
+source excerpt for the second definition in `ops.kvist`.
+
+The follow-up passed 1,041 compiler tests with the flag off and 1,041
+with it on. The experimental build passed the 23 collection examples
+and 245 runtime tests under memory tracking and ownership audit. The
+isolated verifier passed, including a live REPL edit and recovery.
+The CLI and LLVM REPL suites passed 23 and 17 tests respectively.
+
+## Small protocols and derived algorithms
+
+The [access fixture](../experiments/static-extensions/access/main.kvist)
+uses separate Counted, Indexed and Reducible protocols. Feed supports
+only count. The compiler rejects `nth` on Feed directly and through a
+generic wrapper. An explicit Access block missing `nth` also fails when
+unused. Restoring the adapter repairs the same running REPL. A separate
+operation with no built-in members selects a receiver in the middle of
+three arguments. Changing only the adapter body updates the cached client.
+
+The generated `last-item` specializations return Invoice for Batch, int
+for native integer arrays and Data for Data. Fixed arrays go directly to
+`[$N]$T` members without a temporary slice conversion. This result applies
+to count and nth. The existing eager mapping path retains its prior
+fixed-array conversion.
+
+The [Kvist algorithms](../experiments/static-extensions/access/algorithms/algorithms.kvist)
+derive `count-if` from reduction alone. Indexed `every?` made two calls
+for three invoices when the second failed and zero for an empty batch.
+The allocator recorded zero allocations for `last-item` and `every?` on
+Batch and `count-if` on Interval together. The observation excludes input
+construction and output-producing operations such as `collect`. It does
+not establish a general timing or allocation guarantee.
+
+Both compiler configurations passed 1,041 tests each. The access fixture
+passed 11 tests with memory tracking and ownership audit. The CLI and
+LLVM REPL suites passed 23 and 17 tests respectively.
+
+## Short-circuiting a reduce-only source
+
+The [reduction experiment](../experiments/static-extensions/README.md#early-termination-through-reducible)
+replaces the indexed implementation of `every?` in the access fixture.
+A single Kvist operation supports `every?`, `some?`, `count-if` and
+`collect`. Inline `reduce` accepts `reduced` as a tail expression. The
+step returns the new accumulator and a stop flag as ordinary Odin
+results. The loop checks the flag before another pull. No runtime
+protocol lookup or lazy sequence is needed.
+
+The tests cover 110 combinations of 0–9 available items and a stop at
+position 1–11. Each run opened once, made exactly `min(size + 1, stop)`
+requests including any EOF check, and closed once. Direct consumers
+of the same iterator made zero pulls for `take 0` and three each for
+a loop breaking on item 3 and a transduction taking three items.
+`collect` built arrays of integers and owned Data in one pass.
+
+Three compiler issues surfaced during testing.
+
+- A callback returning Data and a boolean leaked the original reference
+  when a caller conditionally returned the Data or assigned it to the
+  accumulator. The reduced example leaked 304 bytes over two steps.
+  A standalone reproduction without experimental extensions leaked
+  152 bytes. Both pass memory tracking after extending the fallback
+  cleanup for destructured callback results.
+- A captured reducer could leave a stale copy in its caller after a
+  body edit. Shortening a stream changed a cold result to `true 2 1`
+  while a warm client kept `false 3 1`. Both now agree. The cache also
+  follows edits to iterator next and disposal names.
+- A REPL abort in a captured specialization emitted an empty return for
+  a procedure with a single result. Generated safe points now use its
+  actual return type. A live REPL evaluates both a reduce-only predicate
+  and an inline reducer with early exit.
+
+Both compiler configurations passed 1,043 tests each.
+The 29 access tests and 89 ownership transfer tests passed with memory
+tracking and ownership audit. The latter emitted the same six KVO008
+warnings as the baseline. All 23 CLI and 17 LLVM REPL tests passed.
+The isolated verifier also checked changed signatures, imports and cache
+recovery.
+
+## Captured predicates and direct iteration
+
+The [access fixture](../experiments/static-extensions/access/main.kvist)
+now calls `some?` with a local target and forwards a captured predicate
+through `report.all?`. Two values can be captured together, and a Data
+predicate can borrow a local Data value. The compiler keeps the declared
+callback signature for type inference and passes the extra arguments to
+the generated Odin procedures. For a compile-time callback the capture
+types must be bound before the callback parameter. Otherwise Odin reports
+a partially polymorphic procedure when forwarding the callback.
+
+The [stream adapter](../experiments/static-extensions/access/stream/stream.kvist)
+opts into direct iteration with `[reduce-step reduce-stream :source items]`.
+The generated `filter`, `map`, `take` example has one loop, one output
+allocation site and direct calls to open, pull and close. It creates no
+intermediate collection. The same generic `sum-first` accepts a native
+slice and a stream through another package. A tracking allocator recorded
+zero allocations across a captured `some?`, a forwarded `sum-first` and
+the equivalent direct iterator transduction. Each consumed three items
+and closed its cursor once.
+
+The test varies the stream length from 0 through 8 and the quota from 0
+through 6. The filter skips the first two items. All 63 combinations open
+and close once. A zero quota requests nothing. Positive quotas request
+exactly `min(size + 1, 2 + quota)` items including an EOF check when needed.
+Changing only the registered iterator changes the sum, pull count and
+close count from `6 3 1` to `1 2 1` on both cold and warm builds. The
+live REPL rejects a missing source and recovers when it is restored.
+
+The source annotation is provisional. An adapter must keep its reduction
+and iterator in agreement. The compiler checks their types, while tests
+establish their order and stopping behavior.
+
+Both compiler configurations passed 1,045 tests each. The 37 access tests,
+23 collection tests, 8 transform exit tests and 89 ownership transfer tests
+passed with memory tracking and ownership audit. The same six KVO008
+warnings remain in the ownership transfer fixture. All 23 CLI and 17 LLVM
+REPL tests passed, as did the isolated extension verifier.
+
+## Derived collection algorithms
+
+The [five algorithms](../experiments/static-extensions/README.md#five-algorithms-from-reducible)
+use the existing reduction protocol. The new experimental parameter
+`xs: (ops.Reducible $C $T)` binds the concrete receiver and item type
+together. A generic wrapper can call `distinct` and then `count` on a
+reduction-only interval, a dynamic array or Data. In the generated Odin,
+the first two paths delete the native result and the last releases Data.
+The field-selector specialization of `group-by .serial` reads `x.serial`
+inside the reducer, including when the caller supplies an empty batch.
+
+A stream of 100 elements closed after three pulls when `find` matched
+the third item. Each complete pass through `frequencies`, `distinct` and
+`group-by` took 101 pulls including EOF and one close. The algorithms
+also work with the interval that has no pull iterator. Tests check
+structural Data keys, grouping order, nil as a successful search result,
+unchanged array seeds, and Data list, vector, map and set destinations.
+
+The compiler suite passed all 1,046 tests with the experiment enabled and
+again with it disabled. All 23 CLI and 17 LLVM REPL tests passed. The
+[verifier](../experiments/static-extensions/verify.py) also checked a live
+REPL, reversed overload order and removal and restoration of an adapter.
+Memory tracking and the ownership audit passed for 47 access tests, 23
+collection tests, 89 ownership transfer tests and 8 transform exit tests.
+The ownership transfer suite still reports six conservative KVO008
+warnings about cleanup of returned fields.
+
+### Allocation measurements
+
+The [measurement program](../experiments/static-extensions/access/measure/main.kvist)
+runs the same 1,024-element integer slice twice, first with unique values,
+then with values repeating modulo four. Each operation gets a fresh Odin
+tracking allocator. The table gives allocation requests and cumulative
+bytes requested during construction, excluding input setup and printing.
+These figures are from macOS arm64 with Odin `dev-2026-09:a2fb372b7`.
+
+| Operation | Unique keys | Qualified arr calls / bytes | Generic calls / bytes |
+|---|---:|---:|---:|
+| frequencies | 1,024 | 2 / 73,984 | 9 / 99,264 |
+| frequencies | 4 | 1 / 24,704 | 1 / 320 |
+| distinct | 1,024 | 3 / 60,672 | 17 / 87,104 |
+| distinct | 4 | 2 / 25,728 | 2 / 384 |
+
+The qualified implementations reserve space based on input length. The
+generic implementations start small, so repeated keys cost less memory
+and unique keys cause additional growth. Generated slice specializations
+call the reduction loop directly with a typed step and a pointer to the
+output. The distinct step also receives a pointer to its temporary map.
+There is no intermediate array of source items or protocol dispatch table.
+This test does not measure throughput. A bounded capacity hint is worth
+testing before choosing a default.
+
+## Independent collection library
+
+The [rolling window](../experiments/static-extensions/README.md#an-independent-rolling-window)
+provides a test where physical storage order differs from iteration order.
+The library builds with the ordinary compiler. The separate adapter reuses
+its public size, index and iterator declarations and implements one
+reduction procedure. The application imports the adapter directly.
+Reversing imports works. Removing the import, making a member private or
+substituting a compatible member from an unrelated package fails.
+
+The [window tests](../experiments/static-extensions/rolling/main.kvist)
+check capacities 0 through 8 after 0 through 25 writes. In all 234 cases,
+indexing, iteration, reduction and transduction agree with the expected
+suffix of the input. The allocation counter stays at zero across a
+forwarded last-item lookup, sum, search and a fused filter/map/take sum.
+For input 2, 5, 6, 7 these return 7, 20, the first odd value 5 and 10.
+The generated Odin calls the original library procedures directly.
+
+The [algorithm tests](../experiments/static-extensions/access/main.kvist)
+also run eager map, filter and map-indexed on a reduction-only interval.
+The same imports support one-argument transform steps on iterable sources.
+Data keeps its own result representation. A native dynamic array of Data
+can now feed a captured reducer through the required slice view. Filtering
+retains matching Data nodes so they survive cleanup of the source.
+
+Two independent compiler fixes apply in the default configuration.
+An anonymous function in a package defining `map` now resolves
+`(map string int)` in its signature as a type and `(map x)` in the body
+as the package function. A local `([]Data [a b])` with `a: Data [1]` and
+`b: Data [2 3]` previously leaked four allocations totaling 336 bytes on
+arm64. The ownership analysis now treats these elements as borrowed.
+The [regression test](../examples/coverage/packages/ownership-data-edge-tests.kvist)
+also repeats the same binding in the view. The original bindings must
+remain alive for as long as the view is used.
+
+All 1,046 compiler tests passed both with and without the experiment.
+The 7 window, 51 access and 23 collection tests passed with memory
+tracking and ownership auditing. The default compiler passed the seven
+[runtime suites](testing.md) and the package edge suite, 289 tests in
+total. No leaks or invalid frees were reported. The 6 KVO008 warnings in
+ownership transfer and 48 in package edge matched the output of
+`fce2658f` line for line. The 23 CLI and 17 LLVM REPL tests passed, as
+did the live REPL checks in the [verifier](../experiments/static-extensions/verify.py).
+
+## Protocol syntax trial
+
+The [current experiment](../experiments/static-extensions/README.md#protocol-syntax)
+uses `defprotocol` to declare a protocol and its operations together. The
+loader makes those names visible before resolving imports. The default
+compiler still accepts ordinary procedures named `defprotocol` and
+`extend-type`. The experiment keeps `extend-type` and `reducible-from`
+in Kvist. The compiler exposes the receiver and yield types of a unary
+iterator to the macro during the current expansion.
+
+The [bridge](../experiments/static-extensions/rolling/bridge/bridge.kvist)
+now needs two existing procedures and a single iterator name. The handwritten
+reduction shown in the earlier trial is gone. Both versions of the stream
+adapter pass the same 52 access tests with memory tracking. With five items
+available, `every?` rejects the third, stops at three pulls and closes once.
+Changing the cleanup function to close twice gives two closes on cold and
+warm builds. Removing the source registration disables generic iteration.
+
+The [verifier](../experiments/static-extensions/verify.py) builds a separate
+Access protocol with two inline implementations. A call to `head` returns a
+Row whose field is 11. Generated Odin calls the selected method directly.
+Both `lib.Access` and an explicit `:refer [Access]` work in the adoption and
+function signature. A third package derives a reduction using an iterator
+that yields Row. Mapping `.n` over the batch produces `[11, 20]`, including
+when the bridge imports the model under a different alias first.
+
+**Follow-up, 26 December 2026.** We chose the syntax above and explicit
+adoption. Access supplies `count` and `nth`, while `(Counted $C)` requires
+the adapter to adopt Counted explicitly. This lets a library make promises
+beyond the shape of a method. Functions that only need the operation can
+still use an unconstrained receiver and call it directly. The prototype
+currently rejects [sharing the same implementation](../experiments/static-extensions/README.md#overlapping-protocols)
+between these two protocols.
+
+All 1,046 compiler tests passed in both configurations, along with the
+23 CLI and 17 LLVM REPL tests. The isolated verifier passed, including
+the 7 rolling window and 23 collection tests. The live REPL returned 6
+for the sum of the first three items before and after replacing the
+handwritten reduction with `reducible-from`. The separate Row iterator
+case was added and run again against the same compiler.
 
 ## Other behavior changes
 
@@ -85,6 +429,8 @@ from concurrent jobs are unsuitable for a speed comparison.
 
 - Bare `(def map (overload ...))` in the entry package still emits the
   reserved Odin word `map`. The qualified `ops.map` example above works.
+  A local named `dynamic` also reaches Odin unchanged. The indexed-item
+  test uses `buffer` to avoid the resulting syntax error.
   General public name escaping and all generated temporaries remain open.
   The new collision check covers parameters and simple locals, with
   destructuring and cross-package ABI collisions still to cover.

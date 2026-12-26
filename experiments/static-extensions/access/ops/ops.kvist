@@ -1,0 +1,109 @@
+(package ops)
+(import core "kvist:core")
+(import arr "kvist:arr")
+(import data "kvist:data")
+
+(defn count-fixed [xs: [$N]$T] -> int (core.count xs))
+(defn nth-fixed [xs: [$N]$T, i: int] -> T (arr.nth i xs))
+(defn nth-slice [xs: []$T, i: int] -> T (arr.nth i xs))
+
+(defprotocol Counted
+  (count [xs: $Self] -> int
+    (overload arr.count data.count count-fixed)))
+
+(defprotocol Indexed
+  (nth [xs: $Self, i: int] -> (result Self)
+    (overload nth-slice data.nth nth-fixed)))
+
+(def Item (experimental-result nth))
+
+;; A feed knows its size, but cannot promise random access.
+(def Access (experimental-protocol :explicit count nth))
+
+(defmacro reduce-source
+  "Implement a reduction over a for source. Stop before requesting the next item."
+  [step init source]
+  (let [acc (gensym "acc")
+        item (gensym "item")
+        next-acc (gensym "next_acc")
+        done (gensym "done")]
+    `(let [~acc ~init]
+       (for [~item ~source]
+         (let [[~next-acc ~done] (~step ~acc ~item)]
+           (set! ~acc ~next-acc)
+           (when ~done (break))))
+       ~acc)))
+
+(defn reduce-slice [step: (fn [acc: $A, x: $T] -> [value: A, done?: bool]), init: A, xs: []T] -> A
+  (reduce-source step init xs))
+
+(defn reduce-data [step: (fn [acc: $A, x: Data] -> [value: A, done?: bool]), init: A, xs: Data] -> A
+  (when (not (or (data.nil? xs) (data.list? xs) (data.vector? xs) (data.set? xs)))
+    (panic "reduce expects nil, list, vector, or set Data"))
+  (reduce-source step init xs))
+
+(defprotocol Reducible
+  (reduce-step [step: (fn [acc: $A, x: $Item] -> [value: A, done?: bool]), init: A, xs: $C] -> A
+    (overload reduce-slice reduce-data)))
+
+(defmacro reducible-from
+  "Derive a reduction and its iteration source from a unary defiter."
+  [iterator]
+  (let [signature (iterator-signature iterator)
+        receiver (first signature)
+        item (nth signature 1)
+        impl (gensym "reduce_iter")]
+    (forms
+      `(defn- ~impl [step: (fn [acc: $A, x: ~item] -> [value: A, done?: bool]),
+                     init: A, xs: ~receiver] -> A
+         (reduce-source step init (~iterator xs)))
+      `(experimental-extend-protocol Reducible ~receiver
+         [reduce-step ~impl :source ~iterator]))))
+
+(defn reduce-full [$step: (fn [acc: $A, x: $T] -> A), init: A, xs: $C] -> A
+  (reduce-step (fn [acc: A, x: T] -> [value: A, done?: bool]
+                 (return (step acc x) false))
+    init xs))
+
+;; Only tail expressions control the enclosing reduction. Return names are
+;; fresh so captures such as value and done? remain ordinary user bindings.
+(defmacro- step-body [expr]
+  (cond
+    (not (list? expr)) `(return ~expr false)
+    (= (first expr) 'reduced)
+    (if (= (count expr) 2)
+      `(return ~(nth expr 1) true)
+      (error "reduced expects one value"))
+    (= (first expr) 'if)
+    (if (= (count expr) 4)
+      `(if ~(nth expr 1)
+         ~(step-body (nth expr 2))
+         ~(step-body (nth expr 3)))
+      (error "reduce requires both branches of if"))
+    (or (= (first expr) 'let) (= (first expr) 'do))
+    (let [last-index (- (count expr) 1)]
+      (if (< last-index (if (= (first expr) 'let) 2 1))
+        (error "reduce expects a result expression")
+        `(~@(slice expr 0 last-index) ~(step-body (nth expr last-index)))))
+    :else `(return ~expr false)))
+
+(defmacro reduce
+  "Reduce from init. An inline reducer may stop by returning (reduced value)."
+  [step init xs]
+  (cond
+    (= step '+) `(reduce-sum ~init ~xs)
+    (and (list? step) (= (first step) 'fn))
+    (if (and (>= (count step) 5) (= (nth step 2) '->))
+      (let [last-index (- (count step) 1)
+            result (gensym "result")
+            done (gensym "done")]
+        `(reduce-step (fn ~(nth step 1) -> [~result : ~(nth step 3), ~done : bool]
+                        ~@(slice step 4 last-index)
+                        ~(step-body (nth step last-index)))
+           ~init ~xs))
+      (error "reduce expects a typed fn with a result expression"))
+    :else `(reduce-full ~step ~init ~xs)))
+
+;; Arithmetic operators are syntax. Give + the accumulator type from init.
+(defn- reduce-sum [init: $A, xs: $C] -> A
+  (reduce (fn [acc: A, x: A] -> A (+ acc x)) init xs))

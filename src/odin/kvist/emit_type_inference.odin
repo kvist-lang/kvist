@@ -264,6 +264,9 @@ proc_decl_generic_candidates :: proc(proc_decl: ^Proc_Decl) -> (values: [dynamic
             append_unique_text(&values, param.name[1:])
         }
     }
+    when EXPERIMENTAL_EXTENSIONS {
+        if item := proc_decl.protocol_item; item != nil && item.name != "" { append_unique_text(&values, item.name) }
+    }
     #partial switch proc_decl.returns.kind {
     case .Single:
         append_proc_generic_candidates(&values, proc_decl.returns.single_ty)
@@ -408,7 +411,8 @@ proc_decl_obvious_call_return_type :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, a
     defer delete(names)
     defer delete(types)
 
-    return substitute_type_names(proc_decl.returns.single_ty, names[:], types[:]), true
+    result := specialize_return_spec(e, proc_decl.returns, names[:], types[:])
+    return result.single_ty, result.kind == .Single
 }
 
 // Use the same declaration for argument context, generic inference, callback
@@ -416,7 +420,8 @@ proc_decl_obvious_call_return_type :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, a
 resolve_call_with_args :: proc(e: ^Emitter, head: string, args: []CST_Form) -> (string, ^Proc_Decl, bool) {
     name, direct, ok := resolve_proc_call_decl(e, head)
     if ok { return name, direct, true }
-    if member := collection_overload_member(e, name, args); member != nil {
+    if member, extension := resolve_overload_member(e, name, args); member != nil {
+        if extension { return member.name, member, true }
         // Keep Odin's overload group in ordinary calls. A local may shadow
         // the member name, and Odin still verifies the full signature.
         return name, member, true
@@ -432,13 +437,48 @@ collection_shape :: proc(e: ^Emitter, ty: string) -> Collection_Shape {
     return .Unknown
 }
 
+// External members live in the caller's import graph, outside the
+// original Odin group. Return whether emission needs a direct call.
+resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> (^Proc_Decl, bool) {
+    group, found := find_overload_decl(e, name)
+    if !found || first_keyword_arg_tail_start(args) >= 0 { return nil, false }
+    if _, shadowed := lookup_local_type(e, name); shadowed { return nil, false }
+    when EXPERIMENTAL_EXTENSIONS {
+        if derived := group.derived_overload; derived != nil {
+            if derived.index >= len(args) { return nil, false }
+            concrete, found := find_proc_decl(e, derived.concrete)
+            if !found { return nil, false }
+            if ty, known := obvious_form_type(e, args[derived.index]); known &&
+               callback_type_texts_equivalent(e, concrete.params[derived.index].ty, ty) {
+                return concrete, true
+            }
+            return find_proc_decl(e, derived.generic)
+        }
+        if group.operation != nil {
+            if len(args) != len(group.operation.params) { return nil, false }
+            receiver := args[group.operation.receiver_index]
+            if receiver.kind == .Vector || receiver.kind == .Brace || receiver.kind == .Set { return nil, false }
+            if ty, known := obvious_form_type(e, receiver); known {
+                return operation_member_for_type(e, group, ty)
+            }
+            return nil, false
+        }
+        if len(group.extension_members) > 0 && len(args) > 0 {
+            receiver := args[len(args)-1]
+            if receiver.kind != .Vector && receiver.kind != .Brace && receiver.kind != .Set {
+                if ty, known := obvious_form_type(e, receiver); known {
+                    if impl := extension_for_type(e, group, ty, len(args)); impl != nil { return impl, true }
+                }
+            }
+        }
+    }
+    return collection_overload_member(e, group, args), false
+}
+
 // One positional argument must distinguish Data from every native array
 // candidate (or vice versa). Never rank generic, opaque or same-shape
 // alternatives. Bare literals need context and cannot provide that proof.
-collection_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc_Decl {
-    group, found := find_overload_decl(e, name)
-    if !found || first_keyword_arg_tail_start(args) >= 0 { return nil }
-    if _, shadowed := lookup_local_type(e, name); shadowed { return nil }
+collection_overload_member :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form) -> ^Proc_Decl {
     for arg, i in args {
         if arg.kind == .Vector || arg.kind == .Brace || arg.kind == .Set { continue }
         candidates: [Collection_Shape]^Proc_Decl
@@ -542,11 +582,76 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                     append(&remaining, candidate)
                 }
             }
+            when EXPERIMENTAL_EXTENSIONS {
+                if callback_pass == 1 && len(proc_decl.mapping_requirements) > 0 {
+                    resolved := false
+                    for req in proc_decl.mapping_requirements {
+                        if req.callback_index != idx { continue }
+                        mapping, _ := forwarded_mapping(e, proc_decl, args, req, actuals[idx].span)
+                        if mapping.output == "" { continue }
+                        signature := fmt.tprintf("proc(%s) -> %s", mapping.inputs, mapping.output)
+                        if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, signature) {
+                            delete(remaining)
+                            return names, types, false
+                        }
+                        resolved = true
+                    }
+                    if item := proc_decl.protocol_item; item != nil && !resolved {
+                        for name, i in names {
+                            if name != item.name { continue }
+                            mapping, _ := protocol_item_callback(e, item, types[i], param.ty, actuals[idx], false)
+                            if mapping.output != "" {
+                                result, _ := proc_type_single_return_type(param.ty)
+                                if !bind_generic_candidate(&names, &types, remaining[:], result, mapping.output) {
+                                    delete(remaining)
+                                    return names, types, false
+                                }
+                                resolved = true
+                            }
+                            break
+                        }
+                    }
+                    // A callback used inside another reducer has no direct
+                    // operation requirement. Its literal can still bind T.
+                    if !resolved && decl_head_name(actuals[idx]) == "fn" {
+                        if lit, _, valid := parse_proc_literal_form(actuals[idx]); valid {
+                            if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, proc_literal_type_text(lit)) {
+                                delete(remaining)
+                                return names, types, false
+                            }
+                            resolved = true
+                        }
+                    }
+                    if resolved {
+                        delete(remaining)
+                        continue
+                    }
+                }
+                if callback_pass == 1 && idx == 0 && resolution.mode != .Named {
+                    mapping, _ := mapping_callback(e, proc_decl, args)
+                    if mapping.output != "" {
+                        result, _ := proc_type_single_return_type(param.ty)
+                        bound := bind_generic_candidate(&names, &types, remaining[:], result, mapping.output)
+                        delete(remaining)
+                        if !bound { return names, types, false }
+                        continue
+                    }
+                }
+            }
             if callback_pass == 1 && !bind_proc_callback_generic_candidates(e, &names, &types, remaining[:], param.ty, actuals[idx]) {
                 delete(remaining)
                 return names, types, false
             }
             if actual_ty, ok_actual_ty := obvious_form_type(e, actuals[idx]); ok_actual_ty {
+                when EXPERIMENTAL_EXTENSIONS {
+                    if item := proc_decl.protocol_item; item != nil && item.index == idx {
+                        element, known := protocol_item_type(e, item, actual_ty)
+                        if !known || (item.name != "" && !bind_generic_candidate(&names, &types, candidates[:], item.name, element)) {
+                            delete(remaining)
+                            return names, types, false
+                        }
+                    }
+                }
                 if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, actual_ty) {
                     delete(remaining)
                     return names, types, false
@@ -575,10 +680,18 @@ specialize_params :: proc(params: []Param, names, types: []string) -> (out: [dyn
     return out
 }
 
-specialize_return_spec :: proc(returns: Return_Spec, names, types: []string) -> Return_Spec {
+specialize_return_spec :: proc(e: ^Emitter, returns: Return_Spec, names, types: []string) -> Return_Spec {
     specialized := returns
     #partial switch returns.kind {
     case .Single:
+        when EXPERIMENTAL_EXTENSIONS {
+            if returns.associated != nil {
+                specialized.single_ty = associated_result_type(e, returns.associated, names, types)
+                if specialized.single_ty == "" { return {} }
+                specialized.associated = nil
+                return specialized
+            }
+        }
         specialized.single_ty = substitute_type_names(returns.single_ty, names, types)
     case .Named:
         named: [dynamic]Named_Return
@@ -608,7 +721,9 @@ proc_decl_specialized_signature_for_args :: proc(e: ^Emitter, proc_decl: ^Proc_D
         }
         return params, proc_decl.returns, true
     }
-    return specialize_params(proc_decl.params[:], names[:], types[:]), specialize_return_spec(proc_decl.returns, names[:], types[:]), true
+    result := specialize_return_spec(e, proc_decl.returns, names[:], types[:])
+    if result.kind != proc_decl.returns.kind { return params, returns, false }
+    return specialize_params(proc_decl.params[:], names[:], types[:]), result, true
 }
 
 obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
@@ -792,6 +907,10 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
         if is_symbol(form.items[0], "make") && len(form.items) >= 2 {
             ty, _, ok_ty := parse_type_text(form.items[1])
             return ty, ok_ty
+        }
+        if is_symbol(form.items[0], "zero") && len(form.items) >= 2 {
+            ty, next, _, ok := parse_type_text_from_forms(form.items[:], 1)
+            return ty, ok && next == len(form.items)
         }
         if is_symbol(form.items[0], "zero-of") && len(form.items) == 2 {
             return obvious_form_type(e, form.items[1])
@@ -1114,8 +1233,8 @@ lookup_local_type :: proc(e: ^Emitter, name: string) -> (string, bool) {
     return "", false
 }
 
-bind_callback_context :: proc(e: ^Emitter, name: string, capture_names: []string) {
-    ctx := Callback_Context{name = name}
+bind_callback_context :: proc(e: ^Emitter, name, capture_type: string, capture_names: []string) {
+    ctx := Callback_Context{name = name, capture_type = capture_type, local_count = len(e.local_types)}
     for capture_name in capture_names {
         append(&ctx.capture_names, capture_name)
     }
@@ -1123,12 +1242,16 @@ bind_callback_context :: proc(e: ^Emitter, name: string, capture_names: []string
 }
 
 bind_field_callback_context :: proc(e: ^Emitter, name, field: string) {
-    append(&e.callback_contexts, Callback_Context{name = name, field_selector = field})
+    append(&e.callback_contexts, Callback_Context{name = name, field_selector = field, local_count = len(e.local_types)})
 }
 
 lookup_callback_context :: proc(e: ^Emitter, name: string) -> (^Callback_Context, bool) {
     for i := len(e.callback_contexts) - 1; i >= 0; i -= 1 {
         if e.callback_contexts[i].name == name {
+            // A later local with the same name shadows the original callback.
+            for local in e.local_types[e.callback_contexts[i].local_count:] {
+                if local.name == name { return nil, false }
+            }
             return &e.callback_contexts[i], true
         }
     }

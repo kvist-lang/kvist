@@ -1,0 +1,6 @@
+(package durationids)
+(import time "core:time")
+(import identity "../identity")
+
+(defn duration-id [value: time.Duration] -> int (int value))
+(identity.implement duration-id)

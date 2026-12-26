@@ -1,0 +1,36 @@
+(package window)
+
+;; The caller owns the storage. A window and its cursors borrow it.
+;; Finish reading before pushing again, including through a copy.
+(defstruct Window [storage: []int, start: int, size: int])
+
+(defn create [storage: []int] -> Window
+  (Window storage 0 0))
+
+;; Keep the newest samples. A window of capacity zero discards all writes.
+(defn push! [w: ^Window, sample: int]
+  (let [capacity (len w.storage)]
+    (when (> capacity 0)
+      (let [slot (% (+ w.start w.size) capacity)]
+        (set! w.storage[slot] sample)
+        (if (< w.size capacity)
+          (inc! w.size)
+          (set! w.start (% (+ w.start 1) capacity)))))))
+
+(defn size [w: Window] -> int w.size)
+
+(defn at [w: Window, i: int] -> int
+  (when (or (< i 0) (>= i w.size)) (panic "window index out of bounds"))
+  w.storage[(% (+ w.start i) (len w.storage))])
+
+(defstruct Cursor [window: Window, index: int])
+
+(defn pull [c: ^Cursor] -> [value: int, ok: bool]
+  (when (>= c.index c.window.size) (return 0 false))
+  (let [sample (at c.window c.index)]
+    (inc! c.index)
+    (return sample true)))
+
+(defiter items [w: Window] -> Cursor :yield int
+  :next pull
+  (Cursor w 0))

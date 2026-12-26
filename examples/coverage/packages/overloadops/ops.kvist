@@ -9,3 +9,19 @@
   (data.map f xs))
 
 (def map (overload map-slice map-data))
+
+(defn filter-slice [pred: (fn [x: $T] -> bool), xs: []T] -> [dynamic]T
+  (arr.filter pred xs))
+
+(defn filter-data [pred: (fn [x: Data] -> bool), xs: Data] -> Data
+  (data.filter pred xs))
+
+(def filter (overload filter-slice filter-data))
+
+(defn reduce-slice [step: (fn [acc: $A, x: $T] -> A), init: A, xs: []T] -> A
+  (arr.reduce step init xs))
+
+(defn reduce-data [step: (fn [acc: $A, x: Data] -> A), init: A, xs: Data] -> A
+  (data.reduce step init xs))
+
+(def reduce (overload reduce-slice reduce-data))

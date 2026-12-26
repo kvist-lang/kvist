@@ -411,7 +411,11 @@ validate_package_conflicts :: proc(files: []Package_File) -> (Compile_Error, boo
             }
             name := form.items[1].text
             if contains_text(names[:], name) {
-                return Compile_Error{message = fmt.tprintf("duplicate top-level declaration in package: %s", name), span = form.items[1].span}, false
+                return Compile_Error{
+                    message = fmt.tprintf("duplicate top-level declaration in package: %s", name),
+                    span = form.items[1].span,
+                    source_path = strings.clone(file.path),
+                }, false
             }
             append(&names, name)
         }
@@ -431,6 +435,8 @@ validate_package_conflicts :: proc(files: []Package_File) -> (Compile_Error, boo
 }
 
 Loaded_Source_Package :: struct {
+    operations: [dynamic]string,
+    protocols: [dynamic]string,
     dir: string,
     prefix: string,
     exports: [dynamic]string,
@@ -440,6 +446,8 @@ Loaded_Source_Package :: struct {
 
 loaded_source_package_slice_delete :: proc(packages: ^[dynamic]Loaded_Source_Package) {
     for idx in 0 ..< len(packages^) {
+        delete_string_slice(&packages^[idx].operations)
+        delete_string_slice(&packages^[idx].protocols)
         delete(packages^[idx].dir)
         delete(packages^[idx].prefix)
         delete_string_slice(&packages^[idx].exports)
@@ -618,6 +626,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
         }
     }
 
+    when EXPERIMENTAL_EXTENSIONS { prefer_referred_operations(aliases[:], loaded_packages[:]) }
     for file in files {
         for top in file.forms {
             form := top.form
@@ -647,7 +656,22 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
         }
     }
 
+    operations, protocols: [dynamic]string
+    when EXPERIMENTAL_EXTENSIONS {
+        for top in all_forms {
+            form := top.form
+            if decl_head_name(form) != "def" || len(form.items) < 3 { continue }
+            switch decl_head_name(form.items[len(form.items)-1]) {
+            case "experimental-operation":
+                append(&operations, strings.clone(form.items[1].text))
+            case "experimental-protocol":
+                append(&protocols, strings.clone(form.items[1].text))
+            }
+        }
+    }
     append(loaded_packages, Loaded_Source_Package{
+        operations = operations,
+        protocols = protocols,
         dir = strings.clone(dir),
         prefix = strings.clone(canonical_prefix),
         exports = clone_string_slice(result.exports[:]),
@@ -660,6 +684,8 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
 load_root_file_forms :: proc(
     path: string,
     extra_imports: []CST_Top_Form = nil,
+    direct_imports: ^[dynamic]string = nil,
+    eval_aliases: ^[]Alias_Prefix = nil,
 ) -> (Loaded_Forms, Compile_Error, bool) {
     core_exports_cache := Core_Exports_Cache{}
     defer core_exports_cache_delete(&core_exports_cache)
@@ -709,6 +735,7 @@ load_root_file_forms :: proc(
         return result, err_core_alias, false
     }
 
+    first_source_alias := len(aliases)
     for file in files {
         for top in file.forms {
             alias, import_path, ok_import := source_import_alias_and_path(top.form, file.path)
@@ -720,6 +747,7 @@ load_root_file_forms :: proc(
                 return result, err_resolve, false
             }
             nested_import_keys: [dynamic]string
+            if direct_imports != nil { append(direct_imports, resolved) }
             nested, err_nested, ok_nested := load_source_forms(resolved, alias, &loaded_packages, &nested_import_keys, &visiting, &core_exports_cache)
             if !ok_nested {
                 return result, err_nested, false
@@ -761,6 +789,7 @@ load_root_file_forms :: proc(
             return result, err_resolve, false
         }
         nested_import_keys: [dynamic]string
+        if direct_imports != nil { append(direct_imports, resolved) }
         nested, err_nested, ok_nested := load_source_forms(resolved, alias, &loaded_packages, &nested_import_keys, &visiting, &core_exports_cache)
         if !ok_nested {
             return result, err_nested, false
@@ -792,6 +821,7 @@ load_root_file_forms :: proc(
         }
     }
 
+    when EXPERIMENTAL_EXTENSIONS { prefer_referred_operations(aliases[:], loaded_packages[:]) }
     for file in files {
         for top in file.forms {
             form := top.form
@@ -834,6 +864,9 @@ load_root_file_forms :: proc(
             )
         }
     }
+    // A transitive import may have assigned the canonical prefix before
+    // the root imported the same package. REPL forms must use that prefix.
+    if eval_aliases != nil { eval_aliases^ = aliases[first_source_alias:] }
     return result, Compile_Error{}, true
 }
 
@@ -896,6 +929,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form) -> (Loaded_Forms, Compile_
         }
     }
 
+    when EXPERIMENTAL_EXTENSIONS { prefer_referred_operations(aliases[:], loaded_packages[:]) }
     for top in forms {
         form := top.form
         head := decl_head_name(form)

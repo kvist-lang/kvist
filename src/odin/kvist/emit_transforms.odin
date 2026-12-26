@@ -61,6 +61,26 @@ source_call_decl :: proc(e: ^Emitter, form: CST_Form) -> (^Source_Decl, bool) {
     return find_source_decl(e, name)
 }
 
+// Only iteration positions may implicitly open a registered source. A
+// receiver used as an ordinary value keeps its own type and ownership.
+iteration_source :: proc(e: ^Emitter, form: CST_Form) -> (CST_Form, ^Source_Decl, bool) {
+    if source, ok := source_call_decl(e, form); ok { return form, source, true }
+    when EXPERIMENTAL_EXTENSIONS {
+        ensure_emitter_indexes(e)
+        if len(e.protocol_source_indices) > 0 {
+            if ty, known := obvious_form_type(e, form); known {
+                if idx, found := e.protocol_source_indices[ty]; found {
+                    source := &e.decls[idx].source_decl
+                    call := CST_Form{kind = .List, span = form.span}
+                    append(&call.items, CST_Form{kind = .Symbol, text = source.name, span = form.span}, form)
+                    return call, source, true
+                }
+            }
+        }
+    }
+    return form, nil, false
+}
+
 form_is_direct_transform_source_call :: proc(form: CST_Form) -> bool {
     return false
 }
@@ -448,7 +468,24 @@ validate_source_protocol :: proc(e: ^Emitter, source: ^Source_Decl, state_ty: st
     return {}, true
 }
 
-transform_step_kind :: proc(head: string) -> (Transform_Step_Kind, bool) {
+transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_Kind, bool) {
+    // A :refer import qualifies the head before transform parsing. Only
+    // unwrap known collection operations in an actual transform position.
+    when EXPERIMENTAL_EXTENSIONS {
+        if e != nil && strings.contains(head, "__") {
+            short := extension_display_name(head)
+            if short == "map" || short == "filter" || short == "map-indexed" {
+                name := map_name(head)
+                if mapping_group(e, name, 2) { return transform_step_kind(short) }
+                if group, ok := find_overload_decl(e, name); ok && group.derived_overload != nil {
+                    if fn, found := find_proc_decl(e, group.derived_overload.generic); found &&
+                       len(fn.params) == 2 && group.derived_overload.index == 1 && type_text_is_proc(fn.params[0].ty) {
+                        return transform_step_kind(short)
+                    }
+                }
+            }
+        }
+    }
     switch head {
     case "map":
         return .Map, true
@@ -490,7 +527,7 @@ transform_spec_form :: proc(e: ^Emitter, form: CST_Form) -> (CST_Form, Compile_E
         if form.items[0].text == "comp" {
             return form, {}, true
         }
-        if _, ok_kind := transform_step_kind(form.items[0].text); ok_kind {
+        if _, ok_kind := transform_step_kind(form.items[0].text, e); ok_kind {
             return form, {}, true
         }
         return {}, Compile_Error{message = "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, take, take-while, drop, drop-while, distinct, and distinct-by", span = form.items[0].span}, false
@@ -515,7 +552,7 @@ parse_transform_steps_into :: proc(e: ^Emitter, form: CST_Form, steps: ^[dynamic
         }
         return {}, true
     }
-    kind, ok_kind := transform_step_kind(spec.items[0].text)
+    kind, ok_kind := transform_step_kind(spec.items[0].text, e)
     if !ok_kind {
         return Compile_Error{message = "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, take, take-while, drop, drop-while, distinct, and distinct-by", span = spec.items[0].span}, false
     }
@@ -595,7 +632,7 @@ transform_proc_literal_call :: proc(e: ^Emitter, callback: CST_Form, expected_pa
         append(&call_args, expected.name)
     }
 
-    proc_text, err_proc, ok_proc := emit_proc_literal_text(e, proc_params[:], parsed.returns, parsed.body[:])
+    proc_text, err_proc, ok_proc := emit_proc_literal_text(e, proc_params[:], parsed.returns, parsed.body[:], len(captures))
     if !ok_proc {
         return "", {}, err_proc, false
     }
@@ -1339,7 +1376,7 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
         err_output_spec.span = form.items[1].span
         return "", err_output_spec, false
     }
-    if source, ok_source_call := source_call_decl(e, source_form); ok_source_call {
+    if source_form, source, ok_source_call := iteration_source(e, source_form); ok_source_call {
         if output_spec.kind != .Dynamic_Array {
             return "", Compile_Error{message = "into transform over defiter sources currently expects a dynamic array output type", span = form.items[1].span}, false
         }
@@ -1534,7 +1571,7 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_target {
         return "", err_target, false
     }
-    if source, ok_source_call := source_call_decl(e, source_form); ok_source_call {
+    if source_form, source, ok_source_call := iteration_source(e, source_form); ok_source_call {
         return emit_transform_into_bang_source_expr(e, form, target_ty, target_elem_ty, target_text, transform_form, source_form, source)
     }
     source_ty := ""
@@ -1728,8 +1765,8 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_init {
         return "", err_init, false
     }
-    if source, ok_source_call := source_call_decl(e, form.items[4]); ok_source_call {
-        return emit_transform_transduce_source_expr(e, form, form.items[1], reducer, init_text, acc_ty, form.items[4], source)
+    if source_form, source, ok_source_call := iteration_source(e, form.items[4]); ok_source_call {
+        return emit_transform_transduce_source_expr(e, form, form.items[1], reducer, init_text, acc_ty, source_form, source)
     }
     source_ty := ""
     source_elem_ty := ""
@@ -1939,7 +1976,7 @@ thread_start_signature :: proc(e: ^Emitter, form: CST_Form, emit_callback := fal
             for param in parsed.params {
                 append(&params, param)
             }
-            text, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:])
+            text, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:], len(captures))
             if !ok_proc {
                 return spec, err_proc, false
             }
@@ -2015,7 +2052,7 @@ thread_detach_signature :: proc(e: ^Emitter, form: CST_Form, emit_callback := fa
             for param in parsed.params {
                 append(&params, param)
             }
-            text, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:])
+            text, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:], len(captures))
             if !ok_proc {
                 return spec, err_proc, false
             }

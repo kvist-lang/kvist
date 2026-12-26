@@ -1,0 +1,1328 @@
+"""Build the experimental compiler and exercise isolated copies of the examples."""
+
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+COLLECTION = "(def Collection (experimental-protocol map filter reduce map-indexed every?))"
+
+
+def run(*args, failure=None, env=None):
+    p = subprocess.run(args, cwd=ROOT, env=env, text=True, capture_output=True, timeout=90)
+    if failure is None:
+        if p.returncode:
+            raise RuntimeError(p.stdout + p.stderr)
+    elif p.returncode == 0 or failure not in p.stderr:
+        raise AssertionError(f"expected {failure!r}, got {p.returncode}\n{p.stdout}{p.stderr}")
+    return p
+
+
+def reverse_imports(source):
+    lines = source.splitlines(keepends=True)
+    imports = [i for i, line in enumerate(lines) if line.startswith("(import ")]
+    lines[imports[0]:imports[-1]+1] = reversed([lines[i] for i in imports])
+    return "".join(lines)
+
+
+def test_packages(compiler, work, app):
+    main = app / "main.kvist"
+    original = main.read_text()
+    generated = work / "main.odin"
+
+    def check(**kwargs):
+        return run(compiler, "test", main, "--track-memory", "--ownership-audit",
+                   "--explain-cache", "--generated", generated, **kwargs)
+
+    assert "cache: miss" in check().stderr
+    output = generated.read_text()
+    assert re.search(r"same_by_p\(kvp_\w+\.users__user_id,", output)
+    assert re.search(r"same_by_p\(kvp_\w+\.customerids__customer_id,", output)
+    assert "same_by_p(external_id, a, b)" in output
+    assert re.search(r"c := kvp_\w+\.batches__map_batch\(serial, batch\)", output)
+    assert "delete(kvist_place^)" in output and "(&c, &kvist_owner_" in output
+    assert re.search(r"map_batch\(\(proc\(kvp_\w+\.billing__Invoice\) -> Document\)\(render\), batch\)", output)
+    assert re.search(r"ops__map\(\(proc\(int\) -> string\)\(render\), numbers\)", output)
+    assert re.search(r"\^\[dynamic\]Document, .*delete\(kvist_place\^\).*\(&documents,", output)
+    assert re.search(r"kvist_data_release\(kvist_item\).*delete\(kvist_values\).*\(&rows,", output)
+    assert "incremented := (proc(" in output and "transformed := (proc(" in output
+    assert "batches__filter_batch(pred, xs)" in output
+    assert "batches__reduce_batch(step, init, xs)" in output
+    assert "batches__indexed_batch(f, xs)" in output
+    assert "batches__every_batch_p(pred, xs)" in output
+    assert re.search(r"report__numbered__kvist_mapping_\d+\(invoice_label, batch\)", output)
+    assert re.search(r"report__numbered__kvist_mapping_\d+ :: proc\(.*billing__Batch\) -> \[dynamic\]Document ", output)
+    assert re.search(r"report__numbered__kvist_mapping_\d+ :: proc\(.*items: kvp_shared.Data\) -> kvp_shared.Data ", output)
+    assert re.search(r"report__valid_p__kvist_mapping_\d+ :: proc\(.*billing__Batch\) -> bool ", output)
+    assert re.search(r"report__matching__kvist_mapping_\d+\(large_invoice_p, batch\)", output)
+    assert re.search(r"report__summarize__kvist_mapping_\d+\(digit, 4, numbers\)", output)
+    assert re.search(r"report__summarize__kvist_mapping_\d+\(any_large_p, false, numbers\)", output)
+    assert re.search(r"report__summarize__kvist_mapping_\d+\(last_item, seed, values\)", output)
+    composed = re.findall(r"report__summarize_matching__kvist_mapping_\d+ :: proc\(.*?\n\}", output, re.S)
+    assert len(composed) == 3
+    assert all("__select__" in body and "__fold__" in body and "(&selected," in body for body in composed)
+    assert sum("delete(kvist_place^)" in body for body in composed) == 2
+    assert sum("kvist_data_release(kvist_place^)" in body for body in composed) == 1
+    assert re.search(r"report__rows__kvist_mapping_\d+\(render_invoice, batch\)", output)
+    assert re.search(r"\^\[dynamic\]Document, .*delete\(kvist_place\^\).*\(&forwarded,", output)
+    assert re.search(r"report__rows__kvist_mapping_\d+\(render_number, xs\)", output)
+    assert re.search(r"report__rows__kvist_mapping_\d+\(kvp_\w+\.report__next_id, xs\)", output)
+    assert re.search(r"__project__kvist_mapping_\d+ :: proc\(\$f: proc\(x: int\) -> string, xs: \[\]int\)", output)
+    assert "batches__map_batch(f, xs)" in output
+    assert re.search(r"delete\(kvist_place\^\).*\(&ys, .*\n +return len\(ys\)", output)
+    assert re.search(r"kvist_data_release\(kvist_place\^\).*\(&ys, .*\n +return kvp_shared.kvist_data_count\(ys\)", output)
+    # The typed parameter and the overload group bind T and U in different orders.
+    signatures = re.findall(r"__project__kvist_mapping_\d+ :: (proc\(.*)", output)
+    assert len(signatures) == len(set(signatures)) == 6, signatures
+    assert re.search(r"report__rows__kvist_mapping_\d+ :: proc\(.*items: kvp_shared.Data\) -> kvp_shared.Data ", output)
+    assert re.search(r"report__rows__kvist_mapping_\d+ :: proc\(.*billing__Batch\) -> \[dynamic\]kvp_shared.Data ", output)
+    packages = [file.read_text() for file in (work / "main.odin.packages").glob("*/package.odin")]
+    erased = ("Mapped(", "Filtered(", "Indexed(", "experimental_result", "experimental_operation",
+              "experimental_protocol", "ops__Collection")
+    assert all(word not in src for src in [output, *packages] for word in erased)
+    algorithms = [src for src in packages if "same_by_p :: proc" in src]
+    assert len(algorithms) == 1 and "$get_id: proc(" in algorithms[0]
+    assert "users__user_id" not in algorithms[0]
+    assert re.search(r"contains_entity_p\(people, next_user\(\), kvp_\w+\.users__user_id\)", output)
+    outer, = [src for src in packages if "contains_entity_p :: proc" in src]
+    inner, = [src for src in packages if "pairs__matches_p :: proc" in src]
+    for src in (outer, inner):
+        assert "$kvist_impl_0: $" in src and "kvist_impl_1" not in src
+        assert "users__user_id" not in src and "customerids__customer_id" not in src
+    assert "pairs__matches_p(x, target, kvist_impl_0)" in outer
+    assert "same_by_p(kvist_impl_0," in inner
+    assert any(re.search(r"ops__base__map_data :: proc.*\n +return .*data__map_impl\(f, xs\)", src)
+               for src in packages)
+    assert "cache: hit" in check().stderr
+    assert generated.read_text() == output
+
+    # Grouping valid operations should contribute no runtime code.
+    def emitted_sources():
+        files = [generated, *(work / "main.odin.packages").glob("*/package.odin")]
+        return {file.relative_to(work): file.read_bytes() for file in files}
+
+    grouped = emitted_sources()
+    ops = app / "operations/ops.kvist"
+    declarations = ops.read_text()
+    assert COLLECTION in declarations
+    try:
+        ops.write_text(declarations.replace(COLLECTION, ""))
+        check()
+        assert emitted_sources() == grouped
+    finally:
+        ops.write_text(declarations)
+    print(f"Grouping the operations left all {len(grouped)} generated Odin files identical.")
+    main.write_text(reverse_imports(original))
+    check()
+    print("Cold, warm, reversed imports and tracked calls passed.")
+
+    # A transitive import introduces the same declarations but no registration.
+    missing = original.replace('(import invoices "invoiceids")\n', '')
+    for source in [missing, reverse_imports(missing)]:
+        main.write_text(source)
+        check(failure="no implementation of entity-id for Invoice")
+    other = app / "otherids"
+    other.mkdir()
+    adapter = (app / "invoiceids/adapter.kvist").read_text()
+    (other / "adapter.kvist").write_text(adapter.replace("package invoiceids", "package otherids"))
+    conflict = original.replace('(import invoices', '(import alt "otherids")\n(import invoices')
+    errors = []
+    for source in [conflict, reverse_imports(conflict)]:
+        main.write_text(source)
+        result = check(failure="conflicting implementations of entity-id for Invoice")
+        assert "invoiceids/adapter.kvist:" in result.stderr and "otherids/adapter.kvist:" in result.stderr
+        errors.append(result.stderr.split("conflicting implementations", 1)[1].splitlines()[0])
+    assert errors[0] == errors[1]
+
+    bridge = app / "bridge"
+    bridge.mkdir()
+    (bridge / "bridge.kvist").write_text('(package bridge)\n(import indirect "../invoiceids")\n')
+    indirect = missing.replace('(import orders', '(import bridge "bridge")\n(import orders')
+    main.write_text(indirect)
+    check(failure="no implementation of entity-id for Invoice")
+    main.write_text(indirect.replace('(import orders', '(import invoices "invoiceids")\n(import orders'))
+    check()
+    main.write_text(original)
+    check()
+    print("Missing, conflicting, transitive and restored adapters passed.")
+
+
+def test_mapping(compiler, work, app):
+    main = app / "main.kvist"
+    source = main.read_text()
+    # Neither the callback group nor the import list has a preferred order.
+    reordered = source.replace("(overload render-invoice render-number wrap)",
+                               "(overload wrap render-number render-invoice)")
+    reordered = reordered.replace("(overload digit invoice-digit any-large? tally)",
+                                  "(overload tally any-large? invoice-digit digit)")
+    main.write_text(reverse_imports(reordered))
+    run(compiler, "test", main, "--track-memory", "--ownership-audit")
+    generated = work / "invalid-map.odin"
+    cases = [
+        ("(map serial 7)", "no implementation of map for int"),
+        ("(map serial batch)", "no implementation of map for Batch"),
+        ("(map wrong batch)", "no overload of wrong accepts Invoice"),
+        ("(map conflict batch)", "ambiguous callback conflict for Invoice"),
+        ("(map .missing batch)", "could not find field .missing"),
+        ("(map invalid values)", "callback invalid must return Data, got int"),
+        ("(report.ids batch)", "no implementation of map for Batch"),
+        ("(report.rows wrong batch)", "no overload of wrong accepts Invoice"),
+        ("(report.rows conflict batch)", "ambiguous callback conflict for Invoice"),
+        ("(report.ids 7)", "no implementation of map for int"),
+        ("(report.rows data-size values)", "callback must return Data for Data, got int"),
+        ("(filter .serial batch)", "callback .serial must return bool, got int"),
+        ("(report.matching label batch)", "no implementation of filter for Batch"),
+        ("(report.summarize label 0 batch)", "no implementation of reduce for Batch"),
+        ("(report.matching serial batch)", "callback must return bool for Batch, got int"),
+        ("(report.matching wrong batch)", "no overload of wrong accepts Invoice"),
+        ("(report.matching serial 42)", "no implementation of filter for int"),
+        ("(reduce bad-step 0 batch)", "callback bad-step must return int, got bool"),
+        ("(report.summarize bad-step false batch)", "no overload of bad-step accepts (bool, Invoice)"),
+        ("(report.summarize bad-invoice 0 batch)", "callback must return int for Batch, got bool"),
+        ("(report.summarize .serial 0 batch)", "field selector requires a unary callback"),
+        ("(report.summarize bad-step 0 batch)", "callback bad-step must return int, got bool"),
+        ("(report.numbered wrong batch)", "no overload of wrong accepts (int, Invoice)"),
+        ("(report.numbered bad-step batch)", "no implementation of map-indexed for Batch"),
+        ("(report.valid? serial batch)", "callback must return bool for Batch, got int"),
+        ("(reduce bad-step 0 42)", "no implementation of reduce for int"),
+    ]
+    for call, message in cases:
+        fixture = """(package main)
+(import "operations" :refer [map filter reduce])
+(import billing "billing")
+(import batches "invoicemap")
+(import report "report")
+(defn serial [x: billing.Invoice] -> int x.serial)
+(defn label [x: billing.Invoice] -> string "invoice")
+(defn int-id [x: int] -> int x)
+(defn text-id [x: string] -> string x)
+(defn data-size [x: Data] -> int 0)
+(defn bad-invoice [acc: int, x: billing.Invoice] -> bool false)
+(defn bad-data [acc: int, x: Data] -> bool false)
+(def bad-step (overload bad-invoice bad-data))
+(def invalid (overload int-id data-size))
+(def wrong (overload int-id text-id))
+"""
+        if "conflict" in call:
+            fixture += "(def conflict (overload serial label))\n"
+        if message.startswith("no implementation of ") and message.endswith(" for Batch"):
+            fixture = fixture.replace('(import batches "invoicemap")\n', '')
+        fixture += "(defn main []\n  (let [batch (billing.Batch ([]billing.Invoice []))\n        values: Data [1]\n"
+        line = fixture.count("\n") + 1
+        fixture += f"        result {call}] (println (count result))))\n"
+        main.write_text(fixture)
+        result = run(compiler, "build", main, "--out", work / "invalid-map",
+                     "--generated", generated, failure=message)
+        assert f"main.kvist:{line}:" in result.stderr and not generated.exists(), result.stderr
+    # A generic wrapper forwards this callback twice. The selected adapter
+    # still has to prove it uses the captured argument without saving it.
+    adapter = app / "invoicemap/adapter.kvist"
+    original = adapter.read_text()
+    main.write_text("""(package main)
+(import billing "billing")
+(import batches "invoicemap")
+(import report "report")
+(defn main []
+  (let [batch (billing.Batch ([]billing.Invoice [(billing.Invoice 4)]))
+        offset 3
+        ys (report.rows (fn [x: billing.Invoice] -> int (+ offset x.serial)) batch)]
+    (println ys[0])))
+""")
+    try:
+        assert run(compiler, "run", main).stdout.strip() == "7"
+        adapter.write_text(original.replace("(arr.map f batch.invoices)",
+                                            "(let [saved f] (arr.map saved batch.invoices))"))
+        run(compiler, "run", main, failure="callback parameter f may escape")
+    finally:
+        adapter.write_text(original)
+    print("Eager collection operations, transforms, callback order, ownership and source errors passed.")
+
+
+def test_renamed_operations(compiler, work, app):
+    # Only the single-argument transform syntax depends on the name.
+    ops = app / "operations/ops.kvist"
+    leaf = app / "projection/projection.kvist"
+    adapter = app / "invoicemap/adapter.kvist"
+    originals = {path: path.read_text() for path in (ops, leaf, adapter)}
+    main = app / "main.kvist"
+    main.write_text("""(package tests)
+(import t "kvist:test")
+(import billing "billing")
+(import batches "invoicemap")
+(import report "report")
+(defn keep? [x: billing.Invoice] -> bool (> x.serial 2))
+(defn add [acc: int, x: billing.Invoice] -> int (+ acc x.serial))
+(t.deftest renamed
+  (let [batch (billing.Batch ([]billing.Invoice [(billing.Invoice 1) (billing.Invoice 3)]))
+        selected (report.matching keep? batch)]
+    (t.is (= selected[0].serial 3))
+    (t.is (= (report.summarize add 4 batch) 8))))
+""")
+    try:
+        ops.write_text(originals[ops].replace("(def filter", "(def choose")
+                                     .replace("(def reduce", "(def combine")
+                                     .replace("map filter reduce map-indexed", "map choose combine map-indexed")
+                                     .replace("base.filter-slice base.filter-data", "base.filter-data base.filter-slice")
+                                     .replace("base.reduce-slice base.reduce-data", "base.reduce-data base.reduce-slice"))
+        leaf.write_text(originals[leaf].replace("filter", "choose").replace("reduce", "combine"))
+        adapter.write_text(originals[adapter].replace("ops.filter", "ops.choose")
+                                             .replace("ops.reduce", "ops.combine"))
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+    finally:
+        for path, source in originals.items():
+            path.write_text(source)
+    print("Renamed operations with reversed members passed.")
+
+
+def test_operation_contracts(compiler, work, app):
+    ops = app / "operations/ops.kvist"
+    adapter = app / "invoicemap/adapter.kvist"
+    main = app / "main.kvist"
+    source = """(package tests)
+(import t "kvist:test")
+(import report "report")
+(import batches "invoicemap")
+(t.deftest check (t.is true))
+"""
+    # Even unused declarations and implementations must be checked.
+    generated = work / "invalid-operation.odin"
+    for path, before, after, diagnostic, origin in [
+        (ops, "(result C Out)", "(result C Item)", "operation result must name", "operations/ops.kvist"),
+        (ops, "(result C)", "(result C Out)", "operation result must name", "operations/ops.kvist"),
+        (ops, "init: Acc", "init: int", "missing operation argument", "operations/ops.kvist"),
+        (ops, "$Item] -> $Out", "$Item] -> $Item", "duplicate operation type", "operations/ops.kvist"),
+        (ops, "base.filter-data", "base.filter-slice", "overlapping operation receivers", "overloadops/ops.kvist"),
+        (ops, "base.reduce-data", "base.filter-data", "expected matching arity", "overloadops/ops.kvist"),
+        (ops, "indexed-slice indexed-data", "indexed-slice missing", "unknown operation member", "operations/ops.kvist"),
+        (adapter, "i: int", "i: bool", "callback input 1 must be int", "invoicemap/adapter.kvist"),
+        (adapter, "-> bool\n  (arr.every?", "-> int\n  (arr.every?", "operation must return bool", "invoicemap/adapter.kvist"),
+        (adapter, "-> A), init: A", "-> bool), init: A", "callback must return A", "invoicemap/adapter.kvist"),
+        (adapter, "init: A", "init: int", "argument 2 must be A", "invoicemap/adapter.kvist"),
+    ]:
+        original = path.read_text()
+        main.write_text(source if path == adapter else source.replace('(import batches "invoicemap")', ''))
+        assert before in original
+        try:
+            path.write_text(original.replace(before, after, 1))
+            p = run(compiler, "test", main, "--generated", generated, failure=diagnostic)
+            assert origin + ":" in p.stderr and not generated.exists(), p.stderr
+        finally:
+            path.write_text(original)
+    # Plain overloads with the old map shape must stay plain.
+    original = ops.read_text()
+    try:
+        ordinary = re.sub(r"\(experimental-operation .*?\n    (\(overload base\.map-slice base\.map-data\))\)",
+                          r"\1", original, count=1)
+        assert ordinary != original
+        ops.write_text(ordinary)
+        run(compiler, "test", main, failure="protocol Collection requires a declared operation, got map")
+        ops.write_text(ordinary.replace("experimental-protocol map filter", "experimental-protocol filter"))
+        run(compiler, "test", main, failure="expected an operation with an associated result")
+    finally:
+        ops.write_text(original)
+    print("Operation signatures, adapter diagnostics and plain overload isolation passed.")
+
+
+def test_protocols(compiler, work, app):
+    ops = app / "operations/ops.kvist"
+    adapter = app / "invoicemap/adapter.kvist"
+    main = app / "main.kvist"
+    original, complete = ops.read_text(), adapter.read_text()
+    declaration = COLLECTION
+    assert declaration in original
+    # No operation is called. Even an unused partial implementation fails.
+    client = """(package tests)
+(import t "kvist:test")
+(import ops "operations")
+(import batches "invoicemap")
+(t.deftest unrelated (t.is true))
+"""
+    invalid = work / "invalid-protocol.odin"
+
+    def reject(message, location):
+        p = run(compiler, "test", main, "--generated", invalid, failure=message)
+        assert location + ":" in p.stderr and not invalid.exists(), p.stderr
+
+    def check():
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+
+    main.write_text(client)
+    try:
+        check()
+        for spec, message in [
+            ("", "expects one or more operations"),
+            ("map map", "duplicate operation map in protocol Collection"),
+            ("map missing", "requires a declared operation, got missing"),
+            ("map indexed-slice", "requires a declared operation"),
+            ("map 7", "expected an operation name"),
+        ]:
+            ops.write_text(original.replace(declaration, f"(def Collection (experimental-protocol {spec}))"))
+            reject(message, "operations/ops.kvist")
+        ops.write_text(original + "\n" + declaration + "\n")
+        reject("duplicate top-level declaration in package: Collection", "operations/ops.kvist")
+        # The receiver set comes from every operation, including the last.
+        ops.write_text(original)
+        only_last = re.sub(r"^\(experimental-extend ops\.(?!every\?).*\n", "", complete, flags=re.M)
+        adapter.write_text(only_last)
+        reject("incomplete protocol Collection for Batch: missing map, filter, reduce, map-indexed",
+               "invoicemap/adapter.kvist")
+        partial = complete.replace("(experimental-extend ops.reduce reduce-batch)", "")
+        adapter.write_text(partial)
+        for source in (client, reverse_imports(client)):
+            main.write_text(source)
+            reject("incomplete protocol Collection for Batch: missing reduce", "invoicemap/adapter.kvist")
+        # Edit only the protocol, keeping all members and registrations unchanged.
+        smaller = declaration.replace(" filter reduce ", " filter ")
+        ops.write_text(original.replace(declaration, smaller))
+        check()
+        ops.write_text(original)
+        reject("incomplete protocol Collection for Batch: missing reduce", "invoicemap/adapter.kvist")
+        # A transitive import loads declarations without opting into the adapter.
+        via = app / "protocolbridge"
+        via.mkdir()
+        (via / "bridge.kvist").write_text('(package protocolbridge)\n(import batches "../invoicemap")\n')
+        main.write_text(client.replace('(import batches "invoicemap")', '(import via "protocolbridge")'))
+        check()
+        main.write_text(client)
+        wrong = complete.replace("invoice: domain.Invoice] -> bool", "invoice: int] -> bool", 1)
+        adapter.write_text(wrong)
+        reject("protocol Collection for Batch has inconsistent item types: map uses Invoice, filter uses int",
+               "invoicemap/adapter.kvist")
+        # Distinct types with the same short name must not unify.
+        other = complete.replace("(defn map-batch", "(defstruct Invoice [serial: int])\n(defn map-batch")
+        adapter.write_text(other.replace("invoice: domain.Invoice] -> bool", "invoice: Invoice] -> bool", 1))
+        reject("protocol Collection for Batch has inconsistent item types", "invoicemap/adapter.kvist")
+        # Aliases of the same declared type and renamed generic binders agree.
+        alias = complete.replace("(defn map-batch", "(def Line domain.Invoice)\n(defn map-batch")
+        adapter.write_text(alias.replace("invoice: domain.Invoice] -> bool", "invoice: Line] -> bool", 1))
+        ops.write_text(original.replace("x: $T] -> bool), xs: []T", "x: $Value] -> bool), xs: []Value"))
+        check()
+        adapter.write_text(complete)
+        # Built-in members participate too. Drop a slice or Data member.
+        for keep, missing in [("every-data?", "[]"), ("every-slice?", "Data")]:
+            ops.write_text(original.replace("every-slice? every-data?", keep))
+            reject(f"incomplete protocol Collection for {missing}: missing every?", "overloadops/ops.kvist")
+        # A separate package may refer to the operations. Two protocols may
+        # overlap, and operations outside either protocol are independent.
+        ops.write_text(original.replace(declaration, ""))
+        main.write_text(client.replace('(import ops "operations")',
+                                      '(import "operations" :as ops :refer [map filter])') +
+                        "(def Pair (experimental-protocol map filter))\n"
+                        "(def Views (experimental-protocol filter ops.map-indexed))\n")
+        adapter.write_text(partial)
+        check()
+        adapter.write_text(wrong)
+        reject("protocol Pair for Batch has inconsistent item types", "invoicemap/adapter.kvist")
+    finally:
+        ops.write_text(original)
+        adapter.write_text(complete)
+        main.write_text(client)
+    check()
+    print("Protocol completeness, shared items, aliases, imports and declaration edits passed.")
+
+
+def test_new_operation(compiler, app):
+    # Introduce a new library after building the compiler. Neither member
+    # takes Data or a slice. The wrapper changes argument order.
+    library = app / "inspection"
+    library.mkdir()
+    (library / "ops.kvist").write_text("""(package inspection)
+(import billing "../billing")
+(defstruct Packet [code: int])
+
+(defn inspect-packet [test: (fn [i: int, limit: $L, x: int] -> bool), limit: L, p: Packet] -> int
+  (if (test 0 limit p.code) 1 0))
+(defn alternate-packet [test: (fn [i: int, limit: $L, x: int] -> bool), limit: L, p: Packet] -> int
+  (if (test 0 limit p.code) 0 1))
+(defn inspect-batch [test: (fn [i: int, limit: $N, x: billing.Invoice] -> bool), limit: N, b: billing.Batch] -> int
+  (let [hits 0]
+    (for [x i b.invoices]
+      (if (test i limit x) (inc! hits)))
+    hits))
+
+(def inspect
+  (experimental-operation [test: (fn [i: int, limit: $Bound, x: $Item] -> bool), limit: Bound, xs: $C] -> int
+    (overload inspect-packet inspect-batch)))
+
+(defn count-hits [items: $Items, $test: (fn [i: int, limit: $K, x: $T] -> bool), limit: K] -> int
+  (inspect test limit items))
+""")
+    main = app / "main.kvist"
+    main.write_text("""(package tests)
+(import t "kvist:test")
+(import billing "billing")
+(import audit "inspection")
+(defn over-code [i: int, limit: int, x: int] -> bool (> x limit))
+(defn over-invoice [i: int, limit: int, x: billing.Invoice] -> bool (> (+ i x.serial) limit))
+(defn enabled [i: int, limit: bool, x: billing.Invoice] -> bool limit)
+(def check (overload over-code over-invoice enabled))
+(t.deftest third-party-operation
+  (let [batch (billing.Batch ([]billing.Invoice [(billing.Invoice 3) (billing.Invoice 3)]))
+        packet (audit.Packet 7)]
+    (t.is (= (audit.inspect check 3 batch) 1))
+    (t.is (= (audit.count-hits batch check 3) 1))
+    (t.is (= (audit.count-hits batch check true) 2))
+    (t.is (= (audit.count-hits packet check 8) 0))))
+""")
+    run(compiler, "test", main, "--track-memory", "--ownership-audit")
+    # Both procedures are present throughout. Change only the member
+    # selected in the declaration. A cached caller must follow the edit.
+    main.write_text("""(package main)
+(import audit "inspection")
+(defn above [i: int, limit: int, x: int] -> bool (> x limit))
+(defn main [] (println (audit.count-hits (audit.Packet 7) above 8)))
+""")
+    path = library / "ops.kvist"
+    original = path.read_text()
+    alternate = original.replace("(overload inspect-packet", "(overload alternate-packet")
+    for source, expected in [(original, "0"), (alternate, "1"), (original, "0")]:
+        path.write_text(source)
+        assert run(compiler, "run", main).stdout.strip() == expected
+    print("Named receivers, a ternary callback, reordered arguments and operation cache edits passed.")
+
+
+def test_associated_results(compiler, work, app):
+    # Keep both the caller and callback unchanged. Only the registered
+    # implementation changes from an array of Data to one Data vector.
+    client = app / "resultclient"
+    client.mkdir()
+    (client / "client.kvist").write_text("""(package resultclient)
+(import report "../report")
+(import billing "../billing")
+(defn row [x: billing.Invoice] -> Data {:id x.serial})
+(defn measure [] -> int
+  (let [batch (billing.Batch ([]billing.Invoice [(billing.Invoice 8) (billing.Invoice 9)]))
+        result (report.rows row batch)]
+    (count result)))
+""")
+    main = app / "main.kvist"
+    main.write_text("""(package tests)
+(import t "kvist:test")
+(import client "resultclient")
+(import adapter "invoicemap")
+(t.deftest same-call (t.is (= (client.measure) 2)))
+""")
+    adapter = app / "invoicemap/adapter.kvist"
+    original = adapter.read_text()
+    vector = original.replace('(import arr "kvist:arr")',
+                              '(import arr "kvist:arr")\n(import data "kvist:data")')
+    vector = vector.replace("-> $U", "-> Data").replace("-> [dynamic]U", "-> Data")
+    vector = vector.replace("(arr.map f batch.invoices)",
+                            "(let [rows (arr.map f batch.invoices)] (data.vector-from-array rows))")
+    try:
+        for index, source in enumerate((original, vector, original)):
+            adapter.write_text(source)
+            output = work / f"result{index}.odin"
+            run(compiler, "test", main, "--generated", output, "--track-memory", "--ownership-audit")
+            packages = [p.read_text() for p in Path(str(output) + ".packages").glob("*/package.odin")]
+            caller, = [src for src in packages if "client__measure :: proc" in src]
+            expected = "kvp_shared.kvist_data_count(result)" if index == 1 else "len(result)"
+            assert expected in caller, caller
+            cleanup, = [line for line in caller.splitlines() if "(&result, &kvist_owner_" in line]
+            if index == 1:
+                assert "kvist_data_release(kvist_place^)" in cleanup, cleanup
+            else:
+                assert "kvist_data_release(kvist_item)" in cleanup and "delete(kvist_values)" in cleanup, cleanup
+    finally:
+        adapter.write_text(original)
+
+    # The library can rename the result constructor without compiler changes.
+    report = app / "report/report.kvist"
+    wrapper = report.read_text()
+    leaf = app / "projection/projection.kvist"
+    valid = leaf.read_text()
+    try:
+        report.write_text(wrapper.replace("projection.Mapped", "projection.Rows"))
+        leaf.write_text(valid.replace("Mapped", "Rows"))
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+    finally:
+        report.write_text(wrapper)
+        leaf.write_text(valid)
+
+    # Validate the declaration before emitting any specialization.
+    try:
+        for before, after, error in [
+            ("(Filtered C)", "(Filtered C T)", "expects a collection type parameter"),
+            ("(experimental-result filter)", "(experimental-result reduce)", "expected an operation with an associated result"),
+            ("(Mapped C U)", "(Mapped C)", "expects a collection type parameter"),
+            ("(Mapped C U)", "(Mapped C T)", "does not match a call to map"),
+            ("(experimental-result map)", "(experimental-result unknown)", "expected an operation with an associated result"),
+        ]:
+            leaf.write_text(valid.replace(before, after))
+            generated = work / "invalid-result.odin"
+            result = run(compiler, "test", main, "--generated", generated, failure=error)
+            assert "projection.kvist:" in result.stderr and not generated.exists(), result.stderr
+    finally:
+        leaf.write_text(valid)
+    print("Associated result types, declaration errors and adapter changes passed.")
+
+
+def test_mapping_cache(compiler, app):
+    # This client specializes a body from two packages away. There is no
+    # external adapter to trigger the registration dependency here.
+    client = app / "mapclient"
+    client.mkdir()
+    (client / "client.kvist").write_text("""(package mapclient)
+(import report "../report")
+(defn measured [] -> int (report.total ([]int [1 2])))
+""")
+    main = app / "main.kvist"
+    main.write_text("""(package main)
+(import client "mapclient")
+(defn main [] (println (client.measured)))
+""")
+    leaf = app / "projection/projection.kvist"
+    original = leaf.read_text()
+    try:
+        for n in (0, 10, 0):
+            leaf.write_text(original.replace("(count ys)", f"(+ {n} (count ys))") if n else original)
+            assert run(compiler, "run", main).stdout.strip() == str(n + 2)
+    finally:
+        leaf.write_text(original)
+    print("A mapping body edit invalidated the compiled client across two packages.")
+
+
+def test_selection_cache(compiler, app):
+    # The caller has no source-level dependency on invoiceids. Both functions
+    # remain in the interface when only the registration changes.
+    client = app / "client"
+    client.mkdir()
+    (client / "client.kvist").write_text("""(package client)
+(import billing "../billing")
+(import search "../search")
+(defn matches? [a: billing.Invoice, b: billing.Invoice] -> bool
+  (let [xs ([]billing.Invoice [a])]
+    (search.contains-entity? xs b)))
+""")
+    main = app / "main.kvist"
+    main.write_text("""(package main)
+(import client "client")
+(import billing "billing")
+(import invoices "invoiceids")
+(import identity "identity")
+(defn serial [v: billing.Invoice] -> int v.serial)
+(defn main []
+  (let [a (billing.Invoice 4) b (billing.Invoice 5)]
+    (println (client.matches? a b) (identity.same-id? a b) (identity.same-by? serial a b))))
+""")
+    path = app / "invoiceids/adapter.kvist"
+    original = path.read_text()
+    pairs = app / "pairs/pairs.kvist"
+    generic = pairs.read_text()
+    candidates = original.replace("(identity.implement invoice-id)",
+        "(defn constant-id [value: domain.Invoice] -> int 42)\n(identity.implement invoice-id)")
+    try:
+        for member, expected in [("invoice-id", "false"), ("constant-id", "true"), ("invoice-id", "false")]:
+            path.write_text(candidates.replace("(identity.implement invoice-id)", f"(identity.implement {member})"))
+            # Both packages follow the application choice. The explicit key stays fixed.
+            assert run(compiler, "run", main).stdout.strip() == f"{expected} {expected} false", member
+            if member == "constant-id":
+                # Change only the body. The generated signatures of both
+                # matches? and contains-entity? lose a compile-time parameter.
+                pairs.write_text(generic.replace("(identity.same-id? a b)", "(= a b)"))
+                assert run(compiler, "run", main).stdout.strip() == "false true false"
+                pairs.write_text(generic)
+                assert run(compiler, "run", main).stdout.strip() == "true true false"
+    finally:
+        path.write_text(original)
+        pairs.write_text(generic)
+    print("Registration changes and inferred signature changes invalidated compiled callers.")
+
+
+def test_access(compiler, work, app):
+    root = app / "access"
+    main = root / "main.kvist"
+    ops = root / "ops/ops.kvist"
+    adapter = root / "adapter/adapter.kvist"
+    source, library, registrations = main.read_text(), ops.read_text(), adapter.read_text()
+    generated = work / "access.odin"
+    invalid = work / "invalid-access.odin"
+
+    def check():
+        run(compiler, "test", main, "--track-memory", "--ownership-audit", "--generated", generated)
+
+    def reject(message, origin):
+        result = run(compiler, "test", main, "--generated", invalid, failure=message)
+        assert origin + ":" in result.stderr and not invalid.exists(), result.stderr
+
+    try:
+        check()
+        output = generated.read_text()
+        for ty in [r"\w+\.billing__Invoice", "int", r"kvp_shared\.Data"]:
+            assert re.search(r"report__final_item__kvist_mapping_\d+ :: proc\(.*\) -> " + ty + r" \{", output)
+        assert "adapter__nth_batch(xs, (" in output and "adapter__count_batch(xs)" in output
+        assert "ops__nth(fixed, 1)" in output and "ops__count(fixed)" in output
+        assert "(&[1][3]int" not in output
+        assert "adapter__reduce_interval__kvist_capture_" in output and "adapter__reduce_batch__kvist_capture_" in output
+        assert "experimental_" not in output
+        assert "native_group_by__kvist_mapping_" in output and "key := x.serial" in output
+        assert "data__frequencies(xs)" in output and "native_frequencies__kvist_mapping_" in output
+        assert "Reducible(" not in output
+        stream_fold = re.search(r"stream__reduce_stream__kvist_capture_\d+_\d+ :: proc\(.*?\n\}", output, re.S)
+        assert stream_fold and "stream__pull(" in stream_fold[0] and "stream__close(" in stream_fold[0]
+        assert "stream__reduce_stream__kvist_capture_" in output
+        assert "ops__nth(" not in stream_fold[0] and "ops__count(" not in stream_fold[0]
+        loop = re.search(r"transform_stream :: proc\(.*?\n\}", output, re.S)[0]
+        for token in ("stream__items(", "stream__pull(", "stream__close(", "for {", "make("):
+            assert loop.count(token) == 1, loop
+        assert "reduce_stream" not in loop
+        assert "pred(kvist_capture_1, kvist_capture_2, x)" in output
+        main.write_text(reverse_imports(source))
+        check()
+        main.write_text(source)
+        # Explicit adoption of both methods in a single block, in either order.
+        counted = "(experimental-extend-protocol ops.Counted domain.Batch [count count-batch])"
+        indexed = "(experimental-extend-protocol ops.Indexed domain.Batch [nth nth-batch])"
+        both = "(extend-type domain.Batch ops.Access (nth nth-batch) (count count-batch))"
+        adapter.write_text(registrations.replace(counted, both).replace(indexed, ""))
+        # Access provides the same operations, but does not promise Counted.
+        reject("expected Counted receiver, got Batch", "main.kvist")
+        main.write_text("""(package tests)
+(import t "kvist:test")
+(import ops "ops")
+(import billing "../billing")
+(import adapter "adapter")
+(defn first-row [xs: (ops.Access $C $T)] -> T (ops.nth xs 0))
+(t.deftest combined-access
+  (let [rows ([]billing.Invoice [(billing.Invoice 17)])
+        xs (billing.Batch rows)
+        row (first-row xs)]
+    (t.is (= 1 (ops.count xs)))
+    (t.is (= 17 row.serial))))
+""")
+        check()
+        main.write_text(source)
+        adapter.write_text(registrations)
+        for path, before, after, message in [
+            (adapter, counted, counted.replace("ops.Counted", "ops.Access"), "incomplete protocol Access for Batch: missing nth"),
+            (adapter, counted, counted.replace("ops.Counted", "domain.Batch"), "unknown protocol Batch"),
+            (adapter, counted, counted.replace("domain.Batch", "Feed"), "must receive Feed at argument 1"),
+            (adapter, counted, counted.replace("[count", "[nth"), "unknown or repeated operation"),
+            (adapter, counted, counted[:-1] + " [count count-batch])", "unknown or repeated operation"),
+            (adapter, counted, counted + "\n" + counted, "conflicting implementations of count for Batch"),
+            (adapter, "i: int", "i: bool", "argument 2 must be int"),
+            (adapter, "-> int", "-> bool", "operation must return int"),
+            (ops, "xs: $Self, i: int", "xs: $Self, i: $Self", "requires one $Self"),
+            (ops, "xs: $Self", "xs: int", "requires one $Self"),
+            (ops, "(result Self)", "(result Other)", "must be (result Self)"),
+            (ops, "i: int] -> T", "i: int] -> bool", "associated result must match"),
+            (main, "(reduced next)", "(reduced next next)", "reduced expects one value"),
+            (main, "(nth batch 0)", "(nth batch)", "nth expects 2 positional arguments"),
+            (main, "(count (adapter.Feed 7))", "(nth (adapter.Feed 7) 0)", "no implementation of nth for Feed"),
+            (main, "(count (adapter.Feed 7))", "(report.final-item (adapter.Feed 7))", "no implementation of nth for Feed"),
+        ]:
+            original = path.read_text()
+            assert before in original
+            path.write_text(original.replace(before, after, 1))
+            reject(message, str(path.relative_to(root)))
+            path.write_text(original)
+        # A transitive import must not enable a registration block.
+        via = root / "bridge"
+        via.mkdir()
+        (via / "bridge.kvist").write_text('(package bridge)\n(import adapter "../adapter")\n')
+        main.write_text("""(package tests)
+(import t "kvist:test")
+(import billing "../billing")
+(import "ops" :refer [count])
+(import bridge "bridge")
+(t.deftest no-adapter (t.is (= 0 (count (billing.Batch ([]billing.Invoice []))))))
+""")
+        reject("no implementation of count for Batch", "main.kvist")
+        # No base overload. The type that selects the method is in the middle.
+        ops.write_text(library + """
+(def bound (experimental-operation [lo: int, xs: $Self, hi: int] -> bool))
+(def Bounded (experimental-protocol :explicit bound))
+(defn inside? [xs: $C] -> bool (bound 1 xs 8))
+""")
+        adapter.write_text(registrations + """
+(defn feed-bound [lo: int, xs: Feed, hi: int] -> bool (and (<= lo xs.size) (< xs.size hi)))
+(experimental-extend-protocol ops.Bounded Feed [bound feed-bound])
+""")
+        main.write_text("""(package main)
+(import ops "ops")
+(import adapter "adapter")
+(defn main []
+  (println (ops.inside? (adapter.Feed 7)) (ops.bound 1 (adapter.Feed 8) 8)))
+""")
+        assert run(compiler, "run", main, "--generated", generated).stdout.strip() == "true false"
+        assert "adapter__feed_bound(1, xs, 8)" in generated.read_text()
+        # Reuse the build cache after changing only the adapter implementation.
+        edited = adapter.read_text().replace("(< xs.size hi)", "(<= xs.size hi)")
+        adapter.write_text(edited)
+        assert run(compiler, "run", main, "--generated", generated).stdout.strip() == "true true"
+    finally:
+        main.write_text(source)
+        ops.write_text(library)
+        adapter.write_text(registrations)
+    check()
+    print("Value operations, explicit adoption, derived algorithms, dispatch positions and cache edits passed.")
+
+
+def test_derived(compiler, app):
+    root = app / "access"
+    main = root / "main.kvist"
+    algorithms = root / "algorithms/algorithms.kvist"
+    adapter = root / "adapter/adapter.kvist"
+    client, library, registration = main.read_text(), algorithms.read_text(), adapter.read_text()
+    program = """(package tests)
+(import t "kvist:test")
+(import "algorithms" :refer [find frequencies group-by distinct into])
+(import ad "adapter")
+(defn key-int [x: int] -> int (% x 2))
+(defn key-string [x: string] -> string x)
+(def key-of (overload key-string key-int))
+(t.deftest derived
+  (let [xs (ad.Interval 1 5)
+        seed ([dynamic]int [42]) :defer
+        out (into seed xs) :defer
+        items: Data [1 2 2 3]
+        want: Data [1 2 3]
+        stripped (into Data (distinct) items)
+        freq (frequencies xs) :defer
+        groups (group-by key-of xs)
+        odd groups[1]
+        unique (distinct xs) :defer
+        [x ok] (find (fn [n: int] -> bool (= n 2)) xs)
+        limited (into [dynamic]int (take 1) out) :defer]
+    (defer (for [_ bucket groups] (delete bucket)) (delete groups))
+    (t.is (= 2 x))
+    (t.is ok)
+    (t.is (= 3 odd[1]))
+    (t.is (= 1 freq[3]))
+    (t.is (= 4 unique[3]))
+    (t.is (= 42 limited[0]))
+    (t.is (= stripped want))))
+"""
+    try:
+        main.write_text(program)
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+        # A raw method registration does not adopt the explicit protocol.
+        adapter.write_text(registration.replace(
+            "(experimental-extend-protocol ops.Reducible Interval [reduce-step reduce-interval])",
+            "(experimental-extend ops.reduce-step reduce-interval)"))
+        run(compiler, "test", main, failure="expected Reducible receiver, got Interval")
+        adapter.write_text(registration)
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+        for old, new, expected in [
+            ("(ops.Reducible $C $T)", "(ops.Reducible $C $C)", "distinct receiver and item"),
+            ("(ops.Reducible $C $T)", "(ops.Counted $C $T)", "protocol Counted has no item type"),
+            ("(overload into-array data.into)", "(overload into-array data.distinct)", "equal arity"),
+        ]:
+            assert old in library
+            algorithms.write_text(library.replace(old, new, 1))
+            p = run(compiler, "test", main, failure=expected)
+            assert "algorithms/algorithms.kvist:" in p.stderr, p.stderr
+        algorithms.write_text(library.replace("native-frequencies data.frequencies",
+                                             "data.frequencies native-frequencies"))
+        main.write_text(client)
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+        main.write_text(client.replace("group-by .serial", "group-by .missing"))
+        run(compiler, "test", main, failure="could not find field .missing")
+    finally:
+        main.write_text(client)
+        algorithms.write_text(library)
+        adapter.write_text(registration)
+    results = run(compiler, "run", root / "measure/main.kvist").stdout.splitlines()
+    assert [int(line.split()[1]) for line in results] == [1024] * 4 + [4] * 4, results
+    print("Derived operations, selectors, typed empty inputs and explicit protocol checks passed.")
+    print("Operation, result size, allocations and requested bytes", *results, sep="\n")
+
+
+def test_protocol_surface(compiler, work, app):
+    # A separate author declares a two-method protocol without built-ins.
+    # The item comes from at, even though size is declared first.
+    root = app / "surface"
+    (root / "lib").mkdir(parents=True)
+    (root / "model").mkdir()
+    lib = root / "lib/lib.kvist"
+    model = root / "model/model.kvist"
+    main = root / "main.kvist"
+    output = work / "surface.odin"
+    declarations = """(package lib)
+(defprotocol Access
+  (size [xs: $Self] -> int)
+  (at [xs: $Self, i: int] -> (result Self)))
+(defn head [xs: (Access $C $T)] -> T (at xs 0))
+"""
+    implementation = """(package model)
+(import lib "../lib")
+(import "../../protocols" :refer [extend-type])
+(defstruct Row [n: int])
+(defstruct Batch [rows: []Row])
+(extend-type Batch
+  lib.Access
+  (size [xs: Batch] -> int (len xs.rows))
+  (at [xs: Batch, i: int] -> Row xs.rows[i]))
+"""
+    client = """(package main)
+(import "lib" :refer [size head])
+(import model "model")
+(defn main []
+  (let [b (model.Batch ([]model.Row [(model.Row 11)]))
+        r (head b)]
+    (println (size b) r.n)))
+"""
+    lib.write_text(declarations)
+    model.write_text(implementation)
+    main.write_text(client)
+    assert run(compiler, "run", main, "--generated", output).stdout.strip() == "1 11"
+    code = output.read_text()
+    assert re.search(r"\.protocol_method_\d+\(xs, 0\)", code) and "Access(" not in code
+    main.write_text(reverse_imports(client))
+    assert run(compiler, "run", main).stdout.strip() == "1 11"
+    # The protocol is a type constructor in one position and an argument
+    # to a library macro in the other. Both resolve the same explicit import.
+    referred = implementation.replace('(import lib "../lib")', '(import "../lib" :refer [Access at])')
+    model.write_text(referred.replace("lib.Access", "Access") +
+                     "\n(defn first-row [xs: (Access $C $T)] -> T (at xs 0))\n")
+    main.write_text(client.replace("(head b)", "(model.first-row b)"))
+    assert run(compiler, "run", main).stdout.strip() == "1 11"
+    model.write_text(implementation)
+    main.write_text(client)
+    for path, original, before, after, message in [
+        (lib, declarations, "at [", "size [", "duplicate name size in defprotocol Access"),
+        (lib, declarations, "-> int", "int", "defprotocol expects (method"),
+        (lib, declarations, "(Access $C $T)", "(Access $C int)", "distinct receiver and item"),
+        (model, implementation, "(size [xs: Batch] -> int (len xs.rows))", "", "missing size"),
+        (model, implementation, "(size [xs: Batch] -> int", "(size [xs: Batch]", "inline protocol methods require"),
+        (model, implementation, "lib.Access", "lib.Access lib.Access", "at least one method"),
+        (model, implementation, "i: int", "i: bool", "argument 2 must be int"),
+    ]:
+        assert before in original
+        path.write_text(original.replace(before, after))
+        result = run(compiler, "run", main, failure=message)
+        assert str(path) + ":" in result.stderr, result.stderr
+        path.write_text(original)
+    assert run(compiler, "run", main).stdout.strip() == "1 11"
+    # Get both nominal types from a third package, reached through a
+    # different alias before the application's direct import.
+    model.write_text(implementation + """
+(defstruct Cursor [xs: Batch, pos: int])
+(defn pull [cursor: ^Cursor] -> [item: Row, ok: bool]
+  (when (= cursor.pos (len cursor.xs.rows)) (return (zero Row) false))
+  (let [row cursor.xs.rows[cursor.pos]]
+    (inc! cursor.pos)
+    (return row true)))
+(defiter items [xs: Batch] -> Cursor :yield Row
+  :next pull
+  (Cursor xs 0))
+""")
+    (root / "bridge").mkdir()
+    (root / "bridge/bridge.kvist").write_text("""(package bridge)
+(import domain "../model")
+(import ops "../../access/ops")
+(ops.reducible-from domain.items)
+""")
+    main.write_text("""(package main)
+(import bridge "bridge")
+(import model "model")
+(import "../access/algorithms" :refer [map])
+(defn main []
+  (let [b (model.Batch ([]model.Row [(model.Row 11) (model.Row 20)]))
+        values (map .n b) :defer]
+    (println values)))
+""")
+    assert run(compiler, "run", main, "--generated", output).stdout.strip() == "[11, 20]"
+    assert "bridge__domain__Row" in output.read_text()
+    print("Protocol declarations, inline methods, associated items and iterator type lookup passed.")
+
+
+def test_window(compiler, work, app):
+    root = app / "rolling"
+    main = root / "main.kvist"
+    adapter = root / "bridge/bridge.kvist"
+    window = root / "window/window.kvist"
+    client, bridge, library = main.read_text(), adapter.read_text(), window.read_text()
+    generated = work / "rolling.odin"
+
+    def check():
+        run(compiler, "test", main, "--generated", generated, "--track-memory", "--ownership-audit")
+
+    try:
+        check()
+        code = generated.read_text()
+        for call in ("window__size(xs)", "window__at(xs, 0)", "window__items(", "window__pull(&"):
+            assert call in code, call
+        assert re.search(r"reduce_iter_\d+__kvist_capture_", code)
+        main.write_text(reverse_imports(client))
+        check()
+        main.write_text(client.replace('(import bridge "bridge")', ''))
+        run(compiler, "test", main, failure="no implementation of count for Window")
+        main.write_text(client)
+        for decl in ("defn size", "defiter items"):
+            window.write_text(library.replace(decl, decl.replace(" ", "- ")))
+            run(compiler, "test", main, failure="private or undefined: window.")
+        window.write_text(library)
+        adapter.write_text(bridge.replace("reducible-from window.items", "reducible-from window.size"))
+        run(compiler, "test", main, failure="iterator-signature expects a named defiter")
+        adapter.write_text(bridge)
+        window.write_text(library.replace("items [w: Window]", "items [w: Window, n: int]"))
+        run(compiler, "test", main, failure="defiter with one required parameter")
+        window.write_text(library)
+
+        # Importing a helper with the right signature does not make its
+        # package the owner of Window. The same restriction covers cursors.
+        helpers = root / "helpers"
+        helpers.mkdir()
+        (helpers / "helpers.kvist").write_text("""(package helpers)
+(import w "../window")
+(defn size [xs: w.Window] -> int (w.size xs))
+(defiter items [xs: w.Window] -> w.Cursor :yield int
+  :next w.pull (w.Cursor xs 0))
+""")
+        imported = bridge.replace('(package bridge)', '(package bridge)\n(import h "../helpers")')
+        for before, after, error in [
+            ("window.size", "h.size", "implementation must belong to the adapter or receiver package"),
+            ("reducible-from window.items", "reducible-from h.items", "must name a defiter in the adapter or receiver package"),
+        ]:
+            adapter.write_text(imported.replace(before, after))
+            run(compiler, "test", main, failure=error)
+        adapter.write_text(bridge.replace("  ops.Counted (count window.size)\n", "") +
+                           "\n(experimental-extend ops.count window.size)\n")
+        run(compiler, "test", main, failure="the adapter must define its implementation")
+        adapter.write_text(bridge)
+        check()
+    finally:
+        main.write_text(client)
+        adapter.write_text(bridge)
+        window.write_text(library)
+    print("Independent window, direct member calls, import order, visibility and adapter ownership passed.")
+
+
+def derived_stream(adapter):
+    # The derivation precedes the iterator and sees its package-qualified types.
+    return adapter.split("(defn reduce-stream")[0].replace(
+        "(defiter items", "(ops.reducible-from items)\n(defiter items")
+
+
+def test_reduction(compiler, app):
+    root = app / "access"
+    main = root / "main.kvist"
+    stream = root / "stream/stream.kvist"
+    client, adapter = main.read_text(), stream.read_text()
+    source = """(package main)
+(import stream "stream")
+(import algorithms "algorithms")
+(defn small? [v: int] -> bool (< v 3))
+(defn main []
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 5 (addr stats))
+        ok (algorithms.every? small? xs)]
+    (println ok stats.pulls stats.closes)))
+"""
+
+    def compare_cache(expected):
+        assert run(compiler, "run", main).stdout.strip() == expected
+        cold = dict(os.environ, KVIST_NO_COMPILE_CACHE="1")
+        assert run(compiler, "run", main, env=cold).stdout.strip() == expected
+
+    try:
+        main.write_text(source)
+        # The specialization is in the client. Changing only the member
+        # body must replace the copied loop even on a warm package graph.
+        compare_cache("false 3 1")
+        stream.write_text(derived_stream(adapter))
+        compare_cache("false 3 1")
+        # Reuse the entire tracked suite, including take 0 and nested captures.
+        main.write_text(client)
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+        main.write_text(source)
+        stream.write_text(adapter.replace("(items xs)", "(items (Stream 1 xs.stats))"))
+        compare_cache("true 2 1")
+        # Both possible cleanup procedures exist throughout this edit.
+        alternate = adapter + "\n(defn close-twice [cursor: ^Cursor] (close cursor) (close cursor))\n"
+        stream.write_text(alternate)
+        compare_cache("false 3 1")
+        stream.write_text(alternate.replace(":dispose close", ":dispose close-twice"))
+        compare_cache("false 3 2")
+        stream.write_text(derived_stream(adapter).replace(":dispose close", ":dispose close-twice") +
+                          "\n(defn close-twice [cursor: ^Cursor] (close cursor) (close cursor))\n")
+        compare_cache("false 3 2")
+        stream.write_text(adapter)
+        compare_cache("false 3 1")
+        for before, after, expected in [
+            (":source items", ":source open", "must name a defiter"),
+            (":source items", ":iterator items", "expected :source"),
+            (":yield int", ":yield bool", "must yield int"),
+            (":next pull", ":next close", ":next must return"),
+            (":dispose close", ":dispose pull", ":dispose must not return"),
+            ("items [source: Stream]", "items [source: Cursor]", "must take one Stream"),
+            ("[next: State, stop?: bool]", "State", "callback must return 2 values"),
+            ("next: State", "next: int", "callback result 1 must be State"),
+            ("stop?: bool", "stop?: int", "callback result 2 must be bool"),
+        ]:
+            assert before in adapter
+            stream.write_text(adapter.replace(before, after))
+            p = run(compiler, "run", main, failure=expected)
+            assert "stream/stream.kvist:" in p.stderr
+        # Change only the selected source. Both openers stay in the package.
+        alternate = adapter + """
+(defiter short [source: Stream] -> Cursor :yield int
+  :next pull :dispose close
+  (open (Stream 1 source.stats)))
+"""
+        main.write_text(source.replace("(algorithms.every? small? xs)", "(algorithms.sum-first 3 xs)"))
+        stream.write_text(alternate)
+        compare_cache("6 3 1")
+        stream.write_text(alternate.replace(":source items", ":source short"))
+        compare_cache("1 2 1")
+        stream.write_text(alternate.replace(" :source items", ""))
+        run(compiler, "run", main, failure="no iteration source for Stream")
+        stream.write_text(alternate)
+        compare_cache("6 3 1")
+        registration = next(line for line in adapter.splitlines() if line.startswith("(experimental-extend"))
+        stream.write_text(adapter + "\n" + registration + "\n")
+        run(compiler, "run", main, failure="duplicate protocol source for Stream")
+    finally:
+        main.write_text(client)
+        stream.write_text(adapter)
+    print("Reduce-only early exit, step signatures and cached iterator disposal passed.")
+
+
+def test_forwarding(compiler, app):
+    main = app / "main.kvist"
+    source = """(package main)
+(import search "search")
+(import model "model")
+(import billing "billing")
+(import users "userids")
+(import invoices "invoiceids")
+(defn main []
+  (println (both? (model.User 1) (billing.Invoice 2) (billing.Invoice 2))
+           (both? (model.User 1) (billing.Invoice 2) (billing.Invoice 3))))
+(defn both? [a: $A, b: $B, c: B] -> bool
+  (and (present? a a) (present? b c) (present? a a)))
+(defn present? [x: $T, y: T] -> bool
+  (let [kvist-impl-0 x
+        items ([]T [kvist-impl-0])]
+    (search.contains-entity? items y)))
+"""
+    # Force two different requirements on one procedure and a forward
+    # reference. Removing only the second adapter must fail at the caller.
+    for variant in (source, reverse_imports(source)):
+        main.write_text(variant)
+        assert run(compiler, "run", main).stdout.strip() == "true false"
+        missing = variant.replace('(import invoices "invoiceids")\n', '')
+        main.write_text(missing)
+        result = run(compiler, "run", main, failure="no implementation of entity-id for Invoice")
+        assert f"main.kvist:{missing.splitlines().index('(defn main []') + 2}:" in result.stderr
+    print("Forward references, two receiver types and missing adapters passed.")
+
+
+def test_repl(compiler, main, adapter):
+    original = adapter.read_text()
+    with subprocess.Popen([compiler, "repl", main, "--protocol", "jsonl"], cwd=ROOT,
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as p:
+        def evaluate(label, source, expected=None, failure=None):
+            print(json.dumps(dict(id=label, op="eval", source=source)), file=p.stdin, flush=True)
+            output = ""
+            for line in p.stdout:
+                event = json.loads(line)
+                if event["id"] != label:
+                    continue
+                if event["kind"] == "output":
+                    output += event["text"]
+                if event["kind"] == "complete":
+                    if failure is not None:
+                        assert not event["success"] and failure in event.get("message", ""), event
+                        return
+                    assert event["success"], event
+                    if expected is not None:
+                        assert output.strip() == expected, (label, output)
+                    return
+            raise AssertionError("REPL closed before completing " + label)
+
+        call = "(search.contains-entity? ([]model.User [(model.User 1)]) (model.User 2))"
+        access = main.parent / "access/adapter/adapter.kvist"
+        before = access.read_text()
+        evaluate("derived-find", "(let [[x ok] (accessalg.find keep? (access.Interval 0 6))] x)", "2")
+        evaluate("derived-count", "(accessreport.unique-count (access.Interval 1 8))", "7")
+        evaluate("derived-data", "(let [xs: Data [[1] [2] [1]]] (accessreport.unique-count xs))", "2")
+        evaluate("reduce-only", "(accessalg.some? keep? (access.Interval 0 4))", "true")
+        evaluate("nested-capture", "(let [target 3] (accessalg.some? "
+                 "(fn [x: int] -> bool (= x target)) (access.Interval 1 5)))", "true")
+        evaluate("forwarded-capture", "(let [limit 3] (accessreport.all? "
+                 "(fn [x: int] -> bool (< x limit)) (access.Interval 1 5)))", "false")
+        evaluate("early-reduce", "(accessops.reduce (fn [n: int, x: int] -> int "
+                 "(if (= x 2) (reduced (+ n x)) (+ n x))) 0 (access.Interval 1 10))", "3")
+        stream = main.parent / "access/stream/stream.kvist"
+        original_stream = stream.read_text()
+        subtotal = ("(let [stats (zero accessstream.Stats) "
+                    "xs (accessstream.Stream 20 (addr stats))] (accessreport.subtotal xs))")
+        evaluate("stream-subtotal", subtotal, "6")
+        try:
+            stream.write_text(derived_stream(original_stream))
+            evaluate("derived-iterator", subtotal, "6")
+            stream.write_text(original_stream.replace(" :source items", ""))
+            evaluate("source-removed", subtotal, failure="no iteration source for Stream")
+        finally:
+            stream.write_text(original_stream)
+        evaluate("stream-restored", subtotal, "6")
+        evaluate("count-feed", "(count (access.Feed 3))", "3")
+        evaluate("nth-batch", "(let [rows ([]billing.Invoice [(billing.Invoice 9)]) "
+                 "row (accessreport.final-item (billing.Batch rows))] row.serial)", "9")
+        try:
+            access.write_text(before.replace("extend-type Feed\n  ops.Counted", "extend-type Feed\n  ops.Access"))
+            evaluate("partial-access", "(count (access.Feed 3))", failure="incomplete protocol Access for Feed: missing nth")
+        finally:
+            access.write_text(before)
+        evaluate("restored-access", "(count (access.Feed 3))", "3")
+        try:
+            evaluate("base", call, "false")
+            adapter.write_text(original.replace("value.id", "17"))
+            evaluate("edit", call, "true")
+        finally:
+            adapter.write_text(original)
+        evaluate("restore", call, "false")
+        batches = main.parent / "invoicemap/adapter.kvist"
+        complete = batches.read_text()
+        try:
+            batches.write_text(complete.replace("(experimental-extend ops.every? every-batch?)", ""))
+            evaluate("partial-protocol", call, failure="incomplete protocol Collection for Batch: missing every?")
+        finally:
+            batches.write_text(complete)
+        evaluate("restored-protocol", call, "false")
+        definition = "(defn compare-users [a: model.User, b: model.User] -> bool {})"
+        invoke = "(compare-users (model.User 1) (model.User 2))"
+        evaluate("define", definition.format("(identity.same-id? a b)"))
+        evaluate("before", invoke, "false")
+        evaluate("redefine", definition.format("(not (identity.same-id? a b))"))
+        evaluate("after", invoke, "true")
+        evaluate("generic", "(defn has? [xs: []$T, x: T] -> bool (search.contains-entity? xs x))")
+        evaluate("generic-call", "(has? ([]model.User [(model.User 1)]) (model.User 1))", "true")
+        evaluate("native-map", "(let [ys (map render ([]int [5]))] ys[0])", "6")
+        evaluate("adapter-map", "(let [xs ([]billing.Invoice [(billing.Invoice 7)]) "
+                 "ys (map render (billing.Batch xs))] ys[0])", "7")
+        evaluate("generic-map", "(let [xs ([]billing.Invoice [(billing.Invoice 7)]) "
+                 "ys (report.rows render (billing.Batch xs))] ys[0])", "7")
+        evaluate("data-map", "(let [xs: Data [1 2] ys (report.rows render xs)] (count ys))", "2")
+        evaluate("generic-indexed", "(let [ys (report.numbered add ([]int [4 5]))] ys[1])", "6")
+        evaluate("generic-every", "(report.valid? keep? ([]int [2 3]))", "true")
+        evaluate("generic-filter", "(let [xs ([]int [1 2]) ys (report.matching keep? xs)] ys[0])", "2")
+        evaluate("generic-reduce", "(report.summarize add 4 ([]int [1 2]))", "7")
+        evaluate("adapter-reduce", "(let [xs ([]billing.Invoice [(billing.Invoice 7)]) "
+                 "batch (billing.Batch xs)] (report.summarize add 4 batch))", "11")
+    print("REPL adapter edits, redefinition and generic collection operations passed.")
+
+
+def compare(compiler, work, app):
+    # Use the same three domain types and calls for both builds. Model an
+    # assembled group in a disposable copy, with registration already consumed.
+    main = app / "main.kvist"
+    imports = ['(import identity "identity")', '(import model "model")',
+               '(import sales "sales")', '(import billing "billing")',
+               '(import users "userids")', '(import orders "orderids")']
+    body = """(defn main []
+  (let [u (model.User 1) o (sales.Order 2)]
+    (println (identity.same-id? u (model.User 1))
+             (identity.same-id? o (sales.Order 3)){})))"""
+    main.write_text("\n".join(["(package main)", *imports, body.format("")]))
+    assert run(compiler, "run", main).stdout.strip() == "true false"
+    imports.append('(import invoices "invoiceids")')
+    main.write_text("\n".join(["(package main)", *imports,
+                               body.format(" (identity.same-id? (billing.Invoice 4) (billing.Invoice 4))")]))
+    control = work / "group"
+    shutil.copytree(app, control)
+    algorithm = control / "identity/identity.kvist"
+    algorithm.write_text("""(package identity)
+(import users "../userids")
+(import orders "../orderids")
+(import invoices "../invoiceids")
+(defn integer-id [n: int] -> int n)
+(def entity-id (overload integer-id users.user-id orders.order-id invoices.invoice-id))
+(defn same-id? [a: $T, b: T] -> bool (= (entity-id a) (entity-id b)))
+""")
+    for name in ["userids", "orderids", "invoiceids"]:
+        path = control / name / "adapter.kvist"
+        path.write_text("".join(line for line in path.read_text().splitlines(True)
+                                if not line.startswith(("(import identity", "(identity.implement"))))
+    for label, directory in [("A", control), ("B", app)]:
+        generated = work / (label + ".odin")
+        env = dict(os.environ, KVIST_CACHE_DIR=str(work / ("cache-" + label)))
+        start = time.monotonic()
+        run(compiler, "build", directory / "main.kvist", "--out", work / label,
+            "--generated", generated, env=env)
+        elapsed = time.monotonic() - start
+        assert run(work / label).stdout.strip() == "true false true"
+        size = generated.stat().st_size + sum(f.stat().st_size for f in
+                    (work / (label + ".odin.packages")).rglob("*.odin"))
+        print(f"{label} generated {size} bytes, one cold build took {elapsed:.3f} s")
+    # A real use of a library helper requires the reverse dependency.
+    for directory in (control, app):
+        path = directory / "userids/adapter.kvist"
+        source = path.read_text().replace("value.id", "(identity.integer-id value.id)")
+        if directory == control:
+            source = source.replace('(import domain', '(import identity "../identity")\n(import domain')
+        path.write_text(source)
+    run(compiler, "run", control / "main.kvist", failure="cyclic source import")
+    assert run(compiler, "run", main).stdout.strip() == "true false true"
+    print("The reverse dependency fails with A and succeeds with B.")
+
+
+def verify(work):
+    os.environ.update(KVIST_ROOT=str(ROOT / "src/kvist"), KVIST_CACHE_DIR=str(work / "cache"),
+                      TMPDIR=str(work) + os.sep)
+    os.environ.pop("KVIST_NO_COMPILE_CACHE", None)
+    compiler = work / "kvist"
+    run("odin", "build", "src/cli/kvist", "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true",
+        "-out:" + str(compiler))
+    app = work / "experiments/static-extensions"
+    shutil.copytree(HERE, app, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
+    ops = Path("examples/coverage/packages/overloadops")
+    shutil.copytree(ROOT / ops, work / ops)
+    test_access(compiler, work, app)
+    test_reduction(compiler, app)
+    test_derived(compiler, app)
+    test_protocol_surface(compiler, work, app)
+    test_window(compiler, work, app)
+    test_packages(compiler, work, app)
+    test_mapping(compiler, work, app)
+    test_renamed_operations(compiler, work, app)
+    test_associated_results(compiler, work, app)
+    test_mapping_cache(compiler, app)
+    test_operation_contracts(compiler, work, app)
+    test_protocols(compiler, work, app)
+    test_new_operation(compiler, app)
+    assert run(compiler, "run", "examples/collections/unaliased-arr-import.kvist").stdout.strip() == "300"
+    test_forwarding(compiler, app)
+    test_selection_cache(compiler, app)
+    compare(compiler, work, app)
+    main = app / "main.kvist"
+    # Load identity transitively before its direct import in the REPL.
+    main.write_text("""(package main)
+(import "access/ops" :as accessops :refer [count nth])
+(import access "access/adapter")
+(import accessreport "access/report")
+(import accessalg "access/algorithms")
+(import accessstream "access/stream")
+(import search "search")
+(import identity "identity")
+(import model "model")
+(import users "userids")
+(import "operations" :refer [map filter reduce])
+(import billing "billing")
+(import batches "invoicemap")
+(import report "report")
+(defn render-invoice [x: billing.Invoice] -> int x.serial)
+(defn render-number [x: int] -> int (+ x 1))
+(defn render-data [x: Data] -> Data {:n x})
+(def render (overload render-invoice render-number render-data))
+(defn keep? [x: int] -> bool (> x 1))
+(defn add-number [acc: int, x: int] -> int (+ acc x))
+(defn add-invoice [acc: int, x: billing.Invoice] -> int (+ acc x.serial))
+(def add (overload add-number add-invoice))
+""")
+    test_repl(compiler, main, app / "userids/adapter.kvist")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("Run without -O so verification assertions are enabled")
+    with tempfile.TemporaryDirectory(prefix="kvist-ext-") as tmp:
+        verify(Path(tmp))

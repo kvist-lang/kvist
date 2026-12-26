@@ -1890,7 +1890,7 @@ emit_stmt :: proc(
                 for item in form.items[body_start:] {
                     append(&body, item)
                 }
-                if source, ok_source_call := source_call_decl(e, coll_form); ok_source_call {
+                if coll_form, source, ok_source_call := iteration_source(e, coll_form); ok_source_call {
                     return emit_transform_for_source_loop(e, coll_form, source, "", value_name, transform_form, body[:])
                 }
                 return emit_transform_for_collection_loop(e, coll_form, "", value_name, transform_form, body[:])
@@ -1908,7 +1908,7 @@ emit_stmt :: proc(
                 for item in form.items[body_start:] {
                     append(&body, item)
                 }
-                if source, ok_source_call := source_call_decl(e, coll_form); ok_source_call {
+                if coll_form, source, ok_source_call := iteration_source(e, coll_form); ok_source_call {
                     return emit_transform_for_source_loop(e, coll_form, source, index_name, value_name, transform_form, body[:])
                 }
                 return emit_transform_for_collection_loop(e, coll_form, index_name, value_name, transform_form, body[:])
@@ -1923,7 +1923,7 @@ emit_stmt :: proc(
                 if coll_ty, ok_coll_ty := obvious_form_type(e, coll_form); ok_coll_ty && coll_ty == "Data" {
                     return emit_for_data_pattern_loop(e, binding.items[0], coll_form, body[:])
                 }
-                if source, ok_source_call := source_call_decl(e, coll_form); ok_source_call {
+                if coll_form, source, ok_source_call := iteration_source(e, coll_form); ok_source_call {
                     return emit_source_each_loop(e, coll_form, source, value_name, "", body[:])
                 }
                 return emit_for_in_loop(e, coll_form, value_name, "", body[:])
@@ -1936,7 +1936,7 @@ emit_stmt :: proc(
                 for item in form.items[body_start:] {
                     append(&body, item)
                 }
-                if source, ok_source_call := source_call_decl(e, coll_form); ok_source_call {
+                if coll_form, source, ok_source_call := iteration_source(e, coll_form); ok_source_call {
                     return emit_source_each_loop(e, coll_form, source, first_name, second_name, body[:])
                 }
                 return emit_for_in_loop(e, coll_form, first_name, second_name, body[:])

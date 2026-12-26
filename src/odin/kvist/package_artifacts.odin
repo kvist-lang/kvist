@@ -84,6 +84,18 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             hash = package_artifact_hash_text(hash, decl.const_decl.type_alias)
             hash = package_artifact_hash_text(hash, fmt.tprintf("%d", decl.const_decl.init_kind))
             hash = package_artifact_hash_cst(hash, decl.const_decl.value)
+            when EXPERIMENTAL_EXTENSIONS {
+                if derived := decl.const_decl.derived_overload; derived != nil {
+                    hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%s/%d", derived.generic, derived.concrete, derived.index))
+                }
+                if decl.const_decl.operation != nil {
+                    hash = package_artifact_hash_cst(hash, decl.const_decl.operation.syntax)
+                    for protocol in decl.const_decl.operation.protocols {
+                        hash = package_artifact_hash_text(hash, protocol.name)
+                        hash = package_artifact_hash_cst(hash, protocol.syntax)
+                    }
+                }
+            }
         case .Var:
             hash = package_artifact_hash_text(hash, decl.var_decl.name)
             hash = package_artifact_hash_text(hash, decl.var_decl.ty)
@@ -143,8 +155,25 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
                 hash = package_artifact_hash_text(hash, leaf.name)
                 hash = package_artifact_hash_text(hash, leaf.ty)
             }
+            when EXPERIMENTAL_EXTENSIONS {
+                if item := proc_decl.protocol_item; item != nil {
+                    hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%s/%s/%d/%t", item.protocol, item.operation, item.name, item.index, item.explicit))
+                    for receiver in item.receivers { hash = package_artifact_hash_text(hash, receiver) }
+                }
+            }
             for param in proc_decl.params {
                 hash = package_artifact_hash_param(hash, param)
+            }
+            when EXPERIMENTAL_EXTENSIONS {
+                if proc_decl.returns.associated != nil {
+                    hash = package_artifact_hash_text(hash, "associated-result")
+                    hash = package_artifact_hash_text(hash, proc_decl.returns.associated.operation)
+                }
+                for requirement in proc_decl.extension_requirements {
+                    hash = package_artifact_hash_text(hash, "extension")
+                    hash = package_artifact_hash_text(hash, requirement.operation)
+                    hash = package_artifact_hash_text(hash, requirement.receiver)
+                }
             }
             hash = package_artifact_hash_text(hash, fmt.tprintf("%d", proc_decl.returns.kind))
             hash = package_artifact_hash_text(hash, proc_decl.returns.single_ty)
@@ -165,6 +194,9 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             hash = package_artifact_hash_text(hash, decl.source_decl.name)
             hash = package_artifact_hash_text(hash, decl.source_decl.state_ty)
             hash = package_artifact_hash_text(hash, decl.source_decl.item_ty)
+            // The consuming package emits calls to these procedures directly.
+            hash = package_artifact_hash_text(hash, decl.source_decl.next_name)
+            hash = package_artifact_hash_text(hash, decl.source_decl.dispose_name)
             for param in decl.source_decl.params {
                 hash = package_artifact_hash_param(hash, param)
             }
@@ -826,6 +858,35 @@ emit_ir_program_with_package_artifacts :: proc(
     for group in groups {
         interfaces[group.id] = package_decls_interface_hash(group.decls[:])
     }
+    // Selection happens at the caller. A new candidate can change a call
+    // even when the previous generation had no edge to that adapter.
+    extension_hash: u64
+    when EXPERIMENTAL_EXTENSIONS {
+        for decl in program.decls {
+            if decl.kind == .Source && decl.source_decl.protocol_operation != "" {
+                extension_hash = package_artifact_hash_text(extension_hash, decl.source_decl.protocol_operation)
+                extension_hash = package_artifact_hash_text(extension_hash, decl.source_decl.name)
+            }
+            // Callback captures and managed results can specialize the
+            // implementation itself in the caller, as well as its wrappers.
+            if decl.kind == .Proc && (decl.proc_decl.operation_member || len(decl.proc_decl.mapping_requirements) > 0) {
+                extension_hash = package_artifact_hash_text(extension_hash, decl.proc_decl.name)
+                for form in decl.proc_decl.body {
+                    extension_hash = package_artifact_hash_cst(extension_hash, form)
+                }
+            }
+            if decl.kind != .Const || len(decl.const_decl.extension_members) == 0 { continue }
+            extension_hash = package_artifact_hash_text(extension_hash, decl.const_decl.name)
+            for member in decl.const_decl.extension_members {
+                extension_hash = package_artifact_hash_text(extension_hash, member)
+            }
+        }
+        if extension_hash != 0 {
+            for group in groups {
+                extension_hash = package_artifact_hash_text(extension_hash, fmt.tprintf("%s/%x", group.id, interfaces[group.id]))
+            }
+        }
+    }
     manifest_path, manifest_path_ok := package_dependency_manifest_path(
         cache_dir,
         root_path,
@@ -862,6 +923,7 @@ emit_ir_program_with_package_artifacts :: proc(
             source_hash = package_artifact_hash_text(source_hash, file.path)
             source_hash = package_artifact_hash_text(source_hash, fmt.tprintf("%016x", file.content_hash))
         }
+        if extension_hash != 0 { source_hash = package_artifact_hash_text(source_hash, fmt.tprintf("%x", extension_hash)) }
         group.source_hash = source_hash
         previous_dependencies: []string
         if previous_manifest_ok {

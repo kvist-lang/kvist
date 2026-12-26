@@ -1,0 +1,16 @@
+(package report)
+(import ops "../ops")
+(import algorithms "../algorithms")
+
+(defn final-item [xs: $Items] -> (ops.Item Items)
+  (algorithms.last-item xs))
+
+(defn all? [$pred: (fn [x: $T] -> bool), xs: $Items] -> bool
+  (algorithms.every? pred xs))
+
+(defn subtotal [xs: $Items] -> int
+  (algorithms.sum-first 3 xs))
+
+(defn unique-count [xs: $Items] -> int
+  (let [values (algorithms.distinct xs)]
+    (ops.count values)))

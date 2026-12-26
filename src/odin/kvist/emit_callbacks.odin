@@ -65,6 +65,26 @@ lint_defer_in_loop_body :: proc(e: ^Emitter, forms: []CST_Form, in_loop_scope: b
     }
 }
 
+bind_for_in_types :: proc(e: ^Emitter, coll_form: CST_Form, first_name, second_name: string) {
+    if coll_ty, ok_coll_ty := obvious_form_type(e, coll_form); ok_coll_ty {
+        if key_ty, value_ty, ok_map := map_type_parts(coll_ty); ok_map {
+            if second_name == "" {
+                bind_local_type(e, first_name, value_ty)
+            } else {
+                bind_local_type(e, first_name, key_ty)
+                bind_local_type(e, second_name, value_ty)
+            }
+        } else if item_ty, ok_item_ty := collection_element_type(coll_ty); ok_item_ty {
+            if second_name == "" {
+                bind_local_type(e, first_name, item_ty)
+            } else {
+                bind_local_type(e, first_name, item_ty)
+                bind_local_type(e, second_name, "int")
+            }
+        }
+    }
+}
+
 emit_for_in_loop_body :: proc(e: ^Emitter, coll_form: CST_Form, coll_text, first_name, second_name: string, body: []CST_Form) -> (Compile_Error, bool) {
     emit_indent(e)
     strings.write_string(&e.builder, "for ")
@@ -101,23 +121,7 @@ emit_for_in_loop_body :: proc(e: ^Emitter, coll_form: CST_Form, coll_text, first
     emit_raw_newline(e)
     e.indent += 1
     push_local_type_scope(e)
-    if coll_ty, ok_coll_ty := obvious_form_type(e, coll_form); ok_coll_ty {
-        if key_ty, value_ty, ok_map := map_type_parts(coll_ty); ok_map {
-            if second_name == "" {
-                bind_local_type(e, first_name, value_ty)
-            } else {
-                bind_local_type(e, first_name, key_ty)
-                bind_local_type(e, second_name, value_ty)
-            }
-        } else if item_ty, ok_item_ty := collection_element_type(coll_ty); ok_item_ty {
-            if second_name == "" {
-                bind_local_type(e, first_name, item_ty)
-            } else {
-                bind_local_type(e, first_name, item_ty)
-                bind_local_type(e, second_name, "int")
-            }
-        }
-    }
+    bind_for_in_types(e, coll_form, first_name, second_name)
     err_body, ok_body := emit_body_forms(e, body, Return_Spec{kind = .None})
     pop_local_type_scope(e)
     if !ok_body {
@@ -677,6 +681,7 @@ proc_literal_emitter :: proc(e: ^Emitter, returns: Return_Spec) -> Emitter {
         temp_counter = e.temp_counter,
         captured_proc_specializations = e.captured_proc_specializations,
         current_proc_returns = returns,
+        extension_requirements = e.extension_requirements,
         repl_value_names = e.repl_value_names,
         repl_var_names = e.repl_var_names,
         repl_debug_enabled = e.repl_debug_enabled,
@@ -685,7 +690,7 @@ proc_literal_emitter :: proc(e: ^Emitter, returns: Return_Spec) -> Emitter {
     }
 }
 
-emit_proc_literal_text :: proc(e: ^Emitter, params: []Param, returns: Return_Spec, body: []CST_Form) -> (string, Compile_Error, bool) {
+emit_proc_literal_text :: proc(e: ^Emitter, params: []Param, returns: Return_Spec, body: []CST_Form, capture_count := 0) -> (string, Compile_Error, bool) {
     for param in params {
         mark_keyword_type_for_text(e, param.ty)
     }
@@ -693,9 +698,27 @@ emit_proc_literal_text :: proc(e: ^Emitter, params: []Param, returns: Return_Spe
     sub := proc_literal_emitter(e, returns)
     defer strings.builder_destroy(&sub.builder)
 
+    when EXPERIMENTAL_EXTENSIONS {
+        // A selector is compile-time information. Make it available to
+        // the inner reducer without capturing a nonexistent procedure.
+        for ctx in e.callback_contexts {
+            if ctx.field_selector == "" { continue }
+            if _, active := lookup_callback_context(e, ctx.name); active {
+                bind_field_callback_context(&sub, ctx.name, ctx.field_selector)
+            }
+        }
+    }
     // Captures are explicit parameters. Other enclosing bindings are not
     // in scope in the generated Odin proc, including at debug pauses.
-    for param in params {
+    for param, idx in params {
+        if idx < capture_count {
+            if ctx, known := lookup_callback_context(e, param.name); known && len(ctx.capture_names) > 0 {
+                ty, _ := lookup_local_type(e, param.name)
+                bind_local_type(&sub, param.name, ty)
+                bind_callback_context(&sub, param.name, param.ty, ctx.capture_names[:])
+                continue
+            }
+        }
         bind_local_type(&sub, param.name, param.ty)
     }
 
@@ -765,6 +788,19 @@ collect_proc_literal_captures :: proc(e: ^Emitter, body: []CST_Form, param_names
     for form in body {
         collect_proc_literal_captures_from_form(e, form, param_names, &captures)
     }
+    // Capturing a specialized callback also captures its environment.
+    // The nested Odin procedure needs the complete physical signature.
+    for i in 0..<len(captures) {
+        capture := captures[i]
+        ctx, known := lookup_callback_context(e, capture.name)
+        if !known || len(ctx.capture_names) == 0 { continue }
+        captures[i] = proc_literal_capture_param(capture.name, ctx.capture_type)
+        for name in ctx.capture_names {
+            if ty, typed := lookup_local_type(e, name); typed {
+                append_capture_param_unique(&captures, proc_literal_capture_param(name, ty))
+            }
+        }
+    }
     return captures
 }
 
@@ -774,6 +810,9 @@ collect_proc_literal_captures_from_form :: proc(e: ^Emitter, form: CST_Form, bou
         name := map_name(form.text)
         if name_in_list(bound_names, name) {
             return
+        }
+        when EXPERIMENTAL_EXTENSIONS {
+            if ctx, known := lookup_callback_context(e, name); known && ctx.field_selector != "" { return }
         }
         if ty, ok := lookup_local_type(e, name); ok {
             append_capture_param_unique(
@@ -962,7 +1001,7 @@ captured_unary_callback_proc :: proc(e: ^Emitter, callback: CST_Form, helper_nam
         append(&capture_names, capture.name)
     }
     append(&params, parsed.params[0])
-    proc_text_value, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:])
+    proc_text_value, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:], len(captures))
     if !ok_proc {
         return "", capture_names, false, err_proc, false
     }
@@ -1012,7 +1051,7 @@ proc_type_with_capture_params_text :: proc(capture_count: int, params: []Param, 
     return strings.clone(strings.to_string(builder))
 }
 
-proc_type_insert_capture_params_text :: proc(proc_ty: string, capture_count: int) -> (string, bool) {
+proc_type_insert_capture_params_text :: proc(proc_ty: string, capture_count: int, already_bound := false) -> (string, bool) {
     if !strings.has_prefix(proc_ty, "proc(") {
         return "", false
     }
@@ -1023,7 +1062,7 @@ proc_type_insert_capture_params_text :: proc(proc_ty: string, capture_count: int
         if idx > 0 {
             strings.write_string(&builder, ", ")
         }
-        fmt.sbprintf(&builder, "c%d: $C%d", idx+1, idx+1)
+        fmt.sbprintf(&builder, "c%d: %sC%d", idx+1, "" if already_bound else "$", idx+1)
     }
     rest := proc_ty[len("proc("):]
     if capture_count > 0 && len(rest) > 0 && rest[0] != ')' {
@@ -1059,7 +1098,7 @@ captured_proc_literal_for_param :: proc(e: ^Emitter, callback: CST_Form) -> (pro
     for param in parsed.params {
         append(&params, param)
     }
-    proc_text_value, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:])
+    proc_text_value, err_proc, ok_proc := emit_proc_literal_text(e, params[:], parsed.returns, parsed.body[:], len(captures))
     if !ok_proc {
         return "", capture_names, parsed, false, err_proc, false
     }
@@ -1145,6 +1184,19 @@ callback_symbol_escapes_form :: proc(e: ^Emitter, callback_name: string, form: C
                 }
                 return false
             }
+            when EXPERIMENTAL_EXTENSIONS {
+                // The concrete member is selected only when this generic
+                // body is emitted. Its specialization checks the forwarded
+                // callback again, including whether that member stores it.
+                if op := operation_contract(e, head_name); op != nil && len(op.inputs) > 0 &&
+                   len(form.items) == len(op.params)+1 && form.items[1].kind == .Symbol &&
+                   map_name(form.items[1].text) == callback_name {
+                    for arg in form.items[2:] {
+                        if callback_symbol_escapes_form(e, callback_name, arg, depth) { return true }
+                    }
+                    return false
+                }
+            }
             if _, callee, ok_callee := resolve_proc_call_decl(e, head); ok_callee {
                 for item, idx in form.items[1:] {
                     if worker_arg_callback_is_non_escaping(e, callee, form.items[1:], callback_name, idx, depth) {
@@ -1180,7 +1232,7 @@ proc_callback_param_non_escaping_depth :: proc(e: ^Emitter, proc_decl: ^Proc_Dec
     if callback_param_index < 0 || callback_param_index >= len(proc_decl.params) {
         return false
     }
-    callback_name := proc_decl.params[callback_param_index].name
+    callback_name := strings.trim_prefix(proc_decl.params[callback_param_index].name, "$")
     for form in proc_decl.body {
         if callback_symbol_escapes_form(e, callback_name, form, depth) {
             return false
@@ -1972,6 +2024,21 @@ field_selector_typeid_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args:
     }
     return_generic_params := proc_type_return_generic_params(callback_ty)
     input_generic_params := proc_type_param_generic_params(callback_ty)
+    when EXPERIMENTAL_EXTENSIONS {
+        // An opaque collection need not expose its callback's fields.
+        // Generic slice helpers can still use type_of on the element below.
+        if callback_index == 0 && len(input_generic_params) == 0 && proc_decl.operation_member {
+            selector := CST_Form{kind = .Symbol, text = fmt.tprintf(".%s", field_selector), span = args[0].span}
+            mapping, err := mapping_callback_for_type(e, proc_decl, selector, "")
+            if err.message != "" { return bindings, err, false }
+            if mapping.field {
+                for param in return_generic_params {
+                    append(&bindings, Param{name = param, ty = mapping.output})
+                }
+                return bindings, {}, true
+            }
+        }
+    }
 
     source_arg_idx := -1
     for param, idx in proc_decl.params {
@@ -2051,7 +2118,7 @@ append_unique_typeid_binding :: proc(bindings: ^[dynamic]Param, binding: Param) 
     append(bindings, binding)
 }
 
-emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, proc_decl: ^Proc_Decl, args: []CST_Form, span: Span) -> (text: string, handled: bool, err: Compile_Error, ok: bool) {
+emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, proc_decl: ^Proc_Decl, args: []CST_Form, span: Span, collection_call: bool) -> (text: string, handled: bool, err: Compile_Error, ok: bool) {
     specialized_index := -1
     proc_text := ""
     capture_names: [dynamic]string
@@ -2139,15 +2206,22 @@ emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, pro
                 continue
             }
         } else if idx == specialized_index {
-            append(&arg_texts, proc_text)
-            for capture_name in capture_names {
-                append(&arg_texts, capture_name)
-            }
+            captures_first := strings.has_prefix(proc_decl.params[idx].name, "$")
+            if !captures_first { append(&arg_texts, proc_text) }
+            append(&arg_texts, ..capture_names[:])
+            if captures_first { append(&arg_texts, proc_text) }
             continue
         }
         arg_text, err_arg, ok_arg := emit_expr(e, arg)
         if !ok_arg {
             return "", true, err_arg, false
+        }
+        when EXPERIMENTAL_EXTENSIONS {
+            // Managed specialization replaces call_name with a generated
+            // procedure. The original operation still expects a slice.
+            if idx == len(args)-1 && collection_call {
+                arg_text = mapping_slice_argument(e, proc_decl, arg, arg_text, true, idx)
+            }
         }
         append(&arg_texts, arg_text)
     }

@@ -1,0 +1,3 @@
+(package customers)
+
+(defstruct Customer [id: int, external-id: int])

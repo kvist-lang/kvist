@@ -1,0 +1,10 @@
+(package bridge)
+(import ops "../../access/ops")
+(import window "../window")
+(import "../../protocols" :refer [extend-type])
+
+(extend-type window.Window
+  ops.Counted (count window.size)
+  ops.Indexed (nth window.at))
+
+(ops.reducible-from window.items)

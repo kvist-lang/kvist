@@ -23,16 +23,6 @@ emit_scoped_nested_expr :: proc(e: ^Emitter, form: CST_Form, expected_type: stri
     }
     captures := collect_proc_literal_captures(e, []CST_Form{form}, nil)
     defer delete(captures)
-    capture_count := len(captures)
-    for capture in captures[:capture_count] {
-        if callback_ctx, known := lookup_callback_context(e, capture.name); known {
-            for name in callback_ctx.capture_names {
-                if ty, typed := lookup_local_type(e, name); typed {
-                    append_capture_param_unique(&captures, proc_literal_capture_param(name, ty))
-                }
-            }
-        }
-    }
     params, args: [dynamic]string
     defer delete(params)
     defer delete(args)
@@ -853,7 +843,7 @@ emit_block_expr :: proc(e: ^Emitter, form: CST_Form, expected_type := "") -> (st
     body := []CST_Form{form}
     captures := collect_proc_literal_captures(e, body, nil)
     defer delete(captures)
-    proc_text, err_proc, ok_proc := emit_proc_literal_text(e, captures[:], Return_Spec{kind = .Single, single_ty = ty}, body)
+    proc_text, err_proc, ok_proc := emit_proc_literal_text(e, captures[:], Return_Spec{kind = .Single, single_ty = ty}, body, len(captures))
     if !ok_proc {
         return "", err_proc, false
     }

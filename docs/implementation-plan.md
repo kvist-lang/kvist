@@ -44,8 +44,8 @@ The IDs are local to this plan and imply no calendar commitment.
 
 **Two independent design questions matter early.** Can the compiler select
 a callable across package boundaries and retain its ownership facts? Can a
-Kvist library inspect a type without depending on the emitter? Test both
-before choosing protocol syntax or a general compile-time execution engine.
+Kvist library inspect a type without depending on the emitter? M6 records
+the protocol syntax decision. M7 covers compile-time execution.
 M5 can start with hand-written adapters. M7 is not a prerequisite for M5.
 
 ## First changes
@@ -235,6 +235,12 @@ expansions and settle compatibility before turning it on by default.
 
 ### M5 — Prove open extension across package boundaries
 
+The [opt-in experiment](../experiments/static-extensions/README.md) passes
+the concrete caller cases with B. [Generic forwarding](../experiments/static-extensions/README.md#forwarding-through-generic-functions)
+also works across packages for unary operations on values and slice
+elements. M6 builds on this with callback selection for concrete collections.
+Public syntax remains open.
+
 The test is whether a separate library can add behavior to an existing
 type while the operation, the type and a generic algorithm remain unchanged.
 The [earlier experiment](design-review-2026-12-25.md#open-extension-with-static-dispatch)
@@ -259,12 +265,16 @@ of private helpers, stable symbol names and duplicate code across packages.
 Compare emitted size and build time with A. Try library macros for declarations
 and registration on top of the smaller successful compiler interface.
 
-**Proposed rule to test.** Adapters are explicitly imported. A concrete
-operation and receiver type must resolve uniquely in the specialization
-context. Reject ambiguity with both locations. Never use import order as
-a tie breaker. Record the selected implementation in the specialization key
-and track visible candidates, including additions, in invalidation. Decide
-whether different choices across packages are legal before publishing an API.
+**Decision (model 3).** The application explicitly imports adapters. Every
+package in that program uses the same default implementation for a given
+operation and concrete receiver type. A transitive import cannot install
+or override a default. Reject ambiguity with both locations regardless of
+import order. For a different comparison, pass a key function explicitly,
+as in [the customer example](../experiments/static-extensions/README.md#one-default-per-program).
+The explicit choice applies only to that call.
+
+Record the selected implementation in the specialization key and track
+visible candidates, including additions, in invalidation.
 
 **Pass** when adding billing support changes only the new adapter and the
 application imports and calls. Removing it must report a missing implementation.
@@ -274,9 +284,56 @@ for a direct call or a statically resolved group. No runtime registry,
 protocol lookup, object wrapping or layout change is allowed. Repeat with
 an owned result and an imported Odin type before calling the design general.
 If neither alternative passes, keep explicit overloads and adapters while
-revising specialization. Defer protocol syntax until the experiment passes.
+revising specialization.
 
 ### M6 — Validate generic collections with map
+
+The [opt-in mapping experiment](../experiments/static-extensions/README.md#generic-map)
+selects overloaded callbacks and infers owned results for native arrays,
+Data and a third-party Batch. The bare eager and transform forms coexist.
+[Generic forwarding](../experiments/static-extensions/README.md#mapping-through-generic-functions)
+also works through two packages when the outer call determines the
+collection and callback. An [associated result type](../experiments/static-extensions/README.md#associated-result-types)
+now lets one explicit signature cover native and Data results. The library
+names the type and the selected implementation supplies its definition.
+The [filter and reduce experiment](../experiments/static-extensions/README.md#generic-filter-and-reduce)
+reuses the selection and specialization passes. Filtering needs only the
+collection type to determine its result. Reducing returns the accumulator
+type directly. [Operation declarations](../experiments/static-extensions/README.md#declaring-an-operation-in-kvist)
+now express those relationships in a Kvist library. The same compiler
+handles `map-indexed`, `every?` and a separately defined operation with
+two named receivers and a three-argument callback. The
+[protocol experiment](../experiments/static-extensions/README.md#grouping-operations-into-a-protocol)
+checks completeness and a shared item type for each visible receiver.
+The [small protocols experiment](../experiments/static-extensions/README.md#small-protocols-and-explicit-adoption)
+also supports explicit adoption.
+
+**Decision, 26 December 2026.** Each protocol requires explicit adoption.
+An adapter that implements Access supplies `count` and `nth`. To satisfy
+`(Counted $C)` it must also adopt Counted. A generic function that only
+needs `count` can still call it on an unconstrained `$C`.
+
+Keep the [protocol syntax](../experiments/static-extensions/README.md#protocol-syntax)
+from the trial. Use `defprotocol` for declarations, `extend-type` for
+adapters and `reducible-from` to derive a reduction from an iterator.
+Write `(Protocol $C)` to bind the receiver type or `(Protocol $C $T)` to
+bind the item type as well. Keep the implementation behind
+`KVIST_EXPERIMENTAL_EXTENSIONS` during standard library trials.
+
+| Phase | Status and next test |
+|---|---|
+| P1 | Value operations accept one `$Self` in any position and optional built-in members. Explicit adapter blocks check every required member and its receiver. Callback operations still use the last argument as receiver. |
+| P2 | Counted and Indexed support generic functions across two packages. Fixed arrays use their own generic members for count and nth. Compare code size across callers and examine the existing callback path's fixed-array copy separately. |
+| P3 | [Reducible](../experiments/static-extensions/README.md#early-termination-through-reducible) now supports count-if, every?, some? and collect from one typed step. Tests cover managed accumulators, array results containing Data and invalid step signatures. |
+| P4 | Inline reducers use `reduced` across package boundaries. The source stops before its next pull and retains the final accumulator. Predicates and mappers can capture locals through nested and forwarded callbacks. Investigate named short-circuiting reducers. |
+| P5 | [Protocol sources](../experiments/static-extensions/README.md#using-a-protocol-source-in-a-transform) feed for, into, arr.into! and transduce directly through an optional defiter. Zero demand opens and closes once without pulling. Compare this interface with a push-only reduction for sources that cannot expose a cursor. |
+| P6 | [Five derived algorithms](../experiments/static-extensions/README.md#five-algorithms-from-reducible) now work in Kvist. The [allocation comparison](implementation-results-2026-12-25.md#derived-collection-algorithms) shows the cost of growth versus reserving for every input. Test a bounded initial capacity before changing either policy. |
+| P7 | Test [sharing a named implementation](../experiments/static-extensions/README.md#overlapping-protocols) across two explicitly adopted protocols in both import orders. Keep diagnostics for conflicting implementations and duplicate adoption. Review the limit of one constrained parameter per procedure. |
+| P8 | Migrate standard library operations incrementally, keeping qualified APIs compatible. |
+
+Keep traversal eager. A short-circuiting consumer must stop the source
+itself, including for a reducer that never inspects another item.
+Runtime protocol dispatch and lazy sequences are outside this design.
 
 Keep `(map f)` in transform position and test `(map f xs)` as eager mapping.
 Make the collection the dispatch argument. Infer the element type before
@@ -294,8 +351,9 @@ imports. Start as an opt-in library to detect name conflicts.
 Include empty inputs, field selectors, captured locals and callbacks whose
 result type differs from the input. Compare costs to the same qualified
 call. A Data kind check is inherent to Data. No extra runtime selection
-between native and Data paths is allowed. Expand to filter and reduce
-only after parity. Review borrowed results such as `take` separately.
+between native and Data paths is allowed. Preserve the qualified filter
+and reduce contracts, including the initial accumulator on empty inputs.
+Review borrowed results such as `take` separately.
 Automatic fusion remains optional and requires equivalent effects and lifetime.
 
 ### M7 — Execute ordinary Kvist at build time
@@ -491,10 +549,10 @@ execution) and M8 (clone and closures).
 
 1. **First compiler change.** Use the overload leak as the first end-to-end
    acceptance case. Keep the smaller M1 fixes independent. Compare a
-   protocol adapter and a declaration reader early, before fixing syntax.
+   protocol adapter and a declaration reader early.
 2. **Semantics to settle before releasing fixes.** Confirm the zero-quota
    iterator rule and diagnostic severity for uncertain ownership. Keep
    numeric range policy a separate compatibility decision.
-3. **Decisions to defer until evidence exists.** Choose the protocol
-   specialization strategy, compile-time evaluator and closure ABI after
-   the experiments. Review native match syntax before implementation.
+3. **Decisions to defer until evidence exists.** Choose the compile-time
+   evaluator and closure ABI after the experiments. Review native match
+   syntax before implementation.

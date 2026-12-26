@@ -1,0 +1,6 @@
+(package customerids)
+(import customers "../customers")
+(import identity "../identity")
+
+(defn customer-id [c: customers.Customer] -> int c.id)
+(identity.implement customer-id)

@@ -1563,6 +1563,14 @@ parse_decl :: proc(top_form: CST_Top_Form) -> (decl: AST_Decl, err: Compile_Erro
         if !ok_binding {
             return decl, err_binding, false
         }
+        when EXPERIMENTAL_EXTENSIONS {
+            if decl_head_name(value) == "experimental-operation" {
+                if has_ty { return decl, Compile_Error{message = "experimental-operation has its own signature", span = value.span}, false }
+                group, err_group, ok_group := parse_operation_contract(name, form.items[1].text, value)
+                if !ok_group { return decl, err_group, false }
+                return AST_Decl{kind = .Const, span = form.span, doc_lines = doc_lines, const_decl = group}, {}, true
+            }
+        }
         if form_is_overload_rhs(value) {
             if has_ty {
                 return decl, Compile_Error{message = "overload def cannot have an explicit type", span = value.span}, false
@@ -1829,7 +1837,13 @@ parse_decl :: proc(top_form: CST_Top_Form) -> (decl: AST_Decl, err: Compile_Erro
 }
 
 parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Compile_Error, ok: bool) {
+    extensions: [dynamic]CST_Top_Form
+    defer delete(extensions)
     for form in forms {
+        if EXPERIMENTAL_EXTENSIONS && is_extension_registration(decl_head_name(form.form)) {
+            append(&extensions, form)
+            continue
+        }
         decl, err_decl, ok_decl := parse_decl(form)
         if !ok_decl {
             err_decl.source_path = form.source_path
@@ -1841,6 +1855,9 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
         if decl.kind != .Ignored {
             append(&decls, decl)
         }
+    }
+    when EXPERIMENTAL_EXTENSIONS {
+        if link_err, linked := link_extensions(decls[:], extensions[:]); !linked { return decls, link_err, false }
     }
     return decls, {}, true
 }
