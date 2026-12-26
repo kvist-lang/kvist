@@ -1,0 +1,39 @@
+(package tests)
+(import t "kvist:test")
+(import core "kvist:core")
+(import sizes "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+
+(defstruct Report [n: int])
+
+(defvar calls: int 0)
+
+(extend-type Report
+  sizes.Counted
+  (count [r: Report] -> int
+    (inc! calls)
+    r.n))
+
+(defn reported [xs: (sizes.Counted $C)] -> int (count xs))
+
+(t.deftest core-counted
+  (set! calls 0)
+  (let [report (Report 4)]
+    (t.is (= 4 (count report)))
+    (t.is (empty? (Report 0)))
+    (t.is (= 4 (core.count report)))
+    (t.is (not (core.empty? report)))
+    (t.is (= 4 (reported report)))
+    (t.is (= 5 calls))))
+
+(t.deftest existing-counts
+  (let [values: Data [1 2]
+        table (make (map string int)) :defer
+        fixed ([3]int [1 2 3])]
+    (t.is (= 2 (count "hi")))
+    (t.is (empty? ""))
+    (t.is (= 3 (count fixed)))
+    (t.is (= 2 (count values)))
+    (t.is (empty? table))
+    (set! table["key"] 1)
+    (t.is (= 1 (count table)))))

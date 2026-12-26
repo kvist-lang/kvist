@@ -1387,13 +1387,27 @@ emit_odin_call_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Err
     callee := unquote_string(form.items[1].text)
     defer delete(callee)
     if callee == "len" && len(form.items) == 3 {
-        if ty, ok_ty := obvious_form_type(e, form.items[2]); ok_ty && ty == "Data" {
+        ty, known := obvious_form_type(e, form.items[2])
+        if known && ty == "Data" {
             value, err_value, ok_value := emit_expr(e, form.items[2])
             if !ok_value {
                 return "", err_value, false
             }
             mark_data_type(e)
             return emit_call_text("kvist_data_count", []string{value}), Compile_Error{}, true
+        }
+        when EXPERIMENTAL_EXTENSIONS {
+            if known && !type_text_is_string(ty) && !type_text_is_map(ty) && collection_shape(e, ty) == .Unknown {
+                ensure_emitter_indexes(e)
+                if group := e.core_counted; group != nil {
+                    member := operation_binding_for_type(e, group, ty)
+                    if member != nil && member.external && contains_text(group.operation.core_counted_receivers, member.receiver) {
+                        value, err, ok := emit_expr(e, form.items[2])
+                        if !ok { return "", err, false }
+                        return emit_call_text(member.name, []string{value}), {}, true
+                    }
+                }
+            }
         }
     }
     arg_texts, err_args, ok_args := emit_odin_operator_arg_texts(e, form, 2)
