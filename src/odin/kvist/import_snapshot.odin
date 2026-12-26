@@ -14,6 +14,7 @@ Root_Imports :: struct {
     publish_ns: i64,
     files: []Package_File,
     explicit: []Alias_Prefix,
+    core_exports: [dynamic]string,
     index: Import_Index,
     loaded: Loaded_Forms,
     expanded: [dynamic]CST_Top_Form,

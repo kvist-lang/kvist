@@ -856,6 +856,73 @@ def test_ledger(compiler, work, app):
     print("Ledger transcript, two receiver types, input errors and tracked file handling passed.")
 
 
+def test_import_snapshots(compiler, work):
+    trial = work / "snapshot"
+    trial.mkdir()
+    cache = trial / "cache"
+    env = dict(os.environ, KVIST_CACHE_DIR=str(cache))
+    main = trial / "main.kvist"
+    timing = trial / "time.json"
+    out = trial / "out"
+    out.mkdir()
+
+    def compile_revision(program, expected, reused):
+        main.write_text(program)
+        result = run(compiler, "run", main, "--timings-json", timing, env=env)
+        assert result.stdout.strip() == str(expected), result.stdout
+        report = json.loads(timing.read_text())
+        assert report["cache_status"] == "miss" and report["imports_reused"] == reused, report
+
+        # Compare the complete graph including source locations and generated
+        # names. Rebuild at the same path because imports are relative.
+        def files(settings):
+            run(compiler, "compile", main, "--packages", "-o", out / "main.odin",
+                "--map", out / "main.map", env=settings)
+            contents = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+            shutil.rmtree(out)
+            out.mkdir()
+            return contents
+        assert files(env) == files(dict(env, KVIST_NO_COMPILE_CACHE="1"))
+
+    # The explicit import keeps the same libraries in the fingerprint
+    # even when a body stops using the implicit alias, then needs it again.
+    start = """(package main)
+(import c "kvist:coll")
+(defn bump [x: int] -> int (+ x 1))
+(defn main []
+  (let [xs ([]int [1 2 3]) ys (map bump xs) :defer]
+    (println (reduce + 0 ys))))
+"""
+    compile_revision(start, 9, False)
+    compile_revision(";; offset\n" + start.replace("+ x 1", "+ x 2"), 12, True)
+    qualified = start.replace("(map ", "(c.map ").replace("(reduce ", "(c.reduce ")
+    compile_revision(qualified, 9, False)
+    compile_revision(qualified.replace("+ x 1", "+ x 3"), 15, True)
+    compile_revision(start.replace("+ x 1", "+ x 4"), 18, False)
+
+    # An invalid snapshot must fall back to resolution, then be replaced.
+    snapshot, = (cache / "package-frontend").glob("*/imports-*.bin")
+    data = snapshot.read_bytes()
+    snapshot.write_bytes(data[:len(data)//2])
+    compile_revision(start.replace("+ x 1", "+ x 5"), 21, False)
+    compile_revision(start.replace("+ x 1", "+ x 6"), 24, True)
+    compile_revision(start.replace('import c ', 'import ops '), 9, False)
+    compile_revision(start.replace("(defn bump", "(defmacro fresh [] 1)\n(defn bump"), 9, False)
+    # An assembled name did not participate in the initial resolution.
+    # A weak referral must never escape as a call to a nonexistent k__map.
+    main.write_text("""(package main)
+(import "kvist:core" :as k :refer [map])
+(defmacro invoke [f xs] (list (symbol "k.map") f xs))
+(defn bump [x: int] -> int (+ x 1))
+(defn main []
+  (let [xs ([]int [1 2 3]) ys (invoke bump xs) :defer]
+    (println (reduce + 0 xs)) (println ys)))
+""")
+    run(compiler, "frontend-check", main, env=env,
+        failure="source package member is private or undefined: k.map")
+    print("Import reuse, alias changes, implicit calls, damaged snapshots and full graph equivalence passed.")
+
+
 def test_implicit_core(compiler, work, app):
     trial = app / "stdlib/implicit"
     main = trial / "main.kvist"
@@ -1499,6 +1566,7 @@ def verify(work):
     shutil.copytree(HERE, app, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
     ops = Path("examples/coverage/packages/overloadops")
     shutil.copytree(ROOT / ops, work / ops)
+    test_import_snapshots(compiler, work)
     test_implicit_core(compiler, work, app)
     test_ledger(compiler, work, app)
     test_access(compiler, work, app)

@@ -926,6 +926,7 @@ load_root_file_forms :: proc(
     }
     if imports != nil {
         imports.explicit = aliases[first_source_alias:explicit_end]
+        imports.core_exports = aliases[0].exports
     }
     for file in files {
         for top in file.forms {

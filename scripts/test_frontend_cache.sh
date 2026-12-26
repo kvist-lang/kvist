@@ -29,6 +29,7 @@ grep -Fq '"cache_status":"hit"' "$work/check.json"
 cmp "$work/cold" "$work/check"
 printf '\n;; another revision\n' >> "$main"
 ./kvist frontend-check "$main" --timings-json "$work/edit.json" 2>"$work/edit"
+grep -Fq '"imports_reused":true' "$work/edit.json"
 grep -Fq '"packages_reused":1' "$work/edit.json"
 cmp "$work/cold" "$work/edit"
 
@@ -70,4 +71,14 @@ cmp "$work/cold" "$work/reload"
 [ ! -d "$KVIST_CACHE_DIR/package-frontend" ]
 [ ! -d "$KVIST_CACHE_DIR/fingerprints" ]
 [ "$(cat "$KVIST_CACHE_DIR/saved")" = saved ]
+# The entry file never imports core explicitly. Changing a built-in
+# macro must invalidate even a plain program with no eager operations.
+mkdir -p "$work/stdlib/core" "$work/plain"
+export KVIST_ROOT="$work/stdlib"
+plain="$work/plain/main.kvist"
+printf '(package main)\n(defn main [] (println (number)))\n' > "$plain"
+for n in 11 22; do
+    printf '(package core)\n(defmacro number [] %s)\n(defmacro println [x] `(fmt.println ~x))\n' "$n" > "$work/stdlib/core/core.kvist"
+    [ "$(./kvist run "$plain")" = "$n" ]
+done
 printf 'Shared frontend cache, diagnostics, source maps and clearing passed.\n'

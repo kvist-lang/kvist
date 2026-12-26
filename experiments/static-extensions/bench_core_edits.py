@@ -45,6 +45,8 @@ def measure(work, compiler, command, case, env):
         expected = "hit" if step == "hit" else "miss"
         if report["cache_status"] != expected:
             raise RuntimeError(f"{command} {case} {step} expected {expected}, got {report}")
+        if "imports_reused" in report and report["imports_reused"] != (step == "edit"):
+            raise RuntimeError(f"{command} {case} {step} unexpected import reuse: {report}")
         if command == "build":
             actual = subprocess.check_output([binary], cwd=work, env=env).strip()
             if actual != str(6 + 3 * increment).encode():

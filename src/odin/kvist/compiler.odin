@@ -223,12 +223,13 @@ load_path_expanded_forms :: proc(
         append(&aliases, Alias_Prefix{
             alias = alias.alias, prefix = alias.alias,
             raw_prefix = odin_package_import_alias(alias.alias),
-            exports = alias.exports, raw_exports = alias.raw_exports,
+            // A weak core referral can be added to an explicit alias at
+            // resolution time. It does not create a k__map declaration.
+            exports = imports.core_exports if alias.core_import else alias.exports,
+            raw_exports = alias.raw_exports,
             refer_names = alias.refer_names,
         })
     }
-    locals := collect_local_decl_names(expanded_forms[:])
-    defer delete(locals)
     private_macros := collect_private_macro_decl_names(expanded_forms[:])
     defer delete(private_macros)
     rewritten_expanded: [dynamic]CST_Top_Form
@@ -237,7 +238,7 @@ load_path_expanded_forms :: proc(
             append(&rewritten_expanded, top)
             continue
         }
-        rewritten, err_rewrite, ok_rewrite := rewrite_top_form(top, locals[:], private_macros[:], aliases[:], "")
+        rewritten, err_rewrite, ok_rewrite := rewrite_top_form(top, nil, private_macros[:], aliases[:], "")
         if !ok_rewrite {
             return expanded, macros, err_rewrite, false
         }
