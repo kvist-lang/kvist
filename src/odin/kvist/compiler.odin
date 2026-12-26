@@ -144,6 +144,7 @@ load_path_expanded_forms :: proc(
     eval_uses_collections := false,
     imports_dir := "", imports_key := "",
     required: map[string]bool = nil,
+    indirect: ^[dynamic]CST_Top_Form = nil,
 ) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
     load_start: time.Tick
     if profile != nil {
@@ -198,11 +199,14 @@ load_path_expanded_forms :: proc(
         if required == nil && len(generated.missing) > 0 {
             if program_gensym_counter != nil { program_gensym_counter^ = counter }
             return load_path_expanded_forms(path, profile, extra_imports, declarations_only, eval_aliases,
-                                            eval_uses_collections, required = generated.missing)
+                                            eval_uses_collections, required = generated.missing, indirect = indirect)
         }
         visible := 0
         for top in expanded_forms {
-            if is_extension_registration(decl_head_name(top.form)) && !extension_visible(top, direct_imports[:]) { continue }
+            if is_extension_registration(decl_head_name(top.form)) && !extension_visible(top, direct_imports[:]) {
+                if indirect != nil && decl_head_name(top.form) == "experimental-extend-protocol" { append(indirect, top) }
+                continue
+            }
             expanded_forms[visible] = top
             visible += 1
         }
@@ -274,8 +278,10 @@ load_path_program :: proc(
     program_gensym_counter = &counter
     defer program_gensym_counter = previous_counter
 
+    indirect: [dynamic]CST_Top_Form
+    defer delete(indirect)
     expanded, _, err_expand, ok_expand := load_path_expanded_forms(
-        path, profile, imports_dir = imports_dir, imports_key = imports_key,
+        path, profile, imports_dir = imports_dir, imports_key = imports_key, indirect = &indirect,
     )
     if !ok_expand {
         return AST_Program{}, err_expand, false
@@ -288,6 +294,9 @@ load_path_program :: proc(
         parse_start = time.tick_now()
     }
     program, err, ok := parse_program(expanded[:])
+    when EXPERIMENTAL_EXTENSIONS {
+        if ok && len(indirect) > 0 { note_indirect_adapters(program.decls[:], indirect[:]) }
+    }
     if profile != nil {
         profile.ast_parse_ns += profile_elapsed_ns(parse_start)
     }

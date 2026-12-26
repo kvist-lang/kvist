@@ -55,10 +55,8 @@ mapping_implementation :: proc(e: ^Emitter, operation, ty: string, span: Span) -
     if !found || group.operation == nil { return nil, Compile_Error{message = "expected a declared operation", span = span} }
     impl, _ := operation_member_for_type(e, group, ty)
     if impl != nil { return impl, {} }
-    return nil, Compile_Error{
-        message = fmt.tprintf("no implementation of %s for %s", group.operation.source_name, extension_display_name(ty)),
-        span = span,
-    }
+    message := fmt.tprintf("no implementation of %s for %s", group.operation.source_name, extension_display_name(ty))
+    return nil, Compile_Error{message = adapter_import_hint(group.operation, ty, message), span = span}
 }
 
 // Direct calls and forwarded calls must select the same member. Only a
@@ -102,7 +100,11 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
         }
         element, valid := protocol_item_type(e, item, ty)
         if !valid {
-            return {}, Compile_Error{message = fmt.tprintf("expected %s receiver, got %s", extension_display_name(item.protocol), extension_display_name(ty)), span = args[item.index].span}
+            message := fmt.tprintf("expected %s receiver, got %s", extension_display_name(item.protocol), extension_display_name(ty))
+            if group, known := find_overload_decl(e, item.operation); known {
+                message = adapter_import_hint(group.operation, ty, message, item.protocol)
+            }
+            return {}, Compile_Error{message = message, span = args[item.index].span}
         }
         for p, idx in callee.params {
             if !type_text_is_proc(p.ty) { continue }

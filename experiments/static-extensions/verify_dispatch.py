@@ -15,6 +15,16 @@ def test_dispatch(compiler, work, app, run):
     assert any(t.endswith("belt__Belt") for t in receivers), receivers
 
     main = root / "main.kvist"
+    # Importing plan alone cannot activate its belt adapter. A failure
+    # should identify the registration before the entry import is restored.
+    original = main.read_text()
+    main.write_text(original.replace('(import belt "belt")\n', ''))
+    try:
+        diagnostic = run(compiler, "frontend-check", main, failure="Import the adapter package directly")
+        assert "Belt" in diagnostic.stderr and "Reducible" in diagnostic.stderr
+        assert "belt.kvist" in diagnostic.stderr and "plan.kvist" in diagnostic.stderr
+    finally:
+        main.write_text(original)
     binary = work / "dispatch-cli"
     sample = root / "sample.edn"
     run(compiler, "build", main, "--out", binary, "--ownership-audit")

@@ -61,7 +61,7 @@
         second (trip first)
         third (trip second)]
     (t.is (= {:loaded [2 1] :deferred [3] :kg 9} (:last-load first)))
-    (t.is (= 2 (data.int (:cursor first))))
+    (t.is (= 2 (:cursor first)))
     (t.is (= {:loaded [3] :deferred [] :kg 4} (:last-load second)))
     (t.is (= {:loaded [] :deferred [] :kg 0} (:last-load third)))
     (t.is (= second (data.assoc third :last-load (:last-load second))))
@@ -69,7 +69,7 @@
     (t.is (= :ready (:status (nth (:parcels first) 2))) "the first trip defers parcel 3")
     (t.is (= {:id 1 :kg 2 :status :sent :note "box"} (nth (:parcels second) 0)))
     (t.is (= :hold (:status (nth (:parcels third) 3))) "a hold survives each trip")
-    (t.is (= "E" (data.string (:route second))))))
+    (t.is (= "E" (:route second)))))
 
 (defn- parsed-trip [] -> Data
   (let [doc (edn.read "{:capacity 2 :cursor 0 :parcels [{:id 9 :kg 2 :status :ready :note \"wrap\"}]}")]

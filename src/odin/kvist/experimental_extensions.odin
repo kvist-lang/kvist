@@ -211,3 +211,40 @@ extension_implementation :: proc(e: ^Emitter, operation, ty: string, span: Span)
         span = span,
     }, false
 }
+
+// Only for diagnostics. These registrations never become candidates,
+// activate an iterator or take part in protocol completeness checks.
+Indirect_Adapter :: struct {
+    protocol, receiver, path: string,
+}
+
+note_indirect_adapters :: proc(decls: []AST_Decl, indirect: []CST_Top_Form) {
+    constants := make(map[string]^Const_Decl)
+    defer delete(constants)
+    for &decl in decls {
+        if decl.kind == .Const { constants[decl.const_decl.name] = &decl.const_decl }
+    }
+    for top in indirect {
+        items := top.form.items
+        if len(items) < 4 || items[1].kind != .Symbol || items[2].kind != .Symbol { continue }
+        name := map_name(items[1].text)
+        protocol := constants[name]
+        if protocol == nil || decl_head_name(protocol.value) != "experimental-protocol" { continue }
+        hint := Indirect_Adapter{name, map_name(items[2].text), top.source_path}
+        for member in protocol.value.items[protocol_member_start(protocol.value):] {
+            group := constants[map_name(member.text)]
+            if group == nil || group.operation == nil { continue }
+            append(&group.operation.indirect_adapters, hint)
+        }
+    }
+}
+
+adapter_import_hint :: proc(op: ^Operation_Contract, ty, message: string, protocol := "") -> string {
+    if op == nil { return message }
+    for hint in op.indirect_adapters {
+        if hint.receiver != ty || (protocol != "" && hint.protocol != protocol) { continue }
+        return fmt.tprintf("%s. Import the adapter package directly in the entry package to enable %s from %s",
+                           message, extension_display_name(hint.protocol), hint.path)
+    }
+    return message
+}
