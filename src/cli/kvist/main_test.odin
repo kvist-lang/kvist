@@ -914,3 +914,42 @@ repl_reexpands_context_with_macro_file_reads :: proc(t: ^testing.T) {
         testing.expect_value(t, strings.contains(result.output, fmt.tprintf("\"%s\"", value)), true)
     }
 }
+
+@(test)
+lookup_prefers_explicitly_referred_public_symbols :: proc(t: ^testing.T) {
+    source := `(package main)
+(import "kvist:arr" :as a :refer [count])`
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        source = `(package main)
+(import "kvist:coll" :as a :refer [count empty? Counted])`
+    }
+    output, err, ok := kvist.editor_symbols_source("lookup.kvist", source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer delete(err.message)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+
+    bare := filter_symbol_output(output, "count", prefer_exact = true)
+    defer delete(bare)
+    testing.expect(t, strings.contains(bare, "kvist package\tcount\t"))
+    testing.expect(t, !strings.contains(bare, "kvist:core"))
+    testing.expect(t, !strings.contains(bare, "a.count"))
+    testing.expect(t, strings.contains(output, "kvist package\tcore.count\t"))
+    testing.expect(t, strings.contains(output, "kvist package\ta.count\t"))
+
+    empty := filter_symbol_output(output, "empty?", prefer_exact = true)
+    defer delete(empty)
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        testing.expect(t, strings.contains(empty, "kvist:coll"))
+        testing.expect(t, strings.contains(empty, "algorithms.kvist"))
+        testing.expect(t, !strings.contains(empty, "kvist:core"))
+        testing.expect(t, strings.contains(output, "kvist package\ta.Counted\t"))
+        testing.expect(t, strings.contains(output, "kvist package\tCounted\t"))
+    } else {
+        testing.expect(t, strings.contains(empty, "kvist helper\tempty?\t"))
+        testing.expect(t, strings.contains(empty, "kvist:core"))
+    }
+}

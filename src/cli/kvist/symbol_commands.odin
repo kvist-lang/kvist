@@ -163,7 +163,7 @@ symbol_matches_prefix :: proc(name, prefix: string) -> bool {
     return false
 }
 
-filter_symbol_output :: proc(output, identifier: string) -> string {
+filter_symbol_output :: proc(output, identifier: string, prefer_exact := false) -> string {
     lines := strings.split_lines(output, context.allocator)
     defer delete(lines)
 
@@ -176,11 +176,18 @@ filter_symbol_output :: proc(output, identifier: string) -> string {
         strings.write_string(&builder, lines[0])
         strings.write_byte(&builder, '\n')
     }
+    exact := false
+    if prefer_exact && identifier != "" && len(lines) > 1 {
+        for line in lines[1:] {
+            if kvist.symbols_record_name(line) == identifier { exact = true; break }
+        }
+    }
     for line, idx in lines {
         if idx == 0 || line == "" {
             continue
         }
         name := kvist.symbols_record_name(line)
+        if exact && name != identifier { continue }
         key := line
         if (identifier == "" || symbol_matches_identifier(name, identifier)) && !seen[key] {
             seen[key] = true
@@ -446,7 +453,7 @@ xref_command :: proc(input, identifier: string) {
             continue
         }
         switch row.kind {
-        case "kvist form", "kvist helper", "kvist core", "kvist macro", "kvist package":
+        case "kvist form", "kvist helper", "kvist core", "kvist macro":
             continue
         case:
         }
@@ -493,7 +500,7 @@ lookup_command :: proc(input, identifier: string) {
         exit_with_timing(1)
     }
     defer delete(output)
-    filtered := filter_symbol_output(output, identifier)
+    filtered := filter_symbol_output(output, identifier, prefer_exact = true)
     defer delete(filtered)
     fmt.print(filtered)
 }
