@@ -859,7 +859,7 @@ def test_implicit_core(compiler, work, app):
     trial = app / "stdlib/implicit"
     main = trial / "main.kvist"
     assert "(import " not in main.read_text()
-    for suite in ("tests", "qualified", "counted"):
+    for suite in ("tests", "qualified", "counted", "templates", "keywords"):
         run(compiler, "test", trial / suite / "main.kvist", "--track-memory", "--ownership-audit")
 
     managed = work / "managed.odin"

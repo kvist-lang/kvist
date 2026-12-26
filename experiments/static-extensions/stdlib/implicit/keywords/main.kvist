@@ -1,0 +1,26 @@
+(package tests)
+(import t "kvist:test")
+(import maps "kvist:map")
+(import k "kvist:core")
+(import data "kvist:data")
+
+(def Tag (distinct int))
+(defstruct Ops [map: int, distinct: int])
+(defn map [x: int] -> int (+ 1 x))
+(defn distinct [x: int] -> int (* 2 x))
+(defn apply-one [map: (fn [x: int] -> int), x: int] -> int (map x))
+(defn bill [doc: Data] -> Data (doc :bill))
+
+(t.deftest ordinary-names
+  (let [lookup: (map int int) {1 4} :defer
+        names (maps.keys lookup) :defer
+        ops (Ops :map 3 :distinct 7)
+        xs (k.map map names) :defer
+        record: Data {:bill 8}]
+    (t.is (= 5 (map lookup[1])))
+    (t.is (= 2 (apply-one distinct names[0])))
+    (t.is (= 10 (+ ops.map ops.distinct)))
+    (t.is (= 2 xs[0]))
+    (t.is (= 8 (data.int (bill record))))
+    (let [map distinct]
+      (t.is (= 8 (map 4))))))

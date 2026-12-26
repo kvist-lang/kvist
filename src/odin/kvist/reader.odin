@@ -910,6 +910,23 @@ map_name :: proc(text: string) -> string {
     case "map":      return strings.clone("kvist_keyword_map")
     case "distinct": return strings.clone("kvist_keyword_distinct")
     }
+    // Dotted field paths must agree with the declaration, even when the
+    // receiver or an intermediate component is a keyword.
+    if len(text) > 3 && (strings.has_prefix(text, "map.") || strings.has_prefix(text, "distinct.") ||
+                         strings.contains(text, ".map") || strings.contains(text, ".distinct")) {
+        builder := strings.builder_make()
+        defer strings.builder_destroy(&builder)
+        start := 0
+        for i in 0..=len(text) {
+            if i < len(text) && text[i] != '.' { continue }
+            if start > 0 { strings.write_byte(&builder, '.') }
+            part := map_name(text[start:i])
+            strings.write_string(&builder, part)
+            delete(part)
+            start = i + 1
+        }
+        return strings.clone(strings.to_string(builder))
+    }
     return map_source_name(text)
 }
 
