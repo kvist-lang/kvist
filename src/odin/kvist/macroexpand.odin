@@ -193,7 +193,7 @@ macroexpand_cst_form_with_macros :: proc(form: CST_Form, macros: []User_Macro, h
     #partial switch form.kind {
     case .List:
         if len(form.items) > 0 && form.items[0].kind == .Symbol {
-            if form.items[0].text == "quote" {
+            if form.items[0].text == "quote" || derivation_request(form) {
                 return clone_cst_form(form), Compile_Error{}, true
             }
             switch form.items[0].text {
@@ -899,6 +899,11 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
             rewritten^ = CST_Form{}
         }
         if recording != nil { recording.after = program_gensym_counter^ }
+    }
+    when EXPERIMENTAL_DERIVATION {
+        if err, ok := expand_derivation_requests(expanded[:], macros[:], generated); !ok {
+            return expanded, macros, err, false
+        }
     }
     return expanded, macros, Compile_Error{}, true
 }

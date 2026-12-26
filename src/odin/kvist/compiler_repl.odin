@@ -416,7 +416,7 @@ read_repl_batch :: proc(source: string) -> (batch: Repl_Batch, err: Compile_Erro
             if head != "defn" && head != "def" && head != "defvar" &&
                head != "defstruct" && head != "defenum" && head != "defunion" &&
                head != "deftransform" && head != "defiter" &&
-               head != "defmacro" && head != "import" {
+               head != "defmacro" && head != "import" && !derivation_request(top_form.form) {
                 return batch, Compile_Error{
                     message = "this REPL milestone supports explicit-alias imports, concrete defn, retainable typed def/defvar, nominal type declarations, deftransform, defiter, and defmacro",
                     span = top_form.form.span,
@@ -616,15 +616,7 @@ repl_without_definition_source :: proc(source, logical_name: string) -> string {
     defer strings.builder_destroy(&builder)
     for top in forms {
         form := top.form
-        name := ""
-        if form.kind == .List &&
-           len(form.items) >= 2 &&
-           form.items[1].kind == .Symbol {
-            name = form.items[1].text
-            if len(name) > 0 && name[len(name)-1] == ':' {
-                name = name[:len(name)-1]
-            }
-        }
+        name, _ := decl_symbol_name(form)
         if name == logical_name {
             continue
         }
@@ -673,10 +665,7 @@ repl_definition_infos :: proc(source: string) -> [dynamic]Repl_Definition_Info {
         if eval_form_head(form) == "import" {
             continue
         }
-        name := form.items[1].text
-        if len(name) > 0 && name[len(name)-1] == ':' {
-            name = name[:len(name)-1]
-        }
+        name, _ := decl_symbol_name(form)
         append(&infos, Repl_Definition_Info{
             name = strings.clone(name),
             kind = strings.clone(form.items[0].text),
@@ -728,7 +717,11 @@ repl_definition_dependencies :: proc(source: string, candidates: []string) -> [d
         if form.kind != .List || len(form.items) < 2 {
             continue
         }
-        for item in form.items[2:] {
+        if derivation_request(form) && derivation_shape(form) {
+            repl_collect_definition_dependencies(form.items[1], candidates, &dependencies)
+        }
+        for item, i in form.items[2:] {
+            if i == 1 && derivation_request(form) { continue } // destination
             repl_collect_definition_dependencies(item, candidates, &dependencies)
         }
     }
@@ -851,6 +844,9 @@ repl_form_decl_name :: proc(form: CST_Form) -> (name: string, ok: bool) {
        len(form.items) < 2 ||
        form.items[0].kind != .Symbol {
         return "", false
+    }
+    if derivation_request(form) && derivation_shape(form) {
+        return map_name(form.items[3].text), true
     }
     if form.items[0].text == "import" {
         if len(form.items) == 3 &&

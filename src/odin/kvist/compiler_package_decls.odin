@@ -48,6 +48,10 @@ decl_symbol_name :: proc(form: CST_Form) -> (string, bool) {
     if form.kind != .List || len(form.items) < 2 || form.items[1].kind != .Symbol {
         return "", false
     }
+    if derivation_request(form) {
+        if !derivation_shape(form) { return "", false }
+        return form.items[3].text, true
+    }
     text := form.items[1].text
     if len(text) > 0 && text[len(text)-1] == ':' {
         text = text[:len(text)-1]
@@ -62,7 +66,7 @@ collect_local_decl_names :: proc(forms: []CST_Top_Form) -> (names: [dynamic]stri
         if !ok_name {
             continue
         }
-        if is_top_level_decl_head(decl_head_name(form)) {
+        if is_top_level_decl_head(decl_head_name(form)) || derivation_request(form) {
             append(&names, name)
         }
     }
@@ -103,7 +107,7 @@ collect_public_decl_names :: proc(forms: []CST_Top_Form) -> (names: [dynamic]str
         if !ok_name {
             continue
         }
-        if is_public_decl_head(decl_head_name(form)) {
+        if is_public_decl_head(decl_head_name(form)) || derivation_request(form) {
             append(&names, name)
         }
     }

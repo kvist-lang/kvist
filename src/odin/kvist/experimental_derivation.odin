@@ -1,0 +1,181 @@
+package kvist
+
+import "core:fmt"
+import "core:strings"
+
+EXPERIMENTAL_DERIVATION :: #config(KVIST_EXPERIMENTAL_DERIVATION, false)
+
+// This view borrows the ordinary expansion. A macro gets independent syntax
+// for its target, never the table, the declaration or a writable parser node.
+Derivation_Target :: struct {
+    declaration: CST_Form,
+    receiver: CST_Form,
+}
+
+@(thread_local)
+active_derivation: ^Derivation_Target
+
+derivation_request :: proc(form: CST_Form) -> bool {
+    return EXPERIMENTAL_DERIVATION && decl_head_name(form) == "derive"
+}
+
+derivation_shape :: proc(form: CST_Form) -> bool {
+    return len(form.items) >= 4 && form.items[1].kind == .Symbol &&
+           form.items[2].kind == .Symbol && form.items[3].kind == .Symbol
+}
+
+// Preserve the individual syntax forms of a type, including [] followed
+// by a separate element form. Default expressions and :using are not types.
+declaration_field_form :: proc(key: CST_Form, name: string, types: []CST_Form) -> CST_Form {
+    row := CST_Form{kind = .Vector, span = key.span}
+    row.span.end = types[len(types)-1].span.end
+    append(&row.items, runtime_macro_symbol(name, key.span))
+    for ty in types { append(&row.items, clone_cst_form(ty)) }
+    return row
+}
+
+macro_declaration_members :: proc(
+    form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding,
+) -> (Macro_Value, Compile_Error, bool) {
+    target := active_derivation
+    op := form.items[0].text
+    if target == nil || len(form.items) != 2 {
+        return {}, {message = fmt.tprintf("%s expects the type passed to derive", op), span = macro_generated_span(form.span)}, false
+    }
+    arg, failure, ok := macro_eval_expr(form.items[1], macros, bindings)
+    if !ok { return {}, failure, false }
+    defer macro_value_delete_backing(&arg)
+    if arg.kind != .Form || !is_symbol(arg.form, target.receiver.text) {
+        return {}, {message = fmt.tprintf("%s can only inspect the requested type", op), span = target.receiver.span}, false
+    }
+    decl := target.declaration
+    i := 2
+    if len(decl.items) > i && decl.items[i].kind == .String { i += 1 }
+    head := decl_head_name(decl)
+    fields := op == "struct-fields"
+    if i >= len(decl.items) || fields != (head == "defstruct" || head == "defstruct-") {
+        expected := "defstruct" if fields else "defenum"
+        return {}, {message = fmt.tprintf("%s expects a %s declaration", op, expected), span = target.receiver.span}, false
+    }
+    members := decl.items[i]
+    result := Macro_Value{kind = .Forms, owns_forms = true, owns_form_contents = true}
+    if fields {
+        parsed, err, valid := parse_defstruct_fields(members, &result.forms)
+        defer delete(parsed)
+        if !valid {
+            macro_value_delete_backing(&result)
+            return {}, err, false
+        }
+    } else {
+        parsed, err, valid := parse_enum_variants(members)
+        defer delete(parsed)
+        if !valid { return {}, err, false }
+        stride := 2 if members.kind == .Brace else 1
+        for variant, j in parsed {
+            append(&result.forms, runtime_macro_symbol(variant.source_name, members.items[j*stride].span))
+        }
+    }
+    return result, {}, true
+}
+
+// An explicit destination lets package resolution and REPL replacement see
+// the generated binding before macro execution. A generator may delegate to
+// another generator, but cannot change its target or depend on its own output.
+expand_derivation :: proc(
+    request: CST_Form, declaration: CST_Form, macros: []User_Macro,
+) -> (CST_Form, Compile_Error, bool) {
+    target := Derivation_Target{declaration = declaration, receiver = request.items[2]}
+    previous := active_derivation
+    active_derivation = &target
+    defer active_derivation = previous
+    current := request
+    chain: [dynamic]string
+    defer delete(chain)
+    for {
+        generator := current.items[1]
+        if contains_text(chain[:], generator.text) || len(chain) >= 64 {
+            append(&chain, generator.text)
+            return {}, {message = fmt.tprintf("cyclic or excessive derivation: %s", strings.join(chain[:], " -> ")), span = request.span}, false
+        }
+        append(&chain, generator.text)
+        macro_decl, found := find_call_macro(macros, generator)
+        if !found {
+            return {}, {message = fmt.tprintf("derive expects a macro, got %s", display_head_name(generator.text)), span = generator.span}, false
+        }
+        call := CST_Form{kind = .List, span = request.span}
+        append(&call.items, ..current.items[1:])
+        generated, err, ok := expand_user_macro_call_to_forms(macro_decl, call, macros)
+        delete(call.items)
+        if !ok {
+            // Evaluator errors can originate in another file. The source
+            // attached to this top form is always the caller's.
+            err.span = request.span
+            return {}, err, false
+        }
+        if len(generated) != 1 {
+            return {}, {message = "derive must generate exactly one defn", span = request.span}, false
+        }
+        current = generated[0]
+        if !derivation_request(current) { break }
+        if !derivation_shape(current) || !is_symbol(current.items[2], target.receiver.text) ||
+           !is_symbol(current.items[3], request.items[3].text) {
+            return {}, {message = "a delegated derive must preserve the requested type and function name", span = request.span}, false
+        }
+    }
+    if decl_head_name(current) != "defn" || len(current.items) < 2 || !is_symbol(current.items[1], request.items[3].text) {
+        return {}, {message = fmt.tprintf("derive must generate defn %s", display_head_name(request.items[3].text)), span = request.span}, false
+    }
+    current.span = request.span
+    return macroexpand_cst_form_with_macros(current, macros, head_checked = true)
+}
+
+// The snapshot contains only declarations produced by ordinary expansion.
+// Import snapshots store requests intact, so editing an entry type also
+// reruns generators when all of the imported macro code was reused.
+expand_derivation_requests :: proc(
+    forms: []CST_Top_Form, macros: []User_Macro, generated: ^Generated_Collections = nil,
+    start := 0, aliases: []Alias_Prefix = nil,
+) -> (Compile_Error, bool) {
+    pending := false
+    for top in forms[start:] {
+        if derivation_request(top.form) { pending = true; break }
+    }
+    if !pending { return {}, true }
+    types := make(map[string]int)
+    defer delete(types)
+    for top, i in forms {
+        switch decl_head_name(top.form) {
+        case "defstruct", "defstruct-", "defenum", "defenum-":
+            if name, ok := decl_symbol_name(top.form); ok { types[name] = i }
+        }
+    }
+    for &top in forms[start:] {
+        request := top.form
+        if !derivation_request(request) { continue }
+        err := Compile_Error{source_path = top.source_path, source_file = top.source_file, span = request.span}
+        if !derivation_shape(request) {
+            err.message = "expected (derive generator Type function-name ...)"
+            return err, false
+        }
+        receiver := request.items[2]
+        index, found := types[receiver.text]
+        if !found {
+            err.span = receiver.span
+            err.message = fmt.tprintf("derive requires a visible defstruct or defenum, got %s", display_head_name(receiver.text))
+            return err, false
+        }
+        output, failure, ok := expand_derivation(request, forms[index].form, macros)
+        if ok && CORE_COLLECTIONS {
+            failure, ok = resolve_generated_collections(generated, top.source_path, &output, macros)
+        }
+        if ok && len(aliases) > 0 {
+            output, failure, ok = rewrite_form_symbols(output, nil, aliases, "")
+        }
+        if !ok {
+            failure.source_path, failure.source_file = top.source_path, top.source_file
+            return failure, false
+        }
+        top.form = output
+    }
+    return {}, true
+}

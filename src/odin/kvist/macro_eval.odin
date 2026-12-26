@@ -306,7 +306,7 @@ macro_eval_sequence :: proc(forms: []CST_Form, macros: []User_Macro, bindings: [
 }
 
 macro_eval_list_builder :: proc(kind: CST_Form_Kind, form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (Macro_Value, Compile_Error, bool) {
-    out := CST_Form{kind = kind, span = form.span}
+    out := CST_Form{kind = kind, span = macro_generated_span(form.span)}
     for arg in form.items[1:] {
         value, err_value, ok_value := macro_eval_expr(arg, macros, bindings)
         if !ok_value {
@@ -802,6 +802,11 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
         }
         head := form.items[0]
         if head.kind == .Symbol {
+            when EXPERIMENTAL_DERIVATION {
+                if head.text == "struct-fields" || head.text == "enum-variants" {
+                    return macro_declaration_members(form, macros, bindings)
+                }
+            }
             when EXPERIMENTAL_EXTENSIONS {
                 if head.text == "iterator-signature" {
                     return macro_iterator_signature(form, macros, bindings)

@@ -991,7 +991,7 @@ reject_removed_struct_lifetime_metadata :: proc(form: CST_Form) -> (Compile_Erro
     return {}, true
 }
 
-parse_defstruct_fields :: proc(form: CST_Form) -> (fields: [dynamic]Struct_Field, err: Compile_Error, ok: bool) {
+parse_defstruct_fields :: proc(form: CST_Form, syntax: ^[dynamic]CST_Form = nil) -> (fields: [dynamic]Struct_Field, err: Compile_Error, ok: bool) {
     if form.kind != .Vector {
         return fields, Compile_Error{message = "defstruct fields use a vector such as [name: Type]", span = form.span}, false
     }
@@ -1019,6 +1019,11 @@ parse_defstruct_fields :: proc(form: CST_Form) -> (fields: [dynamic]Struct_Field
         type_text, next_i, err_type, ok_type := parse_type_text_from_forms(form.items[:], type_start)
         if !ok_type {
             return fields, err_type, false
+        }
+        when EXPERIMENTAL_DERIVATION {
+            if syntax != nil {
+                append(syntax, declaration_field_form(key, source_name, form.items[type_start:next_i]))
+            }
         }
         using_field := false
         has_default := false

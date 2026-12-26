@@ -512,14 +512,17 @@ validate_package_conflicts :: proc(files: []Package_File) -> (Compile_Error, boo
                 continue
             }
             head := decl_head_name(form)
-            if !is_top_level_decl_head(head) {
+            slot := 1
+            if derivation_request(form) && derivation_shape(form) {
+                slot = 3
+            } else if !is_top_level_decl_head(head) {
                 continue
             }
-            name := form.items[1].text
+            name := form.items[slot].text
             if contains_text(names[:], name) {
                 return Compile_Error{
                     message = fmt.tprintf("duplicate top-level declaration in package: %s", name),
-                    span = form.items[1].span,
+                    span = form.items[slot].span,
                     source_path = strings.clone(file.path),
                 }, false
             }

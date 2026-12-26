@@ -655,6 +655,7 @@ eval_form_head :: proc(form: CST_Form) -> string {
 }
 
 eval_head_is_decl :: proc(head: string) -> bool {
+    if EXPERIMENTAL_DERIVATION && head == "derive" { return true }
     if EXPERIMENTAL_EXTENSIONS && is_extension_registration(head) { return true }
     switch head {
     case "package", "import", "foreign-import", "def", "def-", "defvar", "defvar-", "defstruct", "defstruct-", "defenum", "defenum-", "defunion", "defunion-", "odin", "@exports", "defn", "defn-", "defmacro", "defmacro-", "deftransform", "deftransform-", "defiter", "defiter-":
@@ -1326,6 +1327,16 @@ compile_eval_path_with_map :: proc(
     }
 
     if repl_generation {
+        when EXPERIMENTAL_DERIVATION {
+            // Retain the request as a template. Rebuild it against the most
+            // recent type layout instead of keeping an old native proc slot.
+            previous := macro_eval_set_anchor(path)
+            defer macro_eval_restore_anchor(previous)
+            if err, ok := expand_derivation_requests(expanded_forms[:], macros[:], start = context_form_count, aliases = aliases); !ok {
+                context.allocator = old_allocator
+                return result, clone_compile_error(err, result_allocator), false
+            }
+        }
         rewrite_repl_stream_output_form(&expanded_eval_form)
         for i := context_form_count; i < len(expanded_forms); i += 1 {
             rewrite_repl_stream_output_form(&expanded_forms[i].form)

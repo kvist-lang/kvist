@@ -504,7 +504,7 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
         }
         symbol_text := strings.clone(value.string_value)
         macro_value_delete_backing(&value)
-        return macro_owned_form_value(CST_Form{kind = .Symbol, text = symbol_text, span = form.span}), Compile_Error{}, true
+        return macro_owned_form_value(CST_Form{kind = .Symbol, text = symbol_text, span = macro_generated_span(form.span)}), Compile_Error{}, true
     case "gensym":
         prefix := "__kvist_gensym"
         if len(form.items) > 2 {
@@ -532,7 +532,7 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
         return macro_owned_form_value(CST_Form{
             kind = .Symbol,
             text = gensym_text,
-            span = form.span,
+            span = macro_generated_span(form.span),
         }), Compile_Error{}, true
     case "keyword":
         if len(form.items) != 2 {
@@ -548,7 +548,7 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
         }
         keyword_text := strings.clone(fmt.tprintf(":%s", value.string_value))
         macro_value_delete_backing(&value)
-        return macro_owned_form_value(CST_Form{kind = .Keyword, text = keyword_text, span = form.span}), Compile_Error{}, true
+        return macro_owned_form_value(CST_Form{kind = .Keyword, text = keyword_text, span = macro_generated_span(form.span)}), Compile_Error{}, true
     case "name":
         if len(form.items) != 2 {
             return Macro_Value{}, Compile_Error{message = "name expects one symbol or keyword", span = form.span}, false
