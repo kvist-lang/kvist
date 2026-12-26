@@ -51,6 +51,24 @@ The verifier reports counts and rejects additional diagnostics relative
 to the default compiler for the same source. The two experimental examples
 must also fit within their respective upstream warning sets.
 
+## Deriving functions for Vev
+
+Run the optional [derivation tests](derive.kvist) on the same snapshot.
+
+```sh
+python3 -B experiments/static-extensions/applications/verify.py --repos .. --app vev --derive
+```
+
+The verifier adds the [codec library](../../derivation/codec/codec.kvist)
+to the temporary source tree. When supplying `--experimental`, build
+that CLI with both `KVIST_EXPERIMENTAL_EXTENSIONS=true` and
+`KVIST_EXPERIMENTAL_DERIVATION=true`. The tests check the order and
+contents of a generated Data map for `Query-Stats` and the names of
+`Value-Kind` variants. They deliberately import `kvist:data` as `data`
+before importing Vev, which uses the alias `kdata` alongside implicit
+Data operations. Both tests use memory tracking and the same warning
+baseline as the other Vev fixtures.
+
 ## Frontend cost
 
 26 December 2026 on an Apple M1 Pro, macOS arm64, Odin

@@ -1,0 +1,27 @@
+(package vev-tests)
+
+(import t "kvist:test")
+(import data "kvist:data")
+(import vev "../vev")
+(import codec "../codec")
+
+(derive codec.to-data vev.Query-Stats stats-to-data)
+(derive codec.enum-label vev.Value-Kind kind-label)
+
+(t.deftest query-statistics
+  (let [stats (vev.Query-Stats :input-bindings 3 :rule-calls 4 :output-rows 7)
+        report (stats-to-data stats)]
+    (t.is (= 13 (count report)))
+    (t.is (data.equal? (data.keys report)
+            '[:input-bindings :steps :clauses :clause-candidates :typed-index-scans
+              :source-index-scans :source-operators :binding-materializations
+              :generic-materialization-steps :rule-calls :rule-iterations
+              :max-intermediate-bindings :output-rows]))
+    (t.is (data.equal? (get report :input-bindings) '3))
+    (t.is (data.equal? (get report :rule-calls) '4))
+    (t.is (data.equal? (get report :output-rows) '7))))
+
+(t.deftest value-kind-labels
+  (t.is (= "Nil" (kind-label .Nil)))
+  (t.is (= "Keyword" (kind-label .Keyword)))
+  (t.is (= "Instant" (kind-label .Instant))))
