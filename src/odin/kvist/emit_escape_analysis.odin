@@ -1113,7 +1113,7 @@ let_defer_return_error :: proc(
        form_is_repl_snapshot_call(body[len(body)-1]) {
         return {}, false
     }
-    for binding in bindings {
+    for binding, binding_index in bindings {
         if !binding.deferred_delete && !binding.defer_with_cleanup {
             continue
         }
@@ -1136,6 +1136,9 @@ let_defer_return_error :: proc(
             }
         }
         if err_span, ok := body_escape_deferred_binding_span_names(e, body, names[:], returns); ok {
+            when EXPERIMENTAL_EXTENSIONS {
+                if deferred_buffer_only_yields_items(e, bindings, binding_index, body) { continue }
+            }
             marker := ":defer"
             if binding.defer_with_cleanup {
                 marker = ":defer-with"

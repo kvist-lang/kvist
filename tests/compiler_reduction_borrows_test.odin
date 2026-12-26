@@ -171,3 +171,128 @@ borrowed_reduction_tracks_slice_items :: proc(t: ^testing.T) {
     check_reduction_borrow(t, prefix, `(defer (delete log.events)) (first-row log)))`, "log.events")
     check_reduction_borrow(t, prefix, `(defer (delete log.metadata)) (first-row log)))`, "")
 }
+
+@(test)
+borrowed_reduction_tracks_intermediate_views :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    prefix :: `(package main)
+(import coll "kvist:coll")
+(import strings "core:strings")
+(defstruct Log [events: []byte, metadata: []byte])
+(defstruct Scan [text: string, done: bool])
+(defn read [it: ^Scan] -> [item: string, ok: bool]
+  (when it.done (return "" false))
+  (set! it.done true)
+  (return it.text true))
+(defiter entries [log: Log] -> Scan :yield string
+  :next read (Scan (string log.events) false))
+(coll.reducible-from entries)
+(defn view [s: string] -> string (slice s 0 (count s)))
+(defn copied [s: string] -> string (strings.concatenate ([]string [s ""])))
+(defn present? [s: string] -> bool (> (count s) 0))
+(defn choose [s: string] -> [item: string, ok: bool] (return (view s) (present? s)))
+(defn replace [s: string] -> [item: string, ok: bool] (return "constant" (present? s)))
+(defn pick [prior: string, line: string] -> string (view line))
+(defn first-line [source: $C] -> string
+  (reduce (fn [acc: string, line: string] -> string (reduced line)) "" source))
+(defn shorten [source: Log] -> string
+  (let [lines (map view source) :defer] (first-line lines)))
+(deftransform visible (comp (filter present?) (keep choose) (take 1)))
+(defn demo [input: Log, other: Log] -> string
+  (let [log input`
+    for c in ([]struct{body: string, escapes: bool}{
+        {` rows (map view log) :defer [answer ok] (find present? rows)]
+           (defer (delete log.events)) answer))`, true},
+        {` rows (map copied log) :defer [answer ok] (find present? rows)]
+           (defer (delete log.events)) answer))`, false},
+        {` rows (filter present? log) :defer selected (keep choose rows) :defer]
+           (defer (delete log.events)) (first-line selected)))`, true},
+        {` rows (keep replace log) :defer]
+           (defer (delete log.events)) (first-line rows)))`, false},
+        {` rows (map view log) :defer]
+           (defer (delete log.events)) (first-line other)))`, false},
+        {` rows (map view log) :defer]
+           (defer (delete log.metadata)) (first-line rows)))`, false},
+        {` rows (map view log) :defer line (first-line rows)]
+           (defer (delete log.events)) (set! line "safe") line))`, false},
+        {` rows (into [dynamic]string visible log) :defer]
+           (defer (delete log.events)) rows[0]))`, true},
+        {` rows (into [dynamic]string visible log) :defer]
+           (defer (delete log.events)) (nth rows 0)))`, true},
+        {`] (defer (delete log.events)) (shorten log)))`, true},
+        {`] (defer (delete log.events)) (reduce pick "" log)))`, true},
+        {`] (defer (delete log.events))
+           (let [lines (map view log) :defer] (first-line lines))))`, true},
+        {`] (defer (delete log.events))
+           (let [log other lines (map view log) :defer] (first-line lines))))`, false},
+        {`] (defer (delete log.events))
+           (transduce visible pick "" (entries log))))`, true},
+        {`] (defer (delete log.events))
+           (transduce (comp (map view) (remove present?) (take 1))
+             (fn [prior: string, line: string] -> string (reduced line)) "" log)))`, true},
+        {`] (defer (delete log.events))
+           (transduce (comp (map view) (keep replace) (take 1)) pick "" log)))`, false},
+        {`] (defer (delete log.events))
+           (transduce (comp (map copied) (keep choose)) pick "" log)))`, false},
+        {`] (defer (delete log.events))
+           (transduce (map (fn [x: string] -> string (slice "literal" 0 (count x)))) pick "" log)))`, false},
+        {`] (defer (delete log.events))
+           (transduce visible (fn [prev: string, line: string] -> string (reduced "constant")) "" log)))`, false},
+        {`] (defer (delete log.events))
+           (transduce (comp (map-indexed (fn [i: int, x: string] -> string (view x)))
+                            (keep-indexed (fn [i: int, x: string] -> [s: string, ok: bool]
+                                            (return x (> i 0)))))
+             pick "" log)))`, true},
+        {`] (defer (delete log.events))
+           (transduce (keep-indexed (fn [i: int, x: string] -> [s: string, ok: bool]
+                                      (return "safe" (present? x))))
+             pick "" log)))`, false},
+    }) {
+        check_reduction_borrow(t, prefix, c.body, "log.events" if c.escapes else "")
+    }
+
+    for c in ([]struct{ty, body: string, escapes: bool}{
+        {"bool", ` [answer ok] (find present? log)] (defer (delete log.events)) ok))`, false},
+        {"byte", ` rows (map view log) :defer] (defer (delete log.events)) rows[0][0]))`, false},
+        {"[dynamic]string", `] (defer (delete log.events)) (map view log)))`, true},
+        {"[dynamic]string", `] (defer (delete log.events)) (map copied log)))`, false},
+        {"[dynamic]string", `] (defer (delete log.events)) (into [dynamic]string visible log)))`, true},
+    }) {
+        changed, _ := strings.replace_all(prefix, "other: Log] -> string",
+            strings.concatenate({"other: Log] -> ", c.ty}, context.temp_allocator), context.temp_allocator)
+        check_reduction_borrow(t, changed, c.body, "log.events" if c.escapes else "")
+    }
+}
+
+@(test)
+deferred_view_array_still_protects_its_slots :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    prefix :: `(package main)
+(import coll "kvist:coll")
+(defstruct Log [events: []byte])
+(defstruct Cursor [text: string])
+(defn read [it: ^Cursor] -> [item: string, ok: bool] (return it.text true))
+(defiter entries [log: Log] -> Cursor :yield string :next read (Cursor (string log.events)))
+(coll.reducible-from entries)
+(defn release [rows: [dynamic]string] (delete rows))
+(defn pick [rows: [dynamic]string] -> string rows[0])
+(defn alias [rows: [dynamic]string] -> [dynamic]string rows)
+(defn demo [input: Log] -> `
+    for body in ([]string{
+        `[dynamic]string (let [rows (filter (fn [x: string] -> bool true) input) :defer] rows))`,
+        `[dynamic]string (let [rows (filter (fn [x: string] -> bool true) input) :defer] (alias rows)))`,
+        `^string (let [rows (filter (fn [x: string] -> bool true) input) :defer] (addr rows[0])))`,
+        `string (let [rows (filter (fn [x: string] -> bool true) input) :defer-with release] (pick rows)))`,
+        `string (let [rows (filter (fn [x: string] -> bool true) input) :defer]
+                    (set! rows[0] "new") (pick rows)))`,
+        `string (let [rows (filter (fn [x: string] -> bool true) input) :defer]
+                    (reduce (fn [acc: string, x: string] -> string (reduced rows[0])) "" rows)))`,
+    }) {
+        source := strings.concatenate({prefix, body})
+        defer delete(source)
+        result, err, ok := kvist.compile_source(source)
+        defer delete(result)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, !ok && strings.contains(err.message, "returned value depends on `rows`"), "%s - %s", body, err.message)
+    }
+}
