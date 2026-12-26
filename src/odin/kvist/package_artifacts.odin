@@ -541,10 +541,10 @@ delete_ir_package_groups :: proc(groups: ^[dynamic]IR_Package_Group) {
 find_or_add_package_group :: proc(
     groups: ^[dynamic]IR_Package_Group,
     source_root, root_dir: string,
-) -> ^IR_Package_Group {
-    for &group in groups^ {
+) -> int {
+    for group, i in groups^ {
         if group.source_root == source_root {
-            return &group
+            return i
         }
     }
     is_root := source_root == root_dir
@@ -558,7 +558,7 @@ find_or_add_package_group :: proc(
         source_root = strings.clone(source_root),
         is_root = is_root,
     })
-    return &groups^[len(groups^)-1]
+    return len(groups^)-1
 }
 
 group_ir_decls_by_package :: proc(program: IR_Program, root_path: string) -> ([dynamic]IR_Package_Group, bool) {
@@ -573,11 +573,18 @@ group_ir_decls_by_package :: proc(program: IR_Program, root_path: string) -> ([d
     }
 
     groups: [dynamic]IR_Package_Group
+    // Indices stay valid across resizes until the sort below.
+    by_path := make(map[string]int)
+    defer delete(by_path)
     for decl in program.decls {
-        source_root := canonical_decl_source_root(decl, root_dir)
-        group := find_or_add_package_group(&groups, source_root, root_dir)
-        append(&group.decls, decl)
-        delete(source_root)
+        idx, known := by_path[decl.source_path]
+        if !known {
+            source_root := canonical_decl_source_root(decl, root_dir)
+            idx = find_or_add_package_group(&groups, source_root, root_dir)
+            delete(source_root)
+            by_path[decl.source_path] = idx
+        }
+        append(&groups[idx].decls, decl)
     }
     slice.sort_by(groups[:], proc(a, b: IR_Package_Group) -> bool {
         if a.is_root != b.is_root {
@@ -695,15 +702,6 @@ collect_generated_imports :: proc(groups: []IR_Package_Group) -> [dynamic]Genera
     return imports
 }
 
-output_uses_import_alias :: proc(output, alias: string) -> bool {
-    if alias == "" {
-        return false
-    }
-    needle := strings.clone(fmt.tprintf("%s.", alias))
-    defer delete(needle)
-    return strings.contains(output, needle)
-}
-
 output_has_generated_import_alias :: proc(output, alias: string) -> bool {
     lines := strings.split_lines(output, context.allocator)
     defer delete(lines)
@@ -714,30 +712,6 @@ output_has_generated_import_alias :: proc(output, alias: string) -> bool {
         }
     }
     return false
-}
-
-propagate_used_generated_imports :: proc(groups: ^[dynamic]IR_Package_Group) {
-    imports := collect_generated_imports(groups^[:])
-    defer delete_generated_imports(&imports)
-    for &group in groups^ {
-        additions: [dynamic]string
-        for item in imports {
-            if output_uses_import_alias(group.emitted.output, item.alias) &&
-               !output_has_generated_import_alias(group.emitted.output, item.alias) {
-                append(&additions, item.line)
-            }
-        }
-        if len(additions) > 0 {
-            adjusted, added_lines := inject_imports_into_output_header(
-                group.emitted.output,
-                additions[:],
-            )
-            delete(group.emitted.output)
-            group.emitted.output = adjusted
-            shift_source_map_lines(&group.emitted.source_map, added_lines)
-        }
-        delete(additions)
-    }
 }
 
 foreign_package_symbol_map :: proc(
@@ -783,107 +757,75 @@ foreign_package_symbol_map :: proc(
 qualify_generated_package_output :: proc(
     output: string,
     origins: map[string]Package_Symbol_Origin,
+    used_aliases: ^map[string]bool = nil,
 ) -> (qualified: string, dependencies: [dynamic]string) {
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
-    in_string := false
-    in_rune := false
-    escaped := false
-    in_line_comment := false
-    in_block_comment := false
-    i := 0
+    copied, i, block_depth := 0, 0, 0
+    quote: u8
     for i < len(output) {
         ch := output[i]
         next := u8(0)
-        if i+1 < len(output) {
-            next = output[i+1]
-        }
-        if in_line_comment {
-            strings.write_byte(&builder, ch)
-            i += 1
-            if ch == '\n' {
-                in_line_comment = false
+        if i+1 < len(output) { next = output[i+1] }
+        if quote != 0 {
+            if ch == '\\' && quote != '`' && i+1 < len(output) {
+                i += 2
+                continue
             }
+            if ch == quote { quote = 0 }
+            i += 1
             continue
         }
-        if in_block_comment {
-            strings.write_byte(&builder, ch)
-            i += 1
+        if ch == '/' && next == '*' {
+            block_depth += 1
+            i += 2
+            continue
+        }
+        if block_depth > 0 {
             if ch == '*' && next == '/' {
-                strings.write_byte(&builder, next)
+                block_depth -= 1
+                i += 2
+            } else {
                 i += 1
-                in_block_comment = false
-            }
-            continue
-        }
-        if in_string || in_rune {
-            strings.write_byte(&builder, ch)
-            i += 1
-            if escaped {
-                escaped = false
-            } else if ch == '\\' {
-                escaped = true
-            } else if (in_string && ch == '"') || (in_rune && ch == '\'') {
-                in_string = false
-                in_rune = false
             }
             continue
         }
         if ch == '/' && next == '/' {
-            strings.write_byte(&builder, ch)
-            strings.write_byte(&builder, next)
-            i += 2
-            in_line_comment = true
+            for i < len(output) && output[i] != '\n' { i += 1 }
             continue
         }
-        if ch == '/' && next == '*' {
-            strings.write_byte(&builder, ch)
-            strings.write_byte(&builder, next)
-            i += 2
-            in_block_comment = true
-            continue
-        }
-        if ch == '"' {
-            in_string = true
-            strings.write_byte(&builder, ch)
+        if ch == '"' || ch == '\'' || ch == '`' {
+            quote = ch
             i += 1
             continue
         }
-        if ch == '\'' {
-            in_rune = true
-            strings.write_byte(&builder, ch)
+        if !odin_identifier_start(ch) {
             i += 1
             continue
         }
-        if odin_identifier_start(ch) {
-            end := i+1
-            for end < len(output) && odin_identifier_continue(output[end]) {
-                end += 1
+        end := i+1
+        for end < len(output) && odin_identifier_continue(output[end]) { end += 1 }
+        token := output[i:end]
+        // A qualified member belongs to its qualifier. The alias itself
+        // must be a whole token, so t__testing.T never implies testing.T.
+        if i == 0 || output[i-1] != '.' {
+            if used_aliases != nil && end < len(output) && output[end] == '.' {
+                used_aliases^[token] = true
             }
-            token := output[i:end]
-            // A member reached through an explicit package/type qualifier is
-            // already owned by that qualifier. Rewriting the right-hand token
-            // would turn `native.Data` into the invalid
-            // `native.kvp_shared.Data` when another generated package also
-            // exports Data.
-            explicitly_qualified := i > 0 && output[i-1] == '.'
-            if origin, found := origins[token];
-			   found && !explicitly_qualified {
+            if origin, found := origins[token]; found {
+                strings.write_string(&builder, output[copied:i])
                 strings.write_string(&builder, origin.package_id)
                 strings.write_byte(&builder, '.')
-                strings.write_string(&builder, token)
+                copied = i
                 if !contains_text(dependencies[:], origin.package_id) {
                     append(&dependencies, strings.clone(origin.package_id))
                 }
-            } else {
-                strings.write_string(&builder, token)
             }
-            i = end
-            continue
         }
-        strings.write_byte(&builder, ch)
-        i += 1
+        i = end
     }
+    if len(dependencies) == 0 { return strings.clone(output), dependencies }
+    strings.write_string(&builder, output[copied:])
     return strings.clone(strings.to_string(builder)), dependencies
 }
 
@@ -1135,7 +1077,8 @@ emit_ir_program_with_package_artifacts :: proc(
         result.packages_emitted += 1
     }
     if profile != nil { phase_start = time.tick_now() }
-    propagate_used_generated_imports(&groups)
+    all_imports := collect_generated_imports(groups[:])
+    defer delete_generated_imports(&all_imports)
     for &group in groups {
         group.symbols = collect_top_level_odin_symbols(group.emitted.output)
     }
@@ -1169,7 +1112,8 @@ emit_ir_program_with_package_artifacts :: proc(
 
     for &group, idx in groups {
         origins := foreign_package_symbol_map(groups[:], idx)
-        qualified, dependencies := qualify_generated_package_output(group.emitted.output, origins)
+        used_aliases := make(map[string]bool)
+        qualified, dependencies := qualify_generated_package_output(group.emitted.output, origins, &used_aliases)
         delete(origins)
         if caching && group.id != "kvp_shared" {
             record := &next_manifest.packages[idx]
@@ -1204,7 +1148,21 @@ emit_ir_program_with_package_artifacts :: proc(
                 }
             }
         }
-        imports := generated_package_import_lines(dependencies[:])
+        // Imports inherited from other packages belong to this graph.
+        // Publish the unlinked output and map first, so a different root
+        // never inherits these imports or their source line offsets.
+        imports: [dynamic]string
+        if group.id != "kvp_shared" {
+            for item in all_imports {
+                if used_aliases[item.alias] && !output_has_generated_import_alias(group.emitted.output, item.alias) {
+                    append(&imports, strings.clone(item.line))
+                }
+            }
+        }
+        delete(used_aliases)
+        generated := generated_package_import_lines(dependencies[:])
+        append(&imports, ..generated[:])
+        delete(generated)
         final_output := qualified
         if len(imports) > 0 {
             adjusted, added_lines := inject_imports_into_output_header(qualified, imports[:])

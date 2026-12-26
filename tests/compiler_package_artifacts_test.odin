@@ -616,3 +616,19 @@ package_artifact_cache_rejects_damaged_source_maps :: proc(t: ^testing.T) {
         testing.expect(t, !ok)
     }
 }
+
+@(test)
+package_linking_uses_whole_aliases_outside_literals_and_comments :: proc(t: ^testing.T) {
+    origins := make(map[string]kvist.Package_Symbol_Origin)
+    defer delete(origins)
+    origins["Data"] = {package_id = "shared", symbol = "Data"}
+    used := make(map[string]bool)
+    defer delete(used)
+    prefix :: "x: t__testing.T\ny: nested.testing.T\n// testing.Data\n/* /* nested */ testing.Data */\n" +
+              "s := \"testing.Data\"\nr := \x60testing.Data\x60\n"
+    qualified, deps := kvist.qualify_generated_package_output(prefix + "z: Data\n", origins, &used)
+    defer delete(qualified)
+    defer kvist.delete_string_slice(&deps)
+    testing.expect_value(t, qualified, prefix + "z: shared.Data\n")
+    testing.expect(t, used["t__testing"] && used["nested"] && !used["testing"])
+}

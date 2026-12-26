@@ -71,6 +71,18 @@ cmp "$work/cold" "$work/reload"
 [ ! -d "$KVIST_CACHE_DIR/package-frontend" ]
 [ ! -d "$KVIST_CACHE_DIR/fingerprints" ]
 [ "$(cat "$KVIST_CACHE_DIR/saved")" = saved ]
+
+# A different root using the alias testing must not inject it into the
+# cached kvist:test package, which uses its own t__testing alias.
+./kvist compile examples/packages/testing.kvist --packages -o "$work/first.odin" --map "$work/first.map"
+second=examples/coverage/packages/arr-package-tests.kvist
+mkdir "$work/second"
+./kvist compile "$second" --packages -o "$work/second/main.odin" --map "$work/second/main.map"
+mv "$work/second" "$work/reused"
+mkdir "$work/second"
+KVIST_NO_COMPILE_CACHE=1 ./kvist compile "$second" --packages -o "$work/second/main.odin" --map "$work/second/main.map"
+diff -ru "$work/reused" "$work/second"
+
 # The entry file never imports core explicitly. Changing a built-in
 # macro must invalidate even a plain program with no eager operations.
 mkdir -p "$work/stdlib/core" "$work/plain"
