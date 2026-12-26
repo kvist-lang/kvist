@@ -166,10 +166,10 @@ package_frontend_cache_dir :: proc() -> string {
 compile_package_path_for_command :: proc(
     input: string,
     macro_files: ^[dynamic]kvist.Macro_File_Dependency = nil,
-    allow_cache := true,
+    allow_cache := false,
 ) -> (result: kvist.Package_Emit_Result, err: kvist.Compile_Error, ok: bool) {
     artifact_cache_dir := ""
-    if allow_cache && !compile_cache_disabled() {
+    if allow_cache {
         artifact_cache_dir = package_frontend_cache_dir()
     }
     defer if artifact_cache_dir != "" {
@@ -214,16 +214,12 @@ compile_eval_path_for_command :: proc(input, eval_source: string, no_print: bool
 }
 
 Package_Cache_Artifact_Metadata :: struct {
-    id:           string,
-    source_root:  string,
-    source_map:   kvist.Compact_Source_Map,
-    warnings:     [dynamic]kvist.Compile_Warning,
-    dependencies: [dynamic]string,
+    id:         string,
+    source_map: kvist.Compact_Source_Map,
 }
 
 Package_Cache_Metadata :: struct {
     source_map: kvist.Compact_Source_Map,
-    warnings:   [dynamic]kvist.Compile_Warning,
     artifacts:  [dynamic]Package_Cache_Artifact_Metadata,
 }
 
@@ -246,13 +242,9 @@ FINGERPRINT_CACHE_LIMIT         :: 256
 
 delete_package_cache_metadata :: proc(metadata: ^Package_Cache_Metadata) {
     kvist.delete_compact_source_map(&metadata.source_map)
-    kvist.compile_warning_slice_delete(metadata.warnings)
     for &artifact in metadata.artifacts {
         delete(artifact.id)
-        delete(artifact.source_root)
         kvist.delete_compact_source_map(&artifact.source_map)
-        kvist.compile_warning_slice_delete(artifact.warnings)
-        kvist.delete_string_slice(&artifact.dependencies)
     }
     delete(metadata.artifacts)
     metadata^ = {}
@@ -554,14 +546,40 @@ load_package_compile_cache_maps :: proc(
     return result, true
 }
 
-compile_package_path_with_execution_cache :: proc(input: string) -> (result: kvist.Package_Emit_Result, err: kvist.Compile_Error, ok: bool) {
+// Commands which write maps need them immediately. Validate the complete
+// correspondence before transferring ownership to the generated graph.
+attach_cached_package_maps :: proc(path: string, result: ^kvist.Package_Emit_Result) -> bool {
+    maps, ok := load_package_compile_cache_maps(path)
+    if !ok do return false
+    defer kvist.package_emit_result_delete(&maps)
+    if len(maps.root.source_map) == 0 || len(maps.artifacts) != len(result.artifacts) {
+        return false
+    }
+    for artifact, i in maps.artifacts {
+        if artifact.id != result.artifacts[i].id || len(artifact.source_map) == 0 {
+            return false
+        }
+    }
+    result.root.source_map = maps.root.source_map
+    maps.root.source_map = nil
+    for &artifact, i in maps.artifacts {
+        result.artifacts[i].source_map = artifact.source_map
+        artifact.source_map = nil
+    }
+    return true
+}
+
+compile_package_path_with_execution_cache :: proc(
+    input: string,
+    require_maps := false,
+) -> (result: kvist.Package_Emit_Result, err: kvist.Compile_Error, ok: bool) {
     set_deferred_package_maps_path("")
     if compile_cache_disabled() {
         timing_report.cache_status = "disabled"
         if explain_cache_enabled {
             fmt.eprintln("cache: disabled by KVIST_NO_COMPILE_CACHE")
         }
-        return compile_package_path_for_command(input, allow_cache = false)
+        return compile_package_path_for_command(input)
     }
     manifest: Dependency_Fingerprint_Manifest
     defer delete_dependency_fingerprint_manifest(&manifest)
@@ -569,23 +587,27 @@ compile_package_path_with_execution_cache :: proc(input: string) -> (result: kvi
     if !key_ok {
         timing_report.cache_status = "bypassed"
         if explain_cache_enabled {
-            fmt.eprintln("cache: bypassed because the dependency graph or cache path is unavailable")
+            fmt.eprintln("cache: bypassed because the dependency graph could not be keyed")
         }
-        return compile_package_path_for_command(input, allow_cache = false)
+        return compile_package_path_for_command(input)
     }
     defer delete(key)
     cache_path, path_ok := package_compile_cache_path(key)
     if !path_ok {
         timing_report.cache_status = "bypassed"
         if explain_cache_enabled {
-            fmt.eprintln("cache: bypassed because the dependency graph or cache path is unavailable")
+            fmt.eprintln("cache: bypassed because the cache path is unavailable")
         }
-        return compile_package_path_for_command(input, allow_cache = false)
+        return compile_package_path_for_command(input)
     }
     defer delete(cache_path)
     cache_start := timing_phase_start()
     if os.exists(cache_path) {
         cached, cached_ok := load_package_compile_cache_result(cache_path)
+        if cached_ok && require_maps && !attach_cached_package_maps(cache_path, &cached) {
+            kvist.package_emit_result_delete(&cached)
+            cached_ok = false
+        }
         if cached_ok {
             result = cached
             now := time.now()
@@ -598,7 +620,7 @@ compile_package_path_with_execution_cache :: proc(input: string) -> (result: kvi
                 timing_report.packages_reused += result.packages_reused
             }
             explain_compile_cache(input, key, cache_path, "hit: generated package graph", manifest)
-            set_deferred_package_maps_path(cache_path)
+            if !require_maps do set_deferred_package_maps_path(cache_path)
             return result, {}, true
         }
     }
@@ -607,7 +629,7 @@ compile_package_path_with_execution_cache :: proc(input: string) -> (result: kvi
         timing_report.cache_status = "miss"
     }
     kvist.delete_macro_file_reads(&manifest.macro_files)
-    result, err, ok = compile_package_path_for_command(input, &manifest.macro_files)
+    result, err, ok = compile_package_path_for_command(input, &manifest.macro_files, allow_cache = true)
     if ok {
         publish_start := timing_phase_start()
         final_key := expanded_compile_cache_key(manifest)
@@ -615,7 +637,7 @@ compile_package_path_with_execution_cache :: proc(input: string) -> (result: kvi
         output, output_ok := package_compile_cache_path(final_key)
         if output_ok {
             defer delete(output)
-            explain_compile_cache(input, final_key, output, "miss: generated package graph absent", manifest)
+            explain_compile_cache(input, final_key, output, "miss: generated package graph unavailable", manifest)
             publish_package_compile_cache_result(output, result)
         }
         if timing_started {

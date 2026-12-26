@@ -62,7 +62,7 @@ compile_package_file_command :: proc(input, output_path, map_path: string) {
     }
     data := read_source_or_exit(input)
     defer delete(transmute([]byte)data)
-    result, err, ok := compile_package_path_for_command(input)
+    result, err, ok := compile_package_path_with_execution_cache(input, require_maps = map_path != "")
     if !ok {
         formatted := kvist.format_compile_error(input, data, err)
         fmt.eprint(formatted)
