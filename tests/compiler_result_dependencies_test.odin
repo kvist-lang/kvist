@@ -271,3 +271,42 @@ edn_result_views_retain_both_locations_across_recursive_calls :: proc(t: ^testin
     (if valid 0 (+ (count diagnostic.form) (count diagnostic.related.excerpt)))))`
     expect_result_uncertainty(t, source, "edn.", false)
 }
+
+@(test)
+clone_or_literal_result_is_independent_of_deferred_input :: proc(t: ^testing.T) {
+    prefix :: `(package main)
+(import text "core:strings")
+(defn duplicate [input: string] -> string
+  (let [[copy err] (text.clone input)]
+    `
+    suffix :: `))
+(defn forward [input: string] -> string (duplicate input))
+(defn render [value: string] -> string
+  (let [buffer (str value "!") :defer]
+    (forward buffer)))`
+    for c in ([]struct{expr: string, accepted: bool}{
+        {`(if (!= err nil) "" copy)`, true},
+        {`(when (!= err nil) (return "")) copy`, true},
+        {`(if (!= err nil) input copy)`, false},
+        {`(when (!= err nil) (return input)) copy`, false},
+        {`(if (!= err nil) "" (slice input 0))`, false},
+        {`(let [result copy] (set! result input) result)`, false},
+    }) {
+        source := strings.concatenate({prefix, c.expr, suffix})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, ok == c.accepted, "%s - %s", c.expr, err.message)
+        if !c.accepted {
+            testing.expect(t, strings.contains(err.message, "returned value depends on"), err.message)
+        }
+    }
+    // Input independence does not make the allocation static. A named
+    // result alongside managed data still requires the cleanup diagnostic.
+    expect_result_uncertainty(t, prefix + `(if (!= err nil) "" copy)))
+(defn describe [input: string] -> [doc: Data, label: string]
+  (if (= input "") (return 'nil "") (return [input] (duplicate input))))
+(defn use [input: string] -> int
+  (let [[doc label] (describe input)] (count label)))`, "describe", true)
+}
