@@ -215,4 +215,25 @@ def test_generated_calls(compiler, work, run):
     main.write_text(simple.replace("helpers.total xs", "helpers.at xs 0").replace(
         '(import helpers', '(import "choice" :refer [nth])\n(import helpers'))
     result("4", "miss")
-    print("Generated collection calls, lexical shadowing, dependency edits and eval passed.")
+    # Each form must discover its own library dependency in isolation.
+    main.write_text("""(package main)
+(import k "kvist:core")
+(defn main []
+  (let [xs ([]int [1 2 1])
+        ys (->> xs k.distinct) :defer]
+    (println (count ys))))
+""")
+    result("2", "miss")
+    result("2", "hit")
+    main.write_text("""(package tests)
+(import t "kvist:test")
+(t.deftest conditional
+  (let [xs: Data [1 2 1]
+        a (cond-> xs true distinct)
+        b (cond-> xs false distinct)]
+    (t.is (= a [1 2]))
+    (t.is (= b [1 2 1]))
+    (t.is (= xs [1 2 1]))))
+""")
+    run(compiler, "test", main, "--track-memory", "--ownership-audit", env=env)
+    print("Generated and threaded collection calls, lexical shadowing, dependency edits and eval passed.")

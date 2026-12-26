@@ -32,6 +32,19 @@ core_collection_syntax :: proc(form: CST_Form, i: int) -> bool {
         (previous.text == "->" && i > 1))
 }
 
+// A conditional thread alternates tests and steps. Only a step acquires
+// the threaded argument. doto requires a list even for a unary call.
+collection_thread_step :: proc(head: string, i: int) -> bool {
+    if i < 2 { return false }
+    return head == "->>" || head == "->" || head == "doto" || (head == "cond->" && i%2 == 1)
+}
+
+qualified_collection_name :: proc(head: string, aliases: []string, eval: bool) -> bool {
+    dot := strings.index(head, ".")
+    return dot > 0 && (eval || contains_text(aliases, head[:dot])) &&
+           contains_text(core_collection_names, head[dot+1:])
+}
+
 // Both ordinary code and quasiquoted templates have the same type slots
 // and threading shorthand. Keep the implicit alias out of type contexts.
 collection_child_context :: proc(form: CST_Form, i: int, aliases: []Alias_Prefix) -> ([]Alias_Prefix, bool) {
@@ -41,8 +54,7 @@ collection_child_context :: proc(form: CST_Form, i: int, aliases: []Alias_Prefix
             if len(child.items) > 0 && core_collection_syntax(form, i) {
                 return aliases[:len(aliases)-1], false
             }
-            if i >= 2 && child.kind == .Symbol &&
-               (decl_head_name(form) == "->>" || decl_head_name(form) == "->") {
+            if child.kind == .Symbol && collection_thread_step(decl_head_name(form), i) {
                 return aliases, true
             }
         }
@@ -72,8 +84,7 @@ core_collection_call :: proc(
     }
     n := len(form.items) - 1
     if threaded { n += 1 }
-    if dot := strings.index(head, "."); dot > 0 && (eval || contains_text(core_aliases, head[:dot])) &&
-       contains_text(core_collection_names, head[dot+1:]) { return true }
+    if qualified_collection_name(head, core_aliases, eval) { return true }
     if contains_text(available, head) {
         switch head {
         case "map", "filter", "map-indexed", "into":
@@ -85,8 +96,9 @@ core_collection_call :: proc(
         }
     }
     for item, i in form.items {
-        step := i >= 2 && (head == "->>" || head == "->")
-        if step && item.kind == .Symbol && contains_text(available, item.text) { return true }
+        step := collection_thread_step(head, i)
+        if step && item.kind == .Symbol &&
+           (contains_text(available, item.text) || qualified_collection_name(item.text, core_aliases, eval)) { return true }
         if len(item.items) > 0 && !core_collection_syntax(form, i) && core_collection_call(item, step, available, core_aliases, eval) {
             return true
         }
