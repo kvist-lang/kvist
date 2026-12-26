@@ -1,0 +1,10 @@
+(package policy)
+(import wire "../wire")
+
+(defn- canonical [field: string] -> string
+  (if (= field "display-name") "name" field))
+
+(defn wire-key [field: string] -> string
+  (if (= (wire.wire-key field) "active?")
+    "is-active"
+    (wire.wire-key (canonical field))))
