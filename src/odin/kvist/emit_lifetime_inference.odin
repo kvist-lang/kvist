@@ -242,6 +242,33 @@ track_borrowed_assignment :: proc(e: ^Emitter, form: CST_Form, borrowed_names: ^
     }
 }
 
+// A slice of a fresh local allocation has no external owner. Only
+// classify the direct result, before any reassignment or intervening use.
+Local_Slice_Result :: enum { Unknown, Complete, Partial }
+
+local_slice_result :: proc(e: ^Emitter, bindings: []Binding, body: []CST_Form) -> Local_Slice_Result {
+    if e == nil || len(body) != 1 || len(bindings) == 0 { return .Unknown }
+    view := body[0]
+    if view.kind == .List && len(view.items) == 2 && is_symbol(view.items[0], "return") {
+        view = view.items[1]
+    }
+    head, ok := form_head_symbol_text(view)
+    if !ok || (head != "__kvist_slice" && head != "odin-slice") ||
+       len(view.items) < 2 || view.items[1].kind != .Symbol { return .Unknown }
+
+    owner := bindings[len(bindings)-1]
+    if owner.deferred_delete || owner.err_deferred_delete || owner.defer_with_cleanup ||
+       owner.name == "" || !form_is_owned_alloc_call(owner.value, .Container, e) { return .Unknown }
+    name := map_name(view.items[1].text)
+    defer delete(name)
+    if name != owner.name { return .Unknown }
+    ty, known := obvious_binding_type(e, owner)
+    if !known || !type_text_is_dynamic_array(ty) || !binding_supports_automatic_native_cleanup(e, owner) {
+        return .Unknown
+    }
+    return .Complete if native_slice_is_complete(view) else .Partial
+}
+
 proc_decl_infers_borrowed_tail_call_form :: proc(e: ^Emitter, form: CST_Form, depth: int, return_ty: string, params: []Param, borrowed_names: []string = nil) -> bool {
     if e == nil || depth > 8 {
         return false
@@ -272,6 +299,7 @@ proc_decl_infers_borrowed_tail_call_form :: proc(e: ^Emitter, form: CST_Form, de
         if !ok_bind {
             return false
         }
+        if local_slice_result(e, bindings[:], form.items[2:]) == .Complete { return false }
         scoped_names: [dynamic]string
         for name in borrowed_names {
             append(&scoped_names, name)
@@ -509,8 +537,7 @@ form_is_borrowed_interop_view_result :: proc(e: ^Emitter, form: CST_Form) -> boo
         }
     }
     switch head_name {
-    case "odin_slice",
-         "odin-slice":
+    case "odin_slice", "__kvist_slice":
         return true
     }
     return false
@@ -1096,6 +1123,7 @@ form_infers_owned_alloc_result :: proc(form: CST_Form, owned_names: []string, ki
         if !ok_bind {
             return false
         }
+        if kind == .Slice && local_slice_result(e, bindings[:], form.items[2:]) == .Complete { return true }
         scoped_names: [dynamic]string
         for name in owned_names {
             append(&scoped_names, name)
@@ -1301,6 +1329,7 @@ form_all_returns_infer_owned_alloc_result :: proc(form: CST_Form, owned_names: [
             if !ok_bind {
                 return true
             }
+            if kind == .Slice && local_slice_result(e, bindings[:], form.items[2:]) == .Complete { return true }
             scoped_names: [dynamic]string
             for name in owned_names {
                 append(&scoped_names, name)
