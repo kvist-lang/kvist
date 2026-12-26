@@ -187,6 +187,14 @@ append_pattern_shadow_names :: proc(form: CST_Form, names: ^[dynamic]string) {
     }
 }
 
+// Value/index binders precede the source, with an optional :transform
+// and expression after it. The source itself still sees outer bindings.
+for_source_index :: proc(binding: CST_Form) -> int {
+    n := len(binding.items)
+    if n >= 4 && binding.items[n-2].text == ":transform" { return n-3 }
+    return max(0, n-1)
+}
+
 append_for_shadow_names :: proc(binding: CST_Form, names: ^[dynamic]string) {
     if binding.kind != .Vector {
         return

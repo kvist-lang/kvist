@@ -1220,8 +1220,10 @@ bind_managed_local_owner :: proc(e: ^Emitter, name, owner_flag: string, caller_b
 
 lookup_managed_local_owner :: proc(e: ^Emitter, name: string) -> (string, bool) {
     for i := len(e.local_types) - 1; i >= 0; i -= 1 {
-        if e.local_types[i].name == name && e.local_types[i].owner_flag != "" {
-            return e.local_types[i].owner_flag, true
+        // A borrowed loop item also shadows the outer owner's flag.
+        if e.local_types[i].name == name {
+            flag := e.local_types[i].owner_flag
+            return flag, flag != ""
         }
     }
     return "", false

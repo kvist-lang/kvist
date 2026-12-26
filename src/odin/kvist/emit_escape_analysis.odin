@@ -1113,6 +1113,25 @@ temporary_item_escape :: proc(
                 continue
             }
         }
+        if head == "for" && len(form.items) >= 3 && form.items[1].kind == .Vector {
+            binding := form.items[1]
+            inner, bound: [dynamic]string
+            defer delete(inner)
+            defer delete(bound)
+            append(&inner, ..names)
+            append_for_shadow_names(binding, &bound)
+            for name in bound { binding_names_remove(&inner, name) }
+            // Inner bindings only carry the outer item's lifetime if
+            // the iterable or transform actually uses that item.
+            for part in binding.items[for_source_index(binding):] {
+                if temporary_item_dependency(part, names) {
+                    append(&inner, ..bound[:])
+                    break
+                }
+            }
+            if err, bad := temporary_item_escape(e, form.items[2:], inner[:]); bad { return err, true }
+            continue
+        }
         returned := head == "return" || at_tail
         stores := head == "set!" || head == "append"
         if returned || stores {
@@ -1125,7 +1144,14 @@ temporary_item_escape :: proc(
                 if stores {
                     ty, _ = obvious_form_type(e, value)
                     if head == "set!" {
-                        if target, known := obvious_form_type(e, form.items[1]); known { ty = target }
+                        if target, known := obvious_form_type(e, form.items[1]); known {
+                            // Managed assignment retains or moves the value.
+                            if type_text_is_managed_value(e, target) { continue }
+                            ty = target
+                        }
+                    } else if type_text_is_managed_value(e, ty) && form_produces_owned_managed_type(e, value, ty) {
+                        // append requires an owned reference of its own.
+                        continue
                     }
                 } else if e.current_proc_returns.kind == .Single {
                     ty = e.current_proc_returns.single_ty

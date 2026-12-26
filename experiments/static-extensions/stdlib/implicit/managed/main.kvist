@@ -54,3 +54,36 @@
     (t.is (= hit a))
     (t.is (= 2 (value b)))
     (t.is (= "Nord!" label))))
+
+(defn shadow-row [xs: []int] -> Data
+  (let [row (data.from-string "outer")]
+    (for [row (map wrap xs)] (return row))
+    row))
+
+(defn replace-row [xs: []int] -> Data
+  (let [result 'nil]
+    (for [row (map wrap xs)] (set! result row))
+    result))
+
+(defn shadow-name [xs: []int] -> string
+  (for [row (map wrap xs)]
+    (for [row ([]string ["ok"])] (return row)))
+  "")
+
+(t.deftest loop-bindings
+  (let [xs ([]int [1 2 3])
+        first (shadow-row xs)
+        last-row (replace-row xs)
+        empty (shadow-row xs[:0])]
+    (t.is (= 1 (value first)))
+    (t.is (= 3 (value last-row)))
+    (t.is (= "outer" (data.string empty)))
+    (t.is (= "ok" (shadow-name xs)))))
+
+(t.deftest retain-for-native-storage
+  (let [out (make [dynamic]Data) :defer]
+    (for [row (map wrap ([]int [1 2 3]))]
+      (append (addr out) (data.retain row)))
+    (t.is (= 3 (count out)))
+    (t.is (= 2 (value out[1])))
+    (for [row out] (data.release row))))

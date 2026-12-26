@@ -191,3 +191,17 @@
        selected (data.take 3 keys) mapping (data.zipmap selected values)
        result (data.reduce-kv replace-kv source mapping)]
   (t.is (data.equal? result source)) (t.is (= (data.string source) "owned"))))
+
+(defn choose-row [rows: []Data] -> Data
+  (let [row (make-value)]
+    (for [row rows] (return row))
+    row))
+
+(t.deftest borrowed-loop-item-shadows-owned-local
+  (let [item (data.from-string "from array")
+        rows ([]Data [item])
+        hit (choose-row rows)
+        miss (choose-row rows[:0])]
+    (t.is (= "from array" (data.string hit)))
+    (t.is (= "owned" (data.string miss)))
+    (t.is (= "from array" (data.string item)))))
