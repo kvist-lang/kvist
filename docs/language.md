@@ -2166,13 +2166,17 @@ Data patterns can be loop binders:
   ...)
 ```
 
-Data list, vector, and set sources iterate in backing order; Data nil performs
-zero iterations. Native arrays, slices, and dynamic arrays of `Data` are also
-supported. Other runtime Data kinds report a source-mapped kind error.
+For a `Data` source, `[value source]` and `[value index source]` bind each
+item as `Data` and the optional zero-based index as `int`. This follows
+Odin's value/index order. Indexed destructuring uses `[index pattern source]`,
+as in the final example above. Use `_` to ignore an item or index.
 
-Ordinary indexed iteration follows Odin's value/index order:
-`[value index source]`. Indexed Data-pattern iteration uses
-`[index pattern source]`, as in the final example above.
+Lists, vectors and sets iterate in backing order. Data nil performs zero
+iterations. Other runtime Data kinds report a source-mapped kind error.
+The loop evaluates the source once and keeps it alive until the loop exits,
+including when its original binding is reassigned. The loop walks the
+existing elements directly. Data patterns also work on native arrays,
+slices and dynamic arrays of `Data`.
 
 ## Places, Mutation, And Value Updates
 

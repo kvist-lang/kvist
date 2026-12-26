@@ -195,6 +195,12 @@ emit_for_data_pattern_loop :: proc(e: ^Emitter, pattern, coll_form: CST_Form, bo
     if !ok_pattern {
         return err_pattern, false
     }
+    if index_name != "" && name_in_list(names[:], index_name) {
+        return Compile_Error{
+            message = fmt.tprintf("duplicate Data loop binding `%s`", index_name),
+            span = pattern.span,
+        }, false
+    }
     coll_ty, ok_coll_ty := obvious_form_type(e, coll_form)
     literal_data_source := coll_form.kind == .Vector || coll_form.kind == .Set
     if literal_data_source {
@@ -214,16 +220,20 @@ emit_for_data_pattern_loop :: proc(e: ^Emitter, pattern, coll_form: CST_Form, bo
             return Compile_Error{message = "Data destructuring for expects Data elements", span = coll_form.span}, false
         }
     }
-    value, err_value, ok_value := emit_expr_for_expected_type(e, coll_form, coll_ty)
-    if !ok_value {
-        return err_value, false
-    }
     mark_data_type(e)
     emit_line(e, "{")
     e.indent += 1
     push_local_type_scope(e)
+    defer pop_local_type_scope(e)
     collection := thread_temp_name(e)
+    iterable := collection
     if is_data_source {
+        // A lookup may borrow from a nested owned expression such as
+        // (:rows (edn.read text)). Scope both values to this loop.
+        value, err_value, ok_value := emit_expr_with_owned_nested_temps(e, coll_form, coll_ty)
+        if !ok_value {
+            return err_value, false
+        }
         emit_owned_data_local(e, collection, value, coll_form.span, form_produces_owned_managed_type(e, coll_form, "Data"))
         emit_line_mapped(e, fmt.tprintf(
             "assert(%s.kind == .Nil || %s.kind == .List || %s.kind == .Vector || %s.kind == .Set, \"Data for source must be nil, list, vector, or set\")",
@@ -234,43 +244,34 @@ emit_for_data_pattern_loop :: proc(e: ^Emitter, pattern, coll_form: CST_Form, bo
         ), coll_form.span)
         emit_line(e, fmt.tprintf("if %s.kind != .Nil {{", collection))
         e.indent += 1
-        item_name := thread_temp_name(e)
-        loop_names := item_name
-        if index_name != "" {
-            loop_names = fmt.tprintf("%s, %s", item_name, index_name)
-        }
-        emit_line(e, fmt.tprintf("for %s in %s.payload.items {{", loop_names, collection))
-        e.indent += 1
-        err_body, ok_body := emit_for_data_pattern_body(e, pattern, item_name, body, index_name)
-        if !ok_body {
-            pop_local_type_scope(e)
-            return err_body, false
-        }
-        e.indent -= 1
-        emit_line(e, "}")
-        e.indent -= 1
-        emit_line(e, "}")
+        iterable = fmt.tprintf("%s.payload.items", collection)
     } else {
+        value, err_value, ok_value := emit_expr_for_expected_type(e, coll_form, coll_ty)
+        if !ok_value {
+            return err_value, false
+        }
         emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", collection), value, coll_form.span)
         if loop_collection_needs_temp_binding(e, coll_form) {
             emit_line(e, fmt.tprintf("defer delete(%s)", collection))
         }
-        item_name := thread_temp_name(e)
-        loop_names := item_name
-        if index_name != "" {
-            loop_names = fmt.tprintf("%s, %s", item_name, index_name)
-        }
-        emit_line(e, fmt.tprintf("for %s in %s {{", loop_names, collection))
-        e.indent += 1
-        err_body, ok_body := emit_for_data_pattern_body(e, pattern, item_name, body, index_name)
-        if !ok_body {
-            pop_local_type_scope(e)
-            return err_body, false
-        }
+    }
+    item_name := thread_temp_name(e)
+    loop_names := item_name
+    if index_name != "" {
+        loop_names = fmt.tprintf("%s, %s", item_name, index_name)
+    }
+    emit_line(e, fmt.tprintf("for %s in %s {{", loop_names, iterable))
+    e.indent += 1
+    err_body, ok_body := emit_for_data_pattern_body(e, pattern, item_name, body, index_name)
+    if !ok_body {
+        return err_body, false
+    }
+    e.indent -= 1
+    emit_line(e, "}")
+    if is_data_source {
         e.indent -= 1
         emit_line(e, "}")
     }
-    pop_local_type_scope(e)
     e.indent -= 1
     emit_line(e, "}")
     return {}, true
