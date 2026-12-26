@@ -53,6 +53,13 @@
 (defn segment-values [segment: Segment] -> []int
   segment.values)
 
+(t.deftest arr-slice-literal
+  (let [xs (arr.map double ([]int [1 2 3])) :defer
+        ys (arr.filter even? ([]int [])) :defer]
+    (t.is (= 6 xs[2]))
+    (t.is (empty? ys))
+    (t.is (= 3 (arr.reduce + 0 ([]int [1 2]))))))
+
 (t.deftest arr-range-and-slice-helpers
   (let [one-arg (arr.range 5) :defer
         two-arg (arr.range 1 5) :defer

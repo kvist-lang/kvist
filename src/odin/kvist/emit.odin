@@ -383,6 +383,15 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         if !ok_target {
             return "", err_target, false
         }
+        // A typed slice literal already is a full slice. Odin rejects
+        // re-slicing the constant literal emitted by e.g. arr.map.
+        input := form.items[1]
+        if (len(form.items) == 2 || (len(form.items) == 3 &&
+            form.items[2].kind == .Number && form.items[2].text == "0")) &&
+           input.kind == .List && len(input.items) == 2 && input.items[1].kind == .Vector &&
+           input.items[0].kind == .Symbol && type_text_is_slice(input.items[0].text) {
+            return target, {}, true
+        }
         if len(form.items) == 2 {
             return fmt.tprintf("(%s)[:]", target), {}, true
         }
