@@ -1283,9 +1283,11 @@ ownership_ir_lower_binding_value :: proc(
        value.items[1].kind == .Vector {
         if type_text, _, ok_type := parse_type_text(value.items[0]); ok_type {
             defer delete(type_text)
-            // A local []Data literal is a view. It has no element destructor
-            // to take over the references held by its source bindings.
-            if type_text == "[]Data" {
+            // Neither a local slice nor a fixed array runs element
+            // destructors. The original Data bindings retain ownership,
+            // just as in a contextually typed vector initializer.
+            elem, sequence := collection_element_type(type_text)
+            if sequence && elem == "Data" && !type_text_is_dynamic_array(type_text) {
                 ownership_ir_lower_value_uses(lowering, value.items[1], block)
                 return block
             }

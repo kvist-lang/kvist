@@ -125,3 +125,11 @@
     (t.is (= borrowed source))
     (t.is (= 1 calls))
     (t.is (= literal {:n 2}))))
+
+(t.deftest fixed-array-literals-borrow-data
+  (let [item (make-value)
+        fixed ([2]Data [item item])
+        view ([]Data [item])]
+    (t.is (owned? fixed[0]))
+    (t.is (= item fixed[1]))
+    (t.is (= item view[0]))))
