@@ -278,6 +278,24 @@ form_returns_independent_call_result :: proc(e: ^Emitter, form: CST_Form) -> boo
            type_text_has_managed_lifecycle(e, proc_decl.returns.single_ty)
 }
 
+// An indexed scalar is a copy, even when a closure captures the map to
+// compute it. Only use the original owner's type. Other tracked names may
+// be aliases, enclosing aggregates, or values with unrelated types.
+deferred_scalar_map_lookup :: proc(e: ^Emitter, form: CST_Form, names: []string) -> bool {
+    if len(names) == 0 || form.kind != .List || len(form.items) < 3 ||
+       !(is_symbol(form.items[0], "__kvist_index") || is_symbol(form.items[0], "odin-get")) ||
+       form.items[1].kind != .Symbol {
+        return false
+    }
+    target := map_name(form.items[1].text)
+    defer delete(target)
+    if target != names[0] { return false }
+    ty, known := lookup_local_type(e, target)
+    if !known { return false }
+    _, value, is_map := map_type_parts(ty)
+    return is_map && type_text_is_plain_value_scalar(value)
+}
+
 form_escape_deferred_binding_span_names :: proc(e: ^Emitter, form: CST_Form, names: []string, returns: Return_Spec) -> (Span, bool) {
     if !form_mentions_any_binding_name(form, names) {
         return {}, false
@@ -287,6 +305,12 @@ form_escape_deferred_binding_span_names :: proc(e: ^Emitter, form: CST_Form, nam
     }
     if form_is_borrowed_view_of_tracked_name(form, names) {
         return {}, false
+    }
+    if deferred_scalar_map_lookup(e, form, names) { return {}, false }
+    // Taking the address of a slot retains a dependency on the map itself.
+    if form.kind == .List && len(form.items) == 2 && is_symbol(form.items[0], "addr") &&
+       deferred_scalar_map_lookup(e, form.items[1], names) {
+        return form.items[1].items[1].span, true
     }
     // Independently constructed text does not borrow its inputs; managed
     // results retain or clone their children. Cleaning up an input resource
@@ -1015,6 +1039,12 @@ let_defer_return_error :: proc(
         names: [dynamic]string
         defer delete(names)
         append(&names, delete_name)
+        // This check runs before emitting the let, so its locals are not
+        // in scope yet. An unknown type must also hide any outer namesake.
+        push_local_type_scope(e)
+        defer pop_local_type_scope(e)
+        owner_ty, _ := obvious_binding_type(e, binding)
+        bind_local_type(e, delete_name, owner_ty)
         for alias_binding in bindings {
             if alias_binding.name != "" && form_may_escape_deferred_binding_names(e, alias_binding.value, names[:], returns) {
                 binding_names_append_unique(&names, alias_binding.name)
