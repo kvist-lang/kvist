@@ -1,0 +1,310 @@
+package kvist
+
+import "core:fmt"
+import "core:strings"
+
+// Native string slots next to managed results are ambiguous unless every
+// path supplies static text, or a struct retains the backing Data itself.
+// Follow only the requested result through calls and destructuring. Unknown
+// expressions must preserve the conservative ownership warning.
+Result_Text_Local :: struct {
+    name: string,
+    ty: string,
+    value: CST_Form,
+    index, count, scope: int,
+}
+
+Result_Text_Proof :: struct {
+    e: ^Emitter,
+    seen: map[Result_Dependency_Key]bool,
+}
+
+Result_Text_Frame :: struct {
+    proof: ^Result_Text_Proof,
+    key: Result_Dependency_Key,
+    locals: []Result_Text_Local,
+    depth: int,
+}
+
+result_text_proc :: proc(proof: ^Result_Text_Proof, key: Result_Dependency_Key, depth := 0) -> bool {
+    if depth > 64 || len(key.decl.body) == 0 { return false }
+    if key.decl.returns.kind == .Named &&
+       key.decl.returns.named[key.result_index].ownership == .Owned { return false }
+    // This is a conjunction over every reachable return. A back edge
+    // adds no new obligation. The first failed obligation ends the proof.
+    if proof.seen[key] { return true }
+    proof.seen[key] = true
+    frame := Result_Text_Frame{proof = proof, key = key, depth = depth}
+    return result_text_body(frame, key.decl.body[:], true)
+}
+
+result_text_body :: proc(frame: Result_Text_Frame, body: []CST_Form, tail: bool) -> bool {
+    if len(body) == 0 { return !tail }
+    for form, i in body {
+        if !result_text_returns(frame, form, tail && i == len(body)-1) { return false }
+    }
+    return true
+}
+
+result_text_returns :: proc(frame: Result_Text_Frame, form: CST_Form, tail: bool) -> bool {
+    if frame.depth > 64 { return false }
+    next := frame
+    next.depth += 1
+    decl := frame.key.decl
+    slot := frame.key.result_index
+    ty := result_dependency_type(decl, slot)
+    count := result_dependency_count(decl)
+    head, _ := form_head_symbol_text(form)
+    switch head {
+    case "quote", "quasiquote", "fn":
+        return !tail
+    case "return":
+        if len(form.items) == count+1 {
+            for value in form.items[1:] {
+                if result_form_contains_return(value) { return false }
+            }
+            return result_text_value(next, form.items[slot+1], ty)
+        }
+        return len(form.items) == 2 && result_text_returns(next, form.items[1], true)
+    case "let":
+        if len(form.items) < 3 { return false }
+        bindings, _, parsed := parse_let_bindings(form.items[1])
+        if !parsed { return false }
+        defer delete(bindings)
+        locals: [dynamic]Result_Text_Local
+        defer delete(locals)
+        append(&locals, ..frame.locals)
+        for binding in bindings {
+            if binding.or_modifier != "" || !result_text_returns(next, binding.value, false) { return false }
+            names := []string{binding.name}
+            if binding.is_destructure || binding.is_result_binding { names = binding.pattern[:] }
+            scope := len(locals)
+            for name, i in names {
+                append(&locals, Result_Text_Local{name, binding.ty, binding.value, i, len(names), scope})
+            }
+            next.locals = locals[:]
+        }
+        return result_text_body(next, form.items[2:], tail)
+    case "do", "block":
+        return result_text_body(next, form.items[1:], tail)
+    case "for", "match", "type-case":
+        // The binder may shadow a parameter or local whose value was
+        // proven static. A literal in an early return remains safe.
+        next.locals = nil
+        next.key.parameters = 0
+    case "if":
+        if len(form.items) < 3 || (tail && len(form.items) != 4) { return false }
+        if !result_text_returns(next, form.items[1], false) { return false }
+        for branch in form.items[2:] {
+            if !result_text_returns(next, branch, tail) { return false }
+        }
+        return true
+    }
+    if tail {
+        return !result_form_contains_return(form) && result_text_value(next, form, ty, slot, count)
+    }
+    for item in form.items {
+        if len(item.items) > 0 && !result_text_returns(next, item, false) { return false }
+    }
+    return true
+}
+
+result_text_lookup :: proc(frame: Result_Text_Frame, name: string) -> (Result_Text_Local, bool) {
+    for i := len(frame.locals)-1; i >= 0; i -= 1 {
+        if frame.locals[i].name == name { return frame.locals[i], true }
+    }
+    return {}, false
+}
+
+// Limit parameter substitution to actual literal arguments and their direct
+// forwarding. A native string parameter at the outermost call is unknown.
+result_text_literal :: proc(frame: Result_Text_Frame, form: CST_Form) -> bool {
+    if form.kind == .String { return true }
+    if form.kind != .Symbol { return false }
+    name := map_name(form.text)
+    defer delete(name)
+    if _, local := result_text_lookup(frame, name); local { return false }
+    for param, i in frame.key.decl.params {
+        if param.name == name {
+            return i < 64 && frame.key.parameters & (u64(1) << uint(i)) != 0 &&
+                   result_text_stable(frame, name, "string", frame.key.decl.body[:])
+        }
+    }
+    return false
+}
+
+result_text_call :: proc(frame: Result_Text_Frame, form: CST_Form) -> (^Proc_Decl, bool) {
+    if form.kind != .List || len(form.items) == 0 ||
+       form.items[0].kind != .Symbol || form.items[0].local_call { return nil, false }
+    name := map_name(form.items[0].text)
+    defer delete(name)
+    if _, local := result_text_lookup(frame, name); local { return nil, false }
+    for param in frame.key.decl.params { if param.name == name { return nil, false } }
+    decl, found := find_proc_decl(frame.proof.e, name)
+    if !found || len(decl.params) != len(form.items)-1 ||
+       first_keyword_arg_tail_start(form.items[1:]) >= 0 { return nil, false }
+    return decl, true
+}
+
+result_text_value :: proc(frame: Result_Text_Frame, form: CST_Form, ty: string, index := 0, count := 1) -> bool {
+    if frame.depth > 64 { return false }
+    if count == 1 && ty == "string" && result_text_literal(frame, form) { return true }
+    if count == 1 && form.kind == .Symbol {
+        name := map_name(form.text)
+        defer delete(name)
+        local, found := result_text_lookup(frame, name)
+        if !found || !result_text_stable(frame, name, ty, frame.key.decl.body[:]) { return false }
+        outer := frame
+        outer.depth += 1
+        outer.locals = frame.locals[:local.scope]
+        return result_text_value(outer, local.value, ty, local.index, local.count)
+    }
+    if form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol ||
+       form.items[0].local_call { return false }
+    head := map_name(form.items[0].text)
+    defer delete(head)
+    if count == 1 && head == ty {
+        if decl, found := find_struct_decl(frame.proof.e, ty); found {
+            next := frame
+            next.depth += 1
+            return result_text_constructor(next, form, decl)
+        }
+    }
+    decl, found := result_text_call(frame, form)
+    if !found || result_dependency_count(decl) != count || result_dependency_type(decl, index) != ty {
+        return false
+    }
+    key := Result_Dependency_Key{decl = decl, result_index = index}
+    for param, i in decl.params {
+        if i < 64 && param.ty == "string" && result_text_literal(frame, form.items[i+1]) {
+            key.parameters |= u64(1) << uint(i)
+        }
+    }
+    return result_text_proc(frame.proof, key, frame.depth+1)
+}
+
+// A write to the result, its text or its backing storage invalidates the
+// original proof. Replacing an independent nested record is safe only when
+// its own constructor or factory satisfies the same obligation.
+result_text_stable :: proc(frame: Result_Text_Frame, name, ty: string, forms: []CST_Form) -> bool {
+    for form in forms {
+        if form.kind == .Symbol && strings.has_prefix(form.text, "&") {
+            root := map_name(proc_literal_capture_root(form.text[1:]))
+            defer delete(root)
+            if root == name { return false }
+        }
+        if len(form.items) == 0 { continue }
+        head, _ := form_head_symbol_text(form)
+        if head == "quote" || head == "quasiquote" { continue }
+        if (head == "set!" || head == "mut!" || head == "addr" || head == "mut" || head == "delete") && len(form.items) >= 2 {
+            target := form.items[1]
+            if target.kind == .Symbol {
+                mapped := map_name(target.text)
+                defer delete(mapped)
+                if mapped == name { return false }
+                if dot := strings.index(mapped, "."); dot > 0 && mapped[:dot] == name {
+                    if head != "set!" || len(form.items) != 3 { return false }
+                    decl, found := find_struct_decl(frame.proof.e, ty)
+                    if !found { return false }
+                    field, ok := find_struct_field(decl, mapped[dot+1:])
+                    if !ok { return false }
+                    if !type_text_is_plain_value_scalar(field.ty) {
+                        if _, nested := find_struct_decl(frame.proof.e, field.ty); !nested { return false }
+                        if form.items[2].kind != .List || result_dependency_name(form.items[2], []string{name}) { return false }
+                        next := frame
+                        next.depth += 1
+                        if !result_text_value(next, form.items[2], field.ty) { return false }
+                    }
+                }
+            } else if result_dependency_name(target, []string{name}) { return false }
+        }
+        if !result_text_stable(frame, name, ty, form.items[:]) { return false }
+    }
+    return true
+}
+
+result_text_constructor :: proc(frame: Result_Text_Frame, form: CST_Form, decl: ^Struct_Decl) -> bool {
+    e := frame.proof.e
+    values := make(map[string]CST_Form)
+    defer delete(values)
+    owners: [dynamic]string
+    defer delete_string_slice(&owners)
+    named := struct_args_use_named_fields(form.items[1:])
+    for arg, i in form.items[1:] {
+        if named && i%2 == 0 { continue }
+        field, ok := ownership_ir_struct_field_for_call_arg(e, form, i+1)
+        if !ok { return false }
+        values[field.name] = arg
+        if type_text_is_managed_value(e, field.ty) && arg.kind == .Symbol {
+            append(&owners, map_name(arg.text))
+        }
+    }
+    for field in decl.fields {
+        if type_text_is_managed_value(e, field.ty) || type_text_is_plain_value_scalar(field.ty) { continue }
+        value, given := values[field.name]
+        if !given {
+            if !field.has_default { continue }
+            return false
+        }
+        if field.ty == "string" && result_text_view(frame, value, owners[:]) { continue }
+        if !result_text_value(frame, value, field.ty) { return false }
+    }
+    return true
+}
+
+// Recognize a thin getter by its runtime borrowing contract, never by the
+// source package or function name. A Data lookup borrows from its receiver.
+result_text_view :: proc(frame: Result_Text_Frame, form: CST_Form, owners: []string) -> bool {
+    if len(owners) == 0 { return false }
+    if form.kind == .Symbol {
+        // Copying a text field between records must also copy the first
+        // record's direct Data backing fields.
+        name := map_name(form.text)
+        defer delete(name)
+        dot := strings.index(name, ".")
+        if dot <= 0 { return false }
+        root := name[:dot]
+        local, found := result_text_lookup(frame, root)
+        if !found || local.count != 1 { return false }
+        outer := frame
+        outer.locals = frame.locals[:local.scope]
+        producer, called := result_text_call(outer, local.value)
+        if !called { return false }
+        ty := result_dependency_type(producer, 0)
+        decl, known := find_struct_decl(frame.proof.e, ty)
+        if !known { return false }
+        backed := false
+        for field in decl.fields {
+            if !type_text_is_managed_value(frame.proof.e, field.ty) { continue }
+            if !contains_text(owners, fmt.tprintf("%s.%s", root, field.name)) { return false }
+            backed = true
+        }
+        return backed && result_text_value(frame, CST_Form{kind = .Symbol, text = root}, ty)
+    }
+    getter, called := result_text_call(frame, form)
+    if !called || len(getter.params) != 1 || getter.params[0].ty != "Data" ||
+       len(getter.body) != 1 || known_odin_call_lifetime(getter.body[0]) != .Borrowed ||
+       len(getter.body[0].items) != 3 ||
+       !result_symbol_maps_to_name(getter.body[0].items[2], getter.params[0].name) { return false }
+    owner := form.items[1]
+    if owner.kind == .List {
+        lookup, found := result_text_call(frame, owner)
+        if !found || len(lookup.body) != 1 || len(lookup.params) != 2 ||
+           lookup.params[0].ty != "Data" || result_dependency_type(lookup, 0) != "Data" { return false }
+        body := lookup.body[0]
+        if len(body.items) != 3 || !is_symbol(body.items[0], "odin-get") ||
+           !result_symbol_maps_to_name(body.items[1], lookup.params[0].name) { return false }
+        owner = owner.items[1]
+    }
+    if owner.kind != .Symbol { return false }
+    name := map_name(owner.text)
+    defer delete(name)
+    if !contains_text(owners, name) { return false }
+    // Both uses must name an actual Data value. Lifting native text into
+    // Data independently at the two argument sites would create two owners.
+    if local, found := result_text_lookup(frame, name); found { return local.ty == "Data" }
+    for param in frame.key.decl.params {
+        if param.name == name { return param.ty == "Data" }
+    }
+    return false
+}
