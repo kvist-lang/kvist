@@ -908,6 +908,41 @@ def test_import_snapshots(compiler, work):
     compile_revision(start.replace("+ x 1", "+ x 6"), 24, True)
     compile_revision(start.replace('import c ', 'import ops '), 9, False)
     compile_revision(start.replace("(defn bump", "(defmacro fresh [] 1)\n(defn bump"), 9, False)
+    # Macro names allocated by imported declarations precede those
+    # allocated in the root. Replaying the prefix must preserve both.
+    lib = trial / "support"
+    lib.mkdir()
+    source = lib / "support.kvist"
+    source.write_text("""(package support)
+(defmacro fresh [value]
+  (let [tmp (gensym "scratch")]
+    (quasiquote (let [(unquote tmp) (unquote value)] (unquote tmp)))))
+(defn answer [] -> int (fresh 7))
+""")
+    caller = """(package main)
+(import s "support")
+(defn main [] (println (+ (s.answer) (s.fresh 1))))
+"""
+    compile_revision(caller, 8, False)
+    compile_revision(caller.replace("fresh 1", "fresh 2"), 9, True)
+
+    # A read while expanding the library is not replayable. The file
+    # must be read again even when only the application body changes.
+    source.write_text("""(package support)
+(defmacro text []
+  (let [value (read-file "message")]
+    (quasiquote (unquote value))))
+(defn answer [] -> string (text))
+""")
+    reader = """(package main)
+(import s "support")
+(defn main [] (println (s.answer) 1))
+"""
+    (trial / "message").write_text("first")
+    compile_revision(reader, "first 1", False)
+    (trial / "message").write_text("other")
+    compile_revision(reader.replace(") 1", ") 2"), "other 2", False)
+
     # An assembled name did not participate in the initial resolution.
     # A weak referral must never escape as a call to a nonexistent k__map.
     main.write_text("""(package main)
