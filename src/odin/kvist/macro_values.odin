@@ -171,30 +171,6 @@ macro_unqualified_symbol_name :: proc(text: string) -> string {
     return name
 }
 
-macro_quote_string :: proc(text: string) -> string {
-    builder := strings.builder_make()
-    defer strings.builder_destroy(&builder)
-    strings.write_byte(&builder, '"')
-    for ch in text {
-        switch ch {
-        case '\\':
-            strings.write_string(&builder, "\\\\")
-        case '"':
-            strings.write_string(&builder, "\\\"")
-        case '\n':
-            strings.write_string(&builder, "\\n")
-        case '\r':
-            strings.write_string(&builder, "\\r")
-        case '\t':
-            strings.write_string(&builder, "\\t")
-        case:
-            strings.write_byte(&builder, byte(ch))
-        }
-    }
-    strings.write_byte(&builder, '"')
-    return strings.clone(strings.to_string(builder))
-}
-
 macro_int_text :: proc(value: int) -> string {
     return fmt.tprintf("%d", value)
 }
@@ -453,7 +429,7 @@ macro_value_to_form :: proc(value: Macro_Value, span: Span) -> (CST_Form, Compil
     case .Float:
         return CST_Form{kind = .Number, text = strings.clone(macro_float_text(value.float_value)), span = span}, Compile_Error{}, true
     case .String:
-        return CST_Form{kind = .String, text = macro_quote_string(value.string_value), span = span}, Compile_Error{}, true
+        return CST_Form{kind = .String, text = odin_quote_string_value(value.string_value), span = span}, Compile_Error{}, true
     case .Forms:
         return CST_Form{}, Compile_Error{message = "expected single macro form value", span = span}, false
     }
@@ -499,7 +475,7 @@ macro_value_to_owned_form :: proc(value: Macro_Value, span: Span) -> (CST_Form, 
         result := CST_Form{kind = .Number, text = strings.clone(text), span = span}
         return result, Compile_Error{}, true
     case .String:
-        return CST_Form{kind = .String, text = macro_quote_string(value.string_value), span = span}, Compile_Error{}, true
+        return CST_Form{kind = .String, text = odin_quote_string_value(value.string_value), span = span}, Compile_Error{}, true
     case .Forms:
         return CST_Form{}, Compile_Error{message = "expected single macro form value", span = span}, false
     }

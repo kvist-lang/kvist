@@ -2,6 +2,7 @@ package kvist
 
 import "core:fmt"
 import "core:strings"
+import "core:unicode/utf8"
 
 is_whitespace :: proc(ch: byte) -> bool {
     return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'
@@ -331,14 +332,19 @@ tokenize_with_origin :: proc(source: string, source_kind: Source_Kind) -> (token
             continue
         case '"':
             i += 1
-            escaped := false
             for i < len(source) {
-                c := source[i]
-                if escaped {
-                    escaped = false
-                } else if c == '\\' {
-                    escaped = true
-                } else if c == '"' {
+                if source[i] == '\\' {
+                    _, width, _, valid := scan_string_escape(source[i:])
+                    if !valid {
+                        return tokens, Compile_Error{
+                            message = "invalid string escape",
+                            span = make_span(i, i+width, source_kind),
+                        }, false
+                    }
+                    i += width
+                    continue
+                }
+                if source[i] == '"' {
                     i += 1
                     append(&tokens, make_token(.String, source[start:i], start, i, source_kind))
                     break
@@ -846,37 +852,81 @@ read_top_forms :: proc(source: string, source_path: string = "") -> (forms: [dyn
     return read_top_forms_with_origin(source, .File, source_path)
 }
 
-unquote_string :: proc(text: string) -> string {
-    if len(text) < 2 || text[0] != '"' || text[len(text)-1] != '"' {
-        return text
+// The tokenizer and all consumers agree on the spelling and width of an
+// escape. Byte escapes must not be UTF-8 encoded a second time.
+scan_string_escape :: proc(text: string) -> (value: rune, width: int, as_byte, ok: bool) {
+    if len(text) < 2 { return 0, len(text), false, false }
+    base: u32 = 16
+    start := 2
+    switch text[1] {
+    case 'a': return '\a', 2, true, true
+    case 'b': return '\b', 2, true, true
+    case 'e': return 27, 2, true, true
+    case 'f': return '\f', 2, true, true
+    case 'n': return '\n', 2, true, true
+    case 'r': return '\r', 2, true, true
+    case 't': return '\t', 2, true, true
+    case 'v': return '\v', 2, true, true
+    case '"', '\'', '\\': return rune(text[1]), 2, true, true
+    case '0'..='7':
+        base = 8
+        start = 1
+        width = 4
+        as_byte = true
+    case 'x':
+        width = 4
+        as_byte = true
+    case 'u': width = 6
+    case 'U': width = 10
+    case: return 0, 2, false, false
     }
+    n: u32
+    for i in start..<width {
+        if i >= len(text) { return 0, i, false, false }
+        c := text[i]
+        digit: u32
+        switch c {
+        case '0'..='9': digit = u32(c-'0')
+        case 'a'..='f': digit = u32(c-'a') + 10
+        case 'A'..='F': digit = u32(c-'A') + 10
+        case: return 0, i if c == '"' else i+1, false, false
+        }
+        if digit >= base { return 0, i+1, false, false }
+        n = n * base + digit
+    }
+    return rune(n), width, as_byte, n <= 255 if as_byte else utf8.valid_rune(rune(n))
+}
 
+// Unlike Odin source, Kvist strings may span lines. Preserve the allocation
+// flag so the resident evaluator can borrow literals that need no decoding.
+unquote_odin_string :: proc(text: string) -> (value: string, allocated, ok: bool) {
+    if len(text) < 2 || text[0] != '"' || text[len(text)-1] != '"' { return "", false, false }
+    body := text[1:len(text)-1]
+    if !strings.contains(body, "\\") { return body, false, true }
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
-    i := 1
-    for i < len(text)-1 {
-        if text[i] == '\\' && i+1 < len(text)-1 {
+    for i := 0; i < len(body); {
+        if body[i] != '\\' {
+            strings.write_byte(&builder, body[i])
             i += 1
-            switch text[i] {
-            case 'n':
-                strings.write_byte(&builder, '\n')
-            case 'r':
-                strings.write_byte(&builder, '\r')
-            case 't':
-                strings.write_byte(&builder, '\t')
-            case '"':
-                strings.write_byte(&builder, '"')
-            case '\\':
-                strings.write_byte(&builder, '\\')
-            case:
-                strings.write_byte(&builder, text[i])
-            }
-        } else {
-            strings.write_byte(&builder, text[i])
+            continue
         }
-        i += 1
+        ch, width, as_byte, valid := scan_string_escape(body[i:])
+        if !valid { return "", false, false }
+        if as_byte {
+            strings.write_byte(&builder, byte(ch))
+        } else {
+            strings.write_rune(&builder, ch)
+        }
+        i += width
     }
-    return strings.clone(strings.to_string(builder))
+    return strings.clone(strings.to_string(builder)), true, true
+}
+
+unquote_string :: proc(text: string) -> string {
+    value, owned, ok := unquote_odin_string(text)
+    if !ok { return strings.clone(text) }
+    return value if owned else strings.clone(value)
 }
 
 unquote_regex_literal :: proc(text: string) -> string {

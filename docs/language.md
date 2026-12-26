@@ -93,6 +93,16 @@ Kvist uses Clojure-style reader syntax:
 Whitespace and commas are interchangeable separators. Strings may span lines.
 Numbers and string escapes use Odin spelling.
 
+A byte escape uses exactly two hex digits (`\x1b`) or three octal digits
+(`\033`, up to `\377`). A Unicode escape uses four (`\u00f8`) or eight
+(`\U0001f603`) hex digits and encodes one Unicode scalar as UTF-8. For
+example, `"a\x1bb"` contains the three bytes 97, 27 and 98. The final
+`b` is a separate character. Control escapes are `\a`, `\b`, `\e`, `\f`,
+`\n`, `\r`, `\t` and `\v`. Use `\\` for a backslash and `\"` for a
+double quote. Invalid escapes produce a reader error at the backslash.
+Regex literals preserve pattern escapes such as `#"\d+"`. In an embedded
+Odin string, write `\\` to pass a literal backslash through to Odin.
+
 Reader prefixes are:
 
 ```clojure

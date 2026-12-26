@@ -35,10 +35,11 @@ working CLI, the expected `src/kvist` package root and `hello from kvist`.
 - **Library API.** With December, `_, _, ok := strconv.unquote_string(text)`
   followed by `if !ok` gives `Operator '!' is only allowed on boolean expressions`.
   The third return value changed from a success flag to an error union.
-  [The adapter](../src/odin/kvist/semantic_expr.odin) specializes on that
-  type at compile time, preserves the allocation flag and handles all three
-  REPL callers. [The regression](../tests/compiler_repl_test.odin) covers
-  borrowed UTF-8, an allocated escape and a malformed escape.
+  The compatibility adapter used in this trial switched on that type at
+  compile time. The REPL now uses the [Kvist reader](../src/odin/kvist/reader.odin)
+  to decode the same escape sequences as native code and macros, preserving
+  the allocation flag. The [REPL regression](../tests/compiler_repl_test.odin)
+  checks borrowed UTF-8, an allocated escape and a malformed escape.
 - **LLVM integration.** With `KVIST_TEST_REQUIRE_ODIN_LLVM=1`, only
   `incremental_llvm_uses_the_installed_odin_toolchain` failed on both
   archives. Their `libs/libLLVM.dylib` links to
