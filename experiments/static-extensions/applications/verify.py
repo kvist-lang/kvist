@@ -81,6 +81,24 @@ def vev(binary, invoke):
     return query, pull, info
 
 
+def try_serializer(src):
+    """Rewrite only the three container cases in the experimental copy."""
+    path = src / "vev/edn_text.kvist"
+    source = path.read_text()
+    start = source.index("    .Vector\n", source.index("(defn value-serializable-text "))
+    end = source.index('     (string-owned "nil")))', start)
+    if source[start:end].count("(arr.push! owned-parts item-text)") != 3:
+        raise RuntimeError("Expected three repeated fragment transfers")
+    cases = '''    .Vector (serialize-items "[" (slice value.items) "]")
+    .Set (serialize-items "#{" (slice value.items) "}")
+    .Map (serialize-items "{" (slice value.items) "}")
+'''
+    # Keep the line numbers of unrelated diagnostics stable for comparison.
+    padding = "\n" * (source[start:end].count("\n") - cases.count("\n"))
+    helper = (HERE / "serialize-items.kvist").read_text()
+    path.write_text(source[:start] + cases + padding + source[end:] + "\n" + helper)
+
+
 def verify(work, args):
     sources = {app: snapshot(args.repos, work, app) for app in args.app or REVISIONS}
     baseline = {}
@@ -115,6 +133,7 @@ def verify(work, args):
             log = build(label, "test", path, "--track-memory", compare=compare)
             if f"Finished {count} tests" not in log or "Memory tracking is enabled" not in log:
                 raise RuntimeError(f"{label} did not run {count} tracked tests\n{log[-1000:]}")
+            return Counter(line for line in log.splitlines() if "warning[KVO" in line)
 
         def sandbox(name):
             folder = work / (name + "-" + mode)
@@ -155,6 +174,13 @@ def verify(work, args):
                 fixture = tests / "relations.kvist"
                 shutil.copyfile(HERE / fixture.name, fixture)
                 test("relations", fixture, 2, compare="managed-ownership")
+                fixture = tests / "serialization.kvist"
+                shutil.copyfile(HERE / fixture.name, fixture)
+                original = test("serialization", fixture, 2, compare="managed-ownership")
+                try_serializer(src)
+                mapped = test("mapped-serialization", fixture, 2, compare="managed-ownership")
+                if mapped - original or any("edn_text.kvist:" in w and "item_text" in w for w in mapped):
+                    raise RuntimeError("Mapped serializer introduced a warning or kept a duplicate transfer")
     print("All application checks passed.")
 
 

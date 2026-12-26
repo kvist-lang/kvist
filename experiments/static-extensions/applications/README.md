@@ -106,3 +106,25 @@ The remaining 674 diagnostics include 495 KVO008, 158 KVO003,
 16 KVO004 and five KVO002 reports. They still require individual
 review. These timings compare the complete revisions and include
 the change in diagnostic volume.
+
+## Serializing nested values
+
+The follow-up audit of Vev reports 636 diagnostics in the CLI, including
+454 KVO008 and 161 KVO003. The three newly visible transfers are in the
+recursive serializer. Each of the vector, set and map branches pushes
+the same owned string into `parts` and `owned-parts`. The first array
+supplies the fragments to concatenate. The second records what to free.
+The second push reads a local after the first has transferred it.
+
+The verifier runs [two tests](serialization.kvist) on the original
+implementation and on an [experimental replacement](serialize-items.kvist)
+in the isolated copy. It checks a nested map, a vector, a set, an empty
+map and a singleton containing non-ASCII text. Both versions pass with
+memory tracking. The audit observes a transfer even where these executions
+free each fragment exactly once.
+
+The replacement maps the existing recursive serializer over the elements,
+joins the strings with spaces and frees each original fragment once.
+The array, joined body and returned text have independent lifetimes. This
+removes all three duplicate transfers. There is an extra intermediate
+string for the joined body. We did not measure runtime or peak memory.

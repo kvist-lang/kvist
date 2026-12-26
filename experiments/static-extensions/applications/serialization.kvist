@@ -1,0 +1,22 @@
+(package vev-tests)
+
+(import t "kvist:test")
+(import vev "../vev")
+
+;; These constructors copy the arrays, leaving nested values shallow.
+(t.deftest nested-serialization-releases-each-fragment-once
+  (let [pair (vev.value-vector2 (vev.value-int 7) (vev.value-bool true))
+        values (vev.value-set ([]vev.Value [(vev.value-int 3) (vev.value-int 5)]))
+        record (vev.value-map ([]vev.Value [(vev.value-keyword ":pair") pair
+                                            (vev.value-keyword ":values") values]))
+        text (vev.value-serializable-text record) :defer]
+    (defer (delete record.items) (delete values.items) (delete pair.items))
+    (t.is (= "{:pair [7 true] :values #{3 5}}" text))))
+
+(t.deftest empty-and-singleton-serialization
+  (let [empty (vev.value-serializable-text (vev.Value :kind .Map)) :defer
+        singleton (vev.value-vector ([]vev.Value [(vev.value-string "β")]))
+        text (vev.value-serializable-text singleton) :defer]
+    (defer (delete singleton.items))
+    (t.is (= "{}" empty))
+    (t.is (= "[\"β\"]" text))))
