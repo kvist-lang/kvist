@@ -281,7 +281,7 @@ odin_decl_rhs_from_line :: proc(line, type_name: string) -> (string, bool) {
 }
 
 append_imported_field :: proc(fields: ^[dynamic]Struct_Field, alias, name, ty: string) {
-    mapped := map_name(strings.trim_space(name))
+    mapped := map_name(strings.trim_space(name), field = true)
     defer delete(mapped)
     append(fields, Struct_Field{
         name        = strings.clone(mapped),

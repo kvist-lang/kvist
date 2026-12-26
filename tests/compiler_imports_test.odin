@@ -3436,6 +3436,10 @@ compile_core_append_transfers_storage_even_with_local_callback :: proc(t: ^testi
 
 @(test)
 compile_native_append_is_distinct_from_odin_fields_and_import_aliases :: proc(t: ^testing.T) {
+    fields := kvist.odin_struct_fields_from_body("foreign", "append: int,")
+    defer kvist.delete_struct_field_slice(&fields)
+    testing.expect_value(t, len(fields), 1)
+    if len(fields) == 1 { testing.expect_value(t, fields[0].name, "append") }
     source :: `(package main)
 (import append "core:fmt")
 (import k "kvist:core")
