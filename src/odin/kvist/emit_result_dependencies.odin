@@ -19,6 +19,7 @@ Result_Dependency_Query :: struct {
     // An iterator query can start from a single cursor field. In that
     // case the initial name is a path, while local aliases are names.
     projected: bool,
+    reduced: bool, // transduce reducers can return an item through (reduced value).
 }
 
 result_dependency_type :: proc(decl: ^Proc_Decl, index: int) -> string {
@@ -257,6 +258,9 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
             if result_dependency_expr(e, item, names, ty, index, count, query, depth+1, false) { return true }
         }
         return false
+    }
+    if query.reduced && head == "reduced" && len(form.items) == 2 {
+        return result_dependency_expr(e, form.items[1], names, ty, index, count, query, depth+1)
     }
     if query.projected && (head == "slice" || head == "odin-slice" || head == "__kvist_slice") && len(form.items) >= 2 {
         // Bounds can read a different cursor field from the backing buffer.
