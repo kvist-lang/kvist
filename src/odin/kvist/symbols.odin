@@ -467,23 +467,10 @@ symbols_append_analyzed_decls :: proc(
 }
 
 symbols_infer_lifetime_decls :: proc(decls: []IR_Decl) {
+    features := Emitter_Features{}
     import_cache := Emitter_Import_Cache{}
-    emitter_import_cache_init(&import_cache)
     defer emitter_import_cache_delete(&import_cache)
-    emitter := Emitter{
-        decls = decls[:],
-        import_cache = &import_cache,
-    }
-    for decl in decls {
-        if decl.kind == .Struct {
-            append(&emitter.structs, decl.struct_decl)
-        }
-        if decl.kind == .Union {
-            append(&emitter.unions, decl.union_decl)
-        }
-    }
-    infer_decoded_struct_lifetimes(&emitter)
-    infer_proc_lifetime_facts(&emitter)
+    _ = analyze_lifetime_decls(decls, &features, &import_cache)
 }
 
 symbols_analyzed_decls :: proc(

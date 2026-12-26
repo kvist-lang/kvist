@@ -2835,3 +2835,40 @@ lifetimes_source_explains_inferred_boundaries_without_annotations :: proc(t: ^te
     testing.expect_value(t, strings.contains(output, "values: consumed; the body explicitly deletes it"), true)
     testing.expect_value(t, strings.contains(output, "result: caller-owned Data reference; the compiler retains the borrowed source"), true)
 }
+
+@(test)
+analysis_tools_infer_keyword_slice_ownership :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn keys [] -> []keyword
+  (let [items [:ok]] items[:]))`
+
+    lifetimes, lifetime_err, lifetime_ok := kvist.lifetimes_source(source)
+    testing.expect(t, lifetime_ok)
+    if !lifetime_ok {
+        defer kvist.compile_error_delete(&lifetime_err)
+        testing.expect_value(t, lifetime_err.message, "")
+        return
+    }
+    defer delete(lifetimes)
+    testing.expect(t, strings.contains(lifetimes, "(keys [] -> []keyword)\n  result: owned"))
+
+    symbols, symbols_err, symbols_ok := kvist.symbols_source(source)
+    testing.expect(t, symbols_ok)
+    if !symbols_ok {
+        defer kvist.compile_error_delete(&symbols_err)
+        testing.expect_value(t, symbols_err.message, "")
+        return
+    }
+    defer delete(symbols)
+    testing.expect(t, strings.contains(symbols, "lifetime=result-owned\t(keys [] -> []keyword)"))
+
+    shadow, shadow_err, shadow_ok := kvist.ownership_ir_shadow_source(source)
+    testing.expect(t, shadow_ok)
+    if !shadow_ok {
+        defer kvist.compile_error_delete(&shadow_err)
+        testing.expect_value(t, shadow_err.message, "")
+        return
+    }
+    defer delete(shadow)
+    testing.expect(t, strings.contains(shadow, "keys"))
+}
