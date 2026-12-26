@@ -74,6 +74,7 @@ package_artifact_cache_tracks_decode_keywords :: proc(t: ^testing.T) {
         {`(defenum Mode [Fast-Start]) (defstruct Box [run-mode: Mode])`, `":run-mode"`, false},
         {`(defenum Mode [Fast-Start]) (defstruct Box [run_mode: Mode])`, `":run_mode"`, false},
         {`(defenum Mode [Fast_Start]) (defstruct Box [run_mode: Mode])`, `":fast_start"`, false},
+        {`(defenum Mode [Fast_Start]) (defstruct Box [run_mode: Mode])`, `":fast_start"`, true},
     })
 }
 
@@ -118,4 +119,45 @@ package_artifact_cache_tracks_callback_specializations :: proc(t: ^testing.T) {
         {signature + "(f 4))", "return f(kvist_capture_1, 4)", false},
         {signature + "(f 3))", "return f(kvist_capture_1, 3)", true},
     })
+}
+
+@(test)
+package_artifact_cache_isolates_gensyms :: proc(t: ^testing.T) {
+    // Separate expansions can be combined by the REPL and need fresh symbols.
+    source :: `(package main) (defmacro fresh [] (gensym "scratch"))`
+    before, first_err, first_ok := kvist.macroexpand_eval_source_with_map(source, "(fresh)")
+    testing.expect(t, first_ok)
+    if !first_ok {
+        kvist.compile_error_delete(&first_err)
+        return
+    }
+    defer delete(before.output)
+    defer kvist.source_map_slice_delete(before.source_map)
+    defer kvist.compile_warning_slice_delete(before.warnings)
+
+    // A complete compilation needs distinct names within the program and the
+    // same names on the next build, regardless of previous REPL activity.
+    model :: "(defn value [] -> int 42)"
+    check_package_interface_edits(t, `(package main)
+(import model "model")
+(defmacro show [value]
+  (let [tmp (gensym "scratch")]
+    (quasiquote (let [(unquote tmp) (unquote value)] (println (unquote tmp))))))
+(defn main []
+  (show (model.value))
+  (show 11))`, {
+        {model, "scratch_1 :=", false},
+        {model, "scratch_2 :=", true},
+    })
+
+    after, last_err, last_ok := kvist.macroexpand_eval_source_with_map(source, "(fresh)")
+    testing.expect(t, last_ok)
+    if !last_ok {
+        kvist.compile_error_delete(&last_err)
+        return
+    }
+    defer delete(after.output)
+    defer kvist.source_map_slice_delete(after.source_map)
+    defer kvist.compile_warning_slice_delete(after.warnings)
+    testing.expect(t, before.output != after.output)
 }
