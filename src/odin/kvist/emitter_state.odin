@@ -198,6 +198,7 @@ emitter_odin_root :: proc(e: ^Emitter) -> (string, bool) {
 // parent. Share the index object (not copies of mutable map headers), while
 // keeping local scopes and all other emission state on the individual emitter.
 Emitter_Indexes :: struct {
+    lifetime_reads: ^Lifetime_Reads,
     proc_indices: map[string]int,
     overload_indices: map[string]int,
     const_indices: map[string]int,
@@ -426,12 +427,21 @@ prepare_ir_decls_for_emission :: proc(
     }
     features := Emitter_Features{}
     import_cache := Emitter_Import_Cache{}
-    emitter_import_cache_init(&import_cache)
     defer emitter_import_cache_delete(&import_cache)
+    e := analyze_lifetime_decls(decls, &features, &import_cache)
+    return classify_def_initializers(&e)
+}
+
+// Type inference can discover features such as keyword literals even in
+// tools that only inspect ownership and never emit any Odin.
+analyze_lifetime_decls :: proc(
+    decls: []IR_Decl, features: ^Emitter_Features, import_cache: ^Emitter_Import_Cache,
+) -> Emitter {
+    emitter_import_cache_init(import_cache)
     e := Emitter{
         decls = decls,
-        features = &features,
-        import_cache = &import_cache,
+        features = features,
+        import_cache = import_cache,
     }
     for decl in decls {
         if decl.kind == .Struct {
@@ -443,7 +453,7 @@ prepare_ir_decls_for_emission :: proc(
     }
     infer_decoded_struct_lifetimes(&e)
     infer_proc_lifetime_facts(&e)
-    return classify_def_initializers(&e)
+    return e
 }
 
 kvist_package_name_for_import_path :: proc(path: string) -> (string, bool) {

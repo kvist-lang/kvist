@@ -37,6 +37,7 @@ Timing_Report :: struct {
     fingerprint_cache_status: string,
     fingerprint_files_reused: int,
     fingerprint_files_hashed: int,
+    imports_reused:           bool,
     packages_reused:          int,
     packages_emitted:         int,
     dependency_discovery_ms:  f64,
@@ -140,6 +141,7 @@ timing_finish :: proc(status: int) -> int {
     timing_reported = true
     timing_report.success = status == 0
     timing_report.total_ms = duration_ms(timing_start)
+    timing_report.imports_reused = timing_compile_profile.imports_reused
     if timing_report.frontend_ms > 0 {
         append(&timing_report.frontend, Timing_Phase{name = "reading_and_resolution", duration_ms = ns_ms(timing_compile_profile.load_and_resolve_ns)})
         append(&timing_report.frontend, Timing_Phase{name = "macro_expansion", duration_ms = ns_ms(timing_compile_profile.macro_expansion_ns)})
@@ -148,6 +150,11 @@ timing_finish :: proc(status: int) -> int {
         append(&timing_report.frontend, Timing_Phase{name = "lowering", duration_ms = ns_ms(timing_compile_profile.lowering_ns)})
         append(&timing_report.frontend, Timing_Phase{name = "analysis", duration_ms = ns_ms(timing_compile_profile.analysis_ns)})
         append(&timing_report.frontend, Timing_Phase{name = "emission", duration_ms = ns_ms(timing_compile_profile.emission_ns + timing_compile_profile.analysis_and_emission_ns)})
+        append(&timing_report.frontend, Timing_Phase{name = "import_publish", duration_ms = ns_ms(timing_compile_profile.import_publish_ns)})
+        append(&timing_report.frontend, Timing_Phase{name = "package_validation", duration_ms = ns_ms(timing_compile_profile.package_validation_ns)})
+        append(&timing_report.frontend, Timing_Phase{name = "package_load", duration_ms = ns_ms(timing_compile_profile.package_load_ns)})
+        append(&timing_report.frontend, Timing_Phase{name = "package_publish", duration_ms = ns_ms(timing_compile_profile.package_publish_ns)})
+        append(&timing_report.frontend, Timing_Phase{name = "package_link", duration_ms = ns_ms(timing_compile_profile.package_link_ns)})
         append(&timing_report.frontend, Timing_Phase{name = "source_map", duration_ms = ns_ms(timing_compile_profile.source_map_ns)})
     }
     if timings_human_enabled {
@@ -161,6 +168,7 @@ timing_finish :: proc(status: int) -> int {
             timing_report.packages_reused,
             timing_report.packages_emitted,
         )
+        if timing_report.imports_reused { fmt.eprintln("  reused resolved and expanded imports") }
         print_timing_line("frontend total", timing_report.frontend_ms)
         print_timing_line("  reading + resolution", ns_ms(timing_compile_profile.load_and_resolve_ns))
         print_timing_line("  macro expansion", ns_ms(timing_compile_profile.macro_expansion_ns))
@@ -169,6 +177,11 @@ timing_finish :: proc(status: int) -> int {
         print_timing_line("  lowering", ns_ms(timing_compile_profile.lowering_ns))
         print_timing_line("  analysis", ns_ms(timing_compile_profile.analysis_ns))
         print_timing_line("  emission", ns_ms(timing_compile_profile.emission_ns + timing_compile_profile.analysis_and_emission_ns))
+        print_timing_line("  import publish", ns_ms(timing_compile_profile.import_publish_ns))
+        print_timing_line("  package validation", ns_ms(timing_compile_profile.package_validation_ns))
+        print_timing_line("  package load", ns_ms(timing_compile_profile.package_load_ns))
+        print_timing_line("  package publish", ns_ms(timing_compile_profile.package_publish_ns))
+        print_timing_line("  package link", ns_ms(timing_compile_profile.package_link_ns))
         print_timing_line("  source maps", ns_ms(timing_compile_profile.source_map_ns))
         print_timing_line("generated output", timing_report.generated_output_ms)
         print_timing_line("Odin process", timing_report.odin.process_ms)

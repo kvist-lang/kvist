@@ -142,6 +142,7 @@ load_path_expanded_forms :: proc(
     declarations_only := false,
     eval_aliases: ^[]Alias_Prefix = nil,
     eval_uses_collections := false,
+    imports_dir := "", imports_key := "",
 ) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
     load_start: time.Tick
     if profile != nil {
@@ -149,10 +150,12 @@ load_path_expanded_forms :: proc(
     }
     direct_imports: [dynamic]string
     defer delete(direct_imports)
+    imports := Root_Imports{dir = imports_dir, key = imports_key, profile = profile}
     loaded, err_load, ok_load := load_root_file_forms(
-        path, extra_imports, &direct_imports if EXPERIMENTAL_EXTENSIONS else nil, eval_aliases, eval_uses_collections,
+        path, extra_imports, &direct_imports if EXPERIMENTAL_EXTENSIONS else nil, eval_aliases, eval_uses_collections, &imports,
     )
     if profile != nil {
+        profile.imports_reused = imports.reused
         profile.load_and_resolve_ns += profile_elapsed_ns(load_start)
     }
     if !ok_load {
@@ -167,6 +170,7 @@ load_path_expanded_forms :: proc(
     for form in loaded.imports {
         append(&combined, form)
     }
+    imports.start = len(combined)
     for form in loaded.decls {
         append(&combined, form)
     }
@@ -174,9 +178,11 @@ load_path_expanded_forms :: proc(
     if profile != nil {
         macro_start = time.tick_now()
     }
-    expanded_forms, expanded_macros, err_expand, ok_expand := macroexpand_top_forms(combined[:], true, path)
+    prefix: ^Root_Imports
+    if imports.path != "" && (imports.reused || len(imports.loaded.decls) > 0) { prefix = &imports }
+    expanded_forms, expanded_macros, err_expand, ok_expand := macroexpand_top_forms(combined[:], true, path, prefix)
     if profile != nil {
-        profile.macro_expansion_ns += profile_elapsed_ns(macro_start)
+        profile.macro_expansion_ns += profile_elapsed_ns(macro_start) - imports.publish_ns
     }
     if !ok_expand {
         return expanded, macros, err_expand, false
@@ -210,29 +216,29 @@ load_path_expanded_forms :: proc(
     if !ok_expanded_slash {
         return expanded, macros, err_expanded_slash, false
     }
-    root_files, err_root_files, ok_root_files := read_root_package_files(path)
-    if !ok_root_files {
-        return expanded, macros, err_root_files, false
+    // Expansion rewrites qualified names only. Reuse the exports already
+    // read at the entry boundary, excluding implicit and interactive aliases.
+    aliases: [dynamic]Alias_Prefix
+    for alias in imports.explicit {
+        append(&aliases, Alias_Prefix{
+            alias = alias.alias, prefix = alias.alias,
+            raw_prefix = odin_package_import_alias(alias.alias),
+            // A weak core referral can be added to an explicit alias at
+            // resolution time. It does not create a k__map declaration.
+            exports = imports.core_exports if alias.core_import else alias.exports,
+            raw_exports = alias.raw_exports,
+            refer_names = alias.refer_names,
+        })
     }
-    defer package_file_slice_delete(root_files)
-    aliases, err_aliases, ok_aliases := collect_root_source_import_aliases_from_files(root_files)
-    if !ok_aliases {
-        return expanded, macros, err_aliases, false
-    }
-    for &alias in aliases {
-        alias.allow_unqualified_exports = false
-    }
-    locals := collect_local_decl_names(expanded_forms[:])
-    defer delete(locals)
     private_macros := collect_private_macro_decl_names(expanded_forms[:])
     defer delete(private_macros)
     rewritten_expanded: [dynamic]CST_Top_Form
     for top in expanded_forms {
-        if !top_form_belongs_to_package(top, root_files) {
-            append(&rewritten_expanded, clone_cst_top_form(top))
+        if !top_form_belongs_to_package(top, imports.files) {
+            append(&rewritten_expanded, top)
             continue
         }
-        rewritten, err_rewrite, ok_rewrite := rewrite_top_form(top, locals[:], private_macros[:], aliases[:], "")
+        rewritten, err_rewrite, ok_rewrite := rewrite_top_form(top, nil, private_macros[:], aliases[:], "")
         if !ok_rewrite {
             return expanded, macros, err_rewrite, false
         }
@@ -247,8 +253,18 @@ load_path_program :: proc(
     path: string,
     profile: ^Compile_Profile = nil,
     expanded_out: ^[]CST_Top_Form = nil,
+    imports_dir := "", imports_key := "",
 ) -> (AST_Program, Compile_Error, bool) {
-    expanded, _, err_expand, ok_expand := load_path_expanded_forms(path, profile)
+    // A complete file program has its own expansion scope. Rebuilds must
+    // produce identical names for hashing without resetting the REPL's sequence.
+    counter := 0
+    previous_counter := program_gensym_counter
+    program_gensym_counter = &counter
+    defer program_gensym_counter = previous_counter
+
+    expanded, _, err_expand, ok_expand := load_path_expanded_forms(
+        path, profile, imports_dir = imports_dir, imports_key = imports_key,
+    )
     if !ok_expand {
         return AST_Program{}, err_expand, false
     }
@@ -791,6 +807,7 @@ compile_path_with_package_artifacts :: proc(
     profile: ^Compile_Profile = nil,
     cache_dir := "",
     macro_files: ^[dynamic]Macro_File_Dependency = nil,
+    imports_key := "",
 ) -> (result: Package_Emit_Result, err: Compile_Error, ok: bool) {
     result_allocator := context.allocator
     old_allocator := result_allocator
@@ -805,7 +822,7 @@ compile_path_with_package_artifacts :: proc(
     defer context.allocator = old_allocator
 
     expanded: []CST_Top_Form
-    program, err_program, ok_program := load_path_program(path, profile, &expanded)
+    program, err_program, ok_program := load_path_program(path, profile, &expanded, cache_dir, imports_key)
     if !ok_program {
         return result, clone_compile_error(err_program, result_allocator), false
     }

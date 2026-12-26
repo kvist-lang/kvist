@@ -200,10 +200,10 @@ invoke_user_macro_value :: proc(macro_decl: User_Macro, call: CST_Form, macros: 
         macro_binding_slice_delete_backing(&bindings)
         return Macro_Value{}, macro_error_with_expansion_context(macro_decl, err), false
     }
-    result := macro_value_clone_backing(value)
-    macro_value_delete_backing(&value)
+    // Binding lookup already returns an independent value for owned
+    // arguments. The evaluator's result can move out of this scope.
     macro_binding_slice_delete_backing(&bindings)
-    return result, Compile_Error{}, true
+    return value, Compile_Error{}, true
 }
 
 macro_collect_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form) -> ([]Macro_Binding, Compile_Error, bool) {
@@ -271,7 +271,7 @@ macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form,
             if !ok_value {
                 return nil, err_value, false
             }
-            forms, err_forms, ok_forms := macro_value_to_owned_forms(value, arg.span)
+            forms, err_forms, ok_forms := macro_take_forms(&value, arg.span)
             if !ok_forms {
                 macro_value_delete_backing(&value)
                 return nil, err_forms, false
@@ -312,7 +312,7 @@ macro_eval_list_builder :: proc(kind: CST_Form_Kind, form: CST_Form, macros: []U
         if !ok_value {
             return Macro_Value{}, err_value, false
         }
-        forms, err_forms, ok_forms := macro_value_to_owned_forms(value, arg.span)
+        forms, err_forms, ok_forms := macro_take_forms(&value, arg.span)
         if !ok_forms {
             macro_value_delete_backing(&value)
             return Macro_Value{}, err_forms, false
@@ -420,7 +420,7 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
             if !ok_value {
                 return CST_Form{}, err_value, false
             }
-            result, err_form, ok_form := macro_value_to_owned_form(value, form.items[1].span)
+            result, err_form, ok_form := macro_take_form(&value, form.items[1].span)
             macro_value_delete_backing(&value)
             return result, err_form, ok_form
         }
@@ -452,7 +452,7 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
     }
 
     #partial switch form.kind {
-    case .List:
+    case .List, .Vector, .Brace, .Set:
         if macro_is_symbol_call(form, "quasiquote") {
             if len(form.items) != 2 {
                 return CST_Form{}, Compile_Error{message = "quasiquote expects one form", span = form.span}, false
@@ -467,7 +467,8 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
             return out, Compile_Error{}, true
         }
 
-        out := CST_Form{kind = .List, span = macro_generated_span(form.span)}
+        out := CST_Form{kind = form.kind, span = macro_generated_span(form.span)}
+        reserve(&out.items, len(form.items))
         for item in form.items {
             if macro_is_symbol_call(item, "splice") && depth == 0 {
                 if len(item.items) != 2 {
@@ -477,97 +478,7 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
                 if !ok_value {
                     return CST_Form{}, err_value, false
                 }
-                forms, err_forms, ok_forms := macro_value_to_owned_forms(value, item.items[1].span)
-                if !ok_forms {
-                    macro_value_delete_backing(&value)
-                    return CST_Form{}, err_forms, false
-                }
-                for expanded in forms {
-                    append(&out.items, expanded)
-                }
-                delete(forms)
-                macro_value_delete_backing(&value)
-                continue
-            }
-            child, err_child, ok_child := macro_quasiquote_form(item, macros, bindings, depth)
-            if !ok_child {
-                return CST_Form{}, err_child, false
-            }
-            append(&out.items, child)
-        }
-        return out, Compile_Error{}, true
-    case .Vector:
-        out := CST_Form{kind = .Vector, span = macro_generated_span(form.span)}
-        for item in form.items {
-            if macro_is_symbol_call(item, "splice") && depth == 0 {
-                if len(item.items) != 2 {
-                    return CST_Form{}, Compile_Error{message = "splice expects one form", span = item.span}, false
-                }
-                value, err_value, ok_value := macro_eval_expr(item.items[1], macros, bindings)
-                if !ok_value {
-                    return CST_Form{}, err_value, false
-                }
-                forms, err_forms, ok_forms := macro_value_to_owned_forms(value, item.items[1].span)
-                if !ok_forms {
-                    macro_value_delete_backing(&value)
-                    return CST_Form{}, err_forms, false
-                }
-                for expanded in forms {
-                    append(&out.items, expanded)
-                }
-                delete(forms)
-                macro_value_delete_backing(&value)
-                continue
-            }
-            child, err_child, ok_child := macro_quasiquote_form(item, macros, bindings, depth)
-            if !ok_child {
-                return CST_Form{}, err_child, false
-            }
-            append(&out.items, child)
-        }
-        return out, Compile_Error{}, true
-    case .Brace:
-        out := CST_Form{kind = .Brace, span = macro_generated_span(form.span)}
-        for item in form.items {
-            if macro_is_symbol_call(item, "splice") && depth == 0 {
-                if len(item.items) != 2 {
-                    return CST_Form{}, Compile_Error{message = "splice expects one form", span = item.span}, false
-                }
-                value, err_value, ok_value := macro_eval_expr(item.items[1], macros, bindings)
-                if !ok_value {
-                    return CST_Form{}, err_value, false
-                }
-                forms, err_forms, ok_forms := macro_value_to_owned_forms(value, item.items[1].span)
-                if !ok_forms {
-                    macro_value_delete_backing(&value)
-                    return CST_Form{}, err_forms, false
-                }
-                for expanded in forms {
-                    append(&out.items, expanded)
-                }
-                delete(forms)
-                macro_value_delete_backing(&value)
-                continue
-            }
-            child, err_child, ok_child := macro_quasiquote_form(item, macros, bindings, depth)
-            if !ok_child {
-                return CST_Form{}, err_child, false
-            }
-            append(&out.items, child)
-        }
-        return out, Compile_Error{}, true
-    case .Set:
-        out := CST_Form{kind = .Set, span = macro_generated_span(form.span)}
-        for item in form.items {
-            if macro_is_symbol_call(item, "splice") && depth == 0 {
-                if len(item.items) != 2 {
-                    return CST_Form{}, Compile_Error{message = "splice expects one form", span = item.span}, false
-                }
-                value, err_value, ok_value := macro_eval_expr(item.items[1], macros, bindings)
-                if !ok_value {
-                    return CST_Form{}, err_value, false
-                }
-                forms, err_forms, ok_forms := macro_value_to_owned_forms(value, item.items[1].span)
+                forms, err_forms, ok_forms := macro_take_forms(&value, item.items[1].span)
                 if !ok_forms {
                     macro_value_delete_backing(&value)
                     return CST_Form{}, err_forms, false
@@ -785,7 +696,7 @@ macro_eval_sequence_helper :: proc(form: CST_Form, macros: []User_Macro, binding
                 delete_cst_form_slice(&out)
                 return Macro_Value{}, err_value, false
             }
-            forms, err_forms, ok_forms := macro_value_to_owned_forms(value, item.span)
+            forms, err_forms, ok_forms := macro_take_forms(&value, item.span)
             if !ok_forms {
                 macro_value_delete_backing(&value)
                 delete_cst_form_slice(&out)
@@ -933,10 +844,8 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
                     macro_binding_slice_delete_backing(&local_bindings)
                     return Macro_Value{}, macro_error_with_expansion_context(user_macro, err), false
                 }
-                result := macro_value_clone_backing(value)
-                macro_value_delete_backing(&value)
                 macro_binding_slice_delete_backing(&local_bindings)
-                return result, Compile_Error{}, true
+                return value, Compile_Error{}, true
             }
         }
         return macro_form_value(form), Compile_Error{}, true

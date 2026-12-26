@@ -296,8 +296,12 @@ package_artifact_source_hash_includes_resolved_declaration_identity :: proc(t: ^
         delete(first.decls)
         delete(second.decls)
     }
-    first_hash, first_ok := kvist.package_group_source_hash(first)
-    second_hash, second_ok := kvist.package_group_source_hash(second)
+    first_hash, first_ok := kvist.package_group_source_hash(
+        first, kvist.package_decls_interface_hash(first.decls[:]),
+    )
+    second_hash, second_ok := kvist.package_group_source_hash(
+        second, kvist.package_decls_interface_hash(second.decls[:]),
+    )
     testing.expect_value(t, first_ok, true)
     testing.expect_value(t, second_ok, true)
     testing.expect_value(t, first_hash != second_hash, true)
@@ -519,4 +523,112 @@ package_artifact_cache_tracks_imported_macro_expansions :: proc(t: ^testing.T) {
         if i > 0 do testing.expect(t, result.packages_reused >= 1)
         if i >= 2 do testing.expect(t, result.packages_reused >= 2)
     }
+}
+
+@(test)
+package_artifact_cache_preserves_emission_and_compacts_paths :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-cache-map-*", context.allocator)
+    testing.expect_value(t, err == nil, true)
+    if err != nil do return
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path := fmt.tprintf("%s/group.bin", dir)
+
+    emitted := kvist.Emit_Result{
+        output = "package main\n// blåbær \"x\"\n",
+        ownership_plan_adoptions = 17,
+    }
+    defer delete(emitted.source_map)
+    defer delete(emitted.warnings)
+    append(&emitted.source_map,
+        kvist.Source_Map_Entry{1, 1, 0, 0, {0, 0, .File}, ""},
+        kvist.Source_Map_Entry{2, 3, 5, 7, {13, 31, .File}, "src/one.kvist"},
+        kvist.Source_Map_Entry{3, 4, 0, 8, {32, 40, .Eval}, "src/two.kvist"},
+        kvist.Source_Map_Entry{4, 4, 3, 9, {41, 47, .File}, "src/one.kvist"},
+    )
+    append(&emitted.warnings, kvist.Compile_Warning{
+        message = "inspect result",
+        span = {13, 31, .File},
+        source_path = "src/two.kvist",
+        line = 2, column = 5,
+        code = .Ownership_Discarded_Result,
+        confidence = .Conservative,
+    })
+    features := kvist.Emitter_Features{keyword_type = true, core_fmt = true}
+    kvist.publish_cached_package_group(path, emitted, features)
+    bytes, read_err := os.read_entire_file_from_path(path, context.allocator)
+    testing.expect_value(t, read_err == nil, true)
+    if read_err != nil do return
+    defer delete(bytes)
+    testing.expect_value(t, strings.count(string(bytes), "src/one.kvist"), 1)
+
+    cached, flags, ok := kvist.load_cached_package_group(path)
+    testing.expect_value(t, ok, true)
+    if !ok do return
+    defer delete(cached.output)
+    defer kvist.source_map_slice_delete(cached.source_map)
+    defer kvist.compile_warning_slice_delete(cached.warnings)
+    defer kvist.delete_cached_emitter_features(&flags)
+    testing.expect_value(t, cached.output, emitted.output)
+    testing.expect_value(t, cached.ownership_plan_adoptions, emitted.ownership_plan_adoptions)
+    testing.expect_value(t, flags.keyword_type && flags.core_fmt && !flags.core_strings, true)
+    testing.expect_value(t, len(cached.warnings), 1)
+    if len(cached.warnings) == 1 {
+        testing.expect_value(t, cached.warnings[0], emitted.warnings[0])
+    }
+    testing.expect_value(t, len(cached.source_map), len(emitted.source_map))
+    if len(cached.source_map) == len(emitted.source_map) {
+        for entry, idx in emitted.source_map {
+            testing.expect_value(t, cached.source_map[idx], entry)
+        }
+    }
+}
+
+@(test)
+package_artifact_cache_rejects_damaged_source_maps :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-cache-invalid-*", context.allocator)
+    testing.expect_value(t, err == nil, true)
+    if err != nil do return
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path := fmt.tprintf("%s/group.bin", dir)
+    for invalid in ([]string{"", `{"version":`, `{"version":9,"output":"old"}`}) {
+        testing.expect_value(t, os.write_entire_file_from_string(path, invalid) == nil, true)
+        _, _, ok := kvist.load_cached_package_group(path)
+        testing.expect(t, !ok)
+    }
+    // Valid checksums must not mask a bad count, source kind, path index,
+    // trailing data or a truncated variable-length integer.
+    header := fmt.tprintf(`{"version":%d,"paths":["p"]}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION)
+    cases := [][]byte{
+        {}, {1, 2, 3}, {1, 1, 0, 0, 0, 0, 0, 1}, {1, 1, 0, 0, 9, 0, 0, 0},
+        {1, 1, 0, 0, 0, 0, 0, 0x80}, {1, 1, 0, 0, 0, 0, 0, 0, 0},
+    }
+    for values in cases {
+        w: kvist.Cache_Writer
+        defer delete(w.data)
+        kvist.cache_write_text(&w, header)
+        kvist.cache_write_text(&w, "package main")
+        kvist.cache_write_size(&w, min(len(values), 8))
+        append(&w.data, ..values)
+        kvist.cache_write_packet(&w, path)
+        _, _, ok := kvist.load_cached_package_group(path)
+        testing.expect(t, !ok)
+    }
+}
+
+@(test)
+package_linking_uses_whole_aliases_outside_literals_and_comments :: proc(t: ^testing.T) {
+    origins := make(map[string]kvist.Package_Symbol_Origin)
+    defer delete(origins)
+    origins["Data"] = {package_id = "shared", symbol = "Data"}
+    used := make(map[string]bool)
+    defer delete(used)
+    prefix :: "x: t__testing.T\ny: nested.testing.T\n// testing.Data\n/* /* nested */ testing.Data */\n" +
+              "s := \"testing.Data\"\nr := \x60testing.Data\x60\n"
+    qualified, deps := kvist.qualify_generated_package_output(prefix + "z: Data\n", origins, &used)
+    defer delete(qualified)
+    defer kvist.delete_string_slice(&deps)
+    testing.expect_value(t, qualified, prefix + "z: shared.Data\n")
+    testing.expect(t, used["t__testing"] && used["nested"] && !used["testing"])
 }

@@ -6091,8 +6091,10 @@ ownership_ir_shadow_source :: proc(
     import_cache := Emitter_Import_Cache{}
     emitter_import_cache_init(&import_cache)
     defer emitter_import_cache_delete(&import_cache)
+    features := Emitter_Features{}
     emitter := Emitter{
         decls = lowered.decls[:],
+        features = &features,
         import_cache = &import_cache,
     }
     infer_proc_lifetime_facts(&emitter)

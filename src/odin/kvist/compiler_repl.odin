@@ -497,15 +497,17 @@ repl_normalize_source_path :: proc(
     }
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
+    index := index_rewrite_locals(scope.locals[:])
+    defer delete(index.declarations)
     for definition in batch.definitions {
         if eval_form_head(definition) == "import" {
             // The package graph has already loaded imports from this source
             // package. Their aliases are represented by scope.aliases below.
             continue
         }
-        rewritten, err_rewrite, ok_rewrite := rewrite_top_form(
+        rewritten, err_rewrite, ok_rewrite := rewrite_package_top_form(
             CST_Top_Form{form = definition},
-            scope.locals[:],
+            &index,
             scope.private_macros[:],
             scope.aliases[:],
             scope.prefix,
@@ -521,7 +523,7 @@ repl_normalize_source_path :: proc(
     }
     rewritten_eval, err_eval, ok_eval := rewrite_form_symbols(
         batch.eval_form,
-        scope.locals[:],
+        &index,
         scope.aliases[:],
         scope.prefix,
     )

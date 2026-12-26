@@ -510,6 +510,106 @@ The [frontend profile](../experiments/static-extensions/core-discovery.md#where-
 compares equivalent array, qualified collection and automatic calls. Most
 of the extra compiler work was in Odin emission for library declarations.
 
+### Library reuse
+
+26 December 2026. A [callback edit](../experiments/static-extensions/core-discovery.md#reusing-emitted-libraries-after-a-change)
+now reuses the emitted array, Data and collection packages. Kvist still
+reads the program, expands macros, lowers declarations and infers ownership
+before making a reuse decision. Each file compilation has a fresh counter
+for macro-generated names. Compiling the same program twice in a single
+process now preserves the library keys. Independent interactive expansions
+continue to receive unique IDs.
+
+The [interface tests](../tests/compiler_package_interface_test.odin)
+exercise changes that can alter code at a call site. Struct field defaults,
+the original spellings of decoder keys and enum variants, and overload
+members all participate in the interface. A caller can also emit its own
+copy of a generic procedure for a managed argument or captured callback.
+Such a copy can remove the last Odin import of the provider. Kvist records
+the provider dependency separately and checks its package source hash.
+An unrelated change in that package can recompile a specialized caller.
+Ordinary procedure calls retain interface-based reuse.
+
+The [CLI regression](../scripts/test_frontend_cache.sh) compares cold,
+warm and partially reused diagnostics from an unused library function.
+It compares generated files and source maps with a cache-disabled run,
+checks fallback from malformed maps and exercises both scopes of cache
+clearing. The [collection verifier](../experiments/static-extensions/verify.py)
+switches between two library roots while leaving both source trees intact.
+The unchanged client prints 165, 167 and 165 as the selected root changes.
+
+Both cache levels now use a table of file paths and eight integers per
+source mapping. In a separate nine-pair invoice trial, the package cache
+JSON fell from 628,736 to 224,471 bytes. The ten generated Odin and map
+files matched byte for byte. That trial measured the map change in
+isolation, before split compilation started sharing the graph cache.
+
+A fresh frontend check of the invoice example emitted five packages.
+The subsequent build reused all five, recorded zero Kvist frontend time
+and produced a program that printed 165. The full compiler suite passed
+1,088 tests per mode and the CLI suite passed 27 per mode. The experimental
+verifier and tooling integration script also passed. After the final cache
+repair changes, both modes passed the focused package and import checks
+and the CLI suite again.
+
+Profiling exposed a separate variadic argument bug. With `core:fmt`
+imported, `(println (let [x 2] (+ x 1)))` could emit a block returning
+`..any`, which Odin rejects. The block now infers `int` and prints 3.
+A [regression](../tests/compiler_imports_test.odin) also checks that
+later positional arguments use the variadic element type even when the
+procedure declares named options after the variadic parameter.
+
+### Reusing resolved imports
+
+26 December 2026. After a callback edit, Kvist can reuse the resolved
+imports and expanded library forms before it decides which generated
+packages to reuse. The [benchmark](../experiments/static-extensions/core-discovery.md#reusing-resolved-imports)
+checks the result of each native build.
+
+The CLI fingerprints the compiler, selected library roots, imports,
+siblings and Odin sources. It includes the implicit core library even
+when the entry file has no explicit imports. The compiler rereads the
+entry package and checks its declarations, import forms, local names and
+need for automatic collection operations. An explicit import of
+`kvist:coll` can keep the file set unchanged while an edit switches
+between `c.map` and `map`. Those calls require different resolutions.
+
+The [import snapshot](../src/odin/kvist/import_snapshot.odin) keeps
+original macro and iterator declarations available for application
+expansion. It restores the counter for generated names after replaying
+the library. A root macro or iterator disables this shortcut. A library
+expansion that reads a file or generates a macro is never saved. The
+[verifier](../experiments/static-extensions/verify.py) compares the
+resulting Odin and source maps against a fresh translation and checks
+recovery after a truncated write. Macro-generated references to missing
+qualified core members still produce a Kvist diagnostic.
+
+Every graph miss still lowers the current program and infers ownership.
+Within one compilation, a procedure is revisited when its parameter
+ownership or a procedure it consulted changes. Tooling now initializes
+the same feature tracking for keyword literals. Previously both
+`lifetimes` and `symbols` could crash on
+`(defn f [] -> []keyword (let [k [:ok]] k[:]))`.
+
+Individual package entries store Odin text and compact map coordinates
+in a checked binary file. Complete graph maps retain the JSON format.
+The linker adds imports from the current graph after saving the package.
+The [two-program test](../scripts/test_frontend_cache.sh) catches a
+previous leak where `t__testing.T` picked up an unrelated `testing`
+import and shifted source lines in a later program. The
+[symlink tests](../scripts/test_import_symlink_cache.sh) cover imported
+paths that exchange targets while the set of source files stays the same.
+The CLI and REPL preserve the entry directory used for relative imports.
+Two directory links to one program can therefore import different
+siblings. A symlink to the entry file itself still bypasses caching.
+
+The final compiler suite passed 1,100 tests in each mode with memory
+tracking enabled. Both CLI variants passed 28 tests each. The experimental
+verifier and tooling integration suite also passed, including REPL edits
+and the Emacs integration. The [adapter benchmark](../experiments/static-extensions/core-discovery.md#editing-a-window-adapter)
+checks the result of reversing the indexing order without changing the
+client or any public signature.
+
 ## Ledger application
 
 26 December 2026. The [ledger command](../experiments/static-extensions/ledger/README.md)

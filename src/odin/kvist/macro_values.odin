@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "base:runtime"
 
 Macro_Expander :: struct {
@@ -101,7 +102,19 @@ Macro_Binding :: struct {
     value: Macro_Value,
 }
 
+// Interactive expansions can be combined later, even across threads.
 macro_gensym_counter: int
+
+@(thread_local)
+program_gensym_counter: ^int
+
+next_macro_gensym_id :: proc() -> int {
+    if program_gensym_counter != nil {
+        program_gensym_counter^ += 1
+        return program_gensym_counter^
+    }
+    return sync.atomic_add(&macro_gensym_counter, 1) + 1
+}
 
 @(thread_local)
 macro_eval_anchor_path: string
@@ -455,9 +468,17 @@ macro_value_to_forms :: proc(value: Macro_Value, span: Span) -> ([]CST_Form, Com
     }
 }
 
-macro_value_to_owned_form :: proc(value: Macro_Value, span: Span) -> (CST_Form, Compile_Error, bool) {
+// A temporary macro result can give its storage directly to the expansion.
+// Borrowed syntax still needs an independent copy. The caller releases the
+// remaining backing (for example a converted string) after taking the form.
+macro_take_form :: proc(value: ^Macro_Value, span: Span) -> (CST_Form, Compile_Error, bool) {
     switch value.kind {
     case .Form:
+        if value.owns_form {
+            owned := value.form
+            value^ = {}
+            return owned, {}, true
+        }
         return clone_cst_form(value.form), Compile_Error{}, true
     case .Nil:
         return CST_Form{kind = .Nil, text = strings.clone("nil"), span = span}, Compile_Error{}, true
@@ -482,23 +503,22 @@ macro_value_to_owned_form :: proc(value: Macro_Value, span: Span) -> (CST_Form, 
     return CST_Form{}, Compile_Error{message = "unsupported macro value", span = span}, false
 }
 
-macro_value_to_owned_forms :: proc(value: Macro_Value, span: Span) -> ([]CST_Form, Compile_Error, bool) {
-    #partial switch value.kind {
-    case .Forms:
-        out: [dynamic]CST_Form
-        for form in value.forms {
-            append(&out, clone_cst_form(form))
+macro_take_forms :: proc(value: ^Macro_Value, span: Span) -> ([]CST_Form, Compile_Error, bool) {
+    if value.kind == .Forms {
+        if value.owns_forms && value.owns_form_contents {
+            owned := value.forms[:]
+            value^ = {}
+            return owned, {}, true
         }
-        return out[:], Compile_Error{}, true
-    case:
-        form, err, ok := macro_value_to_owned_form(value, span)
-        if !ok {
-            return nil, err, false
-        }
-        out: [dynamic]CST_Form
-        append(&out, form)
-        return out[:], Compile_Error{}, true
+        return clone_cst_form_slice(value.forms[:])[:], {}, true
     }
+    form, err, ok := macro_take_form(value, span)
+    if !ok {
+        return nil, err, false
+    }
+    out := make([]CST_Form, 1)
+    out[0] = form
+    return out, {}, true
 }
 
 macro_value_to_string :: proc(value: Macro_Value, span: Span) -> (string, Compile_Error, bool) {
@@ -571,13 +591,9 @@ core_package_local_macros :: proc(anchor_path: string = ".") -> ([]User_Macro, C
 
     macros: [dynamic]User_Macro
     for file in files {
-        forms, err_forms, ok_forms := read_top_forms(file.source)
-        if !ok_forms {
-            return nil, err_forms, false
-        }
-        defer delete_borrowed_cst_top_form_slice(&forms)
-
-        for top in forms {
+        // read_package_files already parsed the file. Declaration parsing
+        // owns the macro body and strings after the package is released.
+        for top in file.forms {
             if !is_defmacro_form(top.form) {
                 continue
             }

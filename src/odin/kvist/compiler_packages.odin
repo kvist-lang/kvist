@@ -164,29 +164,59 @@ source_dependency_imports :: proc(source: string) -> (paths: [dynamic]string) {
     return paths
 }
 
+// Keep the spelling as well as the target when resolving a link. Two
+// imports can trade targets without changing the set of canonical files.
+Source_Dependency_Link :: struct {
+    path, target: string,
+}
+
+record_source_dependency_link :: proc(links: ^[dynamic]Source_Dependency_Link, path, target: string) {
+    if links == nil || path == target { return }
+    for link in links^ {
+        if link.path == path { return }
+    }
+    append(links, Source_Dependency_Link{strings.clone(path), strings.clone(target)})
+}
+
+Dependency_Packages :: struct {
+    visited: map[string]bool,
+    active: [dynamic]string,
+    links: ^[dynamic]Source_Dependency_Link,
+}
+
 collect_source_dependency_paths_recursive :: proc(
     package_path: string,
-    visited_packages: ^map[string]bool,
+    packages: ^Dependency_Packages,
     seen_paths: ^map[string]bool,
     paths: ^[dynamic]string,
     coll_dir: string,
     needs_coll: ^bool,
 ) -> (Compile_Error, bool) {
+    if packages.visited[package_path] { return {}, true }
     canonical, canonical_err := os.get_absolute_path(package_path, context.allocator)
     if canonical_err != nil {
         return Compile_Error{message = fmt.tprintf("could not resolve source dependency: %s", package_path)}, false
     }
-    if visited_packages[canonical] {
-        delete(canonical)
-        return Compile_Error{}, true
+    // The resolver joins relative imports to the path as spelled. Following
+    // a link first would change the meaning of "../sibling". Traverse each
+    // spelling once and deduplicate the actual files by canonical path.
+    defer delete(canonical)
+    // A link to an ancestor can produce endlessly growing spellings.
+    // Leave diagnostics to the compiler if the walk cannot finish safely.
+    if contains_text(packages.active[:], canonical) {
+        return Compile_Error{message = fmt.tprintf("cyclic source dependency: %s", package_path)}, false
     }
-    visited_packages[canonical] = true
+    append(&packages.active, canonical)
+    defer resize(&packages.active, len(packages.active)-1)
+    packages.visited[strings.clone(package_path)] = true
+    record_source_dependency_link(packages.links, package_path, canonical)
 
     package_files: [dynamic]string
     defer delete_string_slice(&package_files)
-    package_dir := canonical
-    if !os.is_dir(canonical) {
-        package_dir, _ = os.split_path(canonical)
+    package_dir := package_path
+    anchor_name := ""
+    if !os.is_dir(package_path) {
+        package_dir, anchor_name = os.split_path(package_path)
         if package_dir == "" {
             package_dir = "."
         }
@@ -197,9 +227,12 @@ collect_source_dependency_paths_recursive :: proc(
     }
     defer os.file_info_slice_delete(entries, context.allocator)
     for entry in entries {
-        if entry.type != .Regular || !strings.has_suffix(entry.name, ".kvist") {
+        // An explicit file import can itself be a link. Directory
+        // imports select only regular files, as read_package_files does.
+        if entry.type != .Regular && !(entry.type == .Symlink && entry.name == anchor_name) {
             continue
         }
+        if !strings.has_suffix(entry.name, ".kvist") { continue }
         file_path, join_err := os.join_path({package_dir, entry.name}, context.allocator)
         if join_err == nil {
             append(&package_files, file_path)
@@ -252,7 +285,7 @@ collect_source_dependency_paths_recursive :: proc(
                 }
                 dependency_err, dependency_ok := collect_source_dependency_paths_recursive(
                     resolved,
-                    visited_packages,
+                    packages,
                     seen_paths,
                     paths,
                     coll_dir,
@@ -287,6 +320,9 @@ collect_source_dependency_paths_recursive :: proc(
                         odin_dir,
                         context.allocator,
                     )
+                    if odin_source_err == nil {
+                        record_source_dependency_link(packages.links, odin_dir, odin_source_abs)
+                    }
                     if odin_source_err == nil &&
                        !contains_text(odin_source_dirs[:], odin_source_abs) {
                         append(&odin_source_dirs, odin_source_abs)
@@ -322,14 +358,19 @@ collect_source_dependency_paths_recursive :: proc(
     return Compile_Error{}, true
 }
 
-source_dependency_paths :: proc(path: string, interactive := false) -> (paths: [dynamic]string, err: Compile_Error, ok: bool) {
-    visited_packages := make(map[string]bool)
+source_dependency_paths :: proc(
+    path: string,
+    interactive := false,
+    links: ^[dynamic]Source_Dependency_Link = nil,
+) -> (paths: [dynamic]string, err: Compile_Error, ok: bool) {
+    packages := Dependency_Packages{visited = make(map[string]bool), links = links}
     seen_paths := make(map[string]bool)
     defer {
-        for key in visited_packages {
+        for key in packages.visited {
             delete(key)
         }
-        delete(visited_packages)
+        delete(packages.visited)
+        delete(packages.active)
         for key in seen_paths {
             delete(key)
         }
@@ -343,14 +384,25 @@ source_dependency_paths :: proc(path: string, interactive := false) -> (paths: [
         coll_dir, _, _ = resolve_kvist_source_import_path(path, "kvist:coll")
     }
     defer delete(coll_dir)
-    err, ok = collect_source_dependency_paths_recursive(path, &visited_packages, &seen_paths, &paths, coll_dir, &needs_coll)
+    err, ok = collect_source_dependency_paths_recursive(path, &packages, &seen_paths, &paths, coll_dir, &needs_coll)
     if !ok {
         delete_string_slice(&paths)
         return nil, err, false
     }
+    // Core macros participate in every file compilation, even if no
+    // source file explicitly imports the library.
+    core_dir, _, have_core := resolve_kvist_source_import_path(path, "kvist:core")
+    defer delete(core_dir)
+    if have_core {
+        err, ok = collect_source_dependency_paths_recursive(core_dir, &packages, &seen_paths, &paths, coll_dir, &needs_coll)
+        if !ok {
+            delete_string_slice(&paths)
+            return nil, err, false
+        }
+    }
     when EXPERIMENTAL_EXTENSIONS {
         if needs_coll && coll_dir != "" {
-            err, ok = collect_source_dependency_paths_recursive(coll_dir, &visited_packages, &seen_paths, &paths, coll_dir, &needs_coll)
+            err, ok = collect_source_dependency_paths_recursive(coll_dir, &packages, &seen_paths, &paths, coll_dir, &needs_coll)
             if !ok {
                 delete_string_slice(&paths)
                 return nil, err, false
@@ -517,6 +569,21 @@ loaded_source_package_forms :: proc(packages: []Loaded_Source_Package, dir: stri
     return Loaded_Forms{}, false
 }
 
+// A resolved package contributes declarations only on its first load.
+// Transfer the rewritten trees through each import boundary. Later loads
+// use the independently stored export lists and canonical prefix.
+append_loaded_declarations :: proc(result, nested: ^Loaded_Forms) {
+    if len(nested.decls) == 0 do return
+    if len(result.decls) == 0 {
+        delete(result.decls)
+        result.decls = nested.decls
+    } else {
+        append(&result.decls, ..nested.decls[:])
+        delete(nested.decls)
+    }
+    nested.decls = nil
+}
+
 load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded_Source_Package, import_keys: ^[dynamic]string, visiting: ^[dynamic]string, core_exports_cache: ^Core_Exports_Cache = nil) -> (Loaded_Forms, Compile_Error, bool) {
     // One resolved source directory must produce one set of Odin declarations.
     // Re-emitting it under another import-chain prefix would split nominal type
@@ -663,9 +730,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
             for form in nested.imports {
                 append_import_form_unique(&result.imports, import_keys, clone_cst_top_form(form))
             }
-            for form in nested.decls {
-                append(&result.decls, clone_cst_top_form(form))
-            }
+            append_loaded_declarations(&result, &nested)
             loaded_forms_delete(&nested)
             delete(import_path)
         }
@@ -677,6 +742,8 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
         }
         collect_referred_protocols(aliases[:], loaded_packages[:])
     }
+    index := index_rewrite_locals(locals[:])
+    defer delete(index.declarations)
     for file in files {
         for top in file.forms {
             form := top.form
@@ -698,7 +765,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
                 append_import_form_unique(&result.imports, import_keys, rewrite_relative_odin_import_form(file.path, top))
                 continue
             }
-            rewritten, err_rewrite, ok_rewrite := rewrite_top_form(top, locals[:], private_macros[:], aliases[:], canonical_prefix)
+            rewritten, err_rewrite, ok_rewrite := rewrite_package_top_form(top, &index, private_macros[:], aliases[:], canonical_prefix)
             if !ok_rewrite {
                 return result, err_rewrite, false
             }
@@ -733,6 +800,7 @@ load_root_file_forms :: proc(
     direct_imports: ^[dynamic]string = nil,
     eval_aliases: ^[]Alias_Prefix = nil,
     eval_uses_collections := false,
+    imports: ^Root_Imports = nil,
 ) -> (Loaded_Forms, Compile_Error, bool) {
     core_exports_cache := Core_Exports_Cache{}
     defer core_exports_cache_delete(&core_exports_cache)
@@ -777,22 +845,76 @@ load_root_file_forms :: proc(
     defer delete(locals)
     private_macros := collect_private_macro_decl_names(all_forms[:])
     defer delete(private_macros)
-    err_core_alias, ok_core_alias := append_core_bare_symbol_alias(&aliases, path, &core_exports_cache)
-    if !ok_core_alias {
-        return result, err_core_alias, false
+    first_source_alias, explicit_end := 0, 0
+    if imports != nil {
+        imports.files = files
+        load_import_snapshot(imports, path, all_forms[:], locals[:])
     }
+    if imports != nil && imports.reused {
+        aliases = imports.index.aliases
+        import_keys = imports.index.import_keys
+        result = imports.loaded
+        if direct_imports != nil { direct_imports^ = imports.index.direct_imports }
+        first_source_alias, explicit_end = imports.index.first_alias, imports.index.explicit_end
+    } else {
+        err_core_alias, ok_core_alias := append_core_bare_symbol_alias(&aliases, path, &core_exports_cache)
+        if !ok_core_alias {
+            return result, err_core_alias, false
+        }
 
-    first_source_alias := len(aliases)
-    for file in files {
-        // The entry package opts into its own registrations. Use exactly
-        // the selected files, since one folder may hold several packages.
-        if direct_imports != nil { append(direct_imports, file.path) }
-        for top in file.forms {
-            alias, import_path, ok_import := source_import_alias_and_path(top.form, file.path)
+        first_source_alias = len(aliases)
+        for file in files {
+            // The entry package opts into its own registrations. Use exactly
+            // the selected files, since one folder may hold several packages.
+            if direct_imports != nil { append(direct_imports, file.path) }
+            for top in file.forms {
+                alias, import_path, ok_import := source_import_alias_and_path(top.form, file.path)
+                if !ok_import {
+                    continue
+                }
+                resolved, err_resolve, ok_resolve := resolve_source_import_form(top, file.path, import_path)
+                if !ok_resolve {
+                    return result, err_resolve, false
+                }
+                nested_import_keys: [dynamic]string
+                if direct_imports != nil { append(direct_imports, resolved) }
+                nested, err_nested, ok_nested := load_source_forms(resolved, alias, &loaded_packages, &nested_import_keys, &visiting, &core_exports_cache)
+                if !ok_nested {
+                    return result, err_nested, false
+                }
+                nested_exports := nested.exports
+                nested_raw_exports := nested.raw_exports
+                imported_prefix := nested.canonical_prefix
+                if imported_prefix == "" {
+                    imported_prefix = alias
+                }
+                append(&aliases, Alias_Prefix{
+                    alias = alias,
+                    prefix = strings.clone(imported_prefix),
+                    raw_prefix = odin_package_import_alias(imported_prefix),
+                    exports = nested_exports,
+                    raw_exports = nested_raw_exports,
+                    core_import = import_path == "kvist:core",
+                    refer_names = source_import_refer_names(top.form),
+                    allow_unqualified_exports = source_import_form_has_refer(top.form),
+                })
+                append_unique_string_clone(&result.source_aliases, alias)
+                for nested_alias in nested.source_aliases {
+                    append_unique_string_clone(&result.source_aliases, nested_alias)
+                }
+                for form in nested.imports {
+                    append_import_form_unique(&result.imports, &import_keys, clone_cst_top_form(form))
+                }
+                append_loaded_declarations(&result, &nested)
+            }
+        }
+        explicit_end = len(aliases)
+        for top in extra_imports {
+            alias, import_path, ok_import := source_import_alias_and_path(top.form, path)
             if !ok_import {
                 continue
             }
-            resolved, err_resolve, ok_resolve := resolve_source_import_form(top, file.path, import_path)
+            resolved, err_resolve, ok_resolve := resolve_source_import_form(top, path, import_path)
             if !ok_resolve {
                 return result, err_resolve, false
             }
@@ -825,59 +947,27 @@ load_root_file_forms :: proc(
             for form in nested.imports {
                 append_import_form_unique(&result.imports, &import_keys, clone_cst_top_form(form))
             }
-            for form in nested.decls {
-                append(&result.decls, clone_cst_top_form(form))
-            }
+            append_loaded_declarations(&result, &nested)
         }
-    }
-    for top in extra_imports {
-        alias, import_path, ok_import := source_import_alias_and_path(top.form, path)
-        if !ok_import {
-            continue
-        }
-        resolved, err_resolve, ok_resolve := resolve_source_import_form(top, path, import_path)
-        if !ok_resolve {
-            return result, err_resolve, false
-        }
-        nested_import_keys: [dynamic]string
-        if direct_imports != nil { append(direct_imports, resolved) }
-        nested, err_nested, ok_nested := load_source_forms(resolved, alias, &loaded_packages, &nested_import_keys, &visiting, &core_exports_cache)
-        if !ok_nested {
-            return result, err_nested, false
-        }
-        nested_exports := nested.exports
-        nested_raw_exports := nested.raw_exports
-        imported_prefix := nested.canonical_prefix
-        if imported_prefix == "" {
-            imported_prefix = alias
-        }
-        append(&aliases, Alias_Prefix{
-            alias = alias,
-            prefix = strings.clone(imported_prefix),
-            raw_prefix = odin_package_import_alias(imported_prefix),
-            exports = nested_exports,
-            raw_exports = nested_raw_exports,
-            core_import = import_path == "kvist:core",
-            refer_names = source_import_refer_names(top.form),
-            allow_unqualified_exports = source_import_form_has_refer(top.form),
-        })
-        append_unique_string_clone(&result.source_aliases, alias)
-        for nested_alias in nested.source_aliases {
-            append_unique_string_clone(&result.source_aliases, nested_alias)
-        }
-        for form in nested.imports {
-            append_import_form_unique(&result.imports, &import_keys, clone_cst_top_form(form))
-        }
-        for form in nested.decls {
-            append(&result.decls, clone_cst_top_form(form))
-        }
-    }
 
-    when EXPERIMENTAL_EXTENSIONS {
-        if err, ok := append_core_collections(path, all_forms[:], locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result, eval_uses_collections); !ok {
-            return result, err, false
+        when EXPERIMENTAL_EXTENSIONS {
+            if err, ok := append_core_collections(path, all_forms[:], locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result, eval_uses_collections); !ok {
+                return result, err, false
+            }
+            collect_referred_protocols(aliases[:], loaded_packages[:])
         }
-        collect_referred_protocols(aliases[:], loaded_packages[:])
+        if imports != nil && imports.path != "" {
+            imports.index.aliases = aliases
+            imports.index.first_alias, imports.index.explicit_end = first_source_alias, explicit_end
+            imports.index.import_keys = import_keys
+            imports.index.source_aliases = result.source_aliases
+            if direct_imports != nil { imports.index.direct_imports = direct_imports^ }
+            imports.loaded = result
+        }
+    }
+    if imports != nil {
+        imports.explicit = aliases[first_source_alias:explicit_end]
+        imports.core_exports = aliases[0].exports
     }
     for file in files {
         for top in file.forms {
@@ -982,9 +1072,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form) -> (Loaded_Forms, Compile_
         for form in nested.imports {
             append_import_form_unique(&result.imports, &import_keys, clone_cst_top_form(form))
         }
-        for form in nested.decls {
-            append(&result.decls, clone_cst_top_form(form))
-        }
+        append_loaded_declarations(&result, &nested)
     }
 
     when EXPERIMENTAL_EXTENSIONS {

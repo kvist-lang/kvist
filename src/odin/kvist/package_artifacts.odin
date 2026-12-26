@@ -1,6 +1,7 @@
 package kvist
 
 import "core:encoding/json"
+import varint "core:encoding/varint"
 import "core:fmt"
 import "core:os"
 import "core:slice"
@@ -19,17 +20,21 @@ IR_Package_Group :: struct {
     cache_hit:   bool,
 }
 
-PACKAGE_ARTIFACT_CACHE_VERSION :: 8
+PACKAGE_ARTIFACT_CACHE_VERSION :: 10
 
 Cached_IR_Package_Group :: struct {
-    version: int,
-    emitted: Emit_Result,
-    features: Emitter_Features,
+    version:                  int,
+    paths:                    [dynamic]string,
+    warnings:                 [dynamic]Compile_Warning,
+    ownership_plan_adoptions: int,
+    features:                 Emitter_Features,
 }
 
 Package_Dependency_Record :: struct {
     id:           string,
     dependencies: [dynamic]string,
+    // These bodies are emitted inside the caller. They need no Odin import.
+    specializations: [dynamic]string,
 }
 
 Package_Dependency_Manifest :: struct {
@@ -85,6 +90,10 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             hash = package_artifact_hash_text(hash, decl.const_decl.type_alias)
             hash = package_artifact_hash_text(hash, fmt.tprintf("%d", decl.const_decl.init_kind))
             hash = package_artifact_hash_cst(hash, decl.const_decl.value)
+            // Parsed overloads store their members separately from the value.
+            for member in decl.const_decl.overload_members {
+                hash = package_artifact_hash_text(hash, member)
+            }
             when EXPERIMENTAL_EXTENSIONS {
                 if derived := decl.const_decl.derived_overload; derived != nil {
                     hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%s/%d", derived.generic, derived.concrete, derived.index))
@@ -104,21 +113,29 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             hash = package_artifact_hash_text(hash, decl.struct_decl.name)
             for field in decl.struct_decl.fields {
                 hash = package_artifact_hash_text(hash, field.name)
+                // Data decoders use the original field and enum spellings as keys.
+                hash = package_artifact_hash_text(hash, field.source_name)
                 hash = package_artifact_hash_text(hash, field.ty)
                 hash = package_artifact_hash_text(
                     hash,
                     fmt.tprintf(
-                        "%t:%t:%t",
+                        "%t:%t:%t:%t",
                         field.is_using,
                         field.owns_string,
                         field.owns_dynamic_array,
+                        field.has_default,
                     ),
                 )
+                // Constructors and decoders embed omitted field values in the caller.
+                if field.has_default {
+                    hash = package_artifact_hash_cst(hash, field.default_value)
+                }
             }
         case .Enum:
             hash = package_artifact_hash_text(hash, decl.enum_decl.name)
             for variant in decl.enum_decl.variants {
                 hash = package_artifact_hash_text(hash, variant.name)
+                hash = package_artifact_hash_text(hash, variant.source_name)
                 if variant.has_value {
                     hash = package_artifact_hash_cst(hash, variant.value)
                 }
@@ -214,6 +231,7 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
 
 package_group_source_hash :: proc(
     group: IR_Package_Group,
+    interface_hash: u64,
     expansions: map[string]u64 = nil,
 ) -> (hash: u64, ok: bool) {
     hash = 14695981039346656037
@@ -223,7 +241,6 @@ package_group_source_hash :: proc(
     // when the next graph needs both `a__util` and `b__util` silently drops
     // declarations. Include the resolved interface (and therefore qualified
     // declaration identities) in the cache key.
-    interface_hash := package_decls_interface_hash(group.decls[:])
     hash = package_artifact_hash_text(hash, fmt.tprintf("%016x", interface_hash))
     paths: [dynamic]string
     defer delete(paths)
@@ -254,7 +271,7 @@ package_group_cache_path :: proc(
         return "", false
     }
     name := fmt.tprintf(
-        "%s-%016x-%016x.json",
+        "%s-%016x-%016x.bin",
         group_id,
         source_hash,
         interface_hash,
@@ -276,18 +293,34 @@ load_cached_package_group :: proc(path: string) -> (Emit_Result, Emitter_Feature
         return {}, {}, false
     }
     defer delete(bytes)
-    cached := Cached_IR_Package_Group{}
-    if json.unmarshal(bytes, &cached) != nil ||
-       cached.version != PACKAGE_ARTIFACT_CACHE_VERSION {
-        delete(cached.emitted.output)
-        source_map_slice_delete(cached.emitted.source_map)
-        compile_warning_slice_delete(cached.emitted.warnings)
+    reader, intact := cache_read_packet(bytes, path)
+    if !intact { return {}, {}, false }
+    header, have_header := cache_read_text(&reader)
+    output, have_output := cache_read_text(&reader)
+    if !have_header || !have_output || output == "" { return {}, {}, false }
+    cached: Cached_IR_Package_Group
+    parsed := json.unmarshal(transmute([]byte)header, &cached) == nil
+    compact := Compact_Source_Map{paths = cached.paths}
+    defer delete_compact_source_map(&compact)
+    entries: [dynamic]Source_Map_Entry
+    valid := false
+    if parsed && cached.version == PACKAGE_ARTIFACT_CACHE_VERSION &&
+       read_package_map_values(&reader, &compact) {
+        entries, valid = expand_compact_source_map(compact)
+    }
+    if !valid {
+        compile_warning_slice_delete(cached.warnings)
         delete_cached_emitter_features(&cached.features)
         return {}, {}, false
     }
     now := time.now()
     _ = os.change_times(path, now, now)
-    return cached.emitted, cached.features, true
+    return Emit_Result{
+        output = strings.clone(output),
+        source_map = entries,
+        warnings = cached.warnings,
+        ownership_plan_adoptions = cached.ownership_plan_adoptions,
+    }, cached.features, true
 }
 
 publish_package_cache_bytes :: proc(path: string, bytes: []byte) {
@@ -320,21 +353,52 @@ publish_package_cache_bytes :: proc(path: string, bytes: []byte) {
     }
 }
 
+// Keep the generated Odin verbatim. Map coordinates are mostly small
+// integers, and decoding each one through JSON reflection dominated reuse.
+read_package_map_values :: proc(reader: ^Cache_Reader, compact: ^Compact_Source_Map) -> bool {
+    count := cache_read_size(reader) or_return
+    if count == 0 || count%COMPACT_SOURCE_MAP_STRIDE != 0 || count > len(reader.data) { return false }
+    reserve(&compact.values, count)
+    for _ in 0..<count {
+        value, size, err := varint.decode_ileb128(reader.data)
+        if err != .None || value < i128(min(i64)) || value > i128(max(i64)) { return false }
+        append(&compact.values, i64(value))
+        reader.data = reader.data[size:]
+    }
+    return len(reader.data) == 0
+}
+
 publish_cached_package_group :: proc(
     path: string,
     emitted: Emit_Result,
     features: Emitter_Features,
 ) {
+    source_map := compact_source_map(emitted.source_map[:])
+    defer delete_compact_source_map(&source_map)
     bytes, marshal_err := json.marshal(Cached_IR_Package_Group{
         version = PACKAGE_ARTIFACT_CACHE_VERSION,
-        emitted = emitted,
+        paths = source_map.paths,
+        warnings = emitted.warnings,
+        ownership_plan_adoptions = emitted.ownership_plan_adoptions,
         features = features,
     })
     if marshal_err != nil {
         return
     }
     defer delete(bytes)
-    publish_package_cache_bytes(path, bytes)
+    writer: Cache_Writer
+    defer delete(writer.data)
+    reserve(&writer.data, len(bytes)+len(emitted.output)+len(source_map.values)*2+20)
+    cache_write_text(&writer, string(bytes))
+    cache_write_text(&writer, emitted.output)
+    cache_write_size(&writer, len(source_map.values))
+    buffer: [varint.LEB128_MAX_BYTES]byte
+    for value in source_map.values {
+        size, err := varint.encode_ileb128(buffer[:], i128(value))
+        if err != .None { return }
+        append(&writer.data, ..buffer[:size])
+    }
+    cache_write_packet(&writer, path)
 }
 
 delete_package_dependency_manifest :: proc(manifest: ^Package_Dependency_Manifest) {
@@ -342,6 +406,7 @@ delete_package_dependency_manifest :: proc(manifest: ^Package_Dependency_Manifes
     for &record in manifest.packages {
         delete(record.id)
         delete_string_slice(&record.dependencies)
+        delete_string_slice(&record.specializations)
     }
     delete(manifest.packages)
     manifest^ = {}
@@ -388,18 +453,18 @@ load_package_dependency_manifest :: proc(
 package_manifest_dependencies :: proc(
     manifest: Package_Dependency_Manifest,
     group_id: string,
-) -> []string {
+) -> Package_Dependency_Record {
     for record in manifest.packages {
         if record.id == group_id {
-            return record.dependencies[:]
+            return record
         }
     }
-    return nil
+    return {}
 }
 
-package_dependency_interface_hash :: proc(
+package_dependency_entries_hash :: proc(
     dependencies: []string,
-    interfaces: map[string]u64,
+    hashes: map[string]u64,
 ) -> u64 {
     hash: u64 = 14695981039346656037
     sorted: [dynamic]string
@@ -410,7 +475,7 @@ package_dependency_interface_hash :: proc(
     })
     for dependency in sorted {
         hash = package_artifact_hash_text(hash, dependency)
-        if dependency_hash, found := interfaces[dependency]; found {
+        if dependency_hash, found := hashes[dependency]; found {
             text := fmt.tprintf("%016x", dependency_hash)
             hash = package_artifact_hash_text(hash, text)
         }
@@ -418,22 +483,19 @@ package_dependency_interface_hash :: proc(
     return hash
 }
 
-publish_package_dependency_manifest :: proc(
-    path, root_path: string,
-    records: []Package_Dependency_Record,
-) {
-    manifest := Package_Dependency_Manifest{
-        version = PACKAGE_ARTIFACT_CACHE_VERSION,
-        root = root_path,
+package_dependency_hash :: proc(
+    record: Package_Dependency_Record,
+    interfaces, procedure_sources: map[string]u64,
+) -> u64 {
+    hash := package_dependency_entries_hash(record.dependencies[:], interfaces)
+    if len(record.specializations) > 0 {
+        bodies := package_dependency_entries_hash(record.specializations[:], procedure_sources)
+        hash = package_artifact_hash_text(hash, fmt.tprintf("specializations:%016x", bodies))
     }
-    for record in records {
-        cloned := Package_Dependency_Record{id = strings.clone(record.id)}
-        for dependency in record.dependencies {
-            append(&cloned.dependencies, strings.clone(dependency))
-        }
-        append(&manifest.packages, cloned)
-    }
-    defer delete_package_dependency_manifest(&manifest)
+    return hash
+}
+
+publish_package_dependency_manifest :: proc(path: string, manifest: Package_Dependency_Manifest) {
     bytes, marshal_err := json.marshal(manifest)
     if marshal_err == nil {
         defer delete(bytes)
@@ -479,10 +541,10 @@ delete_ir_package_groups :: proc(groups: ^[dynamic]IR_Package_Group) {
 find_or_add_package_group :: proc(
     groups: ^[dynamic]IR_Package_Group,
     source_root, root_dir: string,
-) -> ^IR_Package_Group {
-    for &group in groups^ {
+) -> int {
+    for group, i in groups^ {
         if group.source_root == source_root {
-            return &group
+            return i
         }
     }
     is_root := source_root == root_dir
@@ -496,7 +558,7 @@ find_or_add_package_group :: proc(
         source_root = strings.clone(source_root),
         is_root = is_root,
     })
-    return &groups^[len(groups^)-1]
+    return len(groups^)-1
 }
 
 group_ir_decls_by_package :: proc(program: IR_Program, root_path: string) -> ([dynamic]IR_Package_Group, bool) {
@@ -511,11 +573,18 @@ group_ir_decls_by_package :: proc(program: IR_Program, root_path: string) -> ([d
     }
 
     groups: [dynamic]IR_Package_Group
+    // Indices stay valid across resizes until the sort below.
+    by_path := make(map[string]int)
+    defer delete(by_path)
     for decl in program.decls {
-        source_root := canonical_decl_source_root(decl, root_dir)
-        group := find_or_add_package_group(&groups, source_root, root_dir)
-        append(&group.decls, decl)
-        delete(source_root)
+        idx, known := by_path[decl.source_path]
+        if !known {
+            source_root := canonical_decl_source_root(decl, root_dir)
+            idx = find_or_add_package_group(&groups, source_root, root_dir)
+            delete(source_root)
+            by_path[decl.source_path] = idx
+        }
+        append(&groups[idx].decls, decl)
     }
     slice.sort_by(groups[:], proc(a, b: IR_Package_Group) -> bool {
         if a.is_root != b.is_root {
@@ -633,15 +702,6 @@ collect_generated_imports :: proc(groups: []IR_Package_Group) -> [dynamic]Genera
     return imports
 }
 
-output_uses_import_alias :: proc(output, alias: string) -> bool {
-    if alias == "" {
-        return false
-    }
-    needle := strings.clone(fmt.tprintf("%s.", alias))
-    defer delete(needle)
-    return strings.contains(output, needle)
-}
-
 output_has_generated_import_alias :: proc(output, alias: string) -> bool {
     lines := strings.split_lines(output, context.allocator)
     defer delete(lines)
@@ -652,30 +712,6 @@ output_has_generated_import_alias :: proc(output, alias: string) -> bool {
         }
     }
     return false
-}
-
-propagate_used_generated_imports :: proc(groups: ^[dynamic]IR_Package_Group) {
-    imports := collect_generated_imports(groups^[:])
-    defer delete_generated_imports(&imports)
-    for &group in groups^ {
-        additions: [dynamic]string
-        for item in imports {
-            if output_uses_import_alias(group.emitted.output, item.alias) &&
-               !output_has_generated_import_alias(group.emitted.output, item.alias) {
-                append(&additions, item.line)
-            }
-        }
-        if len(additions) > 0 {
-            adjusted, added_lines := inject_imports_into_output_header(
-                group.emitted.output,
-                additions[:],
-            )
-            delete(group.emitted.output)
-            group.emitted.output = adjusted
-            shift_source_map_lines(&group.emitted.source_map, added_lines)
-        }
-        delete(additions)
-    }
 }
 
 foreign_package_symbol_map :: proc(
@@ -721,107 +757,75 @@ foreign_package_symbol_map :: proc(
 qualify_generated_package_output :: proc(
     output: string,
     origins: map[string]Package_Symbol_Origin,
+    used_aliases: ^map[string]bool = nil,
 ) -> (qualified: string, dependencies: [dynamic]string) {
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
-    in_string := false
-    in_rune := false
-    escaped := false
-    in_line_comment := false
-    in_block_comment := false
-    i := 0
+    copied, i, block_depth := 0, 0, 0
+    quote: u8
     for i < len(output) {
         ch := output[i]
         next := u8(0)
-        if i+1 < len(output) {
-            next = output[i+1]
-        }
-        if in_line_comment {
-            strings.write_byte(&builder, ch)
-            i += 1
-            if ch == '\n' {
-                in_line_comment = false
+        if i+1 < len(output) { next = output[i+1] }
+        if quote != 0 {
+            if ch == '\\' && quote != '`' && i+1 < len(output) {
+                i += 2
+                continue
             }
+            if ch == quote { quote = 0 }
+            i += 1
             continue
         }
-        if in_block_comment {
-            strings.write_byte(&builder, ch)
-            i += 1
+        if ch == '/' && next == '*' {
+            block_depth += 1
+            i += 2
+            continue
+        }
+        if block_depth > 0 {
             if ch == '*' && next == '/' {
-                strings.write_byte(&builder, next)
+                block_depth -= 1
+                i += 2
+            } else {
                 i += 1
-                in_block_comment = false
-            }
-            continue
-        }
-        if in_string || in_rune {
-            strings.write_byte(&builder, ch)
-            i += 1
-            if escaped {
-                escaped = false
-            } else if ch == '\\' {
-                escaped = true
-            } else if (in_string && ch == '"') || (in_rune && ch == '\'') {
-                in_string = false
-                in_rune = false
             }
             continue
         }
         if ch == '/' && next == '/' {
-            strings.write_byte(&builder, ch)
-            strings.write_byte(&builder, next)
-            i += 2
-            in_line_comment = true
+            for i < len(output) && output[i] != '\n' { i += 1 }
             continue
         }
-        if ch == '/' && next == '*' {
-            strings.write_byte(&builder, ch)
-            strings.write_byte(&builder, next)
-            i += 2
-            in_block_comment = true
-            continue
-        }
-        if ch == '"' {
-            in_string = true
-            strings.write_byte(&builder, ch)
+        if ch == '"' || ch == '\'' || ch == '`' {
+            quote = ch
             i += 1
             continue
         }
-        if ch == '\'' {
-            in_rune = true
-            strings.write_byte(&builder, ch)
+        if !odin_identifier_start(ch) {
             i += 1
             continue
         }
-        if odin_identifier_start(ch) {
-            end := i+1
-            for end < len(output) && odin_identifier_continue(output[end]) {
-                end += 1
+        end := i+1
+        for end < len(output) && odin_identifier_continue(output[end]) { end += 1 }
+        token := output[i:end]
+        // A qualified member belongs to its qualifier. The alias itself
+        // must be a whole token, so t__testing.T never implies testing.T.
+        if i == 0 || output[i-1] != '.' {
+            if used_aliases != nil && end < len(output) && output[end] == '.' {
+                used_aliases^[token] = true
             }
-            token := output[i:end]
-            // A member reached through an explicit package/type qualifier is
-            // already owned by that qualifier. Rewriting the right-hand token
-            // would turn `native.Data` into the invalid
-            // `native.kvp_shared.Data` when another generated package also
-            // exports Data.
-            explicitly_qualified := i > 0 && output[i-1] == '.'
-            if origin, found := origins[token];
-			   found && !explicitly_qualified {
+            if origin, found := origins[token]; found {
+                strings.write_string(&builder, output[copied:i])
                 strings.write_string(&builder, origin.package_id)
                 strings.write_byte(&builder, '.')
-                strings.write_string(&builder, token)
+                copied = i
                 if !contains_text(dependencies[:], origin.package_id) {
                     append(&dependencies, strings.clone(origin.package_id))
                 }
-            } else {
-                strings.write_string(&builder, token)
             }
-            i = end
-            continue
         }
-        strings.write_byte(&builder, ch)
-        i += 1
+        i = end
     }
+    if len(dependencies) == 0 { return strings.clone(output), dependencies }
+    strings.write_string(&builder, output[copied:])
     return strings.clone(strings.to_string(builder)), dependencies
 }
 
@@ -840,29 +844,15 @@ generated_package_import_lines :: proc(dependencies: []string) -> [dynamic]strin
     return imports
 }
 
-emit_ir_program_with_package_artifacts :: proc(
+// An emitted specialization can belong to any other package, including one
+// later in emission order. Resolve all source hashes before consulting the cache.
+prepare_package_cache_hashes :: proc(
+    groups: []IR_Package_Group,
     program: IR_Program,
-    root_path: string,
-    profile: ^Compile_Profile = nil,
-    cache_dir := "",
-    macro_files: []Macro_File_Dependency = nil,
-    expanded: []CST_Top_Form = nil,
-) -> (result: Package_Emit_Result, err: Compile_Error, ok: bool) {
-    err_prepare, ok_prepare := prepare_ir_decls_for_emission(program.decls[:], profile)
-    if !ok_prepare {
-        return result, err_prepare, false
-    }
-    // Grouping copies declaration values. Run lifetime/ownership inference
-    // first so interface hashes and dependency cache keys include the same
-    // inferred contracts that emission consumes.
-    groups, grouped := group_ir_decls_by_package(program, root_path)
-    if !grouped {
-        return result, Compile_Error{message = "could not group generated packages"}, false
-    }
-    defer delete_ir_package_groups(&groups)
-
-    interfaces := make(map[string]u64)
-    defer delete(interfaces)
+    macro_files: []Macro_File_Dependency,
+    expanded: []CST_Top_Form,
+    interfaces, procedure_sources: ^map[string]u64,
+) -> bool {
     for group in groups {
         interfaces[group.id] = package_decls_interface_hash(group.decls[:])
     }
@@ -902,6 +892,61 @@ emit_ir_program_with_package_artifacts :: proc(
             }
         }
     }
+    // Macro-only packages disappear before Odin dependencies are collected.
+    // Hash the expansion at the use site so edits invalidate the affected
+    // package even when its own file and exported signatures are unchanged.
+    expansions: map[string]u64
+    defer delete(expansions)
+    for top in expanded {
+        hash, found := expansions[top.source_path]
+        if !found do hash = 14695981039346656037
+        expansions[top.source_path] = package_artifact_hash_cst(hash, top.form)
+    }
+    for &group in groups {
+        source_hash, hash_ok := package_group_source_hash(group, interfaces[group.id], expansions)
+        if !hash_ok do return false
+        // Imported macros can change procedure bodies without changing the
+        // declared interface. Conservatively cover the entire expansion.
+        for file in macro_files {
+            source_hash = package_artifact_hash_text(source_hash, file.path)
+            source_hash = package_artifact_hash_text(source_hash, fmt.tprintf("%016x", file.content_hash))
+        }
+        if extension_hash != 0 { source_hash = package_artifact_hash_text(source_hash, fmt.tprintf("%x", extension_hash)) }
+        group.source_hash = source_hash
+        // Only callers that specialize a procedure depend on its package's
+        // implementation. Ordinary calls still depend on the interface alone.
+        for decl in group.decls {
+            if decl.kind == .Proc {
+                procedure_sources[decl.proc_decl.name] = source_hash
+            }
+        }
+    }
+    return true
+}
+
+emit_ir_program_with_package_artifacts :: proc(
+    program: IR_Program,
+    root_path: string,
+    profile: ^Compile_Profile = nil,
+    cache_dir := "",
+    macro_files: []Macro_File_Dependency = nil,
+    expanded: []CST_Top_Form = nil,
+) -> (result: Package_Emit_Result, err: Compile_Error, ok: bool) {
+    err_prepare, ok_prepare := prepare_ir_decls_for_emission(program.decls[:], profile)
+    if !ok_prepare {
+        return result, err_prepare, false
+    }
+    phase_start: time.Tick
+    if profile != nil { phase_start = time.tick_now() }
+    // Grouping copies declaration values. Run lifetime/ownership inference
+    // first so interface hashes and dependency cache keys include the same
+    // inferred contracts that emission consumes.
+    groups, grouped := group_ir_decls_by_package(program, root_path)
+    if !grouped {
+        return result, Compile_Error{message = "could not group generated packages"}, false
+    }
+    defer delete_ir_package_groups(&groups)
+
     manifest_path, manifest_path_ok := package_dependency_manifest_path(
         cache_dir,
         root_path,
@@ -930,47 +975,38 @@ emit_ir_program_with_package_artifacts :: proc(
         delete(shared_features.thread_detaches)
         delete(shared_features.data_literals)
     }
-    // Macro-only packages disappear before Odin dependencies are collected.
-    // Hash the expansion at the use site so edits invalidate the affected
-    // package even when its own file and exported signatures are unchanged.
-    expansions: map[string]u64
-    defer delete(expansions)
-    if cache_dir != "" {
-        for top in expanded {
-            hash, found := expansions[top.source_path]
-            if !found do hash = 14695981039346656037
-            expansions[top.source_path] = package_artifact_hash_cst(hash, top.form)
+    interfaces, procedure_sources: map[string]u64
+    defer delete(interfaces)
+    defer delete(procedure_sources)
+    caching := manifest_path_ok && prepare_package_cache_hashes(
+        groups[:], program, macro_files, expanded, &interfaces, &procedure_sources,
+    )
+    next_manifest := Package_Dependency_Manifest{}
+    defer delete_package_dependency_manifest(&next_manifest)
+    if caching {
+        next_manifest = Package_Dependency_Manifest{
+            version = PACKAGE_ARTIFACT_CACHE_VERSION,
+            root = strings.clone(root_path),
+            packages = make([dynamic]Package_Dependency_Record, len(groups)),
         }
     }
+    if profile != nil { profile.package_validation_ns += profile_elapsed_ns(phase_start) }
     for &group, idx in groups {
-        source_hash, hash_ok := package_group_source_hash(group, expansions)
-        // Imported macros can change procedure bodies without changing the
-        // declared interface. Conservatively cover the entire expansion.
-        for file in macro_files {
-            source_hash = package_artifact_hash_text(source_hash, file.path)
-            source_hash = package_artifact_hash_text(source_hash, fmt.tprintf("%016x", file.content_hash))
-        }
-        if extension_hash != 0 { source_hash = package_artifact_hash_text(source_hash, fmt.tprintf("%x", extension_hash)) }
-        group.source_hash = source_hash
-        previous_dependencies: []string
-        if previous_manifest_ok {
-            previous_dependencies = package_manifest_dependencies(
-                previous_manifest,
-                group.id,
-            )
-        }
-        dependency_hash := package_dependency_interface_hash(
-            previous_dependencies,
-            interfaces,
-        )
+        if profile != nil { phase_start = time.tick_now() }
+        previous: Package_Dependency_Record
+        specializations: ^[dynamic]string
         cache_path := ""
         cache_path_ok := false
-        if hash_ok {
+        if caching {
+            record := &next_manifest.packages[idx]
+            record.id = strings.clone(group.id)
+            specializations = &record.specializations
+            previous = package_manifest_dependencies(previous_manifest, group.id)
             cache_path, cache_path_ok = package_group_cache_path(
                 cache_dir,
                 group.id,
-                source_hash,
-                dependency_hash,
+                group.source_hash,
+                package_dependency_hash(previous, interfaces, procedure_sources),
             )
         }
         if cache_path_ok && os.exists(cache_path) {
@@ -979,15 +1015,21 @@ emit_ir_program_with_package_artifacts :: proc(
                 group.emitted = cached
                 merge_emitter_features(&shared_features, cached_features)
                 group.features = cached_features
+                // Carry the hidden dependencies through repeated cache hits.
+                for name in previous.specializations {
+                    append(specializations, strings.clone(name))
+                }
                 group.cache_hit = true
                 result.packages_reused += 1
                 delete(cache_path)
                 if group.is_root {
                     root_index = idx
                 }
+                if profile != nil { profile.package_load_ns += profile_elapsed_ns(phase_start) }
                 continue
             }
         }
+        if profile != nil { profile.package_load_ns += profile_elapsed_ns(phase_start) }
         emitted_decls: [dynamic]IR_Decl
         if group.is_root {
             root_index = idx
@@ -1009,6 +1051,7 @@ emit_ir_program_with_package_artifacts :: proc(
             analysis_prepared = true,
             profile = profile,
             shared_import_cache = &import_cache,
+            specialized_procedures = specializations,
         )
         delete(emitted_decls)
         if !emit_ok {
@@ -1033,10 +1076,13 @@ emit_ir_program_with_package_artifacts :: proc(
         }
         result.packages_emitted += 1
     }
-    propagate_used_generated_imports(&groups)
+    if profile != nil { phase_start = time.tick_now() }
+    all_imports := collect_generated_imports(groups[:])
+    defer delete_generated_imports(&all_imports)
     for &group in groups {
         group.symbols = collect_top_level_odin_symbols(group.emitted.output)
     }
+    if profile != nil { profile.package_link_ns += profile_elapsed_ns(phase_start) }
     shared_package := IR_Decl{
         kind = .Package,
         package_name = "kvp_shared",
@@ -1053,6 +1099,7 @@ emit_ir_program_with_package_artifacts :: proc(
         return result, shared_err, false
     }
     result.packages_emitted += 1
+    if profile != nil { phase_start = time.tick_now() }
     append(&groups, IR_Package_Group{
         id = strings.clone("kvp_shared"),
         source_root = strings.clone(""),
@@ -1063,29 +1110,22 @@ emit_ir_program_with_package_artifacts :: proc(
         return result, Compile_Error{message = "generated package graph has no root package"}, false
     }
 
-    dependency_records: [dynamic]Package_Dependency_Record
-    defer {
-        for &record in dependency_records {
-            delete(record.id)
-            delete_string_slice(&record.dependencies)
-        }
-        delete(dependency_records)
-    }
     for &group, idx in groups {
         origins := foreign_package_symbol_map(groups[:], idx)
-        qualified, dependencies := qualify_generated_package_output(group.emitted.output, origins)
+        used_aliases := make(map[string]bool)
+        qualified, dependencies := qualify_generated_package_output(group.emitted.output, origins, &used_aliases)
         delete(origins)
-        if group.id != "kvp_shared" {
-            record := Package_Dependency_Record{id = strings.clone(group.id)}
+        if caching && group.id != "kvp_shared" {
+            record := &next_manifest.packages[idx]
             for dependency in dependencies {
                 append(&record.dependencies, strings.clone(dependency))
             }
-            append(&dependency_records, record)
             if !group.cache_hit {
-                dependency_hash := package_dependency_interface_hash(
-                    dependencies[:],
-                    interfaces,
-                )
+                if profile != nil {
+                    profile.package_link_ns += profile_elapsed_ns(phase_start)
+                    phase_start = time.tick_now()
+                }
+                dependency_hash := package_dependency_hash(record^, interfaces, procedure_sources)
                 cache_path, cache_path_ok := package_group_cache_path(
                     cache_dir,
                     group.id,
@@ -1102,9 +1142,27 @@ emit_ir_program_with_package_artifacts :: proc(
                 if cache_path != "" {
                     delete(cache_path)
                 }
+                if profile != nil {
+                    profile.package_publish_ns += profile_elapsed_ns(phase_start)
+                    phase_start = time.tick_now()
+                }
             }
         }
-        imports := generated_package_import_lines(dependencies[:])
+        // Imports inherited from other packages belong to this graph.
+        // Publish the unlinked output and map first, so a different root
+        // never inherits these imports or their source line offsets.
+        imports: [dynamic]string
+        if group.id != "kvp_shared" {
+            for item in all_imports {
+                if used_aliases[item.alias] && !output_has_generated_import_alias(group.emitted.output, item.alias) {
+                    append(&imports, strings.clone(item.line))
+                }
+            }
+        }
+        delete(used_aliases)
+        generated := generated_package_import_lines(dependencies[:])
+        append(&imports, ..generated[:])
+        delete(generated)
         final_output := qualified
         if len(imports) > 0 {
             adjusted, added_lines := inject_imports_into_output_header(qualified, imports[:])
@@ -1133,12 +1191,11 @@ emit_ir_program_with_package_artifacts :: proc(
         group.emitted = {}
         append(&result.artifacts, artifact)
     }
-    if manifest_path_ok {
-        publish_package_dependency_manifest(
-            manifest_path,
-            root_path,
-            dependency_records[:],
-        )
+    if profile != nil { profile.package_link_ns += profile_elapsed_ns(phase_start) }
+    if caching {
+        if profile != nil { phase_start = time.tick_now() }
+        publish_package_dependency_manifest(manifest_path, next_manifest)
+        if profile != nil { profile.package_publish_ns += profile_elapsed_ns(phase_start) }
     }
     return result, {}, true
 }

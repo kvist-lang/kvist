@@ -16,8 +16,8 @@ kvist explain KVO004
 ```
 
 `compile` writes generated Odin. `build`, `check`, `run`, and `test` invoke
-Odin. `frontend-check` stops before Odin and is useful for compiler diagnostics;
-`check` is the authoritative validation command.
+Odin. `frontend-check` reports Kvist diagnostics without running the Odin
+checker. Use `check` to validate the generated Odin too.
 
 Test selection and memory tracking are optional:
 
@@ -210,7 +210,30 @@ kvist cache clear app.kvist
 kvist cache clear
 ```
 
-Set `KVIST_NO_COMPILE_CACHE=1` to force fresh translation.
+`frontend-check`, `check`, `build`, `run`, `test` and `compile --packages`
+share a cache of generated package graphs. A frontend check can prepare
+the graph for a subsequent build. The build still invokes Odin. Plain
+`compile` emits one flattened file and bypasses this cache.
+
+After a source edit, `--timings-json` can report a graph miss and a
+positive `packages_reused` count together. That count covers generated
+packages. Separately, `imports_reused` tells you whether Kvist loaded
+resolved imports and expanded library declarations while compiling the
+edited program. An exact graph hit skips this step, reports
+`imports_reused: false`, replays warnings and loads source maps on demand.
+
+The frontend timings distinguish saving an import snapshot
+(`import_publish`) from checking package inputs (`package_validation`),
+reading and writing generated packages (`package_load` and
+`package_publish`) and connecting them (`package_link`). Changing
+`KVIST_ROOT` or redirecting an imported symlink changes the cache key.
+
+`cache inspect` lists graph keys. `cache clear app.kvist` removes the graph
+for the current version of the file and its dependencies. Other revisions
+and reusable packages remain. `cache clear` removes all compiler caches
+including import snapshots, packages, fingerprints and native REPL entries. Saved
+evaluation output stays in place. Set `KVIST_NO_COMPILE_CACHE=1` to force
+fresh translation without reading or writing compiler cache entries.
 
 Evaluation output can be saved separately:
 

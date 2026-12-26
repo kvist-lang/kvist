@@ -147,19 +147,13 @@ source_may_use_core_collections :: proc(source: string, multiple_files: bool) ->
     return uses_core_collections(forms[:], core_aliases = aliases[:], eval = multiple_files)
 }
 
-// Load at the package boundary after explicit imports. Reuse the canonical
-// prefix even when an earlier transitive import chose it. This is a weak
-// referral only, never a request to enable transitive adapters.
-append_core_collections :: proc(
-    anchor: string, forms: []CST_Top_Form, locals: []string,
-    aliases: ^[dynamic]Alias_Prefix, packages: ^[dynamic]Loaded_Source_Package,
-    visiting, import_keys: ^[dynamic]string, cache: ^Core_Exports_Cache,
-    result: ^Loaded_Forms, eval_uses_collections := false,
-) -> (Compile_Error, bool) {
-    names, candidates, core_aliases: [dynamic]string
+core_collection_referrals :: proc(
+    forms: []CST_Top_Form, locals: []string, aliases: []Alias_Prefix, eval_uses_collections := false,
+) -> (names: [dynamic]string, needed: bool) {
+    candidates, core_aliases: [dynamic]string
     defer delete(core_aliases)
     defer delete(candidates)
-    for alias in aliases^ {
+    for alias in aliases {
         if alias.core_import {
             append(&core_aliases, alias.alias)
             for name in alias.refer_names {
@@ -170,7 +164,7 @@ append_core_collections :: proc(
     for name in core_collection_names {
         if contains_text(locals, name) { continue }
         explicit := false
-        for alias in aliases^ {
+        for alias in aliases {
             if alias.allow_unqualified_exports && contains_text(alias.refer_names[:], name) &&
                (alias.core_import || contains_text(alias.exports[:], name)) {
                 explicit = true
@@ -179,9 +173,24 @@ append_core_collections :: proc(
         }
         if !explicit { append(&names, name) }
     }
-    defer delete(names)
     append(&candidates, ..names[:])
-    if !eval_uses_collections && !uses_core_collections(forms, candidates[:], core_aliases[:], false) { return {}, true }
+    needed = eval_uses_collections || uses_core_collections(forms, candidates[:], core_aliases[:], false)
+    return
+}
+
+
+// Load at the package boundary after explicit imports. Reuse the canonical
+// prefix even when an earlier transitive import chose it. This is a weak
+// referral only, never a request to enable transitive adapters.
+append_core_collections :: proc(
+    anchor: string, forms: []CST_Top_Form, locals: []string,
+    aliases: ^[dynamic]Alias_Prefix, packages: ^[dynamic]Loaded_Source_Package,
+    visiting, import_keys: ^[dynamic]string, cache: ^Core_Exports_Cache,
+    result: ^Loaded_Forms, eval_uses_collections := false,
+) -> (Compile_Error, bool) {
+    names, needed := core_collection_referrals(forms, locals, aliases[:], eval_uses_collections)
+    defer delete(names)
+    if !needed { return {}, true }
     dir, err, ok := resolve_kvist_source_import_path(anchor, "kvist:coll")
     if !ok { return err, false }
     defer delete(dir)
@@ -216,6 +225,6 @@ append_core_collections :: proc(
     for form in library.imports {
         append_import_form_unique(&result.imports, import_keys, clone_cst_top_form(form))
     }
-    for form in library.decls { append(&result.decls, clone_cst_top_form(form)) }
+    append_loaded_declarations(result, &library)
     return {}, true
 }

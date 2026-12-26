@@ -155,35 +155,14 @@ macro_eval_construct_builtin :: proc(form: CST_Form, macros: []User_Macro, bindi
         return macro_eval_list_builder(.Vector, form, macros, bindings)
     case "brace":
         return macro_eval_list_builder(.Brace, form, macros, bindings)
-    case "concat":
+    case "concat", "forms":
         out: [dynamic]CST_Form
         for arg in form.items[1:] {
             value, err_value, ok_value := macro_eval_expr(arg, macros, bindings)
             if !ok_value {
                 return Macro_Value{}, err_value, false
             }
-            forms, err_forms, ok_forms := macro_value_to_owned_forms(value, arg.span)
-            if !ok_forms {
-                macro_value_delete_backing(&value)
-                return Macro_Value{}, err_forms, false
-            }
-            for item in forms {
-                append(&out, item)
-            }
-            delete(forms)
-            macro_value_delete_backing(&value)
-        }
-        result := macro_owned_forms_value(out[:])
-        delete(out)
-        return result, Compile_Error{}, true
-    case "forms":
-        out: [dynamic]CST_Form
-        for arg in form.items[1:] {
-            value, err_value, ok_value := macro_eval_expr(arg, macros, bindings)
-            if !ok_value {
-                return Macro_Value{}, err_value, false
-            }
-            forms, err_forms, ok_forms := macro_value_to_owned_forms(value, arg.span)
+            forms, err_forms, ok_forms := macro_take_forms(&value, arg.span)
             if !ok_forms {
                 macro_value_delete_backing(&value)
                 return Macro_Value{}, err_forms, false
@@ -546,8 +525,7 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
             gensym_has_value = true
             prefix = value.string_value
         }
-        macro_gensym_counter += 1
-        gensym_text := strings.clone(fmt.tprintf("%s_%d", prefix, macro_gensym_counter))
+        gensym_text := strings.clone(fmt.tprintf("%s_%d", prefix, next_macro_gensym_id()))
         if gensym_has_value {
             macro_value_delete_backing(&gensym_value)
         }

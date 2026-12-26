@@ -380,3 +380,21 @@ macroexpand_accepts_quote_reader_syntax :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(output, "return 42"), true)
     testing.expect_value(t, strings.contains(output, "Answer :: 7"), true)
 }
+
+@(test)
+reader_preserves_eval_origin_through_attached_access :: proc(t: ^testing.T) {
+    forms, _, ok := kvist.read_top_forms_with_origin("rows[0].name [1 2] ; docs\n(key x)", .Eval)
+    testing.expect(t, ok)
+    if !ok do return
+    defer kvist.delete_borrowed_cst_top_form_slice(&forms)
+    testing.expect_value(t, len(forms), 3)
+    if len(forms) != 3 do return
+    field := forms[0].form
+    testing.expect_value(t, kvist.decl_head_name(field), "__kvist_field")
+    testing.expect_value(t, kvist.decl_head_name(field.items[1]), "__kvist_index")
+    testing.expect_value(t, field.items[1].items[2].span.source, kvist.Source_Kind.Eval)
+    testing.expect_value(t, forms[1].form.kind, kvist.CST_Form_Kind.Vector)
+    for form in forms {
+        testing.expect_value(t, form.form.span.source, kvist.Source_Kind.Eval)
+    }
+}

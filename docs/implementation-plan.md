@@ -335,6 +335,8 @@ bind the item type as well. Keep the implementation behind
 | P11 | The [EDN ledger](../experiments/static-extensions/ledger/README.md) runs one ageing calculation on an Open view and native customer buckets. The [application trial](implementation-results-2026-12-25.md#ledger-application) covers generated calls, input errors, memory tracking and remaining ownership questions. |
 | P12 | The [ledger follow-up](implementation-results-2026-12-25.md#ledger-follow-up) covers indexed Data traversal, explicit map cleanup, caller-backed names, test assertions and literal decoding. Keep the input document alive while reading invoice names. |
 | P13 | [Automatic names](implementation-results-2026-12-25.md#automatic-collection-names) now cover macro templates, local bindings, Odin keywords and managed intermediates. The [discovery measurements](../experiments/static-extensions/core-discovery.md#after-narrowing-static-dependencies) separate cold dependency scanning from the cost of compiling eager calls. |
+| P14 | [Package reuse](../experiments/static-extensions/core-discovery.md#reusing-emitted-libraries-after-a-change) now spans frontend checks, native commands and split compilation. A callback edit reuses three of five packages. The [cache regressions](implementation-results-2026-12-25.md#library-reuse) cover caller specializations, defaults, decoder keys, macro names and library selection. |
+| P15 | [Resolved imports](implementation-results-2026-12-25.md#reusing-resolved-imports) and expanded library declarations survive an application edit. The [measurements](../experiments/static-extensions/core-discovery.md#reusing-resolved-imports) separate validation, loading, publication and linking. Analysis still checks the current program. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
@@ -345,9 +347,14 @@ protocols and iterator helpers there and the adapter syntax in
 and `kvist:data`. A package should need imports for implementing protocols
 or choosing a specific representation, never just to call `map`.
 
-Keep the flag while testing reuse of compiled library declarations and
-more applications with their own adapters. The [frontend profile](../experiments/static-extensions/core-discovery.md#where-eager-compilation-spends-time)
-points to Odin emission for array and Data procedures. The [public names](packages.md#experimental-collections)
+Keep the flag while testing more applications with their own adapters.
+The [window trial](../experiments/static-extensions/core-discovery.md#editing-a-window-adapter)
+checks edits to an adapter and the set of automatic operations. The
+[generated source comparison](../experiments/static-extensions/core-discovery.md#generated-source-and-executable-size)
+points to Data and shared helpers as the largest sources of extra Odin
+code. Test how much work a native-only pipeline can avoid while keeping
+diagnostics and lifetime checks for all declarations.
+The [public names](packages.md#experimental-collections)
 keep the predicate `coll.some?` qualified. Test code that builds call heads
 dynamically in macros separately from statically spelled templates. A new
 owned buffer can still contain borrowed elements. Keep negative lifetime

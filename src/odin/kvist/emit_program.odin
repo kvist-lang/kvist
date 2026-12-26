@@ -14,6 +14,7 @@ emit_selected_decls_with_source_map :: proc(
     analysis_prepared := false,
     profile: ^Compile_Profile = nil,
     shared_import_cache: ^Emitter_Import_Cache = nil,
+    specialized_procedures: ^[dynamic]string = nil,
 ) -> (Emit_Result, Compile_Error, bool) {
     total_start: time.Tick
     analysis_before, source_map_before: i64
@@ -131,6 +132,13 @@ emit_selected_decls_with_source_map :: proc(
     err_specializations, ok_specializations := emit_captured_proc_specializations(&e)
     if !ok_specializations {
         return result, err_specializations, false
+    }
+    if specialized_procedures != nil {
+        for spec in captured_specializations {
+            if !spec.analysis_only && !contains_text(specialized_procedures^[:], spec.original_name) {
+                append(specialized_procedures, strings.clone(spec.original_name))
+            }
+        }
     }
     if suppress_shared_helpers && parallel_helpers_needed(features) {
         emit_raw_newline(&e)

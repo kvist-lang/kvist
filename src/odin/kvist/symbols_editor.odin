@@ -706,6 +706,7 @@ imported_symbols_source :: proc(path, source: string) -> (output: string, err: C
     }
     defer delete_borrowed_cst_top_form_slice(&forms)
     odin_root, have_odin_root := odin_root_path()
+    defer delete(odin_root)
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
     strings.write_string(&builder, "kind\tname\tline\tcolumn\tdetail\tsignature\tdoc\tfile\n")
