@@ -1,0 +1,27 @@
+(package main)
+(import belt "belt")
+(import fmt "core:fmt")
+(import os "core:os")
+(import edn "kvist:edn")
+(import plan "plan")
+
+(defn run [path: string] -> int
+  (let [[doc parse-error ok] (edn.try-read-file path)]
+    (when (not ok)
+      (let [message (edn.format-error parse-error) :defer]
+        (fmt.eprintf "%s: %s\n" path message)
+        (return 1)))
+    (let [[result problem row] (plan.dispatch doc)]
+      (when (!= problem "")
+        (if (> row 0)
+          (fmt.eprintf "%s: row %d: %s\n" path row problem)
+          (fmt.eprintf "%s: %s\n" path problem))
+        (return 1))
+      (edn.prn result)
+      0)))
+
+(defn main []
+  (when (!= (count os.args) 2)
+    (fmt.eprintln "Usage: dispatch manifest.edn")
+    (os.exit 2))
+  (os.exit (run os.args[1])))

@@ -1,0 +1,76 @@
+(package plan)
+(import data "kvist:data")
+(import belt "../belt")
+
+(defn- fits? [weight: int, remaining: int] -> bool
+  (<= weight remaining))
+
+(defn- parcel-id [p: belt.Parcel] -> Data (data.from-int (i64 p.id)))
+
+(defn- ids [items: []belt.Parcel] -> Data
+  (let [values (map parcel-id items)]
+    (data.vector-from-array values[:])))
+
+;; Keep scanning after a parcel fails to fit. A lighter parcel further
+;; around the belt can still use the space left in this van.
+(defn load!
+  "Mark physical slots occupied by the load. Pass a zeroed flag for every
+  slot and validated parcels in scan order. Return unused capacity."
+  [parcels: $C, capacity: int, loaded: []bool] -> int
+  (reduce (fn [remaining: int, p: belt.Parcel] -> int
+            (if (and p.ready (fits? p.kg remaining))
+              (do
+                (set! loaded[p.slot] true)
+                (if (= remaining p.kg) (reduced 0) (- remaining p.kg)))
+              remaining))
+    capacity parcels))
+
+(defn- schedule [doc: Data, conveyor: belt.Belt, capacity: int] -> Data
+  (let [loaded (make []bool (count conveyor)) :defer
+        space (load! conveyor capacity loaded)
+        picked (filter (fn [p: belt.Parcel] -> bool loaded[p.slot]) conveyor) :defer
+        left (filter (fn [p: belt.Parcel] -> bool
+                       (and p.ready (not loaded[p.slot])))
+               conveyor) :defer
+        start (if (empty? left) conveyor.start left[0].slot)
+        records (map-indexed (fn [i: int, item: Data] -> Data
+                               (if loaded[i] (data.assoc item :status :sent) item))
+                  (:parcels doc))
+        summary: Data {:loaded (ids picked[:]) :deferred (ids left[:]) :kg (- capacity space)}]
+    (-> doc
+        (data.assoc :cursor start)
+        (data.assoc :parcels records)
+        (data.assoc :last-load summary))))
+
+(defn- number [value: Data] -> int
+  (when (not (data.int? value)) (return -1))
+  (let [n (data.int value)]
+    (if (and (>= n 0) (<= n 1000000000)) (int n) -1)))
+
+(defn dispatch
+  "Load one van and return a new manifest. On failure the row is one-based,
+  or zero for a document error."
+  [doc: Data] -> [result: Data, error: string, row: int]
+  (when (not (data.map? doc)) (return 'nil "expected a manifest map" 0))
+  (let [capacity (number (:capacity doc))
+        cursor (number (:cursor doc))
+        parcels (:parcels doc)]
+    (when (<= capacity 0) (return 'nil "invalid :capacity" 0))
+    (when (not (data.vector? parcels)) (return 'nil ":parcels must be a vector" 0))
+    (when (or (< cursor 0) (and (> cursor 0) (>= cursor (count parcels))))
+      (return 'nil "invalid :cursor" 0))
+    (let [seen (make (map int bool) (count parcels)) :defer
+          slots (make []belt.Parcel (count parcels)) :defer]
+      (for [item i parcels]
+        (when (not (data.map? item)) (return 'nil "expected a parcel map" (+ i 1)))
+        (let [id (number (:id item))
+              kg (number (:kg item))
+              status (:status item)]
+          (when (<= id 0) (return 'nil "invalid :id" (+ i 1)))
+          (when seen[id] (return 'nil "duplicate :id" (+ i 1)))
+          (set! seen[id] true)
+          (when (or (<= kg 0) (> kg capacity)) (return 'nil "invalid :kg" (+ i 1)))
+          (when (not (or (= status :ready) (= status :hold) (= status :sent)))
+            (return 'nil "invalid :status" (+ i 1)))
+          (set! slots[i] (belt.Parcel i id kg (= status :ready)))))
+      (return (schedule doc (belt.Belt slots cursor) capacity) "" 0))))

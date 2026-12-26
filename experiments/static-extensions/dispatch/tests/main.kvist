@@ -1,0 +1,107 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import edn "kvist:edn")
+(import belt "../belt")
+(import plan "../plan")
+
+(t.deftest scan-order
+  (let [slots ([]belt.Parcel [(belt.Parcel 0 11 4 true)
+                              (belt.Parcel 1 12 7 false)
+                              (belt.Parcel 2 13 3 true)])
+        scan (belt.Belt slots 2)
+        seen (map .id scan) :defer]
+    (t.is (= 3 (count scan)))
+    (t.is (= slots[2] (nth scan 0)))
+    (t.is (= slots[0] (nth scan 1)))
+    (t.is (= slots[1] (nth scan 2)))
+    (t.is (= 3 (count seen)))
+    (t.is (= 13 seen[0]))
+    (t.is (= 11 seen[1]))
+    (t.is (= 12 seen[2]))))
+
+;; Compare both specializations against a direct physical-slot scan.
+(t.deftest scan-at-every-offset
+  (let [slots ([]belt.Parcel [(belt.Parcel 0 71 4 true)
+                              (belt.Parcel 1 72 1 false)
+                              (belt.Parcel 2 73 3 true)
+                              (belt.Parcel 3 74 5 true)
+                              (belt.Parcel 4 75 2 true)])]
+    (dotimes [start (count slots)]
+      (let [scan (belt.Belt slots start)
+            ordered (make []belt.Parcel (count slots)) :defer]
+        (dotimes [i (count slots)]
+          (set! ordered[i] slots[(% (+ start i) (count slots))]))
+        (dotimes [capacity 16]
+          (let [expected (zero [5]bool)
+                from-array (zero [5]bool)
+                from-belt (zero [5]bool)
+                available capacity]
+            (for [parcel ordered]
+              (when (and parcel.ready (<= parcel.kg available))
+                (set! expected[parcel.slot] true)
+                (mut! available -= parcel.kg)))
+            (t.is (= available (plan.load! ordered capacity from-array[:])))
+            (t.is (= available (plan.load! scan capacity from-belt[:])))
+            (t.is (= expected from-array))
+            (t.is (= expected from-belt))))))))
+
+(defn- trip [doc: Data] -> Data
+  (let [[next problem row] (plan.dispatch doc)]
+    (when (!= problem "") (panic problem))
+    next))
+
+(t.deftest successive-trips
+  (let [doc: Data {:capacity 9 :cursor 1 :route "E"
+                   :parcels [{:id 1 :kg 2 :status :ready :note "box"}
+                             {:id 2 :kg 7 :status :ready}
+                             {:id 3 :kg 4 :status :ready}
+                             {:id 4 :kg 1 :status :hold}]}
+        first (trip doc)
+        second (trip first)
+        third (trip second)]
+    (t.is (= {:loaded [2 1] :deferred [3] :kg 9} (:last-load first)))
+    (t.is (= 2 (data.int (:cursor first))))
+    (t.is (= {:loaded [3] :deferred [] :kg 4} (:last-load second)))
+    (t.is (= {:loaded [] :deferred [] :kg 0} (:last-load third)))
+    (t.is (= second (data.assoc third :last-load (:last-load second))))
+    (t.is (= :ready (:status (nth (:parcels doc) 0))) "the input stays unchanged")
+    (t.is (= :ready (:status (nth (:parcels first) 2))) "the first trip defers parcel 3")
+    (t.is (= {:id 1 :kg 2 :status :sent :note "box"} (nth (:parcels second) 0)))
+    (t.is (= :hold (:status (nth (:parcels third) 3))) "a hold survives each trip")
+    (t.is (= "E" (data.string (:route second))))))
+
+(defn- parsed-trip [] -> Data
+  (let [doc (edn.read "{:capacity 2 :cursor 0 :parcels [{:id 9 :kg 2 :status :ready :note \"wrap\"}]}")]
+    (trip doc)))
+
+(t.deftest independent-of-parsed-input
+  (let [result (parsed-trip)]
+    (t.is (= {:id 9 :kg 2 :status :sent :note "wrap"} (nth (:parcels result) 0)))
+    (t.is (= {:loaded [9] :deferred [] :kg 2} (:last-load result)))))
+
+(t.deftest empty-belt
+  (let [doc: Data {:capacity 1 :cursor 0 :parcels []}]
+    (t.is (= {:capacity 1 :cursor 0 :parcels [] :last-load {:loaded [] :deferred [] :kg 0}}
+             (trip doc)))))
+
+(defn- rejects? [doc: Data, message: string, at: int] -> bool
+  (let [[result issue row] (plan.dispatch doc)]
+    (and (data.nil? result) (= message issue) (= at row))))
+
+(t.deftest reject-invalid-manifests
+  (t.is (rejects? 2 "expected a manifest map" 0))
+  (t.is (rejects? {} "invalid :capacity" 0))
+  (t.is (rejects? {:capacity 1 :cursor 1 :parcels []} "invalid :cursor" 0))
+  (t.is (rejects? {:capacity 1 :cursor 0 :parcels [false]} "expected a parcel map" 1))
+  (let [doc: Data {:capacity 3 :cursor 0
+                   :parcels [{:id 1 :kg 1 :status :ready} {:id 2 :kg 1 :status :sent}]}]
+    (t.is (rejects? (data.assoc doc :capacity 1000000001) "invalid :capacity" 0))
+    (t.is (rejects? (data.assoc doc :parcels {}) ":parcels must be a vector" 0))
+    (t.is (rejects? (data.assoc doc :cursor 2) "invalid :cursor" 0))
+    (t.is (rejects? (data.assoc doc :cursor -1) "invalid :cursor" 0))
+    (t.is (rejects? (data.assoc-in doc [:parcels 1 :id] 1) "duplicate :id" 2))
+    (t.is (rejects? (data.assoc-in doc [:parcels 1 :id] 1.0) "invalid :id" 2))
+    (t.is (rejects? (data.assoc-in doc [:parcels 1 :kg] 4) "invalid :kg" 2))
+    (t.is (rejects? (data.assoc-in doc [:parcels 1 :kg] 0) "invalid :kg" 2))
+    (t.is (rejects? (data.assoc-in doc [:parcels 1 :status] :oops) "invalid :status" 2))))
