@@ -50,6 +50,19 @@ odin_root_path :: proc() -> (string, bool) {
     return strings.clone(strings.trim_space(string(stdout))), true
 }
 
+// Only root-relative paths need an Odin installation lookup. In
+// particular, asking for the signatures of compiler intrinsics must
+// not start an "odin root" process that cannot resolve their package.
+emitter_import_dir :: proc(e: ^Emitter, path: string) -> (string, bool) {
+    if !strings.has_prefix(path, "core:") && !strings.has_prefix(path, "vendor:") {
+        return odin_import_dir("", path)
+    }
+    root, ok := emitter_odin_root(e)
+    if !ok { return "", false }
+    defer if e.import_cache == nil { delete(root) }
+    return odin_import_dir(root, path)
+}
+
 odin_import_dir :: proc(root, import_path: string) -> (string, bool) {
     switch {
     case os.is_absolute_path(import_path):

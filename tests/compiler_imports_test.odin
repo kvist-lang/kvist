@@ -3347,3 +3347,19 @@ source_dependency_walk_stops_on_recursive_link :: proc(t: ^testing.T) {
     testing.expect_value(t, ok, false)
     testing.expect_value(t, strings.has_prefix(failure.message, "cyclic source dependency:"), true)
 }
+
+@(test)
+import_dir_without_installation_lookup :: proc(t: ^testing.T) {
+    cache: kvist.Emitter_Import_Cache
+    emitter := kvist.Emitter{import_cache = &cache}
+    _, intrinsic := kvist.emitter_import_dir(&emitter, "base:intrinsics")
+    testing.expect(t, !intrinsic)
+    here, err := os.get_absolute_path(".", context.allocator)
+    testing.expect(t, err == nil)
+    defer delete(here)
+    directory, found := kvist.emitter_import_dir(&emitter, here)
+    defer delete(directory)
+    testing.expect(t, found)
+    testing.expect_value(t, directory, here)
+    testing.expect(t, !cache.odin_root_known)
+}
