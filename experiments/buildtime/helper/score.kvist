@@ -1,0 +1,5 @@
+(package helper)
+
+(defn score [n: int] -> int
+  (let [scaled (* n 3)]
+    (+ scaled 7)))

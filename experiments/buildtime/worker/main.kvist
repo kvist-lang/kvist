@@ -1,0 +1,14 @@
+(package main)
+(import helper "../helper")
+(import os "core:os")
+(import fmt "core:fmt")
+(import strconv "core:strconv")
+
+(defn main []
+  (for [arg i os.args]
+    (when (> i 0)
+      (let [[value ok] (strconv.parse_int arg)]
+        (when (or (not ok) (!= arg (fmt.tprintf "%d" value)))
+          (fmt.eprintln "invalid int argument")
+          (os.exit 2))
+        (println (helper.score value))))))
