@@ -1047,9 +1047,9 @@ def test_implicit_core(compiler, work, app):
     check_context(6, "hit")
 
     for name in ("map", "filter", "remove", "keep", "keep-indexed", "not-any?", "not-every?", "reduce", "nth"):
-        assert "kvist:coll" in run(compiler, "doc", main, name).stdout
+        assert "kvist:core" in run(compiler, "doc", main, name).stdout
         assert "/coll/" in run(compiler, "xref", main, name).stdout
-    assert "kvist:coll" in run(compiler, "doc", trial / "qualified/main.kvist", "k.map").stdout
+    assert "kvist:core" in run(compiler, "doc", trial / "qualified/main.kvist", "k.map").stdout
 
     print("Implicit core, eager pipeline cleanup, type names, shadowing, Counted, eval and cache edits passed.")
 

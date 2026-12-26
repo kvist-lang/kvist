@@ -99,11 +99,11 @@ symbols_append_core_helper_alias_records :: proc(builder: ^strings.Builder, seen
         }
         // The delegated names below get their own bare records with
         // the underlying declarations and normal shadowing rules.
-        if strings.has_prefix(fields[4], "kvist:coll") {
+        bare_name := name[len("core."):]
+        if CORE_COLLECTIONS && contains_text(core_collection_names, bare_name) {
             delete(fields)
             continue
         }
-        bare_name := name[len("core."):]
         key := fmt.tprintf("kvist helper\t%s", bare_name)
         if seen[key] {
             delete(key)
@@ -174,9 +174,11 @@ symbols_append_source_package_records :: proc(builder: ^strings.Builder, seen: ^
         if package_kind != "" {
             kind_text = package_kind
         }
-        detail := import_path
+        // The detail names the public API. Keep the actual implementation
+        // file in the location column for xref and source navigation.
+        detail := "kvist:core" if core_exports_only else import_path
         if source_detail != "" {
-            detail = fmt.tprintf("%s;%s", import_path, source_detail)
+            detail = fmt.tprintf("%s;%s", detail, source_detail)
         }
         dot_name := fmt.tprintf("%s.%s", alias, name)
         // An empty alias exposes only the automatic core names.
@@ -855,6 +857,7 @@ editor_symbols_source :: proc(path, source: string) -> (output: string, err: Com
         // incomplete library installation should not hide local symbols.
         coll_err, coll_ok := symbols_append_resolved_source_import_records(
             &builder, &seen, path, "kvist:coll", "", "kvist package", result_allocator, core_collection_names,
+            core_exports_only = true,
         )
         if !coll_ok { compile_error_delete(&coll_err, result_allocator) }
     }
