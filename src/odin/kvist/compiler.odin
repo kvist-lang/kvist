@@ -248,6 +248,13 @@ load_path_program :: proc(
     profile: ^Compile_Profile = nil,
     expanded_out: ^[]CST_Top_Form = nil,
 ) -> (AST_Program, Compile_Error, bool) {
+    // A complete file program has its own expansion scope. Rebuilds must
+    // produce identical names for hashing without resetting the REPL's sequence.
+    counter := 0
+    previous_counter := program_gensym_counter
+    program_gensym_counter = &counter
+    defer program_gensym_counter = previous_counter
+
     expanded, _, err_expand, ok_expand := load_path_expanded_forms(path, profile)
     if !ok_expand {
         return AST_Program{}, err_expand, false

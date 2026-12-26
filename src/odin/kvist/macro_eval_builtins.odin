@@ -546,8 +546,7 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
             gensym_has_value = true
             prefix = value.string_value
         }
-        macro_gensym_counter += 1
-        gensym_text := strings.clone(fmt.tprintf("%s_%d", prefix, macro_gensym_counter))
+        gensym_text := strings.clone(fmt.tprintf("%s_%d", prefix, next_macro_gensym_id()))
         if gensym_has_value {
             macro_value_delete_backing(&gensym_value)
         }

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
 import "base:runtime"
 
 Macro_Expander :: struct {
@@ -101,7 +102,19 @@ Macro_Binding :: struct {
     value: Macro_Value,
 }
 
+// Interactive expansions can be combined later, even across threads.
 macro_gensym_counter: int
+
+@(thread_local)
+program_gensym_counter: ^int
+
+next_macro_gensym_id :: proc() -> int {
+    if program_gensym_counter != nil {
+        program_gensym_counter^ += 1
+        return program_gensym_counter^
+    }
+    return sync.atomic_add(&macro_gensym_counter, 1) + 1
+}
 
 @(thread_local)
 macro_eval_anchor_path: string
