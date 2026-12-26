@@ -4,7 +4,7 @@
 (import arr "kvist:arr")
 (import data "kvist:data")
 (import "../billing" :as billing)
-(import "ops" :refer [count nth reduce])
+(import "kvist:coll" :as coll :refer [count nth reduce])
 (import adapter "adapter")
 (import stream "stream")
 (import algorithms "algorithms")
@@ -16,7 +16,7 @@
         first-row (nth batch 0)
         last-row (report.final-item batch)]
     (t.is (= 2 (count batch)))
-    (t.is (not (algorithms.empty? batch)))
+    (t.is (not (coll.empty? batch)))
     (t.is (= 5 first-row.serial))
     (t.is (= 9 last-row.serial))))
 
@@ -33,7 +33,7 @@
     (t.is (= (data.nth xs 2) item))))
 
 (t.deftest counted-without-indexing
-  (t.is (algorithms.empty? (adapter.Feed 0)))
+  (t.is (coll.empty? (adapter.Feed 0)))
   (t.is (= 7 (count (adapter.Feed 7)))))
 
 (t.deftest native-array-access
@@ -51,8 +51,8 @@
 (t.deftest derived-count-if
   (let [rows ([]billing.Invoice [(billing.Invoice 2) (billing.Invoice 9)])
         batch (billing.Batch rows)]
-    (t.is (= 1 (algorithms.count-if recent? batch)))
-    (t.is (= 2 (algorithms.count-if positive? ([]int [1 -2 3]))))))
+    (t.is (= 1 (coll.count-if recent? batch)))
+    (t.is (= 2 (coll.count-if positive? ([]int [1 -2 3]))))))
 
 (defvar visits: int 0)
 (defn visit? [x: billing.Invoice] -> bool
@@ -63,22 +63,22 @@
 (t.deftest derived-transforms
   (let [rows ([]billing.Invoice [(billing.Invoice 5) (billing.Invoice 2) (billing.Invoice 9)])
         batch (billing.Batch rows)
-        numbers (algorithms.collect serial batch) :defer]
+        numbers (coll.collect serial batch) :defer]
     (set! visits 0)
-    (t.is (not (algorithms.every? visit? batch)))
+    (t.is (not (coll.every? visit? batch)))
     (t.is (= 2 visits))
     (t.is (= 3 (count numbers)))
     (t.is (= 9 numbers[2]))))
 
 (t.deftest reduce-only-source
-  (t.is (= 4 (algorithms.count-if positive? (adapter.Interval -2 5))))
-  (t.is (= 0 (algorithms.count-if positive? (adapter.Interval 3 3)))))
+  (t.is (= 4 (coll.count-if positive? (adapter.Interval -2 5))))
+  (t.is (= 0 (coll.count-if positive? (adapter.Interval 3 3)))))
 
 (t.deftest empty-batch
   (let [empty-batch (billing.Batch ([]billing.Invoice []))]
     (set! visits 0)
-    (t.is (algorithms.empty? empty-batch))
-    (t.is (algorithms.every? visit? empty-batch))
+    (t.is (coll.empty? empty-batch))
+    (t.is (coll.every? visit? empty-batch))
     (t.is (= 0 visits))))
 
 (defvar evaluations: int 0)
@@ -106,9 +106,9 @@
     (defer (mem.tracking-allocator-destroy (addr track)))
     (set! context.allocator (mem.tracking-allocator (addr track)))
     (let [row (report.final-item batch)
-          accepted (algorithms.every? recent? batch)
-          hits (algorithms.count-if positive? interval)
-          found (algorithms.some? (fn [x: int] -> bool (= x target)) xs)
+          accepted (coll.every? recent? batch)
+          hits (coll.count-if positive? interval)
+          found (coll.some? (fn [x: int] -> bool (= x target)) xs)
           subtotal (report.subtotal xs)
           direct (transduce (take 3) + 0 (stream.items xs))
           allocations track.total-allocation-count]
@@ -130,7 +130,7 @@
 (t.deftest stop-source-at-first-rejection
   (let [stats (zero stream.Stats)
         xs (stream.Stream 100 (addr stats))]
-    (t.is (not (algorithms.every? below-three? xs)))
+    (t.is (not (coll.every? below-three? xs)))
     (t.is (= 1 stats.opens))
     (t.is (= 3 stats.pulls))
     (t.is (= 1 stats.closes))))
@@ -138,21 +138,21 @@
 (t.deftest stop-source-at-first-match
   (let [stats (zero stream.Stats)
         xs (stream.Stream 100 (addr stats))]
-    (t.is (algorithms.some? positive? xs))
+    (t.is (coll.some? positive? xs))
     (t.is (= 1 stats.pulls))
     (t.is (= 1 stats.closes))))
 
 (t.deftest last-item-before-eof
   (let [stats (zero stream.Stats)
         xs (stream.Stream 3 (addr stats))]
-    (t.is (algorithms.some? third? xs))
+    (t.is (coll.some? third? xs))
     (t.is (= 3 stats.pulls))
     (t.is (= 1 stats.closes))))
 
 (t.deftest natural-exhaustion
   (let [stats (zero stream.Stats)
         xs (stream.Stream 2 (addr stats))]
-    (t.is (not (algorithms.some? third? xs)))
+    (t.is (not (coll.some? third? xs)))
     (t.is (= 3 stats.pulls))
     (t.is (= 1 stats.closes))))
 
@@ -179,8 +179,8 @@
   (let [stats (zero stream.Stats)
         xs (stream.Stream 0 (addr stats))]
     (t.is (= 42 (reduce add 42 xs)))
-    (t.is (algorithms.every? positive? xs))
-    (t.is (not (algorithms.some? positive? xs)))
+    (t.is (coll.every? positive? xs))
+    (t.is (not (coll.some? positive? xs)))
     (t.is (= 3 stats.opens))
     (t.is (= 3 stats.pulls))
     (t.is (= 3 stats.closes))))
@@ -190,19 +190,19 @@
 (t.deftest data-predicates
   (let [xs: Data [1 2 3 4]
         empty: Data 'nil]
-    (t.is (not (algorithms.every? small-data? xs)))
-    (t.is (algorithms.some? small-data? xs))
-    (t.is (algorithms.every? small-data? empty))
-    (t.is (not (algorithms.some? small-data? empty)))
-    (t.is (= 2 (algorithms.count-if small-data? xs)))))
+    (t.is (not (coll.every? small-data? xs)))
+    (t.is (coll.some? small-data? xs))
+    (t.is (coll.every? small-data? empty))
+    (t.is (not (coll.some? small-data? empty)))
+    (t.is (= 2 (coll.count-if small-data? xs)))))
 
 (t.deftest native-predicates
   (let [xs ([]int [1 2 3 4])
         pair ([2]int [1 2])
         buffer ([dynamic]int [3 4]) :defer]
-    (t.is (algorithms.every? positive? xs))
-    (t.is (not (algorithms.some? third? pair)))
-    (t.is (algorithms.some? third? buffer))
+    (t.is (coll.every? positive? xs))
+    (t.is (not (coll.some? third? pair)))
+    (t.is (coll.some? third? buffer))
     (t.is (= 10 (reduce add 0 xs)))
     (t.is (= 1 (reduce (fn [s: int, x: int] -> int (reduced x)) 0 xs)))))
 
@@ -243,7 +243,7 @@
 (t.deftest collect-a-stream
   (let [stats (zero stream.Stats)
         xs (stream.Stream 5 (addr stats))
-        ys (algorithms.collect twice xs) :defer]
+        ys (coll.collect twice xs) :defer]
     (t.is (= 5 (count ys)))
     (t.is (= 2 ys[0]))
     (t.is (= 10 ys[4]))
@@ -255,7 +255,7 @@
 (t.deftest collect-managed-stream
   (let [stats (zero stream.Stats)
         xs (stream.Stream 3 (addr stats))
-        ys (algorithms.collect as-data xs)]
+        ys (coll.collect as-data xs)]
     (t.is (= 3 (count ys)))
     (t.is (= (data.int (data.nth ys[2] 0)) 3))
     (t.is (= 4 stats.pulls))
@@ -321,18 +321,18 @@
         xs (stream.Stream 20 (addr stats))
         lo 2
         hi 5]
-    (t.is (algorithms.some? (fn [x: int] -> bool (= x lo)) xs))
+    (t.is (coll.some? (fn [x: int] -> bool (= x lo)) xs))
     (t.is (= 2 stats.pulls))
     (t.is (not (report.all? (fn [x: int] -> bool (< x hi)) xs)))
     (t.is (= 7 stats.pulls))
     (t.is (= 2 stats.closes))
-    (t.is (= 3 (algorithms.count-if (fn [x: int] -> bool (and (>= x lo) (< x hi))) xs)))
+    (t.is (= 3 (coll.count-if (fn [x: int] -> bool (and (>= x lo) (< x hi))) xs)))
     (t.is (= 3 stats.closes))))
 
 (t.deftest captured-mapper
   (let [offset 11
         xs (adapter.Interval 2 5)
-        ys (algorithms.collect (fn [x: int] -> int (+ x offset)) xs) :defer]
+        ys (coll.collect (fn [x: int] -> int (+ x offset)) xs) :defer]
     (t.is (= 3 (count ys)))
     (t.is (= 13 ys[0]))
     (t.is (= 15 ys[2]))))
@@ -395,8 +395,8 @@
 (t.deftest captured-data-predicates
   (let [xs: Data [1 2 3 4]
         limit: Data 3]
-    (t.is (algorithms.some? (fn [x: Data] -> bool (= x limit)) xs))
-    (t.is (= 2 (algorithms.count-if (fn [x: Data] -> bool (< (data.int x) (data.int limit))) xs)))))
+    (t.is (coll.some? (fn [x: Data] -> bool (= x limit)) xs))
+    (t.is (= 2 (coll.count-if (fn [x: Data] -> bool (< (data.int x) (data.int limit))) xs)))))
 
 (t.deftest filtered-stream-stops-at-quota
   (for [size (arr.range 0 9)]
@@ -423,9 +423,9 @@
   (let [stats (zero stream.Stats)
         xs (stream.Stream 100 (addr stats))
         threshold 3
-        [x ok] (algorithms.find (fn [n: int] -> bool (>= n threshold)) xs)
-        [missing present] (algorithms.find third? (adapter.Interval 4 9))
-        [zero-item zero-ok] (algorithms.find (fn [n: int] -> bool (= 0 n)) ([]int [0 1 2]))]
+        [x ok] (coll.find (fn [n: int] -> bool (>= n threshold)) xs)
+        [missing present] (coll.find third? (adapter.Interval 4 9))
+        [zero-item zero-ok] (coll.find (fn [n: int] -> bool (= 0 n)) ([]int [0 1 2]))]
     (t.is ok)
     (t.is (= 3 x))
     (t.is (= 3 stats.pulls))
@@ -437,9 +437,9 @@
 
 (t.deftest native-aggregates
   (let [xs ([7]int [4 2 4 3 1 2 4])
-        freq (algorithms.frequencies xs) :defer
-        unique (algorithms.distinct xs) :defer
-        groups (algorithms.group-by parity xs)
+        freq (coll.frequencies xs) :defer
+        unique (coll.distinct xs) :defer
+        groups (coll.group-by parity xs)
         even groups[0]
         odd groups[1]]
     (defer (for [_ bucket groups] (delete bucket)) (delete groups))
@@ -460,10 +460,10 @@
 (t.deftest aggregate-stream
   (let [stats (zero stream.Stats)
         xs (stream.Stream 100 (addr stats))
-        freq (algorithms.frequencies xs) :defer
-        unique (algorithms.distinct xs) :defer
+        freq (coll.frequencies xs) :defer
+        unique (coll.distinct xs) :defer
         divisor 3
-        groups (algorithms.group-by (fn [x: int] -> int (% x divisor)) xs)
+        groups (coll.group-by (fn [x: int] -> int (% x divisor)) xs)
         ones groups[1]]
     (defer (for [_ bucket groups] (delete bucket)) (delete groups))
     (t.is (= 1 freq[100]))
@@ -477,9 +477,9 @@
 
 (t.deftest group-by-field
   (let [rows ([]billing.Invoice [(billing.Invoice 7) (billing.Invoice 2) (billing.Invoice 7)])
-        groups (algorithms.group-by .serial (billing.Batch rows))
+        groups (coll.group-by .serial (billing.Batch rows))
         sevens groups[7]
-        empty (algorithms.group-by .serial (billing.Batch ([]billing.Invoice [])))]
+        empty (coll.group-by .serial (billing.Batch ([]billing.Invoice [])))]
     (defer (for [_ bucket groups] (delete bucket)) (delete groups) (delete empty))
     (t.is (= 2 (count sevens)))
     (t.is (= 7 sevens[1].serial))
@@ -488,8 +488,8 @@
 (t.deftest into-copies-seed
   (let [seed ([dynamic]int [40 41]) :defer
         xs (adapter.Interval 42 45)
-        ys (algorithms.into seed xs) :defer
-        zs (algorithms.into seed (adapter.Interval 1 1)) :defer]
+        ys (coll.into seed xs) :defer
+        zs (coll.into seed (adapter.Interval 1 1)) :defer]
     (t.is (= 5 (count ys)))
     (t.is (= 40 ys[0]))
     (t.is (= 44 ys[4]))
@@ -505,10 +505,10 @@
 (t.deftest structural-data-aggregates
   (let [xs: Data [[1] [2] [2] [1] [3]]
         target: Data [2]
-        [v ok] (algorithms.find (fn [x: Data] -> bool (= x target)) xs)
-        freq (algorithms.frequencies xs)
-        unique (algorithms.distinct xs)
-        groups (algorithms.group-by first-key xs)
+        [v ok] (coll.find (fn [x: Data] -> bool (= x target)) xs)
+        freq (coll.frequencies xs)
+        unique (coll.distinct xs)
+        groups (coll.group-by first-key xs)
         expected-counts: Data {[1] 2 [2] 2 [3] 1}
         expected-unique: Data [[1] [2] [3]]
         expected-groups: Data {1 [[1] [1]] 2 [[2] [2]] 3 [[3]]}]
@@ -525,10 +525,10 @@
         s: Data #{1}
         m: Data {:a 1}
         entries: Data [[:a 2] [:b 3]]
-        vector-result (algorithms.into v xs)
-        list-result (algorithms.into l xs)
-        set-result (algorithms.into s xs)
-        map-result (algorithms.into m entries)
+        vector-result (coll.into v xs)
+        list-result (coll.into l xs)
+        set-result (coll.into s xs)
+        map-result (coll.into m entries)
         want-vector: Data [1 2 3 2 4]
         want-list: Data '(4 2 3 2 1)
         want-set: Data #{1 2 3 4}
@@ -549,8 +549,8 @@
 (t.deftest find-distinguishes-nil-from-missing
   (let [items: Data [nil 1]
         empty: Data []
-        [v ok] (algorithms.find data.nil? items)
-        [missing present] (algorithms.find data.nil? empty)]
+        [v ok] (coll.find data.nil? items)
+        [missing present] (coll.find data.nil? empty)]
     (t.is ok)
     (t.is (data.nil? v))
     (t.is (not present))
@@ -559,7 +559,7 @@
 (t.deftest derived-receiver-evaluated-once
   (let [stats (zero stream.Stats)]
     (set! evaluations 0)
-    (let [counts (algorithms.frequencies (new-stream (addr stats))) :defer]
+    (let [counts (coll.frequencies (new-stream (addr stats))) :defer]
       (t.is (= 1 evaluations))
       (t.is (= 1 counts[50]))
       (t.is (= 51 stats.pulls))
@@ -572,13 +572,13 @@
 (t.deftest reduction-only-mapping
   (let [xs (adapter.Interval 2 6)
         threshold 3
-        ys (algorithms.map (fn [x: int] -> bool (> x threshold)) xs) :defer
-        zs (algorithms.filter (fn [x: int] -> bool (> x threshold)) xs) :defer
-        numbered (algorithms.map-indexed label xs) :defer
+        ys (coll.map (fn [x: int] -> bool (> x threshold)) xs) :defer
+        zs (coll.filter (fn [x: int] -> bool (> x threshold)) xs) :defer
+        numbered (coll.map-indexed label xs) :defer
         rows ([]billing.Invoice [(billing.Invoice 2) (billing.Invoice 9)])
         batch (billing.Batch rows)
-        labels (algorithms.map-indexed label batch) :defer
-        serials (algorithms.map .serial batch) :defer]
+        labels (coll.map-indexed label batch) :defer
+        serials (coll.map .serial batch) :defer]
     (t.is (not ys[1]))
     (t.is ys[2])
     (t.is (= 2 (count zs)))
@@ -592,9 +592,9 @@
 
 (t.deftest eager-data-overloads
   (let [xs: Data [1 3 2]
-        mapped (algorithms.map wrap-item xs)
-        filtered (algorithms.filter small-data? xs)
-        indexed (algorithms.map-indexed indexed-item xs)
+        mapped (coll.map wrap-item xs)
+        filtered (coll.filter small-data? xs)
+        indexed (coll.map-indexed indexed-item xs)
         want-map: Data [[1] [3] [2]]
         want-filter: Data [1 2]
         want-indexed: Data [[0 1] [1 3] [2 2]]]
@@ -604,8 +604,8 @@
 
 (defn keep-row? [x: Data] -> bool (> (data.int (data.nth x 0)) 1))
 (defn filter-rows [] -> [dynamic]Data
-  (let [rows (algorithms.map as-data (adapter.Interval 1 3))]
-    (algorithms.filter keep-row? rows)))
+  (let [rows (coll.map as-data (adapter.Interval 1 3))]
+    (coll.filter keep-row? rows)))
 
 (t.deftest managed-native-filter
   (let [selected (filter-rows)
@@ -617,7 +617,7 @@
   (let [a: Data [1]
         b: Data [2 3]
         rows ([]Data [a b])]
-    (algorithms.filter keep-row? rows)))
+    (coll.filter keep-row? rows)))
 
 (t.deftest filter-retains-borrowed-data
   (let [expected: Data [2 3]
@@ -629,11 +629,11 @@
   (let [fixed ([2]int [7 5])
         buffer ([dynamic]int [3]) :defer
         rows ([]billing.Invoice [(billing.Invoice 41)])
-        invoice (algorithms.first-item (billing.Batch rows))
+        invoice (coll.first-item (billing.Batch rows))
         values: Data [[1] [2]]
-        first-value (algorithms.first-item values)
+        first-value (coll.first-item values)
         expected: Data [1]]
-    (t.is (= 7 (algorithms.first-item fixed)))
-    (t.is (= 3 (algorithms.first-item buffer)))
+    (t.is (= 7 (coll.first-item fixed)))
+    (t.is (= 3 (coll.first-item buffer)))
     (t.is (= 41 invoice.serial))
     (t.is (= expected first-value))))

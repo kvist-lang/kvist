@@ -1,7 +1,7 @@
 (package bridge)
-(import ops "../../access/ops")
+(import ops "kvist:coll")
 (import window "../window")
-(import "../../protocols" :refer [extend-type])
+(import "kvist:protocols" :refer [extend-type])
 
 (extend-type window.Window
   ops.Counted (count window.size)

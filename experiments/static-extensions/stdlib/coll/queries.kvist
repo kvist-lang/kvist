@@ -1,4 +1,0 @@
-(package coll)
-
-(defn empty? [xs: (Counted $C)] -> bool
-  (= 0 (count xs)))

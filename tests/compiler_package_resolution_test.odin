@@ -9,6 +9,25 @@ import "core:testing"
 import kvist "../src/odin/kvist"
 
 @(test)
+compile_experimental_collection_imports :: proc(t: ^testing.T) {
+    for name in ([]string{"coll", "protocols"}) {
+        source := fmt.tprintf(`(package main)
+(import lib "kvist:%s")
+(defn main [] (println 1))`, name)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer delete(err.message)
+        when kvist.EXPERIMENTAL_EXTENSIONS {
+            testing.expect_value(t, ok, true)
+            testing.expect_value(t, err.message, "")
+        } else {
+            testing.expect_value(t, ok, false)
+            testing.expect_value(t, strings.contains(err.message, "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true"), true)
+        }
+    }
+}
+
+@(test)
 compile_leaves_unimported_shipped_package_calls_unresolved :: proc(t: ^testing.T) {
     source := `(package main)
 

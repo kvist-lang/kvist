@@ -638,7 +638,7 @@ def test_selection_cache(compiler, app):
 def test_access(compiler, work, app):
     root = app / "access"
     main = root / "main.kvist"
-    ops = root / "ops/ops.kvist"
+    ops = work / "library/coll/coll.kvist"
     adapter = root / "adapter/adapter.kvist"
     source, library, registrations = main.read_text(), ops.read_text(), adapter.read_text()
     generated = work / "access.odin"
@@ -657,7 +657,7 @@ def test_access(compiler, work, app):
         for ty in [r"\w+\.billing__Invoice", "int", r"kvp_shared\.Data"]:
             assert re.search(r"report__final_item__kvist_mapping_\d+ :: proc\(.*\) -> " + ty + r" \{", output)
         assert "adapter__nth_batch(xs, (" in output and "adapter__count_batch(xs)" in output
-        assert "ops__nth(fixed, 1)" in output and "ops__count(fixed)" in output
+        assert "coll__nth(fixed, 1)" in output and "coll__count(fixed)" in output
         assert "(&[1][3]int" not in output
         assert "adapter__reduce_interval__kvist_capture_" in output and "adapter__reduce_batch__kvist_capture_" in output
         assert "experimental_" not in output
@@ -667,7 +667,7 @@ def test_access(compiler, work, app):
         stream_fold = re.search(r"stream__reduce_stream__kvist_capture_\d+_\d+ :: proc\(.*?\n\}", output, re.S)
         assert stream_fold and "stream__pull(" in stream_fold[0] and "stream__close(" in stream_fold[0]
         assert "stream__reduce_stream__kvist_capture_" in output
-        assert "ops__nth(" not in stream_fold[0] and "ops__count(" not in stream_fold[0]
+        assert "coll__nth(" not in stream_fold[0] and "coll__count(" not in stream_fold[0]
         loop = re.search(r"transform_stream :: proc\(.*?\n\}", output, re.S)[0]
         for token in ("stream__items(", "stream__pull(", "stream__close(", "for {", "make("):
             assert loop.count(token) == 1, loop
@@ -685,7 +685,7 @@ def test_access(compiler, work, app):
         reject("expected Counted receiver, got Batch", "main.kvist")
         main.write_text("""(package tests)
 (import t "kvist:test")
-(import ops "ops")
+(import ops "kvist:coll")
 (import billing "../billing")
 (import adapter "adapter")
 (defn first-row [xs: (ops.Access $C $T)] -> T (ops.nth xs 0))
@@ -748,7 +748,7 @@ def test_access(compiler, work, app):
             original = path.read_text()
             assert before in original
             path.write_text(original.replace(before, after, 1))
-            reject(message, str(path.relative_to(root)))
+            reject(message, "coll/coll.kvist" if path == ops else str(path.relative_to(root)))
             path.write_text(original)
         # A transitive import must not enable a registration block.
         via = root / "bridge"
@@ -757,7 +757,7 @@ def test_access(compiler, work, app):
         main.write_text("""(package tests)
 (import t "kvist:test")
 (import billing "../billing")
-(import "ops" :refer [count])
+(import "kvist:coll" :refer [count])
 (import bridge "bridge")
 (t.deftest no-adapter (t.is (= 0 (count (billing.Batch ([]billing.Invoice []))))))
 """)
@@ -773,7 +773,7 @@ def test_access(compiler, work, app):
 (experimental-extend-protocol ops.Bounded Feed [bound feed-bound])
 """)
         main.write_text("""(package main)
-(import ops "ops")
+(import ops "kvist:coll")
 (import adapter "adapter")
 (defn main []
   (println (ops.inside? (adapter.Feed 7)) (ops.bound 1 (adapter.Feed 8) 8)))
@@ -793,16 +793,7 @@ def test_access(compiler, work, app):
 
 
 def test_stdlib(compiler, work, app):
-    # Stage the existing protocol library under kvist: imports without
-    # installing experimental declarations for the default compiler.
-    root = work / "stdlib"
     trial = app / "stdlib"
-    shutil.copytree(ROOT / "src/kvist", root)
-    shutil.copytree(app / "protocols", root / "protocols")
-    shutil.copytree(trial / "coll", root / "coll")
-    operations = (app / "access/ops/ops.kvist").read_text()
-    (root / "coll/coll.kvist").write_text(operations.replace("(package ops)", "(package coll)", 1))
-    env = dict(os.environ, KVIST_ROOT=str(root))
     main = trial / "main.kvist"
     basic = trial / "basic/basic.kvist"
     combined = trial / "combined/combined.kvist"
@@ -811,7 +802,7 @@ def test_stdlib(compiler, work, app):
 
     def check():
         run(compiler, "test", main, "--track-memory", "--ownership-audit",
-            "--generated", generated, env=env)
+            "--generated", generated)
         code = generated.read_text()
         code += "".join(src.read_text() for src in (work / "stdlib.odin.packages").glob("*/package.odin"))
         # The first import can name the window package either window or w.
@@ -825,7 +816,7 @@ def test_stdlib(compiler, work, app):
             check()
         # Removing a promise must invalidate callers even when all operations remain.
         main.write_text(client.replace('(import combined "combined")', ''))
-        run(compiler, "test", main, env=env, failure="expected Access receiver, got Window")
+        run(compiler, "test", main, failure="expected Access receiver, got Window")
         # Two unrelated functions can have identical names and signatures.
         basic.write_text(small.replace("count window.size", "count size") +
                          "\n(defn size [xs: window.Window] -> int (window.size xs))\n")
@@ -835,7 +826,7 @@ def test_stdlib(compiler, work, app):
         for source in (client, reverse_imports(client)):
             main.write_text(source)
             failure = "conflicting implementations of count for Window"
-            result = run(compiler, "test", main, env=env, failure=failure)
+            result = run(compiler, "test", main, failure=failure)
             errors.append(result.stderr.split(failure, 1)[1].splitlines()[0])
         assert errors[0] == errors[1] and "basic.kvist:" in errors[0] and "combined.kvist:" in errors[0]
     finally:
@@ -843,18 +834,18 @@ def test_stdlib(compiler, work, app):
         basic.write_text(small)
         combined.write_text(large)
     check()
-    print("Staged standard library, shared methods, independent promises and import order passed.")
+    print("Standard library, shared methods, independent promises and import order passed.")
 
 
-def test_derived(compiler, app):
+def test_derived(compiler, work, app):
     root = app / "access"
     main = root / "main.kvist"
-    algorithms = root / "algorithms/algorithms.kvist"
+    algorithms = work / "library/coll/algorithms.kvist"
     adapter = root / "adapter/adapter.kvist"
     client, library, registration = main.read_text(), algorithms.read_text(), adapter.read_text()
     program = """(package tests)
 (import t "kvist:test")
-(import "algorithms" :refer [find frequencies group-by distinct into])
+(import "kvist:coll" :refer [find frequencies group-by distinct into])
 (import ad "adapter")
 (defn key-int [x: int] -> int (% x 2))
 (defn key-string [x: string] -> string x)
@@ -892,14 +883,14 @@ def test_derived(compiler, app):
         adapter.write_text(registration)
         run(compiler, "test", main, "--track-memory", "--ownership-audit")
         for old, new, expected in [
-            ("(ops.Reducible $C $T)", "(ops.Reducible $C $C)", "distinct receiver and item"),
-            ("(ops.Reducible $C $T)", "(ops.Counted $C $T)", "protocol Counted has no item type"),
+            ("(Reducible $C $T)", "(Reducible $C $C)", "distinct receiver and item"),
+            ("(Reducible $C $T)", "(Counted $C $T)", "protocol Counted has no item type"),
             ("(overload into-array data.into)", "(overload into-array data.distinct)", "equal arity"),
         ]:
             assert old in library
             algorithms.write_text(library.replace(old, new, 1))
             p = run(compiler, "test", main, failure=expected)
-            assert "algorithms/algorithms.kvist:" in p.stderr, p.stderr
+            assert "coll/algorithms.kvist:" in p.stderr, p.stderr
         algorithms.write_text(library.replace("native-frequencies data.frequencies",
                                              "data.frequencies native-frequencies"))
         main.write_text(client)
@@ -911,7 +902,12 @@ def test_derived(compiler, app):
         algorithms.write_text(library)
         adapter.write_text(registration)
     results = run(compiler, "run", root / "measure/main.kvist").stdout.splitlines()
-    assert [int(line.split()[1]) for line in results] == [1024] * 4 + [4] * 4, results
+    assert [int(line.split()[1]) for line in results[:8]] == [1024] * 4 + [4] * 4, results
+    eager = {name: (int(n), int(allocations), int(size))
+             for name, n, allocations, size in (line.split() for line in results[8:])}
+    for op, expected in (("map", 1024), ("filter", 512), ("map-indexed", 1024)):
+        measured = eager["coll." + op]
+        assert measured == eager["arr." + op] and measured[:2] == (expected, 1), eager
     print("Derived operations, selectors, typed empty inputs and explicit protocol checks passed.")
     print("Operation, result size, allocations and requested bytes", *results, sep="\n")
 
@@ -934,7 +930,7 @@ def test_protocol_surface(compiler, work, app):
 """
     implementation = """(package model)
 (import lib "../lib")
-(import "../../protocols" :refer [extend-type])
+(import "kvist:protocols" :refer [extend-type])
 (defstruct Row [n: int])
 (defstruct Batch [rows: []Row])
 (extend-type Batch
@@ -998,13 +994,13 @@ def test_protocol_surface(compiler, work, app):
     (root / "bridge").mkdir()
     (root / "bridge/bridge.kvist").write_text("""(package bridge)
 (import domain "../model")
-(import ops "../../access/ops")
+(import ops "kvist:coll")
 (ops.reducible-from domain.items)
 """)
     main.write_text("""(package main)
 (import bridge "bridge")
 (import model "model")
-(import "../access/algorithms" :refer [map])
+(import "kvist:coll" :refer [map])
 (defn main []
   (let [b (model.Batch ([]model.Row [(model.Row 11) (model.Row 20)]))
         values (map .n b) :defer]
@@ -1091,11 +1087,12 @@ def test_reduction(compiler, app):
     source = """(package main)
 (import stream "stream")
 (import algorithms "algorithms")
+(import coll "kvist:coll")
 (defn small? [v: int] -> bool (< v 3))
 (defn main []
   (let [stats (zero stream.Stats)
         xs (stream.Stream 5 (addr stats))
-        ok (algorithms.every? small? xs)]
+        ok (coll.every? small? xs)]
     (println ok stats.pulls stats.closes)))
 """
 
@@ -1149,7 +1146,7 @@ def test_reduction(compiler, app):
   :next pull :dispose close
   (open (Stream 1 source.stats)))
 """
-        main.write_text(source.replace("(algorithms.every? small? xs)", "(algorithms.sum-first 3 xs)"))
+        main.write_text(source.replace("(coll.every? small? xs)", "(algorithms.sum-first 3 xs)"))
         stream.write_text(alternate)
         compare_cache("6 3 1")
         stream.write_text(alternate.replace(":source items", ":source short"))
@@ -1223,11 +1220,11 @@ def test_repl(compiler, main, adapter):
         call = "(search.contains-entity? ([]model.User [(model.User 1)]) (model.User 2))"
         access = main.parent / "access/adapter/adapter.kvist"
         before = access.read_text()
-        evaluate("derived-find", "(let [[x ok] (accessalg.find keep? (access.Interval 0 6))] x)", "2")
+        evaluate("derived-find", "(let [[x ok] (accessops.find keep? (access.Interval 0 6))] x)", "2")
         evaluate("derived-count", "(accessreport.unique-count (access.Interval 1 8))", "7")
         evaluate("derived-data", "(let [xs: Data [[1] [2] [1]]] (accessreport.unique-count xs))", "2")
-        evaluate("reduce-only", "(accessalg.some? keep? (access.Interval 0 4))", "true")
-        evaluate("nested-capture", "(let [target 3] (accessalg.some? "
+        evaluate("reduce-only", "(accessops.some? keep? (access.Interval 0 4))", "true")
+        evaluate("nested-capture", "(let [target 3] (accessops.some? "
                  "(fn [x: int] -> bool (= x target)) (access.Interval 1 5)))", "true")
         evaluate("forwarded-capture", "(let [limit 3] (accessreport.all? "
                  "(fn [x: int] -> bool (< x limit)) (access.Interval 1 5)))", "false")
@@ -1348,7 +1345,9 @@ def compare(compiler, work, app):
 
 
 def verify(work):
-    os.environ.update(KVIST_ROOT=str(ROOT / "src/kvist"), KVIST_CACHE_DIR=str(work / "cache"),
+    # Negative tests edit the copied declarations, never the checkout.
+    shutil.copytree(ROOT / "src/kvist", work / "library")
+    os.environ.update(KVIST_ROOT=str(work / "library"), KVIST_CACHE_DIR=str(work / "cache"),
                       TMPDIR=str(work) + os.sep)
     os.environ.pop("KVIST_NO_COMPILE_CACHE", None)
     compiler = work / "kvist"
@@ -1361,7 +1360,7 @@ def verify(work):
     test_access(compiler, work, app)
     test_stdlib(compiler, work, app)
     test_reduction(compiler, app)
-    test_derived(compiler, app)
+    test_derived(compiler, work, app)
     test_protocol_surface(compiler, work, app)
     test_window(compiler, work, app)
     test_packages(compiler, work, app)
@@ -1379,10 +1378,9 @@ def verify(work):
     main = app / "main.kvist"
     # Load identity transitively before its direct import in the REPL.
     main.write_text("""(package main)
-(import "access/ops" :as accessops :refer [count nth])
+(import "kvist:coll" :as accessops :refer [count nth])
 (import access "access/adapter")
 (import accessreport "access/report")
-(import accessalg "access/algorithms")
 (import accessstream "access/stream")
 (import search "search")
 (import identity "identity")

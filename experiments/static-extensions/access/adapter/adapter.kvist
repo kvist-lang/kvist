@@ -1,8 +1,8 @@
 (package adapter)
-(import ops "../ops")
+(import ops "kvist:coll")
 (import arr "kvist:arr")
 (import domain "../../billing")
-(import "../../protocols" :refer [extend-type])
+(import "kvist:protocols" :refer [extend-type])
 
 (defn count-batch [batch: domain.Batch] -> int
   (count batch.invoices))

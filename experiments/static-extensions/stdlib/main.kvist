@@ -2,7 +2,7 @@
 (import t "kvist:test")
 (import arr "kvist:arr")
 (import data "kvist:data")
-(import "kvist:coll" :as coll :refer [count nth reduce])
+(import "kvist:coll" :as coll :refer [count nth reduce map map-indexed filter into every? some? find distinct frequencies group-by])
 (import window "../rolling/window")
 (import basic "basic")
 (import combined "combined")
@@ -35,3 +35,63 @@
     (t.is (= 2 (head xs)))
     (t.is (= 4 (final-item xs)))
     (t.is (= 9 (reduce + 0 xs)))))
+
+(defn twice-int [x: int] -> int (* x 2))
+(defn wrap [x: Data] -> Data [x])
+(def project (overload twice-int wrap))
+(defn odd? [x: int] -> bool (= 1 (% x 2)))
+(defn odd-node? [x: Data] -> bool (= 1 (% (data.int x) 2)))
+(def keep-item? (overload odd? odd-node?))
+(defn number [i: int, x: int] -> int (+ (* i 10) x))
+(defn parity [x: int] -> int (% x 2))
+
+(t.deftest eager-native
+  (let [fixed ([4]int [1 2 3 4])
+        xs: []int fixed[:]
+        buffer ([dynamic]int [1 2 3 4]) :defer
+        mapped (map project fixed) :defer
+        expected (arr.map twice-int xs) :defer
+        odds (filter keep-item? buffer) :defer
+        reference (arr.filter odd? xs) :defer
+        numbered (map-indexed number xs) :defer]
+    (t.is (= (count mapped) (count expected)))
+    (for [x i mapped] (t.is (= x expected[i])))
+    (t.is (= (count odds) (count reference)))
+    (for [x i odds] (t.is (= x reference[i])))
+    (t.is (= 34 numbered[3]))))
+
+(t.deftest eager-data
+  (let [values: Data [1 2 3 4]
+        mapped (map project values)
+        filtered (filter keep-item? values)
+        expected (data.map wrap values)
+        odds (data.filter odd-node? values)]
+    (t.is (= expected mapped))
+    (t.is (= odds filtered))))
+
+(t.deftest eager-and-fused-window
+  (let [storage (zero [4]int)
+        xs (window.create storage[:])]
+    (for [x ([]int [9 1 2 3 4])] (window.push! (addr xs) x))
+    (let [limit 2
+          all (map project xs) :defer
+          kept (filter (fn [x: int] -> bool (> x limit)) xs) :defer
+          top (into [dynamic]int (comp (filter odd?) (map twice-int) (take 1)) xs) :defer
+          [hit found] (find odd? xs)
+          unique (distinct xs) :defer
+          counts (frequencies xs) :defer
+          groups (group-by parity xs)
+          evens groups[0]]
+      (defer (for [_ bucket groups] (delete bucket)) (delete groups))
+      (t.is (= 8 all[3]))
+      (t.is (= 2 (count kept)))
+      (t.is (= 3 kept[0]))
+      (t.is (= 1 (count top)))
+      (t.is (= 2 top[0]))
+      (t.is found)
+      (t.is (= 1 hit))
+      (t.is (some? odd? xs))
+      (t.is (not (every? odd? xs)))
+      (t.is (= 4 (count unique)))
+      (t.is (= 1 counts[2]))
+      (t.is (= 4 evens[1])))))
