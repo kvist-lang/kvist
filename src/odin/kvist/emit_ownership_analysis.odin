@@ -8,6 +8,7 @@ import "core:time"
 
 owned_warning_subject :: proc(form: CST_Form) -> string {
     if head, ok := form_head_symbol_text(form); ok {
+        if head == "__kvist_slice" { return "slice expression" }
         return display_head_name(head)
     }
     #partial switch form.kind {
@@ -685,6 +686,19 @@ form_transfers_owned_args :: proc(form: CST_Form) -> bool {
     return false
 }
 
+// The reader preserves omitted bounds in attached syntax. Only a full
+// view can carry the original allocation's deletion duty to the caller.
+native_slice_is_complete :: proc(form: CST_Form) -> bool {
+    if is_symbol(form.items[0], "__kvist_slice") {
+        if len(form.items) != 4 || !form_is_omitted_slice_bound(form.items[3]) { return false }
+        if form_is_omitted_slice_bound(form.items[2]) { return true }
+    } else {
+        if len(form.items) == 2 { return true }
+        if len(form.items) != 3 { return false }
+    }
+    return form.items[2].kind == .Number && form.items[2].text == "0"
+}
+
 // Follow only values carried by a result, rather than treating every nested
 // argument as escaping. Bound procedure recursion, including wrapper cycles.
 native_result_carries_name :: proc(e: ^Emitter, form: CST_Form, name: string, depth := 0) -> bool {
@@ -697,12 +711,8 @@ native_result_carries_name :: proc(e: ^Emitter, form: CST_Form, name: string, de
     head, known := form_head_symbol_text(form)
     if !known { return false }
     switch head {
-    case "slice", "odin-slice":
-        // A complete view preserves the allocation's base address. A view
-        // starting inside the allocation cannot inherit its deletion duty.
-        return (len(form.items) == 2 ||
-                (len(form.items) == 3 && form.items[2].kind == .Number && form.items[2].text == "0")) &&
-            native_result_carries_name(e, form.items[1], name, depth+1)
+    case "slice", "odin-slice", "__kvist_slice":
+        return native_slice_is_complete(form) && native_result_carries_name(e, form.items[1], name, depth+1)
     case "return", "do", "block":
         return len(form.items) > 1 && native_result_carries_name(e, form.items[len(form.items)-1], name, depth+1)
     case "if":

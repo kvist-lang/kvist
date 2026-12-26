@@ -241,10 +241,17 @@ load_path_expanded_forms :: proc(
     return expanded, macros, Compile_Error{}, true
 }
 
-load_path_program :: proc(path: string, profile: ^Compile_Profile = nil) -> (AST_Program, Compile_Error, bool) {
+load_path_program :: proc(
+    path: string,
+    profile: ^Compile_Profile = nil,
+    expanded_out: ^[]CST_Top_Form = nil,
+) -> (AST_Program, Compile_Error, bool) {
     expanded, _, err_expand, ok_expand := load_path_expanded_forms(path, profile)
     if !ok_expand {
         return AST_Program{}, err_expand, false
+    }
+    if expanded_out != nil {
+        expanded_out^ = expanded[:]
     }
     parse_start: time.Tick
     if profile != nil {
@@ -795,7 +802,8 @@ compile_path_with_package_artifacts :: proc(
     defer macro_file_reads = previous_reads
     defer context.allocator = old_allocator
 
-    program, err_program, ok_program := load_path_program(path, profile)
+    expanded: []CST_Top_Form
+    program, err_program, ok_program := load_path_program(path, profile, &expanded)
     if !ok_program {
         return result, clone_compile_error(err_program, result_allocator), false
     }
@@ -816,6 +824,7 @@ compile_path_with_package_artifacts :: proc(
         profile,
         cache_dir,
         reads[:],
+        expanded,
     )
     if !ok_emit {
         return result, clone_compile_error(err_emit, result_allocator), false

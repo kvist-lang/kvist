@@ -19,7 +19,7 @@ IR_Package_Group :: struct {
     cache_hit:   bool,
 }
 
-PACKAGE_ARTIFACT_CACHE_VERSION :: 7
+PACKAGE_ARTIFACT_CACHE_VERSION :: 8
 
 Cached_IR_Package_Group :: struct {
     version: int,
@@ -52,13 +52,14 @@ package_artifact_hash_text :: proc(hash: u64, text: string) -> u64 {
 }
 
 package_artifact_hash_cst :: proc(hash: u64, form: CST_Form) -> u64 {
-    next := package_artifact_hash_text(hash, fmt.tprintf("%d", form.kind))
+    // Keep the tree shape distinct without allocating a string for each node.
+    next := package_artifact_hash_update(hash, []byte{byte(form.kind)})
     next = package_artifact_hash_text(next, form.text)
     next = package_artifact_hash_text(next, form.source_text)
     for item in form.items {
         next = package_artifact_hash_cst(next, item)
     }
-    return next
+    return package_artifact_hash_update(next, []byte{0xff})
 }
 
 package_artifact_hash_param :: proc(hash: u64, param: Param) -> u64 {
@@ -211,7 +212,10 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
     return hash
 }
 
-package_group_source_hash :: proc(group: IR_Package_Group) -> (hash: u64, ok: bool) {
+package_group_source_hash :: proc(
+    group: IR_Package_Group,
+    expansions: map[string]u64 = nil,
+) -> (hash: u64, ok: bool) {
     hash = 14695981039346656037
     // A source package may be instantiated under more than one nested alias
     // prefix in the same program. File contents alone do not identify that
@@ -233,6 +237,9 @@ package_group_source_hash :: proc(group: IR_Package_Group) -> (hash: u64, ok: bo
             return 0, false
         }
         hash = package_artifact_hash_text(hash, decl.source_path)
+        if expansion, found := expansions[decl.source_path]; found {
+            hash = package_artifact_hash_text(hash, fmt.tprintf("%016x", expansion))
+        }
         hash = package_artifact_hash_update(hash, bytes)
         delete(bytes)
     }
@@ -839,6 +846,7 @@ emit_ir_program_with_package_artifacts :: proc(
     profile: ^Compile_Profile = nil,
     cache_dir := "",
     macro_files: []Macro_File_Dependency = nil,
+    expanded: []CST_Top_Form = nil,
 ) -> (result: Package_Emit_Result, err: Compile_Error, ok: bool) {
     err_prepare, ok_prepare := prepare_ir_decls_for_emission(program.decls[:], profile)
     if !ok_prepare {
@@ -915,8 +923,20 @@ emit_ir_program_with_package_artifacts :: proc(
         delete(shared_features.thread_detaches)
         delete(shared_features.data_literals)
     }
+    // Macro-only packages disappear before Odin dependencies are collected.
+    // Hash the expansion at the use site so edits invalidate the affected
+    // package even when its own file and exported signatures are unchanged.
+    expansions: map[string]u64
+    defer delete(expansions)
+    if cache_dir != "" {
+        for top in expanded {
+            hash, found := expansions[top.source_path]
+            if !found do hash = 14695981039346656037
+            expansions[top.source_path] = package_artifact_hash_cst(hash, top.form)
+        }
+    }
     for &group, idx in groups {
-        source_hash, hash_ok := package_group_source_hash(group)
+        source_hash, hash_ok := package_group_source_hash(group, expansions)
         // Imported macros can change procedure bodies without changing the
         // declared interface. Conservatively cover the entire expansion.
         for file in macro_files {

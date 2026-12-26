@@ -34,6 +34,12 @@ let_return_error :: proc(e: ^Emitter, bindings: []Binding, body: []CST_Form) -> 
     if len(body) == 0 {
         return {}, false
     }
+    if local_slice_result(e, bindings, body) == .Partial {
+        return Compile_Error{
+            message = "cannot return a partial slice of a local allocation that will be released. Return the owner or an owned copy",
+            span = body[0].span,
+        }, true
+    }
     returned_name, ok_name := returned_binding_name(body[len(body)-1])
     if !ok_name {
         return {}, false
