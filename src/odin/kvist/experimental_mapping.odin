@@ -158,7 +158,10 @@ mapping_receiver_temporary :: proc(e: ^Emitter, form: CST_Form, index: int) -> b
     if !is_array || !form_is_owned_result(form, e) { return false }
     // Ownership of the output buffer alone does not prove independence
     // of its elements, e.g. strings borrowed from a temporary Data array.
-    return !type_text_has_managed_lifecycle(e, elem) || type_text_is_plain_value(e, out)
+    // An owned array of built-in Data carries one reference per item.
+    // Its cleanup releases those references as well as the buffer.
+    return !type_text_has_managed_lifecycle(e, elem) || type_text_is_plain_value(e, out) ||
+           type_text_is_managed_value(e, out)
 }
 
 Mapping_Ownership_Query :: struct {
