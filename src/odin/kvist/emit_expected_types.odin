@@ -560,10 +560,7 @@ validate_proc_literal_for_expected_type :: proc(e: ^Emitter, form: CST_Form, exp
         defer delete(actual)
         return Compile_Error{message = fmt.tprintf("expected %s callback, got %s", expected_type, actual), span = form.span}, true
     }
-    err, ok := validate_procedure_value_ownership(
-        e, parsed.params[:], parsed.returns, parsed.body[:], form.span, false,
-    )
-    return err, !ok
+    return {}, false
 }
 
 // An overload group may mix borrowing and consuming members. Only an
@@ -591,7 +588,8 @@ callback_member_for_inputs :: proc(
 validate_known_proc_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expected_type: string) -> (Compile_Error, bool) {
     // Include inferred aliases. Explicit :defer-with cleanup heads
     // instead emit a direct call and retain their consuming behavior.
-    if form.kind != .Symbol || (expected_type != "" && !type_text_is_proc(expected_type)) {
+    if form.kind != .Symbol || (expected_type != "" && !type_text_is_proc(expected_type) &&
+                               !strings.has_prefix(expected_type, "$")) {
         return {}, false
     }
     name, proc_decl, ok_proc := resolve_proc_call_decl(e, form.text)
@@ -601,9 +599,7 @@ validate_known_proc_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expec
        type_text_mentions_generic_param(expected_type, "K") ||
        type_text_mentions_generic_param(expected_type, "V") {
         if !ok_proc { return {}, false }
-        err, ok := validate_procedure_value_ownership(
-            e, proc_decl.params[:], proc_decl.returns, proc_decl.body[:], form.span, true,
-        )
+        err, ok := validate_callback_decl(e, proc_decl, form.span)
         return err, !ok
     }
     expected_params, ok_expected_params := proc_type_param_types(expected_type)
@@ -646,9 +642,7 @@ validate_known_proc_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expec
         defer delete(actual)
         return Compile_Error{message = fmt.tprintf("expected %s callback, got %s", expected_type, actual), span = form.span}, true
     }
-    err, ok := validate_procedure_value_ownership(
-        e, proc_decl.params[:], proc_decl.returns, proc_decl.body[:], form.span, true,
-    )
+    err, ok := validate_callback_decl(e, proc_decl, form.span)
     return err, !ok
 }
 

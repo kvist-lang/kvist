@@ -614,6 +614,11 @@ emit_proc_literal_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_
     if !ok_parse {
         return "", err_parse, false
     }
+    // An inferred local or a generic parameter may have no expected
+    // procedure type. The literal still borrows all its ordinary inputs.
+    if err, valid := validate_callback_literal(e, parsed, form.span); !valid {
+        return "", err, false
+    }
     return emit_proc_literal_text(e, parsed.params[:], parsed.returns, parsed.body[:])
 }
 
@@ -730,6 +735,14 @@ consuming_callback_error :: proc(param: Param, span: Span) -> Compile_Error {
         ),
         span = span,
     }
+}
+
+validate_callback_literal :: proc(e: ^Emitter, literal: Proc_Literal, span: Span) -> (Compile_Error, bool) {
+    return validate_procedure_value_ownership(e, literal.params[:], literal.returns, literal.body[:], span, false)
+}
+
+validate_callback_decl :: proc(e: ^Emitter, decl: ^Proc_Decl, span: Span) -> (Compile_Error, bool) {
+    return validate_procedure_value_ownership(e, decl.params[:], decl.returns, decl.body[:], span, true)
 }
 
 validate_procedure_value_ownership :: proc(
@@ -1060,6 +1073,9 @@ captured_unary_callback_proc :: proc(e: ^Emitter, callback: CST_Form, helper_nam
     if len(captures) == 0 {
         return "", capture_names, false, Compile_Error{}, true
     }
+    if err, valid := validate_callback_literal(e, parsed, callback.span); !valid {
+        return "", capture_names, false, err, false
+    }
     params: [dynamic]Param
     for capture in captures {
         append(&params, capture)
@@ -1155,9 +1171,7 @@ captured_proc_literal_for_param :: proc(e: ^Emitter, callback: CST_Form) -> (pro
         return "", capture_names, parsed, false, Compile_Error{}, true
     }
 
-    if ownership_err, valid := validate_procedure_value_ownership(
-        e, parsed.params[:], parsed.returns, parsed.body[:], callback.span, false,
-    ); !valid {
+    if ownership_err, valid := validate_callback_literal(e, parsed, callback.span); !valid {
         return "", capture_names, parsed, false, ownership_err, false
     }
     params: [dynamic]Param

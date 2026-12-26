@@ -609,6 +609,9 @@ transform_proc_literal_call :: proc(e: ^Emitter, callback: CST_Form, expected_pa
 		}
 	}
 
+    if err, valid := validate_callback_literal(e, parsed, callback.span); !valid {
+        return "", {}, err, false
+    }
 	param_names: [dynamic]string
 	defer delete(param_names)
 	for param in parsed.params {
@@ -713,6 +716,9 @@ proc_callback_call :: proc(e: ^Emitter, callback: CST_Form, input_text, input_ty
     if proc_decl.returns.kind != .Single {
         return "", "", Compile_Error{message = "transform callback currently expects a single return value", span = callback.span}, false
     }
+    if err, valid := validate_callback_decl(e, proc_decl, callback.span); !valid {
+        return "", "", err, false
+    }
     return emit_call_text(proc_name, []string{input_text}), proc_decl.returns.single_ty, {}, true
 }
 
@@ -740,6 +746,9 @@ indexed_callback_call :: proc(e: ^Emitter, callback: CST_Form, index_text, input
     }
     if proc_decl.returns.kind != .Single {
         return "", "", Compile_Error{message = "map-indexed transform callback currently expects a single return value", span = callback.span}, false
+    }
+    if err, valid := validate_callback_decl(e, proc_decl, callback.span); !valid {
+        return "", "", err, false
     }
     return emit_call_text(proc_name, []string{index_text, input_text}), proc_decl.returns.single_ty, {}, true
 }
@@ -771,6 +780,9 @@ keep_callback_call :: proc(e: ^Emitter, callback: CST_Form, input_text, input_ty
     }
     if proc_decl.returns.kind != .Named || len(proc_decl.returns.named) != 2 || proc_decl.returns.named[1].ty != "bool" {
         return "", "", Compile_Error{message = "keep transform callback must return [value: T ok: bool]", span = callback.span}, false
+    }
+    if err, valid := validate_callback_decl(e, proc_decl, callback.span); !valid {
+        return "", "", err, false
     }
     return emit_call_text(proc_name, []string{input_text}), proc_decl.returns.named[0].ty, {}, true
 }
@@ -1227,6 +1239,9 @@ transform_reduce_update_text :: proc(e: ^Emitter, reducer: CST_Form, acc_text, a
 			return "", Compile_Error{message = fmt.tprintf("transduce fn reducer must return %s", acc_ty), span = reducer.span}, false
 		}
         if form_contains_reduced(reducer) {
+            if err, valid := validate_callback_literal(e, parsed, reducer.span); !valid {
+                return "", err, false
+            }
             push_local_type_scope(e)
             bind_local_type(e, parsed.params[0].name, acc_ty)
             bind_local_type(e, parsed.params[1].name, value_ty)
@@ -1269,6 +1284,9 @@ transform_reduce_update_text :: proc(e: ^Emitter, reducer: CST_Form, acc_text, a
        proc_decl.returns.kind != .Single ||
        proc_decl.returns.single_ty != acc_ty {
         return "", Compile_Error{message = fmt.tprintf("transduce reducer must be (fn [%s %s] -> %s)", acc_ty, value_ty, acc_ty), span = reducer.span}, false
+    }
+    if err, valid := validate_callback_decl(e, proc_decl, reducer.span); !valid {
+        return "", err, false
     }
     return fmt.tprintf("%s = %s", acc_text, emit_call_text(proc_name, []string{acc_text, value_text})), {}, true
 }

@@ -1257,6 +1257,7 @@ reject_consuming_callback_when_the_proc_type_loses_the_transfer :: proc(t: ^test
 (defn number [value: int] (println value))
 (def visit (overload drop-buffer number))
 (defn apply [f: (fn [xs: [dynamic]int]), xs: [dynamic]int] (f xs))
+(defn pass [f: $F, xs: [dynamic]int] (f xs))
 (defn main [] (let [xs ([dynamic]int [1 2])] `
     for expr in ([]string{
         "(apply drop-buffer xs)",
@@ -1264,6 +1265,9 @@ reject_consuming_callback_when_the_proc_type_loses_the_transfer :: proc(t: ^test
         "(apply visit xs)",
         "(let [f drop-buffer] (apply f xs))",
         "(apply (fn [x: [dynamic]int] (delete x)) xs)",
+        "(let [f (fn [x: [dynamic]int] (delete x))] (apply f xs))",
+        "(pass (fn [x: [dynamic]int] (delete x)) xs)",
+        "(pass drop-buffer xs)",
         "(let [n 42] (apply (fn [x: [dynamic]int] (println n) (forward x)) xs))",
     }) {
         source := fmt.tprintf("%s%s))", prefix, expr)
@@ -1320,4 +1324,33 @@ borrowed_callback_and_direct_consuming_calls_remain_valid :: proc(t: ^testing.T)
     testing.expectf(t, ok, "%s", err.message)
     testing.expect(t, strings.contains(output, "defer drop_buffer(xs)"))
     testing.expect(t, strings.contains(output, "defer d__delete_owned_array_bang(docs)"))
+}
+
+@(test)
+transform_steps_borrow_callback_inputs :: proc(t: ^testing.T) {
+    prefix :: `(package main)
+(import d "kvist:data")
+(defn project [x: Data] -> int (d.release x) 1)
+(defn pick [x: Data] -> bool (d.release x) true)
+(defn idx [i: int, x: Data] -> int (d.release x) i)
+(defn keep-row [x: Data] -> [v: int, ok: bool] (d.release x) (return 1 true))
+(defn add [acc: int, x: Data] -> int (d.release x) (+ acc 1))
+(defn test [rows: []Data] (let [result `
+    for expr in ([]string{
+        "(into [dynamic]int (map project) rows)",
+        "(into [dynamic]int (map (fn [x: Data] -> int (d.release x) 1)) rows)",
+        "(into [dynamic]int (comp (filter pick) (map project)) rows)",
+        "(into [dynamic]int (map-indexed idx) rows)",
+        "(into [dynamic]int (keep keep-row) rows)",
+        "(transduce (take 1) add 0 rows)",
+        "(transduce (take 1) (fn [v: int, x: Data] -> int (d.release x) v) 0 rows)",
+    }) {
+        source := fmt.tprintf("%s%s] (println result)))", prefix, expr)
+        output, err, ok := kvist.compile_source(source)
+        if ok { delete(output) }
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, !ok && strings.contains(err.message, "callback inputs are borrowed"),
+                        "%s produced %s", expr, err.message)
+        testing.expect(t, err.span.start >= len(prefix) && err.span.end > err.span.start)
+    }
 }
