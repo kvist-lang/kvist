@@ -607,6 +607,8 @@ odin_identifier_continue :: proc(ch: u8) -> bool {
 
 collect_top_level_odin_symbols :: proc(output: string) -> [dynamic]string {
     symbols: [dynamic]string
+    seen := make(map[string]bool)
+    defer delete(seen)
     lines := strings.split_lines(output, context.allocator)
     defer delete(lines)
     for line in lines {
@@ -620,7 +622,8 @@ collect_top_level_odin_symbols :: proc(output: string) -> [dynamic]string {
         rest := strings.trim_space(line[end:])
         if strings.has_prefix(rest, "::") || strings.has_prefix(rest, ":") {
             name := line[:end]
-            if name != "package" && name != "import" && !contains_text(symbols[:], name) {
+            if name != "package" && name != "import" && !seen[name] {
+                seen[name] = true
                 append(&symbols, strings.clone(name))
             }
         }
@@ -658,6 +661,7 @@ generated_import_alias :: proc(line: string) -> (string, bool) {
     }
     if rest[0] == '"' {
         path := unquote_string(rest)
+        defer delete(path)
         return import_default_alias(path), true
     }
     end := 0
@@ -671,47 +675,44 @@ generated_import_alias :: proc(line: string) -> (string, bool) {
     if end == 0 {
         return "", false
     }
-    return rest[:end], true
+    return strings.clone(rest[:end]), true
 }
 
 collect_generated_imports :: proc(groups: []IR_Package_Group) -> [dynamic]Generated_Import {
     imports: [dynamic]Generated_Import
+    seen := make(map[string]bool)
+    defer delete(seen)
     for group in groups {
         lines := strings.split_lines(group.emitted.output, context.allocator)
+        defer delete(lines)
         for line in lines {
             alias, ok := generated_import_alias(line)
-            if !ok || alias == "" {
+            if !ok { continue }
+            if alias == "" || seen[alias] {
+                delete(alias)
                 continue
             }
-            found := false
-            for item in imports {
-                if item.alias == alias {
-                    found = true
-                    break
-                }
-            }
-            if !found {
-                append(&imports, Generated_Import{
-                    alias = strings.clone(alias),
-                    line = strings.clone(strings.trim_space(line)),
-                })
-            }
+            seen[alias] = true
+            append(&imports, Generated_Import{alias, strings.clone(strings.trim_space(line))})
         }
-        delete(lines)
     }
     return imports
 }
 
-output_has_generated_import_alias :: proc(output, alias: string) -> bool {
+// Qualifying the output records every alias used by the linked program.
+// Remove local imports in one pass over this group's final source. A full
+// scan per alias becomes expensive for applications with many packages.
+exclude_local_imports :: proc(output: string, used: ^map[string]bool) {
+    if len(used^) == 0 { return }
     lines := strings.split_lines(output, context.allocator)
     defer delete(lines)
     for line in lines {
-        existing, ok := generated_import_alias(line)
-        if ok && existing == alias {
-            return true
-        }
+        alias, ok := generated_import_alias(line)
+        if !ok { continue }
+        delete_key(used, alias)
+        delete(alias)
+        if len(used^) == 0 { break }
     }
-    return false
 }
 
 foreign_package_symbol_map :: proc(
@@ -1181,8 +1182,9 @@ emit_ir_program_with_package_artifacts :: proc(
         // never inherits these imports or their source line offsets.
         imports: [dynamic]string
         if group.id != "kvp_shared" {
+            exclude_local_imports(group.emitted.output, &used_aliases)
             for item in all_imports {
-                if used_aliases[item.alias] && !output_has_generated_import_alias(group.emitted.output, item.alias) {
+                if used_aliases[item.alias] {
                     append(&imports, strings.clone(item.line))
                 }
             }

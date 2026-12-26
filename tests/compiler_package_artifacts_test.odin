@@ -632,3 +632,28 @@ package_linking_uses_whole_aliases_outside_literals_and_comments :: proc(t: ^tes
     testing.expect_value(t, qualified, prefix + "z: shared.Data\n")
     testing.expect(t, used["t__testing"] && used["nested"] && !used["testing"])
 }
+
+@(test)
+package_linking_excludes_explicit_and_default_local_aliases :: proc(t: ^testing.T) {
+    used := make(map[string]bool)
+    defer delete(used)
+    for name in ([]string{"fmt", "out", "clock", "os"}) { used[name] = true }
+    output :: `package app
+import "core:fmt"
+import clock "core:time"
+import alias "core:os"
+out :: proc() {}
+other :: proc() {}
+out :: proc() {}
+`
+    kvist.exclude_local_imports(output, &used)
+    testing.expect_value(t, len(used), 2)
+    testing.expect(t, used["out"] && used["os"])
+    names := kvist.collect_top_level_odin_symbols(output)
+    defer kvist.delete_string_slice(&names)
+    testing.expect_value(t, len(names), 2)
+    if len(names) == 2 {
+        testing.expect_value(t, names[0], "out")
+        testing.expect_value(t, names[1], "other")
+    }
+}
