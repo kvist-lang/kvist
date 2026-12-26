@@ -41,7 +41,7 @@
   [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> bool
   (not (every? pred xs)))
 
-;; Reserve for native array inputs just as arr.map and arr.filter do.
+;; One-to-one operations can reserve the exact native input length.
 ;; A reducer can be single-pass. Never traverse it to guess a size.
 (defn- array-capacity [xs: $C] -> int #force_inline
   (where (intrinsics.type-is-sliceable C))
@@ -170,25 +170,50 @@
 ;; Apply f to each item in order. Return a new native dynamic array or a Data vector.
 (def map (overload collect data.map))
 
+;; Start at the first match. Once the buffer fills, estimate the final
+;; length from the average input stride so far. Grow geometrically even
+;; for uneven bursts, stopping at the number of results still possible.
+(defn- selection-capacity [limit: int, width: int, capacity: int, index: int] -> int #force_inline
+  (let [remaining (- limit index)]
+    (when (= capacity 0)
+      (return (if (<= remaining (/ 8192 width)) remaining (max 1 (/ 2048 width)))))
+    (let [stride (max 1 (/ index capacity))
+          estimate (+ 1 (/ (- limit 1) stride))
+          doubled (+ capacity (min capacity remaining))]
+      (min (+ capacity remaining) (max estimate doubled)))))
+
+(defn- reserve-selection! [dst: (ptr (dynamic $T)), limit: int, index: int] #force_inline
+  (let [capacity (cap (deref dst))]
+    (when (and (= capacity (len (deref dst))) (< index limit))
+      (reserve dst (selection-capacity limit (max 1 (size-of T)) capacity index)))))
+
 (defn- native-filter [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> [dynamic]T
-  (let [out (make [dynamic]T 0 (initial-capacity xs))]
+  (let [limit (initial-capacity xs)
+        out (make [dynamic]T)
+        dst (addr out)]
     (discard
-      (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
-                (when (pred x) (append-copy! dst x))
-                dst)
-        (addr out) xs))
+      (reduce (fn [index: int, x: T] -> int
+                (when (pred x)
+                  (reserve-selection! dst limit index)
+                  (append-copy! dst x))
+                (+ index 1))
+        0 xs))
     out))
 
 ;; Keep items that satisfy pred, in input order. Return a new dynamic array or a Data vector.
 (def filter (overload native-filter data.filter))
 
 (defn- native-remove [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> [dynamic]T
-  (let [out (make [dynamic]T 0 (initial-capacity xs))]
+  (let [limit (initial-capacity xs)
+        out (make [dynamic]T)
+        dst (addr out)]
     (discard
-      (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
-                (when (not (pred x)) (append-copy! dst x))
-                dst)
-        (addr out) xs))
+      (reduce (fn [index: int, x: T] -> int
+                (when (not (pred x))
+                  (reserve-selection! dst limit index)
+                  (append-copy! dst x))
+                (+ index 1))
+        0 xs))
     out))
 
 ;; Exclude matching items, preserving order. Return a new dynamic array or Data vector.
@@ -207,29 +232,34 @@
 (def map-indexed (overload native-indexed data.map-indexed))
 
 (defn- native-keep [$f: (fn [x: T] -> [value: $U, ok: bool]), xs: (Reducible $C $T)] -> [dynamic]U
-  (let [out (make [dynamic]U 0 (initial-capacity xs))]
+  (let [limit (initial-capacity xs)
+        out (make [dynamic]U)
+        dst (addr out)]
     (discard
-      (reduce (fn [dst: (ptr (dynamic U)), x: T] -> (ptr (dynamic U))
+      (reduce (fn [index: int, x: T] -> int
                 (let [[item ok] (f x)]
-                  (when ok (append-copy! dst item))
-                  dst))
-        (addr out) xs))
+                  (when ok
+                    (reserve-selection! dst limit index)
+                    (append-copy! dst item))
+                  (+ index 1)))
+        0 xs))
     out))
 
 ;; Keep successful [value, ok] results on native inputs. Omit nil results on Data.
 (def keep (overload native-keep data.keep))
 
 (defn- native-keep-indexed [$f: (fn [i: int, x: T] -> [value: $U, ok: bool]), xs: (Reducible $C $T)] -> [dynamic]U
-  (let [out (make [dynamic]U 0 (initial-capacity xs))
-        index 0
-        cursor (addr index)]
+  (let [limit (initial-capacity xs)
+        out (make [dynamic]U)
+        dst (addr out)]
     (discard
-      (reduce (fn [dst: (ptr (dynamic U)), x: T] -> (ptr (dynamic U))
-                (let [[item ok] (f cursor^ x)]
-                  (inc! cursor^)
-                  (when ok (append-copy! dst item))
-                  dst))
-        (addr out) xs))
+      (reduce (fn [index: int, x: T] -> int
+                (let [[item ok] (f index x)]
+                  (when ok
+                    (reserve-selection! dst limit index)
+                    (append-copy! dst item))
+                  (+ index 1)))
+        0 xs))
     out))
 
 ;; Like keep, passing the original zero-based input index before the item.
