@@ -62,15 +62,16 @@ its type. For an `i64` counter, `(t.is (= 0 allocations))` and
 expected zero. Two expressions are evaluated once each in source order.
 
 Two `Data` operands use structural equality with or without a message. Each
-operand is evaluated once. Bind collection literals as `Data` before comparing
-them so that the compiler knows their type and manages their lifetime.
+operand is evaluated once. When one side has type `Data`, the other side
+can be a scalar, `nil`, map, vector or set literal. Kvist constructs and
+releases temporary collections within the evaluation of the comparison.
 
 ```clojure
 (t.deftest same-map
-  (let [actual: Data {:n 1}
-        expected: Data {:n 1}]
-    (t.is (= actual expected))
-    (t.is (= actual expected) "same contents")))
+  (let [actual: Data {:n 1}]
+    (t.is (= actual {:n 1}))
+    (t.is (= {:n 1} actual) "same contents")
+    (t.is (= 1 (:n actual)))))
 ```
 
 ## Context

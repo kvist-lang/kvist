@@ -1286,8 +1286,10 @@ example, passing `data.delete-owned-array!` as an ordinary callback
 would leave the caller responsible for a second cleanup. Call
 `(data.delete-owned-array! xs)` directly to transfer ownership. Kvist
 checks known procedures, local aliases, function literals and overloads
-with a unique matching signature. An opaque procedure value can hide
-the implementation.
+with a unique matching signature. This includes literals bound without a
+type annotation, callbacks passed through a generic `$F` parameter and
+callbacks in transforms such as `(transduce (map f) + 0 xs)`. An opaque
+procedure value can still hide the implementation.
 
 Captured callbacks are not general closure values. They cannot be stored,
 returned, or passed to unknown escaping APIs. Captured locals become extra proc

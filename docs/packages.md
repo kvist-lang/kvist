@@ -13,6 +13,12 @@ takes precedence over an automatic core name. Use `(import core "kvist:core")`
 and a qualified call such as `(core.count xs)` to select the core helper
 when another package provides the same name.
 
+This also works for native array mutation in both compiler modes. With
+`(import "kvist:data" :refer [append])`, the bare name builds a new Data
+value. Use `(core.append (addr buffer) 1 2)` to append both integers to
+a native dynamic array. The native operation keeps its usual ownership
+transfer rules even when a local function is also named `append`.
+
 Run `kvist root` to print the active package root. Resolution uses `KVIST_ROOT`
 when set; otherwise it uses the installed `bin/kvist` layout or `src/kvist`
 beside a source-built compiler. It never searches the current directory or an
@@ -114,7 +120,12 @@ Use `extend-type` from `kvist:protocols` to register a type with Counted,
 Indexed or Reducible. An existing iterator can supply Reducible through
 `coll.reducible-from`. Declare an adapter in the application package or
 import its package directly. Transitive imports do not activate adapters.
-The compiler selects the target statically.
+The compiler selects the target statically. In the
+[conveyor application](../experiments/static-extensions/dispatch/README.md)
+the entry package imports both `plan` and `belt`. Importing only `plan`
+leaves the compiler without a reduction for `Belt`. If it can identify
+the indirect registration, the diagnostic points to the file that
+provides the adapter.
 
 ## Odin Packages
 

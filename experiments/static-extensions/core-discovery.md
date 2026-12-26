@@ -323,3 +323,64 @@ full packages. This costs a second emission of the selected procedures
 on a miss. The edit check spent 1.08 ms in package linking in this run.
 The compiler also skips starting `odin root` when looking up intrinsics
 or absolute package paths.
+
+## Applications with adapters
+
+26 December 2026. The [benchmark](bench_apps.py) builds the same
+[Ledger](ledger/README.md) and [Dispatch](dispatch/README.md) sources
+with two experimental compilers and their matching source libraries.
+The comparison uses `7622d559` and `237abc3a` on an Apple M1 Pro with
+Odin dev-2026-09:a2fb372b7. Run from the repository root.
+
+```sh
+before=$(mktemp -d)
+git archive 7622d559 | tar -xf - -C "$before"
+python3 experiments/static-extensions/bench_apps.py --compare "$before" --samples 7
+```
+
+Each pair starts with fresh caches. The script alternates compiler order,
+builds the application, changes a private helper, then builds again with
+no further edits. In Ledger, a tie between two invoices breaks in the
+opposite order. In Dispatch, a parcel that fits exactly no longer qualifies.
+The script checks the entire output of every executable, verifies the cache
+status and compares all generated Odin files between the edit and the hit.
+
+Medians in milliseconds over seven trials per row. Emission is part of
+the frontend. Total includes the Odin process even on a graph hit.
+Package counts show reused and emitted packages in that order.
+
+| Application | Build | Packages | Odin bytes | Emission before → after | Frontend before → after | Total before → after |
+|---|---|---:|---:|---:|---:|---:|
+| Ledger | cold | 0 / 14 | 251,581 | 171.2 → 155.4 | 258.4 → 244.1 | 608.4 → 600.9 |
+| Ledger | edit | 12 / 2 | 251,581 | 21.3 → 21.2 | 104.3 → 107.0 | 445.7 → 453.4 |
+| Ledger | hit | 14 / 0 | 251,581 | — | — | 353.2 → 354.8 |
+| Dispatch | cold | 0 / 10 | 243,993 | 162.8 → 146.0 | 242.1 → 226.6 | 584.5 → 569.0 |
+| Dispatch | edit | 8 / 2 | 243,992 | 9.9 → 10.3 | 86.5 → 87.5 | 421.4 → 428.9 |
+| Dispatch | hit | 10 / 0 | 243,992 | — | — | 348.7 → 351.3 |
+
+### Source of the change
+
+Signature lookup used to scan the same Odin source files once for each
+requested procedure. The [emitter](../../src/odin/kvist/emit_calls.odin)
+now indexes raw signatures on demand within a single compilation. It still
+qualifies types separately for each import and preserves first-match order.
+
+A separate instrumented comparison isolated the signature index. For
+Ledger, file reads for these lookups fell from 203 to 81 and bytes read
+from 2,912,910 to 878,384. For Dispatch the counts fell from 188 to 74
+and bytes from 2,678,950 to 725,389. Generated Odin and source maps
+matched byte for byte. Those counts describe signature lookup alone.
+
+Cold emission fell by 9.3% for Ledger and 10.3% for Dispatch. The
+corresponding reductions in total build time were 1.2% and 2.7%.
+A private edit still resolves imports and emits two packages. Total
+time after an edit increased by 7.7 ms and 7.5 ms respectively. Macro
+expansion rose by about 1–2 ms in each case. The measurements do not
+establish a cause for the entire difference. An exact hit avoids the
+frontend entirely. These are build times, with no runtime speed claim.
+
+Both versions report eight conservative `KVO008` ownership warnings for
+Ledger and nine for Dispatch. Seven sites are in the EDN reader. Each
+entry point calls `edn.try-read-file`, and Dispatch also reports the
+mixed return paths of `plan.dispatch`. The memory-tracked application
+tests exercise successful reads, parse failures and invalid manifests.
