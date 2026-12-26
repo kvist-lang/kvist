@@ -9,6 +9,8 @@ import subprocess
 import tempfile
 import time
 
+from verify_native import compile_graph, test_native_edits
+
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 COLLECTION = "(def Collection (experimental-protocol map filter reduce map-indexed every?))"
@@ -97,7 +99,7 @@ def test_packages(compiler, work, app):
         assert "users__user_id" not in src and "customerids__customer_id" not in src
     assert "pairs__matches_p(x, target, kvist_impl_0)" in outer
     assert "same_by_p(kvist_impl_0," in inner
-    assert any(re.search(r"ops__base__map_data :: proc.*\n +return .*data__map_impl\(f, xs\)", src)
+    assert any(re.search(r"ops__base__map_data :: proc.*\n +return .*data__ops__map\(f, xs\)", src)
                for src in packages)
     assert "cache: hit" in check().stderr
     assert generated.read_text() == output
@@ -662,7 +664,7 @@ def test_access(compiler, work, app):
         assert "adapter__reduce_interval__kvist_capture_" in output and "adapter__reduce_batch__kvist_capture_" in output
         assert "experimental_" not in output
         assert "native_group_by__kvist_mapping_" in output and "key := x.serial" in output
-        assert "data__frequencies(xs)" in output and "native_frequencies__kvist_mapping_" in output
+        assert "data__ops__frequencies(xs)" in output and "native_frequencies__kvist_mapping_" in output
         assert "Reducible(" not in output
         stream_fold = re.search(r"stream__reduce_stream__kvist_capture_\d+_\d+ :: proc\(.*?\n\}", output, re.S)
         assert stream_fold and "stream__pull(" in stream_fold[0] and "stream__close(" in stream_fold[0]
@@ -875,14 +877,8 @@ def test_import_snapshots(compiler, work):
 
         # Compare the complete graph including source locations and generated
         # names. Rebuild at the same path because imports are relative.
-        def files(settings):
-            run(compiler, "compile", main, "--packages", "-o", out / "main.odin",
-                "--map", out / "main.map", env=settings)
-            contents = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
-            shutil.rmtree(out)
-            out.mkdir()
-            return contents
-        assert files(env) == files(dict(env, KVIST_NO_COMPILE_CACHE="1"))
+        fresh = dict(env, KVIST_NO_COMPILE_CACHE="1")
+        assert compile_graph(run, compiler, main, out, env) == compile_graph(run, compiler, main, out, fresh)
 
     # The explicit import keeps the same libraries in the fingerprint
     # even when a body stops using the implicit alias, then needs it again.
@@ -1602,6 +1598,7 @@ def verify(work):
     ops = Path("examples/coverage/packages/overloadops")
     shutil.copytree(ROOT / ops, work / ops)
     test_import_snapshots(compiler, work)
+    test_native_edits(compiler, work, run)
     test_implicit_core(compiler, work, app)
     test_ledger(compiler, work, app)
     test_access(compiler, work, app)
