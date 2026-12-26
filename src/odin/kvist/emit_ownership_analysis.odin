@@ -125,12 +125,12 @@ form_head_symbol_text :: proc(form: CST_Form) -> (string, bool) {
 }
 
 cleanup_call_head :: proc(head: string) -> bool {
-    normalized := map_name(head)
-    defer delete(normalized)
-    return strings.contains(normalized, "destroy") ||
-           strings.contains(normalized, "free") ||
-           strings.contains(normalized, "close") ||
-           strings.contains(normalized, "release")
+    // Name normalization changes punctuation only. None of its expansions
+    // can introduce any of these four words.
+    return strings.contains(head, "destroy") ||
+           strings.contains(head, "free") ||
+           strings.contains(head, "close") ||
+           strings.contains(head, "release")
 }
 
 cleanup_arg_names_value :: proc(form: CST_Form, name: string) -> bool {
@@ -174,6 +174,11 @@ Parameter_Field_Cleanup_Key :: struct {
     depth: int,
 }
 
+Parameter_Field_Cleanup_Query :: struct {
+    definite: map[Parameter_Field_Cleanup_Key]bool,
+    visited: map[Parameter_Field_Cleanup_Key]int,
+}
+
 // Follow a forwarded aggregate argument using the callee's field contract.
 // Keep the recursion depth across procedure boundaries, including cycles.
 call_cleans_parameter_field :: proc(
@@ -182,7 +187,7 @@ call_cleans_parameter_field :: proc(
     parameter_name, field_name: string,
     definite: bool,
     depth: int,
-    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
+    cache: ^Parameter_Field_Cleanup_Query = nil,
 ) -> bool {
     if e == nil || depth > 32 || form.kind != .List ||
        len(form.items) == 0 || form.items[0].kind != .Symbol {
@@ -231,7 +236,7 @@ form_may_clean_parameter_field :: proc(
     parameter_name, field_name: string,
     depth: int = 0,
     e: ^Emitter = nil,
-    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
+    cache: ^Parameter_Field_Cleanup_Query = nil,
 ) -> bool {
     if depth > 32 || form.kind != .List || len(form.items) == 0 ||
        form.items[0].kind != .Symbol {
@@ -293,7 +298,7 @@ form_definitely_cleans_parameter_field :: proc(
     parameter_name, field_name: string,
     e: ^Emitter = nil,
     depth: int = 0,
-    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
+    cache: ^Parameter_Field_Cleanup_Query = nil,
 ) -> bool {
     if depth > 32 { return false }
     head, ok_head := form_head_symbol_text(form)
@@ -387,7 +392,7 @@ forms_definitely_clean_parameter_field :: proc(
     parameter_name, field_name: string,
     e: ^Emitter = nil,
     depth: int = 0,
-    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
+    cache: ^Parameter_Field_Cleanup_Query = nil,
 ) -> bool {
     if depth > 32 { return false }
     for form in forms {
@@ -412,7 +417,7 @@ procedure_definitely_cleans_parameter_field :: proc(
     field_name: string,
     e: ^Emitter = nil,
     depth: int = 0,
-    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
+    cache: ^Parameter_Field_Cleanup_Query = nil,
 ) -> bool {
     if depth > 32 || decl == nil || parameter_index < 0 ||
        parameter_index >= len(decl.params) || field_name == "" {
@@ -430,18 +435,18 @@ procedure_definitely_cleans_parameter_field :: proc(
         previous_allocator := context.allocator
         context.allocator = context.temp_allocator
         defer context.allocator = previous_allocator
-        query_cache := make(map[Parameter_Field_Cleanup_Key]bool)
-        defer delete(query_cache)
+        query_cache := Parameter_Field_Cleanup_Query{definite = make(map[Parameter_Field_Cleanup_Key]bool)}
+        defer delete(query_cache.definite)
         return procedure_definitely_cleans_parameter_field(
             decl, parameter_index, field_name, e, depth, &query_cache,
         )
     }
     key := Parameter_Field_Cleanup_Key{decl, parameter_index, field_name, true, depth}
-    if cleaned, found := cache^[key]; found { return cleaned }
+    if cleaned, found := cache.definite[key]; found { return cleaned }
     cleaned := forms_definitely_clean_parameter_field(
         decl.body[:], decl.params[parameter_index].name, field_name, e, depth+1, cache,
     )
-    cache^[key] = cleaned
+    cache.definite[key] = cleaned
     return cleaned
 }
 
@@ -451,7 +456,7 @@ procedure_may_clean_parameter_field :: proc(
     field_name: string,
     e: ^Emitter = nil,
     depth: int = 0,
-    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
+    cache: ^Parameter_Field_Cleanup_Query = nil,
 ) -> bool {
     if depth > 32 || decl == nil || parameter_index < 0 ||
        parameter_index >= len(decl.params) || field_name == "" {
@@ -467,25 +472,25 @@ procedure_may_clean_parameter_field :: proc(
         previous_allocator := context.allocator
         context.allocator = context.temp_allocator
         defer context.allocator = previous_allocator
-        query_cache := make(map[Parameter_Field_Cleanup_Key]bool)
-        defer delete(query_cache)
+        query_cache := Parameter_Field_Cleanup_Query{visited = make(map[Parameter_Field_Cleanup_Key]int)}
+        defer delete(query_cache.visited)
         return procedure_may_clean_parameter_field(
             decl, parameter_index, field_name, e, depth, &query_cache,
         )
     }
-    key := Parameter_Field_Cleanup_Key{decl, parameter_index, field_name, false, depth}
-    if cleaned, found := cache^[key]; found { return cleaned }
-    cleaned := false
+    // May-clean is a single reachability question. Any successful path
+    // ends the entire query. A shorter visit has already searched every
+    // continuation available here, or is doing so on the active stack.
+    // Revisit if this path leaves more depth for a nested cleanup.
+    key := Parameter_Field_Cleanup_Key{decl, parameter_index, field_name, false, 0}
+    if previous, seen := cache.visited[key]; seen && previous <= depth { return false }
+    cache.visited[key] = depth
     for form in decl.body {
         if form_may_clean_parameter_field(
             form, decl.params[parameter_index].name, field_name, depth+1, e, cache,
-        ) {
-            cleaned = true
-            break
-        }
+        ) { return true }
     }
-    cache^[key] = cleaned
-    return cleaned
+    return false
 }
 
 form_is_delete_of_name :: proc(form: CST_Form, name: string) -> bool {
