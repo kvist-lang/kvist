@@ -45,3 +45,37 @@ deferred_exchange_requires_two_unshadowed_peers :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+deferred_exchange_preserves_cleanup_and_other_overwrite_warnings :: proc(t: ^testing.T) {
+    prefix :: `(package main)
+(defn run [n: int] -> int
+  (let [a (make []int 1) :defer b (make []int 2) :defer x a y b]
+    (let [i 0]
+      (while (< i n)
+        (let [tmp a] (set! a b) (set! b tmp))
+        (inc! i)))
+    (when (> n 3) (let [tmp x] (set! x y) (set! y tmp)))
+    `
+    for c in ([]struct{extra: string, warnings: int}{
+        {"", 0},
+        {"(set! a (make []int 1))", 1},
+    }) {
+        source := strings.concatenate({prefix, c.extra, " (+ a[0] x[0])))"})
+        defer delete(source)
+        result, err, ok := kvist.compile_source_with_map(source)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, ok, err.message)
+        if !ok { continue }
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        testing.expect_value(t, strings.count(result.output, "defer delete(a)"), 1)
+        testing.expect_value(t, strings.count(result.output, "defer delete(b)"), 1)
+        testing.expect_value(t, len(result.warnings), c.warnings)
+        for warning in result.warnings {
+            testing.expect(t, warning.code == .Ownership_Overwrite, warning.message)
+            testing.expect(t, warning.span.start >= len(prefix), warning.message)
+        }
+    }
+}
