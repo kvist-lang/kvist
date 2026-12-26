@@ -7287,7 +7287,7 @@ repl_latest_generation_dependencies_valid :: proc(
         return false
     }
     for record in latest.dependency_files {
-        if !file_fingerprint_matches_metadata(record) {
+        if !file_fingerprint_matches(record) {
             return false
         }
     }
@@ -8653,7 +8653,7 @@ repl_restore_native_artifact :: proc(
         _ = os.remove_all(entry)
         return false
     }
-    size, _, size_ok := file_metadata(artifact)
+    size, _, _, size_ok := file_metadata(artifact)
     if !size_ok || size != metadata.size {
         _ = os.remove_all(entry)
         return false
@@ -8701,7 +8701,7 @@ repl_publish_native_artifact :: proc(
     if !repl_materialize_native_artifact(artifact, output_path) {
         return
     }
-    size, _, size_ok := file_metadata(artifact)
+    size, _, _, size_ok := file_metadata(artifact)
     content_hash, hash_ok := hash_file_content(artifact)
     if !size_ok || !hash_ok {
         return
@@ -8797,7 +8797,7 @@ repl_cached_frontend_generation :: proc(
         }
         dependencies_valid := true
         for record in cached.dependency_files {
-            if !file_fingerprint_matches_metadata(record) {
+            if !file_fingerprint_matches(record) {
                 dependencies_valid = false
                 break
             }
@@ -8878,15 +8878,10 @@ repl_record_compiled_generation :: proc(
             continue
         }
         seen_files[path] = true
-        if size, modified, metadata_ok := file_metadata(path); metadata_ok {
-            append(
-                &cached.dependency_files,
-                Dependency_File_Fingerprint{
-                    path = strings.clone(path),
-                    size = size,
-                    modification_time_ns = modified,
-                },
-            )
+        if record, ok := fingerprint_file(path, metadata_only = true); ok {
+            append(&cached.dependency_files, record)
+        } else {
+            cached.request_hash = 0
         }
         directory, _ := os.split_path(path)
         if directory == "" || seen_directories[directory] {
@@ -8929,11 +8924,7 @@ repl_record_compiled_generation_alias :: proc(
         append(&cached.diagnostics, repl_diagnostic_clone(diagnostic))
     }
     for record in source.dependency_files {
-        append(&cached.dependency_files, Dependency_File_Fingerprint{
-            path = strings.clone(record.path),
-            size = record.size,
-            modification_time_ns = record.modification_time_ns,
-        })
+        append(&cached.dependency_files, clone_dependency_file_fingerprint(record))
     }
     for record in source.dependency_directories {
         append(
@@ -8980,11 +8971,7 @@ repl_record_resident_frontend_generation :: proc(
             len(session.compiled_generations)-1
         ]
         for record in latest.dependency_files {
-            append(&cached.dependency_files, Dependency_File_Fingerprint{
-                path = strings.clone(record.path),
-                size = record.size,
-                modification_time_ns = record.modification_time_ns,
-            })
+            append(&cached.dependency_files, clone_dependency_file_fingerprint(record))
         }
         for record in latest.dependency_directories {
             append(

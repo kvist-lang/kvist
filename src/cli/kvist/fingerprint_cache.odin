@@ -9,19 +9,21 @@ import "core:sync"
 import "core:time"
 import kvist "../../odin/kvist"
 
-DEPENDENCY_FINGERPRINT_VERSION :: 6
+DEPENDENCY_FINGERPRINT_VERSION :: 7
 
 running_compiler_fingerprint_mutex: sync.Mutex
 running_compiler_fingerprint_ready: bool
 running_compiler_fingerprint_path_hash: u64
 running_compiler_fingerprint_size: i64
 running_compiler_fingerprint_modification_time_ns: i64
+running_compiler_fingerprint_change_time_ns: i64
 running_compiler_fingerprint_content_hash: u64
 
 Dependency_File_Fingerprint :: struct {
     path:                 string,
     size:                 i64,
     modification_time_ns: i64,
+    change_time_ns:       i64,
     content_hash:         u64,
 }
 
@@ -74,13 +76,17 @@ delete_dependency_fingerprint_manifest :: proc(manifest: ^Dependency_Fingerprint
     manifest^ = {}
 }
 
-file_metadata :: proc(path: string) -> (size, modification_time_ns: i64, ok: bool) {
-    info, stat_err := os.stat(path, context.allocator)
-    if stat_err != nil {
-        return 0, 0, false
+file_metadata :: proc(path: string) -> (size, modification_time_ns, change_time_ns: i64, ok: bool) {
+    when ODIN_OS == .Darwin || ODIN_OS == .Linux {
+        return posix_file_metadata(path)
+    } else {
+        info, stat_err := os.stat(path, context.allocator)
+        if stat_err != nil {
+            return 0, 0, 0, false
+        }
+        defer os.file_info_delete(info, context.allocator)
+        return info.size, time.time_to_unix_nano(info.modification_time), 0, true
     }
-    defer os.file_info_delete(info, context.allocator)
-    return info.size, time.time_to_unix_nano(info.modification_time), true
 }
 
 directory_metadata :: proc(path: string) -> (modification_time_ns: i64, ok: bool) {
@@ -104,19 +110,22 @@ hash_file_content :: proc(path: string) -> (hash: u64, ok: bool) {
     return fnv1a_update(14695981039346656037, data), true
 }
 
-fingerprint_file :: proc(path: string) -> (record: Dependency_File_Fingerprint, ok: bool) {
-    size, modification_time_ns, metadata_ok := file_metadata(path)
+fingerprint_file :: proc(path: string, metadata_only := false) -> (record: Dependency_File_Fingerprint, ok: bool) {
+    size, modification_time_ns, change_time_ns, metadata_ok := file_metadata(path)
     if !metadata_ok {
         return {}, false
     }
-    content_hash, hash_ok := hash_file_content(path)
-    if !hash_ok {
-        return {}, false
+    content_hash: u64
+    if !metadata_only || change_time_ns == 0 {
+        hash_ok: bool
+        content_hash, hash_ok = hash_file_content(path)
+        if !hash_ok { return {}, false }
     }
     return Dependency_File_Fingerprint{
         path = strings.clone(path),
         size = size,
         modification_time_ns = modification_time_ns,
+        change_time_ns = change_time_ns,
         content_hash = content_hash,
     }, true
 }
@@ -128,16 +137,19 @@ clone_dependency_file_fingerprint :: proc(record: Dependency_File_Fingerprint) -
 }
 
 file_fingerprint_matches_metadata :: proc(record: Dependency_File_Fingerprint) -> bool {
-    size, modification_time_ns, ok := file_metadata(record.path)
+    size, modification_time_ns, change_time_ns, ok := file_metadata(record.path)
     return ok &&
            size == record.size &&
-           modification_time_ns == record.modification_time_ns
+           modification_time_ns == record.modification_time_ns &&
+           change_time_ns == record.change_time_ns
 }
 
-compiler_fingerprint_matches :: proc(record: Dependency_File_Fingerprint) -> bool {
+file_fingerprint_matches :: proc(record: Dependency_File_Fingerprint, require_content := false) -> bool {
     if !file_fingerprint_matches_metadata(record) {
         return false
     }
+    // Platforms without a change timestamp must verify the bytes.
+    if !require_content && record.change_time_ns != 0 { return true }
     content_hash, ok := hash_file_content(record.path)
     return ok && content_hash == record.content_hash
 }
@@ -157,6 +169,7 @@ running_compiler_fingerprint :: proc(
             size = running_compiler_fingerprint_size,
             modification_time_ns =
                 running_compiler_fingerprint_modification_time_ns,
+            change_time_ns = running_compiler_fingerprint_change_time_ns,
             content_hash = running_compiler_fingerprint_content_hash,
         }, true
     }
@@ -172,6 +185,7 @@ running_compiler_fingerprint :: proc(
     running_compiler_fingerprint_size = record.size
     running_compiler_fingerprint_modification_time_ns =
         record.modification_time_ns
+    running_compiler_fingerprint_change_time_ns = record.change_time_ns
     running_compiler_fingerprint_content_hash = record.content_hash
     return record, true
 }
@@ -183,11 +197,11 @@ reusable_file_fingerprint :: proc(
     if manifest == nil {
         return {}, false
     }
-    if manifest.compiler.path == path && compiler_fingerprint_matches(manifest.compiler) {
+    if manifest.compiler.path == path && file_fingerprint_matches(manifest.compiler, require_content = true) {
         return clone_dependency_file_fingerprint(manifest.compiler), true
     }
     for record in manifest.files {
-        if record.path == path && file_fingerprint_matches_metadata(record) {
+        if record.path == path && file_fingerprint_matches(record) {
             return clone_dependency_file_fingerprint(record), true
         }
     }
@@ -341,7 +355,7 @@ dependency_fingerprint_manifest_valid :: proc(
         }
     }
     for record in manifest.files {
-        if !file_fingerprint_matches_metadata(record) {
+        if !file_fingerprint_matches(record) {
             return false
         }
     }
@@ -451,7 +465,7 @@ build_dependency_fingerprint_manifest :: proc(
         }
         append(&manifest.files, record)
         if timing_started {
-            if record_reused {
+            if record_reused && record.change_time_ns != 0 {
                 timing_report.fingerprint_files_reused += 1
             } else {
                 timing_report.fingerprint_files_hashed += 1
@@ -555,7 +569,13 @@ cached_compile_cache_key :: proc(
         _ = os.change_times(manifest_path, now, now)
         if timing_started {
             timing_report.fingerprint_cache_status = "hit"
-            timing_report.fingerprint_files_reused = len(previous.files)
+            for record in previous.files {
+                if record.change_time_ns == 0 {
+                    timing_report.fingerprint_files_hashed += 1
+                } else {
+                    timing_report.fingerprint_files_reused += 1
+                }
+            }
         }
         if snapshot != nil {
             snapshot^ = previous

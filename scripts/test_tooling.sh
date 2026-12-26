@@ -240,10 +240,13 @@ if ! grep -q '"cache_status":"miss"' "$tmp_dir/cache-root-changed-timings.json" 
     cat "$tmp_dir/cache-root-changed-timings.json" >&2
     exit 1
 fi
+# Keep size and mtime identical. The imported contents still changed.
+touch -r "$tmp_dir/cache-package/support/support.kvist" "$tmp_dir/support-stamp"
 cat > "$tmp_dir/cache-package/support/support.kvist" <<'EOF'
 (package support)
 (def answer 42)
 EOF
+touch -r "$tmp_dir/support-stamp" "$tmp_dir/cache-package/support/support.kvist"
 KVIST_CACHE_DIR="$compile_cache_dir" ./kvist check "$tmp_dir/cache-package/main.kvist" \
   --timings-json "$tmp_dir/cache-file-changed-timings.json"
 changed_cache_count=$(find "$compile_cache_dir/compile-packages" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')

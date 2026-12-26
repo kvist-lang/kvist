@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import kvist "../../odin/kvist"
 
 @(test)
@@ -378,12 +379,46 @@ compile_cache_verifies_compiler_content_even_when_metadata_matches :: proc(t: ^t
     }
     defer delete_dependency_file_fingerprint(&fingerprint)
     testing.expect_value(t, os.write_entire_file_from_string(path, "compiler-b") == nil, true)
-    size, modification_time_ns, metadata_ok := file_metadata(path)
+    size, modification_time_ns, change_time_ns, metadata_ok := file_metadata(path)
     testing.expect_value(t, metadata_ok, true)
     fingerprint.size = size
     fingerprint.modification_time_ns = modification_time_ns
+    fingerprint.change_time_ns = change_time_ns
     testing.expect_value(t, file_fingerprint_matches_metadata(fingerprint), true)
-    testing.expect_value(t, compiler_fingerprint_matches(fingerprint), false)
+    testing.expect_value(t, file_fingerprint_matches(fingerprint, require_content = true), false)
+}
+
+@(test)
+source_fingerprints_reject_changed_contents_with_restored_mtime :: proc(t: ^testing.T) {
+    dir, dir_err := os.make_directory_temp("", "kvist-source-fingerprint-*", context.allocator)
+    testing.expect_value(t, dir_err == nil, true)
+    if dir_err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path, path_err := os.join_path({dir, "model.kvist"}, context.allocator)
+    testing.expect_value(t, path_err == nil, true)
+    if path_err != nil { return }
+    defer delete(path)
+    stamp := time.unix(1_700_000_000, 0)
+    testing.expect_value(t, os.write_entire_file_from_string(path, "(def id 1)") == nil, true)
+    testing.expect_value(t, os.change_times(path, stamp, stamp) == nil, true)
+
+    imported, imported_ok := fingerprint_file(path)
+    resident, resident_ok := fingerprint_file(path, metadata_only = true)
+    defer delete_dependency_file_fingerprint(&imported)
+    defer delete_dependency_file_fingerprint(&resident)
+    testing.expect_value(t, imported_ok && resident_ok, true)
+    testing.expect_value(t, file_fingerprint_matches(imported), true)
+    testing.expect_value(t, file_fingerprint_matches(resident), true)
+
+    // Separate the writes on systems where ctime advances in kernel ticks.
+    time.sleep(20 * time.Millisecond)
+    testing.expect_value(t, os.write_entire_file_from_string(path, "(def id 2)") == nil, true)
+    testing.expect_value(t, os.change_times(path, stamp, stamp) == nil, true)
+    size, modified, _, ok := file_metadata(path)
+    testing.expect_value(t, ok && size == imported.size && modified == imported.modification_time_ns, true)
+    testing.expect_value(t, file_fingerprint_matches(imported), false)
+    testing.expect_value(t, file_fingerprint_matches(resident), false)
 }
 
 @(test)
