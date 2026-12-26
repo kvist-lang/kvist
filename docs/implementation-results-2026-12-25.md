@@ -559,6 +559,47 @@ A [regression](../tests/compiler_imports_test.odin) also checks that
 later positional arguments use the variadic element type even when the
 procedure declares named options after the variadic parameter.
 
+### Reusing resolved imports
+
+26 December 2026. After a callback edit, Kvist can reuse the resolved
+imports and expanded library forms before it decides which generated
+packages to reuse. The [benchmark](../experiments/static-extensions/core-discovery.md#reusing-resolved-imports)
+checks the result of each native build.
+
+The CLI fingerprints the compiler, selected library roots, imports,
+siblings and Odin sources. It includes the implicit core library even
+when the entry file has no explicit imports. The compiler rereads the
+entry package and checks its declarations, import forms, local names and
+need for automatic collection operations. An explicit import of
+`kvist:coll` can keep the file set unchanged while an edit switches
+between `c.map` and `map`. Those calls require different resolutions.
+
+The [import snapshot](../src/odin/kvist/import_snapshot.odin) keeps
+original macro and iterator declarations available for application
+expansion. It restores the counter for generated names after replaying
+the library. A root macro or iterator disables this shortcut. A library
+expansion that reads a file or generates a macro is never saved. The
+[verifier](../experiments/static-extensions/verify.py) compares the
+resulting Odin and source maps against a fresh translation and checks
+recovery after a truncated write. Macro-generated references to missing
+qualified core members still produce a Kvist diagnostic.
+
+Every graph miss still lowers the current program and infers ownership.
+Within one compilation, a procedure is revisited when its parameter
+ownership or a procedure it consulted changes. Tooling now initializes
+the same feature tracking for keyword literals. Previously both
+`lifetimes` and `symbols` could crash on
+`(defn f [] -> []keyword (let [k [:ok]] k[:]))`.
+
+Individual package entries store Odin text and compact map coordinates
+in a checked binary file. Complete graph maps retain the JSON format.
+The linker adds imports from the current graph after saving the package.
+The [two-program test](../scripts/test_frontend_cache.sh) catches a
+previous leak where `t__testing.T` picked up an unrelated `testing`
+import and shifted source lines in a later program. The
+[symlink tests](../scripts/test_import_symlink_cache.sh) cover imported
+paths that exchange targets while the set of source files stays the same.
+
 ## Ledger application
 
 26 December 2026. The [ledger command](../experiments/static-extensions/ledger/README.md)

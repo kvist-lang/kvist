@@ -145,3 +145,84 @@ and 30.4 ms outside the named phases. Measure the costs of package
 validation, loading and output rewriting separately before caching any
 earlier representation. Reusing a generated library still requires
 resolving and analyzing its declarations in the current program.
+
+## Reusing resolved imports
+
+26 December 2026. The same seven-sample callback benchmark compared
+`870ec87d` with the compiler at `4bf25f7d` on the same machine. Each
+cell shows median total time in milliseconds. A subsequent change
+added validation of linked import paths. This workload uses regular
+files and directories.
+
+| Command and input | Cold before → after | Callback edit | Exact hit |
+|---|---:|---:|---:|
+| `frontend-check` · automatic | 190.5 → 159.5 | 113.4 → 54.8 | 19.6 → 19.7 |
+| `frontend-check` · array | 73.3 → 63.4 | 49.9 → 29.3 | 17.8 → 17.9 |
+| `build` · automatic | 484.0 → 440.4 | 410.9 → 340.0 | 322.3 → 315.0 |
+| `build` · array | 348.3 → 333.5 | 324.2 → 300.5 | 296.5 → 289.4 |
+
+For an automatic call, the edited frontend check spent 31.2 ms in
+Kvist frontend work, down from 90.5 ms. The remaining time includes
+starting the CLI, validating its inputs and saving the graph. Exact
+hits already skipped the frontend and stayed near 20 ms. Odin alone
+took 256.7 ms in the edited native build.
+
+| Frontend phase after the edit | Before (ms) | After (ms) |
+|---|---:|---:|
+| Reading and resolution | 28.69 | 4.86 |
+| Macro expansion | 11.63 | 2.23 |
+| Post-expansion resolution | 2.21 | 0.34 |
+| AST parsing | 1.58 | 1.71 |
+| Lowering | 2.29 | 2.34 |
+| Analysis | 11.22 | 5.44 |
+| Emission | 2.76 | 2.91 |
+
+The new phase breakdown also attributes 3.5 ms to package validation,
+1.9 ms to loading, 0.8 ms to publication and 4.7 ms to linking. These
+were previously included in unclassified frontend time. Independent
+medians need not sum to the median total.
+
+The first automatic check spent 4.9 ms saving expanded library forms
+and 83.1 ms emitting Odin. After an edit the benchmark requires
+`imports_reused` and still reuses three emitted packages. The root
+and shared runtime are emitted again. Lifetime analysis tracks the
+procedures consulted during inference within the current compilation.
+It retains no analysis state between invocations.
+
+This benchmark changes one digit in an existing procedure. Changing
+imports or top-level bindings can require fresh resolution. A plain
+file also has an implicit dependency on the core macros, adding a file
+to the earlier discovery counts when core was previously absent.
+
+## Editing a window adapter
+
+The [adapter benchmark](bench_adapter_edits.py) fills a three-element
+window with 10, 20, 30 and 40. An application uses the automatic `count`
+and `nth` operations. A separate package implements Counted and Indexed
+for the [window](rolling/window/window.kvist). Reversing its indexing
+order changes only a method body. Each build starts a fresh process and
+the benchmark executes the binary and checks the answer.
+
+```sh
+python3 experiments/static-extensions/bench_adapter_edits.py --samples 7
+```
+
+Median times in milliseconds at `0dde3a02`, using the same flags and
+machine as the callback trial.
+
+| Edit | Result | Imports reused | Packages reused / 7 | Frontend | Build |
+|---|---:|---|---:|---:|---:|
+| Count the samples | 3 | No | 0 | 136.24 | 439.12 |
+| Switch to `(nth xs 0)` | 20 | No | 5 | 60.91 | 375.58 |
+| Read the last sample | 40 | Yes | 5 | 31.24 | 337.45 |
+| Reverse indexing in the adapter | 20 | No | 5 | 55.46 | 356.79 |
+| Return to `(nth xs 0)` | 40 | Yes | 6 | 29.92 | 333.04 |
+| Build again | 40 | Graph hit | 7 | 0.00 | 318.61 |
+
+Switching to `nth` changes the required implicit names even though the
+adapter already imports the collection library. This costs a fresh
+resolution. The last application edit restores a previously compiled
+caller, which Kvist can reuse because the adapter signature is stable.
+Its answer still reflects the new indexing order. This trial covers
+separate packages with a direct method call. A caller that specializes
+a generic method also depends on the provider's implementation.
