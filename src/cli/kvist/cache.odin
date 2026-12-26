@@ -108,33 +108,20 @@ explain_compile_cache :: proc(
 
 compile_cache_key :: cached_compile_cache_key
 
-compile_path_for_command :: proc(
-    input: string,
-    macro_files: ^[dynamic]kvist.Macro_File_Dependency = nil,
-) -> (result: kvist.Emit_Result, err: kvist.Compile_Error, ok: bool) {
+compile_path_for_command :: proc(input: string) -> (result: kvist.Emit_Result, err: kvist.Compile_Error, ok: bool) {
     if !timing_started {
-        return kvist.compile_path_with_map(input, macro_files = macro_files)
+        return kvist.compile_path_with_map(input)
     }
     start := time.tick_now()
-    result, err, ok = kvist.compile_path_with_map(input, &timing_compile_profile, macro_files)
+    result, err, ok = kvist.compile_path_with_map(input, &timing_compile_profile)
     timing_report.frontend_ms += duration_ms(start)
     return
 }
 
-package_frontend_cache_dir :: proc() -> string {
+package_frontend_cache_dir :: proc(compiler_hash: u64) -> string {
     base := cache_dir_or_exit()
     defer delete(base)
-    executable, executable_err := os.get_executable_path(context.allocator)
-    if executable_err != nil {
-        return ""
-    }
-    defer delete(executable)
-    compiler, hash_ok := running_compiler_fingerprint(executable)
-    if !hash_ok {
-        return ""
-    }
-    defer delete_dependency_file_fingerprint(&compiler)
-    compiler_name := fmt.tprintf("%016x", compiler.content_hash)
+    compiler_name := fmt.tprintf("%016x", compiler_hash)
     parent, parent_err := os.join_path(
         {base, "package-frontend"},
         context.allocator,
@@ -165,12 +152,14 @@ package_frontend_cache_dir :: proc() -> string {
 
 compile_package_path_for_command :: proc(
     input: string,
-    macro_files: ^[dynamic]kvist.Macro_File_Dependency = nil,
-    allow_cache := false,
+    manifest: ^Dependency_Fingerprint_Manifest = nil,
 ) -> (result: kvist.Package_Emit_Result, err: kvist.Compile_Error, ok: bool) {
     artifact_cache_dir := ""
-    if allow_cache {
-        artifact_cache_dir = package_frontend_cache_dir()
+    macro_files: ^[dynamic]kvist.Macro_File_Dependency
+    if manifest != nil {
+        artifact_cache_dir = package_frontend_cache_dir(manifest.compiler.content_hash)
+        kvist.delete_macro_file_reads(&manifest.macro_files)
+        macro_files = &manifest.macro_files
     }
     defer if artifact_cache_dir != "" {
         delete(artifact_cache_dir)
@@ -643,8 +632,7 @@ compile_package_path_with_execution_cache :: proc(
         timing_report.cache_io_ms += duration_ms(cache_start)
         timing_report.cache_status = "miss"
     }
-    kvist.delete_macro_file_reads(&manifest.macro_files)
-    result, err, ok = compile_package_path_for_command(input, &manifest.macro_files, allow_cache = true)
+    result, err, ok = compile_package_path_for_command(input, &manifest)
     if ok {
         publish_start := timing_phase_start()
         final_key := expanded_compile_cache_key(manifest)
