@@ -46,7 +46,8 @@ odin_root_path :: proc() -> (string, bool) {
     if err != nil || !state.exited || state.exit_code != 0 {
         return "", false
     }
-    return strings.trim_space(string(stdout)), true
+    // The import cache owns this path after the process buffers are freed.
+    return strings.clone(strings.trim_space(string(stdout))), true
 }
 
 odin_import_dir :: proc(root, import_path: string) -> (string, bool) {

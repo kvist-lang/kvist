@@ -3284,3 +3284,15 @@ compile_imported_inferred_lifetime_boundaries :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(result.output, "kvist_owner^ = false"), false)
     testing.expect_value(t, len(result.warnings), 0)
 }
+
+@(test)
+emitter_import_cache_owns_odin_root :: proc(t: ^testing.T) {
+    cache := kvist.Emitter_Import_Cache{}
+    kvist.emitter_import_cache_init(&cache)
+    defer kvist.emitter_import_cache_delete(&cache)
+    e := kvist.Emitter{import_cache = &cache}
+    root, ok := kvist.emitter_odin_root(&e)
+    testing.expect(t, ok && os.is_dir(root))
+    again, found := kvist.emitter_odin_root(&e)
+    testing.expect(t, found && again == root)
+}
