@@ -9,7 +9,7 @@ import "core:sync"
 import "core:time"
 import kvist "../../odin/kvist"
 
-DEPENDENCY_FINGERPRINT_VERSION :: 5
+DEPENDENCY_FINGERPRINT_VERSION :: 6
 
 running_compiler_fingerprint_mutex: sync.Mutex
 running_compiler_fingerprint_ready: bool
@@ -32,7 +32,8 @@ Dependency_Directory_Fingerprint :: struct {
 
 Dependency_Fingerprint_Manifest :: struct {
     version:     int,
-    input:       string,
+    input:       string, // Canonical file, also used to omit entry edits from import keys.
+    anchor:      string, // Absolute spelling used to resolve relative imports.
     roots_hash:  u64,
     compiler:    Dependency_File_Fingerprint,
     files:       [dynamic]Dependency_File_Fingerprint,
@@ -52,6 +53,7 @@ delete_dependency_fingerprint_manifest :: proc(manifest: ^Dependency_Fingerprint
     if manifest.input != "" {
         delete(manifest.input)
     }
+    delete(manifest.anchor)
     delete_dependency_file_fingerprint(&manifest.compiler)
     for &record in manifest.files {
         delete_dependency_file_fingerprint(&record)
@@ -256,7 +258,7 @@ compile_key_from_manifest :: proc(manifest: Dependency_Fingerprint_Manifest, imp
     return strings.clone(fmt.tprintf("%016x", hash))
 }
 
-fingerprint_manifest_path :: proc(canonical_input: string, interactive := false) -> (path: string, ok: bool) {
+fingerprint_manifest_path :: proc(anchor: string, interactive := false) -> (path: string, ok: bool) {
     base := cache_dir_or_exit()
     defer delete(base)
     dir, dir_err := os.join_path({base, "fingerprints"}, context.allocator)
@@ -267,7 +269,7 @@ fingerprint_manifest_path :: proc(canonical_input: string, interactive := false)
     if !os.exists(dir) && os.make_directory_all(dir) != nil {
         return "", false
     }
-    input_hash := fnv1a_update(14695981039346656037, transmute([]byte)canonical_input)
+    input_hash := fnv1a_update(14695981039346656037, transmute([]byte)anchor)
     // A static manifest may omit the implicit collection graph. Never use
     // that narrower snapshot to validate a later REPL request.
     name := fmt.tprintf("%016x.json", input_hash)
@@ -294,11 +296,11 @@ load_dependency_fingerprint_manifest :: proc(path: string) -> (manifest: Depende
 
 dependency_fingerprint_manifest_valid :: proc(
     manifest: Dependency_Fingerprint_Manifest,
-    canonical_input: string,
+    canonical_input, anchor: string,
     compiler: Dependency_File_Fingerprint,
 ) -> bool {
     if manifest.version != DEPENDENCY_FINGERPRINT_VERSION ||
-       manifest.input != canonical_input ||
+       manifest.input != canonical_input || manifest.anchor != anchor ||
        manifest.roots_hash != package_roots_hash(canonical_input) ||
        manifest.compiler.path != compiler.path ||
        manifest.compiler.content_hash != compiler.content_hash ||
@@ -308,6 +310,7 @@ dependency_fingerprint_manifest_valid :: proc(
     // Checking only the target files misses a link redirected to an
     // existing package. Ordinary canonical imports need no extra syscalls.
     for link in manifest.links {
+        if link.path == anchor { continue } // Already checked against canonical_input.
         target, err := os.get_absolute_path(link.path, context.allocator)
         if err != nil { return false }
         defer delete(target)
@@ -399,18 +402,19 @@ sorted_dependency_directories :: proc(paths: []string) -> [dynamic]string {
 }
 
 build_dependency_fingerprint_manifest :: proc(
-    canonical_input: string,
+    canonical_input, anchor: string,
     compiler: Dependency_File_Fingerprint,
     previous: ^Dependency_Fingerprint_Manifest = nil,
     interactive := false,
 ) -> (manifest: Dependency_Fingerprint_Manifest, ok: bool) {
     manifest.version = DEPENDENCY_FINGERPRINT_VERSION
     manifest.input = strings.clone(canonical_input)
+    manifest.anchor = strings.clone(anchor)
     manifest.roots_hash = package_roots_hash(canonical_input)
     manifest.compiler = clone_dependency_file_fingerprint(compiler)
 
     discovery_start := timing_phase_start()
-    dependencies, dependency_err, dependencies_ok := kvist.source_dependency_paths(canonical_input, interactive, &manifest.links)
+    dependencies, dependency_err, dependencies_ok := kvist.source_dependency_paths(anchor, interactive, &manifest.links)
     if timing_started {
         timing_report.dependency_discovery_ms += duration_ms(discovery_start)
     }
@@ -495,6 +499,16 @@ cached_compile_cache_key :: proc(
         return "", false
     }
     defer delete(canonical_input)
+    // Two directory links to the same entry can bind "../sibling" to
+    // different packages. Keep their static and REPL manifests separate.
+    anchor := input
+    if !os.is_absolute_path(input) {
+        cwd, cwd_err := os.get_working_directory(context.allocator)
+        if cwd_err != nil { return "", false }
+        defer delete(cwd)
+        anchor = strings.join({cwd, input}, os.Path_Separator_String, context.allocator)
+    }
+    defer if anchor != input { delete(anchor) }
     compiler_path, compiler_err := os.get_executable_path(context.allocator)
     if compiler_err != nil {
         return "", false
@@ -505,7 +519,7 @@ cached_compile_cache_key :: proc(
         return "", false
     }
     defer delete_dependency_file_fingerprint(&compiler)
-    manifest_path, path_ok := fingerprint_manifest_path(canonical_input, interactive)
+    manifest_path, path_ok := fingerprint_manifest_path(anchor, interactive)
     if !path_ok {
         return "", false
     }
@@ -522,7 +536,7 @@ cached_compile_cache_key :: proc(
         delete_dependency_fingerprint_manifest(&previous)
     }
     if previous_loaded &&
-       dependency_fingerprint_manifest_valid(previous, canonical_input, compiler) {
+       dependency_fingerprint_manifest_valid(previous, canonical_input, anchor, compiler) {
         // The process executes this compiler image for its whole lifetime.
         // Its content hash is memoized above; source files and directories
         // are still checked on every request by manifest validation.
@@ -545,11 +559,11 @@ cached_compile_cache_key :: proc(
     reusable_previous: ^Dependency_Fingerprint_Manifest
     if previous_loaded &&
        previous.version == DEPENDENCY_FINGERPRINT_VERSION &&
-       previous.input == canonical_input {
+       previous.input == canonical_input && previous.anchor == anchor {
         reusable_previous = &previous
     }
     manifest, built := build_dependency_fingerprint_manifest(
-        canonical_input,
+        canonical_input, anchor,
         compiler,
         reusable_previous,
         interactive,
@@ -571,7 +585,7 @@ cached_compile_cache_key :: proc(
 // read set on successful expansion, including when an input disappears.
 expanded_compile_cache_key :: proc(manifest: Dependency_Fingerprint_Manifest) -> string {
     if len(manifest.macro_files) > 0 {
-        if path, ok := fingerprint_manifest_path(manifest.input); ok {
+        if path, ok := fingerprint_manifest_path(manifest.anchor); ok {
             defer delete(path)
             publish_dependency_fingerprint_manifest(path, manifest)
         }

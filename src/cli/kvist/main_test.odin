@@ -1061,3 +1061,37 @@ lookup_local_and_referred_names_override_implicit_collections :: proc(t: ^testin
     testing.expect(t, !strings.contains(local, "kvist:coll"))
     testing.expect(t, strings.contains(output, "kvist package\ta.filter\t"))
 }
+
+@(test)
+repl_context_key_tracks_entry_directory_links :: proc(t: ^testing.T) {
+    when ODIN_OS == .Windows { return }
+    dir, err := os.make_directory_temp("", "kvist-entry-link-*", context.allocator)
+    testing.expect(t, err == nil)
+    if err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    for name in ([]string{"real/entry", "real/sibling", "alias/sibling"}) {
+        testing.expect(t, os.make_directory_all(fmt.tprintf("%s/%s", dir, name)) == nil)
+    }
+    testing.expect(t, os.symlink("../real/entry", fmt.tprintf("%s/alias/entry", dir)) == nil)
+    real := fmt.tprintf("%s/real/entry/main.kvist", dir)
+    alias := fmt.tprintf("%s/alias/entry/main.kvist", dir)
+    sibling := fmt.tprintf("%s/alias/sibling/lib.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(real, `(package main)
+(import s "../sibling")`) == nil)
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/real/sibling/lib.kvist", dir), "(package lib) (def n 1)") == nil)
+    testing.expect(t, os.write_entire_file_from_string(sibling, "(package lib) (def n 2)") == nil)
+
+    original := repl_context_cache_key(real, "", "")
+    defer delete(original)
+    linked := repl_context_cache_key(alias, "", "")
+    defer delete(linked)
+    testing.expect(t, original != "" && linked != "" && original != linked)
+    testing.expect(t, os.write_entire_file_from_string(sibling, "(package lib) (def n 200)") == nil)
+    changed := repl_context_cache_key(alias, "", "")
+    defer delete(changed)
+    unchanged := repl_context_cache_key(real, "", "")
+    defer delete(unchanged)
+    testing.expect(t, changed != "" && linked != changed)
+    testing.expect_value(t, unchanged, original)
+}
