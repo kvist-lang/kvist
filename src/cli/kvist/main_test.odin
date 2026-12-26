@@ -495,6 +495,60 @@ compile_cache_distinguishes_entry_files_in_same_package :: proc(t: ^testing.T) {
 }
 
 @(test)
+static_and_repl_collection_fingerprints :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    dir, err := os.make_directory_temp("", "kvist-collection-cache-*", context.allocator)
+    testing.expect(t, err == nil)
+    if err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    root := fmt.tprintf("%s/main.kvist", dir)
+    support := fmt.tprintf("%s/support", dir)
+    child := fmt.tprintf("%s/support/child.kvist", dir)
+    testing.expect(t, os.make_directory_all(support) == nil)
+    testing.expect(t, os.write_entire_file_from_string(root, `(package main)
+( import support "support")
+(defn main [] (println 9))`) == nil)
+    simple := `(package support)
+(defn size [xs: (map int int)] -> int (count xs))`
+    testing.expect(t, os.write_entire_file_from_string(child, simple) == nil)
+
+    snapshot :: proc(t: ^testing.T, path: string, interactive, expected: bool) -> string {
+        manifest: Dependency_Fingerprint_Manifest
+        defer delete_dependency_fingerprint_manifest(&manifest)
+        key, ok := cached_compile_cache_key(path, &manifest, interactive)
+        testing.expect(t, ok)
+        has_coll, has_child := false, false
+        for file in manifest.files {
+            has_coll = has_coll || strings.has_suffix(file.path, "coll.kvist")
+            has_child = has_child || strings.has_suffix(file.path, "child.kvist")
+        }
+        testing.expect_value(t, has_coll, expected)
+        testing.expect(t, has_child)
+        return key
+    }
+
+    plain := snapshot(t, root, false, false)
+    defer delete(plain)
+    repl := snapshot(t, root, true, true)
+    defer delete(repl)
+    testing.expect(t, plain != repl)
+    again := snapshot(t, root, false, false)
+    defer delete(again)
+    testing.expect_value(t, again, plain)
+
+    template := "(package support)\n(defmacro total [xs] `(reduce + 0 ~xs))"
+    testing.expect(t, os.write_entire_file_from_string(child, template) == nil)
+    with_collection := snapshot(t, root, false, true)
+    defer delete(with_collection)
+    testing.expect(t, with_collection != plain)
+    testing.expect(t, os.write_entire_file_from_string(child, simple) == nil)
+    restored := snapshot(t, root, false, false)
+    defer delete(restored)
+    testing.expect_value(t, restored, plain)
+}
+
+@(test)
 repl_context_cache_key_tracks_files_and_current_imports :: proc(t: ^testing.T) {
     dir, dir_err := os.make_directory_temp(
         "",

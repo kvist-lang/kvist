@@ -1,5 +1,6 @@
 package kvist
 
+import "base:runtime"
 import "core:fmt"
 import "core:strings"
 
@@ -103,6 +104,49 @@ uses_core_collections :: proc(
     return false
 }
 
+core_collection_bootstrap_package :: proc(anchor, dir: string) -> bool {
+    base := strings.trim_suffix(dir, "coll")
+    if strings.has_prefix(anchor, base) {
+        folder := anchor[len(base):]
+        if end := strings.index_any(folder, "/\\"); end >= 0 { folder = folder[:end] }
+        switch folder {
+        case "core", "arr", "data", "coll", "protocols": return true
+        }
+    }
+    return false
+}
+
+// The static cache probe runs before expansion, just like append_core_collections.
+// Look for a possible spelling first, then apply the same call, thread and
+// template rules to the original forms. Keep ambiguous sources conservative.
+source_may_use_core_collections :: proc(source: string, multiple_files: bool) -> bool {
+    candidate := false
+    for name in core_collection_names {
+        if strings.contains(source, name) {
+            candidate = true
+            break
+        }
+    }
+    if !candidate { return false }
+
+    scope := runtime.default_temp_allocator_temp_begin()
+    defer runtime.default_temp_allocator_temp_end(scope)
+    context.allocator = context.temp_allocator
+    forms, _, ok := read_kvist_top_forms(source)
+    if !ok { return true }
+    // Imports are shared across package files. When a sibling can define
+    // an alias, treat every qualified collection call as a possible match.
+    aliases: [dynamic]string
+    if !multiple_files {
+        for top in forms {
+            if entry, imported := import_entry_from_form(top.form); imported && entry.path == "kvist:core" {
+                append(&aliases, entry.alias)
+            }
+        }
+    }
+    return uses_core_collections(forms[:], core_aliases = aliases[:], eval = multiple_files)
+}
+
 // Load at the package boundary after explicit imports. Reuse the canonical
 // prefix even when an earlier transitive import chose it. This is a weak
 // referral only, never a request to enable transitive adapters.
@@ -143,14 +187,7 @@ append_core_collections :: proc(
     defer delete(dir)
     // Core macros and the array/Data implementations bootstrap coll itself.
     if contains_text(visiting[:], dir) { return {}, true }
-    base := strings.trim_suffix(dir, "coll")
-    if strings.has_prefix(anchor, base) {
-        folder := anchor[len(base):]
-        if end := strings.index_any(folder, "/\\"); end >= 0 { folder = folder[:end] }
-        switch folder {
-        case "core", "arr", "data", "coll", "protocols": return {}, true
-        }
-    }
+    if core_collection_bootstrap_package(anchor, dir) { return {}, true }
 
     keys: [dynamic]string
     defer delete_string_slice(&keys)

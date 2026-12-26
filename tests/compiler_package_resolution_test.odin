@@ -997,6 +997,46 @@ compile_shipped_arr_source_package_uses_hybrid_resolution :: proc(t: ^testing.T)
 }
 
 @(test)
+dependency_scan_handles_import_trivia :: proc(t: ^testing.T) {
+    for source in ([]string{
+        `(import first "one") (import "two" :as second)`,
+        `(import first "one") ( ,import second "two")`,
+        `(import first "one") ( ; package
+          import ; alias
+          second "two")`,
+        `(import first "one") (import #_ "discarded" second "two")`,
+        `(import first "one") ; (import "unfinished
+          (import second "two")`,
+    }) {
+        paths := kvist.source_dependency_imports(source)
+        defer kvist.delete_string_slice(&paths)
+        testing.expect(t, len(paths) == 2 && paths[0] == "one" && paths[1] == "two", source)
+    }
+}
+
+@(test)
+probe_implicit_collection_source_dependencies :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for c in ([]struct{source: string, expected: bool}{
+        {`(defn main [] (println 1))`, false},
+        {`(def Id (distinct int)) (defstruct Ledger [totals: (map string int)])`, false},
+        {`(defn transform [xs: []int] -> int (transduce (map inc) + 0 xs))`, false},
+        {`(import arr "kvist:arr") (def ys (arr.map inc xs))`, false},
+        {`(defmacro first-form [xs] (nth xs 0))`, false},
+        {`(def xs '(map inc ys))`, false},
+        {`(defn total [xs: []int] -> int (reduce + 0 xs))`, true},
+        {`(defn rows [xs: []int] -> [dynamic]int (->> xs (map inc) distinct))`, true},
+        {`(import k "kvist:core") (defn id [xs: []int] -> int (k.nth xs 0))`, true},
+        {"(defmacro plus [xs] `(map inc ~xs))", true},
+        {`(map`, true},
+    }) {
+        testing.expect(t, kvist.source_may_use_core_collections(c.source, false) == c.expected, c.source)
+    }
+    // A sibling file can declare the alias.
+    testing.expect(t, kvist.source_may_use_core_collections("(k.map inc xs)", true))
+}
+
+@(test)
 core_collection_type_and_transform_forms_do_not_import_coll :: proc(t: ^testing.T) {
     source := `(package main)
 (def Id (distinct int))

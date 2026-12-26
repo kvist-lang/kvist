@@ -8493,7 +8493,7 @@ repl_context_cache_key_with_dependency :: proc(
 }
 
 repl_context_cache_key :: proc(input, session_source, source: string) -> string {
-    dependency_key, dependency_ok := cached_compile_cache_key(input)
+    dependency_key, dependency_ok := cached_compile_cache_key(input, interactive = true)
     if !dependency_ok {
         return ""
     }
@@ -9186,7 +9186,7 @@ repl_compile_generation :: proc(
         allow_loaded_native_reuse && session != nil &&
         len(session.generations) > 0 && pause_id == "" &&
         !inspect_only && !native_debug_symbols && !capture_debug_values
-    dependency_key, _ := cached_compile_cache_key(input)
+    dependency_key, _ := cached_compile_cache_key(input, interactive = true)
     defer delete(dependency_key)
     request_hash, resident_request_hash, frontend_cacheable :=
         repl_frontend_request_hash(
