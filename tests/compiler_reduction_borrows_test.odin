@@ -4,6 +4,27 @@ import "core:strings"
 import "core:testing"
 import kvist "../src/odin/kvist"
 
+check_reduction_borrow :: proc(t: ^testing.T, declarations, body: string, expected: string) {
+    source := strings.concatenate({declarations, body})
+    defer delete(source)
+    result, err, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&err)
+    testing.expectf(t, ok, "%s - %s", body, err.message)
+    if !ok { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    count := 0
+    for warning in result.warnings {
+        if warning.code != .Ownership_Borrowed_Escape { continue }
+        count += 1
+        testing.expect(t, warning.confidence == .Conservative)
+        testing.expect(t, expected != "" && strings.contains(warning.message, expected), warning.message)
+        testing.expect(t, warning.span.start >= len(declarations) && warning.span.end > warning.span.start)
+    }
+    testing.expectf(t, count == (1 if expected != "" else 0), "%s yielded %d borrow warnings", body, count)
+}
+
 @(test)
 borrowed_reduction_respects_deferred_field_cleanup :: proc(t: ^testing.T) {
     when !kvist.EXPERIMENTAL_EXTENSIONS { return }
@@ -30,26 +51,6 @@ borrowed_reduction_respects_deferred_field_cleanup :: proc(t: ^testing.T) {
   (strings.concatenate ([]string [line ""])))
 (defn demo [input: Log] -> string
   (let [log input`
-    check :: proc(t: ^testing.T, declarations, body: string, escapes: bool) {
-        source := strings.concatenate({declarations, body})
-        defer delete(source)
-        result, err, ok := kvist.compile_source_with_map(source)
-        defer kvist.compile_error_delete(&err)
-        testing.expectf(t, ok, "%s - %s", body, err.message)
-        if !ok { return }
-        defer delete(result.output)
-        defer kvist.source_map_slice_delete(result.source_map)
-        defer kvist.compile_warning_slice_delete(result.warnings)
-        count := 0
-        for warning in result.warnings {
-            if warning.code != .Ownership_Borrowed_Escape { continue }
-            count += 1
-            testing.expect(t, warning.confidence == .Conservative)
-            testing.expect(t, strings.contains(warning.message, "log.events"), warning.message)
-            testing.expect(t, warning.span.start >= len(declarations) && warning.span.end > warning.span.start)
-        }
-        testing.expectf(t, count == (1 if escapes else 0), "%s yielded %d borrow warnings", body, count)
-    }
     for c in ([]struct{body: string, escapes: bool}{
         {`] (defer (discard! log)) (first-line log)))`, true},
         {` line (first-line log)] (defer (discard! log)) (return line)))`, true},
@@ -66,7 +67,7 @@ borrowed_reduction_respects_deferred_field_cleanup :: proc(t: ^testing.T) {
         {` line (first-line log)] (defer (discard! log)) (set! line "safe") line))`, false},
         {`] (first-line log)))`, false},
     }) {
-        check(t, prefix, c.body, c.escapes)
+        check_reduction_borrow(t, prefix, c.body, "log.events" if c.escapes else "")
     }
 
     // A cursor can read a receiver without yielding a view into its storage.
@@ -77,6 +78,96 @@ borrowed_reduction_respects_deferred_field_cleanup :: proc(t: ^testing.T) {
         {"(string log.events)", `"independent"`},
     }) {
         changed, _ := strings.replace_all(prefix, edit.from, edit.to, context.temp_allocator)
-        check(t, changed, direct, false)
+        check_reduction_borrow(t, changed, direct, "")
     }
+}
+
+@(test)
+borrowed_reduction_tracks_individual_cursor_fields :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    prefix :: `(package main)
+(import coll "kvist:coll")
+(import strings "core:strings")
+(defstruct Log [events: []byte, metadata: []byte])
+(defstruct Scan [header: string, text: string, done: bool])
+(defn read [scan: ^Scan] -> [item: string, ok: bool]
+  (when scan.done (return "" false))
+  (set! scan.done true)
+  (let [text scan.text]
+    (return (slice text 0 (count scan.header)) true)))
+(defiter entries [log: Log] -> Scan :yield string
+  :next read
+  (Scan (string log.metadata) (string log.events) false))
+(coll.reducible-from entries)
+(defn first-line [source: $C] -> string
+  (reduce (fn [acc: string, line: string] -> string
+            (if (> (count line) 0) (reduced line) acc))
+    "" source))
+(defn middle [n: int, rows: $C] -> string (return (first-line rows)))
+(defn outer [records: $C, n: int] -> string (middle n records))
+(defn via-log [a: Log, b: Log] -> string (outer b 0))
+(defn alias [rows: $C] -> string (let [selected (outer rows 1)] selected))
+(defn copied [source: $C] -> string
+  (strings.concatenate ([]string [(outer source 0) ""])))
+(defn demo [input: Log, other: Log] -> string
+  (let [log input] `
+    events :: `(defer (delete log.events)) (first-line log)))`
+    meta :: `(defer (delete log.metadata)) (first-line log)))`
+    for c in ([]struct{body, expected: string}{
+        {events, "log.events"},
+        {meta, ""},
+        {`(defer (delete log.events)) (outer log 1)))`, "log.events"},
+        {`(defer (delete log.metadata)) (outer log 1)))`, ""},
+        {`(defer (delete log.events)) (via-log other log)))`, "log.events"},
+        {`(defer (delete log.events)) (via-log log other)))`, ""},
+        {`(defer (delete log.events)) (via-log log log)))`, "log.events"},
+        {`(defer (delete log.events)) (copied log)))`, ""},
+        {`(defer (delete log.events)) (alias log)))`, "log.events"},
+        {`(defer (delete log.events))
+           (reduce (fn [prev: string, entry: string] -> string
+                     (reduced (slice "literal" 0 (count entry)))) "" log)))`, ""},
+    }) {
+        check_reduction_borrow(t, prefix, c.body, c.expected)
+    }
+    for c in ([]struct{from, to, events, meta: string}{
+        {"(Scan (string log.metadata) (string log.events) false)",
+         "(Scan :done false :text (string log.events) :header (string log.metadata))", "log.events", ""},
+        {"(slice text 0 (count scan.header))", "scan.header", "", "log.metadata"},
+        {"(string log.events)", "(string log.events[:])", "log.events", ""},
+        {"(slice text 0 (count scan.header))", "(if scan.done text scan.header)", "log.events", "log.metadata"},
+        {"(slice text 0 (count scan.header))", `(strings.concatenate ([]string [text ""]))`, "", ""},
+        {"(let [text scan.text]", `(let [scan (Scan "" "" false) text scan.text]`, "", ""},
+        {"(set! scan.done true)", `(set! scan.text "new")`, "", ""},
+        {"(defiter entries [log: Log] -> Scan :yield string\n  :next read\n  (Scan (string log.metadata) (string log.events) false))",
+         `(defn open-log [x: Log] -> Scan (Scan (string x.metadata) (string x.events) false))
+(defn pull [it: ^Scan] -> [item: string, ok: bool] (read it))
+(defiter entries [log: Log] -> Scan :yield string :next pull (open-log log))`, "log.events", ""},
+    }) {
+        changed, _ := strings.replace_all(prefix, c.from, c.to, context.temp_allocator)
+        testing.expect(t, changed != prefix, c.from)
+        check_reduction_borrow(t, changed, events, c.events)
+        check_reduction_borrow(t, changed, meta, c.meta)
+    }
+}
+
+@(test)
+borrowed_reduction_tracks_slice_items :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    prefix :: `(package main)
+(import coll "kvist:coll")
+(defstruct Log [events: []byte, metadata: []byte])
+(defstruct Scan [bytes: []byte, header: []byte])
+(defn tail [bytes: []byte] -> []byte bytes[1:])
+(defn read [scan: ^Scan] -> [item: []byte, ok: bool]
+  (return (tail scan.bytes) (> (count scan.header) 0)))
+(defiter entries [log: Log] -> Scan :yield []byte
+  :next read
+  (Scan (slice log.events 1) log.metadata))
+(coll.reducible-from entries)
+(defn first-row [source: $C] -> []byte
+  (reduce (fn [acc: []byte, row: []byte] -> []byte (reduced row)) (zero []byte) source))
+(defn demo [input: Log] -> []byte
+  (let [log input] `
+    check_reduction_borrow(t, prefix, `(defer (delete log.events)) (first-row log)))`, "log.events")
+    check_reduction_borrow(t, prefix, `(defer (delete log.metadata)) (first-row log)))`, "")
 }
