@@ -16,6 +16,7 @@ emit_selected_decls_with_source_map :: proc(
     profile: ^Compile_Profile = nil,
     shared_import_cache: ^Emitter_Import_Cache = nil,
     specialized_procedures: ^[dynamic]string = nil,
+    flat_collections := false,
 ) -> (Emit_Result, Compile_Error, bool) {
     total_start: time.Tick
     analysis_before, source_map_before: i64
@@ -83,12 +84,26 @@ emit_selected_decls_with_source_map :: proc(
     needs_core_fmt_import := decls_need_core_fmt_import(emitted_decls)
     emitted_core_strings_import := false
     emitted_core_fmt_import := false
+    link: Flat_Collections
+    when EXPERIMENTAL_EXTENSIONS {
+        if flat_collections { link.origins = flat_collection_origins(emitted_decls) }
+    }
+    defer delete(link.origins)
+    defer delete(link.parts)
     for decl, idx in emitted_decls {
         e.current_source_path = decl.source_path
         e.current_source_file = decl.source_file
         if decl.kind != .Package && decl.kind != .Import {
             emit_core_strings_import(&e, &emitted_core_strings_import, needs_core_strings_import)
             emit_core_fmt_import(&e, &emitted_core_fmt_import, needs_core_fmt_import)
+        }
+        part := false
+        when EXPERIMENTAL_EXTENSIONS {
+            name := ""
+            if decl.kind == .Proc { name = decl.proc_decl.name }
+            if decl.kind == .Const { name = decl.const_decl.name }
+            part = decl.source_path != "" && link.origins[name] == decl.source_path
+            if part { begin_collection_part(&link, &e, name) }
         }
         start_line := e.line
         err_decl, ok_decl := emit_decl(&e, decl)
@@ -118,11 +133,12 @@ emit_selected_decls_with_source_map :: proc(
         if idx+1 < len(emitted_decls) && emitted_lines {
             if e.attach_next_decl {
                 e.attach_next_decl = false
-                continue
+            } else {
+                strings.write_byte(&e.builder, '\n')
+                e.line += 1
             }
-            strings.write_byte(&e.builder, '\n')
-            e.line += 1
         }
+        if part { end_collection_part(&link, &e) }
     }
     err_runtime_defs, ok_runtime_defs := emit_runtime_def_lifecycle(&e, emitted_decls)
     if !ok_runtime_defs {
@@ -130,10 +146,11 @@ emit_selected_decls_with_source_map :: proc(
     }
     emit_core_strings_import(&e, &emitted_core_strings_import, needs_core_strings_import)
     emit_core_fmt_import(&e, &emitted_core_fmt_import, needs_core_fmt_import)
-    err_specializations, ok_specializations := emit_captured_proc_specializations(&e)
+    err_specializations, ok_specializations := emit_captured_proc_specializations(&e, &link)
     if !ok_specializations {
         return result, err_specializations, false
     }
+    when EXPERIMENTAL_EXTENSIONS { link_flat_collections(&link, &e) }
     if specialized_procedures != nil {
         for spec in captured_specializations {
             if !spec.analysis_only && !contains_text(specialized_procedures^[:], spec.original_name) {
@@ -150,7 +167,8 @@ emit_selected_decls_with_source_map :: proc(
         emit_data_decode_aliases(&e, features)
         emit_core_helpers(&e, features, &data_helpers)
     }
-    output := select_shared_data_helpers(strings.to_string(e.builder), data_helpers, data_helper_sources)
+    output := select_shared_data_helpers(strings.to_string(e.builder), data_helpers, data_helper_sources,
+                                         flat = len(link.parts) > 0)
     late_imports: [dynamic]string
     if output_needs_core_slice_import(output, features) &&
        !output_has_import_line(output, "import kvist_slice \"core:slice\"") {
@@ -1588,7 +1606,7 @@ emit_ir_program :: proc(program: IR_Program) -> (string, Compile_Error, bool) {
 }
 
 emit_ir_program_with_source_map :: proc(program: IR_Program, profile: ^Compile_Profile = nil) -> (Emit_Result, Compile_Error, bool) {
-    return emit_decls_with_source_map(program.decls[:], profile)
+    return emit_selected_decls_with_source_map(program.decls[:], program.decls[:], profile = profile, flat_collections = true)
 }
 
 program_imports_fmt :: proc(program: IR_Program) -> bool {
