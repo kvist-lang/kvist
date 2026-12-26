@@ -169,8 +169,8 @@
 (t.deftest keep-indexed-counts-input-items
   (let [stats (zero stream.Stats)
         xs (stream.Stream 5 (addr stats))
-        a (positions xs) :defer
-        b (positions ([]int [1 2 3 4 5])) :defer]
+        a (positions xs)
+        b (positions ([]int [1 2 3 4 5]))]
     (t.is (= 2 (count a)))
     (t.is (= 1 a[0]))
     (t.is (= 3 a[1]))

@@ -1690,6 +1690,12 @@ proc_call_result_ownership_is_uncertain :: proc(
     }
     contract := procedure_result_ownership_contract(proc_decl, e)
     defer procedure_ownership_contract_delete(&contract)
+    when EXPERIMENTAL_EXTENSIONS {
+        // A generic declaration can mix storage representations across
+        // receivers. A concrete call can still prove every path owns its result.
+        if contract.result_uncertain && len(proc_decl.mapping_requirements) > 0 &&
+           mapping_result_owned(e, proc_decl, form.items[1:]) { return false }
+    }
     return contract.result_uncertain
 }
 

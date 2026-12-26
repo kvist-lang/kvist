@@ -648,7 +648,9 @@ def test_access(compiler, work, app):
     invalid = work / "invalid-access.odin"
 
     def check():
-        run(compiler, "test", main, "--track-memory", "--ownership-audit", "--generated", generated)
+        result = run(compiler, "test", main, "--track-memory", "--ownership-audit", "--generated", generated)
+        assert "ownership of result from positions" not in result.stderr, result.stderr
+        return result
 
     def reject(message, origin):
         result = run(compiler, "test", main, "--generated", invalid, failure=message)
@@ -676,6 +678,18 @@ def test_access(compiler, work, app):
             assert loop.count(token) == 1, loop
         assert "reduce_stream" not in loop
         assert "pred(kvist_capture_1, kvist_capture_2, x)" in output
+        # Concrete receiver information proves positions above, but cannot
+        # make a conditional return of the caller's buffer uniformly owned.
+        main.write_text(source + """
+(defn mixed [xs: $C, ys: [dynamic]i64, reuse: bool] -> [dynamic]i64
+  (if reuse ys (keep-indexed select-position xs)))
+(t.deftest mixed-ownership
+  (let [source ([dynamic]i64 [1]) :defer
+        items (mixed ([]int [1 2 3]) source false) :defer]
+    (t.is (= 1 (count items)))))
+""")
+        audit = check().stderr
+        assert "warning[KVO008/" in audit and "ownership of result from mixed" in audit, audit
         main.write_text(reverse_imports(source))
         check()
         main.write_text(source)
