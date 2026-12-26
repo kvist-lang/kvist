@@ -22,7 +22,7 @@ import_default_alias :: proc(path: string) -> string {
     if start >= end {
         return ""
     }
-    return map_name(path[start:end])
+    return map_source_name(path[start:end])
 }
 
 symbols_write_record :: proc(builder: ^strings.Builder, kind, name: string, source: string, span: Span, detail: string = "") {

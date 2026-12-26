@@ -86,7 +86,7 @@ rewrite_symbol_text :: proc(text: string, locals: []string, aliases: []Alias_Pre
             if member_prefix != alias_map.prefix {
                 return fmt.tprintf("%s%s%s__%s", quote_prefix, operator_prefix, member_prefix, member), {}, true
             }
-            raw_member := map_name(member)
+            raw_member := map_source_name(member)
             defer delete(raw_member)
             is_raw_export := contains_text(alias_map.raw_exports[:], raw_member)
             if len(alias_map.exports) > 0 && !contains_text(alias_map.exports[:], member) && !is_raw_export {
@@ -111,7 +111,7 @@ rewrite_symbol_text :: proc(text: string, locals: []string, aliases: []Alias_Pre
             if alias_map.prefix != prefix || alias_map.alias == "" {
                 continue
             }
-            package_name := map_name(alias_map.alias)
+            package_name := map_source_name(alias_map.alias)
             package_prefix := fmt.tprintf("%s__", package_name)
             if strings.has_prefix(body, package_prefix) && len(body) > len(package_prefix) {
                 member := body[len(package_prefix):]
@@ -229,8 +229,9 @@ Refer_Scope :: struct {
 local_shadows_refer :: proc(scope: ^Refer_Scope, aliases: []Alias_Prefix, name: string) -> bool {
     if scope == nil { return false }
     for alias in aliases {
-        if !alias.allow_unqualified_exports || !contains_text(alias.refer_names[:], name) ||
-           !contains_text(alias.exports[:], name) { continue }
+        if alias.alias != "__kvist_core_bare" &&
+           (!alias.allow_unqualified_exports || !contains_text(alias.refer_names[:], name)) { continue }
+        if !contains_text(alias.exports[:], name) { continue }
         mapped := map_name(name)
         defer delete(mapped)
         for current := scope; current != nil; current = current.parent {
@@ -394,17 +395,7 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
                  (idx == 1 && decl_head_name(form) == "experimental-result"))
             protocol := EXPERIMENTAL_EXTENSIONS && top_level && idx > 0 &&
                 !eval_head_is_decl(decl_head_name(form)) && referred_protocol(item, aliases)
-            active := aliases
-            thread_step := false
-            when EXPERIMENTAL_EXTENSIONS {
-                if len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS {
-                    if len(item.items) > 0 && core_collection_syntax(form, idx) {
-                        active = aliases[:len(aliases)-1]
-                    }
-                    thread_step = idx >= 2 && item.kind == .Symbol &&
-                        (decl_head_name(form) == "->>" || decl_head_name(form) == "->")
-                }
-            }
+            active, thread_step := collection_child_context(form, idx, aliases)
             child, err_child, ok_child := rewrite_form_symbols(item, locals, active, prefix, form.kind == .List && (idx == 0 || operation || protocol || thread_step), scope = scope)
             if !ok_child {
                 return CST_Form{}, err_child, false
@@ -508,7 +499,9 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: []string, aliase
                 append(&rewritten.items, child)
                 continue
             }
-            child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, aliases, prefix, depth, form.kind == .List && idx == 0, scope)
+            active, thread_step := collection_child_context(form, idx, aliases)
+            bare := form.kind == .List && (idx == 0 || thread_step)
+            child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, active, prefix, depth, bare, scope)
             if !ok_child {
                 return CST_Form{}, err_child, false
             }
@@ -1089,7 +1082,7 @@ rewrite_top_form :: proc(top: CST_Top_Form, locals: []string, private_macros: []
             if alias_map.prefix != prefix || alias_map.alias == "" {
                 continue
             }
-            package_prefix := map_name(alias_map.alias)
+            package_prefix := map_source_name(alias_map.alias)
             old_prefix := fmt.tprintf("%s__", package_prefix)
             new_prefix := fmt.tprintf("%s__", prefix)
             replacement, allocated := strings.replace_all(top.form.items[1].text, old_prefix, new_prefix, context.allocator)
@@ -1111,7 +1104,7 @@ rewrite_top_form :: proc(top: CST_Top_Form, locals: []string, private_macros: []
     scoped := prefix != ""
     if !scoped {
         for alias in aliases {
-            if alias.allow_unqualified_exports { scoped = true; break }
+            if alias.allow_unqualified_exports || alias.alias == "__kvist_core_bare" { scoped = true; break }
         }
     }
     if scoped &&

@@ -902,7 +902,18 @@ unquote_regex_literal :: proc(text: string) -> string {
     return strings.clone(strings.to_string(builder))
 }
 
+// Odin reserves these names as type constructors. A Kvist declaration
+// can still use either name as a function, parameter or local binding.
+// Package prefixes and source-level names keep their original spelling.
 map_name :: proc(text: string) -> string {
+    switch text {
+    case "map":      return strings.clone("kvist_keyword_map")
+    case "distinct": return strings.clone("kvist_keyword_distinct")
+    }
+    return map_source_name(text)
+}
+
+map_source_name :: proc(text: string) -> string {
     // Allocate the owned result once. Name mapping is a hot path during
     // emission; a growable builder followed by a clone needlessly allocates
     // and copies every identifier twice.

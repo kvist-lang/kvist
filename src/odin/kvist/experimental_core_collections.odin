@@ -31,13 +31,44 @@ core_collection_syntax :: proc(form: CST_Form, i: int) -> bool {
         (previous.text == "->" && i > 1))
 }
 
+// Both ordinary code and quasiquoted templates have the same type slots
+// and threading shorthand. Keep the implicit alias out of type contexts.
+collection_child_context :: proc(form: CST_Form, i: int, aliases: []Alias_Prefix) -> ([]Alias_Prefix, bool) {
+    when EXPERIMENTAL_EXTENSIONS {
+        if len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS {
+            child := form.items[i]
+            if len(child.items) > 0 && core_collection_syntax(form, i) {
+                return aliases[:len(aliases)-1], false
+            }
+            if i >= 2 && child.kind == .Symbol &&
+               (decl_head_name(form) == "->>" || decl_head_name(form) == "->") {
+                return aliases, true
+            }
+        }
+    }
+    return aliases, false
+}
+
 // Ordinary transform steps do not need the eager library. A thread step
 // receives one more argument when its enclosing macro expands.
 core_collection_call :: proc(
     form: CST_Form, threaded := false, available: []string = core_collection_names,
-    core_aliases: []string = nil, eval := true,
+    core_aliases: []string = nil, eval := true, macro_time := false,
 ) -> bool {
     head := decl_head_name(form)
+    // Calls in a macro body use the macro evaluator's own helpers.
+    // Quasiquoted templates run at the expansion site. Unquotes switch
+    // back to the evaluator and may themselves construct new templates.
+    if head == "quote" { return false }
+    if macro_time || is_macro_decl_head(head) || head == "unquote" || head == "splice" {
+        for item in form.items {
+            if len(item.items) > 0 &&
+               core_collection_call(item, false, available, core_aliases, eval, head != "quasiquote") {
+                return true
+            }
+        }
+        return false
+    }
     n := len(form.items) - 1
     if threaded { n += 1 }
     if dot := strings.index(head, "."); dot > 0 && (eval || contains_text(core_aliases, head[:dot])) &&

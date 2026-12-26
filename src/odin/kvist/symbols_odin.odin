@@ -17,7 +17,7 @@ import_entry_from_form :: proc(form: CST_Form) -> (Imported_Symbol_Entry, bool) 
         path := import_path_text(form.items[1])
         alias := import_default_alias(path)
         if as_index, has_as := source_import_as_index(form); has_as {
-            alias = map_name(form.items[as_index].text)
+            alias = map_source_name(form.items[as_index].text)
         }
         if alias == "" {
             return {}, false
@@ -27,11 +27,11 @@ import_entry_from_form :: proc(form: CST_Form) -> (Imported_Symbol_Entry, bool) 
     if import_form_has_as(form) {
         path := import_path_text(form.items[1])
         as_index, _ := source_import_as_index(form)
-        return Imported_Symbol_Entry{alias = map_name(form.items[as_index].text), path = path}, true
+        return Imported_Symbol_Entry{alias = map_source_name(form.items[as_index].text), path = path}, true
     }
     if len(form.items) == 3 && form.items[1].kind == .Symbol && form.items[2].kind == .String {
         path := import_path_text(form.items[2])
-        return Imported_Symbol_Entry{alias = map_name(form.items[1].text), path = path}, true
+        return Imported_Symbol_Entry{alias = map_source_name(form.items[1].text), path = path}, true
     }
     return {}, false
 }
