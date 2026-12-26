@@ -66,7 +66,7 @@ cache_path_in_dir_or_exit :: proc(dir, name: string) -> string {
 
 ensure_cache_dir_or_exit :: proc(dir: string) {
     err := os.make_directory_all(dir)
-    if err != nil {
+    if err != nil && !(err == .Exist && os.is_dir(dir)) {
         fmt.eprintln("failed to create cache directory: ", dir)
         exit_with_timing(1)
     }
