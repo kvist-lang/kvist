@@ -268,11 +268,14 @@ form_returns_independent_call_result :: proc(e: ^Emitter, form: CST_Form) -> boo
     }
     contract := procedure_result_ownership_contract(proc_decl, e)
     defer procedure_ownership_contract_delete(&contract)
+    if proc_decl.returns.kind != .Single { return false }
     if contract.result_flow != .Owned {
-        return false
-    }
-    if proc_decl.returns.kind != .Single {
-        return false
+        if proc_decl.returns.single_ty != "string" { return false }
+        // A helper may return a fresh copy on success and a string
+        // literal on failure. Neither branch borrows the deferred input.
+        proof := Result_Text_Proof{e = e, seen = make(map[Result_Dependency_Key]bool), allow_copies = true}
+        defer delete(proof.seen)
+        return result_text_proc(&proof, {decl = proc_decl})
     }
     return strings.trim_space(proc_decl.returns.single_ty) == "string" ||
            type_text_has_managed_lifecycle(e, proc_decl.returns.single_ty)

@@ -17,6 +17,9 @@ Result_Text_Local :: struct {
 Result_Text_Proof :: struct {
     e: ^Emitter,
     seen: map[Result_Dependency_Key]bool,
+    // A freshly copied string is independent of the input but still
+    // needs cleanup. Never count it as static text for an ownership proof.
+    allow_copies: bool,
 }
 
 Result_Text_Frame :: struct {
@@ -163,6 +166,10 @@ result_text_value :: proc(frame: Result_Text_Frame, form: CST_Form, ty: string, 
        form.items[0].local_call { return false }
     head := map_name(form.items[0].text)
     defer delete(head)
+    if frame.proof.allow_copies && ty == "string" && count == 2 && index == 0 &&
+       imported_interop_call_matches(frame.proof.e, head, "core:strings", "clone") {
+        return true
+    }
     if count == 1 && head == ty {
         if decl, found := find_struct_decl(frame.proof.e, ty); found {
             next := frame
