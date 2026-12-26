@@ -596,6 +596,7 @@ package_artifact_cache_rejects_damaged_source_maps :: proc(t: ^testing.T) {
         `{"version":`,
         `{"version":8,"output":"old"}`,
         fmt.tprintf(`{"version":%d}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),
+        fmt.tprintf(`{"version":%d,"output":"x"}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),
         fmt.tprintf(`{"version":%d,"output":"x","source_map":{"paths":["p"],"values":[1,2,3]}}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),
         fmt.tprintf(`{"version":%d,"output":"x","source_map":{"paths":["p"],"values":[1,1,0,0,0,0,0,0,2,2,0,0,0,0,0,1]}}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),
         fmt.tprintf(`{"version":%d,"output":"x","source_map":{"paths":["p"],"values":[1,1,0,0,9,0,0,0]}}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),

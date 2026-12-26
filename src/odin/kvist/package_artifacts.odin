@@ -298,7 +298,8 @@ load_cached_package_group :: proc(path: string) -> (Emit_Result, Emitter_Feature
     entries: [dynamic]Source_Map_Entry
     valid := false
     if json.unmarshal(bytes, &cached) == nil &&
-       cached.version == PACKAGE_ARTIFACT_CACHE_VERSION && cached.output != "" {
+       cached.version == PACKAGE_ARTIFACT_CACHE_VERSION && cached.output != "" &&
+       len(cached.source_map.values) > 0 {
         entries, valid = expand_compact_source_map(cached.source_map)
     }
     if !valid {

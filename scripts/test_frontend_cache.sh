@@ -53,6 +53,8 @@ for maps in "$KVIST_CACHE_DIR"/compile-packages/*/maps.json; do
 done
 write_maps miss
 diff -ru "$work/fresh" "$work/out"
+write_maps hit
+diff -ru "$work/fresh" "$work/out"
 
 # Clear just the current graph, leaving the earlier revision, reusable
 # library and saved evaluation output in place.

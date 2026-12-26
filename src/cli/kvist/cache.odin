@@ -323,6 +323,20 @@ prune_cache_entries :: proc(dir: string, limit: int, temporary_prefix := "") {
     }
 }
 
+// A fresh directory cannot replace a nonempty one with rename. Move a
+// rejected entry aside first so later lookups can use the rebuilt graph.
+discard_invalid_package_graph :: proc(path: string) {
+    parent, _ := os.split_path(path)
+    dir, err := os.make_directory_temp(parent, ".kvist-packages-invalid-*", context.allocator)
+    if err != nil do return
+    defer delete(dir)
+    defer os.remove_all(dir)
+    rejected, path_err := os.join_path({dir, "entry"}, context.allocator)
+    if path_err != nil do return
+    defer delete(rejected)
+    _ = os.rename(path, rejected)
+}
+
 publish_package_compile_cache_result :: proc(path: string, result: kvist.Package_Emit_Result) {
     parent, _ := os.split_path(path)
     temp_dir, temp_err := os.make_directory_temp(parent, ".kvist-packages-*", context.allocator)
@@ -623,6 +637,7 @@ compile_package_path_with_execution_cache :: proc(
             if !require_maps do set_deferred_package_maps_path(cache_path)
             return result, {}, true
         }
+        discard_invalid_package_graph(cache_path)
     }
     if timing_started {
         timing_report.cache_io_ms += duration_ms(cache_start)
