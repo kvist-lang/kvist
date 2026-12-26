@@ -2267,6 +2267,11 @@ ownership_ir_add_aggregate_cleanup_events :: proc(
                ) {
                 continue
             }
+            if kind == .Destroy && place.ty == "string" && len(item.items) == 2 &&
+               is_symbol(item.items[0], "addr") && item.items[1].kind == .Symbol &&
+               procedure_replaces_text_field(lowering.emitter, called_proc, parameter_index, field_name) {
+                continue
+            }
             if !procedure_definitely_cleans_parameter_field(
                 called_proc,
                 parameter_index,

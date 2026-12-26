@@ -42,3 +42,54 @@ deep_branch_reuses_known_ownership_without_treating_a_borrow_as_owned :: proc(t:
         testing.expect(t, strings.contains(result.warnings[0].message, "result from maybe-copy differs"), result.warnings[0].message)
     }
 }
+
+@(test)
+pointer_field_replacement_requires_an_adjacent_fresh_write_on_every_deletion :: proc(t: ^testing.T) {
+    source := `(package app)
+(import strings "core:strings")
+(defstruct State [id: string])
+(defn clone-text [s: string] -> string (strings.clone s))
+(defn initial [] -> State (State :id (clone-text "old")))
+(defn change! [state: ^State, text: string, keep?: bool]
+  (when keep? (return))
+  (delete state^.id)
+  (set! state^.id (clone-text text)))
+(defn forward! [state: ^State, text: string, keep?: bool]
+  (change! state text keep?))
+(defn borrowed! [state: ^State, text: string, keep?: bool]
+  (when keep? (return))
+  (delete state^.id)
+  (set! state^.id text))
+(defn interrupted! [state: ^State, text: string, stop?: bool]
+  (delete state^.id)
+  (when stop? (return))
+  (set! state^.id (clone-text text)))
+(defn partial! [state: ^State, text: string, keep?: bool]
+  (if keep?
+    (delete state^.id)
+    (do (delete state^.id) (set! state^.id (clone-text text)))))
+(defn good [text: string, keep?: bool] -> int
+  (let [state (initial)]
+    (forward! (addr state) text keep?)
+    (count state.id)))
+(defn unsafe [text: string, keep?: bool]
+  (let [borrowed (initial)
+        interrupted (initial)
+        partial (initial)]
+    (borrowed! (addr borrowed) text keep?)
+    (interrupted! (addr interrupted) text keep?)
+    (partial! (addr partial) text keep?)))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect(t, ok, err.message)
+    if !ok { defer delete(err.message); return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    good := aggregate_handoff_proc_body(result.output, "good")
+    testing.expect(t, strings.contains(good, "defer delete(state.id)"), good)
+    unsafe := aggregate_handoff_proc_body(result.output, "unsafe")
+    testing.expect(t, !strings.contains(unsafe, "delete("), unsafe)
+    for warning in result.warnings {
+        testing.expect(t, !strings.contains(warning.message, "state.id"), warning.message)
+    }
+}
