@@ -9371,16 +9371,29 @@ repl_compile_generation :: proc(
             time.duration_nanoseconds(time.tick_since(frontend_start))
     }
     if !compiled {
+        defer kvist.compile_error_delete(&compile_err)
+        // The compiler returns paths and spans, leaving the caller to
+        // supply the original text of the retained interactive buffer.
+        if compile_err.source_path == kvist.REPL_SESSION_PATH {
+            compile_err.source_file = session_source
+        }
         if diagnostics != nil {
             diagnostic_source := source
             diagnostic_path := eval_source_path
             diagnostic_start_line := eval_start_line
             diagnostic_start_column := eval_start_column
-            if compile_err.span.source == .File {
+            if compile_err.span.source == .File || compile_err.source_path == kvist.REPL_SESSION_PATH {
                 diagnostic_source = input_data
                 diagnostic_path = input
                 if compile_err.source_path != "" {
                     diagnostic_path = compile_err.source_path
+                }
+                if compile_err.source_file != "" {
+                    diagnostic_source = compile_err.source_file
+                } else if diagnostic_path != input {
+                    if data, e := os.read_entire_file_from_path(diagnostic_path, context.temp_allocator); e == nil {
+                        diagnostic_source = string(data)
+                    }
                 }
                 diagnostic_start_line = 1
                 diagnostic_start_column = 1
@@ -9402,6 +9415,27 @@ repl_compile_generation :: proc(
                 end_line = end_line,
                 end_column = end_column,
             })
+            if note := compile_err.note; note != nil {
+                path := note.source_path
+                line, column, end_line, end_column = note.line, note.column, note.end_line, note.end_column
+                if path == "" && note.span.source == .Eval {
+                    path = eval_source_path
+                    line, column, end_line, end_column =
+                        repl_diagnostic_range(source, note.span, eval_start_line, eval_start_column)
+                } else if path == "" {
+                    path = input
+                }
+                append(diagnostics, Repl_Diagnostic{
+                    severity = strings.clone("note"),
+                    phase = strings.clone("compile"),
+                    message = strings.clone(note.message),
+                    source_path = strings.clone(path),
+                    line = line,
+                    column = column,
+                    end_line = end_line,
+                    end_column = end_column,
+                })
+            }
         }
         formatted := kvist.format_eval_compile_error(input, input_data, source, compile_err)
         return "", "", formatted, false

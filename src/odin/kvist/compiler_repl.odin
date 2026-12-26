@@ -883,6 +883,8 @@ repl_form_decl_name :: proc(form: CST_Form) -> (name: string, ok: bool) {
     return map_name(text), true
 }
 
+REPL_SESSION_PATH :: "<session>"
+
 repl_session_forms :: proc(source: string) -> (forms: [dynamic]CST_Top_Form, err: Compile_Error, ok: bool) {
     if strings.trim_space(source) == "" {
         return forms, {}, true
