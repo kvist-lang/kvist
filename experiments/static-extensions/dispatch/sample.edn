@@ -1,0 +1,7 @@
+{:route "West" :capacity 12 :cursor 3
+ :parcels [{:id 101 :kg 5 :status :ready}
+           {:id 102 :kg 3 :status :ready :note "fragile"}
+           {:id 103 :kg 2 :status :sent}
+           {:id 104 :kg 9 :status :ready}
+           {:id 105 :kg 2 :status :hold}
+           {:id 106 :kg 7 :status :ready}]}
