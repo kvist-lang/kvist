@@ -50,3 +50,59 @@ The applications already produce conservative ownership warnings.
 The verifier reports counts and rejects additional diagnostics relative
 to the default compiler for the same source. The two experimental examples
 must also fit within their respective upstream warning sets.
+
+## Frontend cost
+
+26 December 2026 on an Apple M1 Pro, macOS arm64, Odin
+`dev-2026-09:a2fb372b7`. The [benchmark](bench_frontend.py) uses the
+default compiler and matching library from each revision. Both see
+the same pinned application sources with ownership auditing enabled.
+It disables compilation caching and alternates compiler order.
+Each sample must run the analysis phase and produce the same diagnostics
+as other samples of that revision.
+
+```sh
+before=$(mktemp -d)
+git archive d22285c9 | tar -xf - -C "$before"
+python3 -B experiments/static-extensions/applications/bench_frontend.py \
+  --repos .. --compare "$before" --samples 3
+```
+
+Median milliseconds across three runs. The frontend includes reading,
+resolution, expansion, analysis and Odin source emission. These numbers
+exclude native compilation and application runtime.
+
+| Application | Revision | Analysis | Emission | Frontend | Warnings |
+|---|---|---:|---:|---:|---:|
+| Kimen | `d22285c9` | 10.4 | 174.3 | 224.4 | 13 |
+| Kimen | `477235d7` | 9.1 | 162.6 | 213.3 | 13 |
+| Vev | `d22285c9` | 34,074.2 | 12,165.2 | 47,408.6 | 1,104 |
+| Vev | `477235d7` | 5,842.5 | 6,755.2 | 13,830.2 | 674 |
+
+Median frontend time fell by 70.8% on Vev and 5.0% on Kimen.
+
+### Where the time went
+
+A profile of the Ro client showed that resolving a procedure value could
+scan every declaration looking for a global variable. The compiler now
+consults the same declaration index it uses for other lookups. Names
+that need no punctuation changes take a single bulk copy.
+
+In Vev, checking one owned field could traverse a large recursive
+call graph repeatedly. The [analysis](../../../src/odin/kvist/emit_ownership_analysis.odin)
+indexes the places where each procedure may forward or clean up its
+parameter. It resolves those calls again against current ownership
+contracts, so a change in a callee can still affect callers. A search
+for any possible cleanup only revisits the same declaration, parameter
+and field when the new path has a larger remaining depth budget. A
+separate check still requires proof across all branches for definite
+cleanup. [Tests](../../../tests/compiler_emitter_indexes_test.odin)
+cover recursion, shadowing, depth and changing ownership facts.
+
+Vev previously reported uses of old fields after a loop had replaced
+the whole record. Correctly tracking those assignments removes 429
+KVO003 reports. The full-slice transfer accounts for one KVO005.
+The remaining 674 diagnostics include 495 KVO008, 158 KVO003,
+16 KVO004 and five KVO002 reports. They still require individual
+review. These timings compare the complete revisions and include
+the change in diagnostic volume.

@@ -664,6 +664,72 @@ operation. Sorting and counting use indexed writes to pre-sized buffers.
 The [qualified operation](packages.md) now lets code in the same package
 choose native storage explicitly with `(core.append (addr out) x)`.
 
+## Application compatibility
+
+26 December 2026. The compatibility pass uses pinned local Git objects
+and isolated working directories. None of the external projects needs
+a library migration to opt into the test. No external checkout was edited.
+The three harnesses are optional. The compiler regression tests use
+small examples that require none of these projects.
+
+| Check | What ran | Result |
+|---|---|---|
+| [Ro](../experiments/static-extensions/ro/README.md) | Complete native client, 36 upstream suites, UTF-8 embedding | Both modes linked the same generated source, passed 266 upstream tests each and reproduced both embedded documents byte for byte. No client was launched. |
+| [Kimen](../experiments/static-extensions/applications/README.md#kimen) | CLI lint with valid, invalid and duplicate mappings | Both modes and a captured `find` predicate passed the same five cases. |
+| [Vev](../experiments/static-extensions/applications/README.md#vev) | SQLite transaction, Datalog query, pull and info, 12 upstream tests per mode | Both clients reopened the private database. Two additional tracked tests exercise `keep-indexed`, `reduce`, `map` and `find`. |
+| [Twelve projects](../experiments/static-extensions/corpus/README.md) | 150 generated or copied Odin files plus source maps and diagnostics | Both modes agreed byte for byte. 73 tracked tests passed per mode. Brev needed a qualified core call for the native check. |
+
+The Ro experiment replaces a filtering loop with one invocation of
+`keep` and two lookup loops with `find`. The same two tracked tests run
+on the original code and the trial. The trial also passes the original
+15 selection and health tests. Generated Odin grows by 63,105 bytes.
+Both modes of the original client and the trial report two overwrites
+in an upstream CRM helper. Those warnings remain actionable in Ro.
+
+### Compiler changes from the applications
+
+- **Brev** exposed a field tag being read as part of an Odin type.
+  The [import reader](../src/odin/kvist/emit_calls.odin) now tokenizes
+  the declaration. A separate issue let a conditional native `append`
+  release a string still held by the destination array. The transfer now
+  disarms cleanup at argument evaluation on the path that appends.
+  In two functions a local integer called `count` also shadows the
+  function. Both modes preserve lexical precedence. The verifier first
+  checks both original errors, then qualifies the call in its temporary
+  copy. All nine people-index tests pass there.
+- **Varemerkeradar** exchanges two work buffers between iterations.
+  The [exchange proof](../tests/compiler_deferred_exchange_test.odin)
+  accepts a complete swap of two deferred native slices in one scope or
+  two separate views of those owners. Partial exchanges, mixed owners
+  and aliases, and intervening calls stay outside the proof. A separate
+  [text proof](../tests/compiler_result_dependencies_test.odin) distinguishes
+  a copy or static string from a view of a deferred input. A mixture of
+  copies and literals still needs an explicit cleanup decision.
+- **Vev** repeatedly destroys a record's fields and assigns a new record.
+  The value analysis now marks replacement fields live independently of
+  the cleanup contract. Moving a tracked source still propagates its
+  actual field state. Returning a whole local buffer in a record can
+  transfer the buffer. The [view tests](../tests/compiler_borrowed_views_test.odin)
+  retain warnings for unsafe partial or explicitly deferred views.
+  Vev's CLI audit falls from 1,104 warnings to 674. Of those, 495 are
+  KVO008. The [measurements](../experiments/static-extensions/applications/README.md#frontend-cost)
+  also cover the time required for this analysis.
+- **Iterator adapters** can carry several references. The
+  [borrow check](../experiments/static-extensions/consumers/README.md#borrow-check)
+  follows the field supplying an item through positional forwarding
+  procedures. Tests cover a length derived from a different field,
+  reordered arguments and named cursor construction.
+
+### Verification of the compatibility pass
+
+Revision `477235d7` passed 1,136 compiler tests, 29 CLI tests and 318
+memory-tracked package tests in each mode. The earlier four-library
+check passed 21 upstream tests per mode and five adapter tests. The
+full static extension verifier, both macro cache checks, tooling
+integration and all 17 LLVM REPL tests passed. The external application
+checks above cover different workloads. Their test counts are reported
+separately to avoid counting reruns as independent coverage.
+
 ## Static collections in existing applications
 
 26 December 2026. The [external trial](../experiments/static-extensions/consumers/README.md)

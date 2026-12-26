@@ -66,8 +66,14 @@ Returning `(report.first-failure process)` directly from `badge` would
 release stdout before its borrowed line reached the caller. The ownership
 audit emits a conservative `KVO005` naming `process.stdout`.
 
-The check covers direct reductions and a consumer forwarding its collection
-to a reduction. It follows a cursor with one reference field, an iterator
-that can return a view of that field, and an inline reducer that can return
-its item. It requires a visible deferred cleanup of the source field.
-Keep the owner alive even when more complex adapters produce no warning.
+The [borrow tests](../../../tests/compiler_reduction_borrows_test.odin)
+cover both positional and named cursor construction, several reference
+fields, and helpers opening or pulling from an iterator. The compiler
+follows the field supplying a returned string or slice. A separate field
+used to compute the length does not become the owner.
+
+The check also follows positional forwarding calls, including reordered
+arguments and simple immutable result aliases, with a depth limit of 24.
+It requires an inline reducer and visible deferred cleanup of the source
+field. Mutation, unknown provenance and arbitrary intermediate transforms
+can prevent a proof. Keep the owner alive through the last use.

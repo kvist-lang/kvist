@@ -35,6 +35,8 @@ listed tests and this demo are executed.
 ## Observations on 26 December 2026
 
 Compiler revision `0c04f75e`, macOS arm64, Odin `dev-2026-09:a2fb372b7`.
+The Varemerkeradar row was repeated with `477235d7` after the exchange
+analysis landed. This removed nine KVO003 and KVO004 reports.
 Counts are per mode. Files include copied Odin runtime support. Warnings
 come from compiling the original entry points with ownership auditing.
 Several applications share dependencies and can report the same warnings.
@@ -51,9 +53,9 @@ Several applications share dependencies and can report the same warnings.
 | kraftradar | `e1e2327c` | 20 | 39 | 4 |
 | fiskeriradar | `a6645337` | 8 | 16 | 19 |
 | mineralradar | `be0887d6` | 10 | 28 | 31 |
-| varemerkeradar | `9bcc8d12` | 21 | 155 | 6 |
+| varemerkeradar | `9bcc8d12` | 21 | 146 | 6 |
 | brev | `e46f06f3` | 66 | 452 | 9 |
-| Total | | 150 | 695 | 73 |
+| Total | | 150 | 686 | 73 |
 
 The selected source programs produced identical code, maps and
 diagnostics with experimental collections enabled. The check covers

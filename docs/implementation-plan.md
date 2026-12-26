@@ -340,6 +340,7 @@ bind the item type as well. Keep the implementation behind
 | P16 | [Native collection linking](implementation-results-2026-12-25.md#linking-native-collections) keeps the checked library available for reuse and omits unused Data code from native pipelines. The [paired measurements](../experiments/static-extensions/core-discovery.md#linking-native-collections) include cold builds, edits and exact hits. |
 | P17 | The [application trial](implementation-results-2026-12-25.md#applications-with-adapters) exercises a circular conveyor and mixed Data pipelines. [Paired builds](../experiments/static-extensions/core-discovery.md#applications-with-adapters) measure signature lookup and package reuse. |
 | P18 | [External consumers and selection](implementation-results-2026-12-25.md#static-collections-in-existing-applications) cover process output, protocol overloads, eager and fused calls, and ownership across return slots. [Private package edits](../experiments/static-extensions/core-discovery.md#private-package-edits) reuse imports while preserving the clean package graph and source maps. |
+| P19 | [Application compatibility](implementation-results-2026-12-25.md#application-compatibility) now covers Ro, Kimen, Vev and twelve other projects. [Paired checks](../experiments/static-extensions/applications/README.md#frontend-cost) measure ownership analysis on a large source tree. Borrow checking follows individual iterator fields through forwarding calls. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
@@ -357,10 +358,14 @@ covers adapter edits. Ledger and Dispatch reuse previously resolved
 imports when one local package changes only private procedures.
 Keep checking diagnostics and source maps against clean builds.
 
-Keep the flag during the next compatibility pass. Exercise consumers
-with more than one reference in the iterator, and check the lifetime of
-views after intermediate transformations. Measure how often real edits
-invalidate the import snapshot before widening the reuse rules.
+Keep the flag while checking views that pass through intermediate
+transformations. Trace the remaining high-volume KVO008 warnings to
+concrete return paths in Vev and Brev. Preserve diagnostics for genuinely
+mixed native ownership. Measure the extra generated code in the
+[Ro trial](../experiments/static-extensions/ro/README.md) and how often
+application edits invalidate the import snapshot before widening reuse.
+Keep the external checks optional and use the smaller in-tree regressions
+in ordinary compiler tests.
 
 The [public names](packages.md#experimental-collections)
 keep the predicate `coll.some?` qualified. A new
