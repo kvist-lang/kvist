@@ -142,9 +142,14 @@ write_macro_expanded_output :: proc(builder: ^strings.Builder, output: string) {
     strings.write_string(builder, output[:text_end])
 }
 
+find_call_macro :: proc(macros: []User_Macro, head: CST_Form) -> (User_Macro, bool) {
+    if head.local_call { return {}, false }
+    return find_user_macro(macros, head.text)
+}
+
 macroexpand_cst_child_forms_with_macros :: proc(form: CST_Form, macros: []User_Macro) -> (expanded: [dynamic]CST_Form, err: Compile_Error, ok: bool) {
     if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
-        if user_macro, ok_user := find_user_macro(macros, form.items[0].text); ok_user {
+        if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
             forms_out, err_user, ok_user_expand := expand_user_macro_call_to_forms(user_macro, form, macros)
             if !ok_user_expand {
                 return expanded, err_user, false
@@ -193,7 +198,7 @@ macroexpand_cst_form_with_macros :: proc(form: CST_Form, macros: []User_Macro) -
             case "defn", "defn-":
                 return macroexpand_defn_form_preserving_types(form, macros)
             }
-            if user_macro, ok_user := find_user_macro(macros, form.items[0].text); ok_user {
+            if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
                 expanded, err_user, ok_user_expand := expand_user_macro_call(user_macro, form, macros)
                 if !ok_user_expand {
                     return CST_Form{}, err_user, false
@@ -464,7 +469,7 @@ write_macro_form_expanded :: proc(builder: ^strings.Builder, form: CST_Form, mac
             write_macro_form(builder, form)
             return Compile_Error{}, true
         }
-        if user_macro, ok_user := find_user_macro(macros, form.items[0].text); ok_user {
+        if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
             expanded, err_user, ok_user_expand := expand_user_macro_call(user_macro, form, macros)
             if !ok_user_expand {
                 return err_user, false
@@ -682,7 +687,7 @@ macroexpand_with_temp_allocator :: proc(form: CST_Form, macros: []User_Macro) ->
 
 macroexpand_form_with_macros :: proc(form: CST_Form, macros: []User_Macro) -> (result: Emit_Result, err: Compile_Error, ok: bool) {
     if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
-        if user_macro, ok_user := find_user_macro(macros, form.items[0].text); ok_user {
+        if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
             expanded, err_user, ok_user_expand := expand_user_macro_call(user_macro, form, macros)
             if !ok_user_expand {
                 return result, err_user, false
@@ -767,7 +772,7 @@ macroexpand_source_with_map :: proc(source: string, anchor_path: string = ".") -
 
 macroexpand_top_level_form_with_macros :: proc(form: CST_Form, macros: []User_Macro) -> (expanded: [dynamic]CST_Form, err: Compile_Error, ok: bool) {
     if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
-        if user_macro, ok_user := find_user_macro(macros, form.items[0].text); ok_user {
+        if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
             forms_out, err_user, ok_user_expand := expand_user_macro_call_to_forms(user_macro, form, macros)
             if !ok_user_expand {
                 return expanded, err_user, false

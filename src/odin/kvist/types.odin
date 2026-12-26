@@ -41,7 +41,7 @@ Token :: struct {
     span: Span,
 }
 
-CST_Form_Kind :: enum {
+CST_Form_Kind :: enum u8 {
     List,
     Vector,
     Brace,
@@ -57,6 +57,7 @@ CST_Form_Kind :: enum {
 
 CST_Form :: struct {
     kind:        CST_Form_Kind,
+    local_call:  bool, // A callback binding shadows an explicitly referred name and any core macro.
     text:        string,
     source_text: string,
     items:       [dynamic]CST_Form,

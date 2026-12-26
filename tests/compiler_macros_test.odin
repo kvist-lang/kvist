@@ -720,6 +720,32 @@ macroexpand_gensym_creates_stable_symbol_within_expansion :: proc(t: ^testing.T)
 }
 
 @(test)
+macro_helpers_keep_their_meaning_with_referred_runtime_functions :: proc(t: ^testing.T) {
+    source := `(package main)
+(import "kvist:arr" :refer [map filter count])
+
+(defmacro collect [items]
+  (let [names (map source items)
+        symbols (filter symbol? items)]
+    (forms
+      (quasiquote (def names-count: int (unquote (count names))))
+      (quasiquote (def symbols-count: int (unquote (count symbols)))))))
+
+(collect [x 5 y])`
+
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer delete(err.message)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    testing.expect_value(t, strings.contains(output, "names_count: int : 3"), true)
+    testing.expect_value(t, strings.contains(output, "symbols_count: int : 2"), true)
+}
+
+@(test)
 macro_sequence_helpers_use_auto_referred_core_names :: proc(t: ^testing.T) {
     source := `(package main)
 

@@ -314,6 +314,19 @@ expose qualified names such as `arr.map`.
 `(import "kvist:arr" :refer [map filter reduce])` exposes those helpers bare
 and also keeps the package's default qualified alias available.
 
+In a call, an explicitly referred public function or macro takes precedence
+over an automatic core macro with the same name. For example, after
+`(import "kvist:arr" :refer [count])`, `(count xs)` calls `arr.count`.
+To count a string in the same file, import `(import core "kvist:core")`
+and use `(core.count text)`. Code that previously relied on the implicit
+core macro winning can also remove the name from `:refer`.
+
+A callback parameter or a local binding can shadow a referred name. If two
+packages explicitly refer the same name, an unqualified call is ambiguous.
+Use the package alias to select the desired function. Macro evaluation
+keeps its own helpers, so a macro can still call `count` on its input
+forms when the surrounding file refers a runtime `count`.
+
 Plain path-only imports are not valid Kvist source. Use an alias for ordinary
 package access, or use `:refer` when a file intentionally wants selected public
 helpers bare.
