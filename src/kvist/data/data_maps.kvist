@@ -10,7 +10,7 @@
   (if (not (map-like? map-value))
     (panic "data.reduce-kv expects map or nil Data"))
   (let [acc init]
-    (for [index (arr.range 0 (core.count map-value))]
+    (dotimes [index (core.count map-value)]
       (set! acc (f acc (key-at map-value index) (value-at map-value index))))
     acc))
 
@@ -21,9 +21,9 @@
     (panic "data.select-keys expects map or nil Data"))
   (if (not (sequential? selected))
     (panic "data.select-keys expects sequential key Data"))
-  (let [out (arr.empty Data (* 2 (core.count selected)))]
+  (let [out (make [dynamic]Data 0 (* 2 (core.count selected)))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count selected))]
+    (dotimes [index (core.count selected)]
       (let [key (item-at selected index)
             [value present?] (lookup map-value key)]
         (if present?
@@ -39,12 +39,12 @@
   [f: (fn [left: Data, right: Data] -> Data), left: Data, right: Data] -> Data
   (if (not (and (map-like? left) (map-like? right)))
     (panic "data.merge-with expects map or nil Data"))
-  (let [out (arr.empty Data (* 2 (+ (core.count left) (core.count right))))]
+  (let [out (make [dynamic]Data 0 (* 2 (+ (core.count left) (core.count right))))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count left))]
+    (dotimes [index (core.count left)]
       (append-pair-retained!
        (addr out) (key-at left index) (value-at left index)))
-    (for [index (arr.range 0 (core.count right))]
+    (dotimes [index (core.count right)]
       (let [key (key-at right index)
             right-value (value-at right index)
             [left-value present?] (lookup left key)]
@@ -63,9 +63,9 @@
   [f: (fn [key: Data] -> Data), map-value: Data] -> Data
   (if (not (map-like? map-value))
     (panic "data.update-keys expects map or nil Data"))
-  (let [out (arr.empty Data (* 2 (core.count map-value)))]
+  (let [out (make [dynamic]Data 0 (* 2 (core.count map-value)))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count map-value))]
+    (dotimes [index (core.count map-value)]
       (let [key (f (key-at map-value index))]
         (append-pair-retained!
          (addr out) key (value-at map-value index))))
@@ -80,9 +80,9 @@
   [f: (fn [value: Data] -> Data), map-value: Data] -> Data
   (if (not (map-like? map-value))
     (panic "data.update-vals expects map or nil Data"))
-  (let [out (arr.empty Data (* 2 (core.count map-value)))]
+  (let [out (make [dynamic]Data 0 (* 2 (core.count map-value)))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count map-value))]
+    (dotimes [index (core.count map-value)]
       (let [value (f (value-at map-value index))]
         (append-pair-retained!
          (addr out) (key-at map-value index) value)))
@@ -96,9 +96,9 @@
   (let [limit (core.count key-values)]
     (if (> limit (core.count values))
       (set! limit (core.count values)))
-    (let [out (arr.empty Data (* 2 limit))]
+    (let [out (make [dynamic]Data 0 (* 2 limit))]
       (defer (delete-owned-array! out))
-      (for [index (arr.range 0 limit)]
+      (dotimes [index limit]
         (append-pair-retained!
          (addr out)
          (item-at key-values index)
@@ -115,9 +115,9 @@
    map-value: Data] -> Data
   (if (not (map-like? map-value))
     (panic "data.map-entries expects map or nil Data"))
-  (let [out (arr.empty Data (* 2 (core.count map-value)))]
+  (let [out (make [dynamic]Data 0 (* 2 (core.count map-value)))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count map-value))]
+    (dotimes [index (core.count map-value)]
       (let [entry (f (key-at map-value index) (value-at map-value index))]
         (if (not (and (or (list? entry) (vector? entry))
                       (= (core.count entry) 2)))
@@ -135,9 +135,9 @@
   [pred: (fn [key: Data, value: Data] -> bool), map-value: Data] -> Data
   (if (not (map-like? map-value))
     (panic "data.filter-entries expects map or nil Data"))
-  (let [out (arr.empty Data (* 2 (core.count map-value)))]
+  (let [out (make [dynamic]Data 0 (* 2 (core.count map-value)))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count map-value))]
+    (dotimes [index (core.count map-value)]
       (let [key (key-at map-value index)
             value (value-at map-value index)]
         (if (pred key value)
@@ -158,9 +158,9 @@
   [f: (fn [item: Data] -> Data), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.index-by expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (* 2 (core.count collection)))]
+  (let [out (make [dynamic]Data 0 (* 2 (core.count collection)))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [item (item-at collection index)
             key (f item)]
         (append-pair-retained! (addr out) key item)))
@@ -180,24 +180,23 @@
   [f: (fn [item: Data] -> Data), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.count-by expects nil, list, vector, or set Data"))
-  (let [count-keys (arr.empty Data (core.count collection))
-        counts (arr.empty i64 (core.count collection))]
+  (let [count-keys (make [dynamic]Data 0 (core.count collection))
+        counts (make []i64 (core.count collection))]
     (defer
       (for [key count-keys]
         (release key))
       (delete count-keys)
       (delete counts))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [key (f (item-at collection index))
             found (data-index count-keys[:] key)]
-        (if (= found -1)
-          (do
-            (append-retained! (addr count-keys) key)
-            (arr.push! counts 1))
-          (set! counts[found] (+ counts[found] 1)))))
-    (let [out (arr.empty Data (* 2 (core.count count-keys)))]
+        (when (= found -1)
+          (set! found (i64 (core.count count-keys)))
+          (append-retained! (addr count-keys) key))
+        (inc! counts[found])))
+    (let [out (make [dynamic]Data 0 (* 2 (core.count count-keys)))]
       (defer (delete-owned-array! out))
-      (for [index (arr.range 0 (core.count count-keys))]
+      (dotimes [index (core.count count-keys)]
         (let [count-value (from-int counts[index])]
           (append-pair-retained!
            (addr out) count-keys[index] count-value)))
