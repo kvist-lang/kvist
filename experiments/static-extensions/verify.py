@@ -792,6 +792,45 @@ def test_access(compiler, work, app):
     print("Value operations, explicit adoption, derived algorithms, dispatch positions and cache edits passed.")
 
 
+def test_implicit_core(compiler, work, app):
+    trial = app / "stdlib/implicit"
+    main = trial / "main.kvist"
+    assert "(import " not in main.read_text()
+    for suite in ("tests", "qualified", "counted"):
+        run(compiler, "test", trial / suite / "main.kvist", "--track-memory", "--ownership-audit")
+
+    def total(expected, cache):
+        result = run(compiler, "run", main, "--ownership-audit", "--explain-cache")
+        assert result.stdout.strip() == str(expected), result.stdout
+        assert f"cache: {cache}" in result.stderr, result.stderr
+
+    total(165, "miss")
+    total(165, "hit")
+    # A change to the implicit library must invalidate even an import-free client.
+    library = work / "library/coll/coll.kvist"
+    original = library.read_text()
+    edited = original.replace("(+ acc x)", "(+ (+ acc x) 1)")
+    assert edited != original
+    try:
+        library.write_text(edited)
+        total(167, "miss")
+    finally:
+        library.write_text(original)
+    total(165, "hit")
+
+    for name in ("map", "filter", "reduce", "nth"):
+        assert "kvist:coll" in run(compiler, "doc", main, name).stdout
+        assert "/coll/" in run(compiler, "xref", main, name).stdout
+    assert "kvist:coll" in run(compiler, "doc", trial / "qualified/main.kvist", "k.map").stdout
+
+    # A package with no collection calls can still use them in eval.
+    context = work / "eval-context/main.kvist"
+    context.parent.mkdir()
+    context.write_text("(package main)\n(defn main [] (println 0))\n")
+    assert run(compiler, "eval", context, "(reduce + 0 ([]int [1 2 3]))").stdout.strip() == "6"
+    print("Implicit core, eager pipeline cleanup, type names, shadowing, Counted, eval and cache edits passed.")
+
+
 def test_stdlib(compiler, work, app):
     trial = app / "stdlib"
     example = run(compiler, "run", trial / "example/main.kvist")
@@ -1359,6 +1398,7 @@ def verify(work):
     shutil.copytree(HERE, app, ignore=shutil.ignore_patterns("*.py", "__pycache__"))
     ops = Path("examples/coverage/packages/overloadops")
     shutil.copytree(ROOT / ops, work / ops)
+    test_implicit_core(compiler, work, app)
     test_access(compiler, work, app)
     test_stdlib(compiler, work, app)
     test_reduction(compiler, app)

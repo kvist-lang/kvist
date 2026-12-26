@@ -174,6 +174,44 @@ needs. Here `empty?` uses the local implementation of `count`.
 (defn main [] (println (empty? (Report 0))))
 ```
 
+### Collections without imports
+
+With the experimental compiler built above, run the
+[invoice example](stdlib/implicit/main.kvist) from the repository root.
+
+```sh
+"$work/kvist" run experiments/static-extensions/stdlib/implicit/main.kvist --ownership-audit
+```
+
+```clojure
+(defn paid-total [invoices: []Invoice] -> int
+  (->> invoices
+       (filter paid?)
+       (map amount)
+       (reduce + 0)))
+```
+
+The two paid invoices have amounts 120 and 45. The result is 165. Each
+eager step builds its own array. Kvist binds and releases the two temporary
+arrays in the generated procedure. This cleanup applies to native dynamic
+array receivers with unmanaged elements when the consumer produces an
+independent numeric, boolean or owned dynamic array result. Use explicit
+bindings for other ownership patterns. To stop a source early, use a
+transform and `take` as in the [window example](stdlib/example/main.kvist).
+
+The [public list](../../docs/packages.md#experimental-collections) is
+available through core. An explicit import of `kvist:core` also gives
+qualified access. The algorithms and protocol declarations live in
+`kvist:coll`. An implicit call never opts the program into an adapter.
+
+The [collection tests](stdlib/implicit/tests/main.kvist) include eager and
+transform forms, Data, type constructors and `:refer`. The
+[qualified tests](stdlib/implicit/qualified/main.kvist) exercise a renamed
+core import, a local function and a callback. The
+[Counted tests](stdlib/implicit/counted/main.kvist) combine user-defined
+receivers with the existing length operations on arrays, maps, strings
+and Data.
+
 ### Deriving a reduction from an iterator
 
 The [rolling window adapter](rolling/bridge/bridge.kvist) is the complete

@@ -315,7 +315,8 @@ expose qualified names such as `arr.map`.
 and also keeps the package's default qualified alias available.
 
 In a call, an explicitly referred public function or macro takes precedence
-over an automatic core macro with the same name. For example, after
+over an automatic core name. This includes the
+[experimental collection operations](packages.md#experimental-collections). For example, after
 `(import "kvist:arr" :refer [count])`, `(count xs)` calls `arr.count`.
 To count a string in the same file, import `(import core "kvist:core")`
 and use `(core.count text)`. Code that previously relied on the implicit

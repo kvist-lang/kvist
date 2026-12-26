@@ -331,6 +331,23 @@ bind the item type as well. Keep the implementation behind
 | P7 | Two explicitly adopted protocols can [share a named implementation](../experiments/static-extensions/README.md#overlapping-protocols). Both import orders give direct calls and the same diagnostics for conflicting targets. Duplicate adoption remains an error. Review the limit of one constrained parameter per procedure. |
 | P8 | The [experimental standard library packages](../experiments/static-extensions/README.md#standard-library-trial) now expose the protocols and derived algorithms directly. Explicit `:refer` takes precedence over automatic core macros in both compiler modes. The [allocation check](implementation-results-2026-12-25.md#collection-packages) compares map, map-indexed and filter with arr. |
 | P9 | An [external consumer](implementation-results-2026-12-25.md#collection-packages) found the installed packages and used a local adapter. CLI lookup, REPL edits, cache invalidation and transitive import isolation are covered. Keep the flag while reviewing the public API and the one-parameter constraint from P7. |
+| P10 | The [core collection trial](../experiments/static-extensions/README.md#collections-without-imports) runs the invoice pipeline without imports. Tests cover owned intermediates, native and Data results, a custom Counted type, type syntax, explicit overrides, editor lookup, eval and cache changes. |
+
+**Decision, 26 December 2026.** Make the general collection operations part
+of the automatically available `kvist:core` API before enabling protocols
+by default. The [implementation results](implementation-results-2026-12-25.md#automatic-collection-names)
+cover ownership, caching and the installed compiler. The implementations can stay in `kvist:coll`. Keep the
+protocols and iterator helpers there and the adapter syntax in
+`kvist:protocols`. Keep representation-specific operations in `kvist:arr`
+and `kvist:data`. A package should need imports for implementing protocols
+or choosing a specific representation, never just to call `map`.
+
+Before removing the flag, review the [public names](packages.md#experimental-collections)
+against their contracts, including the different meaning of `some?` in
+Kvist. Check the cost of discovering implicit dependencies on small builds.
+Cover macro-generated calls, generic callers, identifier collisions with Odin
+keywords and ownership of managed pipeline intermediates. Retain tests for
+both qualified APIs and automatic names.
 
 Keep traversal eager. A short-circuiting consumer must stop the source
 itself, including for a reducer that never inspects another item.

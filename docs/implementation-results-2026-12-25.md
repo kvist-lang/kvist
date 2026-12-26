@@ -438,6 +438,38 @@ accepts `(arr.reduce + 0 xs)` as well as typed callbacks. The
 an imported macro changing its expansion without changing its signature.
 The calling package now records the expansion in its cache key.
 
+## Automatic collection names
+
+The [invoice program](../experiments/static-extensions/stdlib/implicit/main.kvist)
+compiles without source imports in the experimental build. Before the
+ownership fix, even an explicit import produced an error asking the caller
+to bind the owned map result. The compiler now binds the filter and map
+results and emits both cleanups. A side-effecting reduction seed runs
+before the receiver. The pipeline still allocates intermediate arrays.
+
+The [resolver](../src/odin/kvist/experimental_core_collections.odin) checks
+for collection calls after loading explicit imports. This avoids an import
+cycle through the macros that the library uses itself. A type-only use of
+`(map K V)` or `(distinct T)` and a standalone transform do not require
+the eager implementation in generated Odin. The experimental CLI still
+tracks the library and its dependencies conservatively in the cache key
+so a new eval form can introduce a call.
+
+The [verifier](../experiments/static-extensions/verify.py) checks a cold
+result of 165, a warm result of 165, a change to 167 after editing the
+copied library, and a restored result of 165. It also checks source
+locations for bare and qualified names. A separate application run against
+the installed layout with `KVIST_ROOT` unset also produced 165 on a miss
+and a hit. Its generated `paid_total` procedure contains two deferred
+deletes. In a fresh REPL with no imports, a direct reduction produced 9,
+and a newly defined function containing `reduce` returned 33 on a later
+evaluation.
+
+A remaining limitation is that a top-level `(defn map [x: int] -> int x)` emits an Odin declaration named
+`map`, which Odin reserves. A package-qualified procedure avoids this
+collision. Add a regression for the emitted identifier before generalizing
+keyword escaping.
+
 ## Other behavior changes
 
 | Area | Reproduction and result |
