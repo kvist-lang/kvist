@@ -164,29 +164,59 @@ source_dependency_imports :: proc(source: string) -> (paths: [dynamic]string) {
     return paths
 }
 
+// Keep the spelling as well as the target when resolving a link. Two
+// imports can trade targets without changing the set of canonical files.
+Source_Dependency_Link :: struct {
+    path, target: string,
+}
+
+record_source_dependency_link :: proc(links: ^[dynamic]Source_Dependency_Link, path, target: string) {
+    if links == nil || path == target { return }
+    for link in links^ {
+        if link.path == path { return }
+    }
+    append(links, Source_Dependency_Link{strings.clone(path), strings.clone(target)})
+}
+
+Dependency_Packages :: struct {
+    visited: map[string]bool,
+    active: [dynamic]string,
+    links: ^[dynamic]Source_Dependency_Link,
+}
+
 collect_source_dependency_paths_recursive :: proc(
     package_path: string,
-    visited_packages: ^map[string]bool,
+    packages: ^Dependency_Packages,
     seen_paths: ^map[string]bool,
     paths: ^[dynamic]string,
     coll_dir: string,
     needs_coll: ^bool,
 ) -> (Compile_Error, bool) {
+    if packages.visited[package_path] { return {}, true }
     canonical, canonical_err := os.get_absolute_path(package_path, context.allocator)
     if canonical_err != nil {
         return Compile_Error{message = fmt.tprintf("could not resolve source dependency: %s", package_path)}, false
     }
-    if visited_packages[canonical] {
-        delete(canonical)
-        return Compile_Error{}, true
+    // The resolver joins relative imports to the path as spelled. Following
+    // a link first would change the meaning of "../sibling". Traverse each
+    // spelling once and deduplicate the actual files by canonical path.
+    defer delete(canonical)
+    // A link to an ancestor can produce endlessly growing spellings.
+    // Leave diagnostics to the compiler if the walk cannot finish safely.
+    if contains_text(packages.active[:], canonical) {
+        return Compile_Error{message = fmt.tprintf("cyclic source dependency: %s", package_path)}, false
     }
-    visited_packages[canonical] = true
+    append(&packages.active, canonical)
+    defer resize(&packages.active, len(packages.active)-1)
+    packages.visited[strings.clone(package_path)] = true
+    record_source_dependency_link(packages.links, package_path, canonical)
 
     package_files: [dynamic]string
     defer delete_string_slice(&package_files)
-    package_dir := canonical
-    if !os.is_dir(canonical) {
-        package_dir, _ = os.split_path(canonical)
+    package_dir := package_path
+    anchor_name := ""
+    if !os.is_dir(package_path) {
+        package_dir, anchor_name = os.split_path(package_path)
         if package_dir == "" {
             package_dir = "."
         }
@@ -197,9 +227,12 @@ collect_source_dependency_paths_recursive :: proc(
     }
     defer os.file_info_slice_delete(entries, context.allocator)
     for entry in entries {
-        if entry.type != .Regular || !strings.has_suffix(entry.name, ".kvist") {
+        // An explicit file import can itself be a link. Directory
+        // imports select only regular files, as read_package_files does.
+        if entry.type != .Regular && !(entry.type == .Symlink && entry.name == anchor_name) {
             continue
         }
+        if !strings.has_suffix(entry.name, ".kvist") { continue }
         file_path, join_err := os.join_path({package_dir, entry.name}, context.allocator)
         if join_err == nil {
             append(&package_files, file_path)
@@ -252,7 +285,7 @@ collect_source_dependency_paths_recursive :: proc(
                 }
                 dependency_err, dependency_ok := collect_source_dependency_paths_recursive(
                     resolved,
-                    visited_packages,
+                    packages,
                     seen_paths,
                     paths,
                     coll_dir,
@@ -287,6 +320,9 @@ collect_source_dependency_paths_recursive :: proc(
                         odin_dir,
                         context.allocator,
                     )
+                    if odin_source_err == nil {
+                        record_source_dependency_link(packages.links, odin_dir, odin_source_abs)
+                    }
                     if odin_source_err == nil &&
                        !contains_text(odin_source_dirs[:], odin_source_abs) {
                         append(&odin_source_dirs, odin_source_abs)
@@ -322,14 +358,19 @@ collect_source_dependency_paths_recursive :: proc(
     return Compile_Error{}, true
 }
 
-source_dependency_paths :: proc(path: string, interactive := false) -> (paths: [dynamic]string, err: Compile_Error, ok: bool) {
-    visited_packages := make(map[string]bool)
+source_dependency_paths :: proc(
+    path: string,
+    interactive := false,
+    links: ^[dynamic]Source_Dependency_Link = nil,
+) -> (paths: [dynamic]string, err: Compile_Error, ok: bool) {
+    packages := Dependency_Packages{visited = make(map[string]bool), links = links}
     seen_paths := make(map[string]bool)
     defer {
-        for key in visited_packages {
+        for key in packages.visited {
             delete(key)
         }
-        delete(visited_packages)
+        delete(packages.visited)
+        delete(packages.active)
         for key in seen_paths {
             delete(key)
         }
@@ -343,7 +384,7 @@ source_dependency_paths :: proc(path: string, interactive := false) -> (paths: [
         coll_dir, _, _ = resolve_kvist_source_import_path(path, "kvist:coll")
     }
     defer delete(coll_dir)
-    err, ok = collect_source_dependency_paths_recursive(path, &visited_packages, &seen_paths, &paths, coll_dir, &needs_coll)
+    err, ok = collect_source_dependency_paths_recursive(path, &packages, &seen_paths, &paths, coll_dir, &needs_coll)
     if !ok {
         delete_string_slice(&paths)
         return nil, err, false
@@ -353,7 +394,7 @@ source_dependency_paths :: proc(path: string, interactive := false) -> (paths: [
     core_dir, _, have_core := resolve_kvist_source_import_path(path, "kvist:core")
     defer delete(core_dir)
     if have_core {
-        err, ok = collect_source_dependency_paths_recursive(core_dir, &visited_packages, &seen_paths, &paths, coll_dir, &needs_coll)
+        err, ok = collect_source_dependency_paths_recursive(core_dir, &packages, &seen_paths, &paths, coll_dir, &needs_coll)
         if !ok {
             delete_string_slice(&paths)
             return nil, err, false
@@ -361,7 +402,7 @@ source_dependency_paths :: proc(path: string, interactive := false) -> (paths: [
     }
     when EXPERIMENTAL_EXTENSIONS {
         if needs_coll && coll_dir != "" {
-            err, ok = collect_source_dependency_paths_recursive(coll_dir, &visited_packages, &seen_paths, &paths, coll_dir, &needs_coll)
+            err, ok = collect_source_dependency_paths_recursive(coll_dir, &packages, &seen_paths, &paths, coll_dir, &needs_coll)
             if !ok {
                 delete_string_slice(&paths)
                 return nil, err, false
