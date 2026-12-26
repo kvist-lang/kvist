@@ -1,0 +1,26 @@
+(package lines)
+(import cli "../kvist-cli")
+(import coll "kvist:coll")
+
+;; Borrowed lines remain valid until the caller deletes the RunResult.
+(defstruct Cursor [text: string, offset: int])
+
+(defn pull [cursor: ^Cursor] -> [line: string, ok: bool]
+  (let [text cursor.text
+        start cursor.offset
+        end start
+        size (count text)]
+    (when (>= start size) (return "" false))
+    (while (and (< end size) (!= text[end] 10))
+      (inc! end))
+    (set! cursor.offset (if (< end size) (+ end 1) end))
+    ;; Only CR immediately before LF is part of the delimiter.
+    (when (and (< end size) (> end start) (= text[(- end 1)] 13))
+      (dec! end))
+    (return (slice text start end) true)))
+
+(defiter stdout-lines [process: cli.RunResult] -> Cursor :yield string
+  :next pull
+  (Cursor (string process.stdout) 0))
+
+(coll.reducible-from stdout-lines)

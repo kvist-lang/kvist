@@ -1,0 +1,12 @@
+(package report)
+(import html "../kvist-html")
+(import strings "core:strings")
+
+;; This package needs no knowledge of processes or their line adapter.
+(defn first-failure [rows: $C] -> string
+  (reduce (fn [previous: string, line: string] -> string
+            (if (strings.has_prefix line "FAIL ") (reduced line) previous))
+    "" rows))
+
+(defn render [line: string] -> string
+  (html.render [:p.error line]))

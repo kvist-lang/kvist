@@ -1,0 +1,65 @@
+(package tests)
+(import t "kvist:test")
+(import cli "../kvist-cli")
+(import report "../report")
+(import lines "../lines")
+
+(defn sample [] -> cli.RunResult
+  (let [[path ok] (cli.env? "KVIST_REPORT_FIXTURE")]
+    (assert ok)
+    (defer (delete path))
+    (cli.run ([]string [path]) ".")))
+
+(defn size [line: string] -> int (count line))
+
+(t.deftest captured-output
+  (let [process (sample)]
+    (defer (cli.delete-run-result! process))
+    (t.is (= process.err nil))
+    (t.is (= process.state.exit_code 0))
+    (let [rows ([]string ["OK" "" "FAIL ø <&>" "FAIL late"])
+          lengths (map size process) :defer]
+      (when (t.is (= (count rows) (count lengths)))
+        (for [row i rows]
+          (t.is (= (size row) lengths[i]))))
+      (t.is (= "FAIL ø <&>" (report.first-failure process)))
+      (t.is (= (report.first-failure rows) (report.first-failure process))))))
+
+(t.deftest no-output
+  (t.is (= "" (report.first-failure (zero cli.RunResult))))
+  (t.is (= "" (report.first-failure ([]string ["OK" "SKIP"])))))
+
+(defn badge [] -> string
+  (let [process (sample)]
+    (defer (cli.delete-run-result! process))
+    (report.render (report.first-failure process))))
+
+(t.deftest report-outlives-process
+  (let [text (badge) :defer]
+    (t.is (= "<p class=\"error\">FAIL ø &lt;&amp;&gt;</p>" text))))
+
+(t.deftest stop-before-second-line
+  (let [process (sample)
+        calls 0
+        count-call (addr calls)]
+    (defer (cli.delete-run-result! process))
+    (let [first-size (reduce (fn [acc: int, line: string] -> int
+                                (inc! count-call^)
+                                (reduced (count line)))
+                        0 process)]
+      (t.is (= 2 first-size))
+      (t.is (= 1 calls)))))
+
+(t.deftest line-boundaries
+  (let [cursor (lines.Cursor "a\r\n\n\r\nx\ry\n" 0)]
+    (for [expected ([]string ["a" "" "" "x\ry"])]
+      (let [[line ok] (lines.pull &cursor)]
+        (t.is ok)
+        (t.is (= expected line))))
+    (dotimes [i 2]
+      (let [[_ more] (lines.pull &cursor)]
+        (t.is (not more)))))
+  (let [cursor (lines.Cursor "ø\r" 0)
+        [last-line ok] (lines.pull &cursor)]
+    (t.is ok)
+    (t.is (= "ø\r" last-line))))
