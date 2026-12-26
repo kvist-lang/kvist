@@ -3764,6 +3764,9 @@ ownership_ir_lower_form :: proc(
         } else {
             body_flow = ownership_ir_lower_forms(lowering, form.items[2:], binding_block, can_transfer)
         }
+        when EXPERIMENTAL_EXTENSIONS {
+            ownership_ir_check_reduction_escape(lowering, bindings[:], form.items[2:], can_transfer)
+        }
         result := Ownership_IR_Flow{}
         if len(scope_places) == 0 {
             result = body_flow
