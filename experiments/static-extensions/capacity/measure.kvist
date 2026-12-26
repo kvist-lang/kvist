@@ -1,0 +1,62 @@
+(package main)
+(import mem "core:mem")
+
+(defstruct Small [id: int])
+(defstruct Medium [id: int, extra: int])
+(defstruct Large [id: int, extra: [7]int])
+
+(defn selected? [id: int, stride: int] -> bool
+  (and (> stride 0) (= 0 (% id stride))))
+
+(defn report [label: string, n: int, stride: int, out: [dynamic]$T, stats: ^mem.Tracking-Allocator]
+  (assert (= (len out) (if (= 0 stride) 0 (/ (+ n (- stride 1)) stride))))
+  (for [v i out] (assert (= v.id (* i stride))))
+  (println label (size-of T) n stride (len out) (cap out)
+           stats.total-allocation-count stats.total-memory-allocated stats.peak-memory-allocated))
+
+(defn outstanding [stats: ^mem.Tracking-Allocator] -> i64 stats.current-memory-allocated)
+
+(defmacro measure [label xs stride expression]
+  (let [parent (gensym "parent")
+        stats (gensym "stats")
+        out (gensym "out")
+        n (gensym "n")]
+    `(let [~parent context.allocator
+           ~stats (zero mem.Tracking-Allocator)
+           ~n (len ~xs)]
+       (mem.tracking-allocator-init (addr ~stats) ~parent ~parent)
+       (defer (mem.tracking-allocator-destroy (addr ~stats)))
+       (set! context.allocator (mem.tracking-allocator (addr ~stats)))
+       (let [~out ~expression :defer]
+         (set! context.allocator ~parent)
+         (report ~label ~n ~stride ~out (addr ~stats)))
+       (assert (= 0 (outstanding (addr ~stats)))))))
+
+(defmacro sample [name row]
+  `(defn ~name [xs : (slice ~row)]
+     (for [_ i xs] (set! xs[i].id i))
+     (for [size ([]int [0 32 1024 8193])]
+       (let [items xs[:size]]
+         (for [stride ([]int [0 64 8 2 1])]
+           (measure "filter" items stride
+             (filter (fn [x : ~row] -> bool (selected? x.id stride)) items))
+           (measure "remove" items stride
+             (remove (fn [x : ~row] -> bool (not (selected? x.id stride))) items))
+           (measure "keep" items stride
+             (keep (fn [x : ~row] -> [value : ~row, ok: bool] (return x (selected? x.id stride))) items))
+           (measure "keep-indexed" items stride
+             (keep-indexed (fn [i: int, x : ~row] -> [value : ~row, ok: bool] (return x (selected? i stride))) items)))
+         (measure "map" items 1 (map (fn [x : ~row] -> ~row x) items))
+         (measure "map-indexed" items 1 (map-indexed (fn [i: int, x : ~row] -> ~row x) items))))))
+
+(sample run-small Small)
+(sample run-medium Medium)
+(sample run-large Large)
+
+(defn main []
+  (let [small (make [dynamic]Small 8193) :defer
+        medium (make [dynamic]Medium 8193) :defer
+        large (make [dynamic]Large 8193) :defer]
+    (run-small small[:])
+    (run-medium medium[:])
+    (run-large large[:])))
