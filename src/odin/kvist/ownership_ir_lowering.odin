@@ -123,6 +123,7 @@ Ownership_IR_Lowering :: struct {
     names:   [dynamic]Ownership_IR_Name_Binding,
     borrows: [dynamic]Ownership_IR_Name_Binding,
     active_owner_group_bindings: [dynamic]int,
+    deferred_slice_scope: []Binding,
 }
 
 ownership_ir_shadow_proc_delete :: proc(result: ^Ownership_IR_Shadow_Proc) {
@@ -3736,6 +3737,14 @@ ownership_ir_lower_form :: proc(
             return ownership_ir_flow_single(block)
         }
         defer delete(bindings)
+        outer := lowering.deferred_slice_scope
+        if deferred_slice_exchange(lowering.emitter, form, bindings[:], outer) {
+            // A complete exchange reads both old values but leaves both
+            // cleanup duties live. Neither assignment is an escaping store.
+            ownership_ir_lower_value_uses(lowering, bindings[0].value, block)
+            ownership_ir_lower_value_uses(lowering, form.items[2].items[2], block)
+            return ownership_ir_flow_single(block)
+        }
         push_local_type_scope(lowering.emitter)
         defer pop_local_type_scope(lowering.emitter)
         name_start := len(lowering.names)
@@ -3756,6 +3765,10 @@ ownership_ir_lower_form :: proc(
             )
             bind_obvious_binding_types(lowering.emitter, binding)
         }
+        deferred := 0
+        for binding in bindings { if binding.deferred_delete { deferred += 1 } }
+        lowering.deferred_slice_scope = bindings[:] if deferred >= 2 else visible_deferred_slice_scope(outer, bindings[:])
+        defer lowering.deferred_slice_scope = outer
         body_flow: Ownership_IR_Flow
         if can_transfer && local_slice_result(lowering.emitter, bindings[:], form.items[2:]) == .Complete {
             // The direct full slice transfers the allocation just like

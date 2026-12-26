@@ -573,7 +573,9 @@ deferred_slice_owner :: proc(e: ^Emitter, scope: []Binding, name: string) -> (ow
 
 // The temporary must have exactly one use and there can be no exit,
 // call or intervening statement between the two assignments.
-deferred_slice_exchange :: proc(e: ^Emitter, form: CST_Form, bindings, scope: []Binding, tracked: string) -> bool {
+deferred_slice_exchange :: proc(
+    e: ^Emitter, form: CST_Form, bindings, scope: []Binding, tracked := "",
+) -> bool {
     if len(scope) < 2 || len(form.items) != 4 || len(form.items[1].items) != 2 ||
        len(bindings) != 1 || bindings[0].is_destructure || bindings[0].name == "" { return false }
     temporary := bindings[0].name
@@ -587,8 +589,21 @@ deferred_slice_exchange :: proc(e: ^Emitter, form: CST_Form, bindings, scope: []
        !result_symbol_maps_to_name(form.items[3].items[2], temporary) { return false }
     a, x := deferred_slice_owner(e, scope, left)
     b, y := deferred_slice_owner(e, scope, right)
-    return a != "" && b != "" && a != b && x == y && (a == tracked || b == tracked) &&
+    return a != "" && b != "" && a != b && x == y && (tracked == "" || a == tracked || b == tracked) &&
            (a == left) == (b == right)
+}
+
+// Reuse a proof across a nested let only when none of the original
+// binding names are hidden. This includes destructuring and alias names.
+visible_deferred_slice_scope :: proc(outer, bindings: []Binding) -> []Binding {
+    if len(outer) < 2 { return nil }
+    shadows: [dynamic]string
+    defer delete(shadows)
+    for binding in bindings { binding_declared_names_append(binding, &shadows) }
+    for binding in outer {
+        if binding_names_contain(shadows[:], binding.name) { return nil }
+    }
+    return outer
 }
 
 form_deferred_transfer_span_names :: proc(
@@ -650,15 +665,7 @@ form_deferred_transfer_span_names :: proc(
         }
         defer delete(bindings)
         if deferred_slice_exchange(e, form, bindings[:], scope, names[0]) { return {}, false }
-        inner := scope
-        if len(scope) > 0 {
-            shadows: [dynamic]string
-            defer delete(shadows)
-            for binding in bindings { binding_declared_names_append(binding, &shadows) }
-            for outer in scope {
-                if binding_names_contain(shadows[:], outer.name) { inner = nil; break }
-            }
-        }
+        inner := visible_deferred_slice_scope(scope, bindings[:])
         scoped_names := make([dynamic]string, len(names))
         defer delete(scoped_names)
         copy(scoped_names[:], names)
