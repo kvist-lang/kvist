@@ -1,0 +1,36 @@
+(package balance)
+(import model "../model")
+(import order "core:slice")
+
+(defn- older? [a: model.Row, b: model.Row] -> bool
+  (if (= a.age b.age)
+    (< a.invoice.id b.invoice.id)
+    (> a.age b.age)))
+
+;; Validate every reference, including future payments, before returning
+;; any results. Each ID belongs to one invoice or one payment respectively.
+;; The input decoder bounds both amount and record count for 64-bit totals.
+(defn reconcile [as-of: int, invoices: []model.Invoice, payments: []model.Payment]
+  -> [rows: [dynamic]model.Row, ignored: int, error: string, row: int]
+  (let [paid (make (map int int) (count invoices))
+        seen (make (map int bool) (count payments)) :defer
+        future 0]
+    (for [inv i invoices]
+      (when (contains? paid inv.id)
+        (return (make [dynamic]model.Row 0) 0 "duplicate invoice id" (+ i 1)))
+      (set! paid[inv.id] 0))
+    (for [p i payments]
+      (when seen[p.id]
+        (return (make [dynamic]model.Row 0) 0 "duplicate payment id" (+ i 1)))
+      (set! seen[p.id] true)
+      (when (not (contains? paid p.invoice))
+        (return (make [dynamic]model.Row 0) 0 "payment refers to unknown invoice" (+ i 1)))
+      (if (> p.paid as-of)
+        (inc! future)
+        (mut! paid[p.invoice] += p.amount)))
+    (let [result (map (fn [inv: model.Invoice] -> model.Row
+                         (let [amount paid[inv.id]]
+                           (model.Row inv amount (- inv.amount amount) (- as-of inv.due))))
+                   invoices)]
+      (let [less older?] (order.sort_by result[:] less))
+      (return result future "" 0))))
