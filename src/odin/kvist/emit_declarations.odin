@@ -707,7 +707,7 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
     return {}, true
 }
 
-emit_captured_proc_specializations :: proc(e: ^Emitter) -> (Compile_Error, bool) {
+emit_captured_proc_specializations :: proc(e: ^Emitter, link: ^Flat_Collections = nil) -> (Compile_Error, bool) {
     if e.captured_proc_specializations == nil {
         return Compile_Error{}, true
     }
@@ -722,7 +722,15 @@ emit_captured_proc_specializations :: proc(e: ^Emitter) -> (Compile_Error, bool)
             strings.write_byte(&e.builder, '\n')
             e.line += 1
         }
-        err_spec, ok_spec := emit_captured_proc_specialization(e, e.captured_proc_specializations^[idx])
+        spec := e.captured_proc_specializations^[idx]
+        part := link != nil && spec.original_name in link.origins
+        if part {
+            name := spec.managed_decl.name if spec.managed_decl != nil else proc_specialization_name(spec)
+            link.origins[name] = link.origins[spec.original_name]
+            begin_collection_part(link, e, name)
+        }
+        err_spec, ok_spec := emit_captured_proc_specialization(e, spec)
+        if part { end_collection_part(link, e) }
         if !ok_spec {
             return err_spec, false
         }

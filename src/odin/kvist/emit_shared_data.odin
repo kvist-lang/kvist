@@ -70,9 +70,12 @@ mark_data_helpers :: proc(source: string, index: map[string]int, helpers: []Data
 
 // Select the shared procedures after emitting or loading every package.
 // Nothing about this graph's roots is stored in a reusable package entry.
-// Only kvp_shared uses this path, after the last mapped declaration.
-select_shared_data_helpers :: proc(output: string, span: Data_Helper_Range, groups: []IR_Package_Group) -> string {
-    if len(groups) == 0 || span.start == span.end { return strings.clone(output) }
+// Flat collection builds already contain every caller in output. In both
+// paths, the Data template starts after the last mapped declaration.
+select_shared_data_helpers :: proc(
+    output: string, span: Data_Helper_Range, groups: []IR_Package_Group, flat := false,
+) -> string {
+    if (!flat && len(groups) == 0) || span.start == span.end { return strings.clone(output) }
     helpers: [dynamic]Data_Helper
     defer delete(helpers)
     index := make(map[string]int)

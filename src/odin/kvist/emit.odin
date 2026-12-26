@@ -789,6 +789,11 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         }
         append(&arg_texts, arg_text)
     }
+    when EXPERIMENTAL_EXTENSIONS {
+        if writer := emitted_array_writer(e, head_name, general_args); writer != nil {
+            return emit_call_text(writer.name, arg_texts[:]), {}, true
+        }
+    }
     return emit_call_text(head_name, arg_texts[:]), {}, true
 }
 

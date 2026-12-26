@@ -488,11 +488,22 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
     return collection_overload_member(e, group, args), false
 }
 
+// A string can carry a borrow, so keep the overload for ownership
+// analysis. Once arguments are emitted we can safely spell the only
+// viable overload without changing how the arguments were passed.
+emitted_array_writer :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc_Decl {
+    if len(args) != 2 { return nil }
+    group, found := find_overload_decl(e, name)
+    if !found || group.operation != nil || group.derived_overload != nil { return nil }
+    if _, local := lookup_local_type(e, name); local { return nil }
+    return native_array_writer(e, group, args, spelling_only = true)
+}
+
 // A pointer to a dynamic array fixes the element type. In the two-member
 // overload (^[dynamic]$T, T) / (^[dynamic]Data, Data), a known native
 // destination excludes the retaining Data implementation. Keep the group
 // for aliases, generic callers and anything requiring an implicit conversion.
-native_array_writer :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form) -> ^Proc_Decl {
+native_array_writer :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form, spelling_only := false) -> ^Proc_Decl {
     if len(args) != 2 || len(group.overload_members) != 2 || len(group.extension_members) != 0 ||
        args[0].kind != .Symbol || args[1].kind != .Symbol { return nil }
     dst_name := map_name(args[0].text)
@@ -506,7 +517,8 @@ native_array_writer :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form) -
     value, local := lookup_local_type(e, value_name)
     // append transfers its input in the generic declaration. Only select
     // it here when copying a value carries no ownership or borrow.
-    if !local || elem != value || !type_text_is_plain_value(e, elem) { return nil }
+    if !local || elem != value { return nil }
+    if !type_text_is_plain_value(e, elem) && !(spelling_only && elem == "string") { return nil }
     generic: ^Proc_Decl
     for name in group.overload_members {
         decl, found := find_proc_decl(e, name)
