@@ -150,7 +150,7 @@ load_path_expanded_forms :: proc(
     }
     direct_imports: [dynamic]string
     defer delete(direct_imports)
-    imports := Root_Imports{dir = imports_dir, key = imports_key}
+    imports := Root_Imports{dir = imports_dir, key = imports_key, profile = profile}
     loaded, err_load, ok_load := load_root_file_forms(
         path, extra_imports, &direct_imports if EXPERIMENTAL_EXTENSIONS else nil, eval_aliases, eval_uses_collections, &imports,
     )
@@ -182,7 +182,7 @@ load_path_expanded_forms :: proc(
     if imports.path != "" && (imports.reused || len(imports.loaded.decls) > 0) { prefix = &imports }
     expanded_forms, expanded_macros, err_expand, ok_expand := macroexpand_top_forms(combined[:], true, path, prefix)
     if profile != nil {
-        profile.macro_expansion_ns += profile_elapsed_ns(macro_start)
+        profile.macro_expansion_ns += profile_elapsed_ns(macro_start) - imports.publish_ns
     }
     if !ok_expand {
         return expanded, macros, err_expand, false

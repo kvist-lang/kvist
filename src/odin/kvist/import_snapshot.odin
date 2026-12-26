@@ -10,6 +10,8 @@ import "core:time"
 // compilation's temporary arena. Never retain a tree in a later compilation.
 Root_Imports :: struct {
     dir, key, path: string,
+    profile: ^Compile_Profile,
+    publish_ns: i64,
     files: []Package_File,
     explicit: []Alias_Prefix,
     index: Import_Index,
@@ -71,6 +73,12 @@ load_import_snapshot :: proc(state: ^Root_Imports, path: string, forms: []CST_To
 // only need their expansion. Registrations are filtered after this point.
 publish_import_snapshot :: proc(state: ^Root_Imports, expanded: []CST_Top_Form) {
     if len(expanded) == 0 || len(state.loaded.decls) == 0 { return }
+    start: time.Tick
+    if state.profile != nil { start = time.tick_now() }
+    defer if state.profile != nil {
+        state.publish_ns = profile_elapsed_ns(start)
+        state.profile.import_publish_ns += state.publish_ns
+    }
     raw: [dynamic]CST_Top_Form
     for top in state.loaded.decls {
         switch decl_head_name(top.form) {

@@ -150,6 +150,11 @@ timing_finish :: proc(status: int) -> int {
         append(&timing_report.frontend, Timing_Phase{name = "lowering", duration_ms = ns_ms(timing_compile_profile.lowering_ns)})
         append(&timing_report.frontend, Timing_Phase{name = "analysis", duration_ms = ns_ms(timing_compile_profile.analysis_ns)})
         append(&timing_report.frontend, Timing_Phase{name = "emission", duration_ms = ns_ms(timing_compile_profile.emission_ns + timing_compile_profile.analysis_and_emission_ns)})
+        append(&timing_report.frontend, Timing_Phase{name = "import_publish", duration_ms = ns_ms(timing_compile_profile.import_publish_ns)})
+        append(&timing_report.frontend, Timing_Phase{name = "package_validation", duration_ms = ns_ms(timing_compile_profile.package_validation_ns)})
+        append(&timing_report.frontend, Timing_Phase{name = "package_load", duration_ms = ns_ms(timing_compile_profile.package_load_ns)})
+        append(&timing_report.frontend, Timing_Phase{name = "package_publish", duration_ms = ns_ms(timing_compile_profile.package_publish_ns)})
+        append(&timing_report.frontend, Timing_Phase{name = "package_link", duration_ms = ns_ms(timing_compile_profile.package_link_ns)})
         append(&timing_report.frontend, Timing_Phase{name = "source_map", duration_ms = ns_ms(timing_compile_profile.source_map_ns)})
     }
     if timings_human_enabled {
@@ -172,6 +177,11 @@ timing_finish :: proc(status: int) -> int {
         print_timing_line("  lowering", ns_ms(timing_compile_profile.lowering_ns))
         print_timing_line("  analysis", ns_ms(timing_compile_profile.analysis_ns))
         print_timing_line("  emission", ns_ms(timing_compile_profile.emission_ns + timing_compile_profile.analysis_and_emission_ns))
+        print_timing_line("  import publish", ns_ms(timing_compile_profile.import_publish_ns))
+        print_timing_line("  package validation", ns_ms(timing_compile_profile.package_validation_ns))
+        print_timing_line("  package load", ns_ms(timing_compile_profile.package_load_ns))
+        print_timing_line("  package publish", ns_ms(timing_compile_profile.package_publish_ns))
+        print_timing_line("  package link", ns_ms(timing_compile_profile.package_link_ns))
         print_timing_line("  source maps", ns_ms(timing_compile_profile.source_map_ns))
         print_timing_line("generated output", timing_report.generated_output_ms)
         print_timing_line("Odin process", timing_report.odin.process_ms)

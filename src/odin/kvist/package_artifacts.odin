@@ -963,6 +963,8 @@ emit_ir_program_with_package_artifacts :: proc(
     if !ok_prepare {
         return result, err_prepare, false
     }
+    phase_start: time.Tick
+    if profile != nil { phase_start = time.tick_now() }
     // Grouping copies declaration values. Run lifetime/ownership inference
     // first so interface hashes and dependency cache keys include the same
     // inferred contracts that emission consumes.
@@ -1015,7 +1017,9 @@ emit_ir_program_with_package_artifacts :: proc(
             packages = make([dynamic]Package_Dependency_Record, len(groups)),
         }
     }
+    if profile != nil { profile.package_validation_ns += profile_elapsed_ns(phase_start) }
     for &group, idx in groups {
+        if profile != nil { phase_start = time.tick_now() }
         previous: Package_Dependency_Record
         specializations: ^[dynamic]string
         cache_path := ""
@@ -1048,9 +1052,11 @@ emit_ir_program_with_package_artifacts :: proc(
                 if group.is_root {
                     root_index = idx
                 }
+                if profile != nil { profile.package_load_ns += profile_elapsed_ns(phase_start) }
                 continue
             }
         }
+        if profile != nil { profile.package_load_ns += profile_elapsed_ns(phase_start) }
         emitted_decls: [dynamic]IR_Decl
         if group.is_root {
             root_index = idx
@@ -1097,10 +1103,12 @@ emit_ir_program_with_package_artifacts :: proc(
         }
         result.packages_emitted += 1
     }
+    if profile != nil { phase_start = time.tick_now() }
     propagate_used_generated_imports(&groups)
     for &group in groups {
         group.symbols = collect_top_level_odin_symbols(group.emitted.output)
     }
+    if profile != nil { profile.package_link_ns += profile_elapsed_ns(phase_start) }
     shared_package := IR_Decl{
         kind = .Package,
         package_name = "kvp_shared",
@@ -1117,6 +1125,7 @@ emit_ir_program_with_package_artifacts :: proc(
         return result, shared_err, false
     }
     result.packages_emitted += 1
+    if profile != nil { phase_start = time.tick_now() }
     append(&groups, IR_Package_Group{
         id = strings.clone("kvp_shared"),
         source_root = strings.clone(""),
@@ -1137,6 +1146,10 @@ emit_ir_program_with_package_artifacts :: proc(
                 append(&record.dependencies, strings.clone(dependency))
             }
             if !group.cache_hit {
+                if profile != nil {
+                    profile.package_link_ns += profile_elapsed_ns(phase_start)
+                    phase_start = time.tick_now()
+                }
                 dependency_hash := package_dependency_hash(record^, interfaces, procedure_sources)
                 cache_path, cache_path_ok := package_group_cache_path(
                     cache_dir,
@@ -1153,6 +1166,10 @@ emit_ir_program_with_package_artifacts :: proc(
                 }
                 if cache_path != "" {
                     delete(cache_path)
+                }
+                if profile != nil {
+                    profile.package_publish_ns += profile_elapsed_ns(phase_start)
+                    phase_start = time.tick_now()
                 }
             }
         }
@@ -1185,8 +1202,11 @@ emit_ir_program_with_package_artifacts :: proc(
         group.emitted = {}
         append(&result.artifacts, artifact)
     }
+    if profile != nil { profile.package_link_ns += profile_elapsed_ns(phase_start) }
     if caching {
+        if profile != nil { phase_start = time.tick_now() }
         publish_package_dependency_manifest(manifest_path, next_manifest)
+        if profile != nil { profile.package_publish_ns += profile_elapsed_ns(phase_start) }
     }
     return result, {}, true
 }
