@@ -794,6 +794,8 @@ def test_access(compiler, work, app):
 
 def test_stdlib(compiler, work, app):
     trial = app / "stdlib"
+    example = run(compiler, "run", trial / "example/main.kvist")
+    assert example.stdout.strip() == "4 20 [4, 10, 12, 14] [10]"
     main = trial / "main.kvist"
     basic = trial / "basic/basic.kvist"
     combined = trial / "combined/combined.kvist"

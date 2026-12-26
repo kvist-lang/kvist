@@ -1,0 +1,16 @@
+(package main)
+(import "kvist:coll" :refer [count empty? map filter reduce into])
+(import window "../../rolling/window")
+(import basic "../basic")
+
+(defn odd? [x: int] -> bool (= 1 (% x 2)))
+(defn double-value [x: int] -> int (* 2 x))
+
+(defn main []
+  (let [storage (zero [4]int)
+        samples (window.create storage[:])]
+    (for [n ([]int [9 2 5 6 7])] (window.push! (addr samples) n))
+    (when (not (empty? samples))
+      (let [all (map double-value samples) :defer
+            top (into [dynamic]int (comp (filter odd?) (map double-value) (take 1)) samples) :defer]
+        (println (count samples) (reduce + 0 samples) all top)))))

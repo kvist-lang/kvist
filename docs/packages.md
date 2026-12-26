@@ -36,6 +36,27 @@ importing repository for shipped packages.
 See [sequences.md](sequences.md), [parallel.md](parallel.md), and
 [testing.md](testing.md) for the larger package surfaces.
 
+## Experimental collections
+
+Build with `-define:KVIST_EXPERIMENTAL_EXTENSIONS=true` to use
+[`kvist:coll` and `kvist:protocols`](../experiments/static-extensions/README.md#standard-library-trial).
+The default compiler reports the required flag at the import.
+
+```clojure
+(import "kvist:coll" :refer [empty? map filter reduce into])
+```
+
+`kvist:coll` supplies eager operations for native arrays, sequential Data
+and user-defined collections. A two-argument `map` produces a new dynamic
+array for native inputs or a Data vector for sequential Data. A one-argument
+`map` in a transform runs inside its consumer. See the
+[runnable example](../experiments/static-extensions/stdlib/example/main.kvist).
+
+Use `extend-type` from `kvist:protocols` to register a type with Counted,
+Indexed or Reducible. An existing iterator can supply Reducible through
+`coll.reducible-from`. Only direct imports opt the application into an adapter.
+The compiler selects the target statically.
+
 ## Odin Packages
 
 Kvist can import Odin's `core:*` and `vendor:*` packages directly. This includes
