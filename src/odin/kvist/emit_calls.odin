@@ -547,24 +547,23 @@ odin_proc_param_types_from_text :: proc(params_text: string) -> (types: [dynamic
     return types
 }
 
-odin_proc_params_text_from_line :: proc(line, proc_name: string) -> (string, bool) {
-    trimmed := strings.trim_left(line, " \t")
-    decl_idx := strings.index(trimmed, "::")
+// Borrow the declaration and parameter text from this line. The index
+// copies only first matches before releasing the file.
+odin_proc_signature_from_line :: proc(line: string) -> (string, string, bool) {
+    decl_idx := strings.index(line, "::")
     if decl_idx <= 0 {
-        return "", false
+        return "", "", false
     }
-    name := strings.trim_space(trimmed[:decl_idx])
-    if name != proc_name {
-        return "", false
-    }
-    after_decl := strings.trim_left(trimmed[decl_idx+2:], " \t")
+    after_decl := strings.trim_left(line[decl_idx+2:], " \t")
     if !strings.has_prefix(after_decl, "proc") {
-        return "", false
+        return "", "", false
     }
+    name := strings.trim_space(line[:decl_idx])
+    if name == "" { return "", "", false }
     after := strings.trim_left(after_decl[len("proc"):], " \t")
     open := strings.index(after, "(")
     if open < 0 {
-        return "", false
+        return "", "", false
     }
     start := open + 1
     depth := 1
@@ -575,55 +574,76 @@ odin_proc_params_text_from_line :: proc(line, proc_name: string) -> (string, boo
         case ')':
             depth -= 1
             if depth == 0 {
-                return strings.clone(after[start:start+idx]), true
+                return name, after[start:start+idx], true
             }
         }
     }
-    return "", false
+    return "", "", false
+}
+
+// A directory is consumed in its original enumeration order, one file
+// at a time. Signatures are independent of the caller's import alias.
+// Qualification and generic substitution happen after the lookup.
+Odin_Proc_Directory :: struct {
+    entries: []os.File_Info,
+    next: int,
+    params: map[string]string,
+}
+
+odin_proc_directory_delete :: proc(index: ^Odin_Proc_Directory) {
+    os.file_info_slice_delete(index.entries, context.allocator)
+    for name, params in index.params {
+        delete(name)
+        delete(params)
+    }
+    delete(index.params)
 }
 
 odin_import_proc_param_types_from_dir :: proc(
-    dir, proc_name: string,
+    dir, proc_name: string, cache: ^Emitter_Import_Cache = nil,
 ) -> (param_types: [dynamic]string, ok: bool) {
-    if !os.exists(dir) {
-        return param_types, false
-    }
-    entries, err := os.read_directory_by_path(dir, -1, context.allocator)
-    if err != nil {
-        return param_types, false
-    }
-    defer os.file_info_slice_delete(entries, context.allocator)
-
-    for entry in entries {
-        if entry.type != .Regular || !strings.has_suffix(entry.name, ".odin") {
-            continue
+    local: Odin_Proc_Directory
+    defer if cache == nil { odin_proc_directory_delete(&local) }
+    index: ^Odin_Proc_Directory
+    if cache != nil { index = &cache.proc_dirs[dir] }
+    if index == nil {
+        entries, err := os.read_directory_by_path(dir, -1, context.allocator)
+        if err != nil { return nil, false }
+        local.entries = entries
+        index = &local
+        if cache != nil {
+            local.params = make(map[string]string)
+            if cache.proc_dirs == nil { cache.proc_dirs = make(map[string]Odin_Proc_Directory) }
+            cache.proc_dirs[strings.clone(dir)] = local
+            index = &cache.proc_dirs[dir]
         }
+    }
+    for {
+        if params, found := index.params[proc_name]; found {
+            return odin_proc_param_types_from_text(params), true
+        }
+        if index.next >= len(index.entries) { return nil, false }
+        entry := index.entries[index.next]
+        index.next += 1
+        if entry.type != .Regular || !strings.has_suffix(entry.name, ".odin") { continue }
         path, join_err := os.join_path({dir, entry.name}, context.allocator)
-        if join_err != nil {
-            continue
-        }
+        if join_err != nil { continue }
         data, read_err := os.read_entire_file_from_path(path, context.allocator)
         delete(path)
-        if read_err != nil {
-            continue
-        }
+        if read_err != nil { continue }
+        defer delete(data)
         source := string(data)
-        lines := strings.split_lines(source, context.allocator)
-        for line in lines {
-            params_text, ok_params := odin_proc_params_text_from_line(line, proc_name)
-            if !ok_params {
+        for line in strings.split_lines_iterator(&source) {
+            name, params, valid := odin_proc_signature_from_line(line)
+            if !valid { continue }
+            if cache == nil {
+                if name == proc_name { return odin_proc_param_types_from_text(params), true }
                 continue
             }
-            param_types = odin_proc_param_types_from_text(params_text)
-            delete(params_text)
-            delete(lines)
-            delete(data)
-            return param_types, true
+            if _, seen := index.params[name]; seen { continue }
+            index.params[strings.clone(name)] = strings.clone(params)
         }
-        delete(lines)
-        delete(data)
     }
-    return param_types, false
 }
 
 // The import cache holds the generic signature. Bind a callback's types
@@ -719,7 +739,7 @@ imported_odin_proc_arg_type :: proc(
         return "", false
     }
     defer delete(dir)
-    raw_types, ok_types := odin_import_proc_param_types_from_dir(dir, member)
+    raw_types, ok_types := odin_import_proc_param_types_from_dir(dir, member, e.import_cache)
     if !ok_types {
         return "", false
     }
