@@ -19,12 +19,15 @@ IR_Package_Group :: struct {
     cache_hit:   bool,
 }
 
-PACKAGE_ARTIFACT_CACHE_VERSION :: 8
+PACKAGE_ARTIFACT_CACHE_VERSION :: 9
 
 Cached_IR_Package_Group :: struct {
-    version: int,
-    emitted: Emit_Result,
-    features: Emitter_Features,
+    version:                  int,
+    output:                   string,
+    source_map:               Compact_Source_Map,
+    warnings:                 [dynamic]Compile_Warning,
+    ownership_plan_adoptions: int,
+    features:                 Emitter_Features,
 }
 
 Package_Dependency_Record :: struct {
@@ -289,17 +292,27 @@ load_cached_package_group :: proc(path: string) -> (Emit_Result, Emitter_Feature
     }
     defer delete(bytes)
     cached := Cached_IR_Package_Group{}
-    if json.unmarshal(bytes, &cached) != nil ||
-       cached.version != PACKAGE_ARTIFACT_CACHE_VERSION {
-        delete(cached.emitted.output)
-        source_map_slice_delete(cached.emitted.source_map)
-        compile_warning_slice_delete(cached.emitted.warnings)
+    defer delete_compact_source_map(&cached.source_map)
+    entries: [dynamic]Source_Map_Entry
+    valid := false
+    if json.unmarshal(bytes, &cached) == nil &&
+       cached.version == PACKAGE_ARTIFACT_CACHE_VERSION && cached.output != "" {
+        entries, valid = expand_compact_source_map(cached.source_map)
+    }
+    if !valid {
+        delete(cached.output)
+        compile_warning_slice_delete(cached.warnings)
         delete_cached_emitter_features(&cached.features)
         return {}, {}, false
     }
     now := time.now()
     _ = os.change_times(path, now, now)
-    return cached.emitted, cached.features, true
+    return Emit_Result{
+        output = cached.output,
+        source_map = entries,
+        warnings = cached.warnings,
+        ownership_plan_adoptions = cached.ownership_plan_adoptions,
+    }, cached.features, true
 }
 
 publish_package_cache_bytes :: proc(path: string, bytes: []byte) {
@@ -337,9 +350,14 @@ publish_cached_package_group :: proc(
     emitted: Emit_Result,
     features: Emitter_Features,
 ) {
+    source_map := compact_source_map(emitted.source_map[:])
+    defer delete_compact_source_map(&source_map)
     bytes, marshal_err := json.marshal(Cached_IR_Package_Group{
         version = PACKAGE_ARTIFACT_CACHE_VERSION,
-        emitted = emitted,
+        output = emitted.output,
+        source_map = source_map,
+        warnings = emitted.warnings,
+        ownership_plan_adoptions = emitted.ownership_plan_adoptions,
         features = features,
     })
     if marshal_err != nil {
