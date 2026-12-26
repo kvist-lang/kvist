@@ -169,7 +169,25 @@ temporary allocator. No elapsed time was measured.
 
 Vev eliminates two growable arrays and individually allocated separators.
 The replacement holds one array of mapped strings, a joined body and
-the final text. Ro's `keep` reserves enough slots for every input.
-That avoids growth when all items pass and uses eight times the peak
+the final text. At that revision, Ro's `keep` reserved enough slots for every input.
+That avoided growth when all items passed and used eight times the peak
 storage when every eighth item passes. Both selection variants allocate
 zero bytes for empty input. These are specific fixture distributions.
+
+### After bounded reservation
+
+At `c8618eac`, the standard build ran the same probe. Ro's `keep` with
+128 matches in 1,024 inputs made one 2,048-byte request. With all 1,024
+matches it made two requests totalling 18,432 bytes and peaked at
+16,384 bytes. Both empty selections still allocated zero bytes.
+See the [element-size and density comparison](../capacity/README.md)
+for the cost of growing an initially small buffer.
+
+The Vev CLI audit now reports 631 warnings. Of the 19 newly resolved
+return-path warnings, 11 call sites still need a storage decision because
+they insert a key into a map or set. KVO008 therefore went from 454 to
+446. The three new KVO003 reports concern `unique-key` in
+`index_storage.kvist` at lines 1518, 1547 and 1550. The procedure appends
+the string to `unique-keys` and then uses it for lookup and cloning. Those
+reports identify uses after a transfer under Kvist's rules. They do not
+establish that the bytes were already freed.

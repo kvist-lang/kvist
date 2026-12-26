@@ -317,8 +317,8 @@ Keep the [protocol syntax](../experiments/static-extensions/README.md#protocol-s
 from the trial. Use `defprotocol` for declarations, `extend-type` for
 adapters and `reducible-from` to derive a reduction from an iterator.
 Write `(Protocol $C)` to bind the receiver type or `(Protocol $C $T)` to
-bind the item type as well. Keep the implementation behind
-`KVIST_EXPERIMENTAL_EXTENSIONS` during standard library trials.
+bind the item type as well. Keep user protocol declarations and adapters behind
+`KVIST_EXPERIMENTAL_EXTENSIONS`. Core collection calls ship independently.
 
 | Phase | Status and next test |
 |---|---|
@@ -327,10 +327,10 @@ bind the item type as well. Keep the implementation behind
 | P3 | [Reducible](../experiments/static-extensions/README.md#early-termination-through-reducible) now supports count-if, every?, some? and collect from one typed step. Tests cover managed accumulators, array results containing Data and invalid step signatures. |
 | P4 | Inline reducers use `reduced` across package boundaries. The source stops before its next pull and retains the final accumulator. Predicates and mappers can capture locals through nested and forwarded callbacks. Investigate named short-circuiting reducers. |
 | P5 | [Protocol sources](../experiments/static-extensions/README.md#using-a-protocol-source-in-a-transform) feed for, into, arr.into! and transduce directly through an optional defiter. Zero demand opens and closes once without pulling. Compare this interface with a push-only reduction for sources that cannot expose a cursor. |
-| P6 | [Five derived algorithms](../experiments/static-extensions/README.md#five-algorithms-from-reducible) now work in Kvist. The [allocation comparison](implementation-results-2026-12-25.md#derived-collection-algorithms) shows the cost of growth versus reserving for every input. Test a bounded initial capacity before changing either policy. |
-| P7 | Two explicitly adopted protocols can [share a named implementation](../experiments/static-extensions/README.md#overlapping-protocols). Both import orders give direct calls and the same diagnostics for conflicting targets. Duplicate adoption remains an error. Review the limit of one constrained parameter per procedure. |
+| P6 | [Five derived algorithms](../experiments/static-extensions/README.md#five-algorithms-from-reducible) now work in Kvist. The [allocation comparison](implementation-results-2026-12-25.md#derived-collection-algorithms) shows the cost of growth versus reserving for every input. P21 compares five reservation policies. |
+| P7 | Two explicitly adopted protocols can [share a named implementation](../experiments/static-extensions/README.md#overlapping-protocols). Both import orders give direct calls and the same diagnostics for conflicting targets. Duplicate adoption remains an error. P21 lifts the limit of one constrained parameter per procedure. |
 | P8 | The [experimental standard library packages](../experiments/static-extensions/README.md#standard-library-trial) now expose the protocols and derived algorithms directly. Explicit `:refer` takes precedence over automatic core macros in both compiler modes. The [allocation check](implementation-results-2026-12-25.md#collection-packages) compares map, map-indexed and filter with arr. |
-| P9 | An [external consumer](implementation-results-2026-12-25.md#collection-packages) found the installed packages and used a local adapter. CLI lookup, REPL edits, cache invalidation and transitive import isolation are covered. Keep the flag while reviewing the public API and the one-parameter constraint from P7. |
+| P9 | An [external consumer](implementation-results-2026-12-25.md#collection-packages) found the installed packages and used a local adapter. CLI lookup, REPL edits, cache invalidation and transitive import isolation are covered. P21 enables core calls and retains the flag for protocol declarations. |
 | P10 | The [core collection trial](../experiments/static-extensions/README.md#collections-without-imports) runs the invoice pipeline without imports. Tests cover owned intermediates, native and Data results, a custom Counted type, type syntax, explicit overrides, editor lookup, eval and cache changes. |
 | P11 | The [EDN ledger](../experiments/static-extensions/ledger/README.md) runs one ageing calculation on an Open view and native customer buckets. The [application trial](implementation-results-2026-12-25.md#ledger-application) covers generated calls, input errors, memory tracking and remaining ownership questions. |
 | P12 | The [ledger follow-up](implementation-results-2026-12-25.md#ledger-follow-up) covers indexed Data traversal, explicit map cleanup, caller-backed names, test assertions and literal decoding. Keep the input document alive while reading invoice names. |
@@ -342,10 +342,11 @@ bind the item type as well. Keep the implementation behind
 | P18 | [External consumers and selection](implementation-results-2026-12-25.md#static-collections-in-existing-applications) cover process output, protocol overloads, eager and fused calls, and ownership across return slots. [Private package edits](../experiments/static-extensions/core-discovery.md#private-package-edits) reuse imports while preserving the clean package graph and source maps. |
 | P19 | [Application compatibility](implementation-results-2026-12-25.md#application-compatibility) now covers Ro, Kimen, Vev and twelve other projects. [Paired checks](../experiments/static-extensions/applications/README.md#frontend-cost) measure ownership analysis on a large source tree. Borrow checking follows individual iterator fields through forwarding calls. |
 | P20 | [Collection ownership and linking](implementation-results-2026-12-25.md#collection-ownership-and-linking) covers transformed views, pointer field replacement, native result paths and single-file output. [Ro entry edits](../experiments/static-extensions/ro/README.md#replaying-entry-edits) exercise file-dependent macros and check the warm graph against clean builds. |
+| P21 | [Core collections by default](implementation-results-2026-12-25.md#core-collections-by-default) ships eager calls, bounded selection buffers, native generic wrappers and stronger return checks. [Several constrained inputs](../experiments/static-extensions/README.md#independent-protocol-parameters) are available in the protocol build. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
-by default. The [implementation results](implementation-results-2026-12-25.md#automatic-collection-names)
+by default. The [implementation results](implementation-results-2026-12-25.md#core-collections-by-default)
 cover ownership, caching and the installed compiler. The implementations can stay in `kvist:coll`. Keep the
 protocols and iterator helpers there and the adapter syntax in
 `kvist:protocols`. Keep representation-specific operations in `kvist:arr`
@@ -359,18 +360,21 @@ covers adapter edits. Ledger and Dispatch reuse previously resolved
 imports when one local package changes only private procedures.
 Keep checking diagnostics and source maps against clean builds.
 
-Keep the flag while extending coverage to `mapcat` and views returned
-inside records. Check the lifetime of an inner collection separately
-from the outer source and the result buffer. For the remaining KVO008
-diagnostics, separate zero or missing results from live borrowed storage
-before adding automatic cleanup. Compare a bounded initial capacity for `keep` with the current policy on
-dense, sparse and empty inputs. Repeat the [allocation measurements](../experiments/static-extensions/applications/README.md#allocation-measurements)
-across element sizes before changing the default. Keep exact reservation
-for one-to-one `map` when the input size is known.
-Keep the external checks optional and use the smaller in-tree regressions
-in ordinary compiler tests.
+**Next checks after P21.** Keep the public protocol flag while gathering
+examples that need an overload to choose among several constrained
+positions. Require a ranking rule independent of argument order before
+supporting this. Continue checking `mapcat` callbacks that hide allocation
+or aliasing. Extend per-slot cleanup only with evidence for every return
+and for the lifetime of keys stored in native maps. Recheck the allocation
+policy on clustered inputs if measured workloads justify another change.
 
-The [public names](packages.md#experimental-collections)
+The next independent compiler milestone is the [M4 declaration experiment](#m4--let-a-library-generate-code-from-declarations).
+Start with read-only field descriptions and test invalidation of generated
+code after a field changes. Keep macro hygiene and [M7](#m7--execute-ordinary-kvist-at-build-time)
+as separate experiments. The [Odin matrix](#odin-compatibility) can run
+independently of these language decisions.
+
+The [public names](packages.md#core-collections)
 keep the predicate `coll.some?` qualified. A new
 owned buffer can still contain borrowed elements. Keep negative lifetime
 tests for those pipelines alongside the memory-tracked examples.
@@ -383,7 +387,7 @@ Keep `(map f)` in transform position and test `(map f xs)` as eager mapping.
 Make the collection the dispatch argument. Infer the element type before
 resolving an overloaded callback such as `render`. Derive output type and
 ownership from both. Preserve `arr.map`, `data.map` and existing `:refer`
-imports. Start as an opt-in library to detect name conflicts.
+imports. Keep the opt-out build for comparison during rollout.
 
 | Input | Reference | Check |
 |---|---|---|
@@ -519,7 +523,7 @@ odin build src/cli/kvist -o:speed -out:./kvist
 odin test tests -define:ODIN_TEST_THREADS=4
 odin test src/cli/kvist -define:ODIN_TEST_THREADS=1
 KVIST_TEST_REQUIRE_ODIN_LLVM=1 odin test src/odin/kvist_repl -define:ODIN_TEST_THREADS=1
-for suite in ownership-transfer ownership-data-matrix ownership-data-api ownership-data-edge
+for suite in core-collection ownership-transfer ownership-data-matrix ownership-data-api ownership-data-edge
 do
   ./kvist test "examples/coverage/packages/${suite}-tests.kvist" --track-memory --ownership-audit
 done

@@ -62,7 +62,7 @@ not produce a use-after-destroy warning.
 
 ### Borrowed collection items
 
-With experimental collections enabled, a fresh native array of strings
+A fresh native array of strings
 or slices owns the slots. The bytes behind each item can still belong
 to an iterator's source. For example, a `map` that trims a line and a
 `find` that selects it can both preserve the original process buffer.
@@ -74,6 +74,25 @@ shows the safe and unsafe return paths, including fused transforms.
 The compiler follows direct item-only uses and simple forwarding calls.
 It still rejects escapes of a deferred array itself or an address into
 its storage. Unknown callbacks and mutation can obscure the dependency.
+
+A `mapcat` transform can copy a fixed array while its strings still point
+into a source buffer. Wrapping a selected item in a struct also preserves
+that dependency. Keep each owner alive until its last borrowed field is
+no longer needed.
+
+### Optional native strings
+
+For a named result with one string and scalar siblings, a procedure can
+return `""` or `(zero string)` on one path and a fresh string on another.
+Kvist can then release the returned string on either path. This check
+recognizes direct copies, concatenation and allocating formatting with the
+usual allocator. A success flag alone never proves ownership. Even an
+empty slice of a string can point into someone else's storage.
+
+When the caller stores the string as a map key, the map keeps the string
+descriptor. Keep the bytes alive and arrange cleanup after the final
+lookup. The [runtime examples](../examples/coverage/packages/ownership-transfer-tests.kvist)
+cover ordinary use, discards and a key that outlives its producer.
 
 ## Cleanup Planning
 

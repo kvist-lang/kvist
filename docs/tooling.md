@@ -88,9 +88,11 @@ Machine-oriented symbol commands print tab-separated rows with declaration
 kind, name, location, signature, documentation, and source file.
 
 For bare names, `doc` and `lookup` prefer explicit `:refer` imports over
-automatic core helpers. For example, when a file refers to `empty?` from
-`kvist:coll`, use `doc` with `core.empty?` to read the core macro instead.
-`xref` also finds definitions in installed Kvist source packages.
+automatic core helpers. For example, when a file refers to `count` from
+`kvist:arr`, use `doc` with `core.count` to read the core macro instead.
+For automatic collection operations, `doc` names the public `kvist:core`
+API. The location and `xref` point to its implementation in the installed
+`coll` directory.
 
 `xref` finds definitions; `references` (also available as `usages`) finds source
 uses, excluding declaration sites. Each result is a tab-separated row:
@@ -222,7 +224,7 @@ resolved imports and expanded library declarations while compiling the
 edited program. An exact graph hit skips this step, reports
 `imports_reused: false`, replays warnings and loads source maps on demand.
 
-On an experimental collection build, a graph miss counts the full
+For core collections, a graph miss counts the full
 packages checked and emitted or reused before linking. An exact hit counts
 the packages in the saved graph. A native pipeline can therefore report
 four packages on a cold build and three on a hit. The linked graph omits

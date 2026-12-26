@@ -3,6 +3,11 @@
 25 December 2026 · [M5 extension](../../docs/implementation-plan.md#m5--prove-open-extension-across-package-boundaries)
 and [M6 mapping](../../docs/implementation-plan.md#m6--validate-generic-collections-with-map)
 
+The standard build includes [core collection operations](#collections-without-imports).
+Build with `-define:KVIST_CORE_COLLECTIONS=false` to compare a program
+with implicit collection operations disabled. Enabling experimental
+extensions always enables the core operations too.
+
 Start with the [standard library example](#standard-library-trial) to run
 the current implementation, or read the [protocol syntax](#protocol-syntax)
 to implement an adapter. The [conveyor application](dispatch/README.md)
@@ -97,7 +102,25 @@ Explicit adoption is a separate promise. An adapter that registers
 `count` and `nth` under a combined Access protocol can call those functions.
 A parameter constrained to Counted requires adoption of Counted. A plain
 `xs: $C` still permits a generic function to rely on individual operations
-in its body. The experiment allows one constrained parameter per procedure.
+in its body.
+
+### Independent protocol parameters
+
+A procedure can constrain several inputs. Each receiver and item variable
+is introduced once. The [binary example](constraints/algorithms/algorithms.kvist)
+uses the item types from two collections to select an overloaded callback.
+
+```clojure
+(defn combine-first
+  [$f: (fn [x: X, y: Y] -> $R), xs: (coll.Indexed $C $X), ys: (coll.Indexed $D $Y)] -> R
+  (f (coll.nth xs 0) (coll.nth ys 0)))
+```
+
+Both inputs must be nonempty. Swapping an invoice batch and an integer
+array selects a different concrete procedure. The [tests](constraints/main.kvist)
+also combine three receivers and exercise a captured callback. If the
+procedure itself is a member of an overload group, the group still needs
+one protocol receiver to rank candidates.
 
 ### Overlapping protocols
 
@@ -179,11 +202,11 @@ needs. Here `empty?` uses the local implementation of `count`.
 
 ### Collections without imports
 
-With the experimental compiler built above, run the
+With the standard compiler, run the
 [invoice example](stdlib/implicit/main.kvist) from the repository root.
 
 ```sh
-"$work/kvist" run experiments/static-extensions/stdlib/implicit/main.kvist --ownership-audit
+./kvist run experiments/static-extensions/stdlib/implicit/main.kvist --ownership-audit
 ```
 
 ```clojure
@@ -204,7 +227,7 @@ its input. Bind the owner explicitly and keep it alive through the last
 read. To stop a source early, use a transform and `take` as in the
 [window example](stdlib/example/main.kvist).
 
-The [public list](../../docs/packages.md#experimental-collections) is
+The [public list](../../docs/packages.md#core-collections) is
 available through core. An explicit import of `kvist:core` also gives
 qualified access. The algorithms and protocol declarations live in
 `kvist:coll`. An implicit call never opts the program into an adapter.
@@ -712,7 +735,7 @@ the batch has no rows. An overloaded key function resolves against the
 same item type. A wrapper such as [unique-count](access/report/report.kvist)
 can forward the call and get the correct cleanup for an array or Data.
 
-This prototype accepts one constrained parameter per procedure.
+See [independent protocol parameters](#independent-protocol-parameters) for multiple inputs.
 An explicit protocol requires an
 actual adoption for external members. A lone method registration is
 insufficient. An overload can pair a single protocol implementation
@@ -800,9 +823,9 @@ to resolve an overloaded callback such as `(int, Invoice) -> int`.
 Sequential Data uses the existing Data operations. Filtering a native
 array of Data retains the selected nodes so the input can be released.
 
-Two Kvist overloads select the capacity policy at compile time. Native
-arrays reserve the input length. Other reducers start at zero capacity
-and grow as needed. This avoids a counting pass over a one-shot
+Two Kvist overloads select the length hint at compile time. Native
+one-to-one mapping reserves the input length. [Selection](capacity/README.md)
+allocates on the first match. Other reducers grow as needed. This avoids a counting pass over a one-shot
 source. The [allocation test](access/measure/main.kvist) compares the
 number of output items, allocation requests and bytes with the qualified
 array functions for a slice of 1,024 integers.

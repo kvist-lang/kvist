@@ -85,7 +85,7 @@ sequences.
 
 ### Constructing a collection call
 
-With experimental extensions enabled, a macro may assemble the operation
+A macro may assemble the operation
 name as well as its arguments. This example deliberately builds `reduce`
 from two pieces to exercise lookup after expansion.
 
