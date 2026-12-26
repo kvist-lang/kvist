@@ -68,6 +68,16 @@ pointer_field_replacement_requires_an_adjacent_fresh_write_on_every_deletion :: 
   (if keep?
     (delete state^.id)
     (do (delete state^.id) (set! state^.id (clone-text text)))))
+(defn aliased! [state: ^State, text: string]
+  (let [alias state]
+    (delete state^.id)
+    (set! state^.id (clone-text text))
+    (delete alias^.id)
+    (set! alias^.id "borrowed")))
+(defn reassigned! [state: ^State, text: string, change?: bool]
+  (delete state^.id)
+  (set! state^.id (clone-text text))
+  (when change? (set! state^.id "borrowed")))
 (defn good [text: string, keep?: bool] -> int
   (let [state (initial)]
     (forward! (addr state) text keep?)
@@ -75,7 +85,11 @@ pointer_field_replacement_requires_an_adjacent_fresh_write_on_every_deletion :: 
 (defn unsafe [text: string, keep?: bool]
   (let [borrowed (initial)
         interrupted (initial)
-        partial (initial)]
+        partial (initial)
+        aliased (initial)
+        reassigned (initial)]
+    (aliased! (addr aliased) text)
+    (reassigned! (addr reassigned) text keep?)
     (borrowed! (addr borrowed) text keep?)
     (interrupted! (addr interrupted) text keep?)
     (partial! (addr partial) text keep?)))`

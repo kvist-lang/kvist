@@ -360,6 +360,48 @@ parameter_field_clone_source :: proc(e: ^Emitter, value: CST_Form, name, field: 
     return true
 }
 
+// A binding, capture or store of the pointer can hide writes through a new
+// name. Only a direct argument to a visible procedure can be followed.
+parameter_text_storage_visible :: proc(
+    e: ^Emitter, forms: []CST_Form, name, field: string, depth := 0,
+) -> bool {
+    if depth > 32 { return false }
+    for form in forms {
+        if form.kind == .Symbol {
+            base := form
+            base.text = strings.trim_suffix(strings.trim_prefix(base.text, "&"), "^")
+            if result_symbol_maps_to_name(base, name) ||
+               (strings.has_prefix(form.text, "&") && cleanup_arg_names_direct_field(base, name, field)) { return false }
+            continue
+        }
+        if len(form.items) == 0 { continue }
+        head, call := form_head_symbol_text(form)
+        if !call {
+            if !parameter_text_storage_visible(e, form.items[:], name, field, depth+1) { return false }
+            continue
+        }
+        if head == "fn" && result_dependency_name(form, []string{name}) { return false }
+        if head == "quote" || head == "quasiquote" { continue }
+        if (head == "set!" || head == "mut!" || head == "addr") && len(form.items) >= 2 &&
+           cleanup_arg_names_direct_field(form.items[1], name, field) &&
+           (head != "set!" || len(form.items) != 3 || !parameter_field_clone(e, form.items[2])) { return false }
+        seen := false
+        for arg, i in form.items[1:] {
+            if !result_symbol_maps_to_name(arg, name) {
+                if !parameter_text_storage_visible(e, form.items[i+1:i+2], name, field, depth+1) { return false }
+                continue
+            }
+            if seen || form.items[0].local_call || first_keyword_arg_tail_start(form.items[1:]) >= 0 { return false }
+            seen = true
+            _, called, known := resolve_proc_call_decl(e, head)
+            if !known || called == nil || len(called.body) == 0 || i >= len(called.params) ||
+               !strings.has_prefix(called.params[i].ty, "^") ||
+               !parameter_text_storage_visible(e, called.body[:], called.params[i].name, field, depth+1) { return false }
+        }
+    }
+    return true
+}
+
 // Deleting through a pointer and immediately installing fresh storage
 // leaves the caller responsible for the new value. Require a paired write
 // for every direct deletion and reject other writes or unproven cleanups.
@@ -369,6 +411,9 @@ procedure_replaces_text_field :: proc(
     param := decl.params[index]
     if param.ownership == .Owned || !strings.has_prefix(param.ty, "^") ||
        strings.contains(field, ".") { return false }
+    for sibling, i in decl.params {
+        if i != index && sibling.ty == param.ty { return false }
+    }
     scope := runtime.default_temp_allocator_temp_begin()
     defer runtime.default_temp_allocator_temp_end(scope)
     previous := context.allocator
@@ -417,7 +462,8 @@ procedure_replaces_text_field :: proc(
         if slot < 0 || !procedure_replaces_text_field(e, called, slot, field, false) { return false }
         forwarded = true
     }
-    return (replacements > 0 || forwarded) && replacements == writes
+    return (replacements > 0 || forwarded) && replacements == writes &&
+           parameter_text_storage_visible(e, decl.body[:], name, field)
 }
 
 form_definitely_cleans_parameter_field :: proc(
