@@ -1,0 +1,21 @@
+(package support)
+
+(defn- helper [n: int] -> int (+ 10 n))
+
+(defmacro- prepare [n] `(helper ~n))
+
+(defmacro plus-helper [x & body]
+  `(let [value#: int ~(prepare x)]
+     (+ value# ~@body)))
+
+(defmacro- twice [x]
+  `(let [value# ~x] (+ value# value#)))
+
+(defmacro triple [x]
+  `(let [value# ~x] (+ value# (twice value#))))
+
+(defmacro amount-of [item]
+  `(let [row# ~item] row#.amount))
+
+(defmacro with-binding [name init & body]
+  `(let [~name ~init] ~@body))

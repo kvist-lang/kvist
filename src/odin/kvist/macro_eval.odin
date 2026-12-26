@@ -410,7 +410,7 @@ macro_is_symbol_call :: proc(form: CST_Form, name: string) -> bool {
     return form.kind == .List && len(form.items) > 0 && is_symbol(form.items[0], name)
 }
 
-macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding, depth: int = 0) -> (CST_Form, Compile_Error, bool) {
+macro_quasiquote_walk :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding, depth: int, names: ^Macro_Auto_Marks) -> (CST_Form, Compile_Error, bool) {
     if macro_is_symbol_call(form, "unquote") {
         if len(form.items) != 2 {
             return CST_Form{}, Compile_Error{message = "unquote expects one form", span = form.span}, false
@@ -424,7 +424,7 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
             macro_value_delete_backing(&value)
             return result, err_form, ok_form
         }
-        inner, err_inner, ok_inner := macro_quasiquote_form(form.items[1], macros, bindings, depth-1)
+        inner, err_inner, ok_inner := macro_quasiquote_walk(form.items[1], macros, bindings, depth-1, names)
         if !ok_inner {
             return CST_Form{}, err_inner, false
         }
@@ -441,7 +441,7 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
         if depth == 0 {
             return CST_Form{}, Compile_Error{message = "splice is only valid inside quasiquoted list, vector, or brace items", span = form.span}, false
         }
-        inner, err_inner, ok_inner := macro_quasiquote_form(form.items[1], macros, bindings, depth-1)
+        inner, err_inner, ok_inner := macro_quasiquote_walk(form.items[1], macros, bindings, depth-1, names)
         if !ok_inner {
             return CST_Form{}, err_inner, false
         }
@@ -457,7 +457,7 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
             if len(form.items) != 2 {
                 return CST_Form{}, Compile_Error{message = "quasiquote expects one form", span = form.span}, false
             }
-            inner, err_inner, ok_inner := macro_quasiquote_form(form.items[1], macros, bindings, depth+1)
+            inner, err_inner, ok_inner := macro_quasiquote_walk(form.items[1], macros, bindings, depth+1, names)
             if !ok_inner {
                 return CST_Form{}, err_inner, false
             }
@@ -468,6 +468,12 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
         }
 
         out := CST_Form{kind = form.kind, span = macro_generated_span(form.span)}
+        // Literal data is opaque to automatic names. Keep walking to
+        // preserve the usual unquote and splice behavior under quote.
+        child_names := names
+        when EXPERIMENTAL_HYGIENE {
+            if macro_is_symbol_call(form, "quote") { child_names = nil }
+        }
         reserve(&out.items, len(form.items))
         for item in form.items {
             if macro_is_symbol_call(item, "splice") && depth == 0 {
@@ -490,7 +496,7 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
                 macro_value_delete_backing(&value)
                 continue
             }
-            child, err_child, ok_child := macro_quasiquote_form(item, macros, bindings, depth)
+            child, err_child, ok_child := macro_quasiquote_walk(item, macros, bindings, depth, child_names)
             if !ok_child {
                 return CST_Form{}, err_child, false
             }
@@ -499,6 +505,13 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
         return out, Compile_Error{}, true
     case:
         out := clone_cst_form(form)
+        when EXPERIMENTAL_HYGIENE {
+            if depth == 0 && names != nil && form.kind == .Symbol {
+                if stem := macro_auto_stem(form.text); stem != "" {
+                    names^[raw_data(out.text)] = stem
+                }
+            }
+        }
         out.span = macro_generated_span(form.span)
         return out, Compile_Error{}, true
     }
