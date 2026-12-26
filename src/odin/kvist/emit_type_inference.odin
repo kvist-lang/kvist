@@ -459,7 +459,14 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
             receiver := args[group.operation.receiver_index]
             if receiver.kind == .Vector || receiver.kind == .Brace || receiver.kind == .Set { return nil, false }
             if ty, known := obvious_form_type(e, receiver); known {
-                return operation_member_for_type(e, group, ty)
+                member, external := operation_member_for_type(e, group, ty)
+                // The contract selected exactly one receiver. A direct
+                // reference also lets the linker see the chosen operation.
+                if member != nil && !external {
+                    _, shadowed := lookup_local_type(e, member.name)
+                    return member, !shadowed
+                }
+                return member, external
             }
             return nil, false
         }

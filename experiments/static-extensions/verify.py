@@ -50,7 +50,7 @@ def test_packages(compiler, work, app):
     assert re.search(r"c := kvp_\w+\.batches__map_batch\(serial, batch\)", output)
     assert "delete(kvist_place^)" in output and "(&c, &kvist_owner_" in output
     assert re.search(r"map_batch\(\(proc\(kvp_\w+\.billing__Invoice\) -> Document\)\(render\), batch\)", output)
-    assert re.search(r"ops__map\(\(proc\(int\) -> string\)\(render\), numbers\)", output)
+    assert re.search(r"ops__base__map_slice\(\(proc\(int\) -> string\)\(render\), numbers\)", output)
     assert re.search(r"\^\[dynamic\]Document, .*delete\(kvist_place\^\).*\(&documents,", output)
     assert re.search(r"kvist_data_release\(kvist_item\).*delete\(kvist_values\).*\(&rows,", output)
     assert "incremented := (proc(" in output and "transformed := (proc(" in output
@@ -659,7 +659,7 @@ def test_access(compiler, work, app):
         for ty in [r"\w+\.billing__Invoice", "int", r"kvp_shared\.Data"]:
             assert re.search(r"report__final_item__kvist_mapping_\d+ :: proc\(.*\) -> " + ty + r" \{", output)
         assert "adapter__nth_batch(xs, (" in output and "adapter__count_batch(xs)" in output
-        assert "coll__nth(fixed, 1)" in output and "coll__count(fixed)" in output
+        assert "coll__nth_fixed(fixed, 1)" in output and "coll__count_fixed(fixed)" in output
         assert "(&[1][3]int" not in output
         assert "adapter__reduce_interval__kvist_capture_" in output and "adapter__reduce_batch__kvist_capture_" in output
         assert "experimental_" not in output

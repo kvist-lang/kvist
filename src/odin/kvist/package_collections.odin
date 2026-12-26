@@ -1,0 +1,116 @@
+package kvist
+
+import "core:os"
+import "core:strings"
+
+// The library still goes through ordinary resolution, lifetime analysis
+// and emission. Link a smaller view only after seeing the actual callers,
+// including specialized procedures and calls copied from other packages.
+// Retain the full package for cache publication and dependency tracking.
+Collection_Link :: struct {
+    active: bool,
+    coll, data: int,
+    complete: Emit_Result,
+    selected: Emitter_Features,
+}
+
+collection_group_is_pure :: proc(group: IR_Package_Group) -> bool {
+    if group.is_root || len(group.emitted.warnings) > 0 || group.features.runtime_defs ||
+       len(group.features.data_literals) > 0 { return false }
+    for decl in group.decls {
+        #partial switch decl.kind {
+        case .Import:
+        case .Proc:
+            for directive in decl.proc_decl.prefix_directives {
+                if directive != "#force_inline" { return false }
+            }
+            if len(decl.proc_decl.suffix_directives) != 0 { return false }
+        case .Const:
+            if !decl.const_decl.is_overload { return false }
+        case:
+            return false
+        }
+    }
+    return true
+}
+
+// Strings, raw Odin and comments may keep a declaration conservatively.
+// A specialized name containing the original name is a different token.
+collect_odin_names :: proc(text: string, names: ^map[string]bool) {
+    for i := 0; i < len(text); {
+        if !odin_identifier_start(text[i]) { i += 1; continue }
+        end := i+1
+        for end < len(text) && odin_identifier_continue(text[end]) { end += 1 }
+        names[text[i:end]] = true
+        i = end
+    }
+}
+
+collection_link_view :: proc(
+    groups: []IR_Package_Group, program: IR_Program, import_cache: ^Emitter_Import_Cache,
+) -> Collection_Link {
+    coll, data := -1, -1
+    for group, i in groups {
+        _, name := os.split_path(group.source_root)
+        if name == "coll" { coll = i }
+        if name == "collections" { data = i }
+    }
+    if coll < 0 || data < 0 { return {} }
+    for idx, i in ([2]int{coll, data}) {
+        package_name := "coll" if i == 0 else "data/collections"
+        dir, ok := resolve_kvist_source_package_from_installed(".", package_name)
+        if !ok { return {} }
+        defer delete(dir)
+        absolute, err := os.get_absolute_path(dir, context.allocator)
+        if err != nil { return {} }
+        defer delete(absolute)
+        if groups[idx].source_root != absolute || !collection_group_is_pure(groups[idx]) { return {} }
+    }
+
+    needed := make(map[string]bool)
+    defer delete(needed)
+    for group, i in groups {
+        if i == coll || i == data { continue }
+        collect_odin_names(group.emitted.output, &needed)
+    }
+    for name in groups[data].symbols {
+        if needed[name] { return {} }
+    }
+    // Retain every candidate of a group that Odin still has to resolve.
+    // The remaining procedures were selected directly by Kvist.
+    for decl in groups[coll].decls {
+        if decl.kind == .Const && needed[decl.const_decl.name] {
+            for member in decl.const_decl.overload_members { needed[member] = true }
+        }
+    }
+    selected: [dynamic]IR_Decl
+    defer delete(selected)
+    append(&selected, IR_Decl{kind = .Package, package_name = groups[coll].id})
+    for decl in groups[coll].decls {
+        if decl.kind == .Proc && !needed[decl.proc_decl.name] { continue }
+        if decl.kind == .Const && !needed[decl.const_decl.name] { continue }
+        append(&selected, decl)
+    }
+    view := Collection_Link{coll = coll, data = data}
+    emitted, _, ok := emit_selected_decls_with_source_map(
+        program.decls[:], selected[:], suppress_shared_helpers = true,
+        aggregate_features = &view.selected, data_literal_prefix = groups[coll].id,
+        analysis_prepared = true, shared_import_cache = import_cache,
+    )
+    if !ok || len(emitted.warnings) > 0 || view.selected.data_type { return {} }
+    // Check the emitted result, including indirect references, against
+    // the original symbol tables. Fall back if any dependency is missing.
+    referenced := make(map[string]bool)
+    defer delete(referenced)
+    collect_odin_names(emitted.output, &referenced)
+    for name in groups[coll].symbols {
+        if referenced[name] && !needed[name] { return {} }
+    }
+    for name in groups[data].symbols {
+        if referenced[name] { return {} }
+    }
+    view.active = true
+    view.complete = groups[coll].emitted
+    groups[coll].emitted = emitted
+    return view
+}

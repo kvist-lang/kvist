@@ -1013,7 +1013,6 @@ emit_ir_program_with_package_artifacts :: proc(
             cached, cached_features, cached_ok := load_cached_package_group(cache_path)
             if cached_ok {
                 group.emitted = cached
-                merge_emitter_features(&shared_features, cached_features)
                 group.features = cached_features
                 // Carry the hidden dependencies through repeated cache hits.
                 for name in previous.specializations {
@@ -1069,7 +1068,6 @@ emit_ir_program_with_package_artifacts :: proc(
         group_features.thread_starts = nil
         delete(group_features.thread_detaches)
         group_features.thread_detaches = nil
-        merge_emitter_features(&shared_features, group_features)
         group.features = group_features
         if cache_path != "" {
             delete(cache_path)
@@ -1081,6 +1079,18 @@ emit_ir_program_with_package_artifacts :: proc(
     defer delete_generated_imports(&all_imports)
     for &group in groups {
         group.symbols = collect_top_level_odin_symbols(group.emitted.output)
+    }
+    link: Collection_Link
+    when EXPERIMENTAL_EXTENSIONS {
+        link = collection_link_view(groups[:], program, &import_cache)
+    }
+    for group, i in groups {
+        if link.active && i == link.data { continue }
+        if link.active && i == link.coll {
+            merge_emitter_features(&shared_features, link.selected)
+        } else {
+            merge_emitter_features(&shared_features, group.features)
+        }
     }
     if profile != nil { profile.package_link_ns += profile_elapsed_ns(phase_start) }
     shared_package := IR_Decl{
@@ -1115,11 +1125,19 @@ emit_ir_program_with_package_artifacts :: proc(
         origins := foreign_package_symbol_map(groups[:], idx)
         used_aliases := make(map[string]bool)
         qualified, dependencies := qualify_generated_package_output(group.emitted.output, origins, &used_aliases)
-        delete(origins)
+        defer delete(origins)
         if caching && group.id != "kvp_shared" {
             record := &next_manifest.packages[idx]
-            for dependency in dependencies {
-                append(&record.dependencies, strings.clone(dependency))
+            cached_output := group.emitted
+            if link.active && idx == link.coll {
+                cached_output = link.complete
+                full, deps := qualify_generated_package_output(cached_output.output, origins)
+                delete(full)
+                record.dependencies = deps
+            } else {
+                for dependency in dependencies {
+                    append(&record.dependencies, strings.clone(dependency))
+                }
             }
             if !group.cache_hit {
                 if profile != nil {
@@ -1136,7 +1154,7 @@ emit_ir_program_with_package_artifacts :: proc(
                 if cache_path_ok {
                     publish_cached_package_group(
                         cache_path,
-                        group.emitted,
+                        cached_output,
                         group.features,
                     )
                 }
@@ -1148,6 +1166,12 @@ emit_ir_program_with_package_artifacts :: proc(
                     phase_start = time.tick_now()
                 }
             }
+        }
+        if link.active && idx == link.data {
+            delete(qualified)
+            delete(used_aliases)
+            delete_string_slice(&dependencies)
+            continue
         }
         // Imports inherited from other packages belong to this graph.
         // Publish the unlinked output and map first, so a different root
