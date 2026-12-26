@@ -62,8 +62,8 @@ evaluation or result cache. The script records the executable fingerprint,
 helper fingerprint, host and Odin version for each run. The procedure
 has no external dependencies. A full build integration would need to
 track transitive dependencies, enforce a trust policy and establish
-target semantics across architectures. Shared string helpers and M4
-generator integration remain separate experiments.
+target semantics across architectures. The separate string experiment
+below evaluates its restricted subset directly inside a derivation.
 
 ## Measurement on 26 December 2026
 
@@ -89,3 +89,56 @@ choosing a default execution strategy.
 For inputs `[-13 -1 0 1 14 42]` all paths agreed on
 `[-32 4 7 10 49 133]`. Each output increased by one after the edit and
 returned to its previous value after restoration.
+
+## Sharing a field-name function
+
+A [Kvist library](fields/library/fields.kvist) calls an ordinary typed
+function from its generator. A runtime reader can call exactly the same
+function. For instance, both paths map `user-id` to `id`.
+
+```clojure
+(defn wire-key [field: string] -> string
+  (if (= field "user-id") "id"
+    (if (= field "active?") "is-active" field)))
+
+(defmacro- entry [field]
+  (let [key (name (first field))]
+    (forms (keyword (build-call wire-key key)) (symbol (str "row." key)))))
+```
+
+For the [test type](fields/tests/main.kvist) the generator emits the
+following body. There is no runtime call to `wire-key` in the encoder.
+
+```clojure
+{:id row.user-id :name row.name :is-active row.active?}
+```
+
+The [compiler experiment](../../src/odin/kvist/experimental_build_call.odin)
+requires both `KVIST_EXPERIMENTAL_DERIVATION` and
+`KVIST_EXPERIMENTAL_BUILD_CALL`. It resolves the already expanded
+procedure by package identity, checks its single string parameter and
+result, and uses the REPL semantic analyzer to type its body once per
+expansion. Each use returns a copied string to the macro evaluator.
+Plans live only for that declaration snapshot.
+
+The accepted body contains at most 512 expression nodes with a depth
+limit of 64. It can use its parameter, string literals, equality, inequality
+and `if`. Both branches must qualify. Calls, recursion, mutable state,
+host properties and interactive results are excluded. No native worker
+runs in this mode. Ordinary source macros still have their existing
+compile-time capabilities, including dependency-tracked `read-file`.
+This check applies to the helper's expanded body.
+
+Run the [verification script](fields/verify.py) from the repository root.
+
+```sh
+python3 -B experiments/buildtime/fields/verify.py
+```
+
+It checks the runtime function and generated Data under memory tracking,
+changes `id` to `pk` with the same file size and modification time,
+compares warm and fresh generated code and source maps, rejects an
+unsupported call in an unselected branch and restores the original build.
+A balanced tree and a nested chain exercise the node and depth limits
+independently. In a live REPL the check replaces only `wire-key`. The same call to the derived
+encoder prints `{:id 7}` before the change and `{:pk 7}` afterwards.
