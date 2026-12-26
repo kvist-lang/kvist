@@ -1,0 +1,116 @@
+(package tests)
+(import t "kvist:test")
+(import mem "core:mem")
+(import model "../model")
+(import outstanding "../outstanding")
+
+(defn bill [id: int, customer: string, balance: int, age: int] -> model.Row
+  (model.Row (model.Invoice id customer (- 100 age) 1000)
+             (- 1000 balance) balance age))
+
+(defn add-balance [total: int, row: model.Row] -> int
+  (+ total row.balance))
+
+(defn overdue? [row: model.Row] -> bool (> row.age 0))
+
+(t.deftest open-balances
+  (let [rows ([]model.Row [(bill 1 "Green" 0 15)
+                           (bill 2 "Blue" 150 0)
+                           (bill 3 "Green" -20 8)
+                           (bill 4 "Blue" 75 1)
+                           (bill 5 "Red" 30 12)])
+        view (outstanding.open rows)
+        late (filter overdue? view) :defer]
+    (t.is (= 255 (reduce add-balance 0 view)))
+    (t.is (= 2 (count-if overdue? view)))
+    (t.is (= 2 (count late)))
+    (t.is (= 4 late[0].invoice.id))
+    (t.is (= 5 late[1].invoice.id))))
+
+(defn customer [row: model.Row] -> string row.invoice.customer)
+
+(t.deftest by-customer
+  (let [rows ([]model.Row [(bill 1 "Blue" 150 0)
+                           (bill 2 "Red" 30 12)
+                           (bill 3 "Blue" 0 3)
+                           (bill 4 "Blue" 75 1)
+                           (bill 5 "Green" -20 8)])
+        groups (group-by customer (outstanding.open rows))
+        blue groups["Blue"]]
+    (defer (for [_ bucket groups] (delete bucket)) (delete groups))
+    (t.is (= 2 (count groups)))
+    (t.is (= 2 (count blue)))
+    (t.is (= 1 blue[0].invoice.id))
+    (t.is (= 4 blue[1].invoice.id))
+    (t.is (= 225 (reduce add-balance 0 blue)))))
+
+(defvar calls: int 0)
+(defn probe-overdue? [row: model.Row] -> bool
+  (inc! calls)
+  (overdue? row))
+
+(t.deftest stop-after-first-overdue
+  (let [rows ([]model.Row [(bill 1 "Green" 0 2)
+                           (bill 2 "Blue" 150 -4)
+                           (bill 3 "Green" -20 8)
+                           (bill 4 "Blue" 75 1)
+                           (bill 5 "Red" 30 12)])
+        view (outstanding.open rows)]
+    (set! calls 0)
+    (let [[hit found] (find probe-overdue? view)]
+      (t.is found)
+      (t.is (= 4 hit.invoice.id))
+      (t.is (= 2 calls)))
+    (set! calls 0)
+    (let [first-late (into [dynamic]model.Row
+                       (comp (filter probe-overdue?) (take 1))
+                       view) :defer]
+      (t.is (= 1 (count first-late)))
+      (t.is (= 4 first-late[0].invoice.id))
+      (t.is (= 2 calls)))
+    (set! calls 0)
+    (let [none (into [dynamic]model.Row
+                 (comp (filter probe-overdue?) (take 0))
+                 view) :defer]
+      (t.is (empty? none))
+      (t.is (= 0 calls)))))
+
+(t.deftest no-open-rows
+  (let [rows ([]model.Row [(bill 1 "Red" 0 2)
+                           (bill 2 "Green" -5 1)])
+        view (outstanding.open rows)
+        [hit found] (find overdue? view)]
+    (t.is (not found))
+    (t.is (= 0 hit.invoice.id))
+    (t.is (= 10 (reduce add-balance 10 view)))
+    (t.is (= 0 (count-if overdue? (outstanding.open rows[:0]))))))
+
+(t.deftest borrowed-restartable-view
+  (let [rows ([]model.Row [(bill 1 "Green" 100 2)
+                           (bill 2 "Blue" 0 0)])
+        view (outstanding.open rows)]
+    (t.is (= 100 (reduce add-balance 0 view)))
+    (set! rows[0] (bill 1 "Green" 0 2))
+    (set! rows[1] (bill 2 "Blue" 75 0))
+    (t.is (= 75 (reduce add-balance 0 view)))))
+
+(t.deftest read-without-materializing
+  (let [rows ([]model.Row [(bill 1 "Blue" 0 7)
+                           (bill 2 "Red" 40 0)
+                           (bill 3 "Blue" 75 1)])
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [view (outstanding.open rows)
+          total (reduce add-balance 0 view)
+          late (count-if overdue? view)
+          [hit found] (find overdue? view)
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= 115 total))
+      (t.is (= 1 late))
+      (t.is found)
+      (t.is (= 3 hit.invoice.id))
+      (t.is (= allocations 0)))))
