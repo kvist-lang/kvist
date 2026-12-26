@@ -470,6 +470,81 @@ A remaining limitation is that a top-level `(defn map [x: int] -> int x)` emits 
 collision. Add a regression for the emitted identifier before generalizing
 keyword escaping.
 
+## Ledger application
+
+26 December 2026. The [ledger command](../experiments/static-extensions/ledger/README.md)
+exercises the collection API in an application written entirely in Kvist.
+The only direct `kvist:coll` import in the application is in the package
+that implements the borrowed Open view. The report's generic `ageing`
+procedure compiles once for Open and once for a native dynamic array of
+rows. Both specializations call a concrete reduction. The verifier inspects
+both procedure signatures and checks the command's output against a fixture.
+
+The tracked view test measured zero allocations for construction, reduction,
+counting matches and finding a match together. Grouping by customer does
+allocate a map and a dynamic array for each group. The oldest-invoice pass
+uses a fused filter and take. Its zero-limit test records no predicate calls.
+A separate local comparison with an independent calculation on 10,000 shuffled
+invoices and 15,099 payments matched all 143 customer rows, 2,700 credits,
+the first 12 overdue rows and the totals. The checked-in regression uses
+35 smaller generated cases and a reference algorithm that rescans each
+payment history and computes invoice ranks without sorting.
+
+Two failures exposed by the command now have regressions.
+
+* Passing `older?` to `core:slice.sort_by` used to produce
+  `expected proc(order.i, j: order.E) -> bool callback`. The compiler now
+  expands grouped names and binds the generic element type separately at
+  each call. The [import tests](../tests/compiler_imports_test.odin) use
+  the same imported procedure with a struct and an integer slice, and
+  reject wrong parameter types, arity and return type.
+* `(edn.try-read "18446744073709551617")` used to return the integer 1.
+  Odin's conversion success flag checks syntax. The [reader](../src/kvist/edn/edn.kvist)
+  now checks the signed range before narrowing. A long numeric prefix
+  followed by letters can still be a symbol. The [edge tests](../examples/coverage/packages/package-edge-tests.kvist)
+  cover both endpoints, signed overflow, large prefixes and error locations.
+
+Both compiler configurations passed all 1,062 compiler tests on Odin
+dev-2026-09. During the first parallel run, the Odin process building
+the CLI for one root-lookup test crashed in code generation. The isolated
+test and a clean four-thread rerun both passed. The tracked package edge
+suite passed 51 tests in each configuration. The static extension verifier
+passed, including the four ledger suites and tracked file processing.
+
+### Remaining friction in the ledger
+
+* In [reconcile](../experiments/static-extensions/ledger/balance/balance.kvist),
+  adding `:defer` to `paid` causes `returned value depends on paid`.
+  The closure passed to `map` copies only an integer from the map. Automatic
+  cleanup emits the correct delete and passes memory tracking on success
+  and error. A future escape analysis test should distinguish this case
+  from returning a borrowed field through a captured lookup.
+* Given a parsed bill held alive by the caller and a native Invoice with
+  a string field, the following code retained an extra Data node and its
+  text. The generated append clears the local ownership flag. The tracker
+  reported 120 plus 4 bytes for the name Nord.
+
+  ```clojure
+  (let [customer (:customer bill)]
+    (append invoices (Invoice (data.string customer))))
+  ```
+
+  [The decoder](../experiments/static-extensions/ledger/input/input.kvist)
+  passes the lookup directly to a validating accessor. Its result borrows
+  the document. Keep the document alive through the last read. Releasing
+  every local owner unconditionally would be unsafe when that local holds
+  the last reference. A regression should exercise both lifetimes.
+* `(for [bill i bills] ...)` on a Data vector emits an Odin loop over Data,
+  which Odin rejects. The decoder uses an index range and `nth`. Check
+  indexed Data traversal and give a source diagnostic for unsupported
+  receivers. The audit still emits KVO008 at the EDN file read and inside
+  the reader. The tracked CLI test covers successful reads and early exits.
+* Two test-writing issues remain. For an `i64` allocation counter,
+  `(t.is (= 0 allocations))` expects an `int` second operand. Putting the
+  counter first works. A Kvist string literal written as `"a\x1bb"` produced
+  `"ax1bb"` instead of an embedded escape byte. The input test constructs
+  the control character from bytes.
+
 ## Other behavior changes
 
 | Area | Reproduction and result |

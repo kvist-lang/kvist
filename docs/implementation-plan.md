@@ -332,6 +332,7 @@ bind the item type as well. Keep the implementation behind
 | P8 | The [experimental standard library packages](../experiments/static-extensions/README.md#standard-library-trial) now expose the protocols and derived algorithms directly. Explicit `:refer` takes precedence over automatic core macros in both compiler modes. The [allocation check](implementation-results-2026-12-25.md#collection-packages) compares map, map-indexed and filter with arr. |
 | P9 | An [external consumer](implementation-results-2026-12-25.md#collection-packages) found the installed packages and used a local adapter. CLI lookup, REPL edits, cache invalidation and transitive import isolation are covered. Keep the flag while reviewing the public API and the one-parameter constraint from P7. |
 | P10 | The [core collection trial](../experiments/static-extensions/README.md#collections-without-imports) runs the invoice pipeline without imports. Tests cover owned intermediates, native and Data results, a custom Counted type, type syntax, explicit overrides, editor lookup, eval and cache changes. |
+| P11 | The [EDN ledger](../experiments/static-extensions/ledger/README.md) runs one ageing calculation on an Open view and native customer buckets. The [application trial](implementation-results-2026-12-25.md#ledger-application) covers generated calls, input errors, memory tracking and remaining ownership questions. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols

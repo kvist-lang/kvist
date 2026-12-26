@@ -212,6 +212,12 @@ core import, a local function and a callback. The
 receivers with the existing length operations on arrays, maps, strings
 and Data.
 
+The [ledger application](ledger/README.md) extends the invoice example
+to read an EDN file, reconcile payments and report ageing by customer.
+It uses a single generic reduction on a borrowed view and on native
+customer buckets. The [transcript](ledger/sample.txt) shows how the
+cutoff date affects partial payments and credits.
+
 ### Deriving a reduction from an iterator
 
 The [rolling window adapter](rolling/bridge/bridge.kvist) is the complete
