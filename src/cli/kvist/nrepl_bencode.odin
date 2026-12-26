@@ -32,6 +32,7 @@ Nrepl_Request :: struct {
     column:             int,
     has_line:           bool,
     has_column:         bool,
+    sending_done:       bool, // Local state, never decoded from the request.
 }
 
 nrepl_request_delete :: proc(request: ^Nrepl_Request) {
