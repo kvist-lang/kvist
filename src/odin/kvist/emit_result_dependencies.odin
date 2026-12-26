@@ -16,6 +16,9 @@ Result_Dependency_State :: enum { Visiting, Independent, Dependent, Unknown }
 Result_Dependency_Query :: struct {
     states: map[Result_Dependency_Key]Result_Dependency_State,
     uncertain: bool,
+    // An iterator query can start from a single cursor field. In that
+    // case the initial name is a path, while local aliases are names.
+    projected: bool,
 }
 
 result_dependency_type :: proc(decl: ^Proc_Decl, index: int) -> string {
@@ -30,10 +33,15 @@ result_dependency_count :: proc(decl: ^Proc_Decl) -> int {
     return 0
 }
 
-result_dependency_name :: proc(form: CST_Form, names: []string) -> bool {
+result_dependency_name :: proc(form: CST_Form, names: []string, projected := false) -> bool {
     if form.kind == .Symbol {
         text := form.text
         for ch, i in text {
+            if projected && ch == '.' {
+                path := map_value_path(text)
+                defer delete(path)
+                if binding_names_contain(names, path) { return true }
+            }
             if ch == '.' || ch == '[' || ch == '^' { text = text[:i]; break }
         }
         mapped := map_name(text)
@@ -41,9 +49,21 @@ result_dependency_name :: proc(form: CST_Form, names: []string) -> bool {
         return binding_names_contain(names, mapped)
     }
     for item in form.items {
-        if result_dependency_name(item, names) { return true }
+        if result_dependency_name(item, names, projected) { return true }
     }
     return false
+}
+
+// A local shadow hides projections of the old binding as well.
+result_dependency_forget :: proc(names: ^[dynamic]string, name: string, query: ^Result_Dependency_Query) {
+    binding_names_remove(names, name)
+    if !query.projected { return }
+    for i := len(names)-1; i >= 0; i -= 1 {
+        path := names[i]
+        if len(path) > len(name) && path[len(name)] == '.' && strings.has_prefix(path, name) {
+            ordered_remove(names, i)
+        }
+    }
 }
 
 result_dependency_native_mutation :: proc(e: ^Emitter, form: CST_Form, names: []string, query: ^Result_Dependency_Query, depth: int) -> bool {
@@ -118,7 +138,13 @@ result_dependency_body :: proc(e: ^Emitter, forms: []CST_Form, names: []string, 
             dependent := result_dependency_expr(e, form.items[2], scoped[:], "", 0, 1, query, depth+1)
             root := assigned
             for ch, pos in assigned { if ch == '.' || ch == '[' || ch == '^' { root = assigned[:pos]; break } }
-            if root == assigned { binding_names_remove(&scoped, assigned) }
+            // Writing an alias into one field does not establish that the
+            // other fields of this value depend on the same storage.
+            if query.projected && root != assigned && dependent {
+                query.uncertain = true
+                return true
+            }
+            if root == assigned { result_dependency_forget(&scoped, assigned, query) }
             if dependent { binding_names_append_unique(&scoped, root) }
         }
         if form.kind == .List && len(form.items) > 2 && form.items[0].kind == .Symbol {
@@ -144,7 +170,7 @@ result_dependency_body :: proc(e: ^Emitter, forms: []CST_Form, names: []string, 
 result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty: string, index, count: int, query: ^Result_Dependency_Query, depth: int, value := true) -> bool {
     if depth > 96 { query.uncertain = true; return true }
     if value && (type_text_is_managed_value(e, ty) || type_text_is_plain_value(e, ty)) { return false }
-    if !result_dependency_name(form, names) { return false }
+    if !result_dependency_name(form, names, query.projected) { return false }
     if value && ty == "" {
         if inferred, known := obvious_form_type(e, form); known && type_text_is_plain_value(e, inferred) { return false }
     }
@@ -195,14 +221,14 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
                 for name, result_index in binding.pattern {
                     if name == "" || name == "_" { continue }
                     dependent := result_dependency_expr(e, binding.value, scoped[:], "", result_index, len(binding.pattern), query, depth+1)
-                    binding_names_remove(&scoped, name)
+                    result_dependency_forget(&scoped, name, query)
                     if dependent { binding_names_append_unique(&scoped, name) }
                 }
             } else {
                 binding_ty := binding.ty
                 if !binding.is_typed { binding_ty, _ = obvious_form_type(e, binding.value) }
                 dependent := result_dependency_expr(e, binding.value, scoped[:], binding_ty, 0, 1, query, depth+1)
-                binding_names_remove(&scoped, binding.name)
+                result_dependency_forget(&scoped, binding.name, query)
                 if dependent { binding_names_append_unique(&scoped, binding.name) }
                 if binding_ty != "" { bind_local_type(e, binding.name, binding_ty) }
             }
@@ -231,6 +257,10 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
             if result_dependency_expr(e, item, names, ty, index, count, query, depth+1, false) { return true }
         }
         return false
+    }
+    if query.projected && (head == "slice" || head == "odin-slice" || head == "__kvist_slice") && len(form.items) >= 2 {
+        // Bounds can read a different cursor field from the backing buffer.
+        return result_dependency_expr(e, form.items[1], names, "", 0, 1, query, depth+1)
     }
     if lifecycle, known := known_foreign_result_lifecycle(e, form, index, count); known {
         defer result_lifecycle_delete(&lifecycle)
@@ -274,7 +304,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
        head != "__kvist_slice" && head != "addr" && head != "deref" && head != "transmute" {
         query.uncertain = true
     }
-    return result_dependency_name(form, names)
+    return result_dependency_name(form, names, query.projected)
 }
 
 call_results_dependency :: proc(e: ^Emitter, form: CST_Form, decl: ^Proc_Decl, names: []string) -> Result_Dependency_State {
