@@ -343,7 +343,7 @@ result_form_contains_return :: proc(form: CST_Form, depth: int = 0) -> bool {
     return false
 }
 
-result_lifecycle_native_address_escapes :: proc(form: CST_Form, name: string) -> bool {
+result_lifecycle_native_address_escapes :: proc(e: ^Emitter, form: CST_Form, name: string) -> bool {
     if form.kind != .List || len(form.items) == 0 { return false }
     if len(form.items) == 2 && is_symbol(form.items[0], "addr") && form.items[1].kind == .Symbol {
         mapped := map_name(form.items[1].text)
@@ -353,10 +353,10 @@ result_lifecycle_native_address_escapes :: proc(form: CST_Form, name: string) ->
     for item, index in form.items[1:] {
         // append can reallocate the owned buffer but cannot replace it with
         // borrowed storage. Other pointer helpers need their own contract.
-        if index == 0 && is_symbol(form.items[0], "append") &&
+        if index == 0 && form_is_native_append(e, form) &&
            item.kind == .List && len(item.items) == 2 &&
            is_symbol(item.items[0], "addr") && item.items[1].kind == .Symbol { continue }
-        if result_lifecycle_native_address_escapes(item, name) { return true }
+        if result_lifecycle_native_address_escapes(e, item, name) { return true }
     }
     return false
 }
@@ -394,7 +394,7 @@ infer_result_lifecycle_from_let_tail :: proc(
                 for item in intervening_forms {
                     if form_assigns_name(item, name) || form_contains_delete_of_name(item, name) ||
                        form_transfers_owned_name(e, item, name, false) || composite_literal_transfers_owned_name(e, item, name) ||
-                       result_lifecycle_native_address_escapes(item, name) || body_contains_result_capture([]CST_Form{item}, name) {
+                       result_lifecycle_native_address_escapes(e, item, name) || body_contains_result_capture([]CST_Form{item}, name) {
                         safe = false
                         break
                     }
@@ -1115,7 +1115,7 @@ form_contains_potential_owned_transfer :: proc(
             }
         }
     }
-    if has_head && form_transfers_owned_args(form) {
+    if has_head && form_is_native_append(e, form) {
         for item in form.items[2:] {
             if result_symbol_maps_to_name(item, name) {
                 return true

@@ -597,6 +597,9 @@ core_package_local_macros :: proc(anchor_path: string = ".") -> ([]User_Macro, C
             if !is_defmacro_form(top.form) {
                 continue
             }
+            // Bare append is already a native operation. Only the explicitly
+            // imported macro should force it past a declaration of that name.
+            if len(top.form.items) > 1 && is_symbol(top.form.items[1], "append") { continue }
             macro_decl, err_macro, ok_macro := parse_user_macro_decl(top)
             if !ok_macro {
                 return nil, err_macro, false

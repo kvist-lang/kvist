@@ -86,7 +86,7 @@ symbols_proc_signature :: proc(name: string, decl: Proc_Decl) -> string {
         if idx > 0 {
             strings.write_string(&builder, ", ")
         }
-        fmt.sbprintf(&builder, "%s: %s", param.name, param.ty)
+        fmt.sbprintf(&builder, "%s: %s", unescape_odin_keyword(param.name), param.ty)
         if param.has_default {
             strings.write_string(&builder, " :default ")
             strings.write_string(&builder, symbols_form_text(param.default_value))

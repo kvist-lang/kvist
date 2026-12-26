@@ -3363,3 +3363,99 @@ import_dir_without_installation_lookup :: proc(t: ^testing.T) {
     testing.expect_value(t, directory, here)
     testing.expect(t, !cache.odin_root_known)
 }
+
+@(test)
+compile_core_append_escapes_user_names_and_preserves_lifetimes :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import k "kvist:core")
+(import arr "kvist:arr")
+
+(defn append [a: int, xs: [dynamic]int] -> int (+ a (count xs)))
+(defn build [] -> [dynamic]int
+  (let [out (make [dynamic]int)]
+    (k.append (addr out) 2 3)
+    (arr.push! out 4)
+    out))
+
+(defn echo [append: (fn [x: int] -> int)] -> int
+  (let [out (make [dynamic]int) :defer]
+    (k.append (addr out) (append 7))
+    out[0]))
+
+(defn main []
+  (let [xs (build)]
+    (println (append 5 xs) xs[0])))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect(t, ok, err.message)
+    if !ok { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect_value(t, len(result.warnings), 0)
+    for expected in ([]string{
+        "append(&out, 2, 3)", "append(&out, 4)",
+        "append(&out, kvist_keyword_append(7))",
+        "kvist_keyword_append(5, xs)", "})(&xs, &kvist_owner_",
+        "append(&out, x)",
+    }) {
+        testing.expect(t, strings.contains(result.output, expected), expected)
+    }
+    lifetimes, err_life, got := kvist.lifetimes_source(source)
+    testing.expect(t, got, err_life.message)
+    if !got { return }
+    defer delete(lifetimes)
+    testing.expect(t, strings.contains(lifetimes, "append\n  (append [a: int, xs: [dynamic]int]"))
+    testing.expect(t, strings.contains(lifetimes, "xs: borrowed"))
+    testing.expect(t, !strings.contains(lifetimes, "kvist-keyword-append"))
+}
+
+@(test)
+compile_core_append_transfers_storage_even_with_local_callback :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import "kvist:core" :as k :refer [append])
+
+(defn demo [append: (fn [a: int, xs: [dynamic]int] -> int)]
+  (let [out (make [dynamic][dynamic]int) :defer
+        xs (make [dynamic]int)]
+    (println (append 1 xs))
+    (k.append (addr out) xs)
+    (println (count xs))))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect(t, ok, err.message)
+    if !ok { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect_value(t, len(result.warnings), 1)
+    if len(result.warnings) == 1 {
+        testing.expect_value(t, result.warnings[0].message, "owned local xs is used after ownership transfer")
+    }
+    testing.expect(t, strings.contains(result.output, "kvist_keyword_append(1, xs)"))
+    testing.expect(t, strings.contains(result.output, "append(&out, xs)"))
+}
+
+@(test)
+compile_native_append_is_distinct_from_odin_fields_and_import_aliases :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import append "core:fmt")
+(import k "kvist:core")
+(defstruct Holder [append: int])
+(defn main []
+  (let [h (Holder :append 4)
+        xs (make [dynamic]int) :defer]
+    (k.append (addr xs) h.append (get h .append))
+    (append.println xs[0])))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect(t, ok, err.message)
+    if !ok { return }
+    defer delete(output)
+    for expected in ([]string{"append: int,", "append(&xs, h.append,", "kvist_keyword_append.println("}) {
+        testing.expect(t, strings.contains(output, expected), expected)
+    }
+    editor, err_editor, loaded := kvist.editor_symbols_source("/tmp/kvist-core-append.kvist", source)
+    testing.expect(t, loaded, err_editor.message)
+    if !loaded { return }
+    defer delete(editor)
+    testing.expect(t, strings.contains(editor, "kvist package\tk.append\t"))
+    testing.expect(t, strings.contains(editor, "Call native Odin append"))
+}

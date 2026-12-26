@@ -159,6 +159,11 @@ rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Al
         if matched_bare {
             return bare_text, Compile_Error{}, true
         }
+        // Resolve an imported package's native calls in its own scope.
+        // A root append must not capture a library body or macro template.
+        if prefix != "" && body == "append" {
+            return strings.clone("kvist.append"), {}, true
+        }
     }
     if len(body) > 0 && body[0] == '[' {
         close := -1

@@ -201,7 +201,7 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
             temp := thread_temp_name(e)
             emit_prefixed_expr(e, fmt.tprintf("%s := ", temp), value)
             transfers_owned := rewritten.kind == .List &&
-                               ((form_transfers_owned_args(rewritten) && idx >= 2) ||
+                               ((form_is_native_append(e, rewritten) && idx >= 2) ||
                                 call_arg_transfers_owned_result(e, rewritten, idx))
             if item_is_owned_managed && !transfers_owned {
                 emit_line(e, fmt.tprintf("defer %s", managed_destroy_value_text(e, temp_type, temp)))

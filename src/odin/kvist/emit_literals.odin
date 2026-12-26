@@ -34,7 +34,7 @@ emit_brace_pair_texts :: proc(e: ^Emitter, form: CST_Form, keyword_fields := tru
         #partial switch key.kind {
         case .Keyword:
             if keyword_fields {
-                field_name, ok_field := brace_key_name(key)
+                field_name, ok_field := brace_key_name(key, field = true)
                 if !ok_field {
                     return pairs, Compile_Error{message = "aggregate field keys must be unqualified keywords such as :name", span = key.span}, false
                 }
@@ -483,7 +483,7 @@ emit_struct_named_literal :: proc(e: ^Emitter, struct_decl: ^Struct_Decl, named_
         }
         key := named_args[i]
         value := named_args[i+1]
-        field_name, ok_key := brace_key_name(key)
+        field_name, ok_key := brace_key_name(key, field = true)
         if !ok_key {
             return "", Compile_Error{message = "named struct construction uses alternating keyword/value pairs such as :name value", span = key.span}, false
         }
@@ -570,7 +570,7 @@ emit_imported_struct_named_literal :: proc(e: ^Emitter, type_text: string, field
         }
         key := named_args[i]
         value := named_args[i+1]
-        field_name, ok_key := brace_key_name(key)
+        field_name, ok_key := brace_key_name(key, field = true)
         if !ok_key {
             return "", Compile_Error{message = "named struct construction uses alternating keyword/value pairs such as :name value", span = key.span}, false
         }
@@ -821,7 +821,7 @@ call_arg_expected_type :: proc(e: ^Emitter, call: CST_Form, item_index: int) -> 
         args := call.items[1:]
         if struct_args_use_named_fields(args) {
             if arg_index%2 == 1 {
-                field_name, ok_key := brace_key_name(args[arg_index-1])
+                field_name, ok_key := brace_key_name(args[arg_index-1], field = true)
                 if ok_key {
                     if field, ok_field := find_struct_field(struct_decl, field_name); ok_field {
                         return strings.clone(field.ty), true

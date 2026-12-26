@@ -8,6 +8,14 @@
   [collection]
   `(odin-call "len" ~collection))
 
+(defmacro append
+  "Call native Odin append even when a local declaration shadows append.
+
+  Pass a pointer to a dynamic array and the values to append. As with
+  bare native append, the destination takes ownership of stored values."
+  [destination & values]
+  `(kvist.append ~destination ~@values))
+
 (defmacro get
   "Index or look up `key` in `target`.
 
