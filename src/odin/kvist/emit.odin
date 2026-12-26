@@ -96,13 +96,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         return fmt.tprintf("type_of(%s){{}}", value), {}, true
     }
 
-    if !kvist_package_imported(e, "data") &&
-       (strings.has_prefix(head.text, "data.") ||
-        strings.has_prefix(head.text, "data/")) {
-        member := head.text[len("data."):]
-        if strings.has_prefix(head.text, "data/") {
-            member = head.text[len("data/"):]
-        }
+    if member, implicit := implicit_data_member(e, head.text); implicit {
         if member == "tagged" {
             if len(form.items) != 3 {
                 return "", Compile_Error{message = fmt.tprintf("%s expects tag text and a Data value", head.text), span = form.span}, false

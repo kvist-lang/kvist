@@ -1032,13 +1032,7 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
         case "==", "=", "!=", "<", "<=", ">", ">=", "not", "!", "and", "or":
             return "bool", true
         }
-        if !kvist_package_imported(e, "data") &&
-           (strings.has_prefix(form.items[0].text, "data.") ||
-            strings.has_prefix(form.items[0].text, "data/")) {
-            member := form.items[0].text[len("data."):]
-            if strings.has_prefix(form.items[0].text, "data/") {
-                member = form.items[0].text[len("data/"):]
-            }
+        if member, implicit := implicit_data_member(e, form.items[0].text); implicit {
             switch member {
             case "item-at", "key-at", "value-at", "tagged-value", "retain": return "Data", true
             case "int": return "i64", true

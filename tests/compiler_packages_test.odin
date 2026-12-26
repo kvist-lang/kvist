@@ -2039,3 +2039,46 @@ compile_unary_overload_named_map :: proc(t: ^testing.T) {
     testing.expect(t, strings.contains(output, "kvist_keyword_map :: proc{inc1, negate}"))
     testing.expect(t, strings.contains(output, "kvist_keyword_map(int(2)), kvist_keyword_map(true)"))
 }
+
+@(test)
+implicit_data_operations_are_independent_of_other_packages_aliases :: proc(t: ^testing.T) {
+    dir, dir_err := os.make_directory_temp("", "kvist-implicit-data-*", context.allocator)
+    testing.expect(t, dir_err == nil)
+    if dir_err != nil do return
+    defer delete(dir)
+    defer os.remove_all(dir)
+    testing.expect(t, os.make_directory_all(fmt.tprintf("%s/lib", dir)) == nil)
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/lib/lib.kvist", dir), `(package lib)
+(import kdata "kvist:data")
+(defn ok [item: Data] -> bool
+  (and (data.vector? item) (kdata.equal? item item)))`) == nil)
+
+    main := fmt.tprintf("%s/main.kvist", dir)
+    for imports in ([]string{
+        `(import data "kvist:data") (import lib "./lib")`,
+        `(import lib "./lib") (import data "kvist:data")`,
+    }) {
+        source := fmt.tprintf(`(package main)
+%s
+(defn main [] (println (lib.ok '[1]) (data.equal? '1 '1)))`, imports)
+        testing.expect(t, os.write_entire_file_from_string(main, source) == nil)
+        output, err, ok := kvist.compile_path(main)
+        testing.expect(t, ok, err.message)
+        if !ok do return
+        defer delete(output)
+        testing.expect(t, strings.contains(output, "kvist_data_vector_p(item)"))
+        testing.expect(t, strings.contains(output, "__equal_p(item, item)"))
+        testing.expect(t, !strings.contains(output, "data.vector_p(item)"))
+    }
+}
+
+@(test)
+explicit_odin_data_alias_takes_precedence_over_implicit_operations :: proc(t: ^testing.T) {
+    output, err, ok := kvist.compile_source(`(package main)
+(import data "core:fmt")
+(defn main [] (data.println 1 2))`)
+    testing.expect(t, ok, err.message)
+    if !ok do return
+    defer delete(output)
+    testing.expect(t, strings.contains(output, "data.println(1, 2)"))
+}
