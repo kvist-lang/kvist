@@ -221,6 +221,8 @@ scripts in `scripts/` require a POSIX-compatible shell.
 - [Sequences](docs/sequences.md)
 - [Transforms and iterators](docs/transforms.md)
 - [Macros](docs/macros.md)
+- [Experimental derivation](docs/macros.md#deriving-a-function) and
+  [automatic local names](docs/macro-hygiene.md)
 - [Conditions and restarts](docs/CONDITIONS.md)
 - [Packages](docs/packages.md)
 - [Odin interoperability](docs/odin.md)

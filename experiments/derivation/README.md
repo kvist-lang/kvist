@@ -49,5 +49,11 @@ Without changing the caller, the verifier renames an imported field and
 an enum variant in separate runs. Both edits preserve file size and
 modification time. It also changes the library's key policy, checks a
 rejected field type and a private type, and restores the original inputs
-between trials. A final REPL session redefines a one-field struct with a
-second field and checks that the generated encoder sees it immediately.
+between trials. Two REPL sessions redefine a one-field struct with a
+second field. A request in the context file and a request at the prompt
+both see it immediately. See the [macro reference](../../docs/macros.md#deriving-a-function)
+for the syntax and current restrictions.
+
+The [application verifier](../static-extensions/applications/README.md#deriving-functions-for-vev)
+also exercises both generators against a pinned Vev source tree. Use
+`--derive` to include this check.

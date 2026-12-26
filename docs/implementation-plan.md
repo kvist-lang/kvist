@@ -206,6 +206,16 @@ reference counting.
 
 ### M4 — Let a library generate code from declarations
 
+**26 December 2026.** The [derivation experiment](../experiments/derivation/README.md)
+passes the encoder, enum, cache and REPL checks below. The
+[results](implementation-results-2026-12-25.md#derivation-and-build-time-helpers)
+include a trial on Vev. The [syntax](macros.md#deriving-a-function)
+requires an explicit destination and emits one named procedure per
+request. The independent
+[hygiene experiment](macro-hygiene.md) supports marked locals. Before
+promotion, exercise a larger library, decide how to report a bad field
+across files and test general helper lookup separately from fresh names.
+
 [Source expansion](../src/odin/kvist/compiler.odin#L169) currently precedes
 program parsing. [Struct metadata](../src/odin/kvist/emit.odin#L325) is
 available during emission. Test a read-only interface between those stages.
@@ -368,11 +378,10 @@ or aliasing. Extend per-slot cleanup only with evidence for every return
 and for the lifetime of keys stored in native maps. Recheck the allocation
 policy on clustered inputs if measured workloads justify another change.
 
-The next independent compiler milestone is the [M4 declaration experiment](#m4--let-a-library-generate-code-from-declarations).
-Start with read-only field descriptions and test invalidation of generated
-code after a field changes. Keep macro hygiene and [M7](#m7--execute-ordinary-kvist-at-build-time)
-as separate experiments. The [Odin matrix](#odin-compatibility) can run
-independently of these language decisions.
+The [M4 declaration experiment](#m4--let-a-library-generate-code-from-declarations)
+now shares a typed field-name helper with [M7](#m7--execute-ordinary-kvist-at-build-time).
+Keep these flags independent of the collection rollout. Continue the
+[Odin matrix](#odin-compatibility) on the remaining platforms.
 
 The [public names](packages.md#core-collections)
 keep the predicate `coll.some?` qualified. A new
@@ -405,6 +414,15 @@ Review borrowed results such as `take` separately.
 Automatic fusion remains optional and requires equivalent effects and lifetime.
 
 ### M7 — Execute ordinary Kvist at build time
+
+**26 December 2026.** The [integer trial](../experiments/buildtime/README.md)
+compares the resident analyzer with a separately compiled worker. The
+[shared string helper](../experiments/buildtime/README.md#sharing-a-field-name-function)
+runs inside an opt-in derivation and at runtime. Next, try a real
+field mapping that needs a second pure helper. Require explicit dependency
+edges, cycle diagnostics, a bounded evaluation budget and warm-cache
+equivalence before admitting calls between helpers. Keep native execution
+outside the compiler during this trial.
 
 Compare the [resident expression subset](../src/odin/kvist/semantic_expr.odin)
 with a separately compiled host worker. Measure cold startup, repeated calls,
@@ -474,6 +492,10 @@ the language reference. Keep explicit signatures and mutable `let` bindings.
 
 ## Odin compatibility
 
+The [26 December comparison](odin-compatibility.md) covers four macOS
+distributions and two REPL fixes. Keep the August CI pin while checking
+LLVM availability and the other platforms.
+
 Follow the [review's compatibility checklist](design-review-2026-12-25.md#odin-10-readiness).
 The versions below are the recorded baseline and proposed comparison.
 No installation, promotion, scheduled job or upstream publication is part
@@ -521,7 +543,7 @@ odin version
 odin build src/cli/kvist -o:speed -out:./kvist
 ./kvist root
 odin test tests -define:ODIN_TEST_THREADS=4
-odin test src/cli/kvist -define:ODIN_TEST_THREADS=1
+odin test src/cli/kvist -out:./cli-tests -define:ODIN_TEST_THREADS=1
 KVIST_TEST_REQUIRE_ODIN_LLVM=1 odin test src/odin/kvist_repl -define:ODIN_TEST_THREADS=1
 for suite in core-collection ownership-transfer ownership-data-matrix ownership-data-api ownership-data-edge
 do
