@@ -599,6 +599,16 @@ previous leak where `t__testing.T` picked up an unrelated `testing`
 import and shifted source lines in a later program. The
 [symlink tests](../scripts/test_import_symlink_cache.sh) cover imported
 paths that exchange targets while the set of source files stays the same.
+The CLI and REPL preserve the entry directory used for relative imports.
+Two directory links to one program can therefore import different
+siblings. A symlink to the entry file itself still bypasses caching.
+
+The final compiler suite passed 1,100 tests in each mode with memory
+tracking enabled. Both CLI variants passed 28 tests each. The experimental
+verifier and tooling integration suite also passed, including REPL edits
+and the Emacs integration. The [adapter benchmark](../experiments/static-extensions/core-discovery.md#editing-a-window-adapter)
+checks the result of reversing the indexing order without changing the
+client or any public signature.
 
 ## Ledger application
 
