@@ -1,0 +1,15 @@
+{:as-of "2026-12-31"
+ :invoices
+ [{:id 17 :customer "Nord" :due "2026-12-31" :amount 4000}
+  {:id 15 :customer "Vest" :due "2026-10-15" :amount 20000}
+  {:id 12 :customer "Nord" :due "2026-10-15" :amount 10000}
+  {:id 13 :customer "Sør"  :due "2026-09-10" :amount 8000}
+  {:id 16 :customer "Vest" :due "2026-12-12" :amount 3030}
+  {:id 11 :customer "Nord" :due "2026-08-01" :amount 5000}
+  {:id 14 :customer "Sør"  :due "2026-11-30" :amount 6000}]
+ :payments
+ [{:id 1 :invoice 12 :paid-on "2026-10-02" :amount 3000}
+  {:id 2 :invoice 13 :paid-on "2026-09-09" :amount 8000}
+  {:id 3 :invoice 12 :paid-on "2026-12-31" :amount 750}
+  {:id 4 :invoice 11 :paid-on "2026-08-05" :amount 6000}
+  {:id 5 :invoice 15 :paid-on "2027-01-01" :amount 20000}]}

@@ -1,0 +1,17 @@
+As of 2026-12-31 (amounts in minor units)
+Billed 56030  Received 17750  Credit 1000  Settled 1  Future payments ignored 1
+
+Customer	Open	Balance	Current	1-30	31-60	61+
+Nord	2	10250	4000	0	0	6250
+Sør	1	6000	0	0	6000	0
+Vest	2	23030	0	3030	0	20000
+Total	5	39280	4000	3030	6000	26250
+
+Overdue	Customer	Days	Balance
+12	Nord	77	6250
+15	Vest	77	20000
+14	Sør	31	6000
+16	Vest	19	3030
+
+Credit	Customer	Amount
+11	Nord	1000

@@ -1,0 +1,30 @@
+(package tests)
+(import t "kvist:test")
+(import model "../model")
+(import outstanding "../outstanding")
+(import report "../report")
+
+(defn bill [id: int, name: string, age: int, amount: int, paid: int] -> model.Row
+  (model.Row (model.Invoice id name (- 100 age) amount)
+             paid (- amount paid) age))
+
+(t.deftest bucket-boundaries
+  (let [rows ([]model.Row [(bill 1 "A" 61 100 50)
+                           (bill 2 "A" 60 100 20)
+                           (bill 3 "B" 31 100 0)
+                           (bill 4 "A" 30 100 98)
+                           (bill 5 "A" 1 100 97)
+                           (bill 6 "B" 0 100 0)
+                           (bill 7 "A" -1 100 0)
+                           (bill 8 "B" 1 100 150)
+                           (bill 9 "A" 15 100 100)])
+        open (outstanding.open rows)
+        groups (group-by report.customer open)
+        totals (report.totals rows)
+        all (report.ageing open)]
+    (defer (for [_ bucket groups] (delete bucket)) (delete groups))
+    (t.is (= (report.Totals 900 515 50 1) totals))
+    (t.is (= (report.Ageing 7 435 200 5 180 50) all))
+    (t.is (= (report.Ageing 5 235 100 5 80 50) (report.ageing groups["A"])))
+    (t.is (= (report.Ageing 2 200 100 0 100 0) (report.ageing groups["B"])))
+    (t.is (= (- totals.billed totals.received) (- all.total totals.credit)))))
