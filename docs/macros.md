@@ -271,6 +271,19 @@ A REPL session retains the request and regenerates the function against
 the latest type declaration. This applies to requests in the context
 file and at the prompt.
 
+Inside a generator, pass the offending syntax as a second argument to
+`error` to add a note at its declaration.
+
+```clojure
+(error (str "to-data cannot encode field " (name (first field))) field)
+```
+
+Use a row from `struct-fields`, its name, one of its type forms or a
+symbol from `enum-variants`. This works through helpers such as `map`.
+A newly constructed symbol or a quoted lookalike has no declaration
+location and is rejected. The primary error still points to `derive`.
+Ordinary macros continue to use `(error message)`.
+
 Try the [verification script](../experiments/derivation/verify.py) or
 inspect a request in the example application.
 

@@ -54,6 +54,24 @@ second field. A request in the context file and a request at the prompt
 both see it immediately. See the [macro reference](../../docs/macros.md#deriving-a-function)
 for the syntax and current restrictions.
 
+Changing `name` to `[]string` in the imported model produces two
+locations. The following excerpt omits the path prefixes and macro
+expansion stack.
+
+```text
+main.kvist:6:1: to-data cannot encode field name
+  (derive codec.to-data m.User user-to-data)
+  ^
+model.kvist:2:27: note: field declared here
+  (defstruct User [id: i64, name: []string])
+                            ^
+```
+
+The JSONL REPL reports an error and a note with separate source ranges.
+The verifier checks imported declarations, submitted editor buffers and
+previous definitions in `<session>`. After a rejected layout edit, the
+previous encoder still works. A later valid edit regenerates it.
+
 The [application verifier](../static-extensions/applications/README.md#deriving-functions-for-vev)
 also exercises both generators against a pinned Vev source tree. Use
 `--derive` to include this check.
