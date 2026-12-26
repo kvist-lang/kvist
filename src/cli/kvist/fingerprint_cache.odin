@@ -284,7 +284,7 @@ fingerprint_manifest_path :: proc(anchor: string, interactive := false) -> (path
     // A static manifest may omit the implicit collection graph. Never use
     // that narrower snapshot to validate a later REPL request.
     name := fmt.tprintf("%016x.json", input_hash)
-    when kvist.EXPERIMENTAL_EXTENSIONS {
+    when kvist.CORE_COLLECTIONS {
         if interactive { name = fmt.tprintf("repl-%016x.json", input_hash) }
     }
     path_err: os.Error

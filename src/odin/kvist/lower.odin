@@ -45,7 +45,7 @@ lower_program :: proc(program: AST_Program) -> (lowered: IR_Program, err: Compil
     defer delete(protocols)
     defer delete(result_types)
     for decl in program.decls {
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             if decl.kind == .Const {
                 switch decl_head_name(decl.const_decl.value) {
                 case "experimental-result":
@@ -59,7 +59,7 @@ lower_program :: proc(program: AST_Program) -> (lowered: IR_Program, err: Compil
         }
         append(&lowered.decls, IR_Decl(decl))
     }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if link_err, linked := link_operation_contracts(lowered.decls[:], protocols[:], result_types[:]); !linked {
             return lowered, link_err, false
         }

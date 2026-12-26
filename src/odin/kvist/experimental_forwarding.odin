@@ -107,7 +107,7 @@ collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics
             for item in args[1:] { collect_extension_requirements(e, caller, generics, item) }
             return
         }
-        if head == "experimental-implementation" && len(args) == 2 && args[0].kind == .Symbol && args[1].kind == .Symbol {
+        if EXPERIMENTAL_EXTENSIONS && head == "experimental-implementation" && len(args) == 2 && args[0].kind == .Symbol && args[1].kind == .Symbol {
             if ty, known := lookup_local_type(e, map_name(args[1].text)); known {
                 require_extension(e, caller, generics, args[0].text, ty)
             }

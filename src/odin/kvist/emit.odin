@@ -664,8 +664,8 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
     if !strings.contains(head_name, ".") || first_keyword_arg_tail_start(form.items[1:]) >= 0 {
         if call_name, proc_decl, ok_proc := resolve_call_with_args(e, head.text, form.items[1:]); ok_proc {
             call := form
-            forwarding_map := EXPERIMENTAL_EXTENSIONS && len(proc_decl.mapping_requirements) > 0
-            when EXPERIMENTAL_EXTENSIONS {
+            forwarding_map := CORE_COLLECTIONS && len(proc_decl.mapping_requirements) > 0
+            when CORE_COLLECTIONS {
                 if forwarding_map {
                     err: Compile_Error
                     call, err = prepare_mapping_call(e, proc_decl, form)
@@ -676,14 +676,14 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                 proc_decl = concrete
                 call_name = concrete.name
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if len(proc_decl.mapping_requirements) > 0 {
                     return "", Compile_Error{message = "cannot infer all type arguments for generic mapping", span = form.span}, false
                 }
             }
             call_args := call.items[1:]
             resolution := keyword_args_call_resolution(e, proc_decl, call_args)
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if len(proc_decl.extension_requirements) > 0 {
                     if _, shadowed := lookup_local_type(e, head_name); !shadowed {
                         return emit_forwarded_call(e, call_name, proc_decl, call, resolution.mode == .Named)
@@ -702,7 +702,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             }
             mapping: Mapping_Callback
             collection_call := false
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 // A specialized wrapper already has the exact callback type.
                 // Odin can bind the group directly, even for a $f parameter.
                 if !forwarding_map {
@@ -723,7 +723,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             if !ok_args {
                 return "", err_args, false
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if op := operation_contract(e, head_name); op != nil && len(call_args) == len(arg_texts_with_defaults) {
                     idx := op.receiver_index
                     arg_texts_with_defaults[idx] = mapping_slice_argument(e, proc_decl, call_args[idx], arg_texts_with_defaults[idx], false, idx)
@@ -741,7 +741,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             }
             return emit_call_text(call_name, arg_texts_with_defaults[:]), {}, true
         }
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             if err, missing := unresolved_operation_call(e, head_name, form.items[1:], form.span); missing {
                 return "", err, false
             }
@@ -789,7 +789,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         }
         append(&arg_texts, arg_text)
     }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if writer := emitted_array_writer(e, head_name, general_args); writer != nil {
             return emit_call_text(writer.name, arg_texts[:]), {}, true
         }

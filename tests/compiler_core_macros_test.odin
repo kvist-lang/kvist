@@ -468,7 +468,7 @@ dotimes_expands_once_and_rejects_invalid_bindings :: proc(t: ^testing.T) {
 
 @(test)
 core_calls_constructed_by_macros_in_source_and_eval :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     definitions :: `(package main)
 (defmacro sum-items [xs] (list (symbol (str "red" "uce")) '+ 0 xs))
 `
@@ -487,7 +487,7 @@ core_calls_constructed_by_macros_in_source_and_eval :: proc(t: ^testing.T) {
 
 @(test)
 generated_local_call_does_not_load_collection_library :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     output, err, ok := kvist.compile_source(`(package main)
 (defmacro invoke [x] (list (symbol (str "m" "ap")) x x))
 (defn sum [a: int, b: int] -> int (+ a b))
@@ -541,7 +541,7 @@ protocol_overload_rejects_ambiguous_receivers :: proc(t: ^testing.T) {
 
 @(test)
 compile_keep_requires_boolean_result_flag :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     source := `(package main)
 (defn bad [x: int] -> [value: int, code: int] (return x 0))
 (defn main [] (let [xs (keep bad ([]int [1 2])) :defer] (println xs)))`

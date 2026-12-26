@@ -233,7 +233,7 @@ read_kvist_top_forms :: proc(source: string, source_path: string = "") -> ([dyna
     if !ok_directives {
         return nil, err_directives, false
     }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if err, ok := normalize_protocol_forms(&forms); !ok { return nil, err, false }
     }
     return forms, Compile_Error{}, true

@@ -85,7 +85,7 @@ emit_selected_decls_with_source_map :: proc(
     emitted_core_strings_import := false
     emitted_core_fmt_import := false
     link: Flat_Collections
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if flat_collections { link.origins = flat_collection_origins(emitted_decls) }
     }
     defer delete(link.origins)
@@ -98,7 +98,7 @@ emit_selected_decls_with_source_map :: proc(
             emit_core_fmt_import(&e, &emitted_core_fmt_import, needs_core_fmt_import)
         }
         part := false
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             name := ""
             if decl.kind == .Proc { name = decl.proc_decl.name }
             if decl.kind == .Const { name = decl.const_decl.name }
@@ -150,7 +150,7 @@ emit_selected_decls_with_source_map :: proc(
     if !ok_specializations {
         return result, err_specializations, false
     }
-    when EXPERIMENTAL_EXTENSIONS { link_flat_collections(&link, &e) }
+    when CORE_COLLECTIONS { link_flat_collections(&link, &e) }
     if specialized_procedures != nil {
         for spec in captured_specializations {
             if !spec.analysis_only && !contains_text(specialized_procedures^[:], spec.original_name) {
@@ -1232,7 +1232,7 @@ kvist_repl_stabilize_result :: proc "c" (occupied: [^]rawptr, occupied_count: in
         if proc_decl, found := find_proc_decl(&e, repl_proc_name); found {
             // Mapping templates have no runtime address. Each evaluation
             // emits the concrete versions its calls need.
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if len(proc_decl.mapping_requirements) > 0 { continue }
             }
             repl_proc_decl = proc_decl
@@ -1273,7 +1273,7 @@ kvist_repl_stabilize_result :: proc "c" (occupied: [^]rawptr, occupied_count: in
         emit_line(&e, "// KVIST_REPL_CONTEXT_PROCS_BEGIN")
         for &decl in e.decls {
             if decl.kind != .Proc ||
-               (EXPERIMENTAL_EXTENSIONS && len(decl.proc_decl.mapping_requirements) > 0) ||
+               (CORE_COLLECTIONS && len(decl.proc_decl.mapping_requirements) > 0) ||
                name_in_list(repl_prior_proc_names, decl.proc_decl.name) ||
                name_in_list(repl_proc_names, decl.proc_decl.name) {
                 continue

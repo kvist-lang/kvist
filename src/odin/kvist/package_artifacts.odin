@@ -94,7 +94,7 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             for member in decl.const_decl.overload_members {
                 hash = package_artifact_hash_text(hash, member)
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if derived := decl.const_decl.derived_overload; derived != nil {
                     hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%d", derived.generic, derived.index))
                 }
@@ -173,7 +173,7 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
                 hash = package_artifact_hash_text(hash, leaf.name)
                 hash = package_artifact_hash_text(hash, leaf.ty)
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if item := proc_decl.protocol_item; item != nil {
                     hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%s/%s/%d/%t", item.protocol, item.operation, item.name, item.index, item.explicit))
                     for receiver in item.receivers { hash = package_artifact_hash_text(hash, receiver) }
@@ -182,7 +182,7 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             for param in proc_decl.params {
                 hash = package_artifact_hash_param(hash, param)
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if proc_decl.returns.associated != nil {
                     hash = package_artifact_hash_text(hash, "associated-result")
                     hash = package_artifact_hash_text(hash, proc_decl.returns.associated.operation)
@@ -860,7 +860,7 @@ prepare_package_cache_hashes :: proc(
     // Selection happens at the caller. A new candidate can change a call
     // even when the previous generation had no edge to that adapter.
     extension_hash: u64
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         for decl in program.decls {
             if decl.kind == .Source && decl.source_decl.protocol_operation != "" {
                 extension_hash = package_artifact_hash_text(extension_hash, decl.source_decl.protocol_operation)
@@ -1082,7 +1082,7 @@ emit_ir_program_with_package_artifacts :: proc(
         group.symbols = collect_top_level_odin_symbols(group.emitted.output)
     }
     link: Collection_Link
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         link = collection_link_view(groups[:], program, &import_cache)
     }
     linked_sources: [dynamic]IR_Package_Group

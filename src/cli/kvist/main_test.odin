@@ -496,7 +496,7 @@ compile_cache_distinguishes_entry_files_in_same_package :: proc(t: ^testing.T) {
 
 @(test)
 static_and_repl_collection_fingerprints :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     dir, err := os.make_directory_temp("", "kvist-collection-cache-*", context.allocator)
     testing.expect(t, err == nil)
     if err != nil { return }
@@ -1025,7 +1025,7 @@ lookup_implicit_collections_uses_source_definitions_without_importing_coll :: pr
 
     bare := filter_symbol_output(output, "map", prefer_exact = true)
     defer delete(bare)
-    when kvist.EXPERIMENTAL_EXTENSIONS {
+    when kvist.CORE_COLLECTIONS {
         testing.expect(t, strings.contains(bare, "kvist package\tmap\t"))
         testing.expect(t, strings.contains(bare, "kvist:coll"))
         testing.expect(t, strings.contains(bare, "algorithms.kvist"))

@@ -198,7 +198,7 @@ load_path_expanded_forms :: proc(
     if !ok_expand {
         return expanded, macros, err_expand, false
     }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         // Only a genuinely new call needs a second resolution. Load the
         // library in each requesting package through the normal loader,
         // preserving canonical names and the program's gensym sequence.
@@ -207,6 +207,8 @@ load_path_expanded_forms :: proc(
             return load_path_expanded_forms(path, profile, extra_imports, declarations_only, eval_aliases,
                                             eval_uses_collections, required = generated.missing, indirect = indirect)
         }
+    }
+    when EXPERIMENTAL_EXTENSIONS {
         visible := 0
         for top in expanded_forms {
             if is_extension_registration(decl_head_name(top.form)) && !extension_visible(top, direct_imports[:]) {
@@ -561,7 +563,7 @@ expand_root_source :: proc(
     expanded: [dynamic]CST_Top_Form
     expanded, macros, err, ok = macroexpand_top_forms(combined[:], true, generated = &generated)
     if !ok { return }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if required == nil && len(generated.missing) > 0 {
             return expand_root_source(forms, eval, generated.missing)
         }
@@ -1126,7 +1128,7 @@ compile_eval_path_with_map :: proc(
     context_cache_key :=
         repl_context_cache_key if repl_generation else ""
     eval_uses_collections := false
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         eval_uses_collections = core_collection_call(eval_form) || uses_core_collections(repl_retained_forms[:]) ||
                                 has_macro_definition(repl_retained_forms[:])
         for definition in repl_batch.definitions {

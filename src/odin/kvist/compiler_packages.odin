@@ -277,7 +277,7 @@ collect_source_dependency_paths_recursive :: proc(
             return Compile_Error{message = fmt.tprintf("could not read source dependency: %s", file_path)}, false
         }
         source := string(source_data)
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             if !needs_coll^ && coll_dir != "" && !core_collection_bootstrap_package(file_path, coll_dir) {
                 needs_coll^ = source_may_use_core_collections(source, len(package_files) > 1)
             }
@@ -388,7 +388,7 @@ source_dependency_paths :: proc(
     // time. Static inputs can narrow the dependency graph on a cold scan.
     needs_coll := interactive
     coll_dir := ""
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         coll_dir, _, _ = resolve_kvist_source_import_path(path, "kvist:coll")
     }
     defer delete(coll_dir)
@@ -408,7 +408,7 @@ source_dependency_paths :: proc(
             return nil, err, false
         }
     }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if needs_coll && coll_dir != "" {
             err, ok = collect_source_dependency_paths_recursive(coll_dir, &packages, &seen_paths, &paths, coll_dir, &needs_coll)
             if !ok {
@@ -744,7 +744,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
         }
     }
 
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if err, ok := append_core_collections(dir, all_forms[:], locals[:], &aliases, loaded_packages, visiting, import_keys, core_exports_cache, &result); !ok {
             return result, err, false
         }
@@ -788,7 +788,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
     }
 
     protocols: [dynamic]string
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         for top in all_forms {
             form := top.form
             if decl_head_name(form) != "def" || len(form.items) < 3 { continue }
@@ -965,7 +965,7 @@ load_root_file_forms :: proc(
             append_loaded_declarations(&result, &nested)
         }
 
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             eval_macros := eval_aliases != nil && (has_macro_definition(all_forms[:]) || has_imported_collection_macro(path, result.decls[:]))
             if err, ok := append_core_collections(path, all_forms[:], locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result, eval_uses_collections || eval_macros); !ok {
                 return result, err, false
@@ -981,7 +981,7 @@ load_root_file_forms :: proc(
             imports.loaded = result
         }
     }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         record_collection_scope(generated, all_forms[:], locals[:], aliases[:])
     }
     if imports != nil {
@@ -1094,7 +1094,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form, generated: ^Generated_Coll
         append_loaded_declarations(&result, &nested)
     }
 
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         eval_uses_collections := eval != nil && (core_collection_call(eval^) || has_macro_definition(forms) || has_imported_collection_macro(".", result.decls[:]))
         if err, ok := append_core_collections(".", forms, locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result, eval_uses_collections); !ok {
             return result, err, false

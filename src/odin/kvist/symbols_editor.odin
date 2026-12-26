@@ -279,7 +279,7 @@ symbols_append_resolved_source_import_records :: proc(
         delete(package_output)
         context.allocator = context.temp_allocator
     }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if import_path == "kvist:core" {
             return symbols_append_resolved_source_import_records(
                 builder, seen, importer_path, "kvist:coll", alias, package_kind,
@@ -319,7 +319,7 @@ symbols_append_local_package_records :: proc(builder: ^strings.Builder, seen: ^m
             continue
         }
         seen[key] = true
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             if symbols_top_level_kind_exported(kind) && contains_text(core_collection_names, name) {
                 seen[fmt.tprintf("kvist helper\t%s", name)] = true
             }
@@ -850,7 +850,7 @@ editor_symbols_source :: proc(path, source: string) -> (output: string, err: Com
     }
 
     editor_core_package_symbols_append(&builder, &seen, result_allocator)
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         // Keep source locations for doc and xref. As with core macros, an
         // incomplete library installation should not hide local symbols.
         coll_err, coll_ok := symbols_append_resolved_source_import_records(
@@ -949,7 +949,7 @@ package_symbols_source :: proc(import_path, alias: string, package_kind: string 
         delete(package_output)
         context.allocator = context.temp_allocator
     }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if import_path == "kvist:core" {
             err, loaded := symbols_append_resolved_source_import_records(
                 &builder, &seen, ".", "kvist:coll", resolved_alias, package_kind,

@@ -8,7 +8,7 @@ import "core:time"
 import "base:runtime"
 
 source_member_prefix :: proc(alias: Alias_Prefix, member: string, aliases: []Alias_Prefix) -> string {
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if alias.core_import && contains_text(core_collection_names, member) {
             for library in aliases {
                 if library.alias == CORE_COLLECTION_ALIAS && contains_text(library.exports[:], member) {
@@ -467,10 +467,10 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
         rewritten.items = make([dynamic]CST_Form, len(form.items), len(form.items))
         head := decl_head_name(form)
         for item, idx in form.items {
-            operation := EXPERIMENTAL_EXTENSIONS && idx > 0 &&
+            operation := CORE_COLLECTIONS && idx > 0 &&
                 (head == "experimental-protocol" ||
                  (idx == 1 && head == "experimental-result"))
-            protocol := EXPERIMENTAL_EXTENSIONS && top_level && idx > 0 &&
+            protocol := CORE_COLLECTIONS && top_level && idx > 0 &&
                 !eval_head_is_decl(head) && referred_protocol(item, aliases)
             active, thread_step := collection_child_context(form, idx, aliases)
             child, err_child, ok_child := rewrite_form_symbols(item, locals, active, prefix, form.kind == .List && (idx == 0 || operation || protocol || thread_step), scope = scope)
@@ -734,7 +734,7 @@ rewrite_type_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, alias
            form.text == "Data" || form.text == "Data-Kind" || form.text == "Data-Entry" {
             return rewritten, Compile_Error{}, true
         }
-        protocol := EXPERIMENTAL_EXTENSIONS && referred_protocol(form, aliases)
+        protocol := CORE_COLLECTIONS && referred_protocol(form, aliases)
         text, err_text, ok_text := rewrite_symbol_text(form.text, locals, aliases, prefix, form.span, protocol)
         if !ok_text {
             return CST_Form{}, err_text, false

@@ -264,7 +264,7 @@ proc_decl_generic_candidates :: proc(proc_decl: ^Proc_Decl) -> (values: [dynamic
             append_unique_text(&values, param.name[1:])
         }
     }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if item := proc_decl.protocol_item; item != nil && item.name != "" { append_unique_text(&values, item.name) }
     }
     #partial switch proc_decl.returns.kind {
@@ -449,7 +449,7 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
     group, found := find_overload_decl(e, name)
     if !found || first_keyword_arg_tail_start(args) >= 0 { return nil, false }
     if _, shadowed := lookup_local_type(e, name); shadowed { return nil, false }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if derived := group.derived_overload; derived != nil {
             if derived.index >= len(args) { return nil, false }
             if ty, known := obvious_form_type(e, args[derived.index]); known {
@@ -658,7 +658,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                     append(&remaining, candidate)
                 }
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if pass == .Callbacks && len(proc_decl.mapping_requirements) > 0 {
                     resolved := false
                     for req in proc_decl.mapping_requirements {
@@ -719,7 +719,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                 return names, types, false
             }
             if actual_ty, ok_actual_ty := obvious_form_type(e, actuals[idx]); ok_actual_ty {
-                when EXPERIMENTAL_EXTENSIONS {
+                when CORE_COLLECTIONS {
                     if item := proc_decl.protocol_item; item != nil && item.index == idx {
                         element, known := protocol_item_type(e, item, actual_ty)
                         if !known || (item.name != "" && !bind_generic_candidate(&names, &types, candidates[:], item.name, element)) {
@@ -760,7 +760,7 @@ specialize_return_spec :: proc(e: ^Emitter, returns: Return_Spec, names, types: 
     specialized := returns
     #partial switch returns.kind {
     case .Single:
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             if returns.associated != nil {
                 specialized.single_ty = associated_result_type(e, returns.associated, names, types)
                 if specialized.single_ty == "" { return {} }

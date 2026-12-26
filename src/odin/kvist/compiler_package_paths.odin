@@ -133,9 +133,7 @@ resolve_kvist_source_import_path :: proc(importer_path, import_path: string) -> 
 resolve_source_import_form :: proc(top: CST_Top_Form, importer_path, import_path: string) -> (string, Compile_Error, bool) {
     when !EXPERIMENTAL_EXTENSIONS {
         if import_path == "kvist:coll" || import_path == "kvist:protocols" {
-            return "", extension_error(top, fmt.tprintf(
-                "%s requires a compiler built with -define:KVIST_EXPERIMENTAL_EXTENSIONS=true", import_path,
-            )), false
+            return "", extension_required(top, import_path), false
         }
     }
     return resolve_source_import_path(importer_path, import_path)

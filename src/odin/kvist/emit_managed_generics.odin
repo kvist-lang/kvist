@@ -27,7 +27,7 @@ managed_proc_specialization_for_args :: proc(
             managed = true
         }
     }
-    mapping := EXPERIMENTAL_EXTENSIONS && len(original.mapping_requirements) > 0
+    mapping := CORE_COLLECTIONS && len(original.mapping_requirements) > 0
     if !managed && !mapping {
         return nil, false
     }

@@ -776,7 +776,7 @@ emit_proc_literal_text :: proc(e: ^Emitter, params: []Param, returns: Return_Spe
     sub := proc_literal_emitter(e, returns)
     defer strings.builder_destroy(&sub.builder)
 
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         // A selector is compile-time information. Make it available to
         // the inner reducer without capturing a nonexistent procedure.
         for ctx in e.callback_contexts {
@@ -889,7 +889,7 @@ collect_proc_literal_captures_from_form :: proc(e: ^Emitter, form: CST_Form, bou
         if name_in_list(bound_names, name) {
             return
         }
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             if ctx, known := lookup_callback_context(e, name); known && ctx.field_selector != "" { return }
         }
         if ty, ok := lookup_local_type(e, name); ok {
@@ -1268,7 +1268,7 @@ callback_symbol_escapes_form :: proc(e: ^Emitter, callback_name: string, form: C
                 }
                 return false
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 // The concrete member is selected only when this generic
                 // body is emitted. Its specialization checks the forwarded
                 // callback again, including whether that member stores it.
@@ -1480,7 +1480,7 @@ emit_odin_call_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Err
             mark_data_type(e)
             return emit_call_text("kvist_data_count", []string{value}), Compile_Error{}, true
         }
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             if known && !type_text_is_string(ty) && !type_text_is_map(ty) && collection_shape(e, ty) == .Unknown {
                 ensure_emitter_indexes(e)
                 if group := e.core_counted; group != nil {
@@ -2122,7 +2122,7 @@ field_selector_typeid_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args:
     }
     return_generic_params := proc_type_return_generic_params(callback_ty)
     input_generic_params := proc_type_param_generic_params(callback_ty)
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         // An opaque collection need not expose its callback's fields.
         // Generic slice helpers can still use type_of on the element below.
         if callback_index == 0 && len(input_generic_params) == 0 && proc_decl.operation_member {
@@ -2314,7 +2314,7 @@ emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, pro
         if !ok_arg {
             return "", true, err_arg, false
         }
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             // Managed specialization replaces call_name with a generated
             // procedure. The original operation still expects a slice.
             if idx == len(args)-1 && collection_call {
