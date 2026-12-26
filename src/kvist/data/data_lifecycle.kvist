@@ -68,12 +68,12 @@
   [left: Data, right: Data] -> Data
   (if (not (and (map-like? left) (map-like? right)))
     (panic "data.merge expects map or nil Data"))
-  (let [out (arr.empty Data (* 2 (+ (core.count left) (core.count right))))]
+  (let [out (make [dynamic]Data 0 (* 2 (+ (core.count left) (core.count right))))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count left))]
+    (dotimes [index (core.count left)]
       (append-pair-retained!
        (addr out) (key-at left index) (value-at left index)))
-    (for [index (arr.range 0 (core.count right))]
+    (dotimes [index (core.count right)]
       (append-pair-retained!
        (addr out) (key-at right index) (value-at right index)))
     (freeze-map! (addr out))))
