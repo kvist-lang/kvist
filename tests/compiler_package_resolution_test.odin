@@ -16,12 +16,13 @@ compile_experimental_collection_imports :: proc(t: ^testing.T) {
 (defn main [] (println 1))`, name)
         output, err, ok := kvist.compile_source(source)
         defer delete(output)
-        defer delete(err.message)
+        defer kvist.compile_error_delete(&err)
         when kvist.EXPERIMENTAL_EXTENSIONS {
             testing.expect_value(t, ok, true)
             testing.expect_value(t, err.message, "")
         } else {
             testing.expect_value(t, ok, false)
+            testing.expect_value(t, strings.has_prefix(source[err.span.start:err.span.end], "(import "), true)
             testing.expect_value(t, strings.contains(err.message, "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true"), true)
         }
     }

@@ -575,7 +575,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
             if !ok_import {
                 continue
             }
-            resolved, err_resolve, ok_resolve := resolve_source_import_path(file.path, import_path)
+            resolved, err_resolve, ok_resolve := resolve_source_import_form(top, file.path, import_path)
             if !ok_resolve {
                 delete(alias)
                 delete(import_path)
@@ -736,7 +736,7 @@ load_root_file_forms :: proc(
             if !ok_import {
                 continue
             }
-            resolved, err_resolve, ok_resolve := resolve_source_import_path(file.path, import_path)
+            resolved, err_resolve, ok_resolve := resolve_source_import_form(top, file.path, import_path)
             if !ok_resolve {
                 return result, err_resolve, false
             }
@@ -778,7 +778,7 @@ load_root_file_forms :: proc(
         if !ok_import {
             continue
         }
-        resolved, err_resolve, ok_resolve := resolve_source_import_path(path, import_path)
+        resolved, err_resolve, ok_resolve := resolve_source_import_form(top, path, import_path)
         if !ok_resolve {
             return result, err_resolve, false
         }
@@ -887,7 +887,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form) -> (Loaded_Forms, Compile_
         if !ok_import {
             continue
         }
-        resolved, err_resolve, ok_resolve := resolve_source_import_path(".", import_path)
+        resolved, err_resolve, ok_resolve := resolve_source_import_form(top, ".", import_path)
         if !ok_resolve {
             return result, err_resolve, false
         }

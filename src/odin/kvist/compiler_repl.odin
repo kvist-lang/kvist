@@ -123,7 +123,7 @@ repl_scope_from_package_files :: proc(
                 continue
             }
             resolved, err_resolve, ok_resolve :=
-                resolve_source_import_path(file.path, import_path)
+                resolve_source_import_form(top, file.path, import_path)
             delete(import_path)
             if !ok_resolve {
                 delete(alias)
@@ -196,7 +196,7 @@ find_repl_package_scope_imported :: proc(
                 continue
             }
             resolved, err_resolve, ok_resolve :=
-                resolve_source_import_path(file.path, import_path)
+                resolve_source_import_form(top, file.path, import_path)
             delete(import_path)
             if !ok_resolve {
                 delete(alias)
@@ -250,7 +250,7 @@ find_repl_package_scope :: proc(
                 continue
             }
             resolved, err_resolve, ok_resolve :=
-                resolve_source_import_path(file.path, import_path)
+                resolve_source_import_form(top, file.path, import_path)
             delete(import_path)
             if !ok_resolve {
                 delete(alias)

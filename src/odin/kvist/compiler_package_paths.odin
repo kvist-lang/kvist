@@ -122,17 +122,23 @@ resolve_kvist_source_import_path :: proc(importer_path, import_path: string) -> 
     if package_name == "" {
         return "", Compile_Error{message = fmt.tprintf("could not resolve source package import: %s", import_path)}, false
     }
-    // Both packages ship with the sources. Explain the opt-in at import
-    // time, before an unexpanded defprotocol looks like a missing export.
-    when !EXPERIMENTAL_EXTENSIONS {
-        if package_name == "coll" || package_name == "protocols" {
-            return "", Compile_Error{message = fmt.tprintf("%s requires a compiler built with -define:KVIST_EXPERIMENTAL_EXTENSIONS=true", import_path)}, false
-        }
-    }
     if candidate, ok := resolve_kvist_source_package_from_installed(importer_path, package_name); ok {
         return candidate, Compile_Error{}, true
     }
     return "", Compile_Error{message = fmt.tprintf("could not resolve source package import: %s", import_path)}, false
+}
+
+// Check opt-in packages at the actual import. Dependency scans also
+// resolve paths, but cannot report a diagnostic at the source form.
+resolve_source_import_form :: proc(top: CST_Top_Form, importer_path, import_path: string) -> (string, Compile_Error, bool) {
+    when !EXPERIMENTAL_EXTENSIONS {
+        if import_path == "kvist:coll" || import_path == "kvist:protocols" {
+            return "", extension_error(top, fmt.tprintf(
+                "%s requires a compiler built with -define:KVIST_EXPERIMENTAL_EXTENSIONS=true", import_path,
+            )), false
+        }
+    }
+    return resolve_source_import_path(importer_path, import_path)
 }
 
 resolve_source_import_path :: proc(importer_path, import_path: string) -> (string, Compile_Error, bool) {

@@ -609,7 +609,7 @@ collect_root_source_import_aliases_from_files :: proc(files: []Package_File) -> 
             if !ok_import {
                 continue
             }
-            resolved, err_resolve, ok_resolve := resolve_source_import_path(file.path, import_path)
+            resolved, err_resolve, ok_resolve := resolve_source_import_form(top, file.path, import_path)
             if !ok_resolve {
                 delete(alias)
                 delete(import_path)
