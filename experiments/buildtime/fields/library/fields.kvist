@@ -11,3 +11,18 @@
 (defmacro encoder [T f]
   (let [entries (map entry (struct-fields T))]
     `(defn ~f [row: ~T] -> Data {~@entries})))
+
+;; Select the public fields by their external names. This helper can also
+;; be used by callers to check a field at runtime.
+(defn public-field? [field: string] -> bool
+  (let [key (wire-key field)]
+    (or (= key "id") (= key "name"))))
+
+(defmacro- public-entry [field]
+  (if (build-call public-field? (name (first field)))
+    (entry field)
+    (forms)))
+
+(defmacro public-encoder [T f]
+  (let [entries (map public-entry (struct-fields T))]
+    `(defn ~f [row: ~T] -> Data {~@entries})))

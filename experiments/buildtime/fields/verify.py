@@ -19,8 +19,9 @@ def check_repl(work, library, run):
     session = work / "interactive/session.kvist"
     session.parent.mkdir()
     session.write_text(library.replace("(package fields)", '(package main)\n(import edn "kvist:edn")') +
-                       "\n(defstruct Row [user-id: int])\n(derive encoder Row encode)\n", encoding="utf-8")
-    show = "(edn.prn (encode (Row 7)))"
+                       "\n(defstruct Row [user-id: int])\n(derive encoder Row encode)\n"
+                       "(derive public-encoder Row public-view)\n", encoding="utf-8")
+    show = "(do (edn.prn (encode (Row 7))) (edn.prn (public-view (Row 7))))"
     requests = {"before": show, "rename": '(defn wire-key [field: string] -> string "pk")', "after": show}
     stdin = "".join(json.dumps(dict(id=key, op="eval", source=form)) + "\n" for key, form in requests.items())
     result = run("repl", session, "--protocol", "jsonl", stdin=stdin)
@@ -33,7 +34,7 @@ def check_repl(work, library, run):
             raise RuntimeError(f"REPL request {key} failed: {errors}")
         if key != "rename":
             text = "".join(event["text"] for event in responses if event["kind"] == "stream-output")
-            expected = "{:id 7}" if key == "before" else "{:pk 7}"
+            expected = "{:id 7}\n{:id 7}" if key == "before" else "{:pk 7}\n{}"
             if text.strip() != expected:
                 raise RuntimeError(f"REPL request {key} returned {text!r}, expected {expected!r}")
 
@@ -72,7 +73,7 @@ def verify(work, cli):
         return p
 
     tests = run("test", work / "tests/main.kvist", "--track-memory", "--ownership-audit")
-    for marker in ("Finished 2 tests", "Memory tracking is enabled"):
+    for marker in ("Finished 3 tests", "Memory tracking is enabled"):
         if marker not in tests.stdout + tests.stderr:
             raise RuntimeError(f"Missing test result: {marker}")
     original = helper.read_text(encoding="utf-8")
@@ -90,6 +91,9 @@ def verify(work, cli):
         form = run("macroexpand", src, "(derive fields.encoder User generated)").stdout.strip()
         if form != "(defn generated [row: User] -> Data {:" + key + " row.user-id :name row.name :is-active row.active?})":
             raise RuntimeError(form)
+        projection = run("macroexpand", src, "(derive fields.public-encoder User public-view)").stdout.strip()
+        if projection != "(defn public-view [row: User] -> Data {:" + key + " row.user-id :name row.name})":
+            raise RuntimeError(projection)
         compiled = run("compile", src, "--map", work / "warm.map")
         fresh = run("compile", src, "--map", work / "fresh.map", fresh=True)
         if compiled.stdout != fresh.stdout or (work / "warm.map").read_bytes() != (work / "fresh.map").read_bytes():
@@ -103,8 +107,14 @@ def verify(work, cli):
     if baseline == edited:
         raise RuntimeError("the helper edit did not change generated code")
     compare("pk", "hit")
+    # Only rename one output key. The predicate still compares against
+    # "id", so it must exclude that field after this indirect change.
+    replace(original.replace('"id"', '"pk"', 1))
+    projected = run("macroexpand", src, "(derive fields.public-encoder User public-view)").stdout.strip()
+    if projected != "(defn public-view [row: User] -> Data {:name row.name})":
+        raise RuntimeError(projected)
     # Reject the unsupported call even in the branch no field name selects.
-    replace(original.replace('"id"', '(if (= field "never") (strings.clone field) "id")'))
+    replace(original.replace('"id"', '(if (= field "never") (strings.clone field) "id")', 1))
     run("frontend-check", src, failure="build-call requires a pure string")
 
     # A balanced tree hits the node budget without reaching the depth
