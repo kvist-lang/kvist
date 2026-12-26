@@ -683,6 +683,67 @@ compile_defer_binding_passed_as_borrowed_slice_to_copied_result :: proc(t: ^test
 }
 
 @(test)
+compile_deferred_map_scalar_copies :: proc(t: ^testing.T) {
+    source := `(package main)
+(import arr "kvist:arr")
+(defstruct Row [name: string, amount: int])
+(defn rows [ids: []int] -> [items: [dynamic]Row, ok: bool]
+  (let [paid (make (map int int)) :defer]
+    (set! paid[2] 45)
+    (let [result (arr.map (fn [id: int] -> Row
+                            (let [amount paid[id]]
+                              (Row "copy" amount)))
+                          ids)]
+      (return result true))))
+(defn copied [] -> Row
+  (let [by-id: (map int int) (make (map int int)) :defer]
+    (Row "other" (get by-id 3 19))))`
+
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer delete(err.message)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    testing.expect_value(t, strings.contains(output, "defer delete(paid)"), true)
+    testing.expect_value(t, strings.contains(output, "defer delete(by_id)"), true)
+    testing.expect_value(t, strings.contains(output, "amount := (paid)[id]"), true)
+}
+
+@(test)
+reject_deferred_map_escaping_storage :: proc(t: ^testing.T) {
+    cases := [?]struct { element, result, expr: string }{
+        {"int", "map[int]int", "(let [alias paid] alias)"},
+        {"int", "^int", "(addr paid[1])"},
+        {"int", "^int", "(let [ptr (addr (get paid 1))] ptr)"},
+        {"int", "[dynamic]^int", "(arr.map (fn [id: int] -> ^int (addr paid[id])) ids)"},
+        {"int", "[dynamic]Box", "(arr.map (fn [id: int] -> Box (Box paid[id] paid)) ids)"},
+        {"string", "string", "paid[1]"},
+        {"[]int", "[]int", "paid[1]"},
+        {"^int", "^int", "(get paid 1)"},
+        {"Box", "Box", "paid[1]"},
+    }
+    for c in cases {
+        source := fmt.aprintf(`(package main)
+(import arr "kvist:arr")
+(defstruct Box [amount: int, index: map[int]int])
+(defn bad [ids: []int] -> %s
+  (let [paid (make (map int %s)) :defer]
+    %s))`, c.result, c.element, c.expr)
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        testing.expect_value(t, ok, false)
+        if !ok {
+            defer delete(err.message)
+            testing.expect_value(t, strings.contains(err.message, "returned value depends on `paid`"), true)
+        }
+    }
+}
+
+@(test)
 compile_defer_string_passed_to_owned_copy_wrapper :: proc(t: ^testing.T) {
     source := `(package main)
 (import strings "core:strings")
