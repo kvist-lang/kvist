@@ -10,7 +10,7 @@ import tempfile
 import time
 
 from verify_dispatch import test_dispatch
-from verify_native import compile_graph, test_native_edits
+from verify_native import compile_graph, test_generated_calls, test_native_edits
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -1605,6 +1605,7 @@ def verify(work):
     ops = Path("examples/coverage/packages/overloadops")
     shutil.copytree(ROOT / ops, work / ops)
     test_import_snapshots(compiler, work)
+    test_generated_calls(compiler, work, run)
     test_native_edits(compiler, work, run)
     test_dispatch(compiler, work, app, run)
     test_implicit_core(compiler, work, app)

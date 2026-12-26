@@ -465,3 +465,36 @@ dotimes_expands_once_and_rejects_invalid_bindings :: proc(t: ^testing.T) {
         testing.expect(t, strings.contains(failure.message, "dotimes expects [index limit]"))
     }
 }
+
+@(test)
+core_calls_constructed_by_macros_in_source_and_eval :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    definitions :: `(package main)
+(defmacro sum-items [xs] (list (symbol (str "red" "uce")) '+ 0 xs))
+`
+    output, err, ok := kvist.compile_source(definitions + `
+(defn total [xs: []int] -> int (sum-items xs))`)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, ok, err.message)
+    testing.expect(t, strings.contains(output, "return kvist_core_coll__reduce_sum__"))
+    evaluation, failure, evaluated := kvist.compile_eval_source(definitions, "(sum-items ([]int [1 2]))")
+    defer delete(evaluation)
+    defer kvist.compile_error_delete(&failure)
+    testing.expect(t, evaluated, failure.message)
+    testing.expect(t, strings.contains(evaluation, "kvist_core_coll__reduce_sum__"))
+}
+
+@(test)
+generated_local_call_does_not_load_collection_library :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    output, err, ok := kvist.compile_source(`(package main)
+(defmacro invoke [x] (list (symbol (str "m" "ap")) x x))
+(defn sum [a: int, b: int] -> int (+ a b))
+(defn answer [] -> int (let [map sum] (invoke 21)))`)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, ok, err.message)
+    testing.expect(t, strings.contains(output, "kvist_keyword_map(21, 21)"))
+    testing.expect(t, !strings.contains(output, "kvist_core_coll__"))
+}

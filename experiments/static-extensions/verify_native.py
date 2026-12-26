@@ -133,3 +133,65 @@ def test_native_edits(compiler, work, run):
                      env=dict(settings, KVIST_ROOT=str(root)))
         assert "extra.kvist:2:" in result.stderr, result.stderr
     print("Native and Data linking, cached edits, callbacks, adapters and unused body errors passed.")
+
+
+def test_generated_calls(compiler, work, run):
+    # No complete operation spelling anywhere in the sources. A caller
+    # can use an imported macro even when its package never calls it.
+    trial = work / "generated-calls"
+    library = trial / "library"
+    shutil.copytree(Path(os.environ["KVIST_ROOT"]), library)
+    env = dict(os.environ, KVIST_ROOT=str(library), KVIST_CACHE_DIR=str(trial / "cache"))
+    fresh = dict(env, KVIST_NO_COMPILE_CACHE="1")
+    main = trial / "main.kvist"
+    macros = trial / "ops/macros.kvist"
+    macros.parent.mkdir()
+    macros.write_text("""(package ops)
+(defmacro total [xs]
+  (let [op (symbol (str "red" "uce"))]
+    (list op '+ 0 xs)))
+(defmacro at [xs i] (list (symbol (str "n" "th")) xs i))
+""")
+    main.write_text("""(package main)
+(import helpers "ops")
+(defn main []
+  (let [xs ([]int [2 4 6])]
+    (println (helpers.total xs))))
+""")
+
+    def result(expected, cache):
+        r = run(compiler, "run", main, "--explain-cache", "--ownership-audit", env=env)
+        assert r.stdout.strip() == expected, r.stdout
+        assert f"cache: {cache}" in r.stderr, r.stderr
+        assert compile_graph(run, compiler, main, trial, env) == compile_graph(run, compiler, main, trial, fresh)
+
+    result("12", "miss")
+    result("12", "hit")
+    coll = library / "coll/coll.kvist"
+    original = coll.read_text()
+    coll.write_text(original.replace("(+ acc x)", "(+ (+ acc x) 1)"))
+    result("15", "miss")
+    coll.write_text(original)
+    result("12", "hit")
+    assert run(compiler, "eval", main, "(helpers.total ([]int [2 5]))", env=env).stdout.strip() == "7"
+
+    # Now it is the dependency that needs late resolution, including
+    # when a different alias has already loaded that dependency.
+    macros.write_text(macros.read_text() + "(defn sum [xs: []int] -> int (total xs))\n")
+    main.write_text(main.read_text().replace("helpers.total", "helpers.sum"))
+    result("12", "miss")
+    main.write_text(main.read_text().replace("2 4 6", "2 4 8"))
+    result("14", "miss")
+    main.write_text(main.read_text().replace('(import helpers', '(import c "kvist:coll")\n(import helpers'))
+    result("14", "miss")
+
+    # Binding the same name in a let wins over the implicit operation.
+    main.write_text("""(package main)
+(import helpers "ops")
+(defn last-value [xs: []int, i: int] -> int xs[2])
+(defn main []
+  (let [xs ([]int [2 4 6]) nth last-value]
+    (println (helpers.at xs 0))))
+""")
+    result("6", "miss")
+    print("Generated collection calls, lexical shadowing, dependency edits and eval passed.")
