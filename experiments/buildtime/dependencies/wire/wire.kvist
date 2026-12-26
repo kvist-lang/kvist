@@ -1,0 +1,4 @@
+(package wire)
+
+(defn wire-key [field: string] -> string
+  (if (= field "user-id") "id" field))
