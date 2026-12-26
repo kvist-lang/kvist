@@ -244,7 +244,28 @@ track_borrowed_assignment :: proc(e: ^Emitter, form: CST_Form, borrowed_names: ^
 
 // A slice of a fresh local allocation has no external owner. Only
 // classify the direct result, before any reassignment or intervening use.
-Local_Slice_Result :: enum { Unknown, Complete, Partial }
+Local_Slice_Result :: enum { Unknown, Complete, Partial, Loses_Allocation_Info }
+
+// Odin deletes a slice using its length and the current allocator. A
+// dynamic array instead remembers both its capacity and its allocator.
+local_array_can_transfer_as_slice :: proc(e: ^Emitter, form: CST_Form) -> bool {
+    if form_is_owned_constructor_result(form) { return true }
+    if !form_is_owned_allocation_result(form) { return false }
+    switch len(form.items) {
+    case 2:
+        return true
+    case 3:
+        // The optional argument can also be an allocator.
+        ty, known := obvious_form_type(e, form.items[2])
+        integer, _ := expected_type_numeric_literal_kind(ty)
+        return known && integer
+    case 4:
+        // Only equal integer literals prove that no spare capacity exists.
+        return form.items[2].kind == .Number && form.items[3].kind == .Number &&
+               form.items[2].text == form.items[3].text
+    }
+    return false
+}
 
 local_slice_result :: proc(e: ^Emitter, bindings: []Binding, body: []CST_Form) -> Local_Slice_Result {
     if e == nil || len(body) != 1 || len(bindings) == 0 { return .Unknown }
@@ -258,15 +279,33 @@ local_slice_result :: proc(e: ^Emitter, bindings: []Binding, body: []CST_Form) -
 
     owner := bindings[len(bindings)-1]
     if owner.deferred_delete || owner.err_deferred_delete || owner.defer_with_cleanup ||
-       owner.name == "" || !form_is_owned_alloc_call(owner.value, .Container, e) { return .Unknown }
+       owner.name == "" { return .Unknown }
     name := map_name(view.items[1].text)
     defer delete(name)
     if name != owner.name { return .Unknown }
+    if !form_is_owned_alloc_call(owner.value, .Container, e) {
+        // A factory can allocate in another arena or reserve spare capacity.
+        // Only check calls whose ownership has already been established.
+        callee, call := form_head_symbol_text(owner.value)
+        if !call { return .Unknown }
+        _, decl, found := resolve_proc_call_decl(e, callee)
+        if !found || decl == nil || !decl.owns_result { return .Unknown }
+    }
     ty, known := obvious_binding_type(e, owner)
     if !known || !type_text_is_dynamic_array(ty) || !binding_supports_automatic_native_cleanup(e, owner) {
         return .Unknown
     }
-    return .Complete if native_slice_is_complete(view) else .Partial
+    if !native_slice_is_complete(view) { return .Partial }
+    // Lifetime and escape checks can run before let emission installs the
+    // locals used to distinguish make's length argument from an allocator.
+    scope_length := len(bindings) > 1 && len(owner.value.items) == 3 && form_is_owned_allocation_result(owner.value)
+    if scope_length {
+        push_local_type_scope(e)
+        for prior in bindings[:len(bindings)-1] { bind_obvious_binding_types(e, prior) }
+    }
+    defer if scope_length { pop_local_type_scope(e) }
+    if !local_array_can_transfer_as_slice(e, owner.value) { return .Loses_Allocation_Info }
+    return .Complete
 }
 
 proc_decl_infers_borrowed_tail_call_form :: proc(e: ^Emitter, form: CST_Form, depth: int, return_ty: string, params: []Param, borrowed_names: []string = nil) -> bool {
