@@ -16,28 +16,34 @@ ownership_ir_check_reduction_escape :: proc(
         result = result.items[1]
     } else if !tail { return }
     if decl, ok := find_proc_decl(e, lowering.result.name); ok && return_spec_is_non_owned_value(e, decl.returns) { return }
-    for stmt in body[:len(body)-1] {
-        if decl_head_name(stmt) != "defer" { continue }
-        for ty, source_index in e.protocol_source_indices {
-            source := &e.decls[source_index].source_decl
-            if !reduction_view_type(source.item_ty) { continue }
-            receiver, reduced := reduction_item_receiver(e, source, result, bindings, body)
-            if !reduced || receiver.kind != .Symbol { continue }
-            owner := map_name(receiver.text)
-            defer delete(owner)
-            if actual, typed := lookup_local_type(e, owner); !typed || actual != ty { continue }
-            field, known := iterator_borrowed_field(e, source, stmt, owner)
-            if !known { continue }
-            defer delete(field)
-            subject := fmt.aprintf("%s.%s", owner, field)
-            if body_assigns_name(body, subject) { delete(subject); continue }
-            append(&lowering.result.diagnostic_candidates, Ownership_IR_Diagnostic_Fact{
-                kind = .Borrowed_Escape,
-                certainty = .Conservative,
-                subject = subject,
-                span = result.span,
-            })
-            return
+    cleanups := body[:len(body)-1]
+    deferred: [dynamic]CST_Form
+    defer delete(deferred)
+    for stmt in cleanups {
+        if decl_head_name(stmt) == "defer" { append(&deferred, stmt) }
+    }
+    if len(deferred) == 0 { return }
+    scope := Reduction_Scope{bindings = bindings, body = body}
+    for _, source_index in e.protocol_source_indices {
+        source := &e.decls[source_index].source_decl
+        if len(source.params) != 1 || !reduction_contains_views(source.item_ty) { continue }
+        search := Reduction_Search{emitter = e, source = source, remaining = 512}
+        defer delete_string_slice(&search.owners)
+        reduction_item_receivers(&search, &scope, result)
+        for owner in search.owners {
+            for stmt in deferred {
+                field, known := iterator_borrowed_field(e, source, stmt, owner)
+                if !known { continue }
+                defer delete(field)
+                subject := fmt.aprintf("%s.%s", owner, field)
+                if body_assigns_name(body, subject) { delete(subject); continue }
+                append(&lowering.result.diagnostic_candidates, Ownership_IR_Diagnostic_Fact{
+                    kind = .Borrowed_Escape,
+                    certainty = .Conservative,
+                    subject = subject,
+                    span = result.span,
+                })
+            }
         }
     }
 }
@@ -65,117 +71,210 @@ reduction_forwarded_result :: proc(form: CST_Form) -> CST_Form {
 // owns its slots, while each element can still point into the iterator.
 Reduction_Projection :: enum { Result, Elements, First_Result }
 
-reduction_item_receiver :: proc(
-    e: ^Emitter, source: ^Source_Decl, call: CST_Form, bindings: []Binding, body: []CST_Form,
-    projection := Reduction_Projection.Result, depth := 0,
-) -> (CST_Form, bool) {
-    if depth > 24 { return {}, false }
+// Search every returned reference field. A record may contain values
+// from several sources, and several fields can share one backing buffer.
+Reduction_Search :: struct {
+    emitter: ^Emitter,
+    source: ^Source_Decl,
+    owners: [dynamic]string,
+    remaining: int,
+}
+
+// Resolve a name in the frame where it was bound. A nested let can see
+// its parent, while a procedure can cross that boundary only by mapping
+// a formal parameter to the corresponding actual argument.
+Reduction_Scope :: struct {
+    bindings: []Binding,
+    body: []CST_Form,
+    parent: ^Reduction_Scope,
+    params: []Param,
+    args: []CST_Form,
+}
+
+reduction_mutates_binding :: proc(form: CST_Form, name: string) -> bool {
+    if form.kind == .List && len(form.items) >= 2 {
+        switch decl_head_name(form) {
+        case "fn", "quote", "quasiquote": return false
+        case "set!", "mut!", "addr", "inc!", "dec!", "toggle!", "negate!":
+            if result_dependency_name(form.items[1], []string{name}) { return true }
+        }
+    }
+    for item in form.items {
+        if reduction_mutates_binding(item, name) { return true }
+    }
+    return false
+}
+
+reduction_item_receivers :: proc(
+    search: ^Reduction_Search, scope: ^Reduction_Scope, call: CST_Form,
+    projection := Reduction_Projection.Result, fields: []string = nil, depth := 0,
+) {
+    // Bound branching as well as depth in recursive record constructors.
+    if depth > 24 || search.remaining <= 0 { return }
+    search.remaining -= 1
+    e, source := search.emitter, search.source
+    if call.kind == .Symbol || decl_head_name(call) == "__kvist_field" {
+        base, path, _, selected := field_path_place_parts(call)
+        defer delete_string_slice(&path)
+        if selected {
+            // Keep the caller's suffix when a helper returns a subrecord.
+            n := len(path)
+            append(&path, ..fields)
+            reduction_item_receivers(search, scope, base, projection, path[:], depth+1)
+            resize(&path, n)
+            return
+        }
+    }
     if call.kind == .Symbol {
         name := map_name(call.text)
         defer delete(name)
-        if body_may_mutate_name(body, name) { return {}, false }
-        for i := len(bindings)-1; i >= 0; i -= 1 {
+        for stmt in scope.body {
+            if reduction_mutates_binding(stmt, name) { return }
+        }
+        bindings := scope.bindings
+        i := len(bindings)-1
+        for ; i >= 0; i -= 1 {
+            if binding_declares_mapped_name(bindings[i], name) { break }
+        }
+        for later in bindings[i+1:] {
+            if reduction_mutates_binding(later.value, name) { return }
+        }
+        if scope.parent == nil && projection == .Elements && len(fields) == 0 {
+            if ty, known := lookup_local_type(e, name); known && ty == source.params[0].ty {
+                if !binding_names_contain(search.owners[:], name) {
+                    append(&search.owners, strings.clone(name))
+                }
+                // A cleanup can name either this receiver or an
+                // immutable alias earlier in the same scope.
+                if i < 0 || bindings[i].value.kind != .Symbol { return }
+            }
+        }
+        if i >= 0 {
             binding := bindings[i]
-            if !binding_declares_mapped_name(binding, name) { continue }
-            for later in bindings[i+1:] {
-                if form_may_mutate_name(later.value, name) { return {}, false }
-            }
+            prior := scope^
+            prior.bindings = bindings[:i]
             if binding.is_destructure {
-                if len(binding.pattern) != 2 || binding.pattern[0] != name { return {}, false }
-                return reduction_item_receiver(e, source, binding.value, bindings[:i], body, .First_Result, depth+1)
+                if len(binding.pattern) != 2 || binding.pattern[0] != name { return }
+                reduction_item_receivers(search, &prior, binding.value, .First_Result, fields, depth+1)
+                return
             }
-            if projection == .Elements {
-                if ty, known := lookup_local_type(e, name); known && ty == source.params[0].ty {
-                    return call, true
+            reduction_item_receivers(search, &prior, binding.value, projection, fields, depth+1)
+            return
+        }
+        if scope.parent != nil {
+            if scope.params == nil {
+                reduction_item_receivers(search, scope.parent, call, projection, fields, depth+1)
+                return
+            }
+            for param, i in scope.params {
+                if name == param.name {
+                    reduction_item_receivers(search, scope.parent, scope.args[i], projection, fields, depth+1)
+                    return
                 }
             }
-            return reduction_item_receiver(e, source, binding.value, bindings[:i], body, projection, depth+1)
         }
-        // A forwarding procedure can have a polymorphic parameter. Its
-        // actual argument is resolved in the caller's scope below.
-        return call, projection == .Elements
+        return
     }
-    if call.kind != .List || len(call.items) < 2 { return {}, false }
+    if call.kind != .List || len(call.items) < 2 { return }
     head := decl_head_name(call)
     args := call.items[1:]
-    if head == "let" && len(args) == 2 {
+    if head == "let" && len(args) >= 2 {
+        // Nested owner scopes may each install a cleanup. Check the
+        // same returned expression against the visible outer cleanup.
+        for stmt in args[1:len(args)-1] {
+            if decl_head_name(stmt) != "defer" { return }
+        }
         local, _, ok := parse_let_bindings(args[0])
         defer delete(local)
-        if !ok { return {}, false }
-        push_local_type_scope(e)
-        defer pop_local_type_scope(e)
-        for b in local { bind_obvious_binding_types(e, b) }
-        receiver, known := reduction_item_receiver(e, source, args[1], local[:], args[1:], projection, depth+1)
-        if !known { return {}, false }
-        name := map_name(receiver.text)
-        defer delete(name)
-        for b in local { if binding_declares_mapped_name(b, name) { return {}, false } }
-        return reduction_item_receiver(e, source, receiver, bindings, body, .Elements, depth+1)
+        if !ok { return }
+        inner := Reduction_Scope{parent = scope, bindings = local[:], body = args[1:]}
+        reduction_item_receivers(search, &inner, args[len(args)-1], projection, fields, depth+1)
+        return
     }
     if head == "return" && len(args) == 1 {
-        return reduction_item_receiver(e, source, args[0], bindings, body, projection, depth+1)
+        reduction_item_receivers(search, scope, args[0], projection, fields, depth+1)
+        return
     }
     if projection != .First_Result {
+        mapped := map_name(head)
+        defer delete(mapped)
+        if _, record := find_struct_decl(e, mapped); record {
+            for arg, i in args {
+                field, ok := ownership_ir_struct_field_for_call_arg(e, call, i+1)
+                if !ok || type_text_is_plain_value(e, field.ty) { continue }
+                suffix := fields
+                if len(fields) > 0 {
+                    if fields[0] != field.name { continue }
+                    suffix = fields[1:]
+                }
+                reduction_item_receivers(search, scope, arg, projection, suffix, depth+1)
+            }
+            return
+        }
         switch head {
         case "slice", "odin-slice", "__kvist_slice", "string":
-            return reduction_item_receiver(e, source, args[0], bindings, body, projection, depth+1)
+            reduction_item_receivers(search, scope, args[0], projection, fields, depth+1)
+            return
         case "__kvist_index", "odin-get":
-            if len(args) != 2 { return {}, false }
-            return reduction_item_receiver(e, source, args[0], bindings, body, .Elements, depth+1)
+            if len(args) == 2 { reduction_item_receivers(search, scope, args[0], .Elements, fields, depth+1) }
+            return
         case "transduce":
-            if len(args) != 4 || !reduction_callback_borrows(e, args[1], 2, 1, true) ||
-               !transform_passes_borrow(e, args[0]) { return {}, false }
-            return reduction_item_receiver(e, source, args[3], bindings, body, .Elements, depth+1)
+            if len(args) == 4 && reduction_callback_borrows(e, args[1], 2, 1, true) &&
+               transform_passes_borrow(e, args[0]) {
+                reduction_item_receivers(search, scope, args[3], .Elements, fields, depth+1)
+            }
+            return
         case "into":
-            if len(args) != 3 || !transform_passes_borrow(e, args[1]) { return {}, false }
-            return reduction_item_receiver(e, source, args[2], bindings, body, .Elements, depth+1)
+            if len(args) == 3 && transform_passes_borrow(e, args[1]) {
+                reduction_item_receivers(search, scope, args[2], .Elements, fields, depth+1)
+            }
+            return
         }
     }
     if projection == .Elements && len(args) == 1 && result_symbol_maps_to_name(call.items[0], source.name) {
-        return reduction_item_receiver(e, source, args[0], bindings, body, .Elements, depth+1)
+        reduction_item_receivers(search, scope, args[0], .Elements, fields, depth+1)
+        return
     }
     if result_symbol_maps_to_name(call.items[0], source.protocol_operation) {
-        if projection != .Result || len(args) != 3 || !reduction_callback_borrows(e, args[0], 2, 2) { return {}, false }
-        return reduction_item_receiver(e, source, args[2], bindings, body, .Elements, depth+1)
+        if projection == .Result && len(args) == 3 && reduction_callback_borrows(e, args[0], 2, 2) {
+            reduction_item_receivers(search, scope, args[2], .Elements, fields, depth+1)
+        }
+        return
     }
     if index := collection_borrow_input(e, source, call, projection); index > 0 {
-        return reduction_item_receiver(e, source, call.items[index], bindings, body, .Elements, depth+1)
+        reduction_item_receivers(search, scope, call.items[index], .Elements, fields, depth+1)
+        return
     }
-    if projection == .First_Result { return {}, false }
-
-    // Map the actual receiver through positional forwarding calls. An
-    // unused argument of the same type must not obscure the chosen input.
+    if projection == .First_Result { return }
     name, decl, found := resolve_proc_call_decl(e, head)
     defer delete(name)
     if !found || decl == nil || len(decl.body) != 1 || decl.owns_result ||
        len(args) != len(decl.params) || decl.returns.kind != .Single ||
-       !reduction_view_type(decl.returns.single_ty) { return {}, false }
-    receiver: CST_Form
-    {
-        push_local_type_scope(e)
-        defer pop_local_type_scope(e)
-        for p in decl.params { bind_local_type(e, p.name, p.ty) }
-        known: bool
-        receiver, known = reduction_item_receiver(e, source, decl.body[0], nil, nil, projection, depth+1)
-        if !known { return {}, false }
-    }
-    for param, i in decl.params {
-        if result_symbol_maps_to_name(receiver, param.name) {
-            return reduction_item_receiver(e, source, args[i], bindings, body, .Elements, depth+1)
-        }
-    }
-    return {}, false
+       type_text_is_plain_value(e, decl.returns.single_ty) { return }
+    inner := Reduction_Scope{parent = scope, params = decl.params[:], args = args}
+    reduction_item_receivers(search, &inner, decl.body[0], projection, fields, depth+1)
 }
 
 reduction_view_type :: proc(ty: string) -> bool {
     return ty == "string" || type_text_is_slice(ty)
 }
 
+// Fixed arrays are copied by value. Only their descriptors can borrow.
+reduction_contains_views :: proc(ty: string) -> bool {
+    item := ty
+    for type_text_is_fixed_array(item) {
+        inner, valid := collection_element_type(item)
+        if !valid { return false }
+        item = inner
+    }
+    return reduction_view_type(item)
+}
+
 // The item is last for reducers as well as indexed callbacks. Only the
 // first result of a keep callback carries storage. Its flag can freely
 // inspect the input, as can a reducer's early-termination condition.
 reduction_callback_borrows :: proc(
-    e: ^Emitter, callback: CST_Form, arity, outputs: int, reduced := false,
+    e: ^Emitter, callback: CST_Form, arity, outputs: int, reduced := false, flatten := false,
 ) -> bool {
     fn: Proc_Literal
     if callback.kind == .Symbol {
@@ -194,7 +293,20 @@ reduction_callback_borrows :: proc(
         if len(fn.returns.named) != 2 || fn.returns.named[1].ty != "bool" { return false }
         ty = fn.returns.named[0].ty
     }
-    if !reduction_view_type(ty) { return false }
+    if flatten {
+        // A slice of descriptors owns only its slots. Flattening it
+        // copies the descriptors, so their backing is not proven to
+        // depend on the slot allocation. Fixed arrays are values.
+        input := fn.params[0].ty
+        if inner, array := collection_element_type(input); type_text_is_slice(input) &&
+           array && !type_text_is_plain_value(e, inner) && ty == input { return false }
+        item, array := collection_element_type(ty)
+        if !array || type_text_is_dynamic_array(ty) || !reduction_contains_views(item) { return false }
+    } else if !reduction_contains_views(ty) {
+        // A reducer can package its item directly in the accumulator.
+        // The dependency query inspects non-scalar fields individually.
+        if _, record := find_struct_decl(e, ty); !record { return false }
+    }
     query := Result_Dependency_Query{
         states = make(map[Result_Dependency_Key]Result_Dependency_State),
         projected = true,
@@ -225,7 +337,7 @@ transform_passes_borrow :: proc(e: ^Emitter, form: CST_Form) -> bool {
         case .Filter, .Remove, .Take, .Take_While, .Drop, .Drop_While, .Distinct, .Distinct_By:
             // Selecting or skipping items preserves their backing storage.
         case .Mapcat:
-            return false
+            if !reduction_callback_borrows(e, step.callback, 1, 1, flatten = true) { return false }
         }
     }
     return true
@@ -380,6 +492,18 @@ buffer_only_yields_items :: proc(e: ^Emitter, form: CST_Form, name: string, dept
     if head == "return" && len(form.items) == 2 {
         return buffer_only_yields_items(e, form.items[1], name, depth+1)
     }
+    // A record constructor stores each field independently. Accept it
+    // only when every mention of the array selects a value by copy.
+    mapped := map_name(head)
+    defer delete(mapped)
+    if _, record := find_struct_decl(e, mapped); record {
+        for arg, i in form.items[1:] {
+            if !result_dependency_name(arg, []string{name}) { continue }
+            if _, field := ownership_ir_struct_field_for_call_arg(e, form, i+1); !field ||
+               !buffer_only_yields_items(e, arg, name, depth+1) { return false }
+        }
+        return true
+    }
     selected := 0
     for arg, i in form.items[1:] {
         if !result_dependency_name(arg, []string{name}) { continue }
@@ -388,8 +512,6 @@ buffer_only_yields_items :: proc(e: ^Emitter, form: CST_Form, name: string, dept
     }
     if selected == 0 { return false }
     if (head == "__kvist_index" || head == "odin-get") && len(form.items) == 3 { return selected == 1 }
-    mapped := map_name(head)
-    defer delete(mapped)
     switch reduction_collection_operation(e, mapped) {
     case "nth", "first_item": return selected == 1
     case "map", "collect", "filter", "keep", "keep_indexed", "map_indexed", "remove", "find":
