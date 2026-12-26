@@ -584,13 +584,9 @@ core_package_local_macros :: proc(anchor_path: string = ".") -> ([]User_Macro, C
 
     macros: [dynamic]User_Macro
     for file in files {
-        forms, err_forms, ok_forms := read_top_forms(file.source)
-        if !ok_forms {
-            return nil, err_forms, false
-        }
-        defer delete_borrowed_cst_top_form_slice(&forms)
-
-        for top in forms {
+        // read_package_files already parsed the file. Declaration parsing
+        // owns the macro body and strings after the package is released.
+        for top in file.forms {
             if !is_defmacro_form(top.form) {
                 continue
             }

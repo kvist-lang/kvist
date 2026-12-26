@@ -147,43 +147,49 @@ find_call_macro :: proc(macros: []User_Macro, head: CST_Form) -> (User_Macro, bo
     return find_user_macro(macros, head.text)
 }
 
-macroexpand_cst_child_forms_with_macros :: proc(form: CST_Form, macros: []User_Macro) -> (expanded: [dynamic]CST_Form, err: Compile_Error, ok: bool) {
+// List children and top-level forms can expand into zero or more forms.
+// Append directly to the caller's buffer. It owns all appended forms, even
+// on failure, so a nested error only needs one cleanup at the boundary.
+macroexpand_append_forms :: proc(
+    out: ^[dynamic]CST_Form, form: CST_Form, macros: []User_Macro,
+) -> (Compile_Error, bool) {
     if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
         if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
-            forms_out, err_user, ok_user_expand := expand_user_macro_call_to_forms(user_macro, form, macros)
-            if !ok_user_expand {
-                return expanded, err_user, false
+            generated, err_user, ok_expand := expand_user_macro_call_to_forms(user_macro, form, macros)
+            if !ok_expand {
+                return err_user, false
             }
             defer {
-                for i in 0 ..< len(forms_out) {
-                    delete_cst_form(&forms_out[i])
+                for &item in generated {
+                    delete_cst_form(&item)
                 }
-                delete(forms_out)
+                delete(generated)
             }
-            for form_out in forms_out {
-                nested, err_nested, ok_nested := macroexpand_cst_child_forms_with_macros(form_out, macros)
-                if !ok_nested {
-                    delete_cst_form_slice(&expanded)
-                    return expanded, err_nested, false
+            for item in generated {
+                if err, ok := macroexpand_append_forms(out, item, macros); !ok {
+                    return err, false
                 }
-                for nested_form in nested {
-                    append(&expanded, nested_form)
-                }
-                delete(nested)
             }
-            return expanded, Compile_Error{}, true
+            return {}, true
         }
     }
-
-    child, err_child, ok_child := macroexpand_cst_form_with_macros(form, macros)
-    if !ok_child {
-        return expanded, err_child, false
-    }
-    append(&expanded, child)
-    return expanded, Compile_Error{}, true
+    child, err, ok := macroexpand_cst_form_with_macros(form, macros, head_checked = true)
+    if !ok { return err, false }
+    append(out, child)
+    return {}, true
 }
 
-macroexpand_cst_form_with_macros :: proc(form: CST_Form, macros: []User_Macro) -> (expanded: CST_Form, err: Compile_Error, ok: bool) {
+macroexpand_container :: proc(form: CST_Form) -> CST_Form {
+    expanded := CST_Form{kind = form.kind, span = form.span}
+    if form.text != "" { expanded.text = strings.clone(form.text) }
+    if form.source_text != "" { expanded.source_text = strings.clone(form.source_text) }
+    if len(form.items) > 0 {
+        expanded.items = make([dynamic]CST_Form, 0, len(form.items))
+    }
+    return expanded
+}
+
+macroexpand_cst_form_with_macros :: proc(form: CST_Form, macros: []User_Macro, head_checked := false) -> (expanded: CST_Form, err: Compile_Error, ok: bool) {
     #partial switch form.kind {
     case .List:
         if len(form.items) > 0 && form.items[0].kind == .Symbol {
@@ -198,22 +204,18 @@ macroexpand_cst_form_with_macros :: proc(form: CST_Form, macros: []User_Macro) -
             case "defn", "defn-":
                 return macroexpand_defn_form_preserving_types(form, macros)
             }
-            if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
-                expanded, err_user, ok_user_expand := expand_user_macro_call(user_macro, form, macros)
-                if !ok_user_expand {
-                    return CST_Form{}, err_user, false
+            if !head_checked {
+                if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
+                    expanded, err_user, ok_user_expand := expand_user_macro_call(user_macro, form, macros)
+                    if !ok_user_expand {
+                        return CST_Form{}, err_user, false
+                    }
+                    defer delete_cst_form(&expanded)
+                    return macroexpand_cst_form_with_macros(expanded, macros)
                 }
-                defer delete_cst_form(&expanded)
-                return macroexpand_cst_form_with_macros(expanded, macros)
             }
         }
-        expanded = CST_Form{kind = form.kind, span = form.span}
-        if form.text != "" {
-            expanded.text = strings.clone(form.text)
-        }
-        if form.source_text != "" {
-            expanded.source_text = strings.clone(form.source_text)
-        }
+        expanded = macroexpand_container(form)
         i := 0
         for i < len(form.items) {
             item := form.items[i]
@@ -229,26 +231,15 @@ macroexpand_cst_form_with_macros :: proc(form: CST_Form, macros: []User_Macro) -
                 i = next_i
                 continue
             }
-            children, err_child, ok_child := macroexpand_cst_child_forms_with_macros(item, macros)
-            if !ok_child {
+            if err_child, ok_child := macroexpand_append_forms(&expanded.items, item, macros); !ok_child {
                 delete_cst_form(&expanded)
                 return CST_Form{}, err_child, false
             }
-            for child in children {
-                append(&expanded.items, child)
-            }
-            delete(children)
             i += 1
         }
         return expanded, Compile_Error{}, true
     case .Vector, .Brace, .Set:
-        expanded = CST_Form{kind = form.kind, span = form.span}
-        if form.text != "" {
-            expanded.text = strings.clone(form.text)
-        }
-        if form.source_text != "" {
-            expanded.source_text = strings.clone(form.source_text)
-        }
+        expanded = macroexpand_container(form)
         for item in form.items {
             child, err_child, ok_child := macroexpand_cst_form_with_macros(item, macros)
             if !ok_child {
@@ -286,13 +277,7 @@ macroexpand_def_binding_form_preserving_types :: proc(form: CST_Form, macros: []
     if len(form.items) < 3 {
         return clone_cst_form(form), Compile_Error{}, true
     }
-    expanded = CST_Form{kind = form.kind, span = form.span}
-    if form.text != "" {
-        expanded.text = strings.clone(form.text)
-    }
-    if form.source_text != "" {
-        expanded.source_text = strings.clone(form.source_text)
-    }
+    expanded = macroexpand_container(form)
 
     append(&expanded.items, clone_cst_form(form.items[0]))
     append(&expanded.items, clone_cst_form(form.items[1]))
@@ -339,13 +324,7 @@ macroexpand_param_vector_preserving_types :: proc(form: CST_Form, macros: []User
     if form.kind != .Vector {
         return macroexpand_cst_form_with_macros(form, macros)
     }
-    expanded = CST_Form{kind = form.kind, span = form.span}
-    if form.text != "" {
-        expanded.text = strings.clone(form.text)
-    }
-    if form.source_text != "" {
-        expanded.source_text = strings.clone(form.source_text)
-    }
+    expanded = macroexpand_container(form)
 
     i := 0
     for i < len(form.items) {
@@ -391,13 +370,7 @@ macroexpand_param_vector_preserving_types :: proc(form: CST_Form, macros: []User
 }
 
 macroexpand_defn_form_preserving_types :: proc(form: CST_Form, macros: []User_Macro) -> (expanded: CST_Form, err: Compile_Error, ok: bool) {
-    expanded = CST_Form{kind = form.kind, span = form.span}
-    if form.text != "" {
-        expanded.text = strings.clone(form.text)
-    }
-    if form.source_text != "" {
-        expanded.source_text = strings.clone(form.source_text)
-    }
+    expanded = macroexpand_container(form)
 
     params_index := 2
     if params_index+1 < len(form.items) &&
@@ -448,15 +421,10 @@ macroexpand_defn_form_preserving_types :: proc(form: CST_Form, macros: []User_Ma
         if i <= params_index {
             append(&expanded.items, clone_cst_form(item))
         } else {
-            children, err_child, ok_child := macroexpand_cst_child_forms_with_macros(item, macros)
-            if !ok_child {
+            if err_child, ok_child := macroexpand_append_forms(&expanded.items, item, macros); !ok_child {
                 delete_cst_form(&expanded)
                 return CST_Form{}, err_child, false
             }
-            for child in children {
-                append(&expanded.items, child)
-            }
-            delete(children)
         }
         i += 1
     }
@@ -770,43 +738,6 @@ macroexpand_source_with_map :: proc(source: string, anchor_path: string = ".") -
     return result, {}, true
 }
 
-macroexpand_top_level_form_with_macros :: proc(form: CST_Form, macros: []User_Macro) -> (expanded: [dynamic]CST_Form, err: Compile_Error, ok: bool) {
-    if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
-        if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
-            forms_out, err_user, ok_user_expand := expand_user_macro_call_to_forms(user_macro, form, macros)
-            if !ok_user_expand {
-                return expanded, err_user, false
-            }
-            for form_out in forms_out {
-                nested, err_nested, ok_nested := macroexpand_top_level_form_with_macros(form_out, macros)
-                if !ok_nested {
-                    for i in 0 ..< len(forms_out) {
-                        delete_cst_form(&forms_out[i])
-                    }
-                    delete(forms_out)
-                    return expanded, err_nested, false
-                }
-                for nested_form in nested {
-                    append(&expanded, nested_form)
-                }
-                delete(nested)
-            }
-            for i in 0 ..< len(forms_out) {
-                delete_cst_form(&forms_out[i])
-            }
-            delete(forms_out)
-            return expanded, Compile_Error{}, true
-        }
-    }
-
-    rewritten, err_expand, ok_expand := macroexpand_cst_form_with_macros(form, macros)
-    if !ok_expand {
-        return expanded, err_expand, false
-    }
-    append(&expanded, rewritten)
-    return expanded, Compile_Error{}, true
-}
-
 runtime_macro_symbol :: proc(text: string, span: Span) -> CST_Form {
     return CST_Form{kind = .Symbol, text = strings.clone(text), span = span}
 }
@@ -872,12 +803,16 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
         active_macro_lookup_index = previous_lookup
         delete(lookup.positions)
     }
+    reserve(&expanded, len(forms))
+    expanded_forms: [dynamic]CST_Form
+    defer delete(expanded_forms)
     for top in forms {
         if is_defmacro_form(top.form) {
             continue
         }
-        expanded_forms, err_expand, ok_expand := macroexpand_top_level_form_with_macros(top.form, macros[:])
-        if !ok_expand {
+        clear(&expanded_forms)
+        if err_expand, ok_expand := macroexpand_append_forms(&expanded_forms, top.form, macros[:]); !ok_expand {
+            delete_cst_form_slice(&expanded_forms)
             err_expand.source_path = top.source_path
             err_expand.source_file = top.source_file
             return expanded, macros, err_expand, false
@@ -915,7 +850,6 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
             })
             rewritten^ = CST_Form{}
         }
-        delete(expanded_forms)
     }
     return expanded, macros, Compile_Error{}, true
 }
