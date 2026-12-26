@@ -4495,6 +4495,54 @@ delete_discarded_third_party_replaced_string_from_alloc_shape :: proc(t: ^testin
 }
 
 @(test)
+compile_protocol_receiver_temporaries :: proc(t: ^testing.T) {
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        source := `(package main)
+(import "kvist:coll" :as c :refer [filter map reduce])
+(defn positive? [x: int] -> bool (> x 0))
+(defn twice [x: int] -> int (* 2 x))
+(defn total [xs: []int] -> int
+  (->> xs (filter positive?) (map twice) (reduce + 0)))
+(defn eager-count [xs: []int] -> int
+  (return (c.count (c.map twice xs))))`
+        output, err, ok := kvist.compile_source(source)
+        defer kvist.compile_error_delete(&err)
+        defer delete(output)
+        testing.expect_value(t, ok, true)
+        if !ok {
+            testing.expect_value(t, err.message, "")
+            return
+        }
+        for name, i in ([]string{"total :: proc(", "eager_count :: proc("}) {
+            start := strings.index(output, name)
+            testing.expect(t, start >= 0, name)
+            if start < 0 { return }
+            stop := strings.index(output[start:], "\n}")
+            testing.expect(t, stop >= 0, name)
+            if stop < 0 { return }
+            body := output[start:start+stop]
+            testing.expect_value(t, strings.count(body, "defer delete(kvist_thread_"), 2-i)
+        }
+    }
+}
+
+@(test)
+reject_protocol_temporary_outside_receiver_slot :: proc(t: ^testing.T) {
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        source := `(package main)
+(import "kvist:coll" :refer [map])
+(defn twice [x: int] -> int (* 2 x))
+(defn first-value [xs: [dynamic]int] -> int xs[0])
+(defn bad [xs: []int] -> int (first-value (map twice xs)))`
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, ok, false)
+        testing.expect_value(t, strings.contains(err.message, "returns an owned result"), true)
+    }
+}
+
+@(test)
 reject_nested_owned_sequence_result :: proc(t: ^testing.T) {
     source := `(package main)
 (import arr "kvist:arr")
