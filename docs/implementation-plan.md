@@ -44,8 +44,8 @@ The IDs are local to this plan and imply no calendar commitment.
 
 **Two independent design questions matter early.** Can the compiler select
 a callable across package boundaries and retain its ownership facts? Can a
-Kvist library inspect a type without depending on the emitter? Test both
-before choosing protocol syntax or a general compile-time execution engine.
+Kvist library inspect a type without depending on the emitter? M6 records
+the protocol syntax decision. M7 covers compile-time execution.
 M5 can start with hand-written adapters. M7 is not a prerequisite for M5.
 
 ## First changes
@@ -284,7 +284,7 @@ for a direct call or a statically resolved group. No runtime registry,
 protocol lookup, object wrapping or layout change is allowed. Repeat with
 an owned result and an imported Odin type before calling the design general.
 If neither alternative passes, keep explicit overloads and adapters while
-revising specialization. Defer protocol syntax until the experiment passes.
+revising specialization.
 
 ### M6 — Validate generic collections with map
 
@@ -306,8 +306,19 @@ two named receivers and a three-argument callback. The
 [protocol experiment](../experiments/static-extensions/README.md#grouping-operations-into-a-protocol)
 checks completeness and a shared item type for each visible receiver.
 The [small protocols experiment](../experiments/static-extensions/README.md#small-protocols-and-explicit-adoption)
-also supports explicit adoption. Keep both modes behind the same flag
-while comparing the cost of implementing a new collection in Kvist.
+also supports explicit adoption.
+
+**Decision, 26 December 2026.** Each protocol requires explicit adoption.
+An adapter that implements Access supplies `count` and `nth`. To satisfy
+`(Counted $C)` it must also adopt Counted. A generic function that only
+needs `count` can still call it on an unconstrained `$C`.
+
+Keep the [protocol syntax](../experiments/static-extensions/README.md#protocol-syntax)
+from the trial. Use `defprotocol` for declarations, `extend-type` for
+adapters and `reducible-from` to derive a reduction from an iterator.
+Write `(Protocol $C)` to bind the receiver type or `(Protocol $C $T)` to
+bind the item type as well. Keep the implementation behind
+`KVIST_EXPERIMENTAL_EXTENSIONS` during standard library trials.
 
 | Phase | Status and next test |
 |---|---|
@@ -317,7 +328,7 @@ while comparing the cost of implementing a new collection in Kvist.
 | P4 | Inline reducers use `reduced` across package boundaries. The source stops before its next pull and retains the final accumulator. Predicates and mappers can capture locals through nested and forwarded callbacks. Investigate named short-circuiting reducers. |
 | P5 | [Protocol sources](../experiments/static-extensions/README.md#using-a-protocol-source-in-a-transform) feed for, into, arr.into! and transduce directly through an optional defiter. Zero demand opens and closes once without pulling. Compare this interface with a push-only reduction for sources that cannot expose a cursor. |
 | P6 | [Five derived algorithms](../experiments/static-extensions/README.md#five-algorithms-from-reducible) now work in Kvist. The [allocation comparison](implementation-results-2026-12-25.md#derived-collection-algorithms) shows the cost of growth versus reserving for every input. Test a bounded initial capacity before changing either policy. |
-| P7 | The [syntax trial](../experiments/static-extensions/README.md#protocol-syntax-under-review) combines defprotocol, a Kvist extend-type macro, explicit receiver and item types, and reducible-from. Decide whether to keep explicit adoption when distinct protocols share operations. Review the one-constrained-parameter limit before standardizing the syntax. |
+| P7 | Test [sharing a named implementation](../experiments/static-extensions/README.md#overlapping-protocols) across two explicitly adopted protocols in both import orders. Keep diagnostics for conflicting implementations and duplicate adoption. Review the limit of one constrained parameter per procedure. |
 | P8 | Migrate standard library operations incrementally, keeping qualified APIs compatible. |
 
 Keep traversal eager. A short-circuiting consumer must stop the source
@@ -538,11 +549,10 @@ execution) and M8 (clone and closures).
 
 1. **First compiler change.** Use the overload leak as the first end-to-end
    acceptance case. Keep the smaller M1 fixes independent. Compare a
-   protocol adapter and a declaration reader early, before fixing syntax.
+   protocol adapter and a declaration reader early.
 2. **Semantics to settle before releasing fixes.** Confirm the zero-quota
    iterator rule and diagnostic severity for uncertain ownership. Keep
    numeric range policy a separate compatibility decision.
-3. **Decisions to defer until evidence exists.** Test generic forwarding
-   before settling protocol syntax. Choose the compile-time evaluator
-   and closure ABI after the experiments. Review native match syntax
-   before implementation.
+3. **Decisions to defer until evidence exists.** Choose the compile-time
+   evaluator and closure ABI after the experiments. Review native match
+   syntax before implementation.

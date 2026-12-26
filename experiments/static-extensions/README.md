@@ -3,7 +3,7 @@
 25 December 2026 · [M5 extension](../../docs/implementation-plan.md#m5--prove-open-extension-across-package-boundaries)
 and [M6 mapping](../../docs/implementation-plan.md#m6--validate-generic-collections-with-map)
 
-Start with the [proposed protocol syntax](#protocol-syntax-under-review)
+Start with the [protocol syntax](#protocol-syntax)
 and the [rolling window](#an-independent-rolling-window) for the current experiment.
 
 A third package can add a concrete collection to an existing overload.
@@ -24,11 +24,11 @@ Neither the overload package nor the [billing package](billing/billing.kvist)
 imports the adapter. The compiler infers the owned `[dynamic]int` result and
 emits cleanup for it. The same adapter also returns arrays of other types.
 
-## Protocol syntax under review
+## Protocol syntax
 
-This is the current spelling to try with the
-[experimental compiler](#reproduce). It is confined to the
-experiment. Existing examples below also exercise the lower-level forms.
+On 26 December 2026 we chose this syntax and explicit protocol adoption
+for Kvist. These forms still require the [experimental compiler](#reproduce).
+Some examples below also exercise the lower-level forms.
 
 ### Declaring a protocol
 
@@ -94,6 +94,24 @@ Explicit adoption is a separate promise. An adapter that registers
 A parameter constrained to Counted requires adoption of Counted. A plain
 `xs: $C` still permits a generic function to rely on individual operations
 in its body. The experiment allows one constrained parameter per procedure.
+
+### Overlapping protocols
+
+In the [access example](access/ops/ops.kvist), Counted and Access share
+the same declared `count` operation. Replace the Counted and Indexed
+registrations in the [adapter](access/adapter/adapter.kvist) with this
+block to reproduce a limitation of the prototype.
+
+```clojure
+(extend-type domain.Batch
+  ops.Counted (count count-batch)
+  ops.Access  (count count-batch) (nth nth-batch))
+```
+
+The compiler reports `conflicting implementations of count for Batch`.
+The next experiment should check whether both protocols can use the same
+named function while preserving a single target for `(ops.count batch)`.
+Two different functions for that operation and receiver must still conflict.
 
 ### Deriving a reduction from an iterator
 
@@ -1100,6 +1118,6 @@ declaration. Ordinary Odin overloads retain their normal behavior.
 The associated result is currently supported as the entire single return
 type of a named function. Its arguments must be type parameters that
 match an inferred operation. Indexing and filtering take one type
-argument and mapping takes two. The prototype covers the native array and Data result shapes above. Nested
-type applications, arbitrary protocol operations and public syntax are
-still open.
+argument and mapping takes two. The prototype covers the native array
+and Data result shapes above. Nested type applications and arbitrary
+protocol operations are still open.

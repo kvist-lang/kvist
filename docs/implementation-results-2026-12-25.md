@@ -345,7 +345,7 @@ did the live REPL checks in the [verifier](../experiments/static-extensions/veri
 
 ## Protocol syntax trial
 
-The [current experiment](../experiments/static-extensions/README.md#protocol-syntax-under-review)
+The [current experiment](../experiments/static-extensions/README.md#protocol-syntax)
 uses `defprotocol` to declare a protocol and its operations together. The
 loader makes those names visible before resolving imports. The default
 compiler still accepts ordinary procedures named `defprotocol` and
@@ -369,13 +369,13 @@ function signature. A third package derives a reduction using an iterator
 that yields Row. Mapping `.n` over the batch produces `[11, 20]`, including
 when the bridge imports the model under a different alias first.
 
-The open design question is whether implementing a larger group should
-automatically satisfy another protocol with a subset of its operations.
-Today a combined Access registration supplies `count` and `nth`, while
-`(Counted $C)` checks for explicit adoption of Counted. Retaining this
-distinction lets a library make promises beyond the shape of a method.
-Functions that only need the operation can still use an unconstrained
-receiver and call it directly.
+**Follow-up, 26 December 2026.** We chose the syntax above and explicit
+adoption. Access supplies `count` and `nth`, while `(Counted $C)` requires
+the adapter to adopt Counted explicitly. This lets a library make promises
+beyond the shape of a method. Functions that only need the operation can
+still use an unconstrained receiver and call it directly. The prototype
+currently rejects [sharing the same implementation](../experiments/static-extensions/README.md#overlapping-protocols)
+between these two protocols.
 
 All 1,046 compiler tests passed in both configurations, along with the
 23 CLI and 17 LLVM REPL tests. The isolated verifier passed, including
