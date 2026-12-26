@@ -1,0 +1,35 @@
+(package tests)
+(import t "kvist:test")
+(import coll "kvist:coll")
+(import billing "../billing")
+(import adapter "../access/adapter")
+(import algorithms "algorithms")
+(import pricing "pricing")
+
+(t.deftest two-receivers
+  (let [rows (billing.Batch ([]billing.Invoice [(billing.Invoice 7) (billing.Invoice 8)]))
+        amounts ([2]int [3 5])
+        discounted (algorithms.combine-first pricing.cost amounts rows)
+        other (algorithms.at-count (adapter.Feed 1) rows)]
+    (t.is (= 21 (algorithms.combine-first pricing.cost rows amounts)))
+    (t.is (= 10 discounted.serial))
+    (t.is (= 8 other.serial))
+    (t.is (= 6 (algorithms.combine-first pricing.cost amounts amounts)))))
+
+(t.deftest three-receivers
+  (let [rows (billing.Batch ([]billing.Invoice [(billing.Invoice 7) (billing.Invoice 8)]))
+        [bill price] (algorithms.choose-at (adapter.Feed 1) rows ([]int [4 6]))]
+    (t.is (= 8 bill.serial))
+    (t.is (= 6 price))))
+
+(t.deftest binary-literal
+  (let [tax 3
+        prices ([]int [6])
+        items ([2]int [2 5])
+        total (algorithms.combine-first (fn [x: int, y: int] -> int (+ tax (* x y))) prices items)]
+    (t.is (= 15 total))))
+
+(t.deftest managed-return
+  (let [values: Data [7 8]
+        item (algorithms.at-count (adapter.Feed 1) values)]
+    (t.is (= (coll.nth values 1) item))))

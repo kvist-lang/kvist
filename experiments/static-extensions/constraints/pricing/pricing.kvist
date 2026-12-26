@@ -1,0 +1,9 @@
+(package pricing)
+(import domain "../../billing")
+
+(defn invoice-cost [row: domain.Invoice, amount: int] -> int
+  (* row.serial amount))
+(defn invoice-for [amount: int, row: domain.Invoice] -> domain.Invoice
+  (domain.Invoice (+ amount row.serial)))
+(defn add-cost [x: int, y: int] -> int (+ x y))
+(def cost (overload invoice-cost invoice-for add-cost))

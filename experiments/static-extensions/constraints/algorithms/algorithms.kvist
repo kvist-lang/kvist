@@ -1,0 +1,15 @@
+(package algorithms)
+(import coll "kvist:coll")
+
+;; The callback depends on both item types, including when they differ.
+(defn combine-first
+  [$f: (fn [x: X, y: Y] -> $R), xs: (coll.Indexed $C $X), ys: (coll.Indexed $D $Y)] -> R
+  (f (coll.nth xs 0) (coll.nth ys 0)))
+
+(defn at-count
+  [xs: (coll.Counted $C), ys: (coll.Indexed $D $Y)] -> Y
+  (coll.nth ys (coll.count xs)))
+
+(defn choose-at [xs: (coll.Counted $C), ys: (coll.Indexed $D $Y), zs: (coll.Indexed $E $Z)] -> [left: Y, right: Z]
+  (let [i (coll.count xs)]
+    (return (coll.nth ys i) (coll.nth zs i))))
