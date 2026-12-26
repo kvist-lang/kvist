@@ -101,3 +101,49 @@ shared_emitter_indexes_preserve_local_type_shadowing :: proc(t: ^testing.T) {
     testing.expect_value(t, len(parent.local_structs), 1)
     testing.expect_value(t, len(parent.local_unions), 1)
 }
+
+@(test)
+cleanup_site_index_keeps_scope_depth_and_fresh_parameter_contracts :: proc(t: ^testing.T) {
+    old := context.allocator
+    context.allocator = context.temp_allocator
+    defer context.allocator = old
+    forms, err, ok := kvist.read_top_forms(`
+      (let [x 1] (again row) (finish row))
+      (start row)
+      (delete row.items)
+      (let [row (other)] (delete row.items))
+      (let [row (finish row)] (delete row.other))
+      (consume row.items)
+      (println x)`)
+    testing.expect(t, ok, err.message)
+    if !ok { return }
+    decls := make([]kvist.IR_Decl, len(forms))
+    for name, i in ([]string{"start", "again", "finish", "shadow", "init", "forward", "consume"}) {
+        decls[i].kind = .Proc
+        decl := &decls[i].proc_decl
+        decl.name = name
+        append(&decl.params, kvist.Param{name = "row", ty = "Row"})
+        append(&decl.body, forms[i].form)
+    }
+    e := kvist.Emitter{decls = decls}
+    kvist.ensure_emitter_indexes(&e)
+    sites := make(kvist.Parameter_Cleanup_Sites)
+    defer {
+        for _, list in sites { delete(list) }
+        delete(sites)
+    }
+    e.cleanup_sites = &sites
+    for trial in ([]struct{index: int, field: string, depth: int, expected: bool}{
+        {0, "items", 0, true}, {0, "other", 0, false}, {0, "items", 30, false},
+        {3, "items", 0, false}, {4, "items", 0, true}, {4, "other", 0, false},
+        {5, "items", 0, false},
+    }) {
+        decl := &decls[trial.index].proc_decl
+        actual := kvist.procedure_may_clean_parameter_field(decl, 0, trial.field, &e, trial.depth)
+        testing.expect_value(t, actual, trial.expected)
+    }
+    // Reuse the same syntax after a subsequent inference pass has identified
+    // an owning parameter. A cached boolean would hide the new contract.
+    decls[6].proc_decl.params[0].ownership = .Owned
+    testing.expect(t, kvist.procedure_may_clean_parameter_field(&decls[5].proc_decl, 0, "items", &e))
+}

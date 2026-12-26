@@ -808,21 +808,41 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
     defer delete(expanded_forms)
     prefix_start, macro_count := 0, len(macros)
     for top_idx in 0..=len(forms) {
+        recording: ^Import_Scope
         if prefix != nil {
             end := prefix.start + len(prefix.loaded.decls)
             if top_idx == prefix.start {
                 prefix_start = len(expanded)
-                if prefix.reused {
+                if prefix.edit != nil {
+                    append(&expanded, ..prefix.expanded[:prefix.edit_start])
+                    program_gensym_counter^ = prefix.edit.before
+                } else if prefix.reused {
                     append(&expanded, ..prefix.expanded[:])
                     program_gensym_counter^ = prefix.index.gensyms
                 }
             }
-            if prefix.reused && top_idx >= prefix.start && top_idx < end { continue }
+            if prefix.reused && top_idx >= prefix.start && top_idx < end-prefix.changed_forms { continue }
+            if top_idx == end && prefix.edit != nil {
+                // The saved suffix is valid only if all of its generated
+                // names still start at the same point in the sequence.
+                if program_gensym_counter^ != prefix.edit.after || len(macros) != macro_count {
+                    prefix.retry = true
+                    return expanded, macros, {}, false
+                }
+                append(&expanded, ..prefix.expanded[prefix.edit_start+prefix.changed_forms:])
+                program_gensym_counter^ = prefix.index.gensyms
+            }
+            if !prefix.reused && top_idx >= prefix.start && top_idx < end {
+                if i, ok := prefix.recording[forms[top_idx].source_path]; ok {
+                    recording = &prefix.index.scopes[i]
+                    if recording.before < 0 { recording.before = program_gensym_counter^ }
+                }
+            }
             if top_idx == end && !prefix.reused && len(macros) == macro_count &&
-               (generated == nil || len(generated.missing) == 0) &&
-               macro_file_reads != nil && len(macro_file_reads^) == 0 {
-                // Generated macros change the environment of subsequent
-                // forms. File reads must run again and record their inputs.
+               (generated == nil || len(generated.missing) == 0) && macro_file_reads != nil {
+                // Save only reads made before the entry package. Its macros
+                // run again and can choose a different set of files.
+                prefix.index.macro_files = macro_file_reads^[:]
                 prefix.index.gensyms = program_gensym_counter^
                 publish_import_snapshot(prefix, expanded[prefix_start:])
             }
@@ -878,6 +898,7 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
             })
             rewritten^ = CST_Form{}
         }
+        if recording != nil { recording.after = program_gensym_counter^ }
     }
     return expanded, macros, Compile_Error{}, true
 }

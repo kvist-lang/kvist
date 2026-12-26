@@ -354,53 +354,17 @@
 (defmacro remove
   "Eagerly retain sequential items for which `pred` returns false."
   [pred collection]
-  `(remove-impl ~pred ~collection))
-
-(defn- remove-impl
-  [pred: (fn [item: Data] -> bool), collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.remove expects nil, list, vector, or set Data"))
-  (let [out (make [dynamic]Data 0 (core.count collection))]
-    (defer (delete-owned-array! out))
-    (dotimes [index (core.count collection)]
-      (let [item (item-at collection index)]
-        (if (not (pred item))
-          (append-retained! (addr out) item))))
-    (freeze-items! .Vector (addr out))))
+  `(ops.remove ~pred ~collection))
 
 (defmacro keep
   "Eagerly map sequential Data and omit nil callback results."
   [f collection]
-  `(keep-impl ~f ~collection))
-
-(defn- keep-impl
-  [f: (fn [item: Data] -> Data), collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.keep expects nil, list, vector, or set Data"))
-  (let [out (make [dynamic]Data 0 (core.count collection))]
-    (defer (delete-owned-array! out))
-    (dotimes [index (core.count collection)]
-      (let [mapped (f (item-at collection index))]
-        (if (not (nil? mapped))
-          (append-retained! (addr out) mapped))))
-    (freeze-items! .Vector (addr out))))
+  `(ops.keep ~f ~collection))
 
 (defmacro keep-indexed
   "Eagerly indexed-map sequential Data and omit nil callback results."
   [f collection]
-  `(keep-indexed-impl ~f ~collection))
-
-(defn- keep-indexed-impl
-  [f: (fn [index: int, item: Data] -> Data), collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.keep-indexed expects nil, list, vector, or set Data"))
-  (let [out (make [dynamic]Data 0 (core.count collection))]
-    (defer (delete-owned-array! out))
-    (dotimes [index (core.count collection)]
-      (let [mapped (f index (item-at collection index))]
-        (if (not (nil? mapped))
-          (append-retained! (addr out) mapped))))
-    (freeze-items! .Vector (addr out))))
+  `(ops.keep-indexed ~f ~collection))
 
 (defmacro mapcat
   "Eagerly map to sequential Data and flatten one level into a vector."

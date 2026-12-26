@@ -1,6 +1,8 @@
 (package tests)
 
 (import strings "core:strings")
+(import url "core:net")
+(import core "kvist:core")
 (import data "kvist:data")
 (import t "kvist:test")
 
@@ -397,6 +399,24 @@
         (when keep?
           (append (addr values) value))))
     (t.is (= (count values) 2))))
+
+(defn- remember-if! [out: ^[dynamic]string, keep?: bool]
+  (let [first (strings.to-lower "ONE")
+        second (strings.to-lower "TWO")
+        third (strings.to-lower "THREE")]
+    (when keep?
+      (append out first)
+      (discard (core.append out second third)))))
+
+(t.deftest conditional-append-moves-only-stored-values
+  (let [items (make [dynamic]string)]
+    (defer (for [item items] (delete item)) (delete items))
+    (remember-if! (addr items) true)
+    (remember-if! (addr items) false)
+    (t.is (= 3 (count items)))
+    (t.is (= "one" items[0]))
+    (t.is (= "two" items[1]))
+    (t.is (= "three" items[2]))))
 
 (t.deftest conditional-owned-union-multi-result-cleans-only-rejected-values
   (let [values (make [dynamic]Owned-Choice) :defer-with delete-choices]
@@ -1161,3 +1181,54 @@
         (t.is stream.ready)
         (t.is (= stream.items[0] 7))
         (dispose-factory-stream stream)))))
+
+(defn exchanged-row [iterations: int] -> int
+  (let [previous (make []int 1) :defer
+        current (make []int 1) :defer]
+    (set! previous[0] 10)
+    (set! current[0] 20)
+    (let [i 0]
+      (while (< i iterations)
+        (let [tmp previous]
+          (set! previous current)
+          (set! current tmp))
+        (inc! i)))
+    previous[0]))
+
+(t.deftest deferred-slice-exchange
+  (t.is (= 10 (exchanged-row 0)))
+  (t.is (= 20 (exchanged-row 1)))
+  (t.is (= 10 (exchanged-row 2)))
+  (t.is (= 20 (exchanged-row 101))))
+
+(defn- refresh-owned-text! [record: ^Owned-Value, text: string, refresh?: bool]
+  (when (not refresh?) (return))
+  (delete record^.value)
+  (set! record^.value (strings.clone text)))
+
+(defn- forward-refresh! [record: ^Owned-Value, text: string, refresh?: bool]
+  (refresh-owned-text! record text refresh?))
+
+(t.deftest pointer-field-replacement-retains-caller-cleanup
+  (for [refresh? ([]bool [true false])]
+    (let [record (clone-owned "old")]
+      (forward-refresh! (addr record) "new" refresh?)
+      (t.is (= record.value (if refresh? "new" "old")))
+      (refresh-owned-text! (addr record) "final" true)
+      (t.is (= record.value "final")))))
+
+(defn- decoded-text [input: string] -> string
+  (let [[text ok] (url.percent-decode input)]
+    (if ok
+      (return text)
+      (do (delete text) (return (clone-text input))))))
+
+(t.deftest decoded-text-is-owned-on-every-return
+  (let [escaped (decoded-text "a%20b")
+        plain (decoded-text "unescaped")
+        invalid (decoded-text "missing%")
+        empty (decoded-text "")]
+    (t.is (= "a b" escaped))
+    (t.is (= "unescaped" plain))
+    (t.is (= "missing%" invalid))
+    (t.is (= "" empty))))

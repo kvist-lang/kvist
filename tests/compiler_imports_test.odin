@@ -3551,3 +3551,132 @@ empty :: proc() {{}}
         testing.expect(t, visible && len(changed) == 1 && changed[0] == "bool")
     }
 }
+
+@(test)
+imported_odin_field_tags_are_separate_from_types :: proc(t: ^testing.T) {
+    body := "start_text: string `json:\"start,omitempty\" path:\"https://example/}\"`, end_text: string `json:\"end\"`,\r\n" +
+            "x, y: int, /* } */ rows: [dynamic]Row `json:\"rows\"`,\n" +
+            "callback: proc \"c\" (a: int, b: int) -> int, // commas inside a procedure type\n" +
+            "last: bool `json:\"last\"` } Next :: struct { unrelated: i64 }"
+    fields := kvist.odin_struct_fields_from_body("foreign", body)
+    defer kvist.delete_struct_field_slice(&fields)
+    names := [?]string{"start_text", "end_text", "x", "y", "rows", "callback", "last"}
+    types := [?]string{"string", "string", "int", "int", "[dynamic]foreign.Row", "proc \"c\" (a: int, b: int) -> int", "bool"}
+    testing.expect_value(t, len(fields), len(names))
+    if len(fields) != len(names) { return }
+    for field, i in fields {
+        testing.expect_value(t, field.name, names[i])
+        testing.expect_value(t, field.ty, types[i])
+    }
+}
+
+@(test)
+compile_imported_odin_tagged_field_in_conditional :: proc(t: ^testing.T) {
+    dir, dir_err := os.make_directory_temp("", "kvist-odin-tags-*", context.allocator)
+    testing.expect(t, dir_err == nil)
+    if dir_err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    support := fmt.tprintf("%s/calendar", dir)
+    testing.expect(t, os.make_directory_all(support) == nil)
+    odin_source := "package calendar\nChange :: struct { start_text: string `json:\"start\"`, day: int `json:\"day\"` }\n"
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/change.odin", support), odin_source) == nil)
+    main := fmt.tprintf("%s/main.kvist", dir)
+    source := `(package main)
+(import calendar "calendar")
+(import strings "core:strings")
+(defn choose [patch: string, original: calendar.Change] -> string
+  (strings.clone (if (> (count patch) 0) patch original.start-text)))`
+    invalid, _ := strings.replace_all(source, "start-text", "day")
+    defer delete(invalid)
+    for input, i in ([]string{source, invalid}) {
+        valid := i == 0
+        testing.expect(t, os.write_entire_file_from_string(main, input) == nil)
+        output, err, ok := kvist.compile_path(main)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, ok == valid, err.message)
+        if valid {
+            testing.expect(t, strings.contains(output, "original.start_text"))
+        } else {
+            testing.expect_value(t, err.message, "if expression branches have different obvious types: string and int")
+        }
+    }
+}
+
+@(test)
+source_dependency_siblings_keep_links_and_transitive_imports :: proc(t: ^testing.T) {
+    when ODIN_OS == .Windows { return }
+    tmp, err := os.make_directory_temp("", "kvist-sibling-links-*", context.allocator)
+    testing.expect(t, err == nil)
+    if err != nil { return }
+    defer delete(tmp)
+    defer os.remove_all(tmp)
+    dir, path_err := os.get_absolute_path(tmp, context.allocator)
+    testing.expect(t, path_err == nil)
+    if path_err != nil { return }
+    defer delete(dir)
+    for name in ([]string{"src/leaf", "outside"}) {
+        testing.expect(t, os.make_directory_all(fmt.tprintf("%s/%s", dir, name)) == nil)
+    }
+    // The two ordinary siblings import each other. Only the second
+    // names the link, whose own relative import must use src as base.
+    for input in ([]struct {name, text: string}{
+        {"src/main.kvist", "(package main) (import other \"other.kvist\")"},
+        {"src/other.kvist", "(package other) (import a \"main.kvist\") (import b \"alias.kvist\")"},
+        {"outside/lib.kvist", "(package lib) (import d \"leaf\")"},
+        {"src/leaf/data.kvist", "(package data)"},
+        {"src/leaf/raw.odin", "package data"},
+    }) {
+        testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/%s", dir, input.name), input.text) == nil)
+    }
+    alias := fmt.tprintf("%s/src/alias.kvist", dir)
+    testing.expect(t, os.symlink("../outside/lib.kvist", alias) == nil)
+    links: [dynamic]kvist.Source_Dependency_Link
+    defer {
+        for link in links { delete(link.path); delete(link.target) }
+        delete(links)
+    }
+    deps, failure, ok := kvist.source_dependency_paths(fmt.tprintf("%s/src/main.kvist", dir), links = &links)
+    defer kvist.delete_string_slice(&deps)
+    testing.expect(t, ok, failure.message)
+    for name in ([]string{"src/main.kvist", "src/other.kvist", "outside/lib.kvist", "src/leaf/data.kvist", "src/leaf/raw.odin"}) {
+        expected := fmt.tprintf("%s/%s", dir, name)
+        count := 0
+        for dep in deps { if dep == expected { count += 1 } }
+        testing.expectf(t, count == 1, "%s appeared %d times", name, count)
+    }
+    found := false
+    for link in links {
+        if link.path == alias && link.target == fmt.tprintf("%s/outside/lib.kvist", dir) { found = true }
+    }
+    testing.expect(t, found)
+}
+
+@(test)
+sibling_package_hints_are_local_to_one_compilation :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-sibling-hints-*", context.allocator)
+    testing.expect(t, err == nil)
+    if err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    main := fmt.tprintf("%s/main.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(main, `(package main)
+(import x "first.kvist")
+(import y "second.kvist")
+(defn main [] (println (x.value) (y.value)))`) == nil)
+    first := fmt.tprintf("%s/first.kvist", dir)
+    second := fmt.tprintf("%s/second.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(first, "(package first) (defn value [] -> int 313)") == nil)
+    for name, i in ([]string{"second", "renamed"}) {
+        body := fmt.tprintf(";; (package first)\n(package %s) (defn value [] -> int %d)", name, 821+i)
+        testing.expect(t, os.write_entire_file_from_string(second, body) == nil)
+        output, failure, ok := kvist.compile_path(main)
+        defer kvist.compile_error_delete(&failure)
+        testing.expect(t, ok, failure.message)
+        if !ok { return }
+        defer delete(output)
+        testing.expect(t, strings.contains(output, "return 313"))
+        testing.expect(t, strings.contains(output, fmt.tprintf("return %d", 821+i)))
+    }
+}

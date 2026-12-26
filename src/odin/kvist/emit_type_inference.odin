@@ -358,10 +358,16 @@ bind_generic_candidates_from_types :: proc(names, types: ^[dynamic]string, candi
                 }
             }
         }
-        expected_return, ok_expected_return := proc_type_single_return_type(expected)
-        actual_return, ok_actual_return := proc_type_single_return_type(actual)
-        if ok_expected_return && ok_actual_return {
-            return bind_generic_candidates_from_types(names, types, candidates, expected_return, actual_return)
+        expected_returns, valid := proc_type_return_types(expected)
+        defer delete(expected_returns)
+        actual_returns, known := proc_type_return_types(actual)
+        defer delete(actual_returns)
+        if valid && known && len(expected_returns) == len(actual_returns) {
+            for result, i in expected_returns {
+                if !bind_generic_candidates_from_types(names, types, candidates, result, actual_returns[i]) {
+                    return false
+                }
+            }
         }
     }
 
@@ -446,11 +452,8 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
     when EXPERIMENTAL_EXTENSIONS {
         if derived := group.derived_overload; derived != nil {
             if derived.index >= len(args) { return nil, false }
-            concrete, found := find_proc_decl(e, derived.concrete)
-            if !found { return nil, false }
-            if ty, known := obvious_form_type(e, args[derived.index]); known &&
-               callback_type_texts_equivalent(e, concrete.params[derived.index].ty, ty) {
-                return concrete, true
+            if ty, known := obvious_form_type(e, args[derived.index]); known {
+                if concrete := derived_overload_member(e, group, ty); concrete != nil { return concrete, true }
             }
             return find_proc_decl(e, derived.generic)
         }
@@ -485,11 +488,22 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
     return collection_overload_member(e, group, args), false
 }
 
+// A string can carry a borrow, so keep the overload for ownership
+// analysis. Once arguments are emitted we can safely spell the only
+// viable overload without changing how the arguments were passed.
+emitted_array_writer :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc_Decl {
+    if len(args) != 2 { return nil }
+    group, found := find_overload_decl(e, name)
+    if !found || group.operation != nil || group.derived_overload != nil { return nil }
+    if _, local := lookup_local_type(e, name); local { return nil }
+    return native_array_writer(e, group, args, spelling_only = true)
+}
+
 // A pointer to a dynamic array fixes the element type. In the two-member
 // overload (^[dynamic]$T, T) / (^[dynamic]Data, Data), a known native
 // destination excludes the retaining Data implementation. Keep the group
 // for aliases, generic callers and anything requiring an implicit conversion.
-native_array_writer :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form) -> ^Proc_Decl {
+native_array_writer :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form, spelling_only := false) -> ^Proc_Decl {
     if len(args) != 2 || len(group.overload_members) != 2 || len(group.extension_members) != 0 ||
        args[0].kind != .Symbol || args[1].kind != .Symbol { return nil }
     dst_name := map_name(args[0].text)
@@ -503,7 +517,8 @@ native_array_writer :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form) -
     value, local := lookup_local_type(e, value_name)
     // append transfers its input in the generic declaration. Only select
     // it here when copying a value carries no ownership or borrow.
-    if !local || elem != value || !type_text_is_plain_value(e, elem) { return nil }
+    if !local || elem != value { return nil }
+    if !type_text_is_plain_value(e, elem) && !(spelling_only && elem == "string") { return nil }
     generic: ^Proc_Decl
     for name in group.overload_members {
         decl, found := find_proc_decl(e, name)
@@ -662,8 +677,8 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                             if name != item.name { continue }
                             mapping, _ := protocol_item_callback(e, item, types[i], param.ty, actuals[idx], false)
                             if mapping.output != "" {
-                                result, _ := proc_type_single_return_type(param.ty)
-                                if !bind_generic_candidate(&names, &types, remaining[:], result, mapping.output) {
+                                signature := fmt.tprintf("proc(%s) -> %s", mapping.inputs, mapping.output)
+                                if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, signature) {
                                     delete(remaining)
                                     return names, types, false
                                 }
@@ -871,10 +886,10 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
         if ty, ok := indexed_symbol_type(e, form.text, form.span); ok {
             return ty, true
         }
-        if ty, ok := lookup_local_type(e, map_name(form.text)); ok {
+        name := map_name(form.text)
+        if ty, ok := lookup_local_type(e, name); ok {
             return ty, true
         }
-        name := map_name(form.text)
         if ty, known := procedure_symbol_value_type(e, name); known {
             return ty, true
         }
@@ -903,12 +918,9 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
             }
         }
         if name_in_list(e.repl_var_names, name) {
-            for decl in e.decls {
-                if decl.kind == .Var &&
-                   decl.var_decl.name == name &&
-                   decl.var_decl.has_ty {
-                    return decl.var_decl.ty, true
-                }
+            if idx, found := e.decl_indices[name]; found &&
+               e.decls[idx].kind == .Var && e.decls[idx].var_decl.has_ty {
+                return e.decls[idx].var_decl.ty, true
             }
         }
         return "", false

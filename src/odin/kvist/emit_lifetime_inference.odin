@@ -741,6 +741,13 @@ form_is_owned_alloc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_Kind, 
     }
     head_name := map_name(form.items[0].text)
     defer delete(head_name)
+    // core:net builds a new string on success and returns the zero
+    // string after destroying its builder on failure. Only slot zero
+    // belongs to the caller. An explicit allocator has its own lifetime.
+    if kind == .String && len(form.items) == 2 && !form.items[0].local_call &&
+       imported_interop_call_matches(e, head_name, "core:net", "percent_decode") {
+        return true
+    }
     return owned_import_alloc_call_head(e, head_name, kind)
 }
 
@@ -1076,8 +1083,19 @@ track_owned_assignment :: proc(form: CST_Form, owned_names: ^[dynamic]string, ki
 }
 
 form_is_owned_source_proc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_Kind, e: ^Emitter, depth: int) -> bool {
-    if e == nil || depth > 8 || form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
+    if e == nil || form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
         return false
+    }
+    // Deeply nested branches can still use a completed single-result
+    // contract. The depth limit guards recursive inference, not lookup.
+    if depth > 8 {
+        if form.items[0].local_call { return false }
+        name := map_name(form.items[0].text)
+        defer delete(name)
+        decl, found := find_proc_decl(e, name)
+        return found && decl.returns.kind == .Single && len(decl.mapping_requirements) == 0 &&
+               decl.owns_result && !decl.borrows_result &&
+               return_type_matches_owned_alloc_kind(decl.returns.single_ty, kind)
     }
     if _, proc_decl, ok := resolve_call_with_args(e, form.items[0].text, form.items[1:]); ok {
         when EXPERIMENTAL_EXTENSIONS {
@@ -1089,6 +1107,43 @@ form_is_owned_source_proc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_
                proc_decl_infers_owned_alloc_result_depth(e, proc_decl, kind, depth+1)
     }
     return false
+}
+
+// The receiver of a derived operation can be a local introduced by an
+// earlier binding. Replay its type in declaration order in both ownership
+// queries, so an overload is resolved against the callee's scope.
+let_infers_owned_result :: proc(
+    e: ^Emitter, bindings: []Binding, body: []CST_Form, owned_names: []string,
+    kind: Owned_Alloc_Result_Kind, depth: int, all_returns: bool,
+) -> bool {
+    typed := EXPERIMENTAL_EXTENSIONS && e != nil && kind == .Container
+    if typed { push_local_type_scope(e) }
+    defer if typed { pop_local_type_scope(e) }
+    scoped_names: [dynamic]string
+    for name in owned_names {
+        append(&scoped_names, name)
+    }
+    for binding in bindings {
+        append_owned_aggregate_field_names(
+            e,
+            binding,
+            &scoped_names,
+            kind,
+        )
+        if binding.is_destructure &&
+           len(binding.pattern) > 0 &&
+           binding.pattern[0] != "" &&
+           form_infers_owned_alloc_result(binding.value, scoped_names[:], kind, e, depth+1) {
+            append(&scoped_names, binding.pattern[0])
+        } else if !binding.is_destructure &&
+                  binding.name != "" &&
+                  form_infers_owned_alloc_result(binding.value, scoped_names[:], kind, e, depth+1) {
+            append(&scoped_names, binding.name)
+        }
+        if typed { bind_obvious_binding_types(e, binding) }
+    }
+    if all_returns { return body_all_returns_infer_owned_alloc_result(body, scoped_names[:], kind, e, depth+1) }
+    return body_tail_infers_owned_alloc_result(body, scoped_names[:], kind, e, depth+1)
 }
 
 form_infers_owned_alloc_result :: proc(form: CST_Form, owned_names: []string, kind: Owned_Alloc_Result_Kind, e: ^Emitter = nil, depth: int = 0) -> bool {
@@ -1163,29 +1218,7 @@ form_infers_owned_alloc_result :: proc(form: CST_Form, owned_names: []string, ki
             return false
         }
         if kind == .Slice && local_slice_result(e, bindings[:], form.items[2:]) == .Complete { return true }
-        scoped_names: [dynamic]string
-        for name in owned_names {
-            append(&scoped_names, name)
-        }
-        for binding in bindings {
-            append_owned_aggregate_field_names(
-                e,
-                binding,
-                &scoped_names,
-                kind,
-            )
-            if binding.is_destructure &&
-               len(binding.pattern) > 0 &&
-               binding.pattern[0] != "" &&
-               form_infers_owned_alloc_result(binding.value, scoped_names[:], kind, e, depth+1) {
-                append(&scoped_names, binding.pattern[0])
-            } else if !binding.is_destructure &&
-                      binding.name != "" &&
-                      form_infers_owned_alloc_result(binding.value, scoped_names[:], kind, e, depth+1) {
-                append(&scoped_names, binding.name)
-            }
-        }
-        return body_tail_infers_owned_alloc_result(form.items[2:], scoped_names[:], kind, e, depth+1)
+        return let_infers_owned_result(e, bindings[:], form.items[2:], owned_names, kind, depth, false)
     }
     return false
 }
@@ -1369,29 +1402,7 @@ form_all_returns_infer_owned_alloc_result :: proc(form: CST_Form, owned_names: [
                 return true
             }
             if kind == .Slice && local_slice_result(e, bindings[:], form.items[2:]) == .Complete { return true }
-            scoped_names: [dynamic]string
-            for name in owned_names {
-                append(&scoped_names, name)
-            }
-            for binding in bindings {
-                append_owned_aggregate_field_names(
-                    e,
-                    binding,
-                    &scoped_names,
-                    kind,
-                )
-                if binding.is_destructure &&
-                   len(binding.pattern) > 0 &&
-                   binding.pattern[0] != "" &&
-                   form_infers_owned_alloc_result(binding.value, scoped_names[:], kind, e, depth+1) {
-                    append(&scoped_names, binding.pattern[0])
-                } else if !binding.is_destructure &&
-                          binding.name != "" &&
-                          form_infers_owned_alloc_result(binding.value, scoped_names[:], kind, e, depth+1) {
-                    append(&scoped_names, binding.name)
-                }
-            }
-            return body_all_returns_infer_owned_alloc_result(form.items[2:], scoped_names[:], kind, e, depth+1)
+            return let_infers_owned_result(e, bindings[:], form.items[2:], owned_names, kind, depth, true)
         case "type-case":
             if len(form.items) < 5 || len(form.items)%2 == 0 {
                 return true
@@ -1456,6 +1467,12 @@ proc_decl_infers_owned_alloc_result_depth :: proc(e: ^Emitter, proc_decl: ^Proc_
     if !return_spec_matches_owned_alloc_kind(proc_decl.returns, kind) {
         return false
     }
+    bind_signature := EXPERIMENTAL_EXTENSIONS && e != nil && kind == .Container
+    if bind_signature {
+        push_local_type_scope(e)
+        for param in proc_decl.params { bind_local_type(e, extension_type_name(param.name), param.ty, param.ownership) }
+    }
+    defer if bind_signature { pop_local_type_scope(e) }
     owned_names: [dynamic]string
     defer {
         for name in owned_names {
@@ -1503,32 +1520,46 @@ proc_decl_infers_owned_result :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, depth:
 }
 
 // Named Data results are retained or cloned on return and always cleaned
-// per slot. A managed struct can still carry independent native allocations,
-// so require every leaf to be Data or a scalar, including in nested structs.
-result_type_has_only_data_and_scalars :: proc(e: ^Emitter, ty: string, depth := 0) -> (safe, has_data: bool) {
-    if depth > 16 { return false, false }
-    if type_text_is_managed_value(e, ty) { return true, true }
-    if type_text_is_plain_value_scalar(ty) { return true, false }
+// per slot. A nested native string needs a separate provenance proof.
+result_cleanup_shape :: proc(e: ^Emitter, ty: string, depth := 0) -> (safe, has_data, has_text: bool) {
+    if depth > 16 { return false, false, false }
+    if type_text_is_managed_value(e, ty) { return true, true, false }
+    if type_text_is_plain_value_scalar(ty) { return true, false, false }
+    if ty == "string" { return true, false, true }
     decl, found := find_struct_decl(e, strings.trim_space(ty))
-    if !found { return false, false }
+    if !found { return false, false, false }
     for field in decl.fields {
-        if field.owns_string || field.owns_dynamic_array { return false, false }
-        covered, managed := result_type_has_only_data_and_scalars(e, field.ty, depth+1)
-        if !covered { return false, false }
+        if field.owns_string || field.owns_dynamic_array { return false, false, false }
+        covered, managed, text := result_cleanup_shape(e, field.ty, depth+1)
+        if !covered { return false, false, false }
         has_data = has_data || managed
+        has_text = has_text || text
     }
-    return true, has_data
+    return true, has_data, has_text
 }
 
-named_results_have_only_data_cleanup :: proc(e: ^Emitter, returns: Return_Spec) -> bool {
+named_results_have_only_data_cleanup :: proc(e: ^Emitter, decl: ^Proc_Decl) -> bool {
+    returns := decl.returns
     if e == nil || returns.kind != .Named || len(returns.named) < 2 { return false }
     has_data := false
-    for result in returns.named {
-        covered, managed := result_type_has_only_data_and_scalars(e, result.ty)
+    text_slots: [dynamic]int
+    defer delete(text_slots)
+    for result, i in returns.named {
+        covered, managed, text := result_cleanup_shape(e, result.ty)
         if !covered { return false }
         has_data = has_data || managed
+        if text {
+            if result.ownership == .Owned { return false }
+            append(&text_slots, i)
+        }
     }
-    return has_data
+    if !has_data || len(text_slots) == 0 { return has_data }
+    proof := Result_Text_Proof{e = e, seen = make(map[Result_Dependency_Key]bool)}
+    defer delete(proof.seen)
+    for i in text_slots {
+        if !result_text_proc(&proof, {decl = decl, result_index = i}) { return false }
+    }
+    return true
 }
 
 proc_decl_may_return_owned_result :: proc(
@@ -1593,7 +1624,7 @@ proc_decl_may_return_owned_result :: proc(
         )
         delete(scoped_names)
         if may_own {
-            return !named_results_have_only_data_cleanup(e, proc_decl.returns)
+            return !named_results_have_only_data_cleanup(e, proc_decl)
         }
     }
     return false

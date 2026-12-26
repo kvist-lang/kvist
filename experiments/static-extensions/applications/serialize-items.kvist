@@ -1,0 +1,5 @@
+(defn- serialize-items [open: string, items: []Value, close: string] -> string
+  (let [parts (map value-serializable-text items) :defer
+        body (strings.join (slice parts) " ") :defer]
+    (for [part parts] (delete part))
+    (strings.concatenate ([]string [open body close]))))

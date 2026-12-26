@@ -63,6 +63,7 @@ Supported steps are:
 (filter pred)
 (remove pred)
 (keep f)
+(keep-indexed f)
 (take n)
 (take-while pred)
 (drop n)
@@ -86,8 +87,28 @@ where supported:
     orders))
 ```
 
-`keep` callbacks return `[value ok]`. `map-indexed` callbacks receive the
-output index and current item.
+`keep` and `keep-indexed` callbacks return two values, `[value ok]`.
+Only successful results pass to the next step. A temporary Data result
+is released even when the callback returns `false` or a later step stops.
+
+`map-indexed` and `keep-indexed` receive the zero-based index and the
+item. The counter advances for each input reaching that step. Earlier
+filters can skip an input. Rejecting a result still advances the counter.
+
+```clojure
+(defn select-index [i: int, x: int] -> [position: int, ok: bool]
+  (return i (= 0 (% x 2))))
+
+(transduce (comp (drop 1) (keep-indexed select-index) (take 2))
+  + 0 ([]int [0 1 2 3 4 5 6]))
+```
+
+After `drop`, the first item is `1` at index zero. The two even items
+are at indices `1` and `3`, so the sum is `4`. See the
+[tracked tests](../examples/coverage/packages/transform-exit-tests.kvist).
+These transforms work with the default compiler. The experimental
+[two-argument operations](packages.md#selecting-successful-results)
+also support eager collection calls.
 
 ## Early termination
 

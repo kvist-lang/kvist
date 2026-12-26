@@ -268,11 +268,14 @@ form_returns_independent_call_result :: proc(e: ^Emitter, form: CST_Form) -> boo
     }
     contract := procedure_result_ownership_contract(proc_decl, e)
     defer procedure_ownership_contract_delete(&contract)
+    if proc_decl.returns.kind != .Single { return false }
     if contract.result_flow != .Owned {
-        return false
-    }
-    if proc_decl.returns.kind != .Single {
-        return false
+        if proc_decl.returns.single_ty != "string" { return false }
+        // A helper may return a fresh copy on success and a string
+        // literal on failure. Neither branch borrows the deferred input.
+        proof := Result_Text_Proof{e = e, seen = make(map[Result_Dependency_Key]bool), allow_copies = true}
+        defer delete(proof.seen)
+        return result_text_proc(&proof, {decl = proc_decl})
     }
     return strings.trim_space(proc_decl.returns.single_ty) == "string" ||
            type_text_has_managed_lifecycle(e, proc_decl.returns.single_ty)
@@ -530,7 +533,82 @@ form_value_carries_deferred_binding_names :: proc(e: ^Emitter, form: CST_Form, n
     return false
 }
 
-form_deferred_transfer_span_names :: proc(e: ^Emitter, form: CST_Form, names: []string) -> (Span, bool) {
+// A deferred delete observes its variable at scope exit. An exchange of
+// two owned slices in the same let preserves both cleanup duties. Two
+// direct aliases of separate owners can also trade views with each other,
+// but exchanging an owner with an alias would invalidate that guarantee.
+deferred_slice_owner :: proc(e: ^Emitter, scope: []Binding, name: string) -> (owner, ty: string) {
+    target := name
+    alias: string
+    defer delete(alias)
+    for i := len(scope)-1; i >= 0; i -= 1 {
+        binding := scope[i]
+        if binding.name != target { continue }
+        value := binding.value
+        if !binding.deferred_delete {
+            if target != name || binding.is_typed || binding.defer_with_cleanup || value.kind != .Symbol { return }
+            alias = map_name(value.text)
+            if alias == name { return }
+            target = alias
+            continue
+        }
+        if binding.is_destructure || value.kind != .List || len(value.items) < 2 { return }
+        slice := ""
+        if is_symbol(value.items[0], "make") && len(value.items) == 3 && value.items[1].kind == .Symbol {
+            slice = value.items[1].text
+        } else {
+            // For two borrowed aliases the owners themselves never move.
+            // Require the declared native slice type of their initializers.
+            if target == name { return }
+            _, decl, known := resolve_proc_call_decl(e, decl_head_name(value))
+            if !known || decl == nil || decl.returns.kind != .Single { return }
+            slice = decl.returns.single_ty
+        }
+        if !type_text_is_slice(slice) || !type_text_is_plain_value_scalar(slice[2:]) ||
+           (binding.is_typed && binding.ty != slice) { return }
+        return binding.name, slice
+    }
+    return
+}
+
+// The temporary must have exactly one use and there can be no exit,
+// call or intervening statement between the two assignments.
+deferred_slice_exchange :: proc(
+    e: ^Emitter, form: CST_Form, bindings, scope: []Binding, tracked := "",
+) -> bool {
+    if len(scope) < 2 || len(form.items) != 4 || len(form.items[1].items) != 2 ||
+       len(bindings) != 1 || bindings[0].is_destructure || bindings[0].name == "" { return false }
+    temporary := bindings[0].name
+    left, first := set_bang_assigned_name(form.items[2])
+    defer delete(left)
+    right, second := set_bang_assigned_name(form.items[3])
+    defer delete(right)
+    if !first || !second || left == right || left == temporary || right == temporary ||
+       !result_symbol_maps_to_name(bindings[0].value, left) ||
+       !result_symbol_maps_to_name(form.items[2].items[2], right) ||
+       !result_symbol_maps_to_name(form.items[3].items[2], temporary) { return false }
+    a, x := deferred_slice_owner(e, scope, left)
+    b, y := deferred_slice_owner(e, scope, right)
+    return a != "" && b != "" && a != b && x == y && (tracked == "" || a == tracked || b == tracked) &&
+           (a == left) == (b == right)
+}
+
+// Reuse a proof across a nested let only when none of the original
+// binding names are hidden. This includes destructuring and alias names.
+visible_deferred_slice_scope :: proc(outer, bindings: []Binding) -> []Binding {
+    if len(outer) < 2 { return nil }
+    shadows: [dynamic]string
+    defer delete(shadows)
+    for binding in bindings { binding_declared_names_append(binding, &shadows) }
+    for binding in outer {
+        if binding_names_contain(shadows[:], binding.name) { return nil }
+    }
+    return outer
+}
+
+form_deferred_transfer_span_names :: proc(
+    e: ^Emitter, form: CST_Form, names: []string, scope: []Binding = nil,
+) -> (Span, bool) {
     if !form_mentions_any_binding_name(form, names) {
         return {}, false
     }
@@ -586,6 +664,8 @@ form_deferred_transfer_span_names :: proc(e: ^Emitter, form: CST_Form, names: []
             return {}, false
         }
         defer delete(bindings)
+        if deferred_slice_exchange(e, form, bindings[:], scope, names[0]) { return {}, false }
+        inner := visible_deferred_slice_scope(scope, bindings[:])
         scoped_names := make([dynamic]string, len(names))
         defer delete(scoped_names)
         copy(scoped_names[:], names)
@@ -602,20 +682,25 @@ form_deferred_transfer_span_names :: proc(e: ^Emitter, form: CST_Form, names: []
             }
         }
         for item in form.items[2:] {
-            if span, ok := form_deferred_transfer_span_names(e, item, scoped_names[:]); ok {
+            if span, ok := form_deferred_transfer_span_names(e, item, scoped_names[:], inner); ok {
                 return span, true
             }
         }
         return {}, false
     }
 
+    // Only propagate the proof through non-binding control forms.
+    inner: []Binding
+    switch head {
+    case "do", "block", "if", "when", "while": inner = scope
+    }
     for item, item_index in form.items[1:] {
         consumes_arg := (form_is_native_append(e, form) && item_index+1 >= 2) ||
                         call_arg_targets_owned_param(e, form, item_index+1)
         if consumes_arg && form_value_carries_deferred_binding_names(e, item, names) {
             return item.span, true
         }
-        if span, ok := form_deferred_transfer_span_names(e, item, names); ok {
+        if span, ok := form_deferred_transfer_span_names(e, item, names, inner); ok {
             return span, true
         }
     }
@@ -652,7 +737,7 @@ let_defer_transfer_error :: proc(e: ^Emitter, bindings: []Binding, body: []CST_F
         }
         if !conflict {
             for item in body {
-                if span, ok := form_deferred_transfer_span_names(e, item, names[:]); ok {
+                if span, ok := form_deferred_transfer_span_names(e, item, names[:], bindings); ok {
                     conflict_span = span
                     conflict = true
                     break
@@ -1028,7 +1113,7 @@ let_defer_return_error :: proc(
        form_is_repl_snapshot_call(body[len(body)-1]) {
         return {}, false
     }
-    for binding in bindings {
+    for binding, binding_index in bindings {
         if !binding.deferred_delete && !binding.defer_with_cleanup {
             continue
         }
@@ -1051,6 +1136,9 @@ let_defer_return_error :: proc(
             }
         }
         if err_span, ok := body_escape_deferred_binding_span_names(e, body, names[:], returns); ok {
+            when EXPERIMENTAL_EXTENSIONS {
+                if deferred_buffer_only_yields_items(e, bindings, binding_index, body) { continue }
+            }
             marker := ":defer"
             if binding.defer_with_cleanup {
                 marker = ":defer-with"

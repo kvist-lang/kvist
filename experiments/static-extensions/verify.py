@@ -10,7 +10,7 @@ import tempfile
 import time
 
 from verify_dispatch import test_dispatch
-from verify_native import compile_graph, test_generated_calls, test_native_edits
+from verify_native import compile_graph, test_application_edits, test_generated_calls, test_native_edits
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -648,7 +648,9 @@ def test_access(compiler, work, app):
     invalid = work / "invalid-access.odin"
 
     def check():
-        run(compiler, "test", main, "--track-memory", "--ownership-audit", "--generated", generated)
+        result = run(compiler, "test", main, "--track-memory", "--ownership-audit", "--generated", generated)
+        assert "ownership of result from positions" not in result.stderr, result.stderr
+        return result
 
     def reject(message, origin):
         result = run(compiler, "test", main, "--generated", invalid, failure=message)
@@ -676,6 +678,18 @@ def test_access(compiler, work, app):
             assert loop.count(token) == 1, loop
         assert "reduce_stream" not in loop
         assert "pred(kvist_capture_1, kvist_capture_2, x)" in output
+        # Concrete receiver information proves positions above, but cannot
+        # make a conditional return of the caller's buffer uniformly owned.
+        main.write_text(source + """
+(defn mixed [xs: $C, ys: [dynamic]i64, reuse: bool] -> [dynamic]i64
+  (if reuse ys (keep-indexed select-position xs)))
+(t.deftest mixed-ownership
+  (let [source ([dynamic]i64 [1]) :defer
+        items (mixed ([]int [1 2 3]) source false) :defer]
+    (t.is (= 1 (count items)))))
+""")
+        audit = check().stderr
+        assert "warning[KVO008/" in audit and "ownership of result from mixed" in audit, audit
         main.write_text(reverse_imports(source))
         check()
         main.write_text(source)
@@ -923,8 +937,8 @@ def test_import_snapshots(compiler, work):
     compile_revision(caller, 8, False)
     compile_revision(caller.replace("fresh 1", "fresh 2"), 9, True)
 
-    # A read while expanding the library is not replayable. The file
-    # must be read again even when only the application body changes.
+    # A library expansion can be reused after an entry edit only while
+    # every file read by its macros still has the original contents.
     source.write_text("""(package support)
 (defmacro text []
   (let [value (read-file "message")]
@@ -937,8 +951,10 @@ def test_import_snapshots(compiler, work):
 """
     (trial / "message").write_text("first")
     compile_revision(reader, "first 1", False)
+    compile_revision(reader.replace(") 1", ") 2"), "first 2", True)
     (trial / "message").write_text("other")
-    compile_revision(reader.replace(") 1", ") 2"), "other 2", False)
+    compile_revision(reader.replace(") 1", ") 3"), "other 3", False)
+    compile_revision(reader.replace(") 1", ") 4"), "other 4", True)
 
     # An assembled name did not participate in the initial resolution.
     # A weak referral must never escape as a call to a nonexistent k__map.
@@ -1029,7 +1045,7 @@ def test_implicit_core(compiler, work, app):
     total(165, "hit")
     check_context(6, "hit")
 
-    for name in ("map", "filter", "reduce", "nth"):
+    for name in ("map", "filter", "remove", "keep", "keep-indexed", "not-any?", "not-every?", "reduce", "nth"):
         assert "kvist:coll" in run(compiler, "doc", main, name).stdout
         assert "/coll/" in run(compiler, "xref", main, name).stdout
     assert "kvist:coll" in run(compiler, "doc", trial / "qualified/main.kvist", "k.map").stdout
@@ -1122,6 +1138,37 @@ def test_derived(compiler, work, app):
     try:
         main.write_text(program)
         run(compiler, "test", main, "--track-memory", "--ownership-audit")
+        # Both declaration orders must pick the same receiver. A variable
+        # length is less specific than an exact length, more than a protocol.
+        shapes = """(package tests)
+(import t "kvist:test")
+(import coll "kvist:coll")
+(defn generic [xs: (coll.Reducible $C $T)] -> int 0)
+(defn fixed [xs: [$N]int] -> int 1)
+(defn pair [xs: [2]int] -> int 2)
+(defn view [xs: []int] -> int 3)
+(def shape (overload generic fixed pair view))
+(def backwards (overload view pair fixed generic))
+(t.deftest choose
+  (let [a ([2]int [1 2])
+        b ([3]int [1 2 3])
+        c ([]int [1 2])
+        d ([]string ["a"])]
+    (t.is (= 2 (shape a)))
+    (t.is (= 2 (backwards a)))
+    (t.is (= 1 (shape b)))
+    (t.is (= 1 (backwards b)))
+    (t.is (= 3 (shape c)))
+    (t.is (= 0 (shape d)))))
+"""
+        main.write_text(shapes)
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+        for receiver in ("[$M]int", "[]int"):
+            duplicate = f"(defn other [xs: {receiver}] -> int 4)\n"
+            main.write_text(shapes.replace("(def shape", duplicate + "(def shape")
+                            .replace("generic fixed pair view", "generic fixed pair view other"))
+            run(compiler, "test", main, failure="duplicate receiver")
+        main.write_text(program)
         # A raw method registration does not adopt the explicit protocol.
         adapter.write_text(registration.replace(
             "(experimental-extend-protocol ops.Reducible Interval [reduce-step reduce-interval])",
@@ -1605,6 +1652,7 @@ def verify(work):
     ops = Path("examples/coverage/packages/overloadops")
     shutil.copytree(ROOT / ops, work / ops)
     test_import_snapshots(compiler, work)
+    test_application_edits(compiler, work, app, run)
     test_generated_calls(compiler, work, run)
     test_native_edits(compiler, work, run)
     test_dispatch(compiler, work, app, run)
@@ -1659,4 +1707,4 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run without -O so verification assertions are enabled")
     with tempfile.TemporaryDirectory(prefix="kvist-ext-") as tmp:
-        verify(Path(tmp))
+        verify(Path(tmp).resolve())

@@ -178,3 +178,135 @@ temporary_managed_arrays_reject_escaping_views :: proc(t: ^testing.T) {
         }
     }
 }
+
+expect_result_uncertainty :: proc(t: ^testing.T, source, call: string, uncertain: bool) {
+    result, err, ok := kvist.compile_source_with_map(source)
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, ok, "%s\n%s", err.message, source)
+        return
+    }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    found := false
+    prefix := strings.concatenate([]string{"ownership of result from ", call})
+    defer delete(prefix)
+    for warning in result.warnings {
+        if strings.has_prefix(warning.message, prefix) && strings.contains(warning.message, " differs") {
+            found = true
+        }
+    }
+    testing.expectf(t, found == uncertain, "uncertainty for %s was %v\n%s", call, found, source)
+}
+
+@(test)
+named_data_results_distinguish_literal_and_allocated_text :: proc(t: ^testing.T) {
+    prefix :: `(package main)
+(defn fresh [] -> Data {:ok true})
+(defn forward [msg: string] -> [doc: Data, label: string]
+  (return (fresh) msg))
+(defn choose [flag: bool, input: string] -> [doc: Data, label: string]
+  (when (= input "stop") (return 'nil "stop"))
+  `
+    suffix :: `)
+(defn use [flag: bool, input: string] -> int
+  (let [[doc label] (choose flag input)] (count label)))`
+    for c in ([]struct{expr: string, uncertain: bool}{
+        {`(if flag (return (fresh) "") (forward "done"))`, false},
+        {`(return (fresh) "")`, false},
+        {`(return (fresh) (str input "!"))`, true},
+        {`(when flag (return 'nil (str input "!"))) (return (fresh) "")`, true},
+        {`(when flag (return (forward "first"))) (if flag (return (fresh) "") (forward input))`, true},
+        {`(let [s (str input "!")] (return (fresh) s))`, true},
+        {`(if flag (return (fresh) "") (forward input))`, true},
+    }) {
+        source := strings.join([]string{prefix, c.expr, suffix}, "")
+        defer delete(source)
+        expect_result_uncertainty(t, source, "choose", c.uncertain)
+    }
+}
+
+@(test)
+named_data_results_check_managed_text_backing :: proc(t: ^testing.T) {
+    prefix :: `(package main)
+(import d "kvist:data")
+(defstruct Report [text: string, storage: Data])
+(defn change [p: ^Report] (set! p.text "changed"))
+(defn make-report [s: string] -> Report
+  (let [owner: Data [s]]
+    (Report :text (d.string (d.nth owner 0)) :storage owner)))
+(defn fresh [] -> Data {:ok true})
+(defn choose [flag: bool, input: string] -> [doc: Data, report: Report]
+  (when flag (return 'nil (Report)))
+  (let [a (make-report input)
+        b (make-report "other")]
+    `
+    suffix :: `))
+(defn use [flag: bool, input: string] -> int
+  (let [[doc report] (choose flag input)] (count report.text)))`
+    for c in ([]struct{expr: string, uncertain: bool}{
+        {`(return (fresh) a)`, false},
+        {`(return (fresh) (Report a.text a.storage))`, false},
+        {`(return (fresh) (Report a.text b.storage))`, true},
+        {`(return (fresh) (Report :text a.text))`, true},
+        {`(set! a.storage b.storage) (return (fresh) a)`, true},
+        {`(change (addr a)) (return (fresh) a)`, true},
+        {`(change &a) (return (fresh) a)`, true},
+        {`(set! a.text (str input "!")) (return (fresh) a)`, true},
+        {`(return (fresh) (Report (str input "!") b.storage))`, true},
+    }) {
+        source := strings.join([]string{prefix, c.expr, suffix}, "")
+        defer delete(source)
+        expect_result_uncertainty(t, source, "choose", c.uncertain)
+    }
+}
+
+@(test)
+edn_result_views_retain_both_locations_across_recursive_calls :: proc(t: ^testing.T) {
+    source := `(package main)
+(import edn "kvist:edn")
+(defn inspect [path: string] -> int
+  (let [[value diagnostic valid] (edn.try-read-file path)]
+    (if valid 0 (+ (count diagnostic.form) (count diagnostic.related.excerpt)))))`
+    expect_result_uncertainty(t, source, "edn.", false)
+}
+
+@(test)
+clone_or_literal_result_is_independent_of_deferred_input :: proc(t: ^testing.T) {
+    prefix :: `(package main)
+(import text "core:strings")
+(defn duplicate [input: string] -> string
+  (let [[copy err] (text.clone input)]
+    `
+    suffix :: `))
+(defn forward [input: string] -> string (duplicate input))
+(defn render [value: string] -> string
+  (let [buffer (str value "!") :defer]
+    (forward buffer)))`
+    for c in ([]struct{expr: string, accepted: bool}{
+        {`(if (!= err nil) "" copy)`, true},
+        {`(when (!= err nil) (return "")) copy`, true},
+        {`(if (!= err nil) input copy)`, false},
+        {`(when (!= err nil) (return input)) copy`, false},
+        {`(if (!= err nil) "" (slice input 0))`, false},
+        {`(let [result copy] (set! result input) result)`, false},
+    }) {
+        source := strings.concatenate({prefix, c.expr, suffix})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, ok == c.accepted, "%s - %s", c.expr, err.message)
+        if !c.accepted {
+            testing.expect(t, strings.contains(err.message, "returned value depends on"), err.message)
+        }
+    }
+    // Input independence does not make the allocation static. A named
+    // result alongside managed data still requires the cleanup diagnostic.
+    expect_result_uncertainty(t, prefix + `(if (!= err nil) "" copy)))
+(defn describe [input: string] -> [doc: Data, label: string]
+  (if (= input "") (return 'nil "") (return [input] (duplicate input))))
+(defn use [input: string] -> int
+  (let [[doc label] (describe input)] (count label)))`, "describe", true)
+}

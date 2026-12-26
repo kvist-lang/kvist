@@ -1,0 +1,8 @@
+(package main)
+(import fmt "core:fmt")
+
+;; A deterministic command whose output includes a blank line, CRLF,
+;; non-ASCII text, and a final record without a newline.
+(defn main []
+  (fmt.eprintln "FAIL diagnostics")
+  (fmt.print "OK\r\n\nFAIL ø <&>\r\nFAIL late"))

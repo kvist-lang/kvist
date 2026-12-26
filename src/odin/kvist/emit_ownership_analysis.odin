@@ -125,12 +125,12 @@ form_head_symbol_text :: proc(form: CST_Form) -> (string, bool) {
 }
 
 cleanup_call_head :: proc(head: string) -> bool {
-    normalized := map_name(head)
-    defer delete(normalized)
-    return strings.contains(normalized, "destroy") ||
-           strings.contains(normalized, "free") ||
-           strings.contains(normalized, "close") ||
-           strings.contains(normalized, "release")
+    // Name normalization changes punctuation only. None of its expansions
+    // can introduce any of these four words.
+    return strings.contains(head, "destroy") ||
+           strings.contains(head, "free") ||
+           strings.contains(head, "close") ||
+           strings.contains(head, "release")
 }
 
 cleanup_arg_names_value :: proc(form: CST_Form, name: string) -> bool {
@@ -174,6 +174,11 @@ Parameter_Field_Cleanup_Key :: struct {
     depth: int,
 }
 
+Parameter_Field_Cleanup_Query :: struct {
+    definite: map[Parameter_Field_Cleanup_Key]bool,
+    visited: map[Parameter_Field_Cleanup_Key]int,
+}
+
 // Follow a forwarded aggregate argument using the callee's field contract.
 // Keep the recursion depth across procedure boundaries, including cycles.
 call_cleans_parameter_field :: proc(
@@ -182,7 +187,7 @@ call_cleans_parameter_field :: proc(
     parameter_name, field_name: string,
     definite: bool,
     depth: int,
-    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
+    cache: ^Parameter_Field_Cleanup_Query = nil,
 ) -> bool {
     if e == nil || depth > 32 || form.kind != .List ||
        len(form.items) == 0 || form.items[0].kind != .Symbol {
@@ -226,66 +231,239 @@ call_cleans_parameter_field :: proc(
     return false
 }
 
-form_may_clean_parameter_field :: proc(
+// A parameter can be forwarded through many procedures, even recursively.
+// Index only syntax. Resolution, lexical lookup, dependency recording and
+// the current parameter contracts still run at each point of use.
+Parameter_Cleanup_Site :: struct {
     form: CST_Form,
-    parameter_name, field_name: string,
-    depth: int = 0,
-    e: ^Emitter = nil,
-    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
+    depth: int,
+    next_assignment: ^CST_Form,
+}
+
+Parameter_Cleanup_Key :: struct {
+    decl: ^Proc_Decl,
+    parameter_index: int,
+}
+
+Parameter_Cleanup_Sites :: map[Parameter_Cleanup_Key][dynamic]Parameter_Cleanup_Site
+
+// Only consecutive statements in one block can form a replacement. Never
+// pair a delete in one branch or call argument with an adjacent expression.
+collect_parameter_cleanup_body :: proc(
+    sites: ^[dynamic]Parameter_Cleanup_Site, body: []CST_Form, name: string, depth: int,
+) {
+    for form, i in body {
+        next_assignment: ^CST_Form
+        if i+1 < len(body) && body[i+1].kind == .List && len(body[i+1].items) == 3 &&
+           is_symbol(body[i+1].items[0], "set!") {
+            next_assignment = &body[i+1]
+        }
+        collect_parameter_cleanup_sites(sites, form, name, depth, next_assignment)
+    }
+}
+
+collect_parameter_cleanup_sites :: proc(
+    sites: ^[dynamic]Parameter_Cleanup_Site, form: CST_Form, name: string, depth: int,
+    next_assignment: ^CST_Form = nil,
+) {
+    head, ok := form_head_symbol_text(form)
+    if !ok || depth > 32 || head == "fn" || head == "quote" || head == "quasiquote" { return }
+    for item in form.items[1:] {
+        arg := item
+        for arg.kind == .List && len(arg.items) >= 2 &&
+            (is_symbol(arg.items[0], "addr") || is_symbol(arg.items[0], "deref") ||
+             is_symbol(arg.items[0], "__kvist_field")) {
+            arg = arg.items[1]
+        }
+        if arg.kind != .Symbol { continue }
+        root := arg.text
+        if dot := strings.index_byte(root, '.'); dot > 0 { root = root[:dot] }
+        root = strings.trim_suffix(root, "^")
+        mapped := map_name(root)
+        defer delete(mapped)
+        if mapped == name {
+            append(sites, Parameter_Cleanup_Site{form, depth, next_assignment})
+            break
+        }
+    }
+    start := 1
+    if head == "let" && len(form.items) >= 3 {
+        bindings, _, valid := parse_let_bindings(form.items[1])
+        defer delete(bindings)
+        if !valid { return }
+        for binding in bindings {
+            collect_parameter_cleanup_sites(sites, binding.value, name, depth+1)
+            if binding_declares_mapped_name(binding, name) { return }
+        }
+        start = 2
+    }
+    if start == 2 || head == "do" || head == "block" {
+        collect_parameter_cleanup_body(sites, form.items[start:], name, depth+1)
+        return
+    }
+    for item in form.items[start:] {
+        collect_parameter_cleanup_sites(sites, item, name, depth+1)
+    }
+}
+
+parameter_cleanup_sites :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int) -> []Parameter_Cleanup_Site {
+    key := Parameter_Cleanup_Key{decl, index}
+    // Only cache canonical declarations. A specialization may live on the
+    // stack, and its address can be reused by the very next query.
+    cache: ^Parameter_Cleanup_Sites
+    if e != nil && e.cleanup_sites != nil {
+        if i, known := e.proc_indices[decl.name]; known && &e.decls[i].proc_decl == decl {
+            cache = e.cleanup_sites
+            if sites, found := cache^[key]; found { return sites[:] }
+        }
+    }
+    sites: [dynamic]Parameter_Cleanup_Site
+    if cache != nil { sites.allocator = runtime.heap_allocator() }
+    collect_parameter_cleanup_body(&sites, decl.body[:], decl.params[index].name, 1)
+    if cache != nil { cache^[key] = sites }
+    return sites[:]
+}
+
+// A direct clone, or a one-expression wrapper around it, guarantees an
+// independent allocation. A borrowed value or arbitrary factory does not.
+direct_string_clone :: proc(e: ^Emitter, form: CST_Form) -> bool {
+    head, ok := form_head_symbol_text(form)
+    if !ok || len(form.items) != 2 || form.items[0].local_call { return false }
+    name := map_name(head)
+    defer delete(name)
+    return imported_interop_call_matches(e, name, "core:strings", "clone")
+}
+
+parameter_field_clone :: proc(e: ^Emitter, form: CST_Form) -> bool {
+    if direct_string_clone(e, form) { return true }
+    head, ok := form_head_symbol_text(form)
+    if !ok || len(form.items) != 2 || form.items[0].local_call { return false }
+    name := map_name(head)
+    defer delete(name)
+    called, known := find_proc_decl(e, name)
+    return known && len(called.params) == 1 && called.params[0].ty == "string" &&
+           called.returns.kind == .Single && called.returns.single_ty == "string" &&
+           len(called.body) == 1 && direct_string_clone(e, called.body[0]) &&
+           result_symbol_maps_to_name(called.body[0].items[1], called.params[0].name)
+}
+
+parameter_field_clone_source :: proc(e: ^Emitter, value: CST_Form, name, field: string) -> bool {
+    if value.kind == .String { return true }
+    if value.kind == .Symbol { return !cleanup_arg_names_direct_field(value, name, field) }
+    // Formatting may refer to other fields but must not invoke arbitrary
+    // code, exit early, or read the field that was just deleted.
+    head, ok := form_head_symbol_text(value)
+    if !ok || value.items[0].local_call || !imported_interop_call_matches(e, head, "core:fmt", "tprintf") { return false }
+    for item in value.items[1:] {
+        if item.kind != .String && (item.kind != .Symbol || cleanup_arg_names_direct_field(item, name, field)) { return false }
+    }
+    return true
+}
+
+// A binding, capture or store of the pointer can hide writes through a new
+// name. Only a direct argument to a visible procedure can be followed.
+parameter_text_storage_visible :: proc(
+    e: ^Emitter, forms: []CST_Form, name, field: string, depth := 0,
 ) -> bool {
-    if depth > 32 || form.kind != .List || len(form.items) == 0 ||
-       form.items[0].kind != .Symbol {
-        return false
+    if depth > 32 { return false }
+    for form in forms {
+        if form.kind == .Symbol {
+            base := form
+            base.text = strings.trim_suffix(strings.trim_prefix(base.text, "&"), "^")
+            if result_symbol_maps_to_name(base, name) ||
+               (strings.has_prefix(form.text, "&") && cleanup_arg_names_direct_field(base, name, field)) { return false }
+            continue
+        }
+        if len(form.items) == 0 { continue }
+        head, call := form_head_symbol_text(form)
+        if !call {
+            if !parameter_text_storage_visible(e, form.items[:], name, field, depth+1) { return false }
+            continue
+        }
+        if head == "fn" && result_dependency_name(form, []string{name}) { return false }
+        if head == "quote" || head == "quasiquote" { continue }
+        if (head == "set!" || head == "mut!" || head == "addr") && len(form.items) >= 2 &&
+           cleanup_arg_names_direct_field(form.items[1], name, field) &&
+           (head != "set!" || len(form.items) != 3 || !parameter_field_clone(e, form.items[2])) { return false }
+        seen := false
+        for arg, i in form.items[1:] {
+            if !result_symbol_maps_to_name(arg, name) {
+                if !parameter_text_storage_visible(e, form.items[i+1:i+2], name, field, depth+1) { return false }
+                continue
+            }
+            if seen || form.items[0].local_call || first_keyword_arg_tail_start(form.items[1:]) >= 0 { return false }
+            seen = true
+            _, called, known := resolve_proc_call_decl(e, head)
+            if !known || called == nil || len(called.body) == 0 || i >= len(called.params) ||
+               !strings.has_prefix(called.params[i].ty, "^") ||
+               !parameter_text_storage_visible(e, called.body[:], called.params[i].name, field, depth+1) { return false }
+        }
     }
-    head := form.items[0].text
-    if head == "fn" || head == "quote" || head == "quasiquote" {
-        return false
+    return true
+}
+
+// Deleting through a pointer and immediately installing fresh storage
+// leaves the caller responsible for the new value. Require a paired write
+// for every direct deletion and reject other writes or unproven cleanups.
+procedure_replaces_text_field :: proc(
+    e: ^Emitter, decl: ^Proc_Decl, index: int, field: string, allow_forward := true,
+) -> bool {
+    param := decl.params[index]
+    if param.ownership == .Owned || !strings.has_prefix(param.ty, "^") ||
+       strings.contains(field, ".") { return false }
+    for sibling, i in decl.params {
+        if i != index && sibling.ty == param.ty { return false }
     }
-    if head == "delete" || cleanup_call_head(head) {
-        for item in form.items[1:] {
-            if cleanup_arg_names_direct_field(
-                item,
-                parameter_name,
-                field_name,
-            ) {
-                return true
+    scope := runtime.default_temp_allocator_temp_begin()
+    defer runtime.default_temp_allocator_temp_end(scope)
+    previous := context.allocator
+    context.allocator = context.temp_allocator
+    defer context.allocator = previous
+    name := param.name
+    pointer := fmt.tprintf("%s^", name)
+    writes, replacements := 0, 0
+    forwarded := false
+    for site in parameter_cleanup_sites(e, decl, index) {
+        form := site.form
+        head := form.items[0].text
+        if head == "delete" || cleanup_call_head(head) {
+            for arg in form.items[1:] {
+                if !cleanup_arg_names_direct_field(arg, name, field) { continue }
+                next := site.next_assignment
+                if head != "delete" || len(form.items) != 2 || next == nil ||
+                   !cleanup_arg_names_direct_field(next.items[1], name, field) ||
+                   !parameter_field_clone(e, next.items[2]) ||
+                   !parameter_field_clone_source(e, next.items[2].items[1], name, field) { return false }
+                replacements += 1
             }
         }
-    }
-    if call_cleans_parameter_field(e, form, parameter_name, field_name, false, depth, cache) {
-        return true
-    }
-    if head == "let" && len(form.items) >= 3 {
-        bindings, _, ok_bindings := parse_let_bindings(form.items[1])
-        if !ok_bindings { return false }
-        defer delete(bindings)
-        mapped_parameter := map_name(parameter_name)
-        defer delete(mapped_parameter)
-        for binding in bindings {
-            if form_may_clean_parameter_field(
-                binding.value, parameter_name, field_name, depth+1, e, cache,
-            ) { return true }
-            if binding_declares_mapped_name(binding, mapped_parameter) { return false }
+        if (head == "set!" || head == "mut!" || head == "addr") && len(form.items) >= 2 {
+            target := form.items[1]
+            if result_symbol_maps_to_name(target, name) || result_symbol_maps_to_name(target, pointer) { return false }
+            if cleanup_arg_names_direct_field(target, name, field) {
+                if head != "set!" { return false }
+                writes += 1
+            }
         }
-        for item in form.items[2:] {
-            if form_may_clean_parameter_field(
-                item, parameter_name, field_name, depth+1, e, cache,
-            ) { return true }
+        if !call_cleans_parameter_field(e, form, name, field, false, site.depth) { continue }
+        // Allow one hop through an unchanged pointer. A value copy or a
+        // second argument derived from the same storage is not equivalent.
+        if !allow_forward || form.items[0].local_call { return false }
+        _, called, known := resolve_proc_call_decl(e, head)
+        if !known || called == nil || len(called.params) != len(form.items)-1 ||
+           first_keyword_arg_tail_start(form.items[1:]) >= 0 { return false }
+        slot := -1
+        for arg, i in form.items[1:] {
+            if result_symbol_maps_to_name(arg, name) {
+                if slot >= 0 { return false }
+                slot = i
+            } else if result_dependency_name(arg, []string{name}) { return false }
         }
-        return false
+        if slot < 0 || !procedure_replaces_text_field(e, called, slot, field, false) { return false }
+        forwarded = true
     }
-    for item in form.items[1:] {
-        if form_may_clean_parameter_field(
-            item,
-            parameter_name,
-            field_name,
-            depth+1,
-            e, cache,
-        ) {
-            return true
-        }
-    }
-    return false
+    return (replacements > 0 || forwarded) && replacements == writes &&
+           parameter_text_storage_visible(e, decl.body[:], name, field)
 }
 
 form_definitely_cleans_parameter_field :: proc(
@@ -293,7 +471,7 @@ form_definitely_cleans_parameter_field :: proc(
     parameter_name, field_name: string,
     e: ^Emitter = nil,
     depth: int = 0,
-    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
+    cache: ^Parameter_Field_Cleanup_Query = nil,
 ) -> bool {
     if depth > 32 { return false }
     head, ok_head := form_head_symbol_text(form)
@@ -387,7 +565,7 @@ forms_definitely_clean_parameter_field :: proc(
     parameter_name, field_name: string,
     e: ^Emitter = nil,
     depth: int = 0,
-    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
+    cache: ^Parameter_Field_Cleanup_Query = nil,
 ) -> bool {
     if depth > 32 { return false }
     for form in forms {
@@ -412,7 +590,7 @@ procedure_definitely_cleans_parameter_field :: proc(
     field_name: string,
     e: ^Emitter = nil,
     depth: int = 0,
-    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
+    cache: ^Parameter_Field_Cleanup_Query = nil,
 ) -> bool {
     if depth > 32 || decl == nil || parameter_index < 0 ||
        parameter_index >= len(decl.params) || field_name == "" {
@@ -430,18 +608,18 @@ procedure_definitely_cleans_parameter_field :: proc(
         previous_allocator := context.allocator
         context.allocator = context.temp_allocator
         defer context.allocator = previous_allocator
-        query_cache := make(map[Parameter_Field_Cleanup_Key]bool)
-        defer delete(query_cache)
+        query_cache := Parameter_Field_Cleanup_Query{definite = make(map[Parameter_Field_Cleanup_Key]bool)}
+        defer delete(query_cache.definite)
         return procedure_definitely_cleans_parameter_field(
             decl, parameter_index, field_name, e, depth, &query_cache,
         )
     }
     key := Parameter_Field_Cleanup_Key{decl, parameter_index, field_name, true, depth}
-    if cleaned, found := cache^[key]; found { return cleaned }
+    if cleaned, found := cache.definite[key]; found { return cleaned }
     cleaned := forms_definitely_clean_parameter_field(
         decl.body[:], decl.params[parameter_index].name, field_name, e, depth+1, cache,
     )
-    cache^[key] = cleaned
+    cache.definite[key] = cleaned
     return cleaned
 }
 
@@ -451,7 +629,7 @@ procedure_may_clean_parameter_field :: proc(
     field_name: string,
     e: ^Emitter = nil,
     depth: int = 0,
-    cache: ^map[Parameter_Field_Cleanup_Key]bool = nil,
+    cache: ^Parameter_Field_Cleanup_Query = nil,
 ) -> bool {
     if depth > 32 || decl == nil || parameter_index < 0 ||
        parameter_index >= len(decl.params) || field_name == "" {
@@ -467,25 +645,33 @@ procedure_may_clean_parameter_field :: proc(
         previous_allocator := context.allocator
         context.allocator = context.temp_allocator
         defer context.allocator = previous_allocator
-        query_cache := make(map[Parameter_Field_Cleanup_Key]bool)
-        defer delete(query_cache)
+        query_cache := Parameter_Field_Cleanup_Query{visited = make(map[Parameter_Field_Cleanup_Key]int)}
+        defer delete(query_cache.visited)
         return procedure_may_clean_parameter_field(
             decl, parameter_index, field_name, e, depth, &query_cache,
         )
     }
-    key := Parameter_Field_Cleanup_Key{decl, parameter_index, field_name, false, depth}
-    if cleaned, found := cache^[key]; found { return cleaned }
-    cleaned := false
-    for form in decl.body {
-        if form_may_clean_parameter_field(
-            form, decl.params[parameter_index].name, field_name, depth+1, e, cache,
-        ) {
-            cleaned = true
-            break
+    // May-clean is a single reachability question. Any successful path
+    // ends the entire query. A shorter visit has already searched every
+    // continuation available here, or is doing so on the active stack.
+    // Revisit if this path leaves more depth for a nested cleanup.
+    key := Parameter_Field_Cleanup_Key{decl, parameter_index, field_name, false, 0}
+    if previous, seen := cache.visited[key]; seen && previous <= depth { return false }
+    cache.visited[key] = depth
+    name := decl.params[parameter_index].name
+    for site in parameter_cleanup_sites(e, decl, parameter_index) {
+        if depth+site.depth > 32 { continue }
+        head := site.form.items[0].text
+        if head == "delete" || cleanup_call_head(head) {
+            for item in site.form.items[1:] {
+                if cleanup_arg_names_direct_field(item, name, field_name) { return true }
+            }
+        }
+        if call_cleans_parameter_field(e, site.form, name, field_name, false, depth+site.depth, cache) {
+            return true
         }
     }
-    cache^[key] = cleaned
-    return cleaned
+    return false
 }
 
 form_is_delete_of_name :: proc(form: CST_Form, name: string) -> bool {
@@ -2469,6 +2655,16 @@ infer_proc_lifetime_facts :: proc(e: ^Emitter) {
     // Keep the original fixed-point order and iteration bound. A procedure
     // can be skipped only if all facts it observed are still current.
     ensure_emitter_indexes(e)
+    // Cleanup queries rewind the temporary allocator. Keep only the site
+    // lists outside those scopes, with borrowed forms from the current IR.
+    sites := make(Parameter_Cleanup_Sites, runtime.heap_allocator())
+    previous_sites := e.cleanup_sites
+    e.cleanup_sites = &sites
+    defer {
+        e.cleanup_sites = previous_sites
+        for _, list in sites { delete(list) }
+        delete(sites)
+    }
     revisions := make([]Lifetime_Revision, len(e.decls))
     reads := Lifetime_Reads{
         seen = make([]bool, len(e.decls)),
@@ -2508,6 +2704,19 @@ infer_proc_lifetime_facts :: proc(e: ^Emitter) {
     }
 }
 
+// A known allocator in tail position cannot establish the lifetime of
+// a different value returned earlier in the same procedure.
+proc_decl_tail_allocation :: proc(e: ^Emitter, decl: ^Proc_Decl) -> bool {
+    if len(decl.body) == 0 { return false }
+    tail := decl.body[len(decl.body)-1]
+    if !form_produces_owned_value(tail, e) &&
+       !form_infers_known_foreign_lifetime(tail, .Owned, 0, e) { return false }
+    for form in decl.body {
+        if form_contains_explicit_return(form) { return false }
+    }
+    return true
+}
+
 infer_proc_lifetime_step :: proc(e: ^Emitter, proc_decl: ^Proc_Decl) -> (changed, parameters_changed: bool) {
     // Resolve overloaded return expressions with the same parameter
     // types that are in scope while emitting the procedure.
@@ -2520,18 +2729,7 @@ infer_proc_lifetime_step :: proc(e: ^Emitter, proc_decl: ^Proc_Decl) -> (changed
     owns_result := !borrows_result &&
                    (proc_decl_infers_owned_result(e, proc_decl) ||
                     proc_decl_infers_owned_managed_result(e, proc_decl) ||
-                    (len(proc_decl.body) > 0 &&
-                     form_produces_owned_value(
-                         proc_decl.body[len(proc_decl.body)-1],
-                         e,
-                     )) ||
-                    (len(proc_decl.body) > 0 &&
-                     form_infers_known_foreign_lifetime(
-                         proc_decl.body[len(proc_decl.body)-1],
-                         .Owned,
-                         0,
-                         e,
-                     )))
+                    proc_decl_tail_allocation(e, proc_decl))
     if owns_result && !proc_decl.owns_result {
         proc_decl.owns_result = true
         changed = true

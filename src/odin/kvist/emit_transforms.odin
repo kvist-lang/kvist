@@ -474,7 +474,8 @@ transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_
     when EXPERIMENTAL_EXTENSIONS {
         if e != nil && strings.contains(head, "__") {
             short := extension_display_name(head)
-            if short == "map" || short == "filter" || short == "map-indexed" {
+            if short == "map" || short == "filter" || short == "remove" || short == "keep" ||
+               short == "keep-indexed" || short == "map-indexed" {
                 name := map_name(head)
                 if mapping_group(e, name, 2) { return transform_step_kind(short) }
                 if group, ok := find_overload_decl(e, name); ok && group.derived_overload != nil {
@@ -495,6 +496,8 @@ transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_
         return .Remove, true
     case "keep":
         return .Keep, true
+    case "keep-indexed":
+        return .Keep_Indexed, true
     case "take":
         return .Take, true
     case "take-while":
@@ -530,7 +533,7 @@ transform_spec_form :: proc(e: ^Emitter, form: CST_Form) -> (CST_Form, Compile_E
         if _, ok_kind := transform_step_kind(form.items[0].text, e); ok_kind {
             return form, {}, true
         }
-        return {}, Compile_Error{message = "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, take, take-while, drop, drop-while, distinct, and distinct-by", span = form.items[0].span}, false
+        return {}, Compile_Error{message = "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, keep-indexed, take, take-while, drop, drop-while, distinct, and distinct-by", span = form.items[0].span}, false
     }
     return {}, Compile_Error{message = "transform expects a named transform, (comp ...), or a transform step", span = form.span}, false
 }
@@ -554,7 +557,7 @@ parse_transform_steps_into :: proc(e: ^Emitter, form: CST_Form, steps: ^[dynamic
     }
     kind, ok_kind := transform_step_kind(spec.items[0].text, e)
     if !ok_kind {
-        return Compile_Error{message = "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, take, take-while, drop, drop-while, distinct, and distinct-by", span = spec.items[0].span}, false
+        return Compile_Error{message = "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, keep-indexed, take, take-while, drop, drop-while, distinct, and distinct-by", span = spec.items[0].span}, false
     }
     expected_items := 2
     if kind == .Distinct {
@@ -568,7 +571,7 @@ parse_transform_steps_into :: proc(e: ^Emitter, form: CST_Form, steps: ^[dynamic
     }
     state_name := ""
     if kind == .Take || kind == .Drop || kind == .Drop_While || kind == .Map_Indexed ||
-       kind == .Distinct || kind == .Distinct_By {
+       kind == .Keep_Indexed || kind == .Distinct || kind == .Distinct_By {
         state_name = transform_temp_name(e)
     }
     callback := CST_Form{}
@@ -753,38 +756,43 @@ indexed_callback_call :: proc(e: ^Emitter, callback: CST_Form, index_text, input
     return emit_call_text(proc_name, []string{index_text, input_text}), proc_decl.returns.single_ty, {}, true
 }
 
-keep_callback_call :: proc(e: ^Emitter, callback: CST_Form, input_text, input_ty: string) -> (text, value_ty: string, err: Compile_Error, ok: bool) {
+keep_callback_call :: proc(
+    e: ^Emitter, callback: CST_Form, input_text, input_ty, index: string,
+) -> (text, value_ty: string, err: Compile_Error, ok: bool) {
+    // Only indexed steps allocate a counter. Use the same input signature
+    // for literal validation, named callbacks and the emitted invocation.
+    params := [?]Param{{name = index, ty = "int"}, {name = input_text, ty = input_ty}}
+    args := [?]string{index, input_text}
+    start := 1 if index == "" else 0
+    op := "keep" if index == "" else "keep-indexed"
+    returns: Return_Spec
     if callback.kind == .List && len(callback.items) > 0 && is_symbol(callback.items[0], "fn") {
-        text, returns, err_literal, ok_literal := transform_proc_literal_call(e, callback, []Param{{name = input_text, ty = input_ty}})
-        if !ok_literal {
-            return "", "", err_literal, false
+        text, returns, err, ok = transform_proc_literal_call(e, callback, params[start:], fmt.tprintf("%s transform fn callback", op))
+        if !ok { return "", "", err, false }
+    } else {
+        if callback.kind != .Symbol {
+            return "", "", Compile_Error{message = fmt.tprintf("%s transform currently expects a function symbol or fn literal", op), span = callback.span}, false
         }
-        if returns.kind != .Named || len(returns.named) != 2 || returns.named[1].ty != "bool" {
-            return "", "", Compile_Error{message = "keep transform fn callback must return [value: T ok: bool]", span = callback.span}, false
+        name := map_name(callback.text)
+        decl, found := find_proc_decl(e, name)
+        if !found || len(decl.params) != len(params)-start {
+            return "", "", Compile_Error{message = fmt.tprintf("%s transform expects a known function with %d parameters: %s", op, len(params)-start, callback.text), span = callback.span}, false
         }
-        return text, returns.named[0].ty, {}, true
+        for param, i in decl.params {
+            if param.ty != params[start+i].ty {
+                return "", "", Compile_Error{message = fmt.tprintf("%s transform callback expects %s but pipeline has %s", op, param.ty, params[start+i].ty), span = callback.span}, false
+            }
+        }
+        if failure, valid := validate_callback_decl(e, decl, callback.span); !valid {
+            return "", "", failure, false
+        }
+        returns = decl.returns
+        text = emit_call_text(name, args[start:])
     }
-    if callback.kind != .Symbol {
-        return "", "", Compile_Error{message = "keep transform currently expects a function symbol or fn literal", span = callback.span}, false
+    if returns.kind != .Named || len(returns.named) != 2 || returns.named[1].ty != "bool" {
+        return "", "", Compile_Error{message = fmt.tprintf("%s transform callback must return [value: T ok: bool]", op), span = callback.span}, false
     }
-    proc_name := map_name(callback.text)
-    proc_decl, ok_proc := find_proc_decl(e, proc_name)
-    if !ok_proc {
-        return "", "", Compile_Error{message = fmt.tprintf("keep transform must name a known one-argument function: %s", callback.text), span = callback.span}, false
-    }
-    if len(proc_decl.params) != 1 {
-        return "", "", Compile_Error{message = "keep transform currently expects a one-argument function", span = callback.span}, false
-    }
-    if proc_decl.params[0].ty != input_ty {
-        return "", "", Compile_Error{message = fmt.tprintf("keep transform callback expects %s but pipeline has %s", proc_decl.params[0].ty, input_ty), span = callback.span}, false
-    }
-    if proc_decl.returns.kind != .Named || len(proc_decl.returns.named) != 2 || proc_decl.returns.named[1].ty != "bool" {
-        return "", "", Compile_Error{message = "keep transform callback must return [value: T ok: bool]", span = callback.span}, false
-    }
-    if err, valid := validate_callback_decl(e, proc_decl, callback.span); !valid {
-        return "", "", err, false
-    }
-    return emit_call_text(proc_name, []string{input_text}), proc_decl.returns.named[0].ty, {}, true
+    return text, returns.named[0].ty, {}, true
 }
 
 emit_transform_state_prelude :: proc(e: ^Emitter, builder: ^strings.Builder, steps: []Transform_Step, depth: int) -> (Compile_Error, bool) {
@@ -802,13 +810,13 @@ emit_transform_state_prelude :: proc(e: ^Emitter, builder: ^strings.Builder, ste
             )
             continue
         }
-        if step.kind != .Take && step.kind != .Drop && step.kind != .Drop_While && step.kind != .Map_Indexed {
+        if step.kind != .Take && step.kind != .Drop && step.kind != .Drop_While && step.kind != .Map_Indexed && step.kind != .Keep_Indexed {
             continue
         }
         if step.kind == .Drop_While {
             append_indent(builder, depth)
             fmt.sbprintf(builder, "%s := true\n", step.state_name)
-        } else if step.kind == .Map_Indexed {
+        } else if step.kind == .Map_Indexed || step.kind == .Keep_Indexed {
             append_indent(builder, depth)
             fmt.sbprintf(builder, "%s := 0\n", step.state_name)
         } else {
@@ -898,8 +906,8 @@ emit_transform_pipeline_body :: proc(
             fmt.sbprintf(builder, "if !(%s) %s\n", pred_text, "{")
             current_depth += 1
             close_count += 1
-        case .Keep:
-            keep_text, keep_ty, err_keep, ok_keep := keep_callback_call(e, step.callback, current_text, current_ty)
+        case .Keep, .Keep_Indexed:
+            keep_text, keep_ty, err_keep, ok_keep := keep_callback_call(e, step.callback, current_text, current_ty, step.state_name)
             if !ok_keep {
                 return "", "", 0, err_keep, false
             }
@@ -907,6 +915,16 @@ emit_transform_pipeline_body :: proc(
             ok_temp := transform_temp_name(e)
             append_indent(builder, current_depth)
             fmt.sbprintf(builder, "%s, %s := %s\n", value_temp, ok_temp, keep_text)
+            // A named Data result owns a reference even when ok is false.
+            // Install cleanup before the guard or any downstream early exit.
+            if keep_ty == "Data" {
+                append_indent(builder, current_depth)
+                fmt.sbprintf(builder, "defer kvist_data_release(%s)\n", value_temp)
+            }
+            if step.kind == .Keep_Indexed {
+                append_indent(builder, current_depth)
+                fmt.sbprintf(builder, "%s += 1\n", step.state_name)
+            }
             append_indent(builder, current_depth)
             fmt.sbprintf(builder, "if %s %s\n", ok_temp, "{")
             current_text = value_temp

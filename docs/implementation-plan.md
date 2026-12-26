@@ -339,6 +339,9 @@ bind the item type as well. Keep the implementation behind
 | P15 | [Resolved imports](implementation-results-2026-12-25.md#reusing-resolved-imports) and expanded library declarations survive an application edit. The [measurements](../experiments/static-extensions/core-discovery.md#reusing-resolved-imports) separate validation, loading, publication and linking. Analysis still checks the current program. |
 | P16 | [Native collection linking](implementation-results-2026-12-25.md#linking-native-collections) keeps the checked library available for reuse and omits unused Data code from native pipelines. The [paired measurements](../experiments/static-extensions/core-discovery.md#linking-native-collections) include cold builds, edits and exact hits. |
 | P17 | The [application trial](implementation-results-2026-12-25.md#applications-with-adapters) exercises a circular conveyor and mixed Data pipelines. [Paired builds](../experiments/static-extensions/core-discovery.md#applications-with-adapters) measure signature lookup and package reuse. |
+| P18 | [External consumers and selection](implementation-results-2026-12-25.md#static-collections-in-existing-applications) cover process output, protocol overloads, eager and fused calls, and ownership across return slots. [Private package edits](../experiments/static-extensions/core-discovery.md#private-package-edits) reuse imports while preserving the clean package graph and source maps. |
+| P19 | [Application compatibility](implementation-results-2026-12-25.md#application-compatibility) now covers Ro, Kimen, Vev and twelve other projects. [Paired checks](../experiments/static-extensions/applications/README.md#frontend-cost) measure ownership analysis on a large source tree. Borrow checking follows individual iterator fields through forwarding calls. |
+| P20 | [Collection ownership and linking](implementation-results-2026-12-25.md#collection-ownership-and-linking) covers transformed views, pointer field replacement, native result paths and single-file output. [Ro entry edits](../experiments/static-extensions/ro/README.md#replaying-entry-edits) exercise file-dependent macros and check the warm graph against clean builds. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
@@ -349,13 +352,24 @@ protocols and iterator helpers there and the adapter syntax in
 and `kvist:data`. A package should need imports for implementing protocols
 or choosing a specific representation, never just to call `map`.
 
-Keep the flag while validating the direct-import rule in external consumers.
-The [window trial](../experiments/static-extensions/core-discovery.md#editing-a-window-adapter)
-covers adapter edits. Ledger and Dispatch now cover private changes in
-larger applications. Both still resolve imports again after those edits.
-Measure that work, including conservative dependencies for macro definitions,
-before adding another cache. Preserve unused-body diagnostics, source maps
-and comparisons between clean builds and reused graphs for generated calls.
+The [external process adapter](../experiments/static-extensions/consumers/README.md)
+now checks direct imports, missing registrations and restoration on a warm
+cache. The [window trial](../experiments/static-extensions/core-discovery.md#editing-a-window-adapter)
+covers adapter edits. Ledger and Dispatch reuse previously resolved
+imports when one local package changes only private procedures.
+Keep checking diagnostics and source maps against clean builds.
+
+Keep the flag while extending coverage to `mapcat` and views returned
+inside records. Check the lifetime of an inner collection separately
+from the outer source and the result buffer. For the remaining KVO008
+diagnostics, separate zero or missing results from live borrowed storage
+before adding automatic cleanup. Compare a bounded initial capacity for `keep` with the current policy on
+dense, sparse and empty inputs. Repeat the [allocation measurements](../experiments/static-extensions/applications/README.md#allocation-measurements)
+across element sizes before changing the default. Keep exact reservation
+for one-to-one `map` when the input size is known.
+Keep the external checks optional and use the smaller in-tree regressions
+in ordinary compiler tests.
+
 The [public names](packages.md#experimental-collections)
 keep the predicate `coll.some?` qualified. A new
 owned buffer can still contain borrowed elements. Keep negative lifetime

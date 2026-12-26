@@ -47,6 +47,32 @@ native_result_prefix_fields :: proc(fields: ^[dynamic]Struct_Field, children: []
     }
 }
 
+// The optional-error form of strings.clone has no source declaration
+// to supply its first slot's type. Prove a direct, single transfer of the
+// fresh text into the result. An alias or another use requires more analysis.
+native_result_stores_clone :: proc(
+    e: ^Emitter, binding: Binding, later: []Binding, body: []CST_Form, name, ty: string,
+) -> bool {
+    if name == "" || binding.deferred_delete || binding.defer_with_cleanup ||
+       !direct_string_clone(e, binding.value) || len(body) == 0 { return false }
+    for b in later {
+        if result_dependency_name(b.value, []string{name}) || binding_declares_mapped_name(b, name) { return false }
+    }
+    for item in body[:len(body)-1] {
+        if result_dependency_name(item, []string{name}) { return false }
+    }
+    tail := body[len(body)-1]
+    if len(tail.items) == 2 && is_symbol(tail.items[0], "return") { tail = tail.items[1] }
+    if tail.kind != .List || len(tail.items) == 0 || !result_symbol_maps_to_name(tail.items[0], ty) { return false }
+    stored := false
+    for arg in tail.items[1:] {
+        if !result_dependency_name(arg, []string{name}) { continue }
+        if stored || !result_symbol_maps_to_name(arg, name) { return false }
+        stored = true
+    }
+    return stored
+}
+
 // Refine the existing top-level ownership proof into actual native leaves.
 // Procedure calls use fixed-point declaration facts instead of restarting
 // whole-procedure lifetime inference inside recursive expression queries.
@@ -114,7 +140,7 @@ native_result_expr_leaves :: proc(
             for &local in scoped[len(locals):] { delete_struct_field_slice(&local.leaves); delete(local.ty) }
             delete(scoped)
         }
-        for binding in bindings {
+        for binding, binding_index in bindings {
             names := []string{binding.name}
             if binding.is_destructure || binding.is_result_binding { names = binding.pattern[:] }
             for name, slot in names {
@@ -128,6 +154,10 @@ native_result_expr_leaves :: proc(
                             local_ty = called.returns.named[slot].ty
                         }
                     }
+                }
+                if local_ty == "" && slot == 0 && len(names) == 2 &&
+                   native_result_stores_clone(e, binding, bindings[binding_index+1:], form.items[2:], name, ty) {
+                    local_ty = "string"
                 }
                 leaves := native_result_expr_leaves(e, binding.value, local_ty, scoped[:], slot, len(names), depth+1)
                 lifecycle, lifecycle_known := infer_result_lifecycle(e, binding.value, slot, len(names))

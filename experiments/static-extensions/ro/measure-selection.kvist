@@ -1,0 +1,32 @@
+(package main)
+(import l "../src/work_list.kvist")
+(import h "../src/service_health.kvist")
+(import arr "kvist:arr")
+(import mem "core:mem")
+
+(defn measure [size: int, stride: int]
+  (let [rows (zero [1024]l.Entry)
+        units ([]h.Unit [(h.Unit :name "worker" :restarts 7)])
+        hosts ([]h.Host [(h.Host :id "a") (h.Host :id "b" :ok true)])
+        parent context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (for [i (arr.range 0 size)]
+      (set! rows[i] (l.Entry :work_id "work" :phase (if (= 0 (% i stride)) "active" "closed"))))
+    (mem.tracking-allocator-init (addr track) parent parent)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [selection (l.select (l.Input :entries rows[:size]))
+          worker (h.unit units "worker")
+          host (h.host hosts "b")]
+      (assert (and selection.ok host.ok (= 7 worker.restarts)))
+      (assert (= (len selection.work_ids) (/ (+ size (- stride 1)) stride)))
+      (delete selection.work_ids))
+    (set! context.allocator parent)
+    (assert (= 0 track.current-memory-allocated))
+    (println "select" size stride track.total-allocation-count
+             track.total-memory-allocated track.peak-memory-allocated)))
+
+(defn main []
+  (for [n ([]int [0 1 32 1024])]
+    (measure n 1)
+    (measure n 8)))

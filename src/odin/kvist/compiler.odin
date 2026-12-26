@@ -25,7 +25,7 @@ repl_context_cache_top_form_clone :: proc(top: CST_Top_Form) -> CST_Top_Form {
     return cloned
 }
 
-repl_context_cache_alias_clone :: proc(alias: Alias_Prefix) -> Alias_Prefix {
+clone_alias_prefix :: proc(alias: Alias_Prefix) -> Alias_Prefix {
     return Alias_Prefix{
         alias = strings.clone(alias.alias),
         prefix = strings.clone(alias.prefix),
@@ -114,7 +114,7 @@ repl_context_expansion_cache_store :: proc(
     for alias in aliases {
         append(
             &repl_context_expansion_cache.aliases,
-            repl_context_cache_alias_clone(alias),
+            clone_alias_prefix(alias),
         )
     }
 }
@@ -145,6 +145,7 @@ load_path_expanded_forms :: proc(
     imports_dir := "", imports_key := "",
     required: map[string]bool = nil,
     indirect: ^[dynamic]CST_Top_Form = nil,
+    import_inputs: []Import_Fingerprint = nil,
 ) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
     load_start: time.Tick
     if profile != nil {
@@ -155,7 +156,7 @@ load_path_expanded_forms :: proc(
     generated := Generated_Collections{missing = required}
     counter := 0
     if program_gensym_counter != nil { counter = program_gensym_counter^ }
-    imports := Root_Imports{dir = imports_dir, key = imports_key, profile = profile}
+    imports := Root_Imports{dir = imports_dir, key = imports_key, profile = profile, inputs = import_inputs}
     loaded, err_load, ok_load := load_root_file_forms(
         path, extra_imports, &direct_imports if EXPERIMENTAL_EXTENSIONS else nil, eval_aliases, eval_uses_collections, &imports, &generated,
     )
@@ -188,6 +189,11 @@ load_path_expanded_forms :: proc(
     expanded_forms, expanded_macros, err_expand, ok_expand := macroexpand_top_forms(combined[:], true, path, prefix, &generated)
     if profile != nil {
         profile.macro_expansion_ns += profile_elapsed_ns(macro_start) - imports.publish_ns
+    }
+    if imports.retry {
+        program_gensym_counter^ = counter
+        return load_path_expanded_forms(path, profile, extra_imports, declarations_only, eval_aliases,
+                                        eval_uses_collections, indirect = indirect)
     }
     if !ok_expand {
         return expanded, macros, err_expand, false
@@ -269,7 +275,7 @@ load_path_program :: proc(
     path: string,
     profile: ^Compile_Profile = nil,
     expanded_out: ^[]CST_Top_Form = nil,
-    imports_dir := "", imports_key := "",
+    imports_dir := "", imports_key := "", import_inputs: []Import_Fingerprint = nil,
 ) -> (AST_Program, Compile_Error, bool) {
     // A complete file program has its own expansion scope. Rebuilds must
     // produce identical names for hashing without resetting the REPL's sequence.
@@ -281,7 +287,7 @@ load_path_program :: proc(
     indirect: [dynamic]CST_Top_Form
     defer delete(indirect)
     expanded, _, err_expand, ok_expand := load_path_expanded_forms(
-        path, profile, imports_dir = imports_dir, imports_key = imports_key, indirect = &indirect,
+        path, profile, imports_dir = imports_dir, imports_key = imports_key, indirect = &indirect, import_inputs = import_inputs,
     )
     if !ok_expand {
         return AST_Program{}, err_expand, false
@@ -819,7 +825,7 @@ compile_path_with_package_artifacts :: proc(
     profile: ^Compile_Profile = nil,
     cache_dir := "",
     macro_files: ^[dynamic]Macro_File_Dependency = nil,
-    imports_key := "",
+    imports_key := "", import_inputs: []Import_Fingerprint = nil,
 ) -> (result: Package_Emit_Result, err: Compile_Error, ok: bool) {
     result_allocator := context.allocator
     old_allocator := result_allocator
@@ -834,7 +840,7 @@ compile_path_with_package_artifacts :: proc(
     defer context.allocator = old_allocator
 
     expanded: []CST_Top_Form
-    program, err_program, ok_program := load_path_program(path, profile, &expanded, cache_dir, imports_key)
+    program, err_program, ok_program := load_path_program(path, profile, &expanded, cache_dir, imports_key, import_inputs)
     if !ok_program {
         return result, clone_compile_error(err_program, result_allocator), false
     }

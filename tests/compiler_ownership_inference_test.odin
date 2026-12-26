@@ -1354,3 +1354,41 @@ transform_steps_borrow_callback_inputs :: proc(t: ^testing.T) {
         testing.expect(t, err.span.start >= len(prefix) && err.span.end > err.span.start)
     }
 }
+
+@(test)
+replacement_record_fields_are_live_without_assuming_cleanup :: proc(t: ^testing.T) {
+    prelude :: `(package main)
+(defstruct Row [items: [dynamic]int])
+(defn fresh [] -> Row (Row (make [dynamic]int)))
+(defn dispose [r: Row] (delete r.items))
+(defn run [flag: bool, replacement: Row]
+  (let [current (fresh)]
+    (dispose current)
+    `
+    for test in ([]struct{expression: string, warn: bool}{
+        {"(set! current (fresh))", false},
+        {"(set! current replacement)", false},
+        {"(let [other (fresh)] (set! current other))", false},
+        {"(when flag (set! current (fresh)))", true},
+        {"(set! current current)", true},
+        {"(set! current (if flag (fresh) current))", true},
+        {"(let [other (fresh)] (dispose other) (set! current other))", true},
+        {"(set! current (fresh)) (dispose current)", true},
+    }) {
+        source := fmt.tprintf("%s%s (dispose current)))", prelude, test.expression)
+        result, err, ok := kvist.compile_source_with_map(source)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, ok, err.message)
+        if !ok { continue }
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        flagged := false
+        for warning in result.warnings {
+            if warning.code == .Ownership_Use_After_Transfer &&
+               strings.contains(warning.message, "current.items") { flagged = true }
+        }
+        testing.expect(t, flagged == test.warn, test.expression)
+        testing.expect(t, !strings.contains(result.output, "defer delete(current.items)"), result.output)
+    }
+}

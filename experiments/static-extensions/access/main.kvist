@@ -149,6 +149,36 @@
     (t.is (= 3 stats.pulls))
     (t.is (= 1 stats.closes))))
 
+(t.deftest negative-predicates-stop-the-source
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 100 (addr stats))
+        limit 3]
+    (t.is (not (not-any? third? xs)))
+    (t.is (= 3 stats.pulls))
+    (t.is (= 1 stats.closes))
+    (t.is (not-every? (fn [x: int] -> bool (< x limit)) xs))
+    (t.is (= 6 stats.pulls))
+    (t.is (= 2 stats.closes))))
+
+(defn select-position [i: int, x: int] -> [position: i64, found: bool]
+  (return (i64 i) (= 0 (% x 2))))
+
+(defn positions [xs: $C] -> [dynamic]i64
+  (keep-indexed select-position xs))
+
+(t.deftest keep-indexed-counts-input-items
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 5 (addr stats))
+        a (positions xs)
+        b (positions ([]int [1 2 3 4 5]))]
+    (t.is (= 2 (count a)))
+    (t.is (= 1 a[0]))
+    (t.is (= 3 a[1]))
+    (t.is (= a[1] b[1]))
+    (t.is (= 1 stats.opens))
+    (t.is (= 6 stats.pulls))
+    (t.is (= 1 stats.closes))))
+
 (t.deftest natural-exhaustion
   (let [stats (zero stream.Stats)
         xs (stream.Stream 2 (addr stats))]

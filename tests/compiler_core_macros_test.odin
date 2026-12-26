@@ -498,3 +498,56 @@ generated_local_call_does_not_load_collection_library :: proc(t: ^testing.T) {
     testing.expect(t, strings.contains(output, "kvist_keyword_map(21, 21)"))
     testing.expect(t, !strings.contains(output, "kvist_core_coll__"))
 }
+
+@(test)
+protocol_overload_selects_exact_then_fixed_then_generic :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    source := `(package main)
+(import c "kvist:coll")
+(defn fallback [xs: (c.Counted $C)] -> int (c.count xs))
+(defn fixed [xs: [$N]int] -> int 10)
+(defn pair [xs: [2]int] -> int 20)
+(defn text [xs: string] -> int 30)
+(def classify (overload fixed text fallback pair))
+(defn demo [a: [2]int, b: [3]int, c: []int]
+  (println (classify a) (classify b) (classify c) (classify "hi")))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, ok, err.message)
+    for call in ([]string{"pair(a)", "fixed(b)", "fallback__kvist_mapping_", "text(\"hi\")"}) {
+        testing.expect(t, strings.contains(output, call), call)
+    }
+}
+
+@(test)
+protocol_overload_rejects_ambiguous_receivers :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for ty in ([]string{"string", "[$M]int", "(c.Counted $X)", "[]$X"}) {
+        source := fmt.tprintf(`(package main)
+(import c "kvist:coll")
+(defn fallback [xs: (c.Counted $C)] -> int (c.count xs))
+(defn fixed [xs: [$N]int] -> int 10)
+(defn text [xs: string] -> int 30)
+(defn other [xs: %s] -> int 40)
+(def classify (overload other fixed text fallback))`, ty)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok, ty)
+        testing.expect(t, strings.contains(err.message, "protocol overload"), err.message)
+    }
+}
+
+@(test)
+compile_keep_requires_boolean_result_flag :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    source := `(package main)
+(defn bad [x: int] -> [value: int, code: int] (return x 0))
+(defn main [] (let [xs (keep bad ([]int [1 2])) :defer] (println xs)))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, !ok)
+    testing.expect(t, strings.contains(err.message, "ok: bool") && strings.contains(err.message, "callback"), err.message)
+}

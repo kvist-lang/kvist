@@ -12,11 +12,37 @@ Protocol_Item :: struct {
     receivers: []string,
 }
 
-// One concrete receiver can provide its own representation of the result.
+// Concrete receivers can provide their own representations of the result.
 // Only overloads containing an explicit protocol parameter use this rule.
 Derived_Overload :: struct {
     index: int,
-    generic, concrete: string,
+    generic: string,
+}
+
+// Only the length can vary in a fixed-array receiver. An element
+// variable would overlap the generic protocol implementation.
+derived_array_element :: proc(ty: string) -> (string, bool) {
+    if !strings.has_prefix(ty, "[$") { return "", false }
+    close := strings.index_byte(ty, ']')
+    if close < 3 || !protocol_item_variable(ty[1:close]) { return "", false }
+    elem := ty[close+1:]
+    return elem, elem != "" && !strings.contains(elem, "$")
+}
+
+derived_overload_member :: proc(e: ^Emitter, group: ^Const_Decl, ty: string) -> ^Proc_Decl {
+    derived := group.derived_overload
+    array: ^Proc_Decl
+    for name in group.overload_members {
+        if name == derived.generic { continue }
+        fn, known := find_proc_decl(e, name)
+        if !known { continue }
+        receiver := fn.params[derived.index].ty
+        if callback_type_texts_equivalent(e, receiver, ty) { return fn }
+        if elem, fixed := derived_array_element(receiver); fixed && type_text_is_fixed_array(ty) {
+            if actual, ok := collection_element_type(ty); ok && callback_type_texts_equivalent(e, elem, actual) { array = fn }
+        }
+    }
+    return array
 }
 
 protocol_item_variable :: proc(arg: string) -> bool {
@@ -97,15 +123,35 @@ link_protocol_items :: proc(e: ^Emitter, protocols: []AST_Decl) -> (Compile_Erro
         for member, i in group.overload_members {
             fn, found := find_proc_decl(e, member)
             if !found || fn.protocol_item == nil { continue }
-            err := Compile_Error{message = "a protocol overload requires one generic and one concrete receiver of equal arity",
+            err := Compile_Error{message = "a protocol overload requires one protocol receiver and concrete receivers of equal arity",
                                  span = decl.span, source_path = decl.source_path, source_file = decl.source_file}
-            if len(group.overload_members) != 2 || group.operation != nil { return err, false }
-            other, known := find_proc_decl(e, group.overload_members[1-i])
+            if len(group.overload_members) < 2 || group.operation != nil { return err, false }
             idx := fn.protocol_item.index
-            if !known || len(other.params) != len(fn.params) || other.protocol_item != nil ||
-               strings.contains(other.params[idx].ty, "$") { return err, false }
+            receivers, arrays: [dynamic]string
+            defer delete(receivers)
+            defer delete(arrays)
+            for candidate, j in group.overload_members {
+                if j == i { continue }
+                other, known := find_proc_decl(e, candidate)
+                if !known || len(other.params) != len(fn.params) || other.protocol_item != nil { return err, false }
+                ty := other.params[idx].ty
+                compared := &receivers
+                if elem, array := derived_array_element(ty); array {
+                    // Ignore the length variable's spelling when checking
+                    // two fixed-array receivers for the same element type.
+                    ty, compared = elem, &arrays
+                } else if strings.contains(ty, "$") { return err, false }
+                for receiver in compared^ {
+                    if callback_type_texts_equivalent(e, ty, receiver) {
+                        err.message = fmt.tprintf("duplicate receiver %s in protocol overload %s", other.params[idx].ty, extension_display_name(group.name))
+                        return err, false
+                    }
+                }
+                append(compared, ty)
+            }
             group.derived_overload = new(Derived_Overload)
-            group.derived_overload^ = {idx, fn.name, other.name}
+            group.derived_overload^ = {idx, fn.name}
+            break
         }
     }
     return {}, true

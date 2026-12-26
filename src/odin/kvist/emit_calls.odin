@@ -1,6 +1,7 @@
 package kvist
 
 import "core:fmt"
+import tokenizer "core:odin/tokenizer"
 import "core:os"
 import "core:strings"
 import "core:time"
@@ -290,30 +291,49 @@ append_imported_field :: proc(fields: ^[dynamic]Struct_Field, alias, name, ty: s
     })
 }
 
+// Read a struct body up to its matching brace. A field tag is a string
+// following the type. Its contents can include commas, braces and comment
+// markers, none of which separate fields. Keep strings embedded in types
+// such as a procedure's calling convention.
 odin_struct_fields_from_body :: proc(alias, body: string) -> (fields: [dynamic]Struct_Field) {
-    lines := strings.split_lines(body, context.allocator)
-    defer delete(lines)
-    for line in lines {
-        trimmed := strip_odin_line_comment(line)
-        if trimmed == "" {
+    scanner: tokenizer.Tokenizer
+    tokenizer.init(&scanner, body, "", nil)
+    names: [dynamic]string
+    defer delete(names)
+    depth := 0
+    in_type := false
+    start, end := -1, -1
+    for {
+        token := tokenizer.scan(&scanner)
+        if token.kind == .Comment { continue }
+        done := token.kind == .EOF || (depth == 0 && token.kind == .Close_Brace)
+        if done || (depth == 0 && (token.kind == .Comma || token.kind == .Semicolon)) {
+            // A comma before the colon groups names with the same type.
+            if in_type {
+                if start >= 0 && end > start {
+                    for name in names { append_imported_field(&fields, alias, name, body[start:end]) }
+                }
+                clear(&names)
+                in_type = false
+                start, end = -1, -1
+            }
+            if done { break }
             continue
         }
-        if strings.has_suffix(trimmed, ",") {
-            trimmed = strings.trim_space(trimmed[:len(trimmed)-1])
-        }
-        colon := top_level_colon_index(trimmed)
-        if colon <= 0 {
-            continue
-        }
-        names_text := strings.trim_space(trimmed[:colon])
-        ty := strings.trim_space(trimmed[colon+1:])
-        names := split_top_level_commas(names_text)
-        for name in names {
-            if name != "" {
-                append_imported_field(&fields, alias, name, ty)
+        if depth == 0 && !in_type {
+            if token.kind == .Ident { append(&names, token.text) }
+            if token.kind == .Colon { in_type = true }
+        } else if in_type {
+            if start < 0 { start = token.pos.offset }
+            if depth > 0 || token.kind != .String {
+                end = token.pos.offset + len(token.text)
             }
         }
-        delete(names)
+        #partial switch token.kind {
+        case .Open_Paren, .Open_Bracket, .Open_Brace: depth += 1
+        case .Close_Paren, .Close_Bracket, .Close_Brace:
+            if depth > 0 { depth -= 1 }
+        }
     }
     return fields
 }
@@ -380,59 +400,21 @@ odin_import_type_fields_from_dir :: proc(alias, dir, type_name: string) -> (fiel
             continue
         }
         source := string(data)
-        lines := strings.split_lines(source, context.allocator)
-
-        for line, line_idx in lines {
+        for len(source) > 0 {
+            rest := source
+            line, _ := strings.split_lines_iterator(&source)
             rhs, ok_decl := odin_decl_rhs_from_line(line, type_name)
-            if !ok_decl {
-                continue
-            }
+            if !ok_decl { continue }
             if vector_fields, ok_vector := odin_vector_alias_fields(alias, rhs); ok_vector {
-                delete(lines)
                 delete(data)
                 return vector_fields, true
             }
-            if !strings.has_prefix(rhs, "struct") {
-                break
-            }
-            open_idx := strings.index(rhs, "{")
-            if open_idx < 0 {
-                break
-            }
-            builder := strings.builder_make()
-            depth := 1
-            segment := rhs[open_idx+1:]
-            line_cursor := line_idx
-            for {
-                for ch, idx in segment {
-                    switch ch {
-                    case '{':
-                        depth += 1
-                    case '}':
-                        depth -= 1
-                        if depth == 0 {
-                            strings.write_string(&builder, segment[:idx])
-                            body := strings.to_string(builder)
-                            out_fields := odin_struct_fields_from_body(alias, body)
-                            strings.builder_destroy(&builder)
-                            delete(lines)
-                            delete(data)
-                            return out_fields, true
-                        }
-                    }
-                }
-                strings.write_string(&builder, segment)
-                strings.write_byte(&builder, '\n')
-                line_cursor += 1
-                if line_cursor >= len(lines) {
-                    break
-                }
-                segment = strip_odin_line_comment(lines[line_cursor])
-            }
-            strings.builder_destroy(&builder)
-            break
+            if !strings.has_prefix(rhs, "struct") || !strings.contains(rhs, "{") { break }
+            start := strings.index_byte(line, '{') + 1
+            out_fields := odin_struct_fields_from_body(alias, rest[start:])
+            delete(data)
+            return out_fields, true
         }
-        delete(lines)
         delete(data)
     }
     return fields, false

@@ -1,0 +1,33 @@
+(package tests)
+(import t "kvist:test")
+(import l "../src/work_list.kvist")
+(import h "../src/service_health.kvist")
+
+(t.deftest selection-preserves-order
+  (let [rows ([]l.Entry [(l.Entry :work_id "skip" :phase "closed")
+                         (l.Entry :work_id "first" :phase "active")
+                         (l.Entry :work_id "second" :phase "closed" :local_changes true)])
+        selection (l.select (l.Input :entries rows))
+        empty (l.select (l.Input))
+        filtered (l.select (l.Input :entries rows :filters (l.Filters :phase "active")))]
+    (defer (delete selection.work_ids) (delete empty.work_ids) (delete filtered.work_ids))
+    (t.is selection.ok)
+    (t.is (= 2 (count selection.work_ids)))
+    (t.is (= "first" selection.work_ids[0]))
+    (t.is (= "second" selection.work_ids[1]))
+    (t.is (= 0 (count empty.work_ids)))
+    (t.is (= 1 (count filtered.work_ids)))
+    (t.is (= "first" filtered.work_ids[0]))))
+
+(t.deftest lookups-return-the-first-match
+  (let [units ([]h.Unit [(h.Unit :name "worker" :restarts 3)
+                         (h.Unit :name "worker" :restarts 7)])
+        hosts ([]h.Host [(h.Host :id "a") (h.Host :id "b" :ok true)])
+        worker (h.unit units "worker")
+        missing (h.unit units "absent")
+        host (h.host hosts "b")
+        absent (h.host hosts "c")]
+    (t.is (= 3 worker.restarts))
+    (t.is (= "" missing.name))
+    (t.is host.ok)
+    (t.is (= "" absent.id))))

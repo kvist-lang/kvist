@@ -1011,10 +1011,18 @@ map_source_name :: proc(text: string) -> string {
     // emission; a growable builder followed by a clone needlessly allocates
     // and copies every identifier twice.
     // Only ASCII punctuation changes. Copy every other UTF-8 byte verbatim.
+    // Most names are already valid. Copy those in bulk, preserving the
+    // owned-result contract used by callers that delete the mapped name.
     size := len(text)
+    changed := false
     for ch in transmute([]u8)text {
-        size += ch == '?' ? 1 : ch == '!' ? 4 : 0
+        switch ch {
+        case '-': changed = true
+        case '?': size += 1
+        case '!': size += 4
+        }
     }
+    if !changed && size == len(text) { return strings.clone(text) }
     result := make([]u8, size)
     offset := 0
     for ch in transmute([]u8)text {

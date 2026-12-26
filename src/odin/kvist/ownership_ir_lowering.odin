@@ -49,6 +49,7 @@ Ownership_IR_Shadow_Place :: struct {
     aggregate_cleanup_unsupported: bool,
     aggregate_cleanup_reassign_only: bool,
     aggregate_return_transfers_owner: bool,
+    native_slice_source: bool,
     cleanup_kind:             Ownership_IR_Shadow_Cleanup_Kind,
     cleanup_head:             string,
     cleanup_form:             CST_Form,
@@ -123,6 +124,7 @@ Ownership_IR_Lowering :: struct {
     names:   [dynamic]Ownership_IR_Name_Binding,
     borrows: [dynamic]Ownership_IR_Name_Binding,
     active_owner_group_bindings: [dynamic]int,
+    deferred_slice_scope: []Binding,
 }
 
 ownership_ir_shadow_proc_delete :: proc(result: ^Ownership_IR_Shadow_Proc) {
@@ -1182,6 +1184,10 @@ ownership_ir_lower_binding :: proc(
                 diagnose_unreleased = true,
                 automatic_cleanup = automatic_cleanup,
             )
+            if automatic_cleanup == .Native && has_binding_ty && type_text_is_dynamic_array(binding_ty) {
+                lowering.result.places[place].native_slice_source =
+                    local_array_can_transfer_as_slice(lowering.emitter, binding.value)
+            }
             append(scope_places, place)
             if has_moved_source && moved_source != place {
                 _ = ownership_ir_add_event(
@@ -1283,9 +1289,11 @@ ownership_ir_lower_binding_value :: proc(
        value.items[1].kind == .Vector {
         if type_text, _, ok_type := parse_type_text(value.items[0]); ok_type {
             defer delete(type_text)
-            // A local []Data literal is a view. It has no element destructor
-            // to take over the references held by its source bindings.
-            if type_text == "[]Data" {
+            // Neither a local slice nor a fixed array runs element
+            // destructors. The original Data bindings retain ownership,
+            // just as in a contextually typed vector initializer.
+            elem, sequence := collection_element_type(type_text)
+            if sequence && elem == "Data" && !type_text_is_dynamic_array(type_text) {
                 ownership_ir_lower_value_uses(lowering, value.items[1], block)
                 return block
             }
@@ -1688,6 +1696,12 @@ proc_call_result_ownership_is_uncertain :: proc(
     }
     contract := procedure_result_ownership_contract(proc_decl, e)
     defer procedure_ownership_contract_delete(&contract)
+    when EXPERIMENTAL_EXTENSIONS {
+        // A generic declaration can mix storage representations across
+        // receivers. A concrete call can still prove every path owns its result.
+        if contract.result_uncertain && len(proc_decl.mapping_requirements) > 0 &&
+           mapping_result_owned(e, proc_decl, form.items[1:]) { return false }
+    }
     return contract.result_uncertain
 }
 
@@ -2251,6 +2265,11 @@ ownership_ir_add_aggregate_cleanup_events :: proc(
                    field_name,
                    lowering.emitter,
                ) {
+                continue
+            }
+            if kind == .Destroy && place.ty == "string" && len(item.items) == 2 &&
+               is_symbol(item.items[0], "addr") && item.items[1].kind == .Symbol &&
+               procedure_replaces_text_field(lowering.emitter, called_proc, parameter_index, field_name) {
                 continue
             }
             if !procedure_definitely_cleans_parameter_field(
@@ -3512,10 +3531,44 @@ ownership_ir_lower_loop :: proc(
     return result
 }
 
+// Return emission disarms automatic cleanup when a native record takes
+// the complete allocation. Match that path only for a direct slice field of
+// the returned record. A deferred cleanup still runs after the return.
+ownership_ir_returned_native_slice :: proc(
+    lowering: ^Ownership_IR_Lowering, record: CST_Form, index: int,
+) -> bool {
+    view := record.items[index]
+    head, ok := form_head_symbol_text(view)
+    if !ok || (head != "odin-slice" && head != "__kvist_slice") ||
+       len(view.items) < 2 || view.items[1].kind != .Symbol ||
+       !native_slice_is_complete(view) { return false }
+    owner, tracked := ownership_ir_lookup_name(lowering, view.items[1].text)
+    if !tracked { return false }
+    place := &lowering.result.places[owner]
+    if !place.native_slice_source || place.cleanup_scheduled { return false }
+    field, found := ownership_ir_struct_field_for_call_arg(lowering.emitter, record, index)
+    if !found || !type_text_is_slice(field.ty) ||
+       !native_result_carries_name(lowering.emitter, record, place.name) { return false }
+
+    // The binding's allocation proof no longer suffices after replacement
+    // or consumption. Explicit defer forms also schedule destruction here.
+    for block in lowering.result.graph.blocks {
+        for event in block.events {
+            if event.place != owner { continue }
+            #partial switch event.kind {
+            case .Move, .Reassign, .Destroy, .Schedule_Destroy, .Store, .Transfer:
+                return false
+            }
+        }
+    }
+    return true
+}
+
 ownership_ir_lower_borrow_escapes :: proc(
     lowering: ^Ownership_IR_Lowering,
     form: CST_Form,
     block: int,
+    direct_result := true,
 ) {
     if form.kind == .Symbol {
         if borrower, found := ownership_ir_lookup_borrow_name(
@@ -3575,7 +3628,7 @@ ownership_ir_lower_borrow_escapes :: proc(
     }
     if form.kind == .Vector || form.kind == .Set {
         for item in form.items {
-            ownership_ir_lower_borrow_escapes(lowering, item, block)
+            ownership_ir_lower_borrow_escapes(lowering, item, block, false)
         }
         return
     }
@@ -3585,6 +3638,7 @@ ownership_ir_lower_borrow_escapes :: proc(
                 lowering,
                 form.items[index],
                 block,
+                false,
             )
         }
         return
@@ -3592,19 +3646,11 @@ ownership_ir_lower_borrow_escapes :: proc(
     if !form_is_struct_or_union_constructor(lowering.emitter, form) {
         return
     }
-    args := form.items[1:]
-    if keyword_arg_tail_is_syntax(args, 0) {
-        for index := 1; index < len(args); index += 2 {
-            ownership_ir_lower_borrow_escapes(
-                lowering,
-                args[index],
-                block,
-            )
-        }
-        return
-    }
-    for arg in args {
-        ownership_ir_lower_borrow_escapes(lowering, arg, block)
+    named := keyword_arg_tail_is_syntax(form.items[1:], 0)
+    for arg, index in form.items[1:] {
+        if named && index%2 == 0 { continue }
+        if direct_result && ownership_ir_returned_native_slice(lowering, form, index+1) { continue }
+        ownership_ir_lower_borrow_escapes(lowering, arg, block, false)
     }
 }
 
@@ -3728,6 +3774,14 @@ ownership_ir_lower_form :: proc(
             return ownership_ir_flow_single(block)
         }
         defer delete(bindings)
+        outer := lowering.deferred_slice_scope
+        if deferred_slice_exchange(lowering.emitter, form, bindings[:], outer) {
+            // A complete exchange reads both old values but leaves both
+            // cleanup duties live. Neither assignment is an escaping store.
+            ownership_ir_lower_value_uses(lowering, bindings[0].value, block)
+            ownership_ir_lower_value_uses(lowering, form.items[2].items[2], block)
+            return ownership_ir_flow_single(block)
+        }
         push_local_type_scope(lowering.emitter)
         defer pop_local_type_scope(lowering.emitter)
         name_start := len(lowering.names)
@@ -3748,6 +3802,10 @@ ownership_ir_lower_form :: proc(
             )
             bind_obvious_binding_types(lowering.emitter, binding)
         }
+        deferred := 0
+        for binding in bindings { if binding.deferred_delete { deferred += 1 } }
+        lowering.deferred_slice_scope = bindings[:] if deferred >= 2 else visible_deferred_slice_scope(outer, bindings[:])
+        defer lowering.deferred_slice_scope = outer
         body_flow: Ownership_IR_Flow
         if can_transfer && local_slice_result(lowering.emitter, bindings[:], form.items[2:]) == .Complete {
             // The direct full slice transfers the allocation just like
@@ -3761,6 +3819,9 @@ ownership_ir_lower_form :: proc(
             body_flow.exits[0].source = .Explicit if explicit else .Tail
         } else {
             body_flow = ownership_ir_lower_forms(lowering, form.items[2:], binding_block, can_transfer)
+        }
+        when EXPERIMENTAL_EXTENSIONS {
+            ownership_ir_check_reduction_escape(lowering, bindings[:], form.items[2:], can_transfer)
         }
         result := Ownership_IR_Flow{}
         if len(scope_places) == 0 {
@@ -3941,6 +4002,12 @@ ownership_ir_lower_form :: proc(
                         form.items[1].text,
                     )
             }
+            // Whole-record assignment can replace fields independently of
+            // whether the replacement has a known cleanup contract. For
+            // tracked sources Store below copies the actual liveness, so
+            // a moved-from field must stay dead at the destination.
+            replace_fields := !found_target && form.items[1].kind == .Symbol &&
+                              ownership_ir_has_owner_group(lowering, form.items[1].text)
             if form.items[2].kind == .Symbol {
                 source, found_source := ownership_ir_lookup_name(
                     lowering,
@@ -3961,6 +4028,9 @@ ownership_ir_lower_form :: proc(
                     // Native structs can own tracked field places without
                     // having a root place. Assignment moves those fields to
                     // the destination, just as storing a constructor does.
+                    if replace_fields && !ownership_ir_has_owner_group(lowering, form.items[2].text) {
+                        ownership_ir_add_tracked_aggregate_events(lowering, form.items[1], block, .Replace_Value)
+                    }
                     ownership_ir_store_tracked_aggregate(
                         lowering, form.items[2], block, form.items[1],
                     )
@@ -3971,6 +4041,16 @@ ownership_ir_lower_form :: proc(
                     form.items[2],
                     block,
                 )
+                if replace_fields {
+                    // Only a direct producer is known to replace the value.
+                    // A control expression could yield the old record itself.
+                    if head, call := form_head_symbol_text(form.items[2]); call {
+                        _, decl, _ := resolve_proc_call_decl(lowering.emitter, head)
+                        if _, record := proc_single_struct_return(lowering.emitter, decl); record {
+                            ownership_ir_add_tracked_aggregate_events(lowering, form.items[1], block, .Replace_Value)
+                        }
+                    }
+                }
             }
             if found_target {
                 _ = ownership_ir_add_event(
@@ -4431,7 +4511,7 @@ ownership_ir_event_requires_live_value :: proc(
     #partial switch kind {
     case .Borrow, .Copy, .Move, .Store, .Destroy, .Transfer, .Return:
         return true
-    case .Acquire, .Reassign, .Schedule_Destroy, .Discard, .Call,
+    case .Acquire, .Reassign, .Replace_Value, .Schedule_Destroy, .Discard, .Call,
          .Borrow_Assign, .Borrow_Copy, .Borrow_Clear, .Borrow_Escape,
          .Borrow_Use, .Borrow_Delete, .Borrow_Owner_Exit:
         return false

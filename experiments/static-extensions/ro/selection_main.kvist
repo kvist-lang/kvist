@@ -1,0 +1,15 @@
+(package main)
+(import l "../src/work_list.kvist")
+(import h "../src/service_health.kvist")
+
+;; Keep all three operations reachable from one standalone entry point.
+(defn main []
+  (let [entries ([]l.Entry [(l.Entry :work_id "skip" :phase "closed")
+                             (l.Entry :work_id "visible" :phase "active")])
+        selection (l.select (l.Input :entries entries))
+        units ([]h.Unit [(h.Unit :name "worker" :restarts 3)])
+        hosts ([]h.Host [(h.Host :id "a") (h.Host :id "b" :ok true)])
+        worker (h.unit units "worker")
+        host (h.host hosts "b")]
+    (defer (delete selection.work_ids))
+    (println selection.work_ids[0] worker.restarts host.ok)))

@@ -69,3 +69,23 @@
     (t.is (= 5 indexed[2]))
     (t.is (= 1 (count first-odd)))
     (t.is (= 10 (reduce + 0 combined)))))
+
+(t.deftest negative-predicates-and-removal
+  (let [xs ([4]int [1 2 3 4])
+        empty xs[:0]
+        limit 2
+        filtered (->> xs (remove (fn [x: int] -> bool (< x limit)))) :defer
+        evens (into [dynamic]int (comp (remove odd?) (map square)) xs) :defer
+        values: Data [1 2 3 4]
+        nil-values: Data nil]
+    (t.is (not-any? odd? empty))
+    (t.is (not (not-every? odd? empty)))
+    (t.is (not-any? small? nil-values))
+    (t.is (not (not-every? small? nil-values)))
+    (t.is (not-every? small? values))
+    (t.is (= (remove small? values) (data.remove small? values)))
+    (t.is (= (remove small? nil-values) []))
+    (t.is (= 3 (count filtered)))
+    (t.is (= 2 filtered[0]))
+    (t.is (= 2 (count evens)))
+    (t.is (= 16 evens[1]))))

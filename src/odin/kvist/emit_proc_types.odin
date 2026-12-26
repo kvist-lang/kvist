@@ -47,11 +47,16 @@ proc_type_return_types :: proc(ty: string) -> (types: [dynamic]string, ok: bool)
     if result == "" {
         return types, true
     }
-    if !strings.has_prefix(result, "(") {
+    // Procedure values retain the source's [name: T, ...] notation.
+    // Parsed signatures use Odin's (name: T, ...) form. An array return
+    // such as [2]int is a single result in either representation.
+    named := strings.has_prefix(result, "[") && strings.has_suffix(result, "]") &&
+             top_level_colon_index(result[1:len(result)-1]) >= 0
+    if !named && !strings.has_prefix(result, "(") {
         append(&types, result)
         return types, true
     }
-    if !strings.has_suffix(result, ")") {
+    if !named && !strings.has_suffix(result, ")") {
         return types, false
     }
     parts := split_top_level_commas(result[1:len(result)-1])
@@ -112,20 +117,19 @@ procedure_symbol_value_type :: proc(e: ^Emitter, name: string, depth: int = 0) -
             if valid { return proc_literal_type_text(parsed), true }
         }
     }
-    for &decl in e.decls {
-        if decl.kind == .Var && decl.var_decl.name == name {
-            if decl.var_decl.has_ty {
-                return decl.var_decl.ty, type_text_is_proc(decl.var_decl.ty)
-            }
-            if decl.var_decl.value.kind == .Symbol {
-                mapped := map_name(decl.var_decl.value.text)
-                defer delete(mapped)
-                return procedure_symbol_value_type(e, mapped, depth+1)
-            }
-            if decl.var_decl.value.kind == .List && len(decl.var_decl.value.items) > 0 && is_symbol(decl.var_decl.value.items[0], "fn") {
-                parsed, _, valid := parse_proc_literal_form(decl.var_decl.value)
-                if valid { return proc_literal_type_text(parsed), true }
-            }
+    if idx, known := e.decl_indices[name]; known && e.decls[idx].kind == .Var {
+        decl := &e.decls[idx].var_decl
+        if decl.has_ty {
+            return decl.ty, type_text_is_proc(decl.ty)
+        }
+        if decl.value.kind == .Symbol {
+            mapped := map_name(decl.value.text)
+            defer delete(mapped)
+            return procedure_symbol_value_type(e, mapped, depth+1)
+        }
+        if decl.value.kind == .List && len(decl.value.items) > 0 && is_symbol(decl.value.items[0], "fn") {
+            parsed, _, valid := parse_proc_literal_form(decl.value)
+            if valid { return proc_literal_type_text(parsed), true }
         }
     }
     return "", false

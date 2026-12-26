@@ -26,6 +26,9 @@ Ownership_IR_Exit_Source :: enum {
 Ownership_IR_Event_Kind :: enum {
     Acquire,
     Reassign,
+    // Writing a new aggregate value makes its fields usable again. This
+    // does not itself prove that the new fields require automatic cleanup.
+    Replace_Value,
     Borrow,
     Copy,
     Move,
@@ -346,6 +349,11 @@ ownership_ir_apply_event :: proc(
         return
     }
     #partial switch event.kind {
+    case .Replace_Value:
+        if value_liveness {
+            facts[event.place].may_live = true
+            facts[event.place].must_live = true
+        }
     case .Acquire, .Reassign:
         if value_liveness {
             facts[event.place].may_live = true
@@ -603,7 +611,7 @@ ownership_ir_apply_borrow_event :: proc(
             }
         }
     case .Borrow_Use, .Borrow_Escape, .Borrow_Delete, .Borrow_Owner_Exit,
-         .Acquire, .Reassign, .Borrow, .Copy, .Move, .Store,
+         .Acquire, .Reassign, .Replace_Value, .Borrow, .Copy, .Move, .Store,
          .Schedule_Destroy, .Transfer, .Return, .Discard, .Call:
     }
 }

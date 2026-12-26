@@ -228,7 +228,10 @@ dependency_links_hash :: proc(manifest: Dependency_Fingerprint_Manifest) -> u64 
     return hash
 }
 
-compile_key_from_manifest :: proc(manifest: Dependency_Fingerprint_Manifest, imports_only := false) -> string {
+compile_key_from_manifest :: proc(
+    manifest: Dependency_Fingerprint_Manifest,
+    imports: ^[dynamic]kvist.Import_Fingerprint = nil,
+) -> string {
     hash: u64 = 14695981039346656037
     hash = fnv1a_update(hash, transmute([]byte)string(COMPILE_CACHE_VERSION))
     hash = fnv1a_update(hash, transmute([]byte)manifest.input)
@@ -239,16 +242,24 @@ compile_key_from_manifest :: proc(manifest: Dependency_Fingerprint_Manifest, imp
     }
     hash = append_fingerprint_hash(hash, manifest.compiler.content_hash)
     hash = fnv1a_update(hash, []byte{254})
+    root, _ := os.split_path(manifest.input)
     for record in manifest.files {
-        // Re-resolve the entry file itself. All other inputs, including
-        // sibling files and Odin sidecars, still identify the import graph.
-        if imports_only && record.path == manifest.input { continue }
+        if imports != nil && record.path == manifest.input { continue }
         hash = fnv1a_update(hash, transmute([]byte)record.path)
         hash = fnv1a_update(hash, []byte{0})
-        hash = append_fingerprint_hash(hash, record.content_hash)
+        // Only the import snapshot can repair a changed package. Keep
+        // all file hashes in graph keys and validate candidate content
+        // inside the snapshot. A linked graph can have multiple bindings
+        // for the same canonical file, so always key it on full contents.
+        if imports != nil && len(manifest.links) == 0 && strings.has_prefix(record.path, root) &&
+           strings.has_suffix(record.path, ".kvist") {
+            append(imports, kvist.Import_Fingerprint{record.path, record.content_hash})
+        } else {
+            hash = append_fingerprint_hash(hash, record.content_hash)
+        }
         hash = fnv1a_update(hash, []byte{255})
     }
-    if imports_only { return strings.clone(fmt.tprintf("%016x", hash)) }
+    if imports != nil { return strings.clone(fmt.tprintf("%016x", hash)) }
     for record in manifest.macro_files {
         hash = fnv1a_update(hash, []byte{253})
         hash = fnv1a_update(hash, transmute([]byte)record.path)

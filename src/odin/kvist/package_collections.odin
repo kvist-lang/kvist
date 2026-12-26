@@ -14,6 +14,15 @@ Collection_Link :: struct {
     selected: Emitter_Features,
 }
 
+installed_collection_root :: proc(package_name: string) -> string {
+    dir, ok := resolve_kvist_source_package_from_installed(".", package_name)
+    if !ok { return "" }
+    defer delete(dir)
+    absolute, err := os.get_absolute_path(dir, context.allocator)
+    if err != nil { return "" }
+    return absolute
+}
+
 collection_group_is_pure :: proc(group: IR_Package_Group) -> bool {
     if group.is_root || len(group.emitted.warnings) > 0 || group.features.runtime_defs ||
        len(group.features.data_literals) > 0 { return false }
@@ -60,13 +69,9 @@ collection_link_view :: proc(
     if coll < 0 || data < 0 { return {} }
     for idx, i in ([2]int{coll, data}) {
         package_name := "coll" if i == 0 else "data/collections"
-        dir, ok := resolve_kvist_source_package_from_installed(".", package_name)
-        if !ok { return {} }
-        defer delete(dir)
-        absolute, err := os.get_absolute_path(dir, context.allocator)
-        if err != nil { return {} }
+        absolute := installed_collection_root(package_name)
         defer delete(absolute)
-        if groups[idx].source_root != absolute || !collection_group_is_pure(groups[idx]) { return {} }
+        if absolute == "" || groups[idx].source_root != absolute || !collection_group_is_pure(groups[idx]) { return {} }
     }
 
     needed := make(map[string]bool)
