@@ -186,6 +186,43 @@
     (let [ch (core.get token index)]
       (and (>= ch (byte 48)) (<= ch (byte 57))))))
 
+;; Keep the same signs, prefixes and separators as strconv.parse-int.
+;; Its success flag checks syntax only. Use one extra wide step before
+;; narrowing, then finish validating the token even after overflow so that
+;; a symbol beginning with a long run of digits stays a symbol.
+(defn- integer-token [token: string] -> [value: i64, numeric: bool, overflow: bool]
+  (when (not (decimal-token? token)) (return 0 false false))
+  (let [negative (= token[0] 45)
+        start (if (or negative (= token[0] 43)) 1 0)
+        base 10
+        magnitude (i128 0)
+        limit (i128 9223372036854775807)]
+    (when negative (inc! limit))
+    (when (and (> (- (core.count token) start) 2) (= token[start] 48))
+      (let [prefix (core.slice token start (+ start 2))
+            radix (case prefix
+                    "0b" 2
+                    "0o" 8
+                    "0d" 10
+                    "0z" 12
+                    "0x" 16
+                    0)]
+        (when (!= radix 0)
+          (set! base radix)
+          (mut! start += 2))))
+    (for [ch (core.slice token start)]
+      (when (= ch 95) (continue))
+      (let [digit (cond
+                    (and (>= ch 48) (<= ch 57)) (- (int ch) 48)
+                    (and (>= ch 65) (<= ch 70)) (- (int ch) 55)
+                    (and (>= ch 97) (<= ch 102)) (- (int ch) 87)
+                    :else 16)]
+        (when (>= digit base) (return 0 false false))
+        (when (<= magnitude limit)
+          (set! magnitude (+ (* magnitude (i128 base)) (i128 digit))))))
+    (when (> magnitude limit) (return 0 true true))
+    (return (i64 (if negative (- (i128 0) magnitude) magnitude)) true false)))
+
 (defn- parse-token [reader: ^Reader]
   -> [value: Data, error: Read-Error, ok: bool]
   (let [start reader.index]
@@ -210,9 +247,11 @@
               (return (data.from-float number) (Read-Error) true)
               (return (data.from-symbol token) (Read-Error) true)))
         :else
-          (let [[number number-ok] (strconv.parse-int token)]
-            (if (and (decimal-token? token) number-ok)
-              (return (data.from-int (i64 number)) (Read-Error) true)
+          (let [[number number-ok overflow] (integer-token token)]
+            (when overflow
+              (return (read-error-at reader "integer outside signed 64-bit range" start reader.index)))
+            (if number-ok
+              (return (data.from-int number) (Read-Error) true)
               (return (data.from-symbol token) (Read-Error) true)))))))
 
 (defn- release-items! [items: [dynamic]Data]
