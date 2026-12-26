@@ -1,0 +1,101 @@
+(package codec)
+
+(import data "kvist:data")
+(import s "kvist:str")
+
+(defn- common-key [field: string] -> string
+  (if (= field "active?") "active" field))
+
+(defn wire-key [field: string] -> string
+  (if (= field "user-id") "id"
+    (if (= field "home") "address" (common-key field))))
+
+(defmacro- scalar? [field]
+  (contains? '["int" "i64" "string" "bool" "Data"] (source (nth field 1))))
+
+(defmacro- field-value [field]
+  (let [value (symbol (str "row." (name (first field))))]
+    (if (scalar? field)
+      value
+      (if (and (= (count field) 2) (symbol? (nth field 1)))
+        (list (symbol (str "encode-" (name (nth field 1)))) value)
+        (error (str "unsupported field " (name (first field))) field)))))
+
+;; The inverse map is ambiguous if a native field already uses another
+;; field's external name. Reject this in both generators before emission.
+(defmacro- add-field [field rows]
+  (let [key (keyword (build-call wire-key (name (first field))))]
+    (if (contains? (map first rows) key)
+      (error (str "duplicate external key " (source key)) field)
+      (forms (vector key field) rows))))
+
+(defmacro- child-entry [field]
+  (forms (keyword (name (first field))) (field-value field)))
+
+(defmacro- entry [row]
+  (let [field (nth row 1)]
+    (forms (first row) (field-value field))))
+
+(defmacro child-encoder [T f]
+  (let [entries (map child-entry (struct-fields T))]
+    `(defn ~f [row: ~T] -> Data {~@entries})))
+
+(defmacro encoder [T f]
+  (let [entries (map entry (reduce-right add-field (forms) (struct-fields T)))]
+    `(defn ~f [row: ~T] -> Data {~@entries})))
+
+(defn- enum-value [text: string] -> Data
+  (let [key (s.lower text) :defer]
+    (data.from-keyword key)))
+
+(defmacro- variant [item]
+  (let [name (name item)]
+    (forms (symbol (str "." name)) `(enum-value ~(str ":" name)))))
+
+(defmacro enum-encoder [T f]
+  (let [branches (map variant (enum-variants T))]
+    `(defn ~f [item: ~T] -> Data (case item ~@branches 'nil))))
+
+;; Only translate keys present in the input. The native decoder must see
+;; the difference between a missing field with a default and explicit nil.
+(defn- convert-keys
+  [message: Data, names: Data] -> [result: Data, failure: data.Decode-Error, success: bool]
+  (when (not (data.map? message))
+    (return 'nil (data.decode-error '[] .Map (data.kind message)) false))
+  (let [output: Data {}]
+    (dotimes [i (count message)]
+      (let [key (data.key-at message i)
+            [internal known?] (data.lookup names key)]
+        (when (not known?)
+          (return 'nil
+            (data.Decode-Error :path [(data.retain key)] :actual-value key :unknown-key? true)
+            false))
+        (set! output (data.assoc output internal (data.value-at message i)))))
+    (return output (data.Decode-Error) true)))
+
+;; The nested path already uses public names. Replace only the root.
+(defn- external-error [failure: data.Decode-Error, names: Data] -> data.Decode-Error
+  (when (= (count failure.path) 0)
+    (return failure))
+  (let [internal (data.first failure.path)]
+    (dotimes [i (count names)]
+      (when (data.equal? internal (data.value-at names i))
+        (let [key (data.key-at names i)
+              result failure]
+          (set! result.path (data.assoc failure.path '0 key))
+          (return result))))
+    failure))
+
+(defmacro- name-entry [row]
+  (forms (first row) (keyword (name (first (nth row 1))))))
+
+(defmacro decoder [T f]
+  (let [names (map name-entry (reduce-right add-field (forms) (struct-fields T)))]
+    `(defn ~f [message: Data] -> [result: ~T, failure: data.Decode-Error, success: bool]
+       (let [names: Data {~@names}
+             [value issue ready?] (convert-keys message names)]
+         (when (not ready?) (return (zero ~T) issue false))
+         (let [[decoded err ok] (data.decode-strict ~T value)]
+           (if ok
+             (return decoded err true)
+             (return (zero ~T) (external-error err names) false)))))))
