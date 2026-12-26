@@ -296,8 +296,12 @@ package_artifact_source_hash_includes_resolved_declaration_identity :: proc(t: ^
         delete(first.decls)
         delete(second.decls)
     }
-    first_hash, first_ok := kvist.package_group_source_hash(first)
-    second_hash, second_ok := kvist.package_group_source_hash(second)
+    first_hash, first_ok := kvist.package_group_source_hash(
+        first, kvist.package_decls_interface_hash(first.decls[:]),
+    )
+    second_hash, second_ok := kvist.package_group_source_hash(
+        second, kvist.package_decls_interface_hash(second.decls[:]),
+    )
     testing.expect_value(t, first_ok, true)
     testing.expect_value(t, second_ok, true)
     testing.expect_value(t, first_hash != second_hash, true)
