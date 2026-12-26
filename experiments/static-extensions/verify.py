@@ -1029,7 +1029,7 @@ def test_implicit_core(compiler, work, app):
     total(165, "hit")
     check_context(6, "hit")
 
-    for name in ("map", "filter", "reduce", "nth"):
+    for name in ("map", "filter", "remove", "not-any?", "not-every?", "reduce", "nth"):
         assert "kvist:coll" in run(compiler, "doc", main, name).stdout
         assert "/coll/" in run(compiler, "xref", main, name).stdout
     assert "kvist:coll" in run(compiler, "doc", trial / "qualified/main.kvist", "k.map").stdout

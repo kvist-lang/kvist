@@ -149,6 +149,17 @@
     (t.is (= 3 stats.pulls))
     (t.is (= 1 stats.closes))))
 
+(t.deftest negative-predicates-stop-the-source
+  (let [stats (zero stream.Stats)
+        xs (stream.Stream 100 (addr stats))
+        limit 3]
+    (t.is (not (not-any? third? xs)))
+    (t.is (= 3 stats.pulls))
+    (t.is (= 1 stats.closes))
+    (t.is (not-every? (fn [x: int] -> bool (< x limit)) xs))
+    (t.is (= 6 stats.pulls))
+    (t.is (= 2 stats.closes))))
+
 (t.deftest natural-exhaustion
   (let [stats (zero stream.Stats)
         xs (stream.Stream 2 (addr stats))]

@@ -474,7 +474,7 @@ transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_
     when EXPERIMENTAL_EXTENSIONS {
         if e != nil && strings.contains(head, "__") {
             short := extension_display_name(head)
-            if short == "map" || short == "filter" || short == "map-indexed" {
+            if short == "map" || short == "filter" || short == "remove" || short == "map-indexed" {
                 name := map_name(head)
                 if mapping_group(e, name, 2) { return transform_step_kind(short) }
                 if group, ok := find_overload_decl(e, name); ok && group.derived_overload != nil {

@@ -31,6 +31,16 @@
             (if (pred x) (reduced true) found))
     false xs))
 
+(defn not-any?
+  "Return false at the first match. Empty inputs return true."
+  [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> bool
+  (not (some? pred xs)))
+
+(defn not-every?
+  "Return true at the first failure. Empty inputs return false."
+  [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> bool
+  (not (every? pred xs)))
+
 ;; Reserve for native array inputs just as arr.map and arr.filter do.
 ;; A reducer can be single-pass. Never traverse it to guess a size.
 (defn- array-capacity [xs: $C] -> int #force_inline
@@ -78,6 +88,13 @@
 ;; Count the occurrences of each distinct value in the collection.
 (def frequencies (overload native-frequencies data.frequencies))
 
+;; A native result may outlive its input. Keep a reference to each
+;; selected Data node. Ordinary values follow native copy semantics.
+(defn- append-native! [dst: (ptr (dynamic $T)), value: T]
+  (append dst value))
+
+(def- append-copy! (overload data.append-retained! append-native!))
+
 (defn- native-distinct [xs: (Reducible $C $T)] -> [dynamic]T
   (let [keys (make (map T bool)) :defer
         seen (addr keys)
@@ -86,12 +103,27 @@
       (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
                 (when (not (deref seen)[x])
                   (set! (deref seen)[x] true)
-                  (append dst x))
+                  (append-copy! dst x))
                 dst)
         (addr out) xs))
     out))
 
-(def- distinct-impl (overload native-distinct data.distinct))
+;; Data nodes use structural equality and cannot serve as Odin map keys.
+;; Keep the first reference to each value in input order.
+(defn- distinct-nodes [xs: []Data] -> [dynamic]Data
+  (let [out (make [dynamic]Data 0 (count xs))]
+    (for [x xs]
+      (when (not (data.retained-array-contains? out[:] x))
+        (data.append-retained! (addr out) x)))
+    out))
+
+(defn- distinct-buffer [xs: [dynamic]Data] -> [dynamic]Data
+  (distinct-nodes xs[:]))
+
+(defn- distinct-fixed [xs: [$N]Data] -> [dynamic]Data
+  (let [items xs] (distinct-nodes items[:])))
+
+(def- distinct-impl (overload native-distinct data.distinct distinct-nodes distinct-buffer distinct-fixed))
 
 (defmacro distinct
   "Keep the first occurrence of each value, or produce a distinct transform."
@@ -107,7 +139,7 @@
       (reduce (fn [dst: (ptr (map K (dynamic T))), x: T] -> (ptr (map K (dynamic T)))
                 (let [key (f x)
                       bucket (deref dst)[key]]
-                  (append (addr bucket) x)
+                  (append-copy! (addr bucket) x)
                   (set! (deref dst)[key] bucket))
                 dst)
         (addr groups) xs))
@@ -118,10 +150,10 @@
 
 (defn- into-array [target: [dynamic]T, xs: (Reducible $C $T)] -> [dynamic]T
   (let [out (make [dynamic]T 0 (len target))]
-    (for [x target] (append (addr out) x))
+    (for [x target] (append-copy! (addr out) x))
     (discard
       (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
-                (append dst x)
+                (append-copy! dst x)
                 dst)
         (addr out) xs))
     out))
@@ -138,13 +170,6 @@
 ;; Apply f to each item in order. Return a new native dynamic array or a Data vector.
 (def map (overload collect data.map))
 
-;; A filtered result may outlive its input. Keep a reference to each
-;; selected Data node. Ordinary values follow native copy semantics.
-(defn- append-native! [dst: (ptr (dynamic $T)), value: T]
-  (append dst value))
-
-(def- append-copy! (overload data.append-retained! append-native!))
-
 (defn- native-filter [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> [dynamic]T
   (let [out (make [dynamic]T 0 (initial-capacity xs))]
     (discard
@@ -156,6 +181,18 @@
 
 ;; Keep items that satisfy pred, in input order. Return a new dynamic array or a Data vector.
 (def filter (overload native-filter data.filter))
+
+(defn- native-remove [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> [dynamic]T
+  (let [out (make [dynamic]T 0 (initial-capacity xs))]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
+                (when (not (pred x)) (append-copy! dst x))
+                dst)
+        (addr out) xs))
+    out))
+
+;; Exclude matching items, preserving order. Return a new dynamic array or Data vector.
+(def remove (overload native-remove data.remove))
 
 (defn- native-indexed [$f: (fn [i: int, x: T] -> $U), xs: (Reducible $C $T)] -> [dynamic]U
   (let [out (make [dynamic]U 0 (initial-capacity xs))]

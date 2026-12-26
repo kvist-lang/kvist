@@ -354,19 +354,7 @@
 (defmacro remove
   "Eagerly retain sequential items for which `pred` returns false."
   [pred collection]
-  `(remove-impl ~pred ~collection))
-
-(defn- remove-impl
-  [pred: (fn [item: Data] -> bool), collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.remove expects nil, list, vector, or set Data"))
-  (let [out (make [dynamic]Data 0 (core.count collection))]
-    (defer (delete-owned-array! out))
-    (dotimes [index (core.count collection)]
-      (let [item (item-at collection index)]
-        (if (not (pred item))
-          (append-retained! (addr out) item))))
-    (freeze-items! .Vector (addr out))))
+  `(ops.remove ~pred ~collection))
 
 (defmacro keep
   "Eagerly map sequential Data and omit nil callback results."
