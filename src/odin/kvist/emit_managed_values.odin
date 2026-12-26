@@ -1529,6 +1529,42 @@ binding_supports_automatic_native_cleanup :: proc(e: ^Emitter, binding: Binding)
            !form_produces_owned_managed_type(e, binding.value, ty)
 }
 
+// A retained lookup and the containing immutable document both hold the
+// text. Only follow the nearest binding. A fallback or a later reassignment
+// may instead leave the local as the last owner.
+local_data_backed_by_caller :: proc(e: ^Emitter, name: string) -> bool {
+    for i := len(e.local_types)-1; i >= 0; i -= 1 {
+        if e.local_types[i].name == name { return e.local_types[i].caller_backed_data }
+    }
+    return false
+}
+
+binding_data_backed_by_caller :: proc(
+    e: ^Emitter, binding: Binding, later: []Binding, body: []CST_Form,
+) -> bool {
+    source := binding.value
+    for source.kind == .List {
+        // (:key document), (document :key) and (get document :key).
+        if len(source.items) == 2 && source.items[0].kind == .Keyword {
+            source = source.items[1]
+        } else if len(source.items) == 2 && source.items[0].kind == .Symbol {
+            source = source.items[0]
+        } else if len(source.items) == 3 && is_symbol(source.items[0], "odin-get") {
+            source = source.items[1]
+        } else {
+            return false
+        }
+    }
+    if source.kind != .Symbol { return false }
+    name := map_name(source.text)
+    defer delete(name)
+    if !local_data_backed_by_caller(e, name) { return false }
+    for next in later {
+        if form_may_mutate_name(next.value, binding.name) { return false }
+    }
+    return !body_may_mutate_name(body, binding.name)
+}
+
 managed_binding_value_text :: proc(e: ^Emitter, binding: Binding, value: string) -> (text, managed_ty: string, managed, automatic_native: bool) {
     ty, ok_ty := obvious_binding_type(e, binding)
     if !ok_ty || !ownership_type_has_destructor(e, ty) || binding.name == "" || binding.is_destructure || binding.is_result_binding {

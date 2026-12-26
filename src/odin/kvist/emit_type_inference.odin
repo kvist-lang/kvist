@@ -1197,19 +1197,22 @@ bind_local_type :: proc(
     ty: string,
     ownership := Ownership_Mode.Default,
     mutable := false,
+    caller_backed_data := false,
 ) {
     append(&e.local_types, Param{
         name = name,
         ty = ty,
         ownership = ownership,
         mutable = mutable,
+        caller_backed_data = caller_backed_data,
     })
 }
 
-bind_managed_local_owner :: proc(e: ^Emitter, name, owner_flag: string) {
+bind_managed_local_owner :: proc(e: ^Emitter, name, owner_flag: string, caller_backed_data: bool) {
     for i := len(e.local_types) - 1; i >= 0; i -= 1 {
         if e.local_types[i].name == name {
             e.local_types[i].owner_flag = owner_flag
+            e.local_types[i].caller_backed_data = caller_backed_data
             return
         }
     }

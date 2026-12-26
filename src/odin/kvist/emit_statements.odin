@@ -907,6 +907,8 @@ emit_stmt :: proc(
                     return err_defer, false
                 }
             }
+            caller_backed_data := managed && type_text_is_managed_value(e, managed_ty) &&
+                binding_data_backed_by_caller(e, binding, bindings[binding_index+1:], body[:])
             bind_obvious_binding_types(e, binding)
             ownership_ir_activate_bound_aggregate_places(
                 e,
@@ -965,7 +967,7 @@ emit_stmt :: proc(
                         owner_flag,
                     ))
                 }
-                bind_managed_local_owner(e, binding.name, owner_flag)
+                bind_managed_local_owner(e, binding.name, owner_flag, caller_backed_data)
                 if cleanup_plan_tracked {
                     e.ownership_plan_adoptions += 1
                 }
