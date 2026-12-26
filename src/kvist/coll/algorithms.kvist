@@ -205,3 +205,32 @@
 
 ;; Apply f to the zero-based index and value of each item in order.
 (def map-indexed (overload native-indexed data.map-indexed))
+
+(defn- native-keep [$f: (fn [x: T] -> [value: $U, ok: bool]), xs: (Reducible $C $T)] -> [dynamic]U
+  (let [out (make [dynamic]U 0 (initial-capacity xs))]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic U)), x: T] -> (ptr (dynamic U))
+                (let [[item ok] (f x)]
+                  (when ok (append-copy! dst item))
+                  dst))
+        (addr out) xs))
+    out))
+
+;; Keep successful [value, ok] results on native inputs. Omit nil results on Data.
+(def keep (overload native-keep data.keep))
+
+(defn- native-keep-indexed [$f: (fn [i: int, x: T] -> [value: $U, ok: bool]), xs: (Reducible $C $T)] -> [dynamic]U
+  (let [out (make [dynamic]U 0 (initial-capacity xs))
+        index 0
+        cursor (addr index)]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic U)), x: T] -> (ptr (dynamic U))
+                (let [[item ok] (f cursor^ x)]
+                  (inc! cursor^)
+                  (when ok (append-copy! dst item))
+                  dst))
+        (addr out) xs))
+    out))
+
+;; Like keep, passing the original zero-based input index before the item.
+(def keep-indexed (overload native-keep-indexed data.keep-indexed))

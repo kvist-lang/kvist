@@ -47,11 +47,16 @@ proc_type_return_types :: proc(ty: string) -> (types: [dynamic]string, ok: bool)
     if result == "" {
         return types, true
     }
-    if !strings.has_prefix(result, "(") {
+    // Procedure values retain the source's [name: T, ...] notation.
+    // Parsed signatures use Odin's (name: T, ...) form. An array return
+    // such as [2]int is a single result in either representation.
+    named := strings.has_prefix(result, "[") && strings.has_suffix(result, "]") &&
+             top_level_colon_index(result[1:len(result)-1]) >= 0
+    if !named && !strings.has_prefix(result, "(") {
         append(&types, result)
         return types, true
     }
-    if !strings.has_suffix(result, ")") {
+    if !named && !strings.has_suffix(result, ")") {
         return types, false
     }
     parts := split_top_level_commas(result[1:len(result)-1])

@@ -538,3 +538,16 @@ protocol_overload_rejects_ambiguous_receivers :: proc(t: ^testing.T) {
         testing.expect(t, strings.contains(err.message, "protocol overload"), err.message)
     }
 }
+
+@(test)
+compile_keep_requires_boolean_result_flag :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    source := `(package main)
+(defn bad [x: int] -> [value: int, code: int] (return x 0))
+(defn main [] (let [xs (keep bad ([]int [1 2])) :defer] (println xs)))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, !ok)
+    testing.expect(t, strings.contains(err.message, "ok: bool") && strings.contains(err.message, "callback"), err.message)
+}

@@ -179,3 +179,56 @@
   (let [ys (fresh ([]int [2 -1 1 2]))]
     (t.is (= 2 (count ys)))
     (t.is (= ys[1] [1]))))
+
+;; Native callbacks signal success independently of the result type. Data
+;; callbacks keep every non-nil value, including false.
+(defn pick [x: int] -> [number: i64, include: bool]
+  (return (i64 (* 10 x)) (> x 0)))
+(defn pick-row [x: int] -> [row: Data, found: bool]
+  (return [x] (> x 0)))
+(defn point [i: int, x: int] -> [out: int, ok: bool]
+  (return (+ (* i 10) x) (> x 0)))
+(defn lift [x: Data] -> Data (if (> (data.int x) 0) [x] 'nil))
+(defn at [i: int, x: Data] -> Data (if (> (data.int x) 0) [i x] 'nil))
+(def picker (overload pick lift))
+(def indexed-picker (overload point at))
+
+(t.deftest keeping
+  (let [xs ([]int [-1 2 -3 4])
+        out (keep picker xs) :defer
+        values: Data [-1 2 -3 4]
+        nodes (keep picker values)
+        points (keep-indexed indexed-picker xs) :defer
+        indexes (keep-indexed indexed-picker values)
+        fused (into [dynamic]i64 (keep pick) xs) :defer]
+    (t.is (= 2 (count out)))
+    (t.is (= 20 out[0]))
+    (t.is (= 40 fused[1]))
+    (t.is (= 12 points[0]))
+    (t.is (= 34 points[1]))
+    (t.is (= nodes [[2] [4]]))
+    (t.is (= indexes [[1 2] [3 4]]))))
+
+(t.deftest keep-releases-skipped-data
+  (let [xs ([]int [-1 2 -3 4])
+        rows (keep pick-row xs)]
+    (t.is (= 2 (count rows)))
+    (t.is (= rows[0] [2]))))
+
+(t.deftest keep-captured-callbacks
+  (let [xs ([]int [-1 2 -3 4])
+        cutoff 2
+        ys (keep (fn [x: int] -> [v: i64, ok: bool]
+                   (return (i64 x) (> x cutoff))) xs) :defer
+        zs (keep-indexed (fn [i: int, x: int] -> [v: int, ok: bool]
+                           (return i (>= x cutoff))) xs) :defer]
+    (t.is (= 1 (count ys)))
+    (t.is (= 4 ys[0]))
+    (t.is (= 1 zs[0]))
+    (t.is (= 3 zs[1]))))
+
+(t.deftest keep-false-and-empty
+  (let [values: Data [false nil 0 ""]]
+    (t.is (= (keep same values) [false 0 ""]))
+    (t.is (= (keep same values) (data.keep same values)))
+    (t.is (= (keep-indexed at (Data [])) []))))

@@ -1021,6 +1021,9 @@ probe_implicit_collection_source_dependencies :: proc(t: ^testing.T) {
         {`(defn main [] (println 1))`, false},
         {`(def Id (distinct int)) (defstruct Ledger [totals: (map string int)])`, false},
         {`(defn transform [xs: []int] -> int (transduce (map inc) + 0 xs))`, false},
+        {`(defn transform [xs: []int] -> int (transduce (comp (remove odd?) (keep pick)) + 0 xs))`, false},
+        {`(defn pick-values [xs: []int] -> [dynamic]int (keep pick xs))`, true},
+        {`(defn positions [xs: []int] -> [dynamic]int (keep-indexed pick xs))`, true},
         {`(import arr "kvist:arr") (def ys (arr.map inc xs))`, false},
         // Cache discovery precedes expansion. Even a macro without a
         // visible call can introduce a dependency through its arguments.

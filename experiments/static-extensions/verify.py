@@ -1029,7 +1029,7 @@ def test_implicit_core(compiler, work, app):
     total(165, "hit")
     check_context(6, "hit")
 
-    for name in ("map", "filter", "remove", "not-any?", "not-every?", "reduce", "nth"):
+    for name in ("map", "filter", "remove", "keep", "keep-indexed", "not-any?", "not-every?", "reduce", "nth"):
         assert "kvist:coll" in run(compiler, "doc", main, name).stdout
         assert "/coll/" in run(compiler, "xref", main, name).stdout
     assert "kvist:coll" in run(compiler, "doc", trial / "qualified/main.kvist", "k.map").stdout
@@ -1660,4 +1660,4 @@ if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Run without -O so verification assertions are enabled")
     with tempfile.TemporaryDirectory(prefix="kvist-ext-") as tmp:
-        verify(Path(tmp))
+        verify(Path(tmp).resolve())

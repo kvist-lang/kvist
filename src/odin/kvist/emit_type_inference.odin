@@ -358,10 +358,16 @@ bind_generic_candidates_from_types :: proc(names, types: ^[dynamic]string, candi
                 }
             }
         }
-        expected_return, ok_expected_return := proc_type_single_return_type(expected)
-        actual_return, ok_actual_return := proc_type_single_return_type(actual)
-        if ok_expected_return && ok_actual_return {
-            return bind_generic_candidates_from_types(names, types, candidates, expected_return, actual_return)
+        expected_returns, valid := proc_type_return_types(expected)
+        defer delete(expected_returns)
+        actual_returns, known := proc_type_return_types(actual)
+        defer delete(actual_returns)
+        if valid && known && len(expected_returns) == len(actual_returns) {
+            for result, i in expected_returns {
+                if !bind_generic_candidates_from_types(names, types, candidates, result, actual_returns[i]) {
+                    return false
+                }
+            }
         }
     }
 
@@ -659,8 +665,8 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                             if name != item.name { continue }
                             mapping, _ := protocol_item_callback(e, item, types[i], param.ty, actuals[idx], false)
                             if mapping.output != "" {
-                                result, _ := proc_type_single_return_type(param.ty)
-                                if !bind_generic_candidate(&names, &types, remaining[:], result, mapping.output) {
+                                signature := fmt.tprintf("proc(%s) -> %s", mapping.inputs, mapping.output)
+                                if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, signature) {
                                     delete(remaining)
                                     return names, types, false
                                 }

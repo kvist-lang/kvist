@@ -273,7 +273,8 @@ resolve_mapping_callback :: proc(
     _, field := field_from_selector(callback)
     group, overloaded := find_overload_decl(e, name)
     local, bound := lookup_local_type(e, name)
-    fixed := !strings.has_prefix(output, "$")
+    named := strings.has_prefix(output, "(")
+    fixed := !named && !strings.has_prefix(output, "$")
     if callback.kind != .Symbol || bound || (!field && !overloaded) {
         if validate_result && fixed {
             actual, known := source_callback_return_item_type(e, callback)
@@ -290,6 +291,7 @@ resolve_mapping_callback :: proc(
 
     signature := strings.join(inputs[:], ", ")
     if field {
+        if named { return {}, Compile_Error{message = "field selector cannot return multiple values", span = callback.span} }
         if len(inputs) != 1 { return {}, Compile_Error{message = "field selector requires a unary callback", span = callback.span} }
         fields, ok := field_path_from_selector(callback)
         defer delete(fields)
@@ -314,7 +316,11 @@ resolve_mapping_callback :: proc(
     members: for member in group.overload_members {
         candidate, known := find_proc_decl(e, member)
         if !known { return {}, Compile_Error{message = "cannot inspect mapping callback overload", span = callback.span} }
-        if len(candidate.params) != len(inputs) || candidate.returns.kind != .Single { continue }
+        if len(candidate.params) != len(inputs) { continue }
+        if named {
+            if candidate.returns.kind != .Named { continue }
+            if matches, _ := named_callback_returns_match_expected(e, output, candidate.returns.named[:]); !matches { continue }
+        } else if candidate.returns.kind != .Single { continue }
         for input, i in inputs {
             if !callback_type_texts_equivalent(e, candidate.params[i].ty, input) { continue members }
         }
@@ -327,6 +333,7 @@ resolve_mapping_callback :: proc(
         return {}, Compile_Error{message = fmt.tprintf("no overload of %s accepts %s", callback.text, strings.to_string(display)), span = callback.span}
     }
     actual := selected.returns.single_ty
+    if named { actual = strings.trim_prefix(return_spec_text(selected.returns), " -> ") }
     if fixed && !callback_type_texts_equivalent(e, output, actual) {
         return {}, Compile_Error{message = fmt.tprintf("callback %s must return %s, got %s", callback.text, output, actual), span = callback.span}
     }
