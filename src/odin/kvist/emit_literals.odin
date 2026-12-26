@@ -1826,7 +1826,8 @@ emit_runtime_data_quasiquote_value :: proc(e: ^Emitter, form: CST_Form, root: bo
         return emit_call_text("kvist_data_make_items_spliced", []string{kind, literal}), true, {}, true
     }
     literal := fmt.tprintf("[]Data{{%s}}", strings.join(values[:], ", ", context.temp_allocator))
-    return emit_call_text("kvist_data_make_items", []string{kind, literal}), true, {}, true
+    constructor := "kvist_data_make_items" if form.kind == .Set else "kvist_data_make_items_copy"
+    return emit_call_text(constructor, []string{kind, literal}), true, {}, true
 }
 
 emit_runtime_data_quasiquote_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
@@ -1917,7 +1918,8 @@ emit_contextual_data_value :: proc(e: ^Emitter, form: CST_Form) -> (text: string
     if form.kind == .Set {
         kind = "Data_Kind.Set"
     }
-    return emit_call_text("kvist_data_make_items", []string{kind, literal}), true, {}, true
+    constructor := "kvist_data_make_items" if form.kind == .Set else "kvist_data_make_items_copy"
+    return emit_call_text(constructor, []string{kind, literal}), true, {}, true
 }
 
 emit_data_lookup_key :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {

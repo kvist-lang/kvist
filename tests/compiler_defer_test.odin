@@ -1778,7 +1778,7 @@ explicit_deferred_release_covers_managed_reassignment :: proc(t: ^testing.T) {
         t,
         strings.contains(
             result.output,
-            "value: Data = kvist_data_make_items(Data_Kind.Vector, []Data{})\n    defer release_value_bang(value)",
+            "value: Data = kvist_data_make_items_copy(Data_Kind.Vector, []Data{})\n    defer release_value_bang(value)",
         ),
         true,
     )
