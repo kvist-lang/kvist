@@ -39,7 +39,10 @@ metadata across modes. Both compilers run all 12 upstream tests in
 Two [additional tests](relations.kvist) use the experimental core. A
 relation created from temporary Data exposes a slice owned by Vev's
 `Query-Input`. The test selects the first column with `keep-indexed`,
-sums the ids, checks a string cell and invokes Vev's own cleanup. A
+sums the ids, checks a string cell and invokes Vev's own cleanup.
+The verifier rejects KVO005 for that full slice. Returning the record
+disarms automatic cleanup of the original `flat` buffer. A partial slice
+or an explicitly deferred owner still requires lifetime checking. A
 nested pull pattern exercises `map` with a field selector and `find`
 with a predicate. The owner outlives all reads in both tests.
 

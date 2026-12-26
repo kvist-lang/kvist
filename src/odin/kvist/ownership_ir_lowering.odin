@@ -49,6 +49,7 @@ Ownership_IR_Shadow_Place :: struct {
     aggregate_cleanup_unsupported: bool,
     aggregate_cleanup_reassign_only: bool,
     aggregate_return_transfers_owner: bool,
+    native_slice_source: bool,
     cleanup_kind:             Ownership_IR_Shadow_Cleanup_Kind,
     cleanup_head:             string,
     cleanup_form:             CST_Form,
@@ -1182,6 +1183,10 @@ ownership_ir_lower_binding :: proc(
                 diagnose_unreleased = true,
                 automatic_cleanup = automatic_cleanup,
             )
+            if automatic_cleanup == .Native && has_binding_ty && type_text_is_dynamic_array(binding_ty) {
+                lowering.result.places[place].native_slice_source =
+                    local_array_can_transfer_as_slice(lowering.emitter, binding.value)
+            }
             append(scope_places, place)
             if has_moved_source && moved_source != place {
                 _ = ownership_ir_add_event(
@@ -3520,10 +3525,44 @@ ownership_ir_lower_loop :: proc(
     return result
 }
 
+// Return emission disarms automatic cleanup when a native record takes
+// the complete allocation. Match that path only for a direct slice field of
+// the returned record. A deferred cleanup still runs after the return.
+ownership_ir_returned_native_slice :: proc(
+    lowering: ^Ownership_IR_Lowering, record: CST_Form, index: int,
+) -> bool {
+    view := record.items[index]
+    head, ok := form_head_symbol_text(view)
+    if !ok || (head != "odin-slice" && head != "__kvist_slice") ||
+       len(view.items) < 2 || view.items[1].kind != .Symbol ||
+       !native_slice_is_complete(view) { return false }
+    owner, tracked := ownership_ir_lookup_name(lowering, view.items[1].text)
+    if !tracked { return false }
+    place := &lowering.result.places[owner]
+    if !place.native_slice_source || place.cleanup_scheduled { return false }
+    field, found := ownership_ir_struct_field_for_call_arg(lowering.emitter, record, index)
+    if !found || !type_text_is_slice(field.ty) ||
+       !native_result_carries_name(lowering.emitter, record, place.name) { return false }
+
+    // The binding's allocation proof no longer suffices after replacement
+    // or consumption. Explicit defer forms also schedule destruction here.
+    for block in lowering.result.graph.blocks {
+        for event in block.events {
+            if event.place != owner { continue }
+            #partial switch event.kind {
+            case .Move, .Reassign, .Destroy, .Schedule_Destroy, .Store, .Transfer:
+                return false
+            }
+        }
+    }
+    return true
+}
+
 ownership_ir_lower_borrow_escapes :: proc(
     lowering: ^Ownership_IR_Lowering,
     form: CST_Form,
     block: int,
+    direct_result := true,
 ) {
     if form.kind == .Symbol {
         if borrower, found := ownership_ir_lookup_borrow_name(
@@ -3583,7 +3622,7 @@ ownership_ir_lower_borrow_escapes :: proc(
     }
     if form.kind == .Vector || form.kind == .Set {
         for item in form.items {
-            ownership_ir_lower_borrow_escapes(lowering, item, block)
+            ownership_ir_lower_borrow_escapes(lowering, item, block, false)
         }
         return
     }
@@ -3593,6 +3632,7 @@ ownership_ir_lower_borrow_escapes :: proc(
                 lowering,
                 form.items[index],
                 block,
+                false,
             )
         }
         return
@@ -3600,19 +3640,11 @@ ownership_ir_lower_borrow_escapes :: proc(
     if !form_is_struct_or_union_constructor(lowering.emitter, form) {
         return
     }
-    args := form.items[1:]
-    if keyword_arg_tail_is_syntax(args, 0) {
-        for index := 1; index < len(args); index += 2 {
-            ownership_ir_lower_borrow_escapes(
-                lowering,
-                args[index],
-                block,
-            )
-        }
-        return
-    }
-    for arg in args {
-        ownership_ir_lower_borrow_escapes(lowering, arg, block)
+    named := keyword_arg_tail_is_syntax(form.items[1:], 0)
+    for arg, index in form.items[1:] {
+        if named && index%2 == 0 { continue }
+        if direct_result && ownership_ir_returned_native_slice(lowering, form, index+1) { continue }
+        ownership_ir_lower_borrow_escapes(lowering, arg, block, false)
     }
 }
 

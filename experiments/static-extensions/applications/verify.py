@@ -99,6 +99,9 @@ def verify(work, args):
         def build(label, action, source, *flags, compare=None):
             p = run(compiler, action, source, "--ownership-audit", *flags, cwd=work, env=env)
             warnings = Counter(line for line in p.stderr.splitlines() if "warning[KVO" in line)
+            for warning in warnings:
+                if "data_edn.kvist:" in warning and "warning[KVO005/" in warning and "`flat`" in warning:
+                    raise RuntimeError(f"Vev transfers its complete relation buffer: {warning}")
             if mode == "default":
                 baseline[label] = warnings
             elif label in baseline or compare:
