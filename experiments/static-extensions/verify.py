@@ -998,6 +998,9 @@ def test_implicit_core(compiler, work, app):
     check_context(6, "miss")
     total(165, "miss")
     total(165, "hit")
+    graph = compile_graph(run, compiler, main, work, os.environ)
+    assert b"__append_native_bang" in graph[Path("main.odin")]
+    assert all(b"kvist_data_" not in data for path, data in graph.items() if path.suffix == ".odin")
     # A change to the implicit library must invalidate even an import-free client.
     library = work / "library/coll/coll.kvist"
     original = library.read_text()

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import shutil
 import tempfile
 
 
@@ -34,18 +35,45 @@ def test_native_edits(compiler, work, run):
         clean = compile_graph(run, compiler, main, trial, fresh)
         changed = [p for p in cached.keys() | clean.keys() if clean.get(p) != cached.get(p)]
         assert not changed, changed
+        return b"\n".join(code for path, code in cached.items() if path.suffix == ".odin")
 
-    # No explicit imports, Data type names or changes to top-level names.
-    # The literal alone changes the type selected by the same nth call.
+    def check_native(*args):
+        code = check(*args)
+        for marker in (b"kvist_data_", b"Data_Kind :: enum", b"arr__"):
+            assert marker not in code, marker
+        return code
+
+    # An unannotated homogeneous vector still selects a native array.
+    # Adding the Data annotation changes the implementation of nth.
     native = """(package main)
 (defn main []
   (let [xs ([]int [1 2 3]) value (nth xs 1)]
     (println (count xs) (= value 2))))
 """
-    check(native, "3 true")
-    check(native.replace("([]int [1 2 3])", "[1 7 3 4]"), "4 false")
-    check(native.replace("1 2 3", "1 2"), "2 true")
-    check(native, "3 true", "hit")
+    check_native(native, "3 true")
+    inferred = native.replace("([]int [1 2 3])", "[1 7 3 4]")
+    check_native(inferred, "4 false")
+    data_code = check(inferred.replace("xs [", "xs: Data ["), "4 false")
+    assert b"kvist_data_" in data_code
+    check_native(native.replace("1 2 3", "1 2"), "2 true")
+    check_native(native, "3 true", "hit")
+
+    pipeline = """(package main)
+(defn odd? [x: int] -> bool (= (% x 2) 1))
+(defn twice [x: int] -> int (* x 2))
+(defn main []
+  (let [xs ([]int [1 2 3])]
+    (println (->> xs (filter odd?) (map twice) (reduce + 0)))))
+"""
+    assert b"__append_native_bang" in check_native(pipeline, "8")
+    managed = """(package main)
+(defn wrap [x: int] -> Data [x])
+(defn keep? [row: Data] -> bool (= (nth row 0) 2))
+(defn main []
+  (let [xs ([]int [1 2 3]) rows (->> xs (map wrap) (filter keep?))]
+    (println (count rows) (= (nth (nth rows 0) 0) 2))))
+"""
+    assert b"kvist_data_append_retained" in check(managed, "1 true")
 
     # A transitive collection import precedes the explicit Data alias.
     # Both map calls use the same overload group. The history adapter
@@ -90,4 +118,13 @@ def test_native_edits(compiler, work, run):
         assert cached.stderr == clean.stderr
         assert f"{path.name}:{len(original.splitlines())}:" in cached.stderr, cached.stderr
         path.write_text(original)
-    print("Automatic native/Data edits, overloaded callbacks, an Indexed adapter and unused body errors passed.")
+    # The link step must never suppress diagnostics in omitted library code.
+    root = shutil.copytree(Path(env["KVIST_ROOT"]), trial / "library")
+    extra = root / "data/collections/extra.kvist"
+    main.write_text(native)
+    extra.write_text("(package collections)\n" + unused.replace("buf[:]", "buf[1:]"))
+    for settings in (env, fresh):
+        result = run(compiler, "frontend-check", main, failure=error,
+                     env=dict(settings, KVIST_ROOT=str(root)))
+        assert "extra.kvist:2:" in result.stderr, result.stderr
+    print("Native and Data linking, cached edits, callbacks, adapters and unused body errors passed.")

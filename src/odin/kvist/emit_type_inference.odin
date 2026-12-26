@@ -501,15 +501,14 @@ native_array_writer :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form) -
     value_name := map_name(args[1].text)
     defer delete(value_name)
     value, local := lookup_local_type(e, value_name)
-    if !local || elem != value { return nil }
-    if !type_text_is_builtin_odin_scalar(elem) {
-        if _, known := find_struct_decl(e, elem); !known { return nil }
-    }
+    // append transfers its input in the generic declaration. Only select
+    // it here when copying a value carries no ownership or borrow.
+    if !local || elem != value || !type_text_is_plain_value(e, elem) { return nil }
     generic: ^Proc_Decl
     for name in group.overload_members {
         decl, found := find_proc_decl(e, name)
         if !found || len(decl.params) != 2 || decl.returns.kind != .None ||
-           len(decl.where_constraints) != 0 || decl.params[1].ownership == .Owned { return nil }
+           len(decl.where_constraints) != 0 { return nil }
         a, b := decl.params[0].ty, decl.params[1].ty
         if a == "^[dynamic]Data" && b == "Data" { continue }
         if generic != nil || !strings.has_prefix(a, "^[dynamic]$") || a[len(prefix)+1:] != b { return nil }
