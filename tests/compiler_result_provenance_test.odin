@@ -140,3 +140,37 @@ destructured_clone_needs_one_unchanged_destination_in_the_returned_record :: pro
     testing.expect(t, strings.contains(body, "delete(direct.label)"), body)
     testing.expect(t, !strings.contains(body, "delete(shared.") && !strings.contains(body, "delete(borrowed."), body)
 }
+
+@(test)
+percent_decoding_tracks_only_the_default_allocator_and_first_result :: proc(t: ^testing.T) {
+    source := `(package app)
+(import url "core:net")
+(import strings "core:strings")
+(defn decoded [s: string] -> string
+  (let [[text ok] (url.percent-decode s)]
+    (when ok (return text))
+    (delete text)
+    (strings.clone s)))
+(defn mixed [s: string] -> string
+  (let [[text ok] (url.percent-decode s)]
+    (when ok (return text))
+    s))
+(defn temporary [s: string] -> string
+  (let [[text ok] (url.percent_decode s context.temp_allocator)] text))
+(defn inspect [s: string] -> int
+  (let [a (decoded s) b (mixed s) c (temporary s)]
+    (+ (len a) (len b) (len c))))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, ok, err.message)
+    if !ok { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    body := aggregate_handoff_proc_body(result.output, "inspect")
+    testing.expect(t, strings.contains(body, "(&a, &kvist_owner_"), body)
+    for bad in ([]string{"(&b,", "(&c,", "delete(b)", "delete(c)"}) {
+        testing.expect(t, !strings.contains(body, bad), body)
+    }
+    testing.expect(t, !strings.contains(result.output, "delete(ok)"))
+}

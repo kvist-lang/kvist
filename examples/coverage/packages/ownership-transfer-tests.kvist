@@ -1,6 +1,7 @@
 (package tests)
 
 (import strings "core:strings")
+(import url "core:net")
 (import core "kvist:core")
 (import data "kvist:data")
 (import t "kvist:test")
@@ -1215,3 +1216,19 @@
       (t.is (= record.value (if refresh? "new" "old")))
       (refresh-owned-text! (addr record) "final" true)
       (t.is (= record.value "final")))))
+
+(defn- decoded-text [input: string] -> string
+  (let [[text ok] (url.percent-decode input)]
+    (if ok
+      (return text)
+      (do (delete text) (return (clone-text input))))))
+
+(t.deftest decoded-text-is-owned-on-every-return
+  (let [escaped (decoded-text "a%20b")
+        plain (decoded-text "unescaped")
+        invalid (decoded-text "missing%")
+        empty (decoded-text "")]
+    (t.is (= "a b" escaped))
+    (t.is (= "unescaped" plain))
+    (t.is (= "missing%" invalid))
+    (t.is (= "" empty))))

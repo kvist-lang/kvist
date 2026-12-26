@@ -741,6 +741,13 @@ form_is_owned_alloc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_Kind, 
     }
     head_name := map_name(form.items[0].text)
     defer delete(head_name)
+    // core:net builds a new string on success and returns the zero
+    // string after destroying its builder on failure. Only slot zero
+    // belongs to the caller. An explicit allocator has its own lifetime.
+    if kind == .String && len(form.items) == 2 && !form.items[0].local_call &&
+       imported_interop_call_matches(e, head_name, "core:net", "percent_decode") {
+        return true
+    }
     return owned_import_alloc_call_head(e, head_name, kind)
 }
 
