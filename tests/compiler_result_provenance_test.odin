@@ -93,3 +93,36 @@ pointer_field_replacement_requires_an_adjacent_fresh_write_on_every_deletion :: 
         testing.expect(t, !strings.contains(warning.message, "state.id"), warning.message)
     }
 }
+
+@(test)
+destructured_clone_needs_one_unchanged_destination_in_the_returned_record :: proc(t: ^testing.T) {
+    source := `(package app)
+(import text "core:strings")
+(defstruct Entry [label: string, other: string])
+(defn fresh [s: string] -> Entry
+  (let [[copy err] (text.clone s)]
+    (assert (= err nil))
+    (Entry :label copy)))
+(defn reused [s: string] -> Entry
+  (let [[copy err] (text.clone s)]
+    (assert (= err nil))
+    (Entry :label copy :other copy)))
+(defn rewritten [s: string] -> Entry
+  (let [[copy err] (text.clone s)]
+    (assert (= err nil))
+    (delete copy)
+    (set! copy s)
+    (Entry :label copy)))
+(defn use [s: string] -> int
+  (let [direct (fresh s)
+        shared (reused s)
+        borrowed (rewritten s)]
+    (+ (count direct.label) (count shared.label) (count borrowed.label))))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect(t, ok, err.message)
+    if !ok { defer delete(err.message); return }
+    defer delete(output)
+    body := aggregate_handoff_proc_body(output, "use")
+    testing.expect(t, strings.contains(body, "delete(direct.label)"), body)
+    testing.expect(t, !strings.contains(body, "delete(shared.") && !strings.contains(body, "delete(borrowed."), body)
+}

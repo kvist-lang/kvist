@@ -1199,3 +1199,19 @@
   (t.is (= 20 (exchanged-row 1)))
   (t.is (= 10 (exchanged-row 2)))
   (t.is (= 20 (exchanged-row 101))))
+
+(defn- refresh-owned-text! [record: ^Owned-Value, text: string, refresh?: bool]
+  (when (not refresh?) (return))
+  (delete record^.value)
+  (set! record^.value (strings.clone text)))
+
+(defn- forward-refresh! [record: ^Owned-Value, text: string, refresh?: bool]
+  (refresh-owned-text! record text refresh?))
+
+(t.deftest pointer-field-replacement-retains-caller-cleanup
+  (for [refresh? ([]bool [true false])]
+    (let [record (clone-owned "old")]
+      (forward-refresh! (addr record) "new" refresh?)
+      (t.is (= record.value (if refresh? "new" "old")))
+      (refresh-owned-text! (addr record) "final" true)
+      (t.is (= record.value "final")))))
