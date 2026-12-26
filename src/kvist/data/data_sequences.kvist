@@ -338,51 +338,17 @@
 (defmacro map
   "Eagerly map `f` over sequential Data into owned vector Data."
   [f collection]
-  `(map-impl ~f ~collection))
-
-(defn- map-impl
-  [f: (fn [item: Data] -> Data), collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.map expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
-    (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
-      (let [mapped (f (item-at collection index))]
-        (append-retained! (addr out) mapped)))
-    (freeze-items! .Vector (addr out))))
+  `(ops.map ~f ~collection))
 
 (defmacro map-indexed
   "Eagerly map `(f index item)` into owned vector Data."
   [f collection]
-  `(map-indexed-impl ~f ~collection))
-
-(defn- map-indexed-impl
-  [f: (fn [index: int, item: Data] -> Data), collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.map-indexed expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
-    (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
-      (let [mapped (f index (item-at collection index))]
-        (append-retained! (addr out) mapped)))
-    (freeze-items! .Vector (addr out))))
+  `(ops.map-indexed ~f ~collection))
 
 (defmacro filter
   "Eagerly retain sequential items for which `pred` returns true."
   [pred collection]
-  `(filter-impl ~pred ~collection))
-
-(defn- filter-impl
-  [pred: (fn [item: Data] -> bool), collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.filter expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
-    (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
-      (let [item (item-at collection index)]
-        (if (pred item)
-          (append-retained! (addr out) item))))
-    (freeze-items! .Vector (addr out))))
+  `(ops.filter ~pred ~collection))
 
 (defmacro remove
   "Eagerly retain sequential items for which `pred` returns false."
@@ -508,13 +474,6 @@
         (append-retained! (addr out) (item-at collection index)))
       (freeze-items! .Vector (addr out)))))
 
-(defn- retained-array-contains?
-  [values: []Data, value: Data] -> bool
-  (for [existing values]
-    (if (= existing value)
-      (return true)))
-  false)
-
 (defn includes?
   "Return true when sequential Data contains a structurally equal item."
   [collection: Data, value: Data] -> bool
@@ -527,16 +486,8 @@
 
 (defn distinct
   "Return structurally distinct sequential items in first-seen order."
-  [collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.distinct expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
-    (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
-      (let [item (item-at collection index)]
-        (if (not (retained-array-contains? out[:] item))
-          (append-retained! (addr out) item))))
-    (freeze-items! .Vector (addr out))))
+  [collection: Data] -> Data #force_inline
+  (ops.distinct collection))
 
 (defmacro distinct-by
   "Return the first item for each structurally distinct Data key."

@@ -158,7 +158,7 @@
 (defn nil?
   "Return true when `value` is nil Data."
   [value: Data] -> bool #force_inline
-  (odin-call "kvist_data_nil_p" value))
+  (ops.nil? value))
 
 (defn bool?
   "Return true when `value` contains a boolean."
@@ -193,31 +193,27 @@
 (defn list?
   "Return true when `value` contains a list."
   [value: Data] -> bool #force_inline
-  (odin-call "kvist_data_list_p" value))
+  (ops.list? value))
 
 (defn vector?
   "Return true when `value` contains a vector."
   [value: Data] -> bool #force_inline
-  (odin-call "kvist_data_vector_p" value))
+  (ops.vector? value))
 
 (defn map?
   "Return true when `value` contains a map."
   [value: Data] -> bool #force_inline
-  (odin-call "kvist_data_map_p" value))
+  (ops.map? value))
 
 (defn set?
   "Return true when `value` contains a set."
   [value: Data] -> bool #force_inline
-  (odin-call "kvist_data_set_p" value))
+  (ops.set? value))
 
 (defn tagged?
   "Return true when `value` is a tagged element."
   [value: Data] -> bool #force_inline
   (odin-call "kvist_data_tagged_p" value))
-
-(defn- sequential?
-  [value: Data] -> bool #force_inline
-  (or (nil? value) (list? value) (vector? value) (set? value)))
 
 (defn- path?
   [value: Data] -> bool #force_inline
@@ -233,19 +229,19 @@
   Maps count key/value entries; lists, vectors, and sets count items; strings
   count bytes, matching ordinary `count` behavior for Data."
   [value: Data] -> int #force_inline
-  (odin-call "kvist_data_count" value))
+  (ops.count value))
 
 (defn key-at
   "Return the key at `index` in map Data.
 
   Map traversal order is the literal/runtime backing order."
   [value: Data, index: int] -> Data #force_inline
-  (odin-call "kvist_data_key_at" value index))
+  (ops.key-at value index))
 
 (defn value-at
   "Return the value at `index` in map Data."
   [value: Data, index: int] -> Data #force_inline
-  (odin-call "kvist_data_value_at" value index))
+  (ops.value-at value index))
 
 (defn nth
   "Return the value at `index` in list or vector Data.
@@ -257,7 +253,7 @@
 (defn item-at
   "Return the item at `index` in list, vector, or set backing order."
   [value: Data, index: int] -> Data #force_inline
-  (odin-call "kvist_data_item_at" value index))
+  (ops.item-at value index))
 
 (defn- get-in-at
   [value: Data, path: Data, index: int] -> Data
