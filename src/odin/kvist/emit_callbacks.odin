@@ -713,6 +713,48 @@ proc_literal_emitter :: proc(e: ^Emitter, returns: Return_Spec) -> Emitter {
     }
 }
 
+// A procedure value carries no ownership transfer for its inputs. An
+// outer call can invoke a callback zero or many times, so moving the
+// original owner at that call would be unsound. Direct calls still use
+// the named procedure's inferred contract.
+callback_input_can_own_storage :: proc(e: ^Emitter, ty: string) -> bool {
+    return type_text_is_owned_result(ty) || type_text_is_slice(ty) ||
+           type_text_is_string(ty) || type_text_has_data_lifecycle(e, ty)
+}
+
+consuming_callback_error :: proc(param: Param, span: Span) -> Compile_Error {
+    return Compile_Error{
+        message = fmt.tprintf(
+            "callback consumes parameter %s but callback inputs are borrowed. Call the consuming procedure directly",
+            param.name,
+        ),
+        span = span,
+    }
+}
+
+validate_procedure_value_ownership :: proc(
+    e: ^Emitter, params: []Param, returns: Return_Spec,
+    body: []CST_Form, span: Span, named: bool,
+) -> (Compile_Error, bool) {
+    for param in params {
+        if named && param.ownership != .Owned { continue }
+        if !callback_input_can_own_storage(e, param.ty) { continue }
+        if !named || returns.kind != .None {
+            // Returning an alias can also mark a parameter as owned.
+            // Check destruction and consuming calls in the callback's
+            // own scope. Only literals can see the caller's locals.
+            scope := proc_literal_emitter(e, returns)
+            defer strings.builder_destroy(&scope.builder)
+            if !named { append(&scope.local_types, ..e.local_types[:]) }
+            defer delete(scope.local_types)
+            for p in params { bind_local_type(&scope, p.name, p.ty, p.ownership) }
+            if !body_consumes_data_parameter(&scope, body, param.name) { continue }
+        }
+        return consuming_callback_error(param, span), false
+    }
+    return {}, true
+}
+
 emit_proc_literal_text :: proc(e: ^Emitter, params: []Param, returns: Return_Spec, body: []CST_Form, capture_count := 0) -> (string, Compile_Error, bool) {
     for param in params {
         mark_keyword_type_for_text(e, param.ty)
@@ -1113,6 +1155,11 @@ captured_proc_literal_for_param :: proc(e: ^Emitter, callback: CST_Form) -> (pro
         return "", capture_names, parsed, false, Compile_Error{}, true
     }
 
+    if ownership_err, valid := validate_procedure_value_ownership(
+        e, parsed.params[:], parsed.returns, parsed.body[:], callback.span, false,
+    ); !valid {
+        return "", capture_names, parsed, false, ownership_err, false
+    }
     params: [dynamic]Param
     for capture in captures {
         append(&params, capture)
