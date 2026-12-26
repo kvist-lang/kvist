@@ -236,6 +236,14 @@ collect_source_dependency_paths_recursive :: proc(
         file_path, join_err := os.join_path({package_dir, entry.name}, context.allocator)
         if join_err == nil {
             append(&package_files, file_path)
+            // An explicit file import scans every regular Kvist sibling
+            // below, even across package names. Queue their spellings now
+            // so imports between siblings do not rescan the directory.
+            // Keep linked anchors separate for link recording and relative
+            // resolution. A symlink file is only read if named explicitly.
+            if package_path == canonical && entry.type == .Regular && !packages.visited[file_path] {
+                packages.visited[strings.clone(file_path)] = true
+            }
         }
     }
     if len(package_files) == 0 {
