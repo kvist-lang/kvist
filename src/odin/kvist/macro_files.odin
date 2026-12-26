@@ -57,3 +57,21 @@ delete_macro_file_reads :: proc(reads: ^[dynamic]Macro_File_Dependency) {
     delete(reads^)
     reads^ = nil
 }
+
+// A cached expansion must contribute the same dependencies as a fresh
+// expansion to both the package artifacts and the next CLI manifest.
+// Validate the entire set before committing any part of it. The original
+// paths preserve symlink retargeting and the order of dependent reads.
+restore_import_macro_reads :: proc(reads: []Macro_File_Dependency) -> bool {
+    if macro_file_reads == nil || len(macro_file_reads^) != 0 { return false }
+    for read in reads {
+        if !os.is_absolute_path(read.path) { return false }
+        data, err := os.read_entire_file_from_path(read.path, context.allocator)
+        if err != nil { return false }
+        hash := package_artifact_hash_update(14695981039346656037, data)
+        delete(data)
+        if hash != read.content_hash { return false }
+    }
+    copy_macro_file_reads(macro_file_reads, reads)
+    return true
+}

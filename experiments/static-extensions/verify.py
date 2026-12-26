@@ -937,8 +937,8 @@ def test_import_snapshots(compiler, work):
     compile_revision(caller, 8, False)
     compile_revision(caller.replace("fresh 1", "fresh 2"), 9, True)
 
-    # A read while expanding the library is not replayable. The file
-    # must be read again even when only the application body changes.
+    # A library expansion can be reused after an entry edit only while
+    # every file read by its macros still has the original contents.
     source.write_text("""(package support)
 (defmacro text []
   (let [value (read-file "message")]
@@ -951,8 +951,10 @@ def test_import_snapshots(compiler, work):
 """
     (trial / "message").write_text("first")
     compile_revision(reader, "first 1", False)
+    compile_revision(reader.replace(") 1", ") 2"), "first 2", True)
     (trial / "message").write_text("other")
-    compile_revision(reader.replace(") 1", ") 2"), "other 2", False)
+    compile_revision(reader.replace(") 1", ") 3"), "other 3", False)
+    compile_revision(reader.replace(") 1", ") 4"), "other 4", True)
 
     # An assembled name did not participate in the initial resolution.
     # A weak referral must never escape as a call to a nonexistent k__map.

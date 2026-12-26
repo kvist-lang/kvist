@@ -839,10 +839,10 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
                 }
             }
             if top_idx == end && !prefix.reused && len(macros) == macro_count &&
-               (generated == nil || len(generated.missing) == 0) &&
-               macro_file_reads != nil && len(macro_file_reads^) == 0 {
-                // Generated macros change the environment of subsequent
-                // forms. File reads must run again and record their inputs.
+               (generated == nil || len(generated.missing) == 0) && macro_file_reads != nil {
+                // Save only reads made before the entry package. Its macros
+                // run again and can choose a different set of files.
+                prefix.index.macro_files = macro_file_reads^[:]
                 prefix.index.gensyms = program_gensym_counter^
                 publish_import_snapshot(prefix, expanded[prefix_start:])
             }

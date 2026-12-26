@@ -34,6 +34,7 @@ Import_Index :: struct {
     gensyms: int,
     inputs: []Import_Fingerprint,
     scopes: [dynamic]Import_Scope,
+    macro_files: []Macro_File_Dependency,
 }
 
 Import_Fingerprint :: struct {
@@ -193,6 +194,11 @@ load_import_snapshot :: proc(state: ^Root_Imports, path: string, forms: []CST_To
         if current.hash == saved.hash { continue }
         if changed != "" { return }
         changed = current.path
+    }
+    if len(index.macro_files) > 0 {
+        // The snapshot records the reads of the entire prefix. Editing
+        // one package can remove a read or change a file chosen by a macro.
+        if changed != "" || !restore_import_macro_reads(index.macro_files) { return }
     }
     if changed != "" {
         // Keep the snapshot immutable across successive edits of a helper.

@@ -125,3 +125,51 @@ with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, te
         else:
             raise SystemExit("REPL exited before completing the request")
 PY
+
+# The imported expansion reads two files. An entry edit may reuse it, but
+# must carry both reads into the new manifest. A separate invocation of
+# the macro in the entry package must still evaluate its own arguments.
+mkdir -p "$work/replay/lib"
+cat > "$work/replay/lib/lib.kvist" <<'KVIST'
+(package lib)
+(defmacro load-text [path]
+  (let [value (read-file (read-file path))]
+    (quasiquote (unquote value))))
+(defn text [] -> string (load-text "choose"))
+KVIST
+printf left > "$work/replay/choose"
+printf right > "$work/replay/entry"
+printf alpha > "$work/replay/left"
+printf bravo > "$work/replay/right"
+replay_imports() {
+    cat > "$work/replay/main.kvist" <<KVIST
+(package main)
+(import lib "lib")
+(defn main [] (println (lib.text) (lib.load-text "entry") $1))
+KVIST
+    result=$(./kvist run "$work/replay/main.kvist" --timings-json "$work/replay.json") || exit 1
+    test "$result" = "$2 $1" || { echo "unexpected macro replay $result" >&2; exit 1; }
+    python3 - "$work/replay.json" "$3" <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1]))
+assert report["cache_status"] == "miss" and report["imports_reused"] == (sys.argv[2] == "reuse"), report
+PY
+}
+replay_imports 1 'alpha bravo' cold
+replay_imports 2 'alpha bravo' reuse
+printf delta > "$work/replay/right"
+replay_imports 3 'alpha delta' reuse
+touch -r "$work/replay/left" "$work/stamp"
+printf gamma > "$work/replay/left"
+touch -r "$work/stamp" "$work/replay/left"
+test "$(./kvist run "$work/replay/main.kvist")" = 'gamma delta 3'
+printf right > "$work/replay/choose"
+replay_imports 4 'delta delta' cold
+rm "$work/replay/left"
+replay_imports 5 'delta delta' reuse
+rm "$work/replay/right"
+if ./kvist run "$work/replay/main.kvist" 2>"$work/log"; then
+    echo 'expected missing imported input to invalidate the snapshot' >&2
+    exit 1
+fi
+grep -Fq 'compile-time read-file could not read file:' "$work/log"
