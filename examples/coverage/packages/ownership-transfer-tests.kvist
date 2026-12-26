@@ -1161,3 +1161,22 @@
         (t.is stream.ready)
         (t.is (= stream.items[0] 7))
         (dispose-factory-stream stream)))))
+
+(defn exchanged-row [iterations: int] -> int
+  (let [previous (make []int 1) :defer
+        current (make []int 1) :defer]
+    (set! previous[0] 10)
+    (set! current[0] 20)
+    (let [i 0]
+      (while (< i iterations)
+        (let [tmp previous]
+          (set! previous current)
+          (set! current tmp))
+        (inc! i)))
+    previous[0]))
+
+(t.deftest deferred-slice-exchange
+  (t.is (= 10 (exchanged-row 0)))
+  (t.is (= 20 (exchanged-row 1)))
+  (t.is (= 10 (exchanged-row 2)))
+  (t.is (= 20 (exchanged-row 101))))
