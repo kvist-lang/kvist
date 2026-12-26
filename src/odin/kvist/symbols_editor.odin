@@ -173,19 +173,21 @@ symbols_append_source_package_records :: proc(builder: ^strings.Builder, seen: ^
             detail = fmt.tprintf("%s;%s", import_path, source_detail)
         }
         dot_name := fmt.tprintf("%s.%s", alias, name)
-        if !seen[dot_name] {
+        // An empty alias exposes only the automatic core names.
+        if alias != "" && !seen[dot_name] {
             seen[dot_name] = true
             seen[fmt.tprintf("%s\t%s", kind_text, dot_name)] = true
             fmt.sbprintf(builder, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
                          kind_text, dot_name, line_text, column_text, detail, signature, doc, package_file)
         }
-        // Only public exports named in :refer displace the automatic core
-        // helper. Preserve both candidates for ambiguous explicit imports.
+        // Locals and explicit referrals precede automatic core names.
+        // Preserve both candidates for ambiguous explicit imports.
         if contains_text(referred, name) {
             key := fmt.tprintf("refer\t%s", dot_name)
-            if !seen[key] {
+            helper_key := fmt.tprintf("kvist helper\t%s", name)
+            if !seen[key] && (alias != "" || !seen[helper_key]) {
                 seen[key] = true
-                seen[fmt.tprintf("kvist helper\t%s", name)] = true
+                seen[helper_key] = true
                 fmt.sbprintf(builder, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
                              kind_text, name, line_text, column_text, detail, signature, doc, package_file)
             }
@@ -302,6 +304,11 @@ symbols_append_local_package_records :: proc(builder: ^strings.Builder, seen: ^m
             continue
         }
         seen[key] = true
+        when EXPERIMENTAL_EXTENSIONS {
+            if symbols_top_level_kind_exported(kind) && contains_text(core_collection_names, name) {
+                seen[fmt.tprintf("kvist helper\t%s", name)] = true
+            }
+        }
         fmt.sbprintf(builder, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", kind, name, line_text, column_text, detail, signature, doc, file_path)
         delete(fields)
     }
@@ -827,6 +834,14 @@ editor_symbols_source :: proc(path, source: string) -> (output: string, err: Com
     }
 
     editor_core_package_symbols_append(&builder, &seen, result_allocator)
+    when EXPERIMENTAL_EXTENSIONS {
+        // Keep source locations for doc and xref. As with core macros, an
+        // incomplete library installation should not hide local symbols.
+        coll_err, coll_ok := symbols_append_resolved_source_import_records(
+            &builder, &seen, path, "kvist:coll", "", "kvist package", result_allocator, core_collection_names,
+        )
+        if !coll_ok { compile_error_delete(&coll_err, result_allocator) }
+    }
 
     for import_file in files_for_imports {
         context.allocator = result_allocator
