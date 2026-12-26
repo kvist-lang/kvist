@@ -1324,6 +1324,11 @@ qualify_imported_odin_type :: proc(alias, type_text: string, generics: []string 
     if type_text_is_builtin_odin_scalar(text) || strings.has_prefix(text, "$") {
         return strings.clone(text)
     }
+    if strings.has_prefix(text, "..") {
+        inner := qualify_imported_odin_type(alias, text[2:], generics)
+        defer delete(inner)
+        return fmt.aprintf("..%s", inner)
+    }
     if strings.has_prefix(text, "^") {
         inner := qualify_imported_odin_type(alias, text[1:], generics)
         defer delete(inner)

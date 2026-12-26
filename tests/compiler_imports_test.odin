@@ -3296,3 +3296,36 @@ emitter_import_cache_owns_odin_root :: proc(t: ^testing.T) {
     again, found := kvist.emitter_odin_root(&e)
     testing.expect(t, found && again == root)
 }
+
+@(test)
+variadic_odin_calls_preserve_positional_value_types :: proc(t: ^testing.T) {
+    source := `(package main)
+(import out "core:fmt")
+(defn main []
+  (out.println (let [x 2] (+ x 1)) (do 4))
+  (out.printf "%v %v" (do 5) (do 6))
+  (out.eprintln (do 7) (do 8)))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect(t, ok)
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    testing.expect(t, !strings.contains(output, "-> .."))
+    testing.expect(t, !strings.contains(output, "-> ="))
+    testing.expect_value(t, strings.count(output, "proc() -> int"), 6)
+
+    item := kvist.qualify_imported_odin_type("other", "..Row")
+    defer delete(item)
+    testing.expect_value(t, item, "..other.Row")
+    params := []string{"int", item, "bool"}
+    e := kvist.Emitter{}
+    for i in 1..<4 {
+        ty, found := kvist.imported_odin_positional_type(&e, params, i, nil)
+        defer delete(ty)
+        testing.expect(t, found)
+        testing.expect_value(t, ty, "other.Row")
+    }
+}

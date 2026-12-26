@@ -663,6 +663,24 @@ imported_odin_arg_type_at_call :: proc(
     return substitute_type_names(ty, names[:], types[:])
 }
 
+// A variadic parameter describes a sequence of positional arguments. Its
+// trailing options are named, and the ".." is never part of a value type.
+// A known ..any call still needs to be distinguished from a constructor.
+imported_odin_positional_type :: proc(
+    e: ^Emitter, params: []string, arg_idx: int, args: []CST_Form,
+) -> (string, bool) {
+    for param, i in params {
+        if i > arg_idx do break
+        if strings.has_prefix(param, "..") {
+            item := strings.trim_space(param[2:])
+            if item == "any" do return "", true
+            return strings.clone(item), true
+        }
+    }
+    if arg_idx >= len(params) do return "", false
+    return imported_odin_arg_type_at_call(e, params, arg_idx, args), true
+}
+
 imported_odin_proc_arg_type :: proc(
     e: ^Emitter, head_name: string, arg_idx: int, args: []CST_Form = nil,
 ) -> (string, bool) {
@@ -675,11 +693,21 @@ imported_odin_proc_arg_type :: proc(
     if !found_import {
         return "", false
     }
+    // Core println and str expand to these Odin calls. Their variadic
+    // values have no contextual type, regardless of the import alias.
+    if raw == "core:fmt" {
+        switch member {
+        case "print", "println":
+            return "", true
+        case "printf", "aprintf":
+            if arg_idx == 0 do return strings.clone("string"), true
+            return "", true
+        }
+    }
     cache_key := emitter_import_cache_key(e, head_name, raw, alias, member)
     if e.import_cache != nil && e.import_cache.proc_params_known[cache_key] {
-        if cached, found := e.import_cache.proc_param_types[cache_key];
-           found && arg_idx < len(cached) {
-            return imported_odin_arg_type_at_call(e, cached[:], arg_idx, args), true
+        if cached, found := e.import_cache.proc_param_types[cache_key]; found {
+            return imported_odin_positional_type(e, cached[:], arg_idx, args)
         }
         return "", false
     }
@@ -714,10 +742,7 @@ imported_odin_proc_arg_type :: proc(
     if e.import_cache != nil {
         e.import_cache.proc_param_types[cache_key] = qualified_types
     }
-    if arg_idx >= len(qualified_types) {
-        return "", false
-    }
-    return imported_odin_arg_type_at_call(e, qualified_types[:], arg_idx, args), true
+    return imported_odin_positional_type(e, qualified_types[:], arg_idx, args)
 }
 
 imported_odin_type_fields :: proc(e: ^Emitter, type_text: string) -> (fields: [dynamic]Struct_Field, ok: bool) {
