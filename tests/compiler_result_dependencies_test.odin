@@ -146,3 +146,35 @@ named_data_results_keep_uncertain_native_ownership_warnings :: proc(t: ^testing.
         testing.expect_value(t, warned, true)
     }
 }
+
+@(test)
+temporary_managed_arrays_reject_escaping_views :: proc(t: ^testing.T) {
+    prefix := `(package main)
+(import data "kvist:data")
+(defn rows [] -> [dynamic]Data
+  (let [out (make [dynamic]Data)]
+    (append (addr out) (data.from-string "Nord"))
+    out))
+(defn document [] -> Data ["Nord"])
+(defn first-name [] -> string
+  `
+    cases := []string{
+        `(for [row (rows)] (return (data.string row))) "")`,
+        `(for [row i (document)] (return (data.string row))) "")`,
+        `(for [row (rows)] (let [text (data.string row)] (return text))) "")`,
+        `(for [row (rows) :transform (take 1)] (return (data.string row))) "")`,
+        `(let [text ""] (for [row (rows)] (set! text (data.string row))) text))`,
+        `(let [[row] (rows) text (data.string row)] text))`,
+    }
+    for body in cases {
+        source := strings.concatenate({prefix, body})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        testing.expect_value(t, ok, false)
+        if !ok {
+            defer delete(err.message)
+            testing.expect(t, strings.contains(err.message, "may borrow from a temporary array element"), err.message)
+        }
+    }
+}

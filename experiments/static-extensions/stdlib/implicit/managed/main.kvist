@@ -26,3 +26,31 @@
         result (->> xs (filter keep?) (map nest))
         expected: Data [[2] [3]]]
     (t.is (= expected result))))
+
+(defn first-row [xs: []int] -> Data
+  (for [row (map wrap xs)] (return row))
+  'nil)
+
+(defn named-row [n: int] -> Data (data.from-string "Nord"))
+(defn first-label [xs: []int] -> string
+  (for [row (map named-row xs)] (return (str (data.string row) "!")))
+  (str "empty" "!"))
+
+(t.deftest temporary-arrays
+  (let [xs ([]int [1 2 3])
+        hit (first-row xs)
+        [a b] (map wrap xs)
+        label (first-label xs) :defer
+        total 0]
+    (for [row (map wrap xs)]
+      (set! total (+ total (value row))))
+    (for [[x] (map wrap xs)]
+      (set! total (+ total (int (data.int x)))))
+    (for [row (map wrap xs) :transform (take 1)]
+      (set! total (+ total (value row))))
+    (for [n (map value (map wrap xs))]
+      (set! total (+ total n)))
+    (t.is (= 19 total))
+    (t.is (= hit a))
+    (t.is (= 2 (value b)))
+    (t.is (= "Nord!" label))))

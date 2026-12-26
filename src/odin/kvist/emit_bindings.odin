@@ -171,7 +171,7 @@ emit_native_sequence_let_binding :: proc(e: ^Emitter, binding: Binding) -> (Comp
     source := thread_temp_name(e)
     emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", source), value, binding.value.span)
     if form_produces_owned_value(binding.value, e) {
-        emit_line(e, fmt.tprintf("defer delete(%s)", source))
+        emit_native_temp_cleanup(e, collection_ty, source)
     }
     if type_text_is_slice(collection_ty) || type_text_is_dynamic_array(collection_ty) {
         emit_line_mapped(

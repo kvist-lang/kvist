@@ -801,6 +801,16 @@ managed_clone_value_text :: proc(e: ^Emitter, ty, value: string) -> string {
     return emit_call_text(managed_struct_helper_name("clone", ty), []string{value})
 }
 
+// Temporary native buffers own the same elements as named results.
+// A slice or an opaque allocation still uses its ordinary delete.
+emit_native_temp_cleanup :: proc(e: ^Emitter, ty, temp: string) {
+    if type_text_is_dynamic_array(ty) {
+        emit_line(e, fmt.tprintf("defer %s", managed_destroy_value_text(e, ty, temp)))
+    } else {
+        emit_line(e, fmt.tprintf("defer delete(%s)", temp))
+    }
+}
+
 managed_destroy_value_text :: proc(e: ^Emitter, ty, value: string) -> string {
     if type_text_is_string(ty) {
         return emit_call_text("delete", []string{value})

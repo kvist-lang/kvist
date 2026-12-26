@@ -833,7 +833,19 @@ emit_stmt :: proc(
             managed := false
             managed_ty := ""
             automatic_native := false
-            if binding_is_native_sequence_destructure(e, binding) {
+            if _, elem, sequence := binding_native_sequence_type(e, binding); sequence {
+                if type_text_has_managed_lifecycle(e, elem) && form_produces_owned_value(binding.value, e) {
+                    names: [dynamic]string
+                    defer delete(names)
+                    binding_declared_names_append(binding, &names)
+                    for later in bindings[binding_index+1:] {
+                        if err, bad := temporary_item_escape(e, []CST_Form{later.value}, names[:]); bad { return err, false }
+                        track_temporary_item_binding(e, later, &names)
+                    }
+                    if err, bad := temporary_item_escape(e, body[:], names[:], last_in_proc && returns.kind != .None); bad {
+                        return err, false
+                    }
+                }
                 err_native, ok_native := emit_native_sequence_let_binding(e, binding)
                 if !ok_native {
                     return err_native, false
@@ -2056,7 +2068,8 @@ emit_eval_print_expr :: proc(e: ^Emitter, form: CST_Form) -> (Compile_Error, boo
         }
         temp := eval_temp_name(e)
         emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", temp), value, form.span)
-        emit_line(e, fmt.tprintf("defer delete(%s)", temp))
+        ty, _ := obvious_form_type(e, form)
+        emit_native_temp_cleanup(e, ty, temp)
         emit_line_mapped(e, fmt.tprintf("fmt.println(%s)", temp), form.span)
         return {}, true
     }

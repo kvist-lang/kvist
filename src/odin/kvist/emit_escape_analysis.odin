@@ -1087,3 +1087,94 @@ let_errdefer_tail_error :: proc(bindings: []Binding, last_in_proc: bool) -> (Com
     }
     return {}, false
 }
+
+// An item from a temporary native array can be retained as Data or copied
+// as a scalar. A native view of it cannot outlive the array's cleanup.
+// Check explicit exits inside loops separately from the tail of a let.
+temporary_item_escape :: proc(
+    e: ^Emitter, forms: []CST_Form, names: []string, tail := false,
+) -> (Compile_Error, bool) {
+    for form, i in forms {
+        head := decl_head_name(form)
+        if head == "quote" || head == "quasiquote" || head == "fn" { continue }
+        at_tail := tail && i == len(forms)-1
+        if head == "let" && len(form.items) >= 3 {
+            bindings, _, parsed := parse_let_bindings(form.items[1])
+            defer delete(bindings)
+            if parsed {
+                inner: [dynamic]string
+                defer delete(inner)
+                append(&inner, ..names)
+                for binding in bindings {
+                    if err, bad := temporary_item_escape(e, []CST_Form{binding.value}, inner[:]); bad { return err, true }
+                    track_temporary_item_binding(e, binding, &inner)
+                }
+                if err, bad := temporary_item_escape(e, form.items[2:], inner[:], at_tail); bad { return err, true }
+                continue
+            }
+        }
+        returned := head == "return" || at_tail
+        stores := head == "set!" || head == "append"
+        if returned || stores {
+            values := []CST_Form{form}
+            if head == "return" { values = form.items[1:] }
+            if stores && len(form.items) >= 2 { values = form.items[2:] }
+            for value, idx in values {
+                if !temporary_item_dependency(value, names) { continue }
+                ty := ""
+                if stores {
+                    ty, _ = obvious_form_type(e, value)
+                    if head == "set!" {
+                        if target, known := obvious_form_type(e, form.items[1]); known { ty = target }
+                    }
+                } else if e.current_proc_returns.kind == .Single {
+                    ty = e.current_proc_returns.single_ty
+                } else if idx < len(e.current_proc_returns.named) {
+                    ty = e.current_proc_returns.named[idx].ty
+                }
+                if type_text_is_plain_value(e, ty) ||
+                   (!stores && type_text_is_managed_value(e, ty)) ||
+                   (type_text_is_string(ty) && form_returns_independent_call_result(e, value)) { continue }
+                return Compile_Error{
+                    message = "value may borrow from a temporary array element. Copy the value or bind the array and keep it alive",
+                    span = value.span,
+                }, true
+            }
+        }
+        if len(form.items) > 0 {
+            if err, bad := temporary_item_escape(e, form.items[:], names); bad { return err, true }
+        }
+    }
+    return {}, false
+}
+
+temporary_item_dependency :: proc(form: CST_Form, names: []string) -> bool {
+    if form.kind == .Symbol {
+        text := form.text
+        if dot := strings.index(text, "."); dot > 0 { text = text[:dot] }
+        name := map_name(text)
+        defer delete(name)
+        return contains_text(names, name)
+    }
+    if head := decl_head_name(form); head == "quote" || head == "quasiquote" { return false }
+    for item in form.items {
+        if temporary_item_dependency(item, names) { return true }
+    }
+    return false
+}
+
+track_temporary_item_binding :: proc(e: ^Emitter, binding: Binding, names: ^[dynamic]string) {
+    derived := temporary_item_dependency(binding.value, names[:])
+    if derived && form_returns_independent_call_result(e, binding.value) {
+        if ty, known := obvious_form_type(e, binding.value); known && type_text_is_string(ty) {
+            derived = false
+        }
+    }
+    declared: [dynamic]string
+    defer delete(declared)
+    binding_declared_names_append(binding, &declared)
+    for name in declared {
+        binding_names_remove(names, name)
+        if derived { binding_names_append_unique(names, name) }
+    }
+}
