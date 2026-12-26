@@ -237,3 +237,56 @@ def test_generated_calls(compiler, work, run):
 """)
     run(compiler, "test", main, "--track-memory", "--ownership-audit", env=env)
     print("Generated and threaded collection calls, lexical shadowing, dependency edits and eval passed.")
+
+
+def test_application_edits(compiler, work, app, run):
+    """Compare whole edited programs, including relative package imports and maps."""
+    from bench_apps import EDITS, edit
+
+    for name, (path, _, _) in EDITS.items():
+        folder = (work / ("private-" + name)).resolve()
+        project = shutil.copytree(app / name, folder / name)
+        main = project / "main.kvist"
+        timing = folder / "timing.json"
+        env = dict(os.environ, KVIST_CACHE_DIR=str(folder / "cache"))
+        fresh = dict(env, KVIST_NO_COMPILE_CACHE="1")
+
+        def check(expected, reused, hit=False):
+            binary = folder / "program"
+            built = run(compiler, "build", main, "--out", binary,
+                        "--ownership-audit", "--timings-json", timing, env=env)
+            assert "warning[KVO" not in built.stderr, built.stderr
+            result = run(binary, project / "sample.edn")
+            assert result.stdout == expected, (name, result.stdout)
+            report = json.loads(timing.read_text())
+            assert report["cache_status"] == ("hit" if hit else "miss"), report
+            if not hit:
+                assert report["imports_reused"] == reused, report
+                if reused:
+                    assert report["packages_emitted"] == 2 and report["packages_reused"] > 0, report
+            cached = compile_graph(run, compiler, main, folder, env)
+            clean = compile_graph(run, compiler, main, folder, fresh)
+            changed = [p for p in cached.keys() | clean.keys() if clean.get(p) != cached.get(p)]
+            assert not changed, (name, changed)
+
+        sample = (project / "sample.txt").read_text()
+        check(sample, False)
+        changed = edit(project, sample)
+        check(changed, True)
+        check(changed, False, hit=True)
+
+        # Moving the declarations below a helper must also move their maps.
+        source = project / path
+        text = source.read_text()
+        moved = text.replace("(defn- ", ";; revised helper\n(defn- ", 1)
+        source.write_text(moved)
+        check(changed, True)
+
+        # Same dependency set and behavior, different import binding.
+        alias = "order" if name == "ledger" else "belt"
+        renamed = moved.replace("(import " + alias + " ", "(import renamed ")
+        renamed = renamed.replace(alias + ".", "renamed.")
+        assert renamed != moved
+        source.write_text(renamed)
+        check(changed, False)
+    print("Private application edits, shifted maps, exact hits and changed aliases passed.")
