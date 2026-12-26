@@ -1672,7 +1672,7 @@ emit_core_helper_separator :: proc(e: ^Emitter, emitted: ^bool) {
     emitted^ = true
 }
 
-emit_core_helpers :: proc(e: ^Emitter, features: Emitter_Features) {
+emit_core_helpers :: proc(e: ^Emitter, features: Emitter_Features, data_helpers: ^Data_Helper_Range = nil) {
     if !core_helpers_needed(features) {
         return
     }
@@ -1685,7 +1685,9 @@ emit_core_helpers :: proc(e: ^Emitter, features: Emitter_Features) {
     }
     if features.data_type {
         emit_core_helper_separator(e, &emitted)
+        if data_helpers != nil { data_helpers.start = len(strings.to_string(e.builder)) }
         emit_data_type_helper(e)
+        if data_helpers != nil { data_helpers.end = len(strings.to_string(e.builder)) }
         emit_data_literals(e, features.data_literals[:])
     }
     if features.core_get_or_default {

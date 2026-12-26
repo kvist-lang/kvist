@@ -1091,6 +1091,7 @@ emit_ir_program_with_package_artifacts :: proc(
         program.decls[:],
         []IR_Decl{shared_package},
         initial_features = &shared_features,
+        data_helper_sources = groups[:],
         analysis_prepared = true,
         profile = profile,
         shared_import_cache = &import_cache,
