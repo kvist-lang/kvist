@@ -32,5 +32,5 @@
                          (let [amount paid[inv.id]]
                            (model.Row inv amount (- inv.amount amount) (- as-of inv.due))))
                    invoices)]
-      (let [less older?] (order.sort_by result[:] less))
+      (order.sort_by result[:] older?)
       (return result future "" 0))))
