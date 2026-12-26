@@ -1,6 +1,5 @@
 (package coll)
 (import intrinsics "base:intrinsics")
-(import arr "kvist:arr")
 (import data "kvist:data/collections")
 
 (defn empty?
@@ -47,7 +46,7 @@
 (defn collect
   "Map into a new native dynamic array, including for Data inputs."
   [$f: (fn [x: T] -> $U), xs: (Reducible $C $T)] -> [dynamic]U
-  (let [out (arr.empty U (initial-capacity xs))]
+  (let [out (make [dynamic]U 0 (initial-capacity xs))]
     (discard
       (reduce (fn [dst: (ptr (dynamic U)), x: T] -> (ptr (dynamic U))
                 (append dst (f x))
@@ -82,7 +81,7 @@
 (defn- native-distinct [xs: (Reducible $C $T)] -> [dynamic]T
   (let [keys (make (map T bool)) :defer
         seen (addr keys)
-        out (arr.empty T)]
+        out (make [dynamic]T)]
     (discard
       (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
                 (when (not (deref seen)[x])
@@ -118,7 +117,8 @@
 (def group-by (overload native-group-by data.group-by))
 
 (defn- into-array [target: [dynamic]T, xs: (Reducible $C $T)] -> [dynamic]T
-  (let [out (arr.into [dynamic]T target)]
+  (let [out (make [dynamic]T 0 (len target))]
+    (for [x target] (append (addr out) x))
     (discard
       (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
                 (append dst x)
@@ -146,7 +146,7 @@
 (def- append-copy! (overload data.append-retained! append-native!))
 
 (defn- native-filter [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> [dynamic]T
-  (let [out (arr.empty T (initial-capacity xs))]
+  (let [out (make [dynamic]T 0 (initial-capacity xs))]
     (discard
       (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
                 (when (pred x) (append-copy! dst x))
@@ -158,7 +158,7 @@
 (def filter (overload native-filter data.filter))
 
 (defn- native-indexed [$f: (fn [i: int, x: T] -> $U), xs: (Reducible $C $T)] -> [dynamic]U
-  (let [out (arr.empty U (initial-capacity xs))]
+  (let [out (make [dynamic]U 0 (initial-capacity xs))]
     (discard
       (reduce (fn [dst: (ptr (dynamic U)), x: T] -> (ptr (dynamic U))
                 (append dst (f (len (deref dst)) x))

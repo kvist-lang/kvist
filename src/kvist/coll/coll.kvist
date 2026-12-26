@@ -1,16 +1,16 @@
 (package coll)
 (import core "kvist:core")
-(import arr "kvist:arr")
 (import data "kvist:data/collections")
 
+(defn- count-slice [xs: []$T] -> int #force_inline (core.count xs))
 (defn- count-fixed [xs: [$N]$T] -> int (core.count xs))
-(defn- nth-fixed [xs: [$N]$T, i: int] -> T (arr.nth i xs))
-(defn- nth-slice [xs: []$T, i: int] -> T (arr.nth i xs))
+(defn- nth-fixed [xs: [$N]$T, i: int] -> T (core.get xs i))
+(defn- nth-slice [xs: []$T, i: int] -> T (core.get xs i))
 (defn- nth-data [xs: Data, i: int] -> Data #force_inline (core.get xs i))
 
 (defprotocol Counted
   (count [xs: $Self] -> int
-    (overload arr.count data.count count-fixed)))
+    (overload count-slice data.count count-fixed)))
 
 ;; Read the item at zero-based index i with (nth xs i). Native inputs require an in-bounds index.
 (defprotocol Indexed

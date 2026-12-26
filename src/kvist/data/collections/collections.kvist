@@ -1,6 +1,5 @@
 (package collections)
 (import core "kvist:core")
-(import arr "kvist:arr")
 
 ;; Shared implementation for kvist:data and kvist:coll. This package
 ;; needs only primitive access, ownership and collection operations.
@@ -105,49 +104,49 @@
   [f: (fn [item: Data] -> Data), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.group-by expects nil, list, vector, or set Data"))
-  (let [group-keys (arr.empty Data (core.count collection))
-        counts (arr.empty i64 (core.count collection))
-        item-groups (arr.empty i64 (core.count collection))]
+  (let [group-keys (make [dynamic]Data 0 (core.count collection))
+        counts (make [dynamic]i64 0 (core.count collection))
+        item-groups (make [dynamic]i64 0 (core.count collection))]
     (defer
       (for [key group-keys]
         (release key))
       (delete group-keys)
       (delete counts)
       (delete item-groups))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [key (f (item-at collection index))
             group-index (data-index group-keys[:] key)]
         (if (= group-index -1)
           (do
             (set! group-index (i64 (core.count group-keys)))
             (append-retained! (addr group-keys) key)
-            (arr.push! counts 1))
+            (append (addr counts) 1))
           (set! counts[group-index] (+ counts[group-index] 1)))
-        (arr.push! item-groups group-index)))
-    (let [starts (arr.empty i64 (core.count counts))
-          positions (arr.empty i64 (core.count counts))
+        (append (addr item-groups) group-index)))
+    (let [starts (make [dynamic]i64 0 (core.count counts))
+          positions (make [dynamic]i64 0 (core.count counts))
           next-start (i64 0)]
       (defer
         (delete starts)
         (delete positions))
       (for [group-count counts]
-        (arr.push! starts next-start)
-        (arr.push! positions 0)
+        (append (addr starts) next-start)
+        (append (addr positions) 0)
         (set! next-start (+ next-start group-count)))
-      (let [flat (arr.empty Data (core.count collection))]
+      (let [flat (make [dynamic]Data 0 (core.count collection))]
         (defer
           (for [item flat]
             (release item))
           (delete flat))
         (resize (addr flat) (core.count collection))
-        (for [index (arr.range 0 (core.count collection))]
+        (dotimes [index (core.count collection)]
           (let [group-index item-groups[index]
                 target (+ starts[group-index] positions[group-index])]
             (set! flat[target] (retain (item-at collection index)))
             (set! positions[group-index] (+ positions[group-index] 1))))
-        (let [out (arr.empty Data (* 2 (core.count group-keys)))]
+        (let [out (make [dynamic]Data 0 (* 2 (core.count group-keys)))]
           (defer (delete-owned-array! out))
-          (for [group-index (arr.range 0 (core.count group-keys))]
+          (dotimes [group-index (core.count group-keys)]
             (let [start starts[group-index]
                   end (+ start counts[group-index])
                   group (vector-from-array (core.slice flat start end))]
@@ -159,9 +158,9 @@
   [f: (fn [item: Data] -> Data), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.map expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
+  (let [out (make [dynamic]Data 0 (core.count collection))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [mapped (f (item-at collection index))]
         (append-retained! (addr out) mapped)))
     (freeze-items! .Vector (addr out))))
@@ -170,9 +169,9 @@
   [f: (fn [index: int, item: Data] -> Data), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.map-indexed expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
+  (let [out (make [dynamic]Data 0 (core.count collection))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [mapped (f index (item-at collection index))]
         (append-retained! (addr out) mapped)))
     (freeze-items! .Vector (addr out))))
@@ -181,9 +180,9 @@
   [pred: (fn [item: Data] -> bool), collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.filter expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
+  (let [out (make [dynamic]Data 0 (core.count collection))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [item (item-at collection index)]
         (if (pred item)
           (append-retained! (addr out) item))))
@@ -193,24 +192,24 @@
   [collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.frequencies expects nil, list, vector, or set Data"))
-  (let [frequency-keys (arr.empty Data (core.count collection))
-        counts (arr.empty i64 (core.count collection))]
+  (let [frequency-keys (make [dynamic]Data 0 (core.count collection))
+        counts (make [dynamic]i64 0 (core.count collection))]
     (defer
       (for [key frequency-keys]
         (release key))
       (delete frequency-keys)
       (delete counts))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [item (item-at collection index)
             found (data-index frequency-keys[:] item)]
         (if (= found -1)
           (do
             (append-retained! (addr frequency-keys) item)
-            (arr.push! counts 1))
+            (append (addr counts) 1))
           (set! counts[found] (+ counts[found] 1)))))
-    (let [out (arr.empty Data (* 2 (core.count frequency-keys)))]
+    (let [out (make [dynamic]Data 0 (* 2 (core.count frequency-keys)))]
       (defer (delete-owned-array! out))
-      (for [index (arr.range 0 (core.count frequency-keys))]
+      (dotimes [index (core.count frequency-keys)]
         (let [count-value (from-int (i64 counts[index]))]
           (append-pair-retained!
            (addr out) frequency-keys[index] count-value)))
@@ -221,15 +220,15 @@
   (if (not (sequential? source))
     (panic "data.into expects sequential source Data"))
   (if (map? target)
-    (let [out (arr.empty Data (* 2 (+ (core.count target) (core.count source))))]
+    (let [out (make [dynamic]Data 0 (* 2 (+ (core.count target) (core.count source))))]
       (defer
         (for [item out]
           (release item))
         (delete out))
-      (for [index (arr.range 0 (core.count target))]
+      (dotimes [index (core.count target)]
         (append-pair-retained!
          (addr out) (key-at target index) (value-at target index)))
-      (for [index (arr.range 0 (core.count source))]
+      (dotimes [index (core.count source)]
         (let [entry (item-at source index)]
           (if (not (and (or (list? entry) (vector? entry))
                         (= (core.count entry) 2)))
@@ -239,7 +238,7 @@
       (return (freeze-map! (addr out)))))
   (if (not (or (list? target) (vector? target) (set? target)))
     (panic "data.into target expects list, vector, set, or map Data"))
-  (let [out (arr.empty Data (+ (core.count target) (core.count source)))]
+  (let [out (make [dynamic]Data 0 (+ (core.count target) (core.count source)))]
     (defer (delete-owned-array! out))
     (if (list? target)
       (do
@@ -247,12 +246,12 @@
           (while (>= index 0)
             (append-retained! (addr out) (item-at source index))
             (set! index (- index 1))))
-        (for [index (arr.range 0 (core.count target))]
+        (dotimes [index (core.count target)]
           (append-retained! (addr out) (item-at target index))))
       (do
-        (for [index (arr.range 0 (core.count target))]
+        (dotimes [index (core.count target)]
           (append-retained! (addr out) (item-at target index)))
-        (for [index (arr.range 0 (core.count source))]
+        (dotimes [index (core.count source)]
           (let [item (item-at source index)]
             (if (or (not (set? target))
                     (not (retained-array-contains? out[:] item)))
@@ -267,9 +266,9 @@
   [collection: Data] -> Data
   (if (not (sequential? collection))
     (panic "data.distinct expects nil, list, vector, or set Data"))
-  (let [out (arr.empty Data (core.count collection))]
+  (let [out (make [dynamic]Data 0 (core.count collection))]
     (defer (delete-owned-array! out))
-    (for [index (arr.range 0 (core.count collection))]
+    (dotimes [index (core.count collection)]
       (let [item (item-at collection index)]
         (if (not (retained-array-contains? out[:] item))
           (append-retained! (addr out) item))))
