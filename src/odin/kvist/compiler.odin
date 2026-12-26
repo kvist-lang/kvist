@@ -1232,6 +1232,7 @@ compile_eval_path_with_map :: proc(
         return result, clone_compile_error(err_eval_slash, result_allocator), false
     }
 
+    submitted_start := 0
     repl_prior_proc_names: [dynamic]string
     repl_current_proc_names: [dynamic]string
     repl_value_names: [dynamic]string
@@ -1278,6 +1279,7 @@ compile_eval_path_with_map :: proc(
             append(&expanded_forms, CST_Top_Form{form = expanded_session})
         }
 
+        submitted_start = len(expanded_forms)
         seen_current := make(map[string]bool)
         for definition in repl_batch.definitions {
             current_name, _ := repl_form_decl_name(definition)
@@ -1334,7 +1336,10 @@ compile_eval_path_with_map :: proc(
             // recent type layout instead of keeping an old native proc slot.
             previous := macro_eval_set_anchor(path)
             defer macro_eval_restore_anchor(previous)
-            if err, ok := expand_derivation_requests(expanded_forms[:], macros[:], aliases = aliases, interactive = true); !ok {
+            if err, ok := expand_derivation_requests(
+                expanded_forms[:], macros[:], aliases = aliases, interactive = true,
+                session_source = repl_session_source, eval_source = eval_source, submitted_start = submitted_start,
+            ); !ok {
                 context.allocator = old_allocator
                 return result, clone_compile_error(err, result_allocator), false
             }

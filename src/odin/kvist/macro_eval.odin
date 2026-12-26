@@ -179,9 +179,14 @@ find_user_macro :: proc(macros: []User_Macro, name: string) -> (User_Macro, bool
 }
 
 macro_error_with_expansion_context :: proc(macro_decl: User_Macro, err: Compile_Error) -> Compile_Error {
+    name := macro_decl.name
+    if EXPERIMENTAL_DERIVATION && active_derivation != nil && macro_decl.package_qualified {
+        name = display_head_name(name)
+    }
     return Compile_Error{
-        message = fmt.tprintf("while expanding macro %s: %s", macro_decl.name, err.message),
+        message = fmt.tprintf("while expanding macro %s: %s", name, err.message),
         span    = err.span,
+        note    = err.note,
     }
 }
 

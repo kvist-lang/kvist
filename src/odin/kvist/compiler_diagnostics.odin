@@ -38,7 +38,17 @@ source_position :: proc(source: string, pos: int) -> (line, column, line_start, 
     return
 }
 
-format_compile_error :: proc(path, source: string, err: Compile_Error) -> string {
+compile_note :: proc(message: string, decl: CST_Top_Form, span: Span) -> ^Compile_Note {
+    note := new(Compile_Note)
+    note.message, note.source_path, note.span = message, decl.source_path, span
+    start, end: int
+    note.line, note.column, start, end = source_position(decl.source_file, span.start)
+    note.end_line, note.end_column, _, _ = source_position(decl.source_file, span.end)
+    note.source_line = decl.source_file[start:end]
+    return note
+}
+
+format_compile_error :: proc(path, source: string, err: Compile_Error, context_path := "") -> string {
     label := path
     if err.source_path != "" {
         label = err.source_path
@@ -78,6 +88,17 @@ format_compile_error :: proc(path, source: string, err: Compile_Error) -> string
         }
         strings.write_string(&builder, "^\n")
     }
+    if note := err.note; note != nil {
+        origin := note.source_path
+        if origin == "" {
+            origin = context_path if context_path != "" else label
+            if note.span.source == .Eval { origin = "<eval>" }
+        }
+        fmt.sbprintf(&builder, "%s:%d:%d: note: %s\n", origin, note.line, note.column, note.message)
+        fmt.sbprintf(&builder, "  %s\n  ", note.source_line)
+        for _ in 1..<note.column { strings.write_byte(&builder, ' ') }
+        strings.write_string(&builder, "^\n")
+    }
     return strings.clone(strings.to_string(builder))
 }
 
@@ -87,7 +108,7 @@ format_eval_compile_error :: proc(path, source, eval_source: string, err: Compil
         if path != "" {
             label = fmt.tprintf("%s:<eval>", path)
         }
-        return format_compile_error(label, eval_source, err)
+        return format_compile_error(label, eval_source, err, path if path != "" else "<source>")
     }
     return format_compile_error(path, source, err)
 }
@@ -286,6 +307,13 @@ clone_compile_error :: proc(err: Compile_Error, allocator := context.allocator) 
     // Package source text is borrowed and can belong to a temporary arena.
     // Keep the path and reload the file when formatting after compilation.
     cloned.source_file = ""
+    if note := err.note; note != nil {
+        cloned.note = new(Compile_Note, allocator)
+        cloned.note^ = note^
+        cloned.note.message = strings.clone(note.message, allocator)
+        cloned.note.source_path = strings.clone(note.source_path, allocator)
+        cloned.note.source_line = strings.clone(note.source_line, allocator)
+    }
     return cloned
 }
 
@@ -295,6 +323,12 @@ compile_error_delete :: proc(err: ^Compile_Error, allocator := context.allocator
     }
     if err.source_path != "" {
         delete(err.source_path, allocator)
+    }
+    if note := err.note; note != nil {
+        delete(note.message, allocator)
+        delete(note.source_path, allocator)
+        delete(note.source_line, allocator)
+        free(note, allocator)
     }
     err^ = {}
 }

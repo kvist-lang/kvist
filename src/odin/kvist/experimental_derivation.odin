@@ -8,7 +8,7 @@ EXPERIMENTAL_DERIVATION :: #config(KVIST_EXPERIMENTAL_DERIVATION, false)
 // This view borrows the ordinary expansion. A macro gets independent syntax
 // for its target, never the table, the declaration or a writable parser node.
 Derivation_Target :: struct {
-    declaration: CST_Form,
+    declaration: CST_Top_Form,
     receiver: CST_Form,
     helpers: ^Build_Helpers,
 }
@@ -34,10 +34,11 @@ derivation_shape :: proc(form: CST_Form) -> bool {
 // Preserve the individual syntax forms of a type, including [] followed
 // by a separate element form. Default expressions and :using are not types.
 declaration_field_form :: proc(key: CST_Form, name: string, types: []CST_Form) -> CST_Form {
-    row := CST_Form{kind = .Vector, span = key.span}
+    row := CST_Form{kind = .Vector, span = key.span, member_origin = .Field}
     row.span.end = types[len(types)-1].span.end
     append(&row.items, runtime_macro_symbol(name, key.span))
     for ty in types { append(&row.items, clone_cst_form(ty)) }
+    for &item in row.items { item.member_origin = .Field }
     return row
 }
 
@@ -55,7 +56,7 @@ macro_declaration_members :: proc(
     if arg.kind != .Form || !is_symbol(arg.form, target.receiver.text) {
         return {}, {message = fmt.tprintf("%s can only inspect the requested type", op), span = target.receiver.span}, false
     }
-    decl := target.declaration
+    decl := target.declaration.form
     i := 2
     if len(decl.items) > i && decl.items[i].kind == .String { i += 1 }
     head := decl_head_name(decl)
@@ -71,15 +72,21 @@ macro_declaration_members :: proc(
         defer delete(parsed)
         if !valid {
             macro_value_delete_backing(&result)
+            err.note = compile_note("invalid field declaration", target.declaration, err.span)
             return {}, err, false
         }
     } else {
         parsed, err, valid := parse_enum_variants(members)
         defer delete(parsed)
-        if !valid { return {}, err, false }
+        if !valid {
+            err.note = compile_note("invalid enum declaration", target.declaration, err.span)
+            return {}, err, false
+        }
         stride := 2 if members.kind == .Brace else 1
         for variant, j in parsed {
-            append(&result.forms, runtime_macro_symbol(variant.source_name, members.items[j*stride].span))
+            symbol := runtime_macro_symbol(variant.source_name, members.items[j*stride].span)
+            symbol.member_origin = .Variant
+            append(&result.forms, symbol)
         }
     }
     return result, {}, true
@@ -89,7 +96,7 @@ macro_declaration_members :: proc(
 // the generated binding before macro execution. A generator may delegate to
 // another generator, but cannot change its target or depend on its own output.
 expand_derivation :: proc(
-    request: CST_Form, declaration: CST_Form, macros: []User_Macro, helpers: ^Build_Helpers,
+    request: CST_Form, declaration: CST_Top_Form, macros: []User_Macro, helpers: ^Build_Helpers,
 ) -> (CST_Form, Compile_Error, bool) {
     target := Derivation_Target{declaration = declaration, receiver = request.items[2], helpers = helpers}
     previous := active_derivation
@@ -142,6 +149,7 @@ expand_derivation :: proc(
 expand_derivation_requests :: proc(
     forms: []CST_Top_Form, macros: []User_Macro, generated: ^Generated_Collections = nil,
     aliases: []Alias_Prefix = nil, interactive := false,
+    session_source := "", eval_source := "", submitted_start := 0,
 ) -> (Compile_Error, bool) {
     pending := false
     for top in forms {
@@ -163,10 +171,15 @@ expand_derivation_requests :: proc(
             if name, ok := decl_symbol_name(top.form); ok { types[name] = i }
         }
     }
-    for &top in forms {
+    for &top, position in forms {
         request := top.form
         if !derivation_request(request) { continue }
         err := Compile_Error{source_path = top.source_path, source_file = top.source_file, span = request.span}
+        // Retained requests use offsets into the session buffer, independently
+        // of an edited declaration in the current submission.
+        if interactive && position < submitted_start && request.span.source == .Eval {
+            err.source_path, err.source_file = REPL_SESSION_PATH, session_source
+        }
         if !derivation_shape(request) {
             err.message = "expected (derive generator Type function-name ...)"
             return err, false
@@ -178,7 +191,15 @@ expand_derivation_requests :: proc(
             err.message = fmt.tprintf("derive requires a visible defstruct or defenum, got %s", display_head_name(receiver.text))
             return err, false
         }
-        output, failure, ok := expand_derivation(request, forms[index].form, macros, &helpers)
+        declaration := forms[index]
+        if interactive && declaration.form.span.source == .Eval {
+            if index < submitted_start {
+                declaration.source_path, declaration.source_file = REPL_SESSION_PATH, session_source
+            } else {
+                declaration.source_file = eval_source
+            }
+        }
+        output, failure, ok := expand_derivation(request, declaration, macros, &helpers)
         if ok && CORE_COLLECTIONS {
             failure, ok = resolve_generated_collections(generated, top.source_path, &output, macros)
         }
@@ -195,7 +216,7 @@ expand_derivation_requests :: proc(
             if ok && request.span.source == .File { rewrite_repl_stream_output_form(&output) }
         }
         if !ok {
-            failure.source_path, failure.source_file = top.source_path, top.source_file
+            failure.source_path, failure.source_file = err.source_path, err.source_file
             return failure, false
         }
         top.form = output
