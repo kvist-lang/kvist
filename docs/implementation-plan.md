@@ -349,9 +349,11 @@ or choosing a specific representation, never just to call `map`.
 
 Keep the flag while testing more applications with their own adapters.
 The [window trial](../experiments/static-extensions/core-discovery.md#editing-a-window-adapter)
-checks edits to an adapter and the set of automatic operations. Measure
-the size and time cost of emitting unused library procedures on a cold
-build before considering more persistent compiler state.
+checks edits to an adapter and the set of automatic operations. The
+[generated source comparison](../experiments/static-extensions/core-discovery.md#generated-source-and-executable-size)
+points to Data and shared helpers as the largest sources of extra Odin
+code. Test how much work a native-only pipeline can avoid while keeping
+diagnostics and lifetime checks for all declarations.
 The [public names](packages.md#experimental-collections)
 keep the predicate `coll.some?` qualified. Test code that builds call heads
 dynamically in macros separately from statically spelled templates. A new

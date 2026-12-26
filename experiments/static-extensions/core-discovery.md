@@ -226,3 +226,30 @@ caller, which Kvist can reuse because the adapter signature is stable.
 Its answer still reflects the new indexing order. This trial covers
 separate packages with a direct method call. A caller that specializes
 a generic method also depends on the provider's implementation.
+
+## Generated source and executable size
+
+Run the same two cold builds with `--generated` to count the entire Odin
+graph. This mode executes both binaries and requires each to print 9.
+
+```sh
+python3 experiments/static-extensions/bench_core_edits.py --sizes-only
+```
+
+One run at `7a24ffa2` on the machine above produced the following sizes
+in bytes. Source maps are excluded. Binary size can vary slightly across
+builds.
+
+| Input | Main | Array | Collection | Data | Shared helpers | Total Odin | Executable |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Explicit array | 350 | 22,009 | — | — | 47 | 22,406 | 330,080 |
+| Automatic | 1,546 | 23,709 | 5,587 | 122,737 | 35,870 | 189,449 | 330,800 |
+
+The automatic version emits 167,043 additional source bytes. Its executable
+is only 720 bytes larger in this run. The collection package imports the
+Data package even for this integer pipeline. Data and the shared helpers
+account for most of the source difference. A useful next experiment is to
+measure which Data declarations can be omitted from a native-only build
+while preserving overloaded calls, cleanup, source maps and diagnostics
+for unused declarations. These sizes alone do not measure the time saved
+by skipping any particular declaration.
