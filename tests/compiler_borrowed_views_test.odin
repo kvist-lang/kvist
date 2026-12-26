@@ -1148,3 +1148,42 @@ infer_owned_result_consuming_parameter_and_borrowed_result :: proc(t: ^testing.T
         testing.expect_value(t, symbols_err.message, "")
     }
 }
+
+@(test)
+returned_struct_slice_preserves_native_ownership :: proc(t: ^testing.T) {
+    for c in ([]struct{body: string, escapes: bool}{
+        {`(let [xs (make [dynamic]int) width 1]
+           (append (addr xs) 7)
+           (Row :values (slice xs 0) :width width))`, false},
+        {`(let [xs ([dynamic]int [7 8])] (return (Row xs[:] 2)))`, false},
+        {`(let [xs (make [dynamic]int 2)] (Row :values xs[0:] :width 2))`, false},
+        {`(let [xs (make [dynamic]int 2) :defer] (Row :values (slice xs 0) :width 2))`, true},
+        {`(let [xs (make [dynamic]int 2)] (defer (delete xs)) (Row xs[:] 2))`, true},
+        {`(let [xs (make [dynamic]int 2)] (Row xs[1:] 1))`, true},
+        {`(let [xs (make [dynamic]int 2)] (Row xs[:1] 1))`, true},
+        {`(let [xs (make [dynamic]int 2 8)] (Row xs[:] 2))`, true},
+        {`(let [xs (make [dynamic]int 2 context.temp-allocator)] (Row xs[:] 2))`, true},
+        {`(let [xs (make [dynamic]int 2) view xs[:]] (defer (delete xs)) (Row view 2))`, true},
+        {`(let [xs (make [dynamic]int 2)] (set! xs (make [dynamic]int 2 8)) (Row xs[:] 2))`, true},
+    }) {
+        source := fmt.tprintf(`(package main)
+(defstruct Row [values: []int, width: int])
+(defn row [] -> Row %s)`, c.body)
+        result, err, ok := kvist.compile_source_with_map(source)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, ok, "%s: %s", c.body, err.message)
+        if !ok { continue }
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        escapes := false
+        for warning in result.warnings {
+            if warning.code == .Ownership_Borrowed_Escape { escapes = true }
+        }
+        testing.expect(t, escapes == c.escapes, c.body)
+        if !c.escapes {
+            testing.expect(t, strings.contains(result.output, "kvist_owner^ = false") ||
+                              !strings.contains(result.output, "(&xs,"), result.output)
+        }
+    }
+}
