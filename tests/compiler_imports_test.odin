@@ -3329,3 +3329,21 @@ variadic_odin_calls_preserve_positional_value_types :: proc(t: ^testing.T) {
         testing.expect_value(t, ty, "other.Row")
     }
 }
+
+@(test)
+source_dependency_walk_stops_on_recursive_link :: proc(t: ^testing.T) {
+    when ODIN_OS == .Windows { return }
+    dir, err := os.make_directory_temp("", "kvist-recursive-link-*", context.allocator)
+    testing.expect_value(t, err == nil, true)
+    if err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    testing.expect_value(t, os.symlink(".", fmt.tprintf("%s/again", dir)) == nil, true)
+    source := `(package recursive)
+(import nested "again")`
+    testing.expect_value(t, os.write_entire_file_from_string(fmt.tprintf("%s/lib.kvist", dir), source) == nil, true)
+    dependencies, failure, ok := kvist.source_dependency_paths(dir)
+    defer kvist.delete_string_slice(&dependencies)
+    testing.expect_value(t, ok, false)
+    testing.expect_value(t, strings.has_prefix(failure.message, "cyclic source dependency:"), true)
+}

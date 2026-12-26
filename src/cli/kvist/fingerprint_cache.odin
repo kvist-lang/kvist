@@ -9,7 +9,7 @@ import "core:sync"
 import "core:time"
 import kvist "../../odin/kvist"
 
-DEPENDENCY_FINGERPRINT_VERSION :: 4
+DEPENDENCY_FINGERPRINT_VERSION :: 5
 
 running_compiler_fingerprint_mutex: sync.Mutex
 running_compiler_fingerprint_ready: bool
@@ -36,6 +36,7 @@ Dependency_Fingerprint_Manifest :: struct {
     roots_hash:  u64,
     compiler:    Dependency_File_Fingerprint,
     files:       [dynamic]Dependency_File_Fingerprint,
+    links:       [dynamic]kvist.Source_Dependency_Link,
     macro_files: [dynamic]kvist.Macro_File_Dependency,
     directories: [dynamic]Dependency_Directory_Fingerprint,
 }
@@ -56,6 +57,11 @@ delete_dependency_fingerprint_manifest :: proc(manifest: ^Dependency_Fingerprint
         delete_dependency_file_fingerprint(&record)
     }
     delete(manifest.files)
+    for link in manifest.links {
+        delete(link.path)
+        delete(link.target)
+    }
+    delete(manifest.links)
     kvist.delete_macro_file_reads(&manifest.macro_files)
     for record in manifest.directories {
         if record.path != "" {
@@ -209,12 +215,26 @@ package_roots_hash :: proc(input: string) -> u64 {
     return hash
 }
 
+dependency_links_hash :: proc(manifest: Dependency_Fingerprint_Manifest) -> u64 {
+    hash: u64 = 14695981039346656037
+    for link in manifest.links {
+        hash = fnv1a_update(hash, transmute([]byte)link.path)
+        hash = fnv1a_update(hash, []byte{0})
+        hash = fnv1a_update(hash, transmute([]byte)link.target)
+        hash = fnv1a_update(hash, []byte{0})
+    }
+    return hash
+}
+
 compile_key_from_manifest :: proc(manifest: Dependency_Fingerprint_Manifest, imports_only := false) -> string {
     hash: u64 = 14695981039346656037
     hash = fnv1a_update(hash, transmute([]byte)string(COMPILE_CACHE_VERSION))
     hash = fnv1a_update(hash, transmute([]byte)manifest.input)
     hash = fnv1a_update(hash, []byte{0})
     hash = append_fingerprint_hash(hash, manifest.roots_hash)
+    if len(manifest.links) > 0 {
+        hash = append_fingerprint_hash(hash, dependency_links_hash(manifest))
+    }
     hash = append_fingerprint_hash(hash, manifest.compiler.content_hash)
     hash = fnv1a_update(hash, []byte{254})
     for record in manifest.files {
@@ -284,6 +304,14 @@ dependency_fingerprint_manifest_valid :: proc(
        manifest.compiler.content_hash != compiler.content_hash ||
        len(manifest.files) == 0 {
         return false
+    }
+    // Checking only the target files misses a link redirected to an
+    // existing package. Ordinary canonical imports need no extra syscalls.
+    for link in manifest.links {
+        target, err := os.get_absolute_path(link.path, context.allocator)
+        if err != nil { return false }
+        defer delete(target)
+        if target != link.target { return false }
     }
     for record in manifest.macro_files {
         // A same-size edit can preserve the timestamp. Rehash every read.
@@ -382,7 +410,7 @@ build_dependency_fingerprint_manifest :: proc(
     manifest.compiler = clone_dependency_file_fingerprint(compiler)
 
     discovery_start := timing_phase_start()
-    dependencies, dependency_err, dependencies_ok := kvist.source_dependency_paths(canonical_input, interactive)
+    dependencies, dependency_err, dependencies_ok := kvist.source_dependency_paths(canonical_input, interactive, &manifest.links)
     if timing_started {
         timing_report.dependency_discovery_ms += duration_ms(discovery_start)
     }
@@ -392,6 +420,9 @@ build_dependency_fingerprint_manifest :: proc(
         return {}, false
     }
     defer kvist.delete_string_slice(&dependencies)
+    slice.sort_by(manifest.links[:], proc(a, b: kvist.Source_Dependency_Link) -> bool {
+        return a.path < b.path
+    })
 
     for path in dependencies {
         record, record_reused := reusable_file_fingerprint(previous, path)
