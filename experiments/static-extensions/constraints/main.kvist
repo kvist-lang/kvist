@@ -33,3 +33,15 @@
   (let [values: Data [7 8]
         item (algorithms.at-count (adapter.Feed 1) values)]
     (t.is (= (coll.nth values 1) item))))
+
+(t.deftest generic-slice
+  (let [rows ([]billing.Invoice [(billing.Invoice 7) (billing.Invoice 8)])
+        selected (algorithms.since rows 7) :defer
+        forwarded (algorithms.forwarded rows 7) :defer
+        filtered (algorithms.since-buffer selected 6) :defer
+        adjusted (algorithms.shift-serials rows 5) :defer]
+    (t.is (= 1 (len selected)))
+    (t.is (= 8 selected[0].serial))
+    (t.is (= 8 forwarded[0].serial))
+    (t.is (= 8 filtered[0].serial))
+    (t.is (= 13 adjusted[1]))))

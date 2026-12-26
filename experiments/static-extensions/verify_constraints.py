@@ -40,6 +40,9 @@ def test_constraints(compiler, work, app, run):
     assert re.search(r"nth_fixed\(xs, 0\), \w+\.adapter__nth_batch\(ys, 0\)", code)
     assert re.search(r"choose_at__kvist_mapping_\d+ :: proc\(.*\) -> \(left: .*Invoice, right: int\)", code)
     assert "coll__nth_data(ys," in code
+    for name, prefix in [("since", "[]"), ("forwarded", "[]"), ("since_buffer", "[dynamic]")]:
+        assert re.search(name + r"__kvist_mapping_\d+ :: proc\(xs: " +
+                         re.escape(prefix) + r"\w+\.billing__Invoice,", code)
 
     for before, after, message in [
         ("$D $Y", "$C $Y", "protocol variable $C must be introduced once"),

@@ -13,7 +13,20 @@ Mapping_Requirement :: struct {
 
 require_mapping :: proc(caller: ^Proc_Decl, generics: []string, operation, ty: string, callback: CST_Form) {
     receiver := extension_type_name(ty)
-    if !generic_param_in_slice(generics, receiver) { return }
+    if !generic_param_in_slice(generics, receiver) {
+        // A slice of T is itself the collection passed to filter or map.
+        // Specialize its caller with T before selecting a concrete reducer.
+        // Ordinary native array iteration can still be emitted by Odin.
+        if operation == ITERATION_REQUIREMENT ||
+           !(type_text_is_slice(ty) || type_text_is_dynamic_array(ty)) { return }
+        elem, known := collection_element_type(ty)
+        if !known || !generic_param_in_slice(generics, extension_type_name(elem)) { return }
+        supplied := false
+        for p in caller.params {
+            if p.ty == ty { supplied = true; break }
+        }
+        if !supplied { return }
+    }
     idx := -1
     if callback.kind == .Symbol {
         name := map_name(callback.text)
