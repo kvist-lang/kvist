@@ -1,0 +1,128 @@
+package tests
+
+import "core:strings"
+import "core:testing"
+import kvist "../src/odin/kvist"
+
+@(test)
+deep_branch_reuses_known_ownership_without_treating_a_borrow_as_owned :: proc(t: ^testing.T) {
+    source := `(package app)
+(import strings "core:strings")
+(defn copy-text [s: string] -> string (strings.clone s))
+(defn maybe-copy [s: string, borrow?: bool] -> string
+  (when borrow? (return s))
+  (strings.clone s))
+(defn render [s: string, i: int] -> string
+  (case i
+    1 (copy-text s)
+    2 (copy-text s)
+    3 (copy-text s)
+    4 (copy-text s)
+    5 (copy-text s)
+    6 (copy-text s)
+    7 (copy-text s)
+    8 (copy-text s)
+    9 (copy-text s)
+    (let [out (copy-text s)] out)))
+(defn use [s: string, i: int] -> int
+  (let [text (render s i)
+        mixed (maybe-copy s true)]
+    (+ (count text) (count mixed))))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect(t, ok, err.message)
+    if !ok { defer delete(err.message); return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    body := aggregate_handoff_proc_body(result.output, "use")
+    testing.expect(t, strings.contains(body, "(&text, &kvist_owner_"), body)
+    testing.expect(t, !strings.contains(body, "&mixed") && !strings.contains(body, "delete(mixed)"), body)
+    testing.expect_value(t, len(result.warnings), 1)
+    if len(result.warnings) == 1 {
+        testing.expect(t, strings.contains(result.warnings[0].message, "result from maybe-copy differs"), result.warnings[0].message)
+    }
+}
+
+@(test)
+pointer_field_replacement_requires_an_adjacent_fresh_write_on_every_deletion :: proc(t: ^testing.T) {
+    source := `(package app)
+(import strings "core:strings")
+(defstruct State [id: string])
+(defn clone-text [s: string] -> string (strings.clone s))
+(defn initial [] -> State (State :id (clone-text "old")))
+(defn change! [state: ^State, text: string, keep?: bool]
+  (when keep? (return))
+  (delete state^.id)
+  (set! state^.id (clone-text text)))
+(defn forward! [state: ^State, text: string, keep?: bool]
+  (change! state text keep?))
+(defn borrowed! [state: ^State, text: string, keep?: bool]
+  (when keep? (return))
+  (delete state^.id)
+  (set! state^.id text))
+(defn interrupted! [state: ^State, text: string, stop?: bool]
+  (delete state^.id)
+  (when stop? (return))
+  (set! state^.id (clone-text text)))
+(defn partial! [state: ^State, text: string, keep?: bool]
+  (if keep?
+    (delete state^.id)
+    (do (delete state^.id) (set! state^.id (clone-text text)))))
+(defn good [text: string, keep?: bool] -> int
+  (let [state (initial)]
+    (forward! (addr state) text keep?)
+    (count state.id)))
+(defn unsafe [text: string, keep?: bool]
+  (let [borrowed (initial)
+        interrupted (initial)
+        partial (initial)]
+    (borrowed! (addr borrowed) text keep?)
+    (interrupted! (addr interrupted) text keep?)
+    (partial! (addr partial) text keep?)))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect(t, ok, err.message)
+    if !ok { defer delete(err.message); return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    good := aggregate_handoff_proc_body(result.output, "good")
+    testing.expect(t, strings.contains(good, "defer delete(state.id)"), good)
+    unsafe := aggregate_handoff_proc_body(result.output, "unsafe")
+    testing.expect(t, !strings.contains(unsafe, "delete("), unsafe)
+    for warning in result.warnings {
+        testing.expect(t, !strings.contains(warning.message, "state.id"), warning.message)
+    }
+}
+
+@(test)
+destructured_clone_needs_one_unchanged_destination_in_the_returned_record :: proc(t: ^testing.T) {
+    source := `(package app)
+(import text "core:strings")
+(defstruct Entry [label: string, other: string])
+(defn fresh [s: string] -> Entry
+  (let [[copy err] (text.clone s)]
+    (assert (= err nil))
+    (Entry :label copy)))
+(defn reused [s: string] -> Entry
+  (let [[copy err] (text.clone s)]
+    (assert (= err nil))
+    (Entry :label copy :other copy)))
+(defn rewritten [s: string] -> Entry
+  (let [[copy err] (text.clone s)]
+    (assert (= err nil))
+    (delete copy)
+    (set! copy s)
+    (Entry :label copy)))
+(defn use [s: string] -> int
+  (let [direct (fresh s)
+        shared (reused s)
+        borrowed (rewritten s)]
+    (+ (count direct.label) (count shared.label) (count borrowed.label))))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect(t, ok, err.message)
+    if !ok { defer delete(err.message); return }
+    defer delete(output)
+    body := aggregate_handoff_proc_body(output, "use")
+    testing.expect(t, strings.contains(body, "delete(direct.label)"), body)
+    testing.expect(t, !strings.contains(body, "delete(shared.") && !strings.contains(body, "delete(borrowed."), body)
+}
