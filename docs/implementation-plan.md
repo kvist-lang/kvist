@@ -211,10 +211,13 @@ passes the encoder, enum, cache and REPL checks below. The
 [results](implementation-results-2026-12-25.md#derivation-and-build-time-helpers)
 include a trial on Vev. The [syntax](macros.md#deriving-a-function)
 requires an explicit destination and emits one named procedure per
-request. The independent
-[hygiene experiment](macro-hygiene.md) supports marked locals. Before
-promotion, exercise a larger library, decide how to report a bad field
-across files and test general helper lookup separately from fresh names.
+request. The [record codec](../experiments/derivation/records/README.md)
+now exercises strict decoding and nested records. A generator can
+point to the offending field or variant in a second file, including
+in the REPL. The independent [hygiene experiment](macro-hygiene.md)
+supports marked locals. Before promotion, test ordinary helper lookup
+and generated references across re-exports and intentional shadowing.
+The record codec currently chooses child encoders by convention.
 
 [Source expansion](../src/odin/kvist/compiler.odin#L169) currently precedes
 program parsing. [Struct metadata](../src/odin/kvist/emit.odin#L325) is
@@ -418,11 +421,15 @@ Automatic fusion remains optional and requires equivalent effects and lifetime.
 **26 December 2026.** The [integer trial](../experiments/buildtime/README.md)
 compares the resident analyzer with a separately compiled worker. The
 [shared string helper](../experiments/buildtime/README.md#sharing-a-field-name-function)
-runs inside an opt-in derivation and at runtime. Next, try a real
-field mapping that needs a second pure helper. Require explicit dependency
-edges, cycle diagnostics, a bounded evaluation budget and warm-cache
-equivalence before admitting calls between helpers. Keep native execution
-outside the compiler during this trial.
+runs inside an opt-in derivation and at runtime. The
+[transitive trial](../experiments/buildtime/dependencies/README.md)
+now checks calls across packages, cycle diagnostics and cache edits.
+The [bounded evaluator](../experiments/buildtime/README.md#which-helpers-can-run)
+supports simple local bindings, predicates and explicit call edges.
+Next, evaluate branch-sensitive execution before allowing operations
+that can fail for some inputs. Compare the existing checked integer
+trial with the same code through this path and test target-dependent
+inputs explicitly. Keep native execution outside the compiler.
 
 Compare the [resident expression subset](../src/odin/kvist/semantic_expr.odin)
 with a separately compiled host worker. Measure cold startup, repeated calls,

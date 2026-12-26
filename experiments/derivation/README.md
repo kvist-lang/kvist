@@ -19,6 +19,11 @@ map with keyword keys in field order. Its policy accepts `int`, `i64`,
 for labels and returns `"unknown"` for an unrecognized value. Both
 policies live in Kvist macros.
 
+For a larger example see the [record codec](records/README.md). It
+derives an encoder and a strict decoder for a record with a child
+struct, an enum and an opaque Data field. The generators share a key
+mapping written as ordinary typed Kvist functions.
+
 ## Reproduce
 
 Run the [verifier](verify.py) from the repository root with Python 3 and

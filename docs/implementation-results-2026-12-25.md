@@ -696,8 +696,11 @@ or has whole-second precision.
 A REPL definition of a struct with one more field immediately changes
 the generated encoder. This works for a request at the prompt or in
 the context file. An ordinary procedure invalidated by a layout change
-still needs to be resubmitted. Generator errors point at the request.
-A useful next diagnostic would also show the field in the model file.
+still needs to be resubmitted. A generator can now pass the offending
+field or variant to `error`. Both the CLI and the JSONL REPL show the
+request and the original declaration. The REPL retains the working
+encoder when a type edit fails. Earlier interactive forms use the
+location `<session>` because their original editor paths are unavailable.
 
 The [field-name trial](../experiments/buildtime/README.md#sharing-a-field-name-function)
 calls the same ordinary typed Kvist function at runtime and from a
@@ -714,6 +717,39 @@ uses the candidate name. The ordinary rules for unmarked symbols still
 apply. The [Odin comparison](odin-compatibility.md) records the separate
 toolchain and REPL checks.
 
+### Transitive helper calls and record decoding
+
+The [three-package example](../experiments/buildtime/dependencies/README.md)
+uses a private helper, a condition and a second imported function with
+the same name as its caller. A dependency edit two imports away changed
+both runtime calls and generated keys. Restoring the input reproduced
+the original Odin packages and maps. An early implementation could
+resolve an undeclared library function to a caller's definition. Build
+calls now require resolution in the package that wrote the call. This
+also applies to calls from imported macros and cached private helpers.
+
+The [public view](../experiments/buildtime/fields/library/fields.kvist)
+uses a typed predicate to decide whether to include each key. The REPL
+test changes only `wire-key`. The full encoder then writes `{:pk 7}`
+and the public view writes `{}` because its predicate only accepts
+`id` and `name`. The generated code contains no predicate call.
+
+The [record codec](../experiments/derivation/records/README.md) uses
+an explicit child encoder, an enum encoder and a strict decoder. Six
+tracked tests cover an EDN round trip, an omitted default, invalid
+values, unknown keys and lifetimes after the input has left scope.
+Both generators reject duplicate external names before emission.
+Renaming currently applies to outer keys. The decoder builds an
+intermediate Data map, which can be expensive for wide records.
+
+The codec also exposed a default compiler bug. After
+`(import d "kvist:data")`, `(d.decode-strict Row {:id 7})` could
+generate `Undeclared name: d__Decode_Error` in the shared runtime.
+The package containing the actual decode error type now provides the
+aliases. The [cache test](../tests/compiler_package_artifacts_test.odin)
+builds a consumer without a decoder first, then adds decoding and
+validation while reusing library output.
+
 ### A package resolution regression found in Vev
 
 A main package imported `kvist:data` as `data`. A library imported it
@@ -729,13 +765,20 @@ orders and an explicit Odin package alias named `data`.
 ### Integrated checks
 
 On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, the full compiler
-suite passed 1,175 tests in each of two builds. One used defaults. The
+suite passed 1,183 tests in each of two builds. One used defaults. The
 other enabled derivation, automatic local names, build calls and static
 extensions together. Some tests check the default behavior or return
-early when their experiment is off. The combined CLI passed 31 tests
+early when their experiment is off. Both CLI builds passed 31 tests
 and the REPL passed 18 with mandatory LLVM integration.
 
-The [Ro quick check](../experiments/static-extensions/ro/README.md)
+The full runs preceded the [scratch storage change](../experiments/buildtime/README.md#scratch-storage).
+After it, 14 focused compiler tests and the field, dependency and record
+checks passed. The latter examples also ran with just derivation and
+build calls enabled. The [Kimen and Vev checks](../experiments/static-extensions/applications/README.md)
+included two new derived procedures on Vev and introduced no new
+ownership warnings.
+
+The earlier [Ro quick check](../experiments/static-extensions/ro/README.md)
 produced identical single-file Odin and diagnostics for the unmodified
 native client in both builds. Each ran 15 upstream tests and two tracked
 selection tests. The temporary `keep` and `find` rewrite passed the same

@@ -293,9 +293,29 @@ export KVIST_ROOT="$PWD/src/kvist"
 /tmp/kvist-derive macroexpand experiments/derivation/app/main.kvist '(derive codec.to-data m.User convert)'
 ```
 
-An [additional experiment](../experiments/buildtime/README.md#sharing-a-field-name-function)
-lets the generator evaluate a small typed string function also used
-by runtime code. The standard build enables neither experiment.
+### Calling an ordinary function during derivation
+
+With `KVIST_EXPERIMENTAL_BUILD_CALL=true` as well, a generator can
+call a typed Kvist function that also runs at runtime.
+
+```clojure
+(defn public-field? [field: string] -> bool
+  (let [key (wire-key field)]
+    (or (= key "id") (= key "name"))))
+
+(defmacro- public-entry [field]
+  (let [key (name (first field))]
+    (if (build-call public-field? key)
+      (forms (keyword (build-call wire-key key)) (symbol (str "row." key)))
+      (forms))))
+```
+
+The function takes one string and returns a string or a boolean.
+Static calls to other eligible functions are supported across packages.
+Both branches must pass the [checks and resource limits](../experiments/buildtime/README.md#which-helpers-can-run).
+The [record codec](../experiments/derivation/records/README.md) uses
+the same mapping in an encoder and a strict decoder. Both flags are
+off by default.
 
 ## Compile-Time Files
 

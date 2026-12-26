@@ -113,21 +113,67 @@ following body. There is no runtime call to `wire-key` in the encoder.
 {:id row.user-id :name row.name :is-active row.active?}
 ```
 
+The same library also derives a smaller public view. This ordinary
+predicate calls the key policy before deciding which fields to keep.
+
+```clojure
+(defn public-field? [field: string] -> bool
+  (let [key (wire-key field)]
+    (or (= key "id") (= key "name"))))
+
+(defmacro- public-entry [field]
+  (if (build-call public-field? (name (first field)))
+    (entry field)
+    (forms)))
+```
+
+For the test type, `(derive fields.public-encoder User public-view)`
+emits `{:id row.user-id :name row.name}`. The generated encoder never
+reads `active?`. If only the translation of `user-id` changes to `pk`,
+the same predicate now selects just `name`. The verifier checks both
+expansions and runs the predicate on the original inputs at runtime.
+
+## Which helpers can run
+
 The [compiler experiment](../../src/odin/kvist/experimental_build_call.odin)
 requires both `KVIST_EXPERIMENTAL_DERIVATION` and
-`KVIST_EXPERIMENTAL_BUILD_CALL`. It resolves the already expanded
-procedure by package identity, checks its single string parameter and
-result, and uses the REPL semantic analyzer to type its body once per
-expansion. Each use returns a copied string to the macro evaluator.
-Plans live only for that declaration snapshot.
+`KVIST_EXPERIMENTAL_BUILD_CALL`. It accepts an ordinary `defn` or
+`defn-` with one string parameter and a single expression returning
+a string or a boolean. The macro receives a copied string or a boolean
+value. It can use a false result directly in a macro conditional.
 
-The accepted body contains at most 512 expression nodes with a depth
-limit of 64. It can use its parameter, string literals, equality, inequality
-and `if`. Both branches must qualify. Calls, recursion, mutable state,
-host properties and interactive results are excluded. No native worker
-runs in this mode. Ordinary source macros still have their existing
-compile-time capabilities, including dependency-tracked `read-file`.
-This check applies to the helper's expanded body.
+Allowed expressions include string and boolean literals, the parameter,
+simple immutable `let` bindings, equality, inequality, `if`, `and`, `or`,
+`not` and direct calls to other eligible helpers. A helper can use
+private functions in its own package and public functions through
+imports. An unresolved library call cannot pick up a coincidentally
+named function in the importing application. Calls through variables,
+recursion, cleanup directives, mutation, host properties and recent REPL
+results are excluded.
+
+Before evaluation the compiler visits every call site and both branches
+of each conditional. It prepares dependencies first, checks each body
+with the existing semantic analyzer and keeps a typed plan for each
+helper in this declaration snapshot. A cycle reports the call chain.
+The evaluator processes all children before their parent. This is safe
+for the accepted total expressions. Any future operation that can fail
+on a particular input will require branch-sensitive evaluation.
+
+| Limit | Scope |
+|---|---|
+| 512 expression nodes | One helper body |
+| 64 levels below the root | One expression tree |
+| 32 helper frames | Longest call chain |
+| 4,096 expression visits | One `build-call`, including repeated calls and both branches |
+
+The evaluator shares a single scratch buffer across nested calls.
+Even a previously prepared dependency consumes its full cost at
+each call site. See the [boundary tests](../../tests/compiler_build_call_test.odin).
+No native worker runs in this mode. Ordinary source macros retain
+their existing compile-time capabilities, including dependency-tracked
+`read-file`. These restrictions apply to the helper's expanded body.
+
+## Verification
 
 Run the [verification script](fields/verify.py) from the repository root.
 
@@ -140,5 +186,44 @@ changes `id` to `pk` with the same file size and modification time,
 compares warm and fresh generated code and source maps, rejects an
 unsupported call in an unselected branch and restores the original build.
 A balanced tree and a nested chain exercise the node and depth limits
-independently. In a live REPL the check replaces only `wire-key`. The same call to the derived
-encoder prints `{:id 7}` before the change and `{:pk 7}` afterwards.
+independently. In a live REPL the check replaces only `wire-key`.
+The same call to the derived encoder prints `{:id 7}` before the change
+and `{:pk 7}` afterwards. The public projection changes from `{:id 7}`
+to `{}` because its predicate still compares against `id`.
+
+The [three-package verifier](dependencies/README.md) changes a transitive
+dependency while preserving size and modification time. It also checks
+cycle errors, private imports and name collisions. The
+[record codec](../derivation/records/README.md) uses a shared policy
+for both sides of a strict Data boundary.
+
+```sh
+python3 -B experiments/buildtime/dependencies/verify.py
+python3 -B experiments/derivation/records/verify.py
+```
+
+## Scratch storage
+
+The [macOS benchmark](fields/bench_scratch.py) creates 512 fields.
+Each helper calls its predecessor twice, starting with an identity
+function. The tenth wrapper costs 4,093 expression visits per field.
+The script checks that all fields reach the macro, disables the compiler
+cache and records the peak memory footprint of three frontend runs.
+
+```sh
+python3 -B experiments/buildtime/fields/bench_scratch.py /path/to/before /path/to/after
+```
+
+On 26 December 2026, macOS arm64 with Odin `dev-2026-09:a2fb372b7`,
+the medians in bytes for debug builds with all four experiments enabled
+were as follows.
+
+| Wrapper | Per-field buffer (`46321c95`) | Shared buffer (`fb82824f`) |
+|---|---:|---:|
+| First | 14,959,488 | 13,943,872 |
+| Tenth | 53,282,112 | 14,517,376 |
+
+A per-field allocation can outlive an evaluation in a temporary arena.
+Reusing the largest buffer for the declaration snapshot reduced the
+peak in the deep test. These measurements concern compilation of a
+synthetic input. They do not estimate memory use of the emitted program.
