@@ -1091,6 +1091,43 @@ form_is_owned_source_proc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_
     return false
 }
 
+// The receiver of a derived operation can be a local introduced by an
+// earlier binding. Replay its type in declaration order in both ownership
+// queries, so an overload is resolved against the callee's scope.
+let_infers_owned_result :: proc(
+    e: ^Emitter, bindings: []Binding, body: []CST_Form, owned_names: []string,
+    kind: Owned_Alloc_Result_Kind, depth: int, all_returns: bool,
+) -> bool {
+    typed := EXPERIMENTAL_EXTENSIONS && e != nil && kind == .Container
+    if typed { push_local_type_scope(e) }
+    defer if typed { pop_local_type_scope(e) }
+    scoped_names: [dynamic]string
+    for name in owned_names {
+        append(&scoped_names, name)
+    }
+    for binding in bindings {
+        append_owned_aggregate_field_names(
+            e,
+            binding,
+            &scoped_names,
+            kind,
+        )
+        if binding.is_destructure &&
+           len(binding.pattern) > 0 &&
+           binding.pattern[0] != "" &&
+           form_infers_owned_alloc_result(binding.value, scoped_names[:], kind, e, depth+1) {
+            append(&scoped_names, binding.pattern[0])
+        } else if !binding.is_destructure &&
+                  binding.name != "" &&
+                  form_infers_owned_alloc_result(binding.value, scoped_names[:], kind, e, depth+1) {
+            append(&scoped_names, binding.name)
+        }
+        if typed { bind_obvious_binding_types(e, binding) }
+    }
+    if all_returns { return body_all_returns_infer_owned_alloc_result(body, scoped_names[:], kind, e, depth+1) }
+    return body_tail_infers_owned_alloc_result(body, scoped_names[:], kind, e, depth+1)
+}
+
 form_infers_owned_alloc_result :: proc(form: CST_Form, owned_names: []string, kind: Owned_Alloc_Result_Kind, e: ^Emitter = nil, depth: int = 0) -> bool {
     if form_is_owned_alloc_call(form, kind, e) {
         return true
@@ -1163,29 +1200,7 @@ form_infers_owned_alloc_result :: proc(form: CST_Form, owned_names: []string, ki
             return false
         }
         if kind == .Slice && local_slice_result(e, bindings[:], form.items[2:]) == .Complete { return true }
-        scoped_names: [dynamic]string
-        for name in owned_names {
-            append(&scoped_names, name)
-        }
-        for binding in bindings {
-            append_owned_aggregate_field_names(
-                e,
-                binding,
-                &scoped_names,
-                kind,
-            )
-            if binding.is_destructure &&
-               len(binding.pattern) > 0 &&
-               binding.pattern[0] != "" &&
-               form_infers_owned_alloc_result(binding.value, scoped_names[:], kind, e, depth+1) {
-                append(&scoped_names, binding.pattern[0])
-            } else if !binding.is_destructure &&
-                      binding.name != "" &&
-                      form_infers_owned_alloc_result(binding.value, scoped_names[:], kind, e, depth+1) {
-                append(&scoped_names, binding.name)
-            }
-        }
-        return body_tail_infers_owned_alloc_result(form.items[2:], scoped_names[:], kind, e, depth+1)
+        return let_infers_owned_result(e, bindings[:], form.items[2:], owned_names, kind, depth, false)
     }
     return false
 }
@@ -1369,29 +1384,7 @@ form_all_returns_infer_owned_alloc_result :: proc(form: CST_Form, owned_names: [
                 return true
             }
             if kind == .Slice && local_slice_result(e, bindings[:], form.items[2:]) == .Complete { return true }
-            scoped_names: [dynamic]string
-            for name in owned_names {
-                append(&scoped_names, name)
-            }
-            for binding in bindings {
-                append_owned_aggregate_field_names(
-                    e,
-                    binding,
-                    &scoped_names,
-                    kind,
-                )
-                if binding.is_destructure &&
-                   len(binding.pattern) > 0 &&
-                   binding.pattern[0] != "" &&
-                   form_infers_owned_alloc_result(binding.value, scoped_names[:], kind, e, depth+1) {
-                    append(&scoped_names, binding.pattern[0])
-                } else if !binding.is_destructure &&
-                          binding.name != "" &&
-                          form_infers_owned_alloc_result(binding.value, scoped_names[:], kind, e, depth+1) {
-                    append(&scoped_names, binding.name)
-                }
-            }
-            return body_all_returns_infer_owned_alloc_result(form.items[2:], scoped_names[:], kind, e, depth+1)
+            return let_infers_owned_result(e, bindings[:], form.items[2:], owned_names, kind, depth, true)
         case "type-case":
             if len(form.items) < 5 || len(form.items)%2 == 0 {
                 return true
@@ -1456,6 +1449,12 @@ proc_decl_infers_owned_alloc_result_depth :: proc(e: ^Emitter, proc_decl: ^Proc_
     if !return_spec_matches_owned_alloc_kind(proc_decl.returns, kind) {
         return false
     }
+    bind_signature := EXPERIMENTAL_EXTENSIONS && e != nil && kind == .Container
+    if bind_signature {
+        push_local_type_scope(e)
+        for param in proc_decl.params { bind_local_type(e, extension_type_name(param.name), param.ty, param.ownership) }
+    }
+    defer if bind_signature { pop_local_type_scope(e) }
     owned_names: [dynamic]string
     defer {
         for name in owned_names {

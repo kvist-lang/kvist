@@ -96,7 +96,7 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             }
             when EXPERIMENTAL_EXTENSIONS {
                 if derived := decl.const_decl.derived_overload; derived != nil {
-                    hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%s/%d", derived.generic, derived.concrete, derived.index))
+                    hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%d", derived.generic, derived.index))
                 }
                 if decl.const_decl.operation != nil {
                     hash = package_artifact_hash_cst(hash, decl.const_decl.operation.syntax)

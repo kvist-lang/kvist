@@ -446,11 +446,8 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
     when EXPERIMENTAL_EXTENSIONS {
         if derived := group.derived_overload; derived != nil {
             if derived.index >= len(args) { return nil, false }
-            concrete, found := find_proc_decl(e, derived.concrete)
-            if !found { return nil, false }
-            if ty, known := obvious_form_type(e, args[derived.index]); known &&
-               callback_type_texts_equivalent(e, concrete.params[derived.index].ty, ty) {
-                return concrete, true
+            if ty, known := obvious_form_type(e, args[derived.index]); known {
+                if concrete := derived_overload_member(e, group, ty); concrete != nil { return concrete, true }
             }
             return find_proc_decl(e, derived.generic)
         }

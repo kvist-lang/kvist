@@ -146,6 +146,11 @@ mapping_receiver_temporary :: proc(e: ^Emitter, form: CST_Form, index: int) -> b
     if op := operation_contract(e, name); op != nil {
         receiver = op.receiver_index == index-1
     }
+    // A concrete specialization still consumes the collection in the
+    // same argument slot, even though it has no mapping requirements.
+    if group, ok := find_overload_decl(e, name); ok && group.derived_overload != nil {
+        receiver = group.derived_overload.index == index-1
+    }
     for req in callee.mapping_requirements {
         if req.receiver == extension_type_name(callee.params[index-1].ty) {
             receiver = true
