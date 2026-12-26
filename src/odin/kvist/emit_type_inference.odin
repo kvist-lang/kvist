@@ -874,10 +874,10 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
         if ty, ok := indexed_symbol_type(e, form.text, form.span); ok {
             return ty, true
         }
-        if ty, ok := lookup_local_type(e, map_name(form.text)); ok {
+        name := map_name(form.text)
+        if ty, ok := lookup_local_type(e, name); ok {
             return ty, true
         }
-        name := map_name(form.text)
         if ty, known := procedure_symbol_value_type(e, name); known {
             return ty, true
         }
@@ -906,12 +906,9 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
             }
         }
         if name_in_list(e.repl_var_names, name) {
-            for decl in e.decls {
-                if decl.kind == .Var &&
-                   decl.var_decl.name == name &&
-                   decl.var_decl.has_ty {
-                    return decl.var_decl.ty, true
-                }
+            if idx, found := e.decl_indices[name]; found &&
+               e.decls[idx].kind == .Var && e.decls[idx].var_decl.has_ty {
+                return e.decls[idx].var_decl.ty, true
             }
         }
         return "", false
