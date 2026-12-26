@@ -745,6 +745,9 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
             record_collection_scope(core_exports_cache.generated, all_forms[:], locals[:], aliases[:], canonical_prefix)
         }
     }
+    if core_exports_cache != nil && len(files) == 1 {
+        record_import_scope(core_exports_cache.imports, files[0], canonical_prefix, aliases[:])
+    }
     index := index_rewrite_locals(locals[:])
     defer delete(index.declarations)
     for file in files {
@@ -806,7 +809,7 @@ load_root_file_forms :: proc(
     imports: ^Root_Imports = nil,
     generated: ^Generated_Collections = nil,
 ) -> (Loaded_Forms, Compile_Error, bool) {
-    core_exports_cache := Core_Exports_Cache{generated = generated}
+    core_exports_cache := Core_Exports_Cache{generated = generated, imports = imports}
     defer core_exports_cache_delete(&core_exports_cache)
     files, err_files, ok_files := read_root_package_files(path)
     if !ok_files {
@@ -852,7 +855,7 @@ load_root_file_forms :: proc(
     first_source_alias, explicit_end := 0, 0
     if imports != nil {
         imports.files = files
-        load_import_snapshot(imports, path, all_forms[:], locals[:])
+        load_import_snapshot(imports, path, all_forms[:], locals[:], generated)
     }
     if imports != nil && imports.reused {
         aliases = imports.index.aliases
