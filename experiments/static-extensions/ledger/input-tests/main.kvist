@@ -1,0 +1,108 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import str "kvist:str")
+(import edn "kvist:edn")
+(import input "../input")
+(import model "../model")
+
+(t.deftest valid-ledger
+  (let [doc (edn.read "{:as-of \"2000-03-01\" :invoices [{:id 2 :customer \"Nord\" :due \"2000-02-28\" :amount 1000000000000}] :payments [{:id 4 :invoice 2 :paid-on \"2000-02-29\" :amount 123}]}")
+        invoices (make [dynamic]model.Invoice) :defer
+        payments (make [dynamic]model.Payment) :defer
+        [day error row] (input.decode doc (addr invoices) (addr payments))]
+    (t.is (= "" error))
+    (t.is (= 0 row))
+    (t.is (= 1 (count invoices)))
+    (t.is (= 1 (count payments)))
+    (when (or (empty? invoices) (empty? payments)) (return))
+    (t.is (= 2 invoices[0].id))
+    (t.is (= "Nord" invoices[0].customer))
+    (t.is (= 2 (- day invoices[0].due)))
+    (t.is (= 1000000000000 invoices[0].amount))
+    (t.is (= 4 payments[0].id))
+    (t.is (= 2 payments[0].invoice))
+    (t.is (= 1 (- day payments[0].paid)))
+    (t.is (= 123 payments[0].amount))))
+
+(defn- rejects? [doc: Data, field: string, at: int] -> bool
+  (let [invoices (make [dynamic]model.Invoice) :defer
+        payments (make [dynamic]model.Payment) :defer
+        [day error row] (input.decode doc (addr invoices) (addr payments))]
+    (and (= day 0) (= row at) (str.starts-with? error field))))
+
+(t.deftest document-shape
+  (t.is (rejects? [] "ledger" 0))
+  (t.is (rejects? {:invoices [] :payments []} ":as-of" 0))
+  (t.is (rejects? {:as-of 20000101} ":as-of" 0))
+  (t.is (rejects? {:as-of "2026-01-01" :payments []} ":invoices" 0))
+  (t.is (rejects? {:as-of "2026-01-01" :invoices []} ":payments" 0))
+  (t.is (rejects? {:as-of "2026-01-01" :invoices {} :payments []} ":invoices" 0))
+  (t.is (rejects? {:as-of "2026-01-01" :invoices [] :payments false} ":payments" 0)))
+
+(t.deftest calendar
+  (let [doc: Data {:as-of "0001-01-01" :invoices [] :payments []}
+        invoices (make [dynamic]model.Invoice) :defer
+        payments (make [dynamic]model.Payment) :defer
+        [day error row] (input.decode doc (addr invoices) (addr payments))]
+    (t.is (= "" error))
+    (t.is (= 0 row))
+    (t.is (= 1 day))
+    (for [date ([]string ["0000-01-01" "1900-02-29" "2025-02-29" "2026-04-31"
+                          "2026-00-01" "2026-13-01" "2026-01-00" "2026-01-32"
+                          "2026-1-01" "2026/01/01" "2026-01-01Z" "2026-+1-01"
+                          "2026-01-0x" "20x6-01-01" ""])]
+      (let [bad (data.assoc doc :as-of (data.from-string date))]
+        (t.is (rejects? bad ":as-of" 0))))))
+
+(t.deftest invoice-fields
+  (let [escape ([3]byte [65 27 66])
+        doc: Data {:as-of "2026-01-01" :invoices [{:id 1 :customer "Ås" :due "2026-01-31" :amount 1}] :payments []}]
+    (t.is (rejects? (data.assoc-in doc [:invoices 0 :id] 0) ":invoices :id" 1))
+    (t.is (rejects? (data.assoc-in doc [:invoices 0 :id] 1.0) ":invoices :id" 1))
+    (t.is (rejects? (data.assoc-in doc [:invoices 0 :customer] :name) ":invoices :customer" 1))
+    (for [name ([]string ["" "   " "　" "A\nB" "X\tY" (string escape[:])])]
+      (let [bad (data.assoc-in doc [:invoices 0 :customer] (data.from-string name))]
+        (t.is (rejects? bad ":invoices :customer" 1))))
+    (t.is (rejects? (data.assoc-in doc [:invoices 0 :due] "2026-02-29") ":invoices :due" 1))
+    (t.is (rejects? (data.assoc-in doc [:invoices 0 :amount] 1000000000001) ":invoices :amount" 1))
+    (t.is (rejects? (data.assoc-in doc [:invoices 0 :amount] 0) ":invoices :amount" 1))
+    (t.is (rejects? (data.assoc-in doc [:invoices 0] false) ":invoices row" 1))))
+
+(t.deftest payment-fields
+  (let [doc: Data {:as-of "2026-01-01" :invoices [] :payments [{:id 1 :invoice 1 :paid-on "2026-01-02" :amount 1}]}]
+    (t.is (rejects? (data.assoc-in doc [:payments 0 :id] -1) ":payments :id" 1))
+    (t.is (rejects? (data.assoc-in doc [:payments 0 :invoice] "1") ":payments :invoice" 1))
+    (t.is (rejects? (data.assoc-in doc [:payments 0 :paid-on] "2026-02-29") ":payments :paid-on" 1))
+    (t.is (rejects? (data.assoc-in doc [:payments 0 :amount] 1.0) ":payments :amount" 1))
+    (t.is (rejects? (data.assoc-in doc [:payments 0 :amount] -1) ":payments :amount" 1))
+    (t.is (rejects? (data.assoc-in doc [:payments 0] 3) ":payments row" 1))))
+
+(t.deftest retain-future-payments
+  (let [doc: Data {:as-of "2025-12-31"
+                   :invoices []
+                   :payments [{:id 1000000000001 :invoice 1 :paid-on "2026-01-01" :amount 1}]}
+        invoices (make [dynamic]model.Invoice) :defer
+        payments (make [dynamic]model.Payment) :defer
+        [day error row] (input.decode doc (addr invoices) (addr payments))]
+    (t.is (= "" error))
+    (t.is (= 0 row))
+    (t.is (= 1 (count payments)))
+    (when (not (empty? payments))
+      (t.is (= 1000000000001 payments[0].id))
+      (t.is (= (+ 1 day) payments[0].paid)))))
+
+(t.deftest error-after-valid-rows
+  (let [doc (edn.read "{:as-of \"2026-01-01\" :invoices [{:id 1 :customer \"Bodø\" :due \"2025-12-31\" :amount 1}] :payments [{:id 1 :invoice 1 :paid-on \"2026-01-02\" :amount 1} {:id 2 :invoice 1 :paid-on \"2025-12-31\"}]}")]
+    (t.is (rejects? doc ":payments :amount" 2))))
+
+(t.deftest row-limits
+  (let [doc: Data {:as-of "2026-01-01" :invoices [] :payments []}
+        items (make [dynamic]Data 65537) :defer
+        limit (data.vector-from-array items[:65536])
+        over (data.vector-from-array items[:])]
+    ;; At the limit, the first invalid item must reach row validation.
+    (t.is (rejects? (data.assoc doc :invoices limit) ":invoices row" 1))
+    (t.is (rejects? (data.assoc doc :payments limit) ":payments row" 1))
+    (t.is (rejects? (data.assoc doc :invoices over) ":invoices exceeds" 0))
+    (t.is (rejects? (data.assoc doc :payments over) ":payments exceeds" 0))))
