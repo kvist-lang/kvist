@@ -83,14 +83,14 @@ macro_emit_body_form :: proc(e: ^Macro_Expander, item: CST_Form, macros: []User_
     return macro_emit_expanded_form(e, "    ", item, macros, suffix)
 }
 
-write_macro_form :: proc(builder: ^strings.Builder, form: CST_Form) {
+write_macro_form :: proc(builder: ^strings.Builder, form: CST_Form, source_names := false) {
     #partial switch form.kind {
     case .List:
         if len(form.items) == 3 &&
            form.items[0].kind == .Symbol &&
            form.items[0].text == "__kvist_field" &&
            form.items[2].kind == .Symbol {
-            write_macro_form(builder, form.items[1])
+            write_macro_form(builder, form.items[1], source_names)
             strings.write_byte(builder, '.')
             strings.write_string(builder, form.items[2].text)
             return
@@ -99,7 +99,7 @@ write_macro_form :: proc(builder: ^strings.Builder, form: CST_Form) {
            form.items[0].kind == .Symbol &&
            len(form.items[0].text) > 1 &&
            form.items[0].text[0] == '.' {
-            write_macro_form(builder, form.items[1])
+            write_macro_form(builder, form.items[1], source_names)
             strings.write_string(builder, form.items[0].text)
             return
         }
@@ -108,7 +108,7 @@ write_macro_form :: proc(builder: ^strings.Builder, form: CST_Form) {
             if idx > 0 {
                 strings.write_byte(builder, ' ')
             }
-            write_macro_form(builder, item)
+            write_macro_form(builder, item, source_names)
         }
         strings.write_byte(builder, ')')
     case .Vector:
@@ -117,7 +117,7 @@ write_macro_form :: proc(builder: ^strings.Builder, form: CST_Form) {
             if idx > 0 {
                 strings.write_byte(builder, ' ')
             }
-            write_macro_form(builder, item)
+            write_macro_form(builder, item, source_names)
         }
         strings.write_byte(builder, ']')
     case .Brace:
@@ -126,11 +126,12 @@ write_macro_form :: proc(builder: ^strings.Builder, form: CST_Form) {
             if idx > 0 {
                 strings.write_byte(builder, ' ')
             }
-            write_macro_form(builder, item)
+            write_macro_form(builder, item, source_names)
         }
         strings.write_byte(builder, '}')
     case .Symbol, .Keyword, .String, .Regex, .Number, .Bool, .Nil:
-        strings.write_string(builder, form.text)
+        text := macro_source_symbol_text(form) if source_names && form.kind == .Symbol else form.text
+        strings.write_string(builder, text)
     }
 }
 
@@ -546,10 +547,10 @@ write_macro_form_expanded :: proc(builder: ^strings.Builder, form: CST_Form, mac
     return Compile_Error{}, true
 }
 
-macro_form_text :: proc(form: CST_Form) -> string {
+macro_form_text :: proc(form: CST_Form, source_names := false) -> string {
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
-    write_macro_form(&builder, form)
+    write_macro_form(&builder, form, source_names)
     return strings.clone(strings.to_string(builder))
 }
 
@@ -982,7 +983,7 @@ macroexpand_eval_source_with_map :: proc(source, eval_source: string, anchor_pat
         expanded, resolved, _, failure, valid := expand_root_source(forms[:], anchor_path = anchor_path)
         if !valid { return result, clone_compile_error(failure, result_allocator), false }
         if derivation_request(eval_form) {
-            text := macro_form_text(expanded[len(expanded)-1].form)
+            text := macro_form_text(expanded[len(expanded)-1].form, source_names = true)
             result.output = strings.clone(fmt.tprintf("%s\n", text), result_allocator)
             context.allocator = result_allocator
             append(&result.source_map, Source_Map_Entry{

@@ -115,6 +115,7 @@ parse_user_macro_decl :: proc(top: CST_Top_Form) -> (macro_decl: User_Macro, err
         append(&body, item)
     }
     return User_Macro{
+        package_qualified = form.items[1].source_text != "",
         name      = strings.clone(form.items[1].text),
         doc_lines = clone_string_slice(doc_lines[:]),
         params    = Macro_Param_Spec{
@@ -816,6 +817,13 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
         head := form.items[0]
         if head.kind == .Symbol {
             when EXPERIMENTAL_DERIVATION {
+                if head.text == "build-call" && (EXPERIMENTAL_BUILD_CALL || active_derivation != nil) {
+                    when EXPERIMENTAL_BUILD_CALL {
+                        return macro_build_call(form, macros, bindings)
+                    } else {
+                        return {}, {message = "build-call requires -define:KVIST_EXPERIMENTAL_BUILD_CALL=true", span = macro_generated_span(form.span)}, false
+                    }
+                }
                 if head.text == "struct-fields" || head.text == "enum-variants" {
                     return macro_declaration_members(form, macros, bindings)
                 }

@@ -10,6 +10,7 @@ EXPERIMENTAL_DERIVATION :: #config(KVIST_EXPERIMENTAL_DERIVATION, false)
 Derivation_Target :: struct {
     declaration: CST_Form,
     receiver: CST_Form,
+    helpers: ^Build_Helpers,
 }
 
 @(thread_local)
@@ -17,6 +18,12 @@ active_derivation: ^Derivation_Target
 
 derivation_request :: proc(form: CST_Form) -> bool {
     return EXPERIMENTAL_DERIVATION && decl_head_name(form) == "derive"
+}
+
+// A source import must go through alias resolution. In particular, a
+// guessed canonical spelling cannot expose a private package declaration.
+unresolved_package_name :: proc(decl, reference: CST_Form) -> bool {
+    return decl.items[1].source_text != "" && reference.source_text == ""
 }
 
 derivation_shape :: proc(form: CST_Form) -> bool {
@@ -82,9 +89,9 @@ macro_declaration_members :: proc(
 // the generated binding before macro execution. A generator may delegate to
 // another generator, but cannot change its target or depend on its own output.
 expand_derivation :: proc(
-    request: CST_Form, declaration: CST_Form, macros: []User_Macro,
+    request: CST_Form, declaration: CST_Form, macros: []User_Macro, helpers: ^Build_Helpers,
 ) -> (CST_Form, Compile_Error, bool) {
-    target := Derivation_Target{declaration = declaration, receiver = request.items[2]}
+    target := Derivation_Target{declaration = declaration, receiver = request.items[2], helpers = helpers}
     previous := active_derivation
     active_derivation = &target
     defer active_derivation = previous
@@ -99,7 +106,7 @@ expand_derivation :: proc(
         }
         append(&chain, generator.text)
         macro_decl, found := find_call_macro(macros, generator)
-        if !found {
+        if !found || (macro_decl.package_qualified && generator.source_text == "") {
             return {}, {message = fmt.tprintf("derive expects a macro, got %s", display_head_name(generator.text)), span = generator.span}, false
         }
         call := CST_Form{kind = .List, span = request.span}
@@ -141,10 +148,17 @@ expand_derivation_requests :: proc(
         if derivation_request(top.form) { pending = true; break }
     }
     if !pending { return {}, true }
+    helpers: Build_Helpers
+    defer delete(helpers.procedures)
+    defer delete(helpers.plans)
     types := make(map[string]int)
     defer delete(types)
     for top, i in forms {
         switch decl_head_name(top.form) {
+        case "defn", "defn-":
+            when EXPERIMENTAL_BUILD_CALL {
+                if name, ok := decl_symbol_name(top.form); ok { helpers.procedures[name] = top.form }
+            }
         case "defstruct", "defstruct-", "defenum", "defenum-":
             if name, ok := decl_symbol_name(top.form); ok { types[name] = i }
         }
@@ -159,12 +173,12 @@ expand_derivation_requests :: proc(
         }
         receiver := request.items[2]
         index, found := types[receiver.text]
-        if !found {
+        if !found || unresolved_package_name(forms[index].form, receiver) {
             err.span = receiver.span
             err.message = fmt.tprintf("derive requires a visible defstruct or defenum, got %s", display_head_name(receiver.text))
             return err, false
         }
-        output, failure, ok := expand_derivation(request, forms[index].form, macros)
+        output, failure, ok := expand_derivation(request, forms[index].form, macros, &helpers)
         if ok && CORE_COLLECTIONS {
             failure, ok = resolve_generated_collections(generated, top.source_path, &output, macros)
         }

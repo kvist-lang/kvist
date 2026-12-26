@@ -193,3 +193,59 @@ macro_indices_accept_literal_syntax_and_reject_fractions :: proc(t: ^testing.T) 
         }
     }
 }
+
+@(test)
+build_call_checked_unary_minus_does_not_wrap :: proc(t: ^testing.T) {
+    scope := runtime.default_temp_allocator_temp_begin()
+    defer runtime.default_temp_allocator_temp_end(scope)
+    context.allocator = context.temp_allocator
+    input, _, parsed := kvist.read_single_eval_form("(- n)")
+    if !testing.expect(t, parsed) { return }
+    for n in ([]int{min(int), min(int)+1, 0}) {
+        features: kvist.Emitter_Features
+        emitter := kvist.Emitter{features = &features}
+        kvist.bind_local_type(&emitter, "n", "int")
+        analyzer := kvist.Repl_Semantic_Analyzer{emitter = &emitter, next_local = 1}
+        append(&analyzer.locals, kvist.Repl_Semantic_Local{name = "n", value = {kind = .Int, constant = true, int_value = n}})
+        append(&analyzer.local_kinds, kvist.Semantic_Value_Kind.Int)
+        root, accepted := kvist.semantic_analyze_expr(&analyzer, input, .Int)
+        testing.expect_value(t, accepted, n != min(int))
+        if accepted { testing.expect_value(t, analyzer.ir.expressions[root].value.int_value, -n) }
+    }
+}
+
+@(test)
+build_call_copies_only_typed_strings_and_never_runs_effects :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_DERIVATION { return }
+    source := `(package main)
+(defstruct Row [item-id: int])
+(defmacro label [T f]
+  (let [key (name (first (first (struct-fields T))))]
+    (quasiquote (defn (unquote f) [] -> string (unquote (build-call wire key))))))
+(derive label Row row-label)
+`
+    valid := `(defn wire [field-name: string] -> string
+  (if (!= field-name "item-id") field-name "løpenummer"))`
+    expected := "KVIST_EXPERIMENTAL_BUILD_CALL=true"
+    when kvist.EXPERIMENTAL_BUILD_CALL { expected = "" }
+    code, err, ok := kvist.compile_source(fmt.tprintf("%s%s", source, valid))
+    defer delete(code)
+    defer kvist.compile_error_delete(&err)
+    if expected != "" {
+        testing.expect(t, !ok && strings.contains(err.message, expected), err.message)
+        return
+    }
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect(t, strings.contains(code, "return \"løpenummer\""), code)
+    for body in ([]string{
+        "(if (= field \"item-id\") field (println field))", "(wire field)", "*1",
+        "(read-file \"absent.txt\")", "(odin \"panic()\")", "(size-of int)", "42",
+        "(if (= field \"x\") field true)", "(strings.clone field)",
+    }) {
+        text := fmt.tprintf("%s(defn wire [field: string] -> string %s)", source, body)
+        output, failure, success := kvist.compile_source(text)
+        defer delete(output)
+        defer kvist.compile_error_delete(&failure)
+        testing.expect(t, !success && strings.contains(failure.message, "build-call requires a pure string"), fmt.tprintf("%s got %s", body, failure.message))
+    }
+}

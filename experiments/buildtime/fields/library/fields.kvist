@@ -1,0 +1,13 @@
+(package fields)
+
+(defn wire-key [field: string] -> string
+  (if (= field "user-id") "id"
+    (if (= field "active?") "is-active" field)))
+
+(defmacro- entry [field]
+  (let [key (name (first field))]
+    (forms (keyword (build-call wire-key key)) (symbol (str "row." key)))))
+
+(defmacro encoder [T f]
+  (let [entries (map entry (struct-fields T))]
+    `(defn ~f [row: ~T] -> Data {~@entries})))

@@ -29,6 +29,7 @@ clone_bool_slice :: proc(values: []bool) -> [dynamic]bool {
 }
 
 User_Macro :: struct {
+    package_qualified: bool,
     name:      string,
     doc_lines: [dynamic]string,
     params:    Macro_Param_Spec,
@@ -60,6 +61,7 @@ delete_user_macro_slice :: proc(macros: ^[dynamic]User_Macro) {
 
 clone_user_macro :: proc(macro_decl: User_Macro) -> User_Macro {
     return User_Macro{
+        package_qualified = macro_decl.package_qualified,
         name = strings.clone(macro_decl.name),
         doc_lines = clone_string_slice(macro_decl.doc_lines[:]),
         params = Macro_Param_Spec{

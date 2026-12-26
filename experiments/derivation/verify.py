@@ -76,7 +76,7 @@ def check_tools(cli, source):
     if f"main.kvist:{line}:{column}\tproc\tuser-to-data" not in location:
         raise RuntimeError(location)
     form = run(cli, "macroexpand", source, "(derive codec.to-data m.User convert)").stdout.strip()
-    if form.replace("m__User", "m.User") != "(defn convert [row: m.User] -> Data {:id row.id :name row.name})":
+    if form != "(defn convert [row: m.User] -> Data {:id row.id :name row.name})":
         raise RuntimeError(form)
     print("lookup and xref point to the declared name. macroexpand uses the caller's imported type.")
 
@@ -116,6 +116,8 @@ def check_edits(cli, work):
             imports.write_text('(package main)\n(import codec "codec")\n(import m "model")\n')
             run(cli, "macroexpand", imports, "(derive codec.to-data m.User convert)",
                 error="source package member is private or undefined: m.User")
+            run(cli, "macroexpand", imports, "(derive codec.to-data m__User convert)",
+                error="derive requires a visible defstruct or defenum")
         elif expected is None:
             result = run(cli, "frontend-check", source, error="to-data cannot encode field name")
             line = source.read_text().splitlines().index("(derive codec.to-data m.User user-to-data)") + 1

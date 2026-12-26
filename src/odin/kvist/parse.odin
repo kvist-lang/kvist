@@ -1837,6 +1837,11 @@ parse_decl :: proc(top_form: CST_Top_Form) -> (decl: AST_Decl, err: Compile_Erro
             source_decl = source_decl,
         }, {}, true
     case:
+        when !EXPERIMENTAL_DERIVATION {
+            if head.text == "derive" {
+                return decl, Compile_Error{message = "derive requires -define:KVIST_EXPERIMENTAL_DERIVATION=true", span = head.span}, false
+            }
+        }
         return decl, Compile_Error{message = fmt.tprintf("unsupported top-level form: %s", head.text), span = head.span}, false
     }
 }
