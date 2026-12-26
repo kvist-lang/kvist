@@ -977,7 +977,7 @@ compile_data_decode_direct_dynamic_arrays :: proc(t: ^testing.T) {
         t,
         strings.contains(
             result.output,
-            "kvist_data_make_items(Data_Kind.Vector, []Data{Data{kind = .Int",
+            "kvist_data_make_items_copy(Data_Kind.Vector, []Data{Data{kind = .Int",
         ),
         true,
     )
@@ -1583,7 +1583,7 @@ compile_runtime_data_quasiquote :: proc(t: ^testing.T) {
 
     testing.expect_value(t, strings.contains(output, "kvist_data_make_text(Data_Kind.String, name)"), true)
     testing.expect_value(t, strings.contains(output, "defer kvist_data_release(kvist_thread_"), true)
-    testing.expect_value(t, strings.contains(output, "kvist_data_make_items(Data_Kind.Vector, []Data{"), true)
+    testing.expect_value(t, strings.contains(output, "kvist_data_make_items_copy(Data_Kind.Vector, []Data{"), true)
 }
 
 @(test)

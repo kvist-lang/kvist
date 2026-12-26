@@ -61,3 +61,34 @@ shared_data_helpers_keep_unrecognized_templates_intact :: proc(t: ^testing.T) {
     defer delete(kept)
     testing.expect_value(t, kept, template)
 }
+
+@(test)
+shared_data_literals_only_deduplicate_sets :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-shared-items-*", context.allocator)
+    testing.expect(t, err == nil)
+    if err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path := fmt.tprintf("%s/main.kvist", dir)
+    for is_set in ([]bool{false, true}) {
+        literal := "#{1 1 2}" if is_set else "[1 1 2]"
+        source := fmt.tprintf(`(package main)
+(defn main [] (let [xs: Data %s] (println (count xs))))`, literal)
+        testing.expect(t, os.write_entire_file_from_string(path, source) == nil)
+        result, failure, ok := kvist.compile_path_with_package_artifacts(path)
+        testing.expect(t, ok)
+        if !ok {
+            testing.expect_value(t, failure.message, "")
+            return
+        }
+        defer kvist.package_emit_result_delete(&result)
+        shared := ""
+        for artifact in result.artifacts {
+            if artifact.id == "kvp_shared" { shared = artifact.output }
+        }
+        testing.expect(t, strings.contains(shared, "kvist_data_make_items_copy :: proc"))
+        testing.expect(t, strings.contains(shared, "kvist_data_retain :: proc"))
+        testing.expect_value(t, strings.contains(shared, "kvist_data_equal :: proc"), is_set)
+        testing.expect_value(t, strings.contains(shared, "kvist_data_hash :: proc"), is_set)
+    }
+}
