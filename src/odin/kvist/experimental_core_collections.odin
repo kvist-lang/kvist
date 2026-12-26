@@ -1,0 +1,153 @@
+package kvist
+
+import "core:fmt"
+import "core:strings"
+
+// Public core surface backed by kvist:coll. The protocol declarations and
+// adapter helpers stay qualified. count and empty? already have core macros.
+CORE_COLLECTION_ALIAS :: "__kvist_core_collections"
+core_collection_names :: []string{
+    "map", "filter", "map-indexed", "reduce", "into", "nth", "distinct",
+    "frequencies", "group-by", "count-if", "every?", "find",
+}
+
+// A map type, a distinct type and a transform can all look like a call.
+// Check the surrounding syntax before giving a call head a core binding.
+core_collection_syntax :: proc(form: CST_Form, i: int) -> bool {
+    head := decl_head_name(form)
+    if i == 0 { return form.kind == .List }
+    switch head {
+    case "quote", "deftransform", "deftransform-", "defmacro", "defmacro-":
+        return true
+    case "def", "def-":
+        if i == len(form.items)-1 && type_alias_candidate_from_forms(form.items[:], i) { return true }
+    case "make", "alloc", "zero", "transmute", "into":
+        if i == 1 { return true }
+    case "type-assert":
+        if i == 2 { return true }
+    }
+    previous := form.items[i-1]
+    return previous.kind == .Symbol && (strings.has_suffix(previous.text, ":") ||
+        (previous.text == "->" && i > 1))
+}
+
+// Ordinary transform steps do not need the eager library. A thread step
+// receives one more argument when its enclosing macro expands.
+core_collection_call :: proc(
+    form: CST_Form, threaded := false, available: []string = core_collection_names,
+    core_aliases: []string = nil, eval := true,
+) -> bool {
+    head := decl_head_name(form)
+    n := len(form.items) - 1
+    if threaded { n += 1 }
+    if dot := strings.index(head, "."); dot > 0 && (eval || contains_text(core_aliases, head[:dot])) &&
+       contains_text(core_collection_names, head[dot+1:]) { return true }
+    if contains_text(available, head) {
+        switch head {
+        case "map", "filter", "map-indexed", "into":
+            if n == 2 { return true }
+        case "distinct":
+            if n == 1 { return true }
+        case:
+            return true
+        }
+    }
+    for item, i in form.items {
+        step := i >= 2 && (head == "->>" || head == "->")
+        if step && item.kind == .Symbol && contains_text(available, item.text) { return true }
+        if len(item.items) > 0 && !core_collection_syntax(form, i) && core_collection_call(item, step, available, core_aliases, eval) {
+            return true
+        }
+    }
+    return false
+}
+
+uses_core_collections :: proc(
+    forms: []CST_Top_Form, available: []string = core_collection_names,
+    core_aliases: []string = nil, eval := true,
+) -> bool {
+    for top in forms {
+        if core_collection_call(top.form, false, available, core_aliases, eval) { return true }
+    }
+    return false
+}
+
+// Load at the package boundary after explicit imports. Reuse the canonical
+// prefix even when an earlier transitive import chose it. This is a weak
+// referral only, never a request to enable transitive adapters.
+append_core_collections :: proc(
+    anchor: string, forms: []CST_Top_Form, locals: []string,
+    aliases: ^[dynamic]Alias_Prefix, packages: ^[dynamic]Loaded_Source_Package,
+    visiting, import_keys: ^[dynamic]string, cache: ^Core_Exports_Cache,
+    result: ^Loaded_Forms, eval_uses_collections := false,
+) -> (Compile_Error, bool) {
+    names, candidates, core_aliases: [dynamic]string
+    defer delete(core_aliases)
+    defer delete(candidates)
+    for alias in aliases^ {
+        if alias.core_import {
+            append(&core_aliases, alias.alias)
+            for name in alias.refer_names {
+                if contains_text(core_collection_names, name) { append(&candidates, name) }
+            }
+        }
+    }
+    for name in core_collection_names {
+        if contains_text(locals, name) { continue }
+        explicit := false
+        for alias in aliases^ {
+            if alias.allow_unqualified_exports && contains_text(alias.refer_names[:], name) &&
+               (alias.core_import || contains_text(alias.exports[:], name)) {
+                explicit = true
+                break
+            }
+        }
+        if !explicit { append(&names, name) }
+    }
+    defer delete(names)
+    append(&candidates, ..names[:])
+    if !eval_uses_collections && !uses_core_collections(forms, candidates[:], core_aliases[:], false) { return {}, true }
+    dir, err, ok := resolve_kvist_source_import_path(anchor, "kvist:coll")
+    if !ok { return err, false }
+    defer delete(dir)
+    // Core macros and the array/Data implementations bootstrap coll itself.
+    if contains_text(visiting[:], dir) { return {}, true }
+    base := strings.trim_suffix(dir, "coll")
+    if strings.has_prefix(anchor, base) {
+        folder := anchor[len(base):]
+        if end := strings.index_any(folder, "/\\"); end >= 0 { folder = folder[:end] }
+        switch folder {
+        case "core", "arr", "data", "coll", "protocols": return {}, true
+        }
+    }
+
+    keys: [dynamic]string
+    defer delete_string_slice(&keys)
+    prefix := "kvist_core_coll"
+    for pkg, i in packages^ {
+        if pkg.prefix == prefix { prefix = fmt.tprintf("kvist_core_coll_%d", i) }
+    }
+    library, load_err, loaded := load_source_forms(dir, prefix, packages, &keys, visiting, cache)
+    if !loaded { return load_err, false }
+    defer loaded_forms_delete(&library)
+    for &alias in aliases^ {
+        if !alias.core_import { continue }
+        for name in alias.refer_names {
+            if contains_text(core_collection_names, name) && contains_text(library.exports[:], name) {
+                append_unique_string_clone(&alias.exports, name)
+            }
+        }
+    }
+    append(aliases, Alias_Prefix{
+        alias = strings.clone(CORE_COLLECTION_ALIAS),
+        prefix = strings.clone(library.canonical_prefix),
+        exports = clone_string_slice(library.exports[:]),
+        refer_names = clone_string_slice(names[:]),
+        allow_unqualified_exports = true,
+    })
+    for form in library.imports {
+        append_import_form_unique(&result.imports, import_keys, clone_cst_top_form(form))
+    }
+    for form in library.decls { append(&result.decls, clone_cst_top_form(form)) }
+    return {}, true
+}

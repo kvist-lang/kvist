@@ -76,6 +76,7 @@
         (addr counts) xs))
     counts))
 
+;; Count the occurrences of each distinct value in the collection.
 (def frequencies (overload native-frequencies data.frequencies))
 
 (defn- native-distinct [xs: (Reducible $C $T)] -> [dynamic]T
@@ -116,6 +117,7 @@
 (defn- data-group-by [f: (fn [x: Data] -> Data), xs: Data] -> Data
   (data.group-by f xs))
 
+;; Group items by the key returned by f, preserving order within each group.
 (def group-by (overload native-group-by data-group-by))
 
 (defn- into-array [target: [dynamic]T, xs: (Reducible $C $T)] -> [dynamic]T
@@ -141,6 +143,7 @@
 (defn- data-map [f: (fn [x: Data] -> Data), xs: Data] -> Data
   (data.map f xs))
 
+;; Apply f to each item in order. Return a new native dynamic array or a Data vector.
 (def map (overload collect data-map))
 
 ;; A filtered result may outlive its input. Keep a reference to each
@@ -162,6 +165,7 @@
 (defn- data-filter [pred: (fn [x: Data] -> bool), xs: Data] -> Data
   (data.filter pred xs))
 
+;; Keep items that satisfy pred, in input order. Return a new dynamic array or a Data vector.
 (def filter (overload native-filter data-filter))
 
 (defn- native-indexed [$f: (fn [i: int, x: T] -> $U), xs: (Reducible $C $T)] -> [dynamic]U
@@ -176,4 +180,5 @@
 (defn- data-indexed [f: (fn [i: int, x: Data] -> Data), xs: Data] -> Data
   (data.map-indexed f xs))
 
+;; Apply f to the zero-based index and value of each item in order.
 (def map-indexed (overload native-indexed data-indexed))

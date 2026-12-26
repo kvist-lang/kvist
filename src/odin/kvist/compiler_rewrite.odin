@@ -7,6 +7,19 @@ import "core:strings"
 import "core:time"
 import "base:runtime"
 
+source_member_prefix :: proc(alias: Alias_Prefix, member: string, aliases: []Alias_Prefix) -> string {
+    when EXPERIMENTAL_EXTENSIONS {
+        if alias.core_import && contains_text(core_collection_names, member) {
+            for library in aliases {
+                if library.alias == CORE_COLLECTION_ALIAS && contains_text(library.exports[:], member) {
+                    return library.prefix
+                }
+            }
+        }
+    }
+    return alias.prefix
+}
+
 bare_source_import_symbol_text :: proc(body: string, aliases: []Alias_Prefix, span: Span) -> (text: string, matched: bool, err: Compile_Error, ok: bool) {
     // Rewrite only explicitly referred exports. Unmatched call heads
     // remain available to the automatically loaded core macros.
@@ -27,7 +40,7 @@ bare_source_import_symbol_text :: proc(body: string, aliases: []Alias_Prefix, sp
         }
         matched = true
         matched_alias = alias_map.alias
-        matched_prefix = alias_map.prefix
+        matched_prefix = source_member_prefix(alias_map, body, aliases)
     }
     if !matched {
         return "", false, Compile_Error{}, true
@@ -68,6 +81,10 @@ rewrite_symbol_text :: proc(text: string, locals: []string, aliases: []Alias_Pre
             member := body[alias_len+1:]
             if alias_map.preserve_qualified_calls {
                 return text, Compile_Error{}, true
+            }
+            member_prefix := source_member_prefix(alias_map, member, aliases)
+            if member_prefix != alias_map.prefix {
+                return fmt.tprintf("%s%s%s__%s", quote_prefix, operator_prefix, member_prefix, member), {}, true
             }
             raw_member := map_name(member)
             defer delete(raw_member)
@@ -275,7 +292,16 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
                 binding_index := 0
                 for item in form.items[1].items {
                     active_aliases := aliases_without_shadowed_names(aliases, shadowed[:])
-                    child, err_child, ok_child := rewrite_form_symbols(item, locals, active_aliases[:], prefix, scope = &inner)
+                    in_type := binding_index < len(bindings) && bindings[binding_index].is_typed &&
+                        item.span.start < bindings[binding_index].value.span.start && item.kind == .List
+                    child: CST_Form
+                    err_child: Compile_Error
+                    ok_child: bool
+                    if in_type {
+                        child, err_child, ok_child = rewrite_type_form_symbols(item, locals, active_aliases[:], prefix)
+                    } else {
+                        child, err_child, ok_child = rewrite_form_symbols(item, locals, active_aliases[:], prefix, scope = &inner)
+                    }
                     delete(active_aliases)
                     if !ok_child {
                         return CST_Form{}, err_child, false
@@ -368,7 +394,18 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: []string, aliases: []Alias_
                  (idx == 1 && decl_head_name(form) == "experimental-result"))
             protocol := EXPERIMENTAL_EXTENSIONS && top_level && idx > 0 &&
                 !eval_head_is_decl(decl_head_name(form)) && referred_protocol(item, aliases)
-            child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix, form.kind == .List && (idx == 0 || operation || protocol), scope = scope)
+            active := aliases
+            thread_step := false
+            when EXPERIMENTAL_EXTENSIONS {
+                if len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS {
+                    if len(item.items) > 0 && core_collection_syntax(form, idx) {
+                        active = aliases[:len(aliases)-1]
+                    }
+                    thread_step = idx >= 2 && item.kind == .Symbol &&
+                        (decl_head_name(form) == "->>" || decl_head_name(form) == "->")
+                }
+            }
+            child, err_child, ok_child := rewrite_form_symbols(item, locals, active, prefix, form.kind == .List && (idx == 0 || operation || protocol || thread_step), scope = scope)
             if !ok_child {
                 return CST_Form{}, err_child, false
             }

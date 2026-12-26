@@ -36,3 +36,36 @@
     (t.is (= expected rows))
     (t.is (= 2 (count rows)))
     (t.is (not (empty? rows)))))
+
+;; Type constructors and calls share both names in one package.
+(def OrderId (distinct int))
+(defstruct Ledger [totals: (map int int)])
+
+(t.deftest types-and-calls
+  (let [xs ([]int [1 2 1])
+        ys (map square xs) :defer
+        ds (->> ys distinct) :defer
+        lookup: (map int int) {1 7} :defer
+        counts (frequencies ys) :defer
+        groups (group-by odd? ys)
+        [hit found] (find odd? ys)]
+    (defer (for [_ bucket groups] (delete bucket)) (delete groups))
+    (t.is (= 7 lookup[1]))
+    (t.is (= 2 (count ds)))
+    (t.is (= 2 counts[1]))
+    (t.is (= 2 (count groups[true])))
+    (t.is (= 2 (count-if odd? ys)))
+    (t.is (not (every? odd? ys)))
+    (t.is found)
+    (t.is (= 1 hit))))
+
+(defn add-index [i: int, x: int] -> int (+ i x))
+
+(t.deftest eager-and-transform
+  (let [xs ([]int [1 2 3])
+        indexed (map-indexed add-index xs) :defer
+        first-odd (into [dynamic]int (comp (filter odd?) (map square) (take 1)) xs) :defer
+        combined (into first-odd indexed) :defer]
+    (t.is (= 5 indexed[2]))
+    (t.is (= 1 (count first-odd)))
+    (t.is (= 10 (reduce + 0 combined)))))

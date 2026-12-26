@@ -1,0 +1,18 @@
+(package tests)
+(import t "kvist:test")
+(import "kvist:core" :as k :refer [map])
+(import "kvist:arr" :refer [nth])
+
+(defn twice [x: int] -> int (* 2 x))
+(defn reduce [x: int] -> int (+ 1 x))
+(defn apply-one [filter: (fn [x: int] -> int)] -> int (filter 5))
+
+(t.deftest qualified-core
+  (let [xs ([]int [3 4])
+        ys (map twice xs) :defer
+        zs (k.map twice ys) :defer]
+    (t.is (= 10 (reduce 9)))
+    (t.is (= 14 (k.reduce + 0 ys)))
+    (t.is (= 16 (nth 1 zs)))
+    (t.is (= 16 (k.nth zs 1)))
+    (t.is (= 10 (apply-one twice)))))

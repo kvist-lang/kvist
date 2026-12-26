@@ -184,7 +184,14 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
     }
 
     if _, ok_step := transform_step_kind(head.text); ok_step && len(form.items) == 2 {
-        return "", Compile_Error{message = fmt.tprintf("transform step `%s` cannot be used as a runtime value; use it with into, transduce, or for :transform", display_head_name(head.text)), span = head.span}, false
+        // A callback or declared function can shadow a transform name.
+        name := map_name(head.text)
+        defer delete(name)
+        _, local := lookup_local_type(e, name)
+        _, declared := find_proc_decl(e, name)
+        if !local && !declared {
+            return "", Compile_Error{message = fmt.tprintf("transform step `%s` cannot be used as a runtime value; use it with into, transduce, or for :transform", display_head_name(head.text)), span = head.span}, false
+        }
     }
 
     surface_head := display_head_name(head.text)

@@ -97,6 +97,12 @@ symbols_append_core_helper_alias_records :: proc(builder: ^strings.Builder, seen
             delete(fields)
             continue
         }
+        // The delegated names below get their own bare records with
+        // the underlying declarations and normal shadowing rules.
+        if strings.has_prefix(fields[4], "kvist:coll") {
+            delete(fields)
+            continue
+        }
         bare_name := name[len("core."):]
         key := fmt.tprintf("kvist helper\t%s", bare_name)
         if seen[key] {
@@ -133,7 +139,7 @@ symbols_top_level_kind_exported :: proc(kind: string) -> bool {
     }
 }
 
-symbols_append_source_package_records :: proc(builder: ^strings.Builder, seen: ^map[string]bool, import_path, alias, package_file, output: string, package_kind: string = "", referred: []string = nil) {
+symbols_append_source_package_records :: proc(builder: ^strings.Builder, seen: ^map[string]bool, import_path, alias, package_file, output: string, package_kind: string = "", referred: []string = nil, core_exports_only := false) {
     lines := strings.split_lines(output, context.allocator)
     defer delete(lines)
     for line in lines {
@@ -151,7 +157,7 @@ symbols_append_source_package_records :: proc(builder: ^strings.Builder, seen: ^
         }
         kind := fields[0]
         name := fields[1]
-        if !symbols_top_level_kind_exported(kind) {
+        if !symbols_top_level_kind_exported(kind) || (core_exports_only && !contains_text(core_collection_names, name)) {
             delete(fields)
             continue
         }
@@ -234,6 +240,7 @@ symbols_append_resolved_source_import_records :: proc(
     importer_path, import_path, alias, package_kind: string,
     result_allocator: runtime.Allocator,
     referred: []string = nil,
+    core_exports_only := false,
 ) -> (Compile_Error, bool) {
     resolved, err_resolve, ok_resolve := resolve_source_import_path(importer_path, import_path)
     if !ok_resolve {
@@ -253,7 +260,7 @@ symbols_append_resolved_source_import_records :: proc(
     }
 
     anchor := source_package_anchor_file(files[:])
-    symbols_append_source_package_import_record(builder, seen, alias, import_path, anchor)
+    if !core_exports_only { symbols_append_source_package_import_record(builder, seen, alias, import_path, anchor) }
     analyzed_decls := symbols_analyzed_package_decls(files[:])
     defer delete(analyzed_decls)
     for file in files {
@@ -267,10 +274,18 @@ symbols_append_resolved_source_import_records :: proc(
         if !ok_package_output {
             return package_err, false
         }
-        symbols_append_source_package_records(builder, seen, import_path, alias, file.path, package_output, package_kind, referred)
+        symbols_append_source_package_records(builder, seen, import_path, alias, file.path, package_output, package_kind, referred, core_exports_only)
         context.allocator = result_allocator
         delete(package_output)
         context.allocator = context.temp_allocator
+    }
+    when EXPERIMENTAL_EXTENSIONS {
+        if import_path == "kvist:core" {
+            return symbols_append_resolved_source_import_records(
+                builder, seen, importer_path, "kvist:coll", alias, package_kind,
+                result_allocator, referred, core_exports_only = true,
+            )
+        }
     }
     return Compile_Error{}, true
 }
@@ -932,6 +947,15 @@ package_symbols_source :: proc(import_path, alias: string, package_kind: string 
         context.allocator = result_allocator
         delete(package_output)
         context.allocator = context.temp_allocator
+    }
+    when EXPERIMENTAL_EXTENSIONS {
+        if import_path == "kvist:core" {
+            err, loaded := symbols_append_resolved_source_import_records(
+                &builder, &seen, ".", "kvist:coll", resolved_alias, package_kind,
+                result_allocator, core_exports_only = true,
+            )
+            if !loaded { compile_error_delete(&err, result_allocator) }
+        }
     }
     return strings.clone(strings.to_string(builder), result_allocator), true
 }
