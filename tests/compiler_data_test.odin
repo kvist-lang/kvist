@@ -1968,7 +1968,12 @@ compile_normalizes_managed_data_expression_ownership :: proc(t: ^testing.T) {
 
     testing.expect_value(t, strings.contains(output, "selected: Data = (kvist_data_retain(config) if use_static else make_data())"), true)
     testing.expect_value(t, strings.contains(output, "selected := kvist_data_retain(("), false)
-    testing.expect_value(t, strings.contains(output, "through_block: Data = copy"), true)
+    // The binding named copy belongs to the inner scope. Its result
+    // must survive that scope's cleanup and transfer into through_block.
+    testing.expect(t, strings.contains(output, "copy := kvist_data_retain(selected)"))
+    testing.expect(t, strings.contains(output, "kvist_data_move_assign(&(kvist_thread_"))
+    testing.expect(t, strings.contains(output, "through_block: Data = kvist_thread_"))
+    testing.expect(t, strings.contains(output, ")(through_block, &kvist_owner_"))
     testing.expect_value(t, strings.contains(output, "through_block := kvist_data_retain(proc("), false)
 }
 
