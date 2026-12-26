@@ -540,7 +540,9 @@ xs[start:end]   ; start through end, excluding end
 ```
 
 The call-shaped equivalents are `(get xs i)`, `(slice xs)`,
-`(slice xs start)`, and `(slice xs start end)`.
+`(slice xs start)`, and `(slice xs start end)`. Both spellings infer
+the same type. For example, binding `xs fixed[:]` where `fixed` has
+type `[3]int` gives `xs` the type `[]int`.
 
 A slice may modify its backing storage:
 
@@ -550,8 +552,8 @@ A slice may modify its backing storage:
     (set! values[index] 0)))
 ```
 
-It does not own that storage. Do not delete a slice, and do not keep or return
-one after its backing value has been deleted:
+A borrowed slice shares its owner's storage. Do not delete the borrowed
+view or use it after its owner is released.
 
 ```clojure
 (let [xs (arr.dynamic int [10 20 30 40]) :defer
@@ -561,8 +563,26 @@ one after its backing value has been deleted:
 ```
 
 Here `xs` owns the allocation and `middle` borrows it. Fixed arrays, dynamic
-arrays, and strings can all provide slice-like views; the owner must outlive
-every view.
+arrays, and strings can all provide slice-like views. The owner must outlive
+every borrowed view.
+
+A procedure can also return a fresh allocation as a whole slice. The
+following function transfers cleanup to the caller.
+
+```clojure
+(defn samples [] -> []int
+  (let [buf ([dynamic]int [2 3 4])]
+    buf[:]))
+```
+
+Kvist recognizes this direct return when the fresh dynamic array is the
+last binding and the body immediately returns `buf[:]`, `buf[0:]` or
+`(slice buf)`. It checks that the allocation uses the current allocator
+and has no spare capacity. Dynamic literals and `(make [dynamic]int n)`
+meet these conditions. A subrange would lose part of the allocation, and
+a slice cannot carry a custom allocator or extra capacity. For these
+cases, return the dynamic array or an owned copy. Returning a slice of
+a caller's buffer still borrows that buffer.
 
 ### Dynamic Arrays
 

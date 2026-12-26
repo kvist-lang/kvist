@@ -155,7 +155,7 @@ for native integer arrays and Data for Data. Fixed arrays go directly to
 to count and nth. The existing eager mapping path retains its prior
 fixed-array conversion.
 
-The [Kvist algorithms](../experiments/static-extensions/access/algorithms/algorithms.kvist)
+The [Kvist algorithms](../src/kvist/coll/algorithms.kvist)
 derive `count-if` from reduction alone. Indexed `every?` made two calls
 for three invoices when the second failed and zero for an empty batch.
 The allocator recorded zero allocations for `last-item` and `every?` on
@@ -390,6 +390,53 @@ the 7 rolling window and 23 collection tests. The live REPL returned 6
 for the sum of the first three items before and after replacing the
 handwritten reduction with `reducible-from`. The separate Row iterator
 case was added and run again against the same compiler.
+
+## Collection packages
+
+On 26 December 2026 the [collection algorithms](../src/kvist/coll/algorithms.kvist)
+and [protocol declarations](../src/kvist/coll/coll.kvist) moved into
+`kvist:coll`. The [extension macro](../src/kvist/protocols/protocols.kvist)
+lives in `kvist:protocols`. Both packages require the experimental compiler.
+The [example](../experiments/static-extensions/stdlib/example/main.kvist)
+prints `4 20 [4, 10, 12, 14] [10]`. The [tests](../experiments/static-extensions/stdlib/main.kvist)
+use the same overloaded callbacks with native arrays, Data and a window.
+The verifier copies the library for its negative tests.
+
+A separate application outside the repository used the installed library
+with `KVIST_ROOT` unset. Its local `Report` implementation of Counted,
+a native map/filter pipeline and integer reduction printed `true 42 8`
+on a cache miss and again on a hit. Both `doc` and `lookup` resolved
+`empty?` to the installed algorithms file, and `xref` found `coll.Counted`
+in the protocol declarations. The default compiler diagnosed the missing
+experimental flag at the import. The verifier also checks that an indirect
+import cannot activate an adapter and that REPL edits update dispatch.
+
+The [allocation program](../experiments/static-extensions/access/measure/main.kvist)
+compares a slice of 1,024 integers with values repeating modulo four.
+The filter keeps 512 even values. The table shows allocation requests
+and cumulative requested bytes on macOS arm64 with Odin
+`dev-2026-09:a2fb372b7`. Input construction and printing are excluded.
+
+| Operation | Original derived algorithm | Current `kvist:coll` | Qualified `kvist:arr` |
+|---|---:|---:|---:|
+| map | 8 / 16,320 | 1 / 8,192 | 1 / 8,192 |
+| map-indexed | 8 / 16,320 | 1 / 8,192 | 1 / 8,192 |
+| filter | 7 / 8,128 | 1 / 8,192 | 1 / 8,192 |
+
+The initial capacity is the input length for native arrays. This trades
+64 additional requested bytes for six fewer allocation requests in the
+filter case. A very selective filter can leave most of the buffer unused.
+Other reducers grow the result without a preliminary pass. These are
+allocation measurements only. The distinct and frequencies measurements
+above still apply.
+
+The same trial exposed three issues in regular Kvist. [Explicit imports](language.md#imports-and-exports)
+now win over implicit core macros, including for `empty?`. The [slice rules](language.md#slices)
+now cover type inference and ownership of attached views. The array library
+accepts `(arr.reduce + 0 xs)` as well as typed callbacks. The
+[artifact tests](../tests/compiler_package_artifacts_test.odin) also exercise
+an imported macro changing its expansion without changing its signature.
+The calling package now records the expansion in its cache key.
 
 ## Other behavior changes
 

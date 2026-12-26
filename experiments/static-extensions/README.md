@@ -69,8 +69,8 @@ assumes a nonempty batch.
 The [extend-type macro](../../src/kvist/protocols/protocols.kvist) accepts typed bodies
 and references to existing functions. It generates private functions for
 inline methods. A protocol name starts a new group of methods. Missing,
-duplicate and mismatched methods fail at compilation. Only an application
-that directly imports the adapter opts into its registrations.
+duplicate and mismatched methods fail at compilation. The application can
+declare its own adapters or import an adapter package directly.
 
 The import `(import "../lib" :refer [Access at])` also permits the bare
 name `Access` in both `extend-type` and a type such as `(Access $C $T)`.
@@ -158,6 +158,21 @@ Explicit `:refer` names take precedence over implicit core macros, so
 as protocol arguments. Both `(arr.reduce + 0 xs)` and `(reduce + 0 xs)`
 sum native integer slices. The [verifier](verify.py) copies the library
 to a private root before testing changes to its declarations.
+
+A type defined in the application can implement just the protocol it
+needs. Here `empty?` uses the local implementation of `count`.
+
+```clojure
+(package main)
+(import "kvist:coll" :as coll :refer [empty?])
+(import "kvist:protocols" :refer [extend-type])
+
+(defstruct Report [n: int])
+(extend-type Report
+  coll.Counted (count [r: Report] -> int r.n))
+
+(defn main [] (println (empty? (Report 0))))
+```
 
 ### Deriving a reduction from an iterator
 
@@ -718,9 +733,9 @@ to resolve an overloaded callback such as `(int, Invoice) -> int`.
 Sequential Data uses the existing Data operations. Filtering a native
 array of Data retains the selected nodes so the input can be released.
 
-For native arrays, two constrained Kvist procedures select the input
-length as initial capacity at compile time. Other reducers start at zero
-capacity and grow as needed. This avoids a counting pass over a one-shot
+Two Kvist overloads select the capacity policy at compile time. Native
+arrays reserve the input length. Other reducers start at zero capacity
+and grow as needed. This avoids a counting pass over a one-shot
 source. The [allocation test](access/measure/main.kvist) compares the
 number of output items, allocation requests and bytes with the qualified
 array functions for a slice of 1,024 integers.
@@ -1123,9 +1138,9 @@ only check scale. The dependency graph is the reason to pursue B.
 
 ## Behavior under test
 
-- The application opts in by directly importing adapters. The prototype
-  uses one set for the whole compilation. A transitive import alone has
-  no effect, even if it loads the package first.
+- The application opts in by declaring adapters locally or importing them
+  directly. One set applies to the whole compilation. A transitive import
+  alone has no effect, even if it loads the package first.
 - A missing invoice adapter gives a Kvist error from the lookup in
   `same-id?`. Two competing adapters give the same conflict with both
   source locations in either import order. Adding the adapter back works.

@@ -54,7 +54,8 @@ array for native inputs or a Data vector for sequential Data. A one-argument
 
 Use `extend-type` from `kvist:protocols` to register a type with Counted,
 Indexed or Reducible. An existing iterator can supply Reducible through
-`coll.reducible-from`. Only direct imports opt the application into an adapter.
+`coll.reducible-from`. Declare an adapter in the application package or
+import its package directly. Transitive imports do not activate adapters.
 The compiler selects the target statically.
 
 ## Odin Packages

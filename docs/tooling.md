@@ -87,6 +87,11 @@ kvist builtin-symbols
 Machine-oriented symbol commands print tab-separated rows with declaration
 kind, name, location, signature, documentation, and source file.
 
+For bare names, `doc` and `lookup` prefer explicit `:refer` imports over
+automatic core helpers. For example, when a file refers to `empty?` from
+`kvist:coll`, use `doc` with `core.empty?` to read the core macro instead.
+`xref` also finds definitions in installed Kvist source packages.
+
 `xref` finds definitions; `references` (also available as `usages`) finds source
 uses, excluding declaration sites. Each result is a tab-separated row:
 `absolute-file:line:column<TAB>symbol<TAB>source-line`. Positions are one-based;
