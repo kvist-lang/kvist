@@ -1461,6 +1461,8 @@ cli_test_command_compares_data_once :: proc(t: ^testing.T) {
       (t.is (= (counted &left 1) (counted &right 2)) "different maps"))
     (t.is (= left 2) "left evaluated wrong number of times")
     (t.is (= right 2) "right evaluated wrong number of times")
+    (let [allocations: i64 3]
+      (t.is (= 0 allocations)))
     (t.is (= 1 2))))`
     write_err := os.write_entire_file_from_string(path, source)
     testing.expect_value(t, write_err == nil, true)
@@ -1494,6 +1496,7 @@ cli_test_command_compares_data_once :: proc(t: ^testing.T) {
         testing.expect(t, strings.contains(log, "maps: expected "))
         testing.expect(t, strings.contains(log, "maps: different maps"))
         testing.expect(t, strings.contains(log, "expected 1 to be 2, got 1"))
+        testing.expect(t, strings.contains(log, "expected allocations to be 0, got 3"))
         testing.expect(t, !strings.contains(log, "evaluated wrong number of times"))
         testing.expect(t, !strings.contains(log, "Memory failure"))
     }

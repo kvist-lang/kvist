@@ -70,6 +70,30 @@ array for native inputs or a Data vector for sequential Data. A one-argument
 `map` in a transform runs inside its consumer. See the
 [runnable example](../experiments/static-extensions/stdlib/example/main.kvist).
 
+### Choosing an operation
+
+| Expression | Contract |
+|---|---|
+| `(count xs)`, `(empty? xs)` | Use the existing length operations or a Counted implementation. |
+| `(nth xs i)` | Read zero-based index `i`. Native indexing requires an in-bounds index. Data follows `data.nth`. |
+| `(reduce step init xs)` | Start with `init`, including for empty inputs. An inline reducer can stop with `(reduced value)`. |
+| `(find pred xs)` | Stop at the first match and return two values, the item and `true`. On a miss return the item's zero value and `false`. |
+| `(every? pred xs)` | Stop at the first failure. Empty inputs return `true`. |
+| `(into target xs)` | Append to a copy of the target. The transform form `(into Target xf xs)` consumes the source in one pass. |
+| `(group-by f xs)` | Preserve input order inside each group. Native results own both a map and the buffers for its groups. |
+
+Three operations stay qualified. `(coll.some? pred xs)` returns a boolean
+and stops at the first match. Keeping it qualified leaves room for a
+one-argument presence check. `(coll.first-item xs)` reads index zero and
+requires a nonempty native input. `(coll.collect f xs)` always builds a
+native dynamic array, even for Data input.
+
+Local names take precedence over automatic names. The compiler distinguishes
+`(map K V)` and `(distinct T)` in type positions from calls in expressions.
+The [macro examples](../experiments/static-extensions/stdlib/implicit/templates/main.kvist)
+show how a template can emit a pipeline while the macro still uses its
+own compile-time collection helpers.
+
 Use `extend-type` from `kvist:protocols` to register a type with Counted,
 Indexed or Reducible. An existing iterator can supply Reducible through
 `coll.reducible-from`. Declare an adapter in the application package or

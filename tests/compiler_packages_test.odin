@@ -1990,3 +1990,50 @@ compile_set_package_bang_algebra_helpers :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(output, "kvist_set_intersection_in_place"), false)
     testing.expect_value(t, strings.contains(output, "kvist_set_difference_in_place"), false)
 }
+
+@(test)
+compile_collection_keywords_in_value_and_type_positions :: proc(t: ^testing.T) {
+    source := `(package main)
+(def Tag (distinct int))
+(defstruct Box [map: int, distinct: int])
+(defn map [x: int] -> int (+ x 1))
+(defn distinct [x: int] -> int (* 2 x))
+(defn apply-one [map: (fn [x: int] -> int), x: int] -> int (map x))
+(defn main []
+  (let [d: (map int int) {1 4} :defer
+        box (Box :map 3 :distinct 7)]
+    (println (map d[1]) (apply-one distinct box.map) box.distinct)))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    for fragment in ([]string{
+        "Tag :: distinct int", "d: map[int]int", "kvist_keyword_map :: proc(",
+        "kvist_keyword_distinct :: proc(", "return kvist_keyword_map(x)",
+        "box.kvist_keyword_map", "box.kvist_keyword_distinct",
+    }) {
+        testing.expect(t, strings.contains(output, fragment), fragment)
+    }
+}
+
+@(test)
+compile_unary_overload_named_map :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn inc1 [x: int] -> int (+ x 1))
+(defn negate [x: bool] -> bool (not x))
+(def map (overload inc1 negate))
+(defn main [] (println (map (int 2)) (map true)))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer delete(err.message)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    testing.expect(t, strings.contains(output, "kvist_keyword_map :: proc{inc1, negate}"))
+    testing.expect(t, strings.contains(output, "kvist_keyword_map(int(2)), kvist_keyword_map(true)"))
+}

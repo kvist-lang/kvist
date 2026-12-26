@@ -132,6 +132,21 @@ emit_for_in_loop_body :: proc(e: ^Emitter, coll_form: CST_Form, coll_text, first
     return {}, true
 }
 
+emit_owned_loop_source :: proc(
+    e: ^Emitter, source: CST_Form, ty: string, names: []string, body: []CST_Form,
+) -> (string, Compile_Error, bool) {
+    if elem, is_dynamic := dynamic_array_element_type(ty); is_dynamic && type_text_has_managed_lifecycle(e, elem) {
+        if err, bad := temporary_item_escape(e, body, names); bad { return "", err, false }
+    }
+    if form_has_nested_owned_value(source, e) {
+        if err, bad := owned_result_usage_error(source, true, e, materialize_receivers = true); bad {
+            return "", err, false
+        }
+        return emit_expr_with_owned_nested_temps(e, source, ty)
+    }
+    return emit_expr_for_expected_type(e, source, ty)
+}
+
 emit_for_in_loop :: proc(e: ^Emitter, coll_form: CST_Form, first_name, second_name: string, body: []CST_Form) -> (Compile_Error, bool) {
     if !loop_collection_needs_temp_binding(e, coll_form) {
         err_owned, bad_owned := owned_result_usage_error(coll_form, false, e)
@@ -145,19 +160,18 @@ emit_for_in_loop :: proc(e: ^Emitter, coll_form: CST_Form, first_name, second_na
         return emit_for_in_loop_body(e, coll_form, coll, first_name, second_name, body)
     }
 
-    coll, err_coll, ok_coll := emit_expr(e, coll_form)
-    if !ok_coll {
-        return err_coll, false
-    }
     e.temp_counter += 1
     temp := fmt.tprintf("kvist_loop_%d", e.temp_counter)
     emit_line(e, "{")
     e.indent += 1
     push_local_type_scope(e)
+    defer pop_local_type_scope(e)
+    coll_ty, _ := obvious_form_type(e, coll_form)
+    coll, err_coll, ok_coll := emit_owned_loop_source(e, coll_form, coll_ty, []string{first_name}, body)
+    if !ok_coll { return err_coll, false }
     emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", temp), coll, coll_form.span)
-    emit_line(e, fmt.tprintf("defer delete(%s)", temp))
+    emit_native_temp_cleanup(e, coll_ty, temp)
     err_loop, ok_loop := emit_for_in_loop_body(e, coll_form, temp, first_name, second_name, body)
-    pop_local_type_scope(e)
     if !ok_loop {
         return err_loop, false
     }
@@ -195,6 +209,12 @@ emit_for_data_pattern_loop :: proc(e: ^Emitter, pattern, coll_form: CST_Form, bo
     if !ok_pattern {
         return err_pattern, false
     }
+    if index_name != "" && name_in_list(names[:], index_name) {
+        return Compile_Error{
+            message = fmt.tprintf("duplicate Data loop binding `%s`", index_name),
+            span = pattern.span,
+        }, false
+    }
     coll_ty, ok_coll_ty := obvious_form_type(e, coll_form)
     literal_data_source := coll_form.kind == .Vector || coll_form.kind == .Set
     if literal_data_source {
@@ -214,17 +234,25 @@ emit_for_data_pattern_loop :: proc(e: ^Emitter, pattern, coll_form: CST_Form, bo
             return Compile_Error{message = "Data destructuring for expects Data elements", span = coll_form.span}, false
         }
     }
-    value, err_value, ok_value := emit_expr_for_expected_type(e, coll_form, coll_ty)
-    if !ok_value {
-        return err_value, false
-    }
     mark_data_type(e)
     emit_line(e, "{")
     e.indent += 1
     push_local_type_scope(e)
+    defer pop_local_type_scope(e)
     collection := thread_temp_name(e)
+    iterable := collection
     if is_data_source {
-        emit_owned_data_local(e, collection, value, coll_form.span, form_produces_owned_managed_type(e, coll_form, "Data"))
+        owns_data := form_produces_owned_managed_type(e, coll_form, "Data")
+        if owns_data || form_has_nested_owned_value(coll_form, e) {
+            if err, bad := temporary_item_escape(e, body, names[:]); bad { return err, false }
+        }
+        // A lookup may borrow from a nested owned expression such as
+        // (:rows (edn.read text)). Scope both values to this loop.
+        value, err_value, ok_value := emit_expr_with_owned_nested_temps(e, coll_form, coll_ty)
+        if !ok_value {
+            return err_value, false
+        }
+        emit_owned_data_local(e, collection, value, coll_form.span, owns_data)
         emit_line_mapped(e, fmt.tprintf(
             "assert(%s.kind == .Nil || %s.kind == .List || %s.kind == .Vector || %s.kind == .Set, \"Data for source must be nil, list, vector, or set\")",
             collection,
@@ -234,43 +262,40 @@ emit_for_data_pattern_loop :: proc(e: ^Emitter, pattern, coll_form: CST_Form, bo
         ), coll_form.span)
         emit_line(e, fmt.tprintf("if %s.kind != .Nil {{", collection))
         e.indent += 1
-        item_name := thread_temp_name(e)
-        loop_names := item_name
-        if index_name != "" {
-            loop_names = fmt.tprintf("%s, %s", item_name, index_name)
-        }
-        emit_line(e, fmt.tprintf("for %s in %s.payload.items {{", loop_names, collection))
-        e.indent += 1
-        err_body, ok_body := emit_for_data_pattern_body(e, pattern, item_name, body, index_name)
-        if !ok_body {
-            pop_local_type_scope(e)
-            return err_body, false
-        }
-        e.indent -= 1
-        emit_line(e, "}")
-        e.indent -= 1
-        emit_line(e, "}")
+        iterable = fmt.tprintf("%s.payload.items", collection)
     } else {
+        owned := loop_collection_needs_temp_binding(e, coll_form)
+        value: string
+        err_value: Compile_Error
+        ok_value: bool
+        if owned {
+            value, err_value, ok_value = emit_owned_loop_source(e, coll_form, coll_ty, names[:], body)
+        } else {
+            value, err_value, ok_value = emit_expr_for_expected_type(e, coll_form, coll_ty)
+        }
+        if !ok_value { return err_value, false }
         emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", collection), value, coll_form.span)
-        if loop_collection_needs_temp_binding(e, coll_form) {
-            emit_line(e, fmt.tprintf("defer delete(%s)", collection))
+        if owned {
+            emit_native_temp_cleanup(e, coll_ty, collection)
         }
-        item_name := thread_temp_name(e)
-        loop_names := item_name
-        if index_name != "" {
-            loop_names = fmt.tprintf("%s, %s", item_name, index_name)
-        }
-        emit_line(e, fmt.tprintf("for %s in %s {{", loop_names, collection))
-        e.indent += 1
-        err_body, ok_body := emit_for_data_pattern_body(e, pattern, item_name, body, index_name)
-        if !ok_body {
-            pop_local_type_scope(e)
-            return err_body, false
-        }
+    }
+    item_name := thread_temp_name(e)
+    loop_names := item_name
+    if index_name != "" {
+        loop_names = fmt.tprintf("%s, %s", item_name, index_name)
+    }
+    emit_line(e, fmt.tprintf("for %s in %s {{", loop_names, iterable))
+    e.indent += 1
+    err_body, ok_body := emit_for_data_pattern_body(e, pattern, item_name, body, index_name)
+    if !ok_body {
+        return err_body, false
+    }
+    e.indent -= 1
+    emit_line(e, "}")
+    if is_data_source {
         e.indent -= 1
         emit_line(e, "}")
     }
-    pop_local_type_scope(e)
     e.indent -= 1
     emit_line(e, "}")
     return {}, true
@@ -480,19 +505,17 @@ emit_transform_for_collection_loop :: proc(e: ^Emitter, coll_form: CST_Form, ind
         return emit_transform_for_collection_loop_body(e, coll_form, coll, coll_ty, index_name, value_name, transform_form, body)
     }
 
-    coll, err_coll, ok_coll := emit_expr(e, coll_form)
-    if !ok_coll {
-        return err_coll, false
-    }
     e.temp_counter += 1
     temp := fmt.tprintf("kvist_loop_%d", e.temp_counter)
     emit_line(e, "{")
     e.indent += 1
     push_local_type_scope(e)
+    defer pop_local_type_scope(e)
+    coll, err_coll, ok_coll := emit_owned_loop_source(e, coll_form, coll_ty, []string{value_name}, body)
+    if !ok_coll { return err_coll, false }
     emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", temp), coll, coll_form.span)
-    emit_line(e, fmt.tprintf("defer delete(%s)", temp))
+    emit_native_temp_cleanup(e, coll_ty, temp)
     err_loop, ok_loop := emit_transform_for_collection_loop_body(e, coll_form, temp, coll_ty, index_name, value_name, transform_form, body)
-    pop_local_type_scope(e)
     if !ok_loop {
         return err_loop, false
     }

@@ -1087,6 +1087,8 @@ imported_type_qualification_returns_owned_text_on_every_branch :: proc(
         {"^Capture", "^regex.Capture"},
         {"[dynamic]Capture", "[dynamic]regex.Capture"},
         {"proc(Capture) -> Capture", "proc(regex.Capture) -> regex.Capture"},
+        {"proc(Capture, int)", "proc(regex.Capture, int)"},
+        {"proc(a, b: Capture, n: int)", "proc(a: regex.Capture, b: regex.Capture, n: int)"},
     }
     for test_case in cases {
         qualified := kvist.qualify_imported_odin_type(

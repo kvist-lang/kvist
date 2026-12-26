@@ -391,10 +391,14 @@ are line endings, including at the end of comments.
 UTF-8 boundaries. `error.excerpt-column` identifies its first column. For a
 duplicate key, `error.related?` is true and `error.related` describes the first
 definition with the same fields. `form` contains up to 160 bytes of the key or
-invalid symbolic float when available. These strings own bounded copies of
+invalid numeric token when available. These strings own bounded copies of
 the source through managed Data storage: errors can be returned, copied, and
 kept after the original input or file buffer has been freed. Ordinary bindings
 receive automatic cleanup.
+
+EDN integers must fit in a signed 64-bit `Data` value. Values outside
+`-9223372036854775808` through `9223372036854775807` cause a read error at
+the start of the token, including inside a collection.
 
 Use `edn.format-error` for a readable message with source excerpts, carets, and
 the first definition of a duplicate key. Its returned string is caller-owned:
@@ -680,6 +684,16 @@ entry vectors; its callback returns one `[key value]` Data value.
 (->> (data.vals message)
      (data.filter valid?)
      (data.map normalize))
+```
+
+Use [`for`](language.md#for) to visit items directly. The item comes first
+and the optional zero-based index comes second. An empty or absent list
+of rows takes zero iterations.
+
+```clojure
+(let [doc (edn.read "{:rows [10 20 30]}")]
+  (for [row i (:rows doc)]
+    (println i (data.int row))))
 ```
 
 ## Destructuring and structural matching

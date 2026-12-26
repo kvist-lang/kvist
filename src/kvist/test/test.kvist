@@ -131,6 +131,20 @@
        (> (count (source form)) 1)
        (= (slice (source form) 0 1) ".")))
 
+(defmacro- emit-value-equality
+  [left right]
+  (cond
+    (or (field-selector? left) (field-selector? right))
+    `(__kvist_test_expect t (= ~left ~right))
+
+    ;; Odin infers T from the first argument. Put a lone numeric literal
+    ;; second so it can take the type of the expression being tested.
+    (and (number? left) (not (number? right)))
+    `(__kvist_test_expect_value t ~right ~left)
+
+    :else
+    `(__kvist_test_expect_value t ~left ~right)))
+
 (defmacro- emit-is
   [expr msg]
   (if (list? expr)
@@ -139,11 +153,7 @@
         (if (= (name head) "=")
           (if (= (count expr) 3)
             (if (= msg nil)
-              (if (field-selector? (nth expr 1))
-                `(__kvist_test_expect t (= ~(nth expr 1) ~(nth expr 2)))
-                (if (field-selector? (nth expr 2))
-                  `(__kvist_test_expect t (= ~(nth expr 1) ~(nth expr 2)))
-                  `(__kvist_test_expect_value t ~(nth expr 1) ~(nth expr 2))))
+              (emit-value-equality (nth expr 1) (nth expr 2))
               `(__kvist_test_expect t (= ~(nth expr 1) ~(nth expr 2)) ~msg))
             (error "t.is with = expects exactly two operands"))
           (if (= (name head) "not")
@@ -248,9 +258,9 @@
   `(t.is expr)` records a test failure when `expr` is false. `(t.is expr
   \"message\")` uses the message in the failure report. Equality forms of shape
   `(= actual expected)` use Kvist equality and report both values when no
-  message is supplied. Equality against implicit selectors such as `.OK` lowers
-  as a boolean expression so Odin can infer the selector type; `(not expr)` also
-  gets direct specialized lowering.
+  message is supplied. A single numeric literal on either side takes the other
+  operand's type and is reported as the expected value. Implicit selectors
+  such as `.OK` use a boolean comparison so Odin can infer their type.
 
   `t.is` returns the boolean result from the underlying Odin assertion helper."
   [expr & rest]

@@ -1,0 +1,8 @@
+(package helpers)
+
+;; The only eager calls in this package are inside a macro template.
+(defmacro sum-positive [xs]
+  `(->> ~xs
+        (filter (fn [x: int] -> bool (> x 0)))
+        (map (fn [x: int] -> int (* x x)))
+        (reduce + 0)))

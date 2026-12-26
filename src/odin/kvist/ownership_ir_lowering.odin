@@ -3408,26 +3408,87 @@ ownership_ir_lower_multiway_branches :: proc(
     return result
 }
 
+// A for binder is a new value, even when its spelling matches an outer
+// owner. Hide the outer name and its field paths only in the body. Keep
+// the original places alive so an early return still cleans them up.
+ownership_ir_lower_for_body :: proc(
+    lowering: ^Ownership_IR_Lowering, binding: CST_Form, body: []CST_Form, block: int,
+) -> Ownership_IR_Flow {
+    hidden: [dynamic]string
+    defer delete(hidden)
+    append_for_shadow_names(binding, &hidden)
+    // Most loops introduce fresh names. Only construct a filtered scope
+    // when a binder can actually hide a local or parameter.
+    shadows := false
+    for name in hidden {
+        if _, found := lookup_local_type(lowering.emitter, name); found {
+            shadows = true
+            break
+        }
+    }
+    if !shadows { return ownership_ir_lower_forms(lowering, body, block, false) }
+
+    outer_names := lowering.names
+    outer_borrows := lowering.borrows
+    outer_groups := lowering.active_owner_group_bindings
+    lowering.names, lowering.borrows, lowering.active_owner_group_bindings = nil, nil, nil
+    defer {
+        delete(lowering.names)
+        delete(lowering.borrows)
+        delete(lowering.active_owner_group_bindings)
+        lowering.names = outer_names
+        lowering.borrows = outer_borrows
+        lowering.active_owner_group_bindings = outer_groups
+    }
+    visible :: proc(name: string, hidden: []string) -> bool {
+        root := name
+        if dot := strings.index(name, "."); dot > 0 { root = name[:dot] }
+        return !contains_text(hidden, root)
+    }
+    for entry in outer_names {
+        if visible(entry.name, hidden[:]) { append(&lowering.names, entry) }
+    }
+    for entry in outer_borrows {
+        if visible(entry.name, hidden[:]) { append(&lowering.borrows, entry) }
+    }
+    for idx in outer_groups {
+        if visible(lowering.result.owner_group_bindings[idx].name, hidden[:]) {
+            append(&lowering.active_owner_group_bindings, idx)
+        }
+    }
+    push_local_type_scope(lowering.emitter)
+    defer pop_local_type_scope(lowering.emitter)
+    for name in hidden { bind_local_type(lowering.emitter, name, "") }
+    return ownership_ir_lower_forms(lowering, body, block, false)
+}
+
 ownership_ir_lower_loop :: proc(
     lowering: ^Ownership_IR_Lowering,
     condition: CST_Form,
     body: []CST_Form,
     block: int,
+    is_for := false,
 ) -> Ownership_IR_Flow {
     header := ownership_ir_add_block(&lowering.result.graph)
     body_entry := ownership_ir_add_block(&lowering.result.graph)
     after_loop := ownership_ir_add_block(&lowering.result.graph)
     _ = ownership_ir_add_successor(&lowering.result.graph, block, header)
-    ownership_ir_lower_value_uses(lowering, condition, header)
+    if is_for {
+        for part in condition.items[for_source_index(condition):] {
+            ownership_ir_lower_value_uses(lowering, part, header)
+        }
+    } else {
+        ownership_ir_lower_value_uses(lowering, condition, header)
+    }
     _ = ownership_ir_add_successor(&lowering.result.graph, header, body_entry)
     _ = ownership_ir_add_successor(&lowering.result.graph, header, after_loop)
 
-    body_flow := ownership_ir_lower_forms(
-        lowering,
-        body,
-        body_entry,
-        false,
-    )
+    body_flow: Ownership_IR_Flow
+    if is_for {
+        body_flow = ownership_ir_lower_for_body(lowering, condition, body, body_entry)
+    } else {
+        body_flow = ownership_ir_lower_forms(lowering, body, body_entry, false)
+    }
     defer ownership_ir_flow_delete(&body_flow)
     result := ownership_ir_flow_single(after_loop)
     for exit in body_flow.exits {
@@ -3798,6 +3859,7 @@ ownership_ir_lower_form :: proc(
             binding,
             form.items[2:],
             block,
+            is_for = true,
         )
     case "return":
         for item in form.items[1:] {

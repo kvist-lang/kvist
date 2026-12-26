@@ -340,7 +340,7 @@ source_import_alias_and_path :: proc(form: CST_Form, importer_path: string = "."
             return "", "", false
         }
         if as_index, has_as := source_import_as_index(form); has_as {
-            return map_name(form.items[as_index].text), path, true
+            return map_source_name(form.items[as_index].text), path, true
         }
         return import_default_alias(path), path, true
     }
@@ -351,7 +351,7 @@ source_import_alias_and_path :: proc(form: CST_Form, importer_path: string = "."
             return "", "", false
         }
         as_index, _ := source_import_as_index(form)
-        return map_name(form.items[as_index].text), path, true
+        return map_source_name(form.items[as_index].text), path, true
     }
     if len(form.items) == 3 && form.items[1].kind == .Symbol && form.items[2].kind == .String {
         path = import_path_text(form.items[2])
@@ -359,7 +359,7 @@ source_import_alias_and_path :: proc(form: CST_Form, importer_path: string = "."
             delete(path)
             return "", "", false
         }
-        return map_name(form.items[1].text), path, true
+        return map_source_name(form.items[1].text), path, true
     }
     return "", "", false
 }

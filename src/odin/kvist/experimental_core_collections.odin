@@ -1,5 +1,6 @@
 package kvist
 
+import "base:runtime"
 import "core:fmt"
 import "core:strings"
 
@@ -31,13 +32,44 @@ core_collection_syntax :: proc(form: CST_Form, i: int) -> bool {
         (previous.text == "->" && i > 1))
 }
 
+// Both ordinary code and quasiquoted templates have the same type slots
+// and threading shorthand. Keep the implicit alias out of type contexts.
+collection_child_context :: proc(form: CST_Form, i: int, aliases: []Alias_Prefix) -> ([]Alias_Prefix, bool) {
+    when EXPERIMENTAL_EXTENSIONS {
+        if len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS {
+            child := form.items[i]
+            if len(child.items) > 0 && core_collection_syntax(form, i) {
+                return aliases[:len(aliases)-1], false
+            }
+            if i >= 2 && child.kind == .Symbol &&
+               (decl_head_name(form) == "->>" || decl_head_name(form) == "->") {
+                return aliases, true
+            }
+        }
+    }
+    return aliases, false
+}
+
 // Ordinary transform steps do not need the eager library. A thread step
 // receives one more argument when its enclosing macro expands.
 core_collection_call :: proc(
     form: CST_Form, threaded := false, available: []string = core_collection_names,
-    core_aliases: []string = nil, eval := true,
+    core_aliases: []string = nil, eval := true, macro_time := false,
 ) -> bool {
     head := decl_head_name(form)
+    // Calls in a macro body use the macro evaluator's own helpers.
+    // Quasiquoted templates run at the expansion site. Unquotes switch
+    // back to the evaluator and may themselves construct new templates.
+    if head == "quote" { return false }
+    if macro_time || is_macro_decl_head(head) || head == "unquote" || head == "splice" {
+        for item in form.items {
+            if len(item.items) > 0 &&
+               core_collection_call(item, false, available, core_aliases, eval, head != "quasiquote") {
+                return true
+            }
+        }
+        return false
+    }
     n := len(form.items) - 1
     if threaded { n += 1 }
     if dot := strings.index(head, "."); dot > 0 && (eval || contains_text(core_aliases, head[:dot])) &&
@@ -70,6 +102,49 @@ uses_core_collections :: proc(
         if core_collection_call(top.form, false, available, core_aliases, eval) { return true }
     }
     return false
+}
+
+core_collection_bootstrap_package :: proc(anchor, dir: string) -> bool {
+    base := strings.trim_suffix(dir, "coll")
+    if strings.has_prefix(anchor, base) {
+        folder := anchor[len(base):]
+        if end := strings.index_any(folder, "/\\"); end >= 0 { folder = folder[:end] }
+        switch folder {
+        case "core", "arr", "data", "coll", "protocols": return true
+        }
+    }
+    return false
+}
+
+// The static cache probe runs before expansion, just like append_core_collections.
+// Look for a possible spelling first, then apply the same call, thread and
+// template rules to the original forms. Keep ambiguous sources conservative.
+source_may_use_core_collections :: proc(source: string, multiple_files: bool) -> bool {
+    candidate := false
+    for name in core_collection_names {
+        if strings.contains(source, name) {
+            candidate = true
+            break
+        }
+    }
+    if !candidate { return false }
+
+    scope := runtime.default_temp_allocator_temp_begin()
+    defer runtime.default_temp_allocator_temp_end(scope)
+    context.allocator = context.temp_allocator
+    forms, _, ok := read_kvist_top_forms(source)
+    if !ok { return true }
+    // Imports are shared across package files. When a sibling can define
+    // an alias, treat every qualified collection call as a possible match.
+    aliases: [dynamic]string
+    if !multiple_files {
+        for top in forms {
+            if entry, imported := import_entry_from_form(top.form); imported && entry.path == "kvist:core" {
+                append(&aliases, entry.alias)
+            }
+        }
+    }
+    return uses_core_collections(forms[:], core_aliases = aliases[:], eval = multiple_files)
 }
 
 // Load at the package boundary after explicit imports. Reuse the canonical
@@ -112,14 +187,7 @@ append_core_collections :: proc(
     defer delete(dir)
     // Core macros and the array/Data implementations bootstrap coll itself.
     if contains_text(visiting[:], dir) { return {}, true }
-    base := strings.trim_suffix(dir, "coll")
-    if strings.has_prefix(anchor, base) {
-        folder := anchor[len(base):]
-        if end := strings.index_any(folder, "/\\"); end >= 0 { folder = folder[:end] }
-        switch folder {
-        case "core", "arr", "data", "coll", "protocols": return {}, true
-        }
-    }
+    if core_collection_bootstrap_package(anchor, dir) { return {}, true }
 
     keys: [dynamic]string
     defer delete_string_slice(&keys)

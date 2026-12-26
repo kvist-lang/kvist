@@ -182,10 +182,10 @@ reference_resolve :: proc(index: ^Reference_Index, text: string) -> string {
                 return index.bindings[i].key
             }
         }
-        if namespace, ok := index.file.imports[map_name(name[:separator])]; ok {
+        if namespace, ok := index.file.imports[map_source_name(name[:separator])]; ok {
             return reference_global_key(namespace, name[separator+1:])
         }
-        if namespace, ok := index.imports[reference_global_key(index.file.namespace, map_name(name[:separator]))]; ok {
+        if namespace, ok := index.imports[reference_global_key(index.file.namespace, map_source_name(name[:separator]))]; ok {
             return reference_global_key(namespace, name[separator+1:])
         }
         key := reference_global_key(index.file.namespace, name[:separator])

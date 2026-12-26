@@ -25,6 +25,51 @@ hoisted_data_receivers_preserve_lookup_dispatch :: proc(t: ^testing.T) {
 }
 
 @(test)
+data_lookup_reference_survives_only_when_needed_by_native_field :: proc(t: ^testing.T) {
+    cases := [?]struct { binding, prelude: string, caller_backed: bool }{
+        {"customer (:customer bill)", "", true},
+        {"customer (bill :customer)", "", true},
+        {"customer (get bill :customer)", "", true},
+        {"customer (:name (:customer bill))", "", true},
+        {"holder (:customer bill) customer holder", "", true},
+        // In each case below the caller's original document may no longer
+        // hold the text. Do not release the last reference on scope exit.
+        {`customer (data.from-string "local")`, "", false},
+        {`customer (:customer bill (data.from-string "fallback"))`, "", false},
+        {`bill (data.assoc bill :customer (data.from-string "new")) customer (:customer bill)`, "", false},
+        {"customer (:customer bill)", `(set! customer (data.from-string "new"))`, false},
+        {"customer (:customer bill)", "(data.release bill)", false},
+    }
+    for c in cases {
+        source := fmt.aprintf(`(package main)
+(import data "kvist:data")
+(defstruct Entry [text: string])
+(defn extract [bill: Data, out: (ptr (dynamic Entry))]
+  (let [%s]
+    %s
+    (append out (Entry (data.string customer)))))`, c.binding, c.prelude)
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        testing.expect_value(t, ok, true)
+        if !ok {
+            defer delete(err.message)
+            testing.expect_value(t, err.message, "")
+            continue
+        }
+        start := strings.index(output, "extract :: proc(")
+        testing.expect(t, start >= 0)
+        if start < 0 { continue }
+        end := strings.index(output[start:], "\n}")
+        testing.expect(t, end >= 0)
+        if end < 0 { continue }
+        body := output[start:start+end]
+        testing.expect(t, strings.contains(body, "(&customer, &kvist_owner_"))
+        testing.expect_value(t, strings.contains(body, "kvist_owner^ = false"), !c.caller_backed)
+    }
+}
+
+@(test)
 returned_data_literals_copy_deferred_native_text :: proc(t: ^testing.T) {
     source := `(package main)
 (import fmt "core:fmt")
@@ -483,6 +528,44 @@ reject_invalid_data_match_pattern_shapes :: proc(t: ^testing.T) {
     }
     defer delete(err.message)
     testing.expect_value(t, err.message, "match map keys must be compile-time Data literals")
+}
+
+@(test)
+compile_indexed_data_for :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn count-rows [rows: Data] -> int
+  (let [total 0]
+    (for [row rows] (mut! total += (count row)))
+    (for [row row-index rows] (mut! total += (+ row-index (count row))))
+    total))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    testing.expect_value(t, strings.count(output, "Data for source must be nil, list, vector, or set"), 2)
+    testing.expect_value(t, strings.count(output, "kvist_data_retain(rows)"), 2)
+    testing.expect_value(t, strings.count(output, "defer kvist_data_release(row)"), 2)
+    testing.expect_value(t, strings.count(output, "kvist_data_count(row)"), 2)
+    testing.expect_value(t, strings.contains(output, ", row_index in "), true)
+}
+
+@(test)
+reject_duplicate_data_loop_binding :: proc(t: ^testing.T) {
+    for binding in ([]string{"row row rows", "row [row] rows"}) {
+        source := fmt.tprintf(`(package main)
+(defn visit [rows: Data] (for [%s] (println row)))`, binding)
+        output, err, ok := kvist.compile_source(source)
+        testing.expect_value(t, ok, false)
+        if ok {
+            delete(output)
+            continue
+        }
+        defer delete(err.message)
+        testing.expect_value(t, err.message, "duplicate Data loop binding `row`")
+    }
 }
 
 @(test)

@@ -308,7 +308,11 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
             when EXPERIMENTAL_EXTENSIONS {
                 if type_text_is_proc(param.ty) { name = extension_type_name(name) }
             }
-            bind_local_type(e, name, param.ty, param.ownership)
+            // A non-consuming Data argument keeps its payload alive in the caller.
+            caller_backed := param.ownership != .Owned &&
+                             type_text_is_managed_value(e, param.ty) &&
+                             !body_may_mutate_name(decl.proc_decl.body[:], name)
+            bind_local_type(e, name, param.ty, param.ownership, caller_backed_data = caller_backed)
         }
         emit_indent(e)
         fmt.sbprintf(&e.builder, "%s :: ", decl.proc_decl.name)

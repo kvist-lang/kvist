@@ -792,18 +792,112 @@ def test_access(compiler, work, app):
     print("Value operations, explicit adoption, derived algorithms, dispatch positions and cache edits passed.")
 
 
+def test_ledger(compiler, work, app):
+    ledger = app / "ledger"
+    for suite in ("input", "balance", "view", "report"):
+        run(compiler, "test", ledger / f"{suite}-tests/main.kvist",
+            "--track-memory", "--ownership-audit")
+
+    main = ledger / "main.kvist"
+    sample = ledger / "sample.edn"
+    program = work / "ledger-cli"
+    generated = work / "ledger.odin"
+    run(compiler, "build", main, "--out", program, "--generated", generated,
+        "--ownership-audit")
+    source = generated.read_text()
+    # One generic business operation, two separate concrete receiver types.
+    folds = re.findall(r"report__ageing__kvist_mapping_\d+ :: proc\(open: (.*?)\)", source)
+    assert len(folds) == 2 and any(t.endswith("outstanding__Open") for t in folds)
+    assert any(t.startswith("[dynamic]") and t.endswith("model__Row") for t in folds)
+
+    expected = (ledger / "sample.txt").read_text()
+    assert run(program, sample).stdout == expected
+    before, late = expected.split("\nOverdue\t")
+    overdue, credit = late.split("\nCredit\t")
+    for n in (0, 1, 2, 65536):
+        section = "\nOverdue\t" + "".join(overdue.splitlines(True)[:n + 1]) if n else ""
+        assert run(program, sample, "--limit", str(n)).stdout == before + section + "\nCredit\t" + credit
+    for args in ([], [sample, "--other", "1"], [sample, "--limit"]):
+        assert run(program, *args, failure="Usage:").returncode == 2
+    for bad in ("-1", "", "1.2", "65537", "18446744073709551617"):
+        assert run(program, sample, "--limit", bad, failure="Usage:").returncode == 2
+
+    empty = work / "empty.edn"
+    empty.write_text('{:as-of "2024-02-29" :invoices [] :payments []}')
+    assert run(program, empty).stdout.endswith("Total\t0\t0\t0\t0\t0\t0\n")
+    raw = sample.read_text()
+    failures = [
+        ("{", "unterminated"),
+        (raw.replace("2026-12-31", "2026-02-29"), ":as-of"),
+        (raw.replace(":amount 4000", ":amount 18446744073709551617"), "signed 64-bit range"),
+        (raw.replace(":id 15 ", ":id 17 "), "row 2: duplicate invoice id"),
+        (raw.replace(":id 5 ", ":id 2 "), "row 5: duplicate payment id"),
+        (raw.replace(":invoice 15 ", ":invoice 99 "), "row 5: payment refers to unknown invoice"),
+    ]
+    bad_paths = [work / "absent.edn"]
+    assert run(program, bad_paths[0], failure="could not read EDN file").returncode == 1
+    for idx, (bad, message) in enumerate(failures):
+        path = work / f"bad-{idx}.edn"
+        path.write_text(bad)
+        bad_paths.append(path)
+        result = run(program, path, failure=message)
+        assert result.returncode == 1 and not result.stdout
+
+    # Exercise the actual CLI body with the test allocator. Replace only the
+    # process entry point so os.exit cannot bypass the test runner.
+    tracked = ledger / "tracked.kvist"
+    body = main.read_text().split("(defn main []")[0].replace(
+        "(package main)", '(package tests)\n(import t "kvist:test")')
+    checks = [(sample, 0), (empty, 0)] + [(p, 1) for p in bad_paths]
+    body += "(t.deftest ledger-files\n" + "".join(
+        f"  (t.is (= {code} (run {json.dumps(str(p))} 2)))\n" for p, code in checks) + ")\n"
+    tracked.write_text(body)
+    run(compiler, "test", tracked, "--track-memory", "--ownership-audit")
+    print("Ledger transcript, two receiver types, input errors and tracked file handling passed.")
+
+
 def test_implicit_core(compiler, work, app):
     trial = app / "stdlib/implicit"
     main = trial / "main.kvist"
     assert "(import " not in main.read_text()
-    for suite in ("tests", "qualified", "counted"):
+    for suite in ("tests", "qualified", "counted", "templates", "keywords", "shadow"):
         run(compiler, "test", trial / suite / "main.kvist", "--track-memory", "--ownership-audit")
+
+    managed = work / "managed.odin"
+    run(compiler, "test", trial / "managed/main.kvist", "--track-memory",
+        "--ownership-audit", "--generated", managed)
+    assert re.search(r"kvist_data_release\(kvist_item\).*delete\(kvist_values\)", managed.read_text())
+
+    # The new native buffer can still contain views into the input elements.
+    borrowed = work / "borrowed.kvist"
+    borrowed.write_text("""(package main)
+(import data "kvist:data")
+(defn wrap [x: int] -> Data (data.from-string "Nord"))
+(defn name-of [x: Data] -> string (data.string x))
+(defn names [xs: []int] -> [dynamic]string (map name-of (map wrap xs)))
+(defn main [] (println "unused"))
+""")
+    run(compiler, "build", borrowed, "--out", work / "borrowed", failure="returns an owned result")
 
     def total(expected, cache):
         result = run(compiler, "run", main, "--ownership-audit", "--explain-cache")
         assert result.stdout.strip() == str(expected), result.stdout
         assert f"cache: {cache}" in result.stderr, result.stderr
 
+    # One source has separate static and interactive dependencies. The
+    # library edit changes eval, but this program itself still prints 0.
+    context = work / "eval-context/main.kvist"
+    context.parent.mkdir()
+    context.write_text("(package main)\n(defn main [] (println 0))\n")
+
+    def check_context(expected, cache):
+        result = run(compiler, "run", context, "--explain-cache")
+        assert result.stdout.strip() == "0"
+        assert f"cache: {cache}" in result.stderr, result.stderr
+        evaluated = run(compiler, "eval", context, "(reduce + 0 ([]int [1 2 3]))")
+        assert evaluated.stdout.strip() == str(expected), evaluated.stdout
+
+    check_context(6, "miss")
     total(165, "miss")
     total(165, "hit")
     # A change to the implicit library must invalidate even an import-free client.
@@ -814,20 +908,17 @@ def test_implicit_core(compiler, work, app):
     try:
         library.write_text(edited)
         total(167, "miss")
+        check_context(9, "hit")
     finally:
         library.write_text(original)
     total(165, "hit")
+    check_context(6, "hit")
 
     for name in ("map", "filter", "reduce", "nth"):
         assert "kvist:coll" in run(compiler, "doc", main, name).stdout
         assert "/coll/" in run(compiler, "xref", main, name).stdout
     assert "kvist:coll" in run(compiler, "doc", trial / "qualified/main.kvist", "k.map").stdout
 
-    # A package with no collection calls can still use them in eval.
-    context = work / "eval-context/main.kvist"
-    context.parent.mkdir()
-    context.write_text("(package main)\n(defn main [] (println 0))\n")
-    assert run(compiler, "eval", context, "(reduce + 0 ([]int [1 2 3]))").stdout.strip() == "6"
     print("Implicit core, eager pipeline cleanup, type names, shadowing, Counted, eval and cache edits passed.")
 
 
@@ -1399,6 +1490,7 @@ def verify(work):
     ops = Path("examples/coverage/packages/overloadops")
     shutil.copytree(ROOT / ops, work / ops)
     test_implicit_core(compiler, work, app)
+    test_ledger(compiler, work, app)
     test_access(compiler, work, app)
     test_stdlib(compiler, work, app)
     test_reduction(compiler, app)

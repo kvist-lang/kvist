@@ -332,6 +332,9 @@ bind the item type as well. Keep the implementation behind
 | P8 | The [experimental standard library packages](../experiments/static-extensions/README.md#standard-library-trial) now expose the protocols and derived algorithms directly. Explicit `:refer` takes precedence over automatic core macros in both compiler modes. The [allocation check](implementation-results-2026-12-25.md#collection-packages) compares map, map-indexed and filter with arr. |
 | P9 | An [external consumer](implementation-results-2026-12-25.md#collection-packages) found the installed packages and used a local adapter. CLI lookup, REPL edits, cache invalidation and transitive import isolation are covered. Keep the flag while reviewing the public API and the one-parameter constraint from P7. |
 | P10 | The [core collection trial](../experiments/static-extensions/README.md#collections-without-imports) runs the invoice pipeline without imports. Tests cover owned intermediates, native and Data results, a custom Counted type, type syntax, explicit overrides, editor lookup, eval and cache changes. |
+| P11 | The [EDN ledger](../experiments/static-extensions/ledger/README.md) runs one ageing calculation on an Open view and native customer buckets. The [application trial](implementation-results-2026-12-25.md#ledger-application) covers generated calls, input errors, memory tracking and remaining ownership questions. |
+| P12 | The [ledger follow-up](implementation-results-2026-12-25.md#ledger-follow-up) covers indexed Data traversal, explicit map cleanup, caller-backed names, test assertions and literal decoding. Keep the input document alive while reading invoice names. |
+| P13 | [Automatic names](implementation-results-2026-12-25.md#automatic-collection-names) now cover macro templates, local bindings, Odin keywords and managed intermediates. The [discovery measurements](../experiments/static-extensions/core-discovery.md#after-narrowing-static-dependencies) separate cold dependency scanning from the cost of compiling eager calls. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
@@ -342,12 +345,13 @@ protocols and iterator helpers there and the adapter syntax in
 and `kvist:data`. A package should need imports for implementing protocols
 or choosing a specific representation, never just to call `map`.
 
-Before removing the flag, review the [public names](packages.md#experimental-collections)
-against their contracts, including the different meaning of `some?` in
-Kvist. Check the cost of discovering implicit dependencies on small builds.
-Cover macro-generated calls, generic callers, identifier collisions with Odin
-keywords and ownership of managed pipeline intermediates. Retain tests for
-both qualified APIs and automatic names.
+Keep the flag while testing reuse of compiled library declarations and
+more applications with their own adapters. The [frontend profile](../experiments/static-extensions/core-discovery.md#where-eager-compilation-spends-time)
+points to Odin emission for array and Data procedures. The [public names](packages.md#experimental-collections)
+keep the predicate `coll.some?` qualified. Test code that builds call heads
+dynamically in macros separately from statically spelled templates. A new
+owned buffer can still contain borrowed elements. Keep negative lifetime
+tests for those pipelines alongside the memory-tracked examples.
 
 Keep traversal eager. A short-circuiting consumer must stop the source
 itself, including for a reducer that never inspects another item.

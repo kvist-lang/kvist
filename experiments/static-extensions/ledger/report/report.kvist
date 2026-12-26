@@ -1,0 +1,37 @@
+(package report)
+(import model "../model")
+
+(defstruct Totals [billed: int, received: int, credit: int, settled: int])
+
+(defn- add-row [acc: Totals, row: model.Row] -> Totals
+  (let [out acc]
+    (mut! out.billed += row.invoice.amount)
+    (mut! out.received += row.paid)
+    (when (< row.balance 0) (mut! out.credit -= row.balance))
+    (when (= row.balance 0) (inc! out.settled))
+    out))
+
+(defn totals [rows: []model.Row] -> Totals
+  (reduce add-row (zero Totals) rows))
+
+(defstruct Ageing [
+  invoices: int, total: int, current: int, days30: int, days60: int, older: int
+])
+
+(defn- add-open [acc: Ageing, row: model.Row] -> Ageing
+  (let [out acc]
+    (inc! out.invoices)
+    (mut! out.total += row.balance)
+    (cond
+      (<= row.age 0)  (mut! out.current += row.balance)
+      (<= row.age 30) (mut! out.days30 += row.balance)
+      (<= row.age 60) (mut! out.days60 += row.balance)
+      :else           (mut! out.older += row.balance))
+    out))
+
+;; One fold for the borrowed Open view and for each customer's native bucket.
+(defn ageing [open: $C] -> Ageing
+  (reduce add-open (zero Ageing) open))
+
+(defn customer [row: model.Row] -> string row.invoice.customer)
+(defn overdue? [row: model.Row] -> bool (> row.age 0))

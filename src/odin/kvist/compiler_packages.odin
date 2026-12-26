@@ -108,11 +108,69 @@ append_source_dependency_path :: proc(paths: ^[dynamic]string, seen: ^map[string
     return true
 }
 
+// Keep the common import spelling cheap. If an import might use comments,
+// commas or whitespace after the opening parenthesis, ask the reader for
+// the actual top-level paths. Missing a transitive package here would also
+// hide its implicit collection dependencies from the static cache.
+source_dependency_imports :: proc(source: string) -> (paths: [dynamic]string) {
+    cursor := 0
+    for cursor < len(source) {
+        offset := strings.index(source[cursor:], "import")
+        if offset < 0 { return paths }
+        start := cursor + offset
+        after := start + len("import")
+        if start == 0 || after >= len(source) || !is_delimiter(source[after]) {
+            cursor = after
+            continue
+        }
+        if source[start-1] != '(' {
+            // Skip ordinary prose and identifier suffixes. A line comment
+            // or a discarded form can separate a list head.
+            before := strings.trim_right(source[:start], " \t,")
+            if len(before) > 0 && !strings.contains_any(before[len(before)-1:], "(\r\n") &&
+               !strings.contains(before, "#_") {
+                cursor = after
+                continue
+            }
+            break
+        }
+        if !is_whitespace(source[after]) { break }
+        quote := strings.index_any(source[after:], "\";#()\\")
+        if quote < 0 || source[after+quote] != '"' { break }
+        first := after + quote
+        // Ambiguous or escaped paths go through the reader too. A quote
+        // in a comment must never absorb a subsequent real import.
+        end := strings.index_any(source[first+1:], "\"(\\\r\n")
+        if end < 0 || source[first+1+end] != '"' { break }
+        last := first + 1 + end
+        append(&paths, unquote_string(source[first:last+1]))
+        cursor = last+1
+    }
+    if cursor >= len(source) { return paths }
+
+    delete_string_slice(&paths)
+    forms, _, ok := read_top_forms(source)
+    if !ok { return nil }
+    defer delete_borrowed_cst_top_form_slice(&forms)
+    for top in forms {
+        if decl_head_name(top.form) != "import" { continue }
+        for item in top.form.items[1:] {
+            if item.kind == .String {
+                append(&paths, import_path_text(item))
+                break
+            }
+        }
+    }
+    return paths
+}
+
 collect_source_dependency_paths_recursive :: proc(
     package_path: string,
     visited_packages: ^map[string]bool,
     seen_paths: ^map[string]bool,
     paths: ^[dynamic]string,
+    coll_dir: string,
+    needs_coll: ^bool,
 ) -> (Compile_Error, bool) {
     canonical, canonical_err := os.get_absolute_path(package_path, context.allocator)
     if canonical_err != nil {
@@ -178,43 +236,17 @@ collect_source_dependency_paths_recursive :: proc(
             return Compile_Error{message = fmt.tprintf("could not read source dependency: %s", file_path)}, false
         }
         source := string(source_data)
-        cursor := 0
-        for cursor < len(source) {
-            import_offset := strings.index(source[cursor:], "(import")
-            if import_offset < 0 {
-                break
+        when EXPERIMENTAL_EXTENSIONS {
+            if !needs_coll^ && coll_dir != "" && !core_collection_bootstrap_package(file_path, coll_dir) {
+                needs_coll^ = source_may_use_core_collections(source, len(package_files) > 1)
             }
-            import_start := cursor + import_offset
-            after_head := import_start + len("(import")
-            if after_head >= len(source) || !is_whitespace(source[after_head]) {
-                cursor = after_head
-                continue
-            }
-            quote_offset := strings.index(source[after_head:], "\"")
-            if quote_offset < 0 {
-                break
-            }
-            quote_start := after_head + quote_offset
-            quote_end := quote_start + 1
-            escaped := false
-            for quote_end < len(source) {
-                if escaped {
-                    escaped = false
-                } else if source[quote_end] == '\\' {
-                    escaped = true
-                } else if source[quote_end] == '"' {
-                    break
-                }
-                quote_end += 1
-            }
-            if quote_end >= len(source) {
-                break
-            }
-            import_path := unquote_string(source[quote_start:quote_end+1])
+        }
+        imports := source_dependency_imports(source)
+        defer delete_string_slice(&imports)
+        for import_path in imports {
             if import_path != "" && is_source_import_path_from(file_path, import_path) {
                 resolved, resolve_err, resolve_ok := resolve_source_import_path(file_path, import_path)
                 if !resolve_ok {
-                    delete(import_path)
                     delete(source_data)
                     return resolve_err, false
                 }
@@ -223,10 +255,11 @@ collect_source_dependency_paths_recursive :: proc(
                     visited_packages,
                     seen_paths,
                     paths,
+                    coll_dir,
+                    needs_coll,
                 )
                 delete(resolved)
                 if !dependency_ok {
-                    delete(import_path)
                     delete(source_data)
                     return dependency_err, false
                 }
@@ -265,10 +298,6 @@ collect_source_dependency_paths_recursive :: proc(
                     delete(odin_dir)
                 }
             }
-            if import_path != "" {
-                delete(import_path)
-            }
-            cursor = quote_end + 1
         }
         delete(source_data)
     }
@@ -293,7 +322,7 @@ collect_source_dependency_paths_recursive :: proc(
     return Compile_Error{}, true
 }
 
-source_dependency_paths :: proc(path: string) -> (paths: [dynamic]string, err: Compile_Error, ok: bool) {
+source_dependency_paths :: proc(path: string, interactive := false) -> (paths: [dynamic]string, err: Compile_Error, ok: bool) {
     visited_packages := make(map[string]bool)
     seen_paths := make(map[string]bool)
     defer {
@@ -306,18 +335,22 @@ source_dependency_paths :: proc(path: string) -> (paths: [dynamic]string, err: C
         }
         delete(seen_paths)
     }
-    err, ok = collect_source_dependency_paths_recursive(path, &visited_packages, &seen_paths, &paths)
+    // Interactive contexts can introduce a fresh collection call at any
+    // time. Static inputs can narrow the dependency graph on a cold scan.
+    needs_coll := interactive
+    coll_dir := ""
+    when EXPERIMENTAL_EXTENSIONS {
+        coll_dir, _, _ = resolve_kvist_source_import_path(path, "kvist:coll")
+    }
+    defer delete(coll_dir)
+    err, ok = collect_source_dependency_paths_recursive(path, &visited_packages, &seen_paths, &paths, coll_dir, &needs_coll)
     if !ok {
         delete_string_slice(&paths)
         return nil, err, false
     }
     when EXPERIMENTAL_EXTENSIONS {
-        // The dependency scanner sees literal imports only. A cache lookup
-        // precedes name resolution, so include the implicit library and its
-        // dependencies conservatively, including for future REPL forms.
-        if dir, _, exists := resolve_kvist_source_import_path(path, "kvist:coll"); exists {
-            defer delete(dir)
-            err, ok = collect_source_dependency_paths_recursive(dir, &visited_packages, &seen_paths, &paths)
+        if needs_coll && coll_dir != "" {
+            err, ok = collect_source_dependency_paths_recursive(coll_dir, &visited_packages, &seen_paths, &paths, coll_dir, &needs_coll)
             if !ok {
                 delete_string_slice(&paths)
                 return nil, err, false

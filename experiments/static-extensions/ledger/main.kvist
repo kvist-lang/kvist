@@ -1,0 +1,84 @@
+(package main)
+(import fmt "core:fmt")
+(import os "core:os")
+(import arr "kvist:arr")
+(import data "kvist:data")
+(import edn "kvist:edn")
+(import maps "kvist:map")
+(import model "model")
+(import input "input")
+(import balance "balance")
+(import outstanding "outstanding")
+(import report "report")
+
+(defn print-ageing [name: string, a: report.Ageing]
+  (fmt.printf "%s\t%d\t%d\t%d\t%d\t%d\t%d\n"
+              name a.invoices a.total a.current a.days30 a.days60 a.older))
+
+(defn print-report [date: string, rows: []model.Row, ignored: int, limit: int]
+  (let [totals (report.totals rows)
+        open (outstanding.open rows)
+        groups (group-by report.customer open)
+        names (maps.keys groups) :defer
+        oldest (into [dynamic]model.Row
+                 (comp (filter report.overdue?) (take limit))
+                 open) :defer]
+    (defer (for [_ bucket groups] (delete bucket)) (delete groups))
+    (arr.sort! names)
+    (fmt.printf "As of %s (amounts in minor units)\n" date)
+    (fmt.printf "Billed %d  Received %d  Credit %d  Settled %d  Future payments ignored %d\n"
+                totals.billed totals.received totals.credit totals.settled ignored)
+    (println "\nCustomer\tOpen\tBalance\tCurrent\t1-30\t31-60\t61+")
+    (for [name names]
+      (print-ageing name (report.ageing groups[name])))
+    (print-ageing "Total" (report.ageing open))
+    (when (not (empty? oldest))
+      (println "\nOverdue\tCustomer\tDays\tBalance")
+      (for [row oldest]
+        (fmt.printf "%d\t%s\t%d\t%d\n"
+                    row.invoice.id row.invoice.customer row.age row.balance)))
+    (when (> totals.credit 0)
+      (println "\nCredit\tCustomer\tAmount")
+      (for [row rows]
+        (when (< row.balance 0)
+          (fmt.printf "%d\t%s\t%d\n" row.invoice.id row.invoice.customer (- 0 row.balance)))))))
+
+(defn invalid [path: string, problem: string, line: int] -> int
+  (if (> line 0)
+    (fmt.eprintf "%s: row %d: %s\n" path line problem)
+    (fmt.eprintf "%s: %s\n" path problem))
+  1)
+
+(defn run [path: string, limit: int] -> int
+  (let [[doc parse-error ok] (edn.try-read-file path)]
+    (when (not ok)
+      (let [message (edn.format-error parse-error) :defer]
+        (return (invalid path message 0))))
+    (let [invoices (make [dynamic]model.Invoice) :defer
+          payments (make [dynamic]model.Payment) :defer
+          [day issue line] (input.decode doc (addr invoices) (addr payments))]
+      (when (!= issue "") (return (invalid path issue line)))
+      (let [[rows ignored problem index] (balance.reconcile day invoices[:] payments[:])]
+        (defer (delete rows))
+        (when (!= problem "") (return (invalid path problem index)))
+        (print-report (data.string (:as-of doc)) rows[:] ignored limit)
+        0))))
+
+(defn parse-limit [text: string] -> int
+  (when (empty? text) (return -1))
+  (let [n 0]
+    (for [ch text]
+      (when (or (< ch 48) (> ch 57)) (return -1))
+      (set! n (+ (* n 10) (- (int ch) 48)))
+      (when (> n 65536) (return -1)))
+    n))
+
+(defn main []
+  (when (= (count os.args) 2)
+    (os.exit (run os.args[1] 5)))
+  (when (and (= (count os.args) 4) (= os.args[2] "--limit"))
+    (let [n (parse-limit os.args[3])]
+      (when (>= n 0)
+        (os.exit (run os.args[1] n)))))
+  (fmt.eprintf "Usage: ledger FILE.edn [--limit 0..65536]\n")
+  (os.exit 2))

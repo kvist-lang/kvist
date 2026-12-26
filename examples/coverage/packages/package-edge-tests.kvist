@@ -82,6 +82,24 @@
     (t.is (= (map.get mutable "x" 0) 2))
     (t.is (= (map.get mutable "b" 0) 20))))
 
+(defstruct Borrowed-Name [text: string])
+
+(defn- append-borrowed-names [bill: Data, names: (ptr (dynamic Borrowed-Name))]
+  (let [customer (:customer bill)
+        contact (bill :contact)
+        contact-name (get contact :name)
+        alias contact-name]
+    (append names (Borrowed-Name (data.string customer)))
+    (append names (Borrowed-Name :text (data.string alias)))))
+
+(t.deftest data-lookup-text-borrows-document
+  ;; These strings remain readable after the retained lookups are released.
+  (let [bill (edn.read "{:customer \"Nord\" :contact {:name \"Anne\"}}")
+        names (make [dynamic]Borrowed-Name) :defer]
+    (append-borrowed-names bill (addr names))
+    (t.is (= "Nord" names[0].text))
+    (t.is (= "Anne" names[1].text))))
+
 (t.deftest data-package-edge-cases
   (let [message: Data
         {:name "Ada"
@@ -180,6 +198,54 @@
     (t.is (data.equal? literal '{:a 3 :b 2}))
     (t.is (= (data.count literal-set) 2))
     (t.is (data.equal? literal-set runtime-set))))
+
+(defn indexed-data-total [rows: Data] -> int
+  (let [total 0]
+    (for [value i rows]
+      (mut! total += (* (+ 1 i) (int (data.int value)))))
+    total))
+
+(defn data-item-from-temporary [at: int] -> Data
+  (for [value i (edn.read "[\"one\" \"two\" \"three\"]")]
+    (when (= i at) (return value)))
+  'nil)
+
+(t.deftest indexed-data-loop
+  (t.is (= 14 (indexed-data-total '[1 2 3])))
+  (t.is (= 14 (indexed-data-total '(1 2 3))))
+  (t.is (= 14 (indexed-data-total '#{1 2 3})))
+  (t.is (= 0 (indexed-data-total 'nil)))
+  (t.is (= 0 (indexed-data-total '[])))
+  (let [doc (edn.read "{:rows [10 20 30]}")
+        result 0]
+    (for [value i (:rows doc)]
+      (when (= i 0) (continue))
+      (mut! result += (int (data.int value)))
+      (break))
+    (t.is (= 20 result)))
+  (let [kept (data-item-from-temporary 1)]
+    (t.is (= "two" (data.string kept)))))
+
+(t.deftest data-loop-keeps-source-alive
+  (let [rows (edn.read "[\"one\" \"two\"]")
+        result: Data 'nil]
+    (for [value i rows]
+      (when (= i 0) (set! rows 'nil))
+      (set! result value))
+    (t.is (data.nil? rows))
+    (t.is (= "two" (data.string result))))
+  (let [sum 0]
+    (for [value (edn.read "[8 9]")]
+      (mut! sum += (int (data.int value))))
+    (t.is (= 17 sum))))
+
+(t.deftest data-index-cases
+  (let [sum 0]
+    (for [_ i (:rows (edn.read "{:rows [100 200 300]}"))]
+      (mut! sum += i))
+    (for [x _ '[1 2]]
+      (mut! sum += (int (data.int x))))
+    (t.is (= 6 sum))))
 
 (t.deftest data-structural-keys-and-presence
   (let [key '{:a [1 2] :b #{:x :y}}
@@ -571,6 +637,42 @@
         message (data.format-decode-error error) :defer]
     (t.is (not ok))
     (t.is (= message "at [:users]: expected :vector, got :nil"))))
+
+(defmacro escaped-label [] (str "a\x1b" "b\u00f8\U0001f603"))
+
+(t.deftest string-literal-bytes
+  (let [escape: [3]byte [97 27 98]
+        controls: [8]byte [7 8 27 12 10 13 9 11]
+        octets: [5]byte [0 120 255 255 52]
+        label: [9]byte [97 27 98 195 184 240 159 152 131]
+        doc: Data {:label "a\x1bb"}]
+    (t.is (= (string escape[:]) "a\x1bb"))
+    (t.is (= (string escape[:]) (data.string (:label doc))))
+    (t.is (= (string controls[:]) "\a\b\e\f\n\r\t\v"))
+    (t.is (= (string octets[:]) "\000x\377\xFF4"))
+    (t.is (= (string label[:]) (escaped-label)))
+    (t.is (= (string label[:]) "a\ebø😃"))))
+
+(t.deftest edn-integer-bounds
+  (for [text ([]string ["9223372036854775807" "-9223372036854775808"])]
+    (let [value (edn.read text)
+          rendered (edn.write value) :defer]
+      (t.is (data.int? value))
+      (t.is (= text rendered))))
+  (for [text ([]string ["9223372036854775808" "-9223372036854775809"
+                        "+9_223_372_036_854_775_808" "18446744073709551617"
+                        "0x10000000000000001" "-0x8000000000000001"
+                        "100000000000000000000000000000000000000000000001"])]
+    (let [[_ error ok] (edn.try-read text)]
+      (t.is (not ok))
+      (t.is (= "integer outside signed 64-bit range" error.message))
+      (t.is (= text error.form))))
+  (let [[_ error ok] (edn.try-read "[0 18446744073709551617]")]
+    (t.is (not ok))
+    (t.is (= 3 error.offset)))
+  (t.is (data.equal? (edn.read "[+0b101 -0o17 0d001 0z10 0xFF 1_000]")
+                     (edn.read "[5 -15 1 12 255 1000]")))
+  (t.is (data.symbol? (edn.read "18446744073709551617items"))))
 
 (t.deftest edn-special-float-roundtrips
   (let [values: [8]f64 [(math.nan-f64) (math.inf-f64 1) (math.inf-f64 -1)

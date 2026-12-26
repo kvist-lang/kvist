@@ -189,7 +189,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         defer delete(name)
         _, local := lookup_local_type(e, name)
         _, declared := find_proc_decl(e, name)
-        if !local && !declared {
+        if !local && !declared && !call_head_is_overload(e, head) {
             return "", Compile_Error{message = fmt.tprintf("transform step `%s` cannot be used as a runtime value; use it with into, transduce, or for :transform", display_head_name(head.text)), span = head.span}, false
         }
     }
@@ -382,6 +382,15 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         target, err_target, ok_target := emit_expr(e, form.items[1])
         if !ok_target {
             return "", err_target, false
+        }
+        // A typed slice literal already is a full slice. Odin rejects
+        // re-slicing the constant literal emitted by e.g. arr.map.
+        input := form.items[1]
+        if (len(form.items) == 2 || (len(form.items) == 3 &&
+            form.items[2].kind == .Number && form.items[2].text == "0")) &&
+           input.kind == .List && len(input.items) == 2 && input.items[1].kind == .Vector &&
+           input.items[0].kind == .Symbol && type_text_is_slice(input.items[0].text) {
+            return target, {}, true
         }
         if len(form.items) == 2 {
             return fmt.tprintf("(%s)[:]", target), {}, true
@@ -616,6 +625,16 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
 
     arg_texts: [dynamic]string
     head_name := map_name(head.text)
+    // Only escape field paths rooted in a local value. An unresolved
+    // package call keeps its spelling for Odin's import diagnostic.
+    if dot := strings.index(head.text, "."); dot > 0 {
+        root := map_name(head.text[:dot])
+        defer delete(root)
+        if _, local := lookup_local_type(e, root); local {
+            delete(head_name)
+            head_name = map_value_path(head.text)
+        }
+    }
     if !strings.contains(head_name, ".") || first_keyword_arg_tail_start(form.items[1:]) >= 0 {
         if call_name, proc_decl, ok_proc := resolve_call_with_args(e, head.text, form.items[1:]); ok_proc {
             call := form
@@ -733,7 +752,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         if expected_type, ok_expected := overload_literal_arg_expected_type(e, head_name, form.items[1:], arg_idx); ok_expected {
             arg_text, err_arg, ok_arg = emit_call_arg_for_expected_type(e, arg, expected_type)
             delete(expected_type)
-        } else if expected_type, ok_expected := imported_odin_proc_arg_type(e, head_name, arg_idx); ok_expected {
+        } else if expected_type, ok_expected := imported_odin_proc_arg_type(e, head_name, arg_idx, general_args); ok_expected {
             arg_text, err_arg, ok_arg = emit_call_arg_for_expected_type(e, arg, expected_type)
             delete(expected_type)
         } else {
@@ -852,7 +871,7 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
         if dot := strings.index(form.text, "."); dot > 0 && dot+1 < len(form.text) {
             root := map_name(form.text[:dot])
             if _, local := lookup_local_type(e, root); !local {
-                field_path := map_name(form.text[dot+1:])
+                field_path := map_value_path(form.text[dot+1:])
                 if name_in_list(e.repl_var_names, root) {
                     return fmt.tprintf("((%s())^).%s", root, field_path), {}, true
                 }
@@ -873,7 +892,7 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
         if symbol_is_simple_deref_suffix(form.text) {
             return deref_expr_text(map_name(form.text[:len(form.text)-1])), {}, true
         }
-        name := map_name(form.text)
+        name := map_value_path(form.text)
         if name_in_list(e.repl_var_names, name) {
             if _, local := lookup_local_type(e, name); !local {
                 return deref_expr_text(fmt.tprintf("%s()", name)), {}, true

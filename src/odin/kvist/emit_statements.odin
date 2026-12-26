@@ -833,7 +833,19 @@ emit_stmt :: proc(
             managed := false
             managed_ty := ""
             automatic_native := false
-            if binding_is_native_sequence_destructure(e, binding) {
+            if _, elem, sequence := binding_native_sequence_type(e, binding); sequence {
+                if type_text_has_managed_lifecycle(e, elem) && form_produces_owned_value(binding.value, e) {
+                    names: [dynamic]string
+                    defer delete(names)
+                    binding_declared_names_append(binding, &names)
+                    for later in bindings[binding_index+1:] {
+                        if err, bad := temporary_item_escape(e, []CST_Form{later.value}, names[:]); bad { return err, false }
+                        track_temporary_item_binding(e, later, &names)
+                    }
+                    if err, bad := temporary_item_escape(e, body[:], names[:], last_in_proc && returns.kind != .None); bad {
+                        return err, false
+                    }
+                }
                 err_native, ok_native := emit_native_sequence_let_binding(e, binding)
                 if !ok_native {
                     return err_native, false
@@ -907,6 +919,8 @@ emit_stmt :: proc(
                     return err_defer, false
                 }
             }
+            caller_backed_data := managed && type_text_is_managed_value(e, managed_ty) &&
+                binding_data_backed_by_caller(e, binding, bindings[binding_index+1:], body[:])
             bind_obvious_binding_types(e, binding)
             ownership_ir_activate_bound_aggregate_places(
                 e,
@@ -965,7 +979,7 @@ emit_stmt :: proc(
                         owner_flag,
                     ))
                 }
-                bind_managed_local_owner(e, binding.name, owner_flag)
+                bind_managed_local_owner(e, binding.name, owner_flag, caller_backed_data)
                 if cleanup_plan_tracked {
                     e.ownership_plan_adoptions += 1
                 }
@@ -1855,27 +1869,19 @@ emit_stmt :: proc(
         defer e.loop_break_label = outer_break_label
         if len(form.items) >= 3 && form.items[1].kind == .Vector {
             binding := form.items[1]
-            body_start := 2
+            body := form.items[2:]
             if len(binding.items) == 2 &&
                (binding.items[0].kind == .Vector || binding.items[0].kind == .Brace) {
-                body: [dynamic]CST_Form
-                for item in form.items[body_start:] {
-                    append(&body, item)
-                }
-                return emit_for_data_pattern_loop(e, binding.items[0], binding.items[1], body[:])
+                return emit_for_data_pattern_loop(e, binding.items[0], binding.items[1], body)
             }
             if len(binding.items) == 3 &&
                binding.items[0].kind == .Symbol &&
                (binding.items[1].kind == .Vector || binding.items[1].kind == .Brace) {
-                body: [dynamic]CST_Form
-                for item in form.items[body_start:] {
-                    append(&body, item)
-                }
                 return emit_for_data_pattern_loop(
                     e,
                     binding.items[1],
                     binding.items[2],
-                    body[:],
+                    body,
                     map_name(binding.items[0].text),
                 )
             }
@@ -1886,14 +1892,10 @@ emit_stmt :: proc(
                 value_name := map_name(binding.items[0].text)
                 coll_form := binding.items[1]
                 transform_form := binding.items[3]
-                body: [dynamic]CST_Form
-                for item in form.items[body_start:] {
-                    append(&body, item)
-                }
                 if coll_form, source, ok_source_call := iteration_source(e, coll_form); ok_source_call {
-                    return emit_transform_for_source_loop(e, coll_form, source, "", value_name, transform_form, body[:])
+                    return emit_transform_for_source_loop(e, coll_form, source, "", value_name, transform_form, body)
                 }
-                return emit_transform_for_collection_loop(e, coll_form, "", value_name, transform_form, body[:])
+                return emit_transform_for_collection_loop(e, coll_form, "", value_name, transform_form, body)
             }
             if len(binding.items) == 5 &&
                binding.items[0].kind == .Symbol &&
@@ -1904,42 +1906,29 @@ emit_stmt :: proc(
                 value_name := map_name(binding.items[1].text)
                 coll_form := binding.items[2]
                 transform_form := binding.items[4]
-                body: [dynamic]CST_Form
-                for item in form.items[body_start:] {
-                    append(&body, item)
-                }
                 if coll_form, source, ok_source_call := iteration_source(e, coll_form); ok_source_call {
-                    return emit_transform_for_source_loop(e, coll_form, source, index_name, value_name, transform_form, body[:])
+                    return emit_transform_for_source_loop(e, coll_form, source, index_name, value_name, transform_form, body)
                 }
-                return emit_transform_for_collection_loop(e, coll_form, index_name, value_name, transform_form, body[:])
+                return emit_transform_for_collection_loop(e, coll_form, index_name, value_name, transform_form, body)
             }
-            if len(binding.items) == 2 && binding.items[0].kind == .Symbol {
-                value_name := map_name(binding.items[0].text)
-                coll_form := binding.items[1]
-                body: [dynamic]CST_Form
-                for item in form.items[body_start:] {
-                    append(&body, item)
+            if (len(binding.items) == 2 || (len(binding.items) == 3 && binding.items[1].kind == .Symbol)) &&
+               binding.items[0].kind == .Symbol {
+                coll_form := binding.items[len(binding.items)-1]
+                second_name := ""
+                if len(binding.items) == 3 {
+                    second_name = map_name(binding.items[1].text)
                 }
+                // Ordinary Data loops use the same value/index order as
+                // native arrays. Keep the source alive across early exits
+                // and rebinding, just as for a destructuring loop.
                 if coll_ty, ok_coll_ty := obvious_form_type(e, coll_form); ok_coll_ty && coll_ty == "Data" {
-                    return emit_for_data_pattern_loop(e, binding.items[0], coll_form, body[:])
+                    return emit_for_data_pattern_loop(e, binding.items[0], coll_form, body, second_name)
                 }
-                if coll_form, source, ok_source_call := iteration_source(e, coll_form); ok_source_call {
-                    return emit_source_each_loop(e, coll_form, source, value_name, "", body[:])
-                }
-                return emit_for_in_loop(e, coll_form, value_name, "", body[:])
-            }
-            if len(binding.items) == 3 && binding.items[0].kind == .Symbol && binding.items[1].kind == .Symbol {
                 first_name := map_name(binding.items[0].text)
-                second_name := map_name(binding.items[1].text)
-                coll_form := binding.items[2]
-                body: [dynamic]CST_Form
-                for item in form.items[body_start:] {
-                    append(&body, item)
-                }
                 if coll_form, source, ok_source_call := iteration_source(e, coll_form); ok_source_call {
-                    return emit_source_each_loop(e, coll_form, source, first_name, second_name, body[:])
+                    return emit_source_each_loop(e, coll_form, source, first_name, second_name, body)
                 }
-                return emit_for_in_loop(e, coll_form, first_name, second_name, body[:])
+                return emit_for_in_loop(e, coll_form, first_name, second_name, body)
             }
             return Compile_Error{message = fmt.tprintf("%s expects [value collection], [value collection :transform transform], [index value collection :transform transform], or [first second collection]", canonical_head_text), span = form.span}, false
         }
@@ -2079,7 +2068,8 @@ emit_eval_print_expr :: proc(e: ^Emitter, form: CST_Form) -> (Compile_Error, boo
         }
         temp := eval_temp_name(e)
         emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", temp), value, form.span)
-        emit_line(e, fmt.tprintf("defer delete(%s)", temp))
+        ty, _ := obvious_form_type(e, form)
+        emit_native_temp_cleanup(e, ty, temp)
         emit_line_mapped(e, fmt.tprintf("fmt.println(%s)", temp), form.span)
         return {}, true
     }

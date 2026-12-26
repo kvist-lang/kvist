@@ -217,7 +217,7 @@ compile_key_from_manifest :: proc(manifest: Dependency_Fingerprint_Manifest) -> 
     return strings.clone(fmt.tprintf("%016x", hash))
 }
 
-fingerprint_manifest_path :: proc(canonical_input: string) -> (path: string, ok: bool) {
+fingerprint_manifest_path :: proc(canonical_input: string, interactive := false) -> (path: string, ok: bool) {
     base := cache_dir_or_exit()
     defer delete(base)
     dir, dir_err := os.join_path({base, "fingerprints"}, context.allocator)
@@ -229,7 +229,12 @@ fingerprint_manifest_path :: proc(canonical_input: string) -> (path: string, ok:
         return "", false
     }
     input_hash := fnv1a_update(14695981039346656037, transmute([]byte)canonical_input)
+    // A static manifest may omit the implicit collection graph. Never use
+    // that narrower snapshot to validate a later REPL request.
     name := fmt.tprintf("%016x.json", input_hash)
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        if interactive { name = fmt.tprintf("repl-%016x.json", input_hash) }
+    }
     path_err: os.Error
     path, path_err = os.join_path({dir, name}, context.allocator)
     return path, path_err == nil
@@ -349,13 +354,14 @@ build_dependency_fingerprint_manifest :: proc(
     canonical_input: string,
     compiler: Dependency_File_Fingerprint,
     previous: ^Dependency_Fingerprint_Manifest = nil,
+    interactive := false,
 ) -> (manifest: Dependency_Fingerprint_Manifest, ok: bool) {
     manifest.version = DEPENDENCY_FINGERPRINT_VERSION
     manifest.input = strings.clone(canonical_input)
     manifest.compiler = clone_dependency_file_fingerprint(compiler)
 
     discovery_start := timing_phase_start()
-    dependencies, dependency_err, dependencies_ok := kvist.source_dependency_paths(canonical_input)
+    dependencies, dependency_err, dependencies_ok := kvist.source_dependency_paths(canonical_input, interactive)
     if timing_started {
         timing_report.dependency_discovery_ms += duration_ms(discovery_start)
     }
@@ -407,6 +413,7 @@ build_dependency_fingerprint_manifest :: proc(
 cached_compile_cache_key :: proc(
     input: string,
     snapshot: ^Dependency_Fingerprint_Manifest = nil,
+    interactive := false,
 ) -> (key: string, ok: bool) {
     fingerprint_start := timing_phase_start()
     dependency_discovery_before := timing_report.dependency_discovery_ms
@@ -446,7 +453,7 @@ cached_compile_cache_key :: proc(
         return "", false
     }
     defer delete_dependency_file_fingerprint(&compiler)
-    manifest_path, path_ok := fingerprint_manifest_path(canonical_input)
+    manifest_path, path_ok := fingerprint_manifest_path(canonical_input, interactive)
     if !path_ok {
         return "", false
     }
@@ -493,6 +500,7 @@ cached_compile_cache_key :: proc(
         canonical_input,
         compiler,
         reusable_previous,
+        interactive,
     )
     if !built {
         return "", false

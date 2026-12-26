@@ -93,6 +93,16 @@ Kvist uses Clojure-style reader syntax:
 Whitespace and commas are interchangeable separators. Strings may span lines.
 Numbers and string escapes use Odin spelling.
 
+A byte escape uses exactly two hex digits (`\x1b`) or three octal digits
+(`\033`, up to `\377`). A Unicode escape uses four (`\u00f8`) or eight
+(`\U0001f603`) hex digits and encodes one Unicode scalar as UTF-8. For
+example, `"a\x1bb"` contains the three bytes 97, 27 and 98. The final
+`b` is a separate character. Control escapes are `\a`, `\b`, `\e`, `\f`,
+`\n`, `\r`, `\t` and `\v`. Use `\\` for a backslash and `\"` for a
+double quote. Invalid escapes produce a reader error at the backslash.
+Regex literals preserve pattern escapes such as `#"\d+"`. In an embedded
+Odin string, write `\\` to pass a literal backslash through to Odin.
+
 Reader prefixes are:
 
 ```clojure
@@ -2166,13 +2176,23 @@ Data patterns can be loop binders:
   ...)
 ```
 
-Data list, vector, and set sources iterate in backing order; Data nil performs
-zero iterations. Native arrays, slices, and dynamic arrays of `Data` are also
-supported. Other runtime Data kinds report a source-mapped kind error.
+For a `Data` source, `[value source]` and `[value index source]` bind each
+item as `Data` and the optional zero-based index as `int`. This follows
+Odin's value/index order. Indexed destructuring uses `[index pattern source]`,
+as in the final example above. Use `_` to ignore an item or index.
 
-Ordinary indexed iteration follows Odin's value/index order:
-`[value index source]`. Indexed Data-pattern iteration uses
-`[index pattern source]`, as in the final example above.
+Lists, vectors and sets iterate in backing order. Data nil performs zero
+iterations. Other runtime Data kinds report a source-mapped kind error.
+The loop evaluates the source once and keeps it alive until the loop exits,
+including when its original binding is reassigned. The loop walks the
+existing elements directly. Data patterns also work on native arrays,
+slices and dynamic arrays of `Data`.
+
+When a loop consumes a temporary dynamic array of Data, scope exit
+releases each element and the buffer, even on `break` or `return`.
+Returning a Data item retains it. A string such as `(data.string item)`
+borrows storage from the item. To return that text, copy it into owned
+storage or arrange for the caller to keep the source alive.
 
 ## Places, Mutation, And Value Updates
 

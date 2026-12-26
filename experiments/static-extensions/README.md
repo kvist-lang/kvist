@@ -193,11 +193,13 @@ With the experimental compiler built above, run the
 
 The two paid invoices have amounts 120 and 45. The result is 165. Each
 eager step builds its own array. Kvist binds and releases the two temporary
-arrays in the generated procedure. This cleanup applies to native dynamic
-array receivers with unmanaged elements when the consumer produces an
-independent numeric, boolean or owned dynamic array result. Use explicit
-bindings for other ownership patterns. To stop a source early, use a
-transform and `take` as in the [window example](stdlib/example/main.kvist).
+arrays in the generated procedure. For a temporary native array containing
+Data, Kvist also releases each element before deleting the buffer. The
+[managed tests](stdlib/implicit/managed/main.kvist) cover reductions, counting
+and mapping back to plain values. A new array of strings may still borrow
+its input. Bind the owner explicitly and keep it alive through the last
+read. To stop a source early, use a transform and `take` as in the
+[window example](stdlib/example/main.kvist).
 
 The [public list](../../docs/packages.md#experimental-collections) is
 available through core. An explicit import of `kvist:core` also gives
@@ -210,7 +212,18 @@ transform forms, Data, type constructors and `:refer`. The
 core import, a local function and a callback. The
 [Counted tests](stdlib/implicit/counted/main.kvist) combine user-defined
 receivers with the existing length operations on arrays, maps, strings
-and Data.
+and Data. [Templates](stdlib/implicit/templates/main.kvist),
+[keyword names](stdlib/implicit/keywords/main.kvist) and
+[lexical scopes](stdlib/implicit/shadow/main.kvist) exercise local and
+imported macros, quoted data and bindings named `map` or `distinct`.
+The [dependency benchmark](core-discovery.md) measures which programs
+pay for discovering the collection implementation.
+
+The [ledger application](ledger/README.md) extends the invoice example
+to read an EDN file, reconcile payments and report ageing by customer.
+It uses a single generic reduction on a borrowed view and on native
+customer buckets. The [transcript](ledger/sample.txt) shows how the
+cutoff date affects partial payments and credits.
 
 ### Deriving a reduction from an iterator
 

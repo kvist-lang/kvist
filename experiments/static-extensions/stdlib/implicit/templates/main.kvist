@@ -1,0 +1,14 @@
+(package tests)
+(import t "kvist:test")
+(import helpers "helpers")
+
+;; nth selects an argument at expansion time. The generated calls execute
+;; in the program, without an explicit collection import in either package.
+(defmacro sum-unique [& args]
+  (let [xs (nth args 0)]
+    `(->> ~xs distinct (reduce + 0))))
+
+(t.deftest expanded
+  (let [xs ([]int [1 -2 1 3])]
+    (t.is (= 2 (sum-unique xs)))
+    (t.is (= 11 (helpers.sum-positive xs)))))

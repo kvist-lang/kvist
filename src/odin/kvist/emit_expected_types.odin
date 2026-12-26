@@ -206,7 +206,7 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
             if item_is_owned_managed && !transfers_owned {
                 emit_line(e, fmt.tprintf("defer %s", managed_destroy_value_text(e, temp_type, temp)))
             } else if item_is_owned_native && !transfers_owned {
-                emit_line(e, fmt.tprintf("defer delete(%s)", temp))
+                emit_native_temp_cleanup(e, temp_type, temp)
             }
 
             // Rewriting an expression into a symbol must preserve its type:

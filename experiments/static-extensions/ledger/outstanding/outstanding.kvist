@@ -1,0 +1,26 @@
+(package outstanding)
+(import coll "kvist:coll")
+(import model "../model")
+
+;; An Open view borrows reconciled rows and their customer names. Keep
+;; the ledger and its input document alive and unchanged during traversal.
+(defstruct Open [rows: []model.Row])
+
+(defn open [rows: []model.Row] -> Open
+  (Open rows))
+
+(defstruct Cursor [rows: []model.Row, index: int])
+
+(defn pull [cursor: ^Cursor] -> [row: model.Row, ok: bool]
+  (while (< cursor.index (count cursor.rows))
+    (let [row cursor.rows[cursor.index]]
+      (inc! cursor.index)
+      (when (> row.balance 0)
+        (return row true))))
+  (return (zero model.Row) false))
+
+(defiter items [view: Open] -> Cursor :yield model.Row
+  :next pull
+  (Cursor view.rows 0))
+
+(coll.reducible-from items)

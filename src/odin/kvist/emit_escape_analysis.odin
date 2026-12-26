@@ -278,6 +278,24 @@ form_returns_independent_call_result :: proc(e: ^Emitter, form: CST_Form) -> boo
            type_text_has_managed_lifecycle(e, proc_decl.returns.single_ty)
 }
 
+// An indexed scalar is a copy, even when a closure captures the map to
+// compute it. Only use the original owner's type. Other tracked names may
+// be aliases, enclosing aggregates, or values with unrelated types.
+deferred_scalar_map_lookup :: proc(e: ^Emitter, form: CST_Form, names: []string) -> bool {
+    if len(names) == 0 || form.kind != .List || len(form.items) < 3 ||
+       !(is_symbol(form.items[0], "__kvist_index") || is_symbol(form.items[0], "odin-get")) ||
+       form.items[1].kind != .Symbol {
+        return false
+    }
+    target := map_name(form.items[1].text)
+    defer delete(target)
+    if target != names[0] { return false }
+    ty, known := lookup_local_type(e, target)
+    if !known { return false }
+    _, value, is_map := map_type_parts(ty)
+    return is_map && type_text_is_plain_value_scalar(value)
+}
+
 form_escape_deferred_binding_span_names :: proc(e: ^Emitter, form: CST_Form, names: []string, returns: Return_Spec) -> (Span, bool) {
     if !form_mentions_any_binding_name(form, names) {
         return {}, false
@@ -287,6 +305,12 @@ form_escape_deferred_binding_span_names :: proc(e: ^Emitter, form: CST_Form, nam
     }
     if form_is_borrowed_view_of_tracked_name(form, names) {
         return {}, false
+    }
+    if deferred_scalar_map_lookup(e, form, names) { return {}, false }
+    // Taking the address of a slot retains a dependency on the map itself.
+    if form.kind == .List && len(form.items) == 2 && is_symbol(form.items[0], "addr") &&
+       deferred_scalar_map_lookup(e, form.items[1], names) {
+        return form.items[1].items[1].span, true
     }
     // Independently constructed text does not borrow its inputs; managed
     // results retain or clone their children. Cleaning up an input resource
@@ -1015,6 +1039,12 @@ let_defer_return_error :: proc(
         names: [dynamic]string
         defer delete(names)
         append(&names, delete_name)
+        // This check runs before emitting the let, so its locals are not
+        // in scope yet. An unknown type must also hide any outer namesake.
+        push_local_type_scope(e)
+        defer pop_local_type_scope(e)
+        owner_ty, _ := obvious_binding_type(e, binding)
+        bind_local_type(e, delete_name, owner_ty)
         for alias_binding in bindings {
             if alias_binding.name != "" && form_may_escape_deferred_binding_names(e, alias_binding.value, names[:], returns) {
                 binding_names_append_unique(&names, alias_binding.name)
@@ -1056,4 +1086,121 @@ let_errdefer_tail_error :: proc(bindings: []Binding, last_in_proc: bool) -> (Com
         }
     }
     return {}, false
+}
+
+// An item from a temporary native array can be retained as Data or copied
+// as a scalar. A native view of it cannot outlive the array's cleanup.
+// Check explicit exits inside loops separately from the tail of a let.
+temporary_item_escape :: proc(
+    e: ^Emitter, forms: []CST_Form, names: []string, tail := false,
+) -> (Compile_Error, bool) {
+    for form, i in forms {
+        head := decl_head_name(form)
+        if head == "quote" || head == "quasiquote" || head == "fn" { continue }
+        at_tail := tail && i == len(forms)-1
+        if head == "let" && len(form.items) >= 3 {
+            bindings, _, parsed := parse_let_bindings(form.items[1])
+            defer delete(bindings)
+            if parsed {
+                inner: [dynamic]string
+                defer delete(inner)
+                append(&inner, ..names)
+                for binding in bindings {
+                    if err, bad := temporary_item_escape(e, []CST_Form{binding.value}, inner[:]); bad { return err, true }
+                    track_temporary_item_binding(e, binding, &inner)
+                }
+                if err, bad := temporary_item_escape(e, form.items[2:], inner[:], at_tail); bad { return err, true }
+                continue
+            }
+        }
+        if head == "for" && len(form.items) >= 3 && form.items[1].kind == .Vector {
+            binding := form.items[1]
+            inner, bound: [dynamic]string
+            defer delete(inner)
+            defer delete(bound)
+            append(&inner, ..names)
+            append_for_shadow_names(binding, &bound)
+            for name in bound { binding_names_remove(&inner, name) }
+            // Inner bindings only carry the outer item's lifetime if
+            // the iterable or transform actually uses that item.
+            for part in binding.items[for_source_index(binding):] {
+                if temporary_item_dependency(part, names) {
+                    append(&inner, ..bound[:])
+                    break
+                }
+            }
+            if err, bad := temporary_item_escape(e, form.items[2:], inner[:]); bad { return err, true }
+            continue
+        }
+        returned := head == "return" || at_tail
+        stores := head == "set!" || head == "append"
+        if returned || stores {
+            values := []CST_Form{form}
+            if head == "return" { values = form.items[1:] }
+            if stores && len(form.items) >= 2 { values = form.items[2:] }
+            for value, idx in values {
+                if !temporary_item_dependency(value, names) { continue }
+                ty := ""
+                if stores {
+                    ty, _ = obvious_form_type(e, value)
+                    if head == "set!" {
+                        if target, known := obvious_form_type(e, form.items[1]); known {
+                            // Managed assignment retains or moves the value.
+                            if type_text_is_managed_value(e, target) { continue }
+                            ty = target
+                        }
+                    } else if type_text_is_managed_value(e, ty) && form_produces_owned_managed_type(e, value, ty) {
+                        // append requires an owned reference of its own.
+                        continue
+                    }
+                } else if e.current_proc_returns.kind == .Single {
+                    ty = e.current_proc_returns.single_ty
+                } else if idx < len(e.current_proc_returns.named) {
+                    ty = e.current_proc_returns.named[idx].ty
+                }
+                if type_text_is_plain_value(e, ty) ||
+                   (!stores && type_text_is_managed_value(e, ty)) ||
+                   (type_text_is_string(ty) && form_returns_independent_call_result(e, value)) { continue }
+                return Compile_Error{
+                    message = "value may borrow from a temporary array element. Copy the value or bind the array and keep it alive",
+                    span = value.span,
+                }, true
+            }
+        }
+        if len(form.items) > 0 {
+            if err, bad := temporary_item_escape(e, form.items[:], names); bad { return err, true }
+        }
+    }
+    return {}, false
+}
+
+temporary_item_dependency :: proc(form: CST_Form, names: []string) -> bool {
+    if form.kind == .Symbol {
+        text := form.text
+        if dot := strings.index(text, "."); dot > 0 { text = text[:dot] }
+        name := map_name(text)
+        defer delete(name)
+        return contains_text(names, name)
+    }
+    if head := decl_head_name(form); head == "quote" || head == "quasiquote" { return false }
+    for item in form.items {
+        if temporary_item_dependency(item, names) { return true }
+    }
+    return false
+}
+
+track_temporary_item_binding :: proc(e: ^Emitter, binding: Binding, names: ^[dynamic]string) {
+    derived := temporary_item_dependency(binding.value, names[:])
+    if derived && form_returns_independent_call_result(e, binding.value) {
+        if ty, known := obvious_form_type(e, binding.value); known && type_text_is_string(ty) {
+            derived = false
+        }
+    }
+    declared: [dynamic]string
+    defer delete(declared)
+    binding_declared_names_append(binding, &declared)
+    for name in declared {
+        binding_names_remove(names, name)
+        if derived { binding_names_append_unique(names, name) }
+    }
 }
