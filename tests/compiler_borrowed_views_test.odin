@@ -86,12 +86,23 @@ transfer_complete_slice_of_fresh_dynamic_array :: proc(t: ^testing.T) {
 (defn by-call [] -> []int
   (let [buf ([dynamic]int [2 3 4])] (slice buf)))
 
+(defn exact [n: int] -> []int
+  (let [size n buf (make [dynamic]int size)] buf[:]))
+
+(defn exact-capacity [] -> []int
+  (let [buf (make [dynamic]int 3 3)] buf[:]))
+
+(defn borrowed [buf: [dynamic]int] -> []int buf[:])
+
 (defn main []
   (let [a (whole)
         b (from-zero)
         c (by-call)
-        view a[1:]]
-    (println a[2] b[0] c[1] view[0])))`
+        d (exact 3)
+        f (exact-capacity)
+        owner (make [dynamic]int 1 16) :defer
+        view (borrowed owner)]
+    (println a[2] b[0] c[1] d[2] f[0] view[0])))`
 
     result, err, ok := kvist.compile_source_with_map(source)
     testing.expect_value(t, ok, true)
@@ -106,8 +117,30 @@ transfer_complete_slice_of_fresh_dynamic_array :: proc(t: ^testing.T) {
 
     testing.expect_value(t, len(result.warnings), 0)
     testing.expect_value(t, strings.contains(result.output, "(&buf,"), false)
-    testing.expect_value(t, strings.count(result.output, "defer (proc(kvist_place: ^[]int,"), 3)
+    testing.expect_value(t, strings.count(result.output, "defer (proc(kvist_place: ^[]int,"), 5)
     testing.expect_value(t, strings.contains(result.output, "(&view,"), false)
+}
+
+@(test)
+reject_slice_return_losing_capacity_or_allocator :: proc(t: ^testing.T) {
+    for allocation in ([]string{
+        "(make [dynamic]int 1 16)",
+        "(make [dynamic]int 1 context.temp-allocator)",
+        "(make [dynamic]int 1 1 context.temp-allocator)",
+        "(factory)",
+    }) {
+        source := fmt.tprintf(`(package main)
+(defn factory [] -> [dynamic]int
+  (make [dynamic]int 1 context.temp-allocator))
+
+(defn bad [] -> []int
+  (let [buf %s] buf[:]))`, allocation)
+        _, err, ok := kvist.compile_source(source)
+        testing.expect_value(t, ok, false)
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, strings.contains(err.message, "capacity or allocator may be lost"), true)
+        testing.expect_value(t, source[err.span.start:err.span.end], "buf[:]")
+    }
 }
 
 @(test)
