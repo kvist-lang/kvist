@@ -213,21 +213,16 @@ compile_eval_path_for_command :: proc(input, eval_source: string, no_print: bool
     return
 }
 
-Compact_Source_Map :: struct {
-    paths:  [dynamic]string,
-    values: [dynamic]i64,
-}
-
 Package_Cache_Artifact_Metadata :: struct {
     id:           string,
     source_root:  string,
-    source_map:   Compact_Source_Map,
+    source_map:   kvist.Compact_Source_Map,
     warnings:     [dynamic]kvist.Compile_Warning,
     dependencies: [dynamic]string,
 }
 
 Package_Cache_Metadata :: struct {
-    source_map: Compact_Source_Map,
+    source_map: kvist.Compact_Source_Map,
     warnings:   [dynamic]kvist.Compile_Warning,
     artifacts:  [dynamic]Package_Cache_Artifact_Metadata,
 }
@@ -249,77 +244,13 @@ PACKAGE_FRONTEND_COMPILER_LIMIT :: 4
 PACKAGE_FRONTEND_ENTRY_LIMIT    :: 512
 FINGERPRINT_CACHE_LIMIT         :: 256
 
-delete_compact_source_map :: proc(source_map: ^Compact_Source_Map) {
-    kvist.delete_string_slice(&source_map.paths)
-    delete(source_map.values)
-    source_map^ = {}
-}
-
-compact_source_map :: proc(entries: []kvist.Source_Map_Entry) -> Compact_Source_Map {
-    compact := Compact_Source_Map{}
-    for entry in entries {
-        path_index := -1
-        for path, idx in compact.paths {
-            if path == entry.source_path {
-                path_index = idx
-                break
-            }
-        }
-        if path_index < 0 {
-            path_index = len(compact.paths)
-            append(&compact.paths, strings.clone(entry.source_path))
-        }
-        append(
-            &compact.values,
-            i64(entry.generated_start_line),
-            i64(entry.generated_end_line),
-            i64(entry.generated_start_column),
-            i64(entry.generated_end_column),
-            i64(entry.source_span.source),
-            i64(entry.source_span.start),
-            i64(entry.source_span.end),
-            i64(path_index),
-        )
-    }
-    return compact
-}
-
-expand_compact_source_map :: proc(
-    compact: Compact_Source_Map,
-) -> [dynamic]kvist.Source_Map_Entry {
-    entries: [dynamic]kvist.Source_Map_Entry
-    if len(compact.values)%8 != 0 {
-        return entries
-    }
-    for offset := 0; offset < len(compact.values); offset += 8 {
-        path_index := int(compact.values[offset+7])
-        if path_index < 0 || path_index >= len(compact.paths) {
-            kvist.source_map_slice_delete(entries)
-            return nil
-        }
-        append(&entries, kvist.Source_Map_Entry{
-            generated_start_line = int(compact.values[offset]),
-            generated_end_line = int(compact.values[offset+1]),
-            generated_start_column = int(compact.values[offset+2]),
-            generated_end_column = int(compact.values[offset+3]),
-            source_span = kvist.Span{
-                source = kvist.Source_Kind(compact.values[offset+4]),
-                start = int(compact.values[offset+5]),
-                end = int(compact.values[offset+6]),
-            },
-            source_path = strings.clone(compact.paths[path_index]),
-        })
-    }
-    return entries
-}
-
 delete_package_cache_metadata :: proc(metadata: ^Package_Cache_Metadata) {
-    delete_compact_source_map(&metadata.source_map)
+    kvist.delete_compact_source_map(&metadata.source_map)
     kvist.compile_warning_slice_delete(metadata.warnings)
     for &artifact in metadata.artifacts {
         delete(artifact.id)
         delete(artifact.source_root)
-        delete_compact_source_map(&artifact.source_map)
+        kvist.delete_compact_source_map(&artifact.source_map)
         kvist.compile_warning_slice_delete(artifact.warnings)
         kvist.delete_string_slice(&artifact.dependencies)
     }
@@ -427,13 +358,13 @@ publish_package_compile_cache_result :: proc(path: string, result: kvist.Package
     }
     defer delete(artifacts_dir)
     metadata := Package_Cache_Metadata{
-        source_map = compact_source_map(result.root.source_map[:]),
+        source_map = kvist.compact_source_map(result.root.source_map[:]),
     }
     index := Package_Cache_Index{warnings = result.root.warnings}
     defer {
-        delete_compact_source_map(&metadata.source_map)
+        kvist.delete_compact_source_map(&metadata.source_map)
         for &artifact in metadata.artifacts {
-            delete_compact_source_map(&artifact.source_map)
+            kvist.delete_compact_source_map(&artifact.source_map)
         }
         delete(metadata.artifacts)
         delete(index.artifacts)
@@ -453,7 +384,7 @@ publish_package_compile_cache_result :: proc(path: string, result: kvist.Package
         }
         append(&metadata.artifacts, Package_Cache_Artifact_Metadata{
             id = artifact.id,
-            source_map = compact_source_map(artifact.source_map[:]),
+            source_map = kvist.compact_source_map(artifact.source_map[:]),
         })
         append(&index.artifacts, Package_Cache_Index_Artifact{
             id = artifact.id,
@@ -607,11 +538,17 @@ load_package_compile_cache_maps :: proc(
     if json.unmarshal(metadata_bytes, &metadata) != nil {
         return result, false
     }
-    result.root.source_map = expand_compact_source_map(metadata.source_map)
+    result.root.source_map, ok = kvist.expand_compact_source_map(metadata.source_map)
+    if !ok do return {}, false
     for artifact in metadata.artifacts {
+        entries, valid := kvist.expand_compact_source_map(artifact.source_map)
+        if !valid {
+            kvist.package_emit_result_delete(&result)
+            return {}, false
+        }
         append(&result.artifacts, kvist.Generated_Package_Artifact{
             id = strings.clone(artifact.id),
-            source_map = expand_compact_source_map(artifact.source_map),
+            source_map = entries,
         })
     }
     return result, true
