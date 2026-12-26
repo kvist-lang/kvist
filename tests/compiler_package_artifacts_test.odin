@@ -473,3 +473,50 @@ package_artifact_cache_tracks_aggregate_result_ownership_contracts :: proc(
     )
     testing.expect_value(t, third.packages_reused >= 2, true)
 }
+
+@(test)
+package_artifact_cache_tracks_imported_macro_expansions :: proc(t: ^testing.T) {
+    dir, dir_err := os.make_directory_temp("", "kvist-package-macro-*", context.allocator)
+    testing.expect(t, dir_err == nil)
+    if dir_err != nil do return
+    defer delete(dir)
+    defer os.remove_all(dir)
+
+    cache := fmt.tprintf("%s/cache", dir)
+    main := fmt.tprintf("%s/main.kvist", dir)
+    support := fmt.tprintf("%s/support/support.kvist", dir)
+    for child in ([]string{"cache", "support", "client"}) {
+        testing.expect(t, os.make_directory_all(fmt.tprintf("%s/%s", dir, child)) == nil)
+    }
+    testing.expect(t, os.write_entire_file_from_string(main, `(package main)
+(import client "client")
+(defn main [] (println (client.value)))`) == nil)
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/client/client.kvist", dir),
+        `(package client)
+(import support "../support")
+(defn value [] -> int (support.answer))`) == nil)
+
+    // The macro-only package leaves no emitted import edge. Changing the
+    // expansion must invalidate client while main can keep its cached call.
+    for value, i in ([]string{"41", "42", "42", "41"}) {
+        definition := fmt.tprintf("(package support)\n(defmacro answer [] %s)\n", value)
+        testing.expect(t, os.write_entire_file_from_string(support, definition) == nil)
+        result, err, ok := kvist.compile_path_with_package_artifacts(main, cache_dir = cache)
+        testing.expect(t, ok)
+        if !ok {
+            testing.expect_value(t, err.message, "")
+            return
+        }
+        defer kvist.package_emit_result_delete(&result)
+        found := false
+        for artifact in result.artifacts {
+            if strings.contains(artifact.output, "client__value :: proc") {
+                found = true
+                testing.expect(t, strings.contains(artifact.output, fmt.tprintf("return %s", value)))
+            }
+        }
+        testing.expect(t, found)
+        if i > 0 do testing.expect(t, result.packages_reused >= 1)
+        if i >= 2 do testing.expect(t, result.packages_reused >= 2)
+    }
+}
