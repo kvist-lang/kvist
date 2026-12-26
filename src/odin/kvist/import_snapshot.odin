@@ -88,107 +88,57 @@ publish_import_snapshot :: proc(state: ^Root_Imports, expanded: []CST_Top_Form) 
     }
     bytes, err := json.marshal(state.index)
     if err != nil { return }
-    writer: Import_Writer
+    writer: Cache_Writer
     reserve(&writer.data, 256 * 1024)
-    import_write_text(&writer, string(bytes))
+    cache_write_text(&writer, string(bytes))
     import_write_forms(&writer, state.loaded.imports[:])
     import_write_forms(&writer, raw[:])
     import_write_forms(&writer, expanded)
-    if writer.failed { return }
-    checksum := import_snapshot_checksum(writer.data[:], state.path)
-    append(&writer.data, ..checksum[:])
-    publish_package_cache_bytes(state.path, writer.data[:])
+    cache_write_packet(&writer, state.path)
 }
 
-// Length-prefixed fields keep this compiler-private format independent
-// of pointers and struct padding. The filename binds a snapshot to its
-// expected inputs, and the compiler fingerprint isolates format changes.
-import_snapshot_checksum :: proc(data: []byte, path: string) -> [8]byte {
-    _, name := os.split_path(path)
-    hash := package_artifact_hash_text(14695981039346656037, name)
-    return transmute([8]byte)u64le(package_artifact_hash_update(hash, data))
-}
-
-Import_Writer :: struct {
-    data: [dynamic]byte,
-    previous_file: string,
-    failed: bool,
-}
-
-import_write_size :: proc(w: ^Import_Writer, size: int) {
-    if size < 0 || u64(size) > 0x7fffffff { w.failed = true; return }
-    bytes := transmute([4]byte)u32le(size)
-    append(&w.data, ..bytes[:])
-}
-
-import_write_text :: proc(w: ^Import_Writer, value: string) {
-    import_write_size(w, len(value))
-    append(&w.data, ..transmute([]byte)value)
-}
-
-import_write_form :: proc(w: ^Import_Writer, form: CST_Form, depth := 0) {
+import_write_form :: proc(w: ^Cache_Writer, form: CST_Form, depth := 0) {
     if depth > 512 { w.failed = true; return }
     append(&w.data, byte(form.kind), byte(form.local_call), byte(form.span.source))
-    import_write_size(w, form.span.start)
-    import_write_size(w, form.span.end)
-    import_write_text(w, form.text)
-    import_write_text(w, form.source_text)
-    import_write_size(w, len(form.items))
+    cache_write_size(w, form.span.start)
+    cache_write_size(w, form.span.end)
+    cache_write_text(w, form.text)
+    cache_write_text(w, form.source_text)
+    cache_write_size(w, len(form.items))
     for child in form.items { import_write_form(w, child, depth+1) }
 }
 
-import_write_forms :: proc(w: ^Import_Writer, forms: []CST_Top_Form) {
-    import_write_size(w, len(forms))
+import_write_forms :: proc(w: ^Cache_Writer, forms: []CST_Top_Form) {
+    previous_file := ""
+    cache_write_size(w, len(forms))
     for top in forms {
-        import_write_text(w, top.source_path)
-        if top.source_file == w.previous_file {
+        cache_write_text(w, top.source_path)
+        if top.source_file == previous_file {
             append(&w.data, 0)
         } else {
             append(&w.data, 1)
-            import_write_text(w, top.source_file)
-            w.previous_file = top.source_file
+            cache_write_text(w, top.source_file)
+            previous_file = top.source_file
         }
-        import_write_text(w, top.source)
-        import_write_size(w, len(top.doc_lines))
-        for line in top.doc_lines { import_write_text(w, line) }
+        cache_write_text(w, top.source)
+        cache_write_size(w, len(top.doc_lines))
+        for line in top.doc_lines { cache_write_text(w, line) }
         import_write_form(w, top.form)
     }
 }
 
-Import_Reader :: struct {
-    data: []byte,
-    previous_file: string,
-}
-
-import_read_size :: proc(r: ^Import_Reader) -> (int, bool) {
-    if len(r.data) < 4 { return 0, false }
-    bytes: [4]byte
-    copy(bytes[:], r.data[:4])
-    r.data = r.data[4:]
-    n := transmute(u32le)bytes
-    return int(n), n <= 0x7fffffff
-}
-
-import_read_text :: proc(r: ^Import_Reader) -> (value: string, ok: bool) {
-    n := import_read_size(r) or_return
-    if n > len(r.data) { return "", false }
-    text := string(r.data[:n])
-    r.data = r.data[n:]
-    return text, true
-}
-
-import_read_form :: proc(r: ^Import_Reader, form: ^CST_Form, depth := 0) -> bool {
+import_read_form :: proc(r: ^Cache_Reader, form: ^CST_Form, depth := 0) -> bool {
     if depth > 512 || len(r.data) < 3 || r.data[0] > byte(CST_Form_Kind.Keyword) ||
        r.data[1] > 1 || r.data[2] > byte(Source_Kind.Eval) { return false }
     form.kind = CST_Form_Kind(r.data[0])
     form.local_call = r.data[1] != 0
     form.span.source = Source_Kind(r.data[2])
     r.data = r.data[3:]
-    form.span.start = import_read_size(r) or_return
-    form.span.end = import_read_size(r) or_return
-    form.text = import_read_text(r) or_return
-    form.source_text = import_read_text(r) or_return
-    n := import_read_size(r) or_return
+    form.span.start = cache_read_size(r) or_return
+    form.span.end = cache_read_size(r) or_return
+    form.text = cache_read_text(r) or_return
+    form.source_text = cache_read_text(r) or_return
+    n := cache_read_size(r) or_return
     if n > len(r.data)/23 { return false }
     if n > 0 {
         form.items = make([dynamic]CST_Form, n, n)
@@ -199,23 +149,24 @@ import_read_form :: proc(r: ^Import_Reader, form: ^CST_Form, depth := 0) -> bool
     return true
 }
 
-import_read_forms :: proc(r: ^Import_Reader) -> (forms: [dynamic]CST_Top_Form, ok: bool) {
-    n := import_read_size(r) or_return
+import_read_forms :: proc(r: ^Cache_Reader) -> (forms: [dynamic]CST_Top_Form, ok: bool) {
+    n := cache_read_size(r) or_return
     if n > len(r.data)/36 { return nil, false }
+    previous_file := ""
     reserve(&forms, n)
     for _ in 0..<n {
         top: CST_Top_Form
-        top.source_path = import_read_text(r) or_return
+        top.source_path = cache_read_text(r) or_return
         if len(r.data) == 0 || r.data[0] > 1 { return nil, false }
         changed := r.data[0] == 1
         r.data = r.data[1:]
-        if changed { r.previous_file = import_read_text(r) or_return }
-        top.source_file = r.previous_file
-        top.source = import_read_text(r) or_return
-        lines := import_read_size(r) or_return
+        if changed { previous_file = cache_read_text(r) or_return }
+        top.source_file = previous_file
+        top.source = cache_read_text(r) or_return
+        lines := cache_read_size(r) or_return
         if lines > len(r.data)/4 { return nil, false }
         for _ in 0..<lines {
-            line := import_read_text(r) or_return
+            line := cache_read_text(r) or_return
             append(&top.doc_lines, line)
         }
         if !import_read_form(r, &top.form) { return nil, false }
@@ -227,12 +178,8 @@ import_read_forms :: proc(r: ^Import_Reader) -> (forms: [dynamic]CST_Top_Form, o
 decode_import_snapshot :: proc(bytes: []byte, path: string) -> (
     index: Import_Index, loaded: Loaded_Forms, expanded: [dynamic]CST_Top_Form, ok: bool,
 ) {
-    if len(bytes) < 8 { return }
-    r := Import_Reader{data = bytes[:len(bytes)-8]}
-    checksum: [8]byte
-    copy(checksum[:], bytes[len(r.data):])
-    if checksum != import_snapshot_checksum(r.data, path) { return }
-    header := import_read_text(&r) or_return
+    r := cache_read_packet(bytes, path) or_return
+    header := cache_read_text(&r) or_return
     if json.unmarshal(transmute([]byte)header, &index) != nil ||
        index.first_alias != 1 || index.explicit_end < index.first_alias ||
        index.explicit_end > len(index.aliases) || index.gensyms < 0 { return }

@@ -1,6 +1,7 @@
 package kvist
 
 import "core:encoding/json"
+import varint "core:encoding/varint"
 import "core:fmt"
 import "core:os"
 import "core:slice"
@@ -19,12 +20,11 @@ IR_Package_Group :: struct {
     cache_hit:   bool,
 }
 
-PACKAGE_ARTIFACT_CACHE_VERSION :: 9
+PACKAGE_ARTIFACT_CACHE_VERSION :: 10
 
 Cached_IR_Package_Group :: struct {
     version:                  int,
-    output:                   string,
-    source_map:               Compact_Source_Map,
+    paths:                    [dynamic]string,
     warnings:                 [dynamic]Compile_Warning,
     ownership_plan_adoptions: int,
     features:                 Emitter_Features,
@@ -271,7 +271,7 @@ package_group_cache_path :: proc(
         return "", false
     }
     name := fmt.tprintf(
-        "%s-%016x-%016x.json",
+        "%s-%016x-%016x.bin",
         group_id,
         source_hash,
         interface_hash,
@@ -293,17 +293,22 @@ load_cached_package_group :: proc(path: string) -> (Emit_Result, Emitter_Feature
         return {}, {}, false
     }
     defer delete(bytes)
-    cached := Cached_IR_Package_Group{}
-    defer delete_compact_source_map(&cached.source_map)
+    reader, intact := cache_read_packet(bytes, path)
+    if !intact { return {}, {}, false }
+    header, have_header := cache_read_text(&reader)
+    output, have_output := cache_read_text(&reader)
+    if !have_header || !have_output || output == "" { return {}, {}, false }
+    cached: Cached_IR_Package_Group
+    parsed := json.unmarshal(transmute([]byte)header, &cached) == nil
+    compact := Compact_Source_Map{paths = cached.paths}
+    defer delete_compact_source_map(&compact)
     entries: [dynamic]Source_Map_Entry
     valid := false
-    if json.unmarshal(bytes, &cached) == nil &&
-       cached.version == PACKAGE_ARTIFACT_CACHE_VERSION && cached.output != "" &&
-       len(cached.source_map.values) > 0 {
-        entries, valid = expand_compact_source_map(cached.source_map)
+    if parsed && cached.version == PACKAGE_ARTIFACT_CACHE_VERSION &&
+       read_package_map_values(&reader, &compact) {
+        entries, valid = expand_compact_source_map(compact)
     }
     if !valid {
-        delete(cached.output)
         compile_warning_slice_delete(cached.warnings)
         delete_cached_emitter_features(&cached.features)
         return {}, {}, false
@@ -311,7 +316,7 @@ load_cached_package_group :: proc(path: string) -> (Emit_Result, Emitter_Feature
     now := time.now()
     _ = os.change_times(path, now, now)
     return Emit_Result{
-        output = cached.output,
+        output = strings.clone(output),
         source_map = entries,
         warnings = cached.warnings,
         ownership_plan_adoptions = cached.ownership_plan_adoptions,
@@ -348,6 +353,21 @@ publish_package_cache_bytes :: proc(path: string, bytes: []byte) {
     }
 }
 
+// Keep the generated Odin verbatim. Map coordinates are mostly small
+// integers, and decoding each one through JSON reflection dominated reuse.
+read_package_map_values :: proc(reader: ^Cache_Reader, compact: ^Compact_Source_Map) -> bool {
+    count := cache_read_size(reader) or_return
+    if count == 0 || count%COMPACT_SOURCE_MAP_STRIDE != 0 || count > len(reader.data) { return false }
+    reserve(&compact.values, count)
+    for _ in 0..<count {
+        value, size, err := varint.decode_ileb128(reader.data)
+        if err != .None || value < i128(min(i64)) || value > i128(max(i64)) { return false }
+        append(&compact.values, i64(value))
+        reader.data = reader.data[size:]
+    }
+    return len(reader.data) == 0
+}
+
 publish_cached_package_group :: proc(
     path: string,
     emitted: Emit_Result,
@@ -357,8 +377,7 @@ publish_cached_package_group :: proc(
     defer delete_compact_source_map(&source_map)
     bytes, marshal_err := json.marshal(Cached_IR_Package_Group{
         version = PACKAGE_ARTIFACT_CACHE_VERSION,
-        output = emitted.output,
-        source_map = source_map,
+        paths = source_map.paths,
         warnings = emitted.warnings,
         ownership_plan_adoptions = emitted.ownership_plan_adoptions,
         features = features,
@@ -367,7 +386,19 @@ publish_cached_package_group :: proc(
         return
     }
     defer delete(bytes)
-    publish_package_cache_bytes(path, bytes)
+    writer: Cache_Writer
+    defer delete(writer.data)
+    reserve(&writer.data, len(bytes)+len(emitted.output)+len(source_map.values)*2+20)
+    cache_write_text(&writer, string(bytes))
+    cache_write_text(&writer, emitted.output)
+    cache_write_size(&writer, len(source_map.values))
+    buffer: [varint.LEB128_MAX_BYTES]byte
+    for value in source_map.values {
+        size, err := varint.encode_ileb128(buffer[:], i128(value))
+        if err != .None { return }
+        append(&writer.data, ..buffer[:size])
+    }
+    cache_write_packet(&writer, path)
 }
 
 delete_package_dependency_manifest :: proc(manifest: ^Package_Dependency_Manifest) {

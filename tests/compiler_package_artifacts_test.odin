@@ -532,7 +532,7 @@ package_artifact_cache_preserves_emission_and_compacts_paths :: proc(t: ^testing
     if err != nil do return
     defer delete(dir)
     defer os.remove_all(dir)
-    path := fmt.tprintf("%s/group.json", dir)
+    path := fmt.tprintf("%s/group.bin", dir)
 
     emitted := kvist.Emit_Result{
         output = "package main\n// blåbær \"x\"\n",
@@ -591,19 +591,28 @@ package_artifact_cache_rejects_damaged_source_maps :: proc(t: ^testing.T) {
     if err != nil do return
     defer delete(dir)
     defer os.remove_all(dir)
-    path := fmt.tprintf("%s/group.json", dir)
-    cases := []string{
-        `{"version":`,
-        `{"version":8,"output":"old"}`,
-        fmt.tprintf(`{"version":%d}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),
-        fmt.tprintf(`{"version":%d,"output":"x"}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),
-        fmt.tprintf(`{"version":%d,"output":"x","source_map":{"paths":["p"],"values":[1,2,3]}}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),
-        fmt.tprintf(`{"version":%d,"output":"x","source_map":{"paths":["p"],"values":[1,1,0,0,0,0,0,0,2,2,0,0,0,0,0,1]}}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),
-        fmt.tprintf(`{"version":%d,"output":"x","source_map":{"paths":["p"],"values":[1,1,0,0,9,0,0,0]}}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION),
-    }
-    for invalid in cases {
+    path := fmt.tprintf("%s/group.bin", dir)
+    for invalid in ([]string{"", `{"version":`, `{"version":9,"output":"old"}`}) {
         testing.expect_value(t, os.write_entire_file_from_string(path, invalid) == nil, true)
         _, _, ok := kvist.load_cached_package_group(path)
-        testing.expect_value(t, ok, false)
+        testing.expect(t, !ok)
+    }
+    // Valid checksums must not mask a bad count, source kind, path index,
+    // trailing data or a truncated variable-length integer.
+    header := fmt.tprintf(`{"version":%d,"paths":["p"]}`, kvist.PACKAGE_ARTIFACT_CACHE_VERSION)
+    cases := [][]byte{
+        {}, {1, 2, 3}, {1, 1, 0, 0, 0, 0, 0, 1}, {1, 1, 0, 0, 9, 0, 0, 0},
+        {1, 1, 0, 0, 0, 0, 0, 0x80}, {1, 1, 0, 0, 0, 0, 0, 0, 0},
+    }
+    for values in cases {
+        w: kvist.Cache_Writer
+        defer delete(w.data)
+        kvist.cache_write_text(&w, header)
+        kvist.cache_write_text(&w, "package main")
+        kvist.cache_write_size(&w, min(len(values), 8))
+        append(&w.data, ..values)
+        kvist.cache_write_packet(&w, path)
+        _, _, ok := kvist.load_cached_package_group(path)
+        testing.expect(t, !ok)
     }
 }
