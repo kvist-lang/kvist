@@ -106,15 +106,20 @@ def verify_adapter(work, compiler, run, flags):
         path.write_bytes(original)
         verify("hit")
 
-    # Never execute this invalid version. The returned line would point
-    # into the stdout buffer that delete-run-result! is about to release.
+    # Audit one invalid edit at a time without executing it. In each
+    # version the selected line still points into the released stdout.
     original = source.read_bytes()
-    source.write_bytes(original.replace(b"(report.render (report.first-failure process))",
-                                        b"(report.first-failure process)"))
-    audit = run(compiler, "frontend-check", source, "--ownership-audit")
-    if not any("warning[KVO005/" in line and "process.stdout" in line for line in audit.splitlines()):
-        raise RuntimeError(f"Missing borrowed stdout warning\n{audit}")
-    print("Returning the borrowed line was diagnosed before execution")
+    direct = b"(report.first-failure process)"
+    for view in (direct, b"(first-view process)", b"selected", b"hit"):
+        rendered = b"(report.render " + (direct if view == b"(first-view process)" else view) + b")"
+        if original.count(rendered) != 1:
+            raise RuntimeError(f"Expected one use of {rendered!r}")
+        source.write_bytes(original.replace(rendered, view))
+        audit = run(compiler, "frontend-check", source, "--ownership-audit")
+        warnings = [line for line in audit.splitlines() if "warning[KVO005/" in line]
+        if len(warnings) != 1 or "process.stdout" not in warnings[0]:
+            raise RuntimeError(f"Expected a borrowed stdout warning for {view!r}\n{audit}")
+    print("Direct, forwarded, eager and fused borrowed lines were diagnosed before execution")
 
 
 if __name__ == "__main__":
