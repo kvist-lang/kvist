@@ -197,6 +197,9 @@ optional_text_cleanup_distinguishes_zero_from_borrowed_storage :: proc(t: ^testi
 (defn save [s: string, seen: (ptr (map string (struct [])))]
   (let [[key present] (copy s true)]
     (when present (set.add! seen key))))
+(defn index-by-length [s: string, xs: []int]
+  (let [[key present] (copy s true)]
+    (when present (set! (get xs (count key)) 7))))
 (defn lookup [s: string, seen: (map string (struct []))] -> bool
   (let [[key present] (copy s true)]
     (and present (set.contains? seen key))))`
@@ -211,6 +214,8 @@ optional_text_cleanup_distinguishes_zero_from_borrowed_storage :: proc(t: ^testi
     testing.expect(t, strings.contains(inspect, "defer delete(safe)"), inspect)
     testing.expect(t, !strings.contains(inspect, "delete(borrowed)") && !strings.contains(inspect, "delete(literal)"), inspect)
     save := aggregate_handoff_proc_body(result.output, "save")
+    index := aggregate_handoff_proc_body(result.output, "index_by_length")
+    testing.expect(t, strings.contains(index, "defer delete(key)"), index)
     lookup := aggregate_handoff_proc_body(result.output, "lookup")
     testing.expect(t, !strings.contains(save, "delete(key)"), save)
     testing.expect(t, strings.contains(lookup, "defer delete(key)"), lookup)

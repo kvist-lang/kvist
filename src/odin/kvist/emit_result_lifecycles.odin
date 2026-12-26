@@ -1000,7 +1000,11 @@ form_contains_result_storage :: proc(e: ^Emitter, form: CST_Form, name: string) 
         if len(target.items) == 3 && (is_symbol(target.items[0], "odin-get") ||
             is_symbol(target.items[0], "__kvist_index")) &&
             result_form_references_name(target.items[2], name) {
-            return true
+            key := target.items[2]
+            // A numeric index computed from the text does not store it.
+            if e == nil || key.kind == .Symbol { return true }
+            ty, known := obvious_form_type(e, key)
+            if !known || !type_text_is_plain_value_scalar(ty) { return true }
         }
         replacement := form.items[2]
         if result_symbol_maps_to_name(replacement, name) ||
