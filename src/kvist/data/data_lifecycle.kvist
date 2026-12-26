@@ -3,39 +3,27 @@
 (defn retain
   "Return an owned reference to `value` for storage outside managed bindings."
   [value: Data] -> Data #force_inline
-  (odin-call "kvist_data_retain" value))
+  (ops.retain value))
 
 (defn append-retained!
   "Append `value` to a native dynamic Data array and retain it for the array.
 
   Release every appended element with `release` before deleting the array."
   [values: ^[dynamic]Data, value: Data] #force_inline
-  (odin-call "kvist_data_append_retained" values value))
+  (ops.append-retained! values value))
 
 (defn release
   "Release a Data reference retained for native storage."
   [value: Data] #force_inline
-  (odin-call "kvist_data_release" value))
+  (ops.release value))
 
 (defn delete-owned-array!
   "Release every element in an owned native Data array and delete its storage.
 
   Use this only with arrays whose contract says that each element is retained
   for the array."
-  [values: [dynamic]Data]
-  (for [value values]
-    (release value))
-  (delete values))
-
-(defn- freeze-items!
-  "Transfer a retained native item buffer into one immutable Data node."
-  [kind: Data-Kind, values: ^[dynamic]Data] -> Data #force_inline
-  (odin-call "kvist_data_freeze_items" kind values))
-
-(defn- freeze-map!
-  "Transfer retained alternating key/value Data into one immutable map node."
-  [values: ^[dynamic]Data] -> Data #force_inline
-  (odin-call "kvist_data_freeze_map" values))
+  [values: [dynamic]Data] #force_inline
+  (ops.delete-owned-array! values))
 
 (defn map-from-owned-unique!
   "Transfer an owned alternating key/value buffer into immutable map Data.
@@ -72,11 +60,6 @@
   "Return list, vector, or set Data with `value` added at the end."
   [collection: Data, value: Data] -> Data #force_inline
   (odin-call "kvist_data_append" collection value))
-
-(defn- append-pair-retained!
-  [values: ^[dynamic]Data, key: Data, value: Data]
-  (append-retained! values key)
-  (append-retained! values value))
 
 (defn merge
   "Return map Data containing entries from `left` and `right`.

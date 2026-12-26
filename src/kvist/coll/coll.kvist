@@ -1,11 +1,12 @@
 (package coll)
 (import core "kvist:core")
 (import arr "kvist:arr")
-(import data "kvist:data")
+(import data "kvist:data/collections")
 
 (defn- count-fixed [xs: [$N]$T] -> int (core.count xs))
 (defn- nth-fixed [xs: [$N]$T, i: int] -> T (arr.nth i xs))
 (defn- nth-slice [xs: []$T, i: int] -> T (arr.nth i xs))
+(defn- nth-data [xs: Data, i: int] -> Data #force_inline (core.get xs i))
 
 (defprotocol Counted
   (count [xs: $Self] -> int
@@ -14,7 +15,7 @@
 ;; Read the item at zero-based index i with (nth xs i). Native inputs require an in-bounds index.
 (defprotocol Indexed
   (nth [xs: $Self, i: int] -> (result Self)
-    (overload nth-slice data.nth nth-fixed)))
+    (overload nth-slice nth-data nth-fixed)))
 
 (def Item (experimental-result nth))
 
@@ -41,7 +42,7 @@
   (reduce-source step init xs))
 
 (defn- reduce-data [step: (fn [acc: $A, x: Data] -> [value: A, done?: bool]), init: A, xs: Data] -> A
-  (when (not (or (data.nil? xs) (data.list? xs) (data.vector? xs) (data.set? xs)))
+  (when (not (data.sequential? xs))
     (panic "reduce expects nil, list, vector, or set Data"))
   (reduce-source step init xs))
 

@@ -144,71 +144,10 @@
           (append-pair-retained! (addr out) key value))))
     (freeze-map! (addr out))))
 
-(defn- data-index
-  [values: []Data, value: Data] -> i64
-  (for [existing index values]
-    (if (odin-call "kvist_data_equal" existing value)
-      (return (i64 index))))
-  (i64 -1))
-
 (defmacro group-by
   "Group sequential items into vectors keyed by Data callback results."
   [f collection]
-  `(group-by-impl ~f ~collection))
-
-(defn- group-by-impl
-  [f: (fn [item: Data] -> Data), collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.group-by expects nil, list, vector, or set Data"))
-  (let [group-keys (arr.empty Data (core.count collection))
-        counts (arr.empty i64 (core.count collection))
-        item-groups (arr.empty i64 (core.count collection))]
-    (defer
-      (for [key group-keys]
-        (release key))
-      (delete group-keys)
-      (delete counts)
-      (delete item-groups))
-    (for [index (arr.range 0 (core.count collection))]
-      (let [key (f (item-at collection index))
-            group-index (data-index group-keys[:] key)]
-        (if (= group-index -1)
-          (do
-            (set! group-index (i64 (core.count group-keys)))
-            (append-retained! (addr group-keys) key)
-            (arr.push! counts 1))
-          (set! counts[group-index] (+ counts[group-index] 1)))
-        (arr.push! item-groups group-index)))
-    (let [starts (arr.empty i64 (core.count counts))
-          positions (arr.empty i64 (core.count counts))
-          next-start (i64 0)]
-      (defer
-        (delete starts)
-        (delete positions))
-      (for [group-count counts]
-        (arr.push! starts next-start)
-        (arr.push! positions 0)
-        (set! next-start (+ next-start group-count)))
-      (let [flat (arr.empty Data (core.count collection))]
-        (defer
-          (for [item flat]
-            (release item))
-          (delete flat))
-        (resize (addr flat) (core.count collection))
-        (for [index (arr.range 0 (core.count collection))]
-          (let [group-index item-groups[index]
-                target (+ starts[group-index] positions[group-index])]
-            (set! flat[target] (retain (item-at collection index)))
-            (set! positions[group-index] (+ positions[group-index] 1))))
-        (let [out (arr.empty Data (* 2 (core.count group-keys)))]
-          (defer (delete-owned-array! out))
-          (for [group-index (arr.range 0 (core.count group-keys))]
-            (let [start starts[group-index]
-                  end (+ start counts[group-index])
-                  group (vector-from-array (core.slice flat start end))]
-              (append-pair-retained!
-               (addr out) group-keys[group-index] group)))
-          (freeze-map! (addr out)))))))
+  `(ops.group-by ~f ~collection))
 
 (defmacro index-by
   "Build a map from callback key to item; later items win."
@@ -229,31 +168,8 @@
 
 (defn frequencies
   "Return a map from each distinct item to integer Data count."
-  [collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.frequencies expects nil, list, vector, or set Data"))
-  (let [frequency-keys (arr.empty Data (core.count collection))
-        counts (arr.empty i64 (core.count collection))]
-    (defer
-      (for [key frequency-keys]
-        (release key))
-      (delete frequency-keys)
-      (delete counts))
-    (for [index (arr.range 0 (core.count collection))]
-      (let [item (item-at collection index)
-            found (data-index frequency-keys[:] item)]
-        (if (= found -1)
-          (do
-            (append-retained! (addr frequency-keys) item)
-            (arr.push! counts 1))
-          (set! counts[found] (+ counts[found] 1)))))
-    (let [out (arr.empty Data (* 2 (core.count frequency-keys)))]
-      (defer (delete-owned-array! out))
-      (for [index (arr.range 0 (core.count frequency-keys))]
-        (let [count-value (from-int (i64 counts[index]))]
-          (append-pair-retained!
-           (addr out) frequency-keys[index] count-value)))
-      (freeze-map! (addr out)))))
+  [collection: Data] -> Data #force_inline
+  (ops.frequencies collection))
 
 (defmacro count-by
   "Count sequential items by structurally equal Data callback keys."
@@ -289,48 +205,5 @@
 
 (defn into
   "Eagerly conjoin sequential source Data into list, vector, set, or map Data."
-  [target: Data, source: Data] -> Data
-  (if (not (sequential? source))
-    (panic "data.into expects sequential source Data"))
-  (if (map? target)
-    (let [out (arr.empty Data (* 2 (+ (core.count target) (core.count source))))]
-      (defer
-        (for [item out]
-          (release item))
-        (delete out))
-      (for [index (arr.range 0 (core.count target))]
-        (append-pair-retained!
-         (addr out) (key-at target index) (value-at target index)))
-      (for [index (arr.range 0 (core.count source))]
-        (let [entry (item-at source index)]
-          (if (not (and (or (list? entry) (vector? entry))
-                        (= (core.count entry) 2)))
-            (panic "data.into map target expects two-item entry Data"))
-          (append-pair-retained!
-           (addr out) (item-at entry 0) (item-at entry 1))))
-      (return (freeze-map! (addr out)))))
-  (if (not (or (list? target) (vector? target) (set? target)))
-    (panic "data.into target expects list, vector, set, or map Data"))
-  (let [out (arr.empty Data (+ (core.count target) (core.count source)))]
-    (defer (delete-owned-array! out))
-    (if (list? target)
-      (do
-        (let [index (- (core.count source) 1)]
-          (while (>= index 0)
-            (append-retained! (addr out) (item-at source index))
-            (set! index (- index 1))))
-        (for [index (arr.range 0 (core.count target))]
-          (append-retained! (addr out) (item-at target index))))
-      (do
-        (for [index (arr.range 0 (core.count target))]
-          (append-retained! (addr out) (item-at target index)))
-        (for [index (arr.range 0 (core.count source))]
-          (let [item (item-at source index)]
-            (if (or (not (set? target))
-                    (not (retained-array-contains? out[:] item)))
-              (append-retained! (addr out) item))))))
-    (if (list? target)
-      (freeze-items! .List (addr out))
-      (if (set? target)
-        (freeze-items! .Set (addr out))
-        (freeze-items! .Vector (addr out))))))
+  [target: Data, source: Data] -> Data #force_inline
+  (ops.into target source))
