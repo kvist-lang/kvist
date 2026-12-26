@@ -93,12 +93,15 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
     call := form
     call.items = nil
     append(&call.items, ..form.items[:])
-    if item := callee.protocol_item; item != nil {
+    item_names, item_types: [dynamic]string
+    defer delete(item_names)
+    defer delete(item_types)
+    for &item in callee.protocol_items {
         ty, known := obvious_form_type(e, args[item.index])
         if !known {
             return {}, Compile_Error{message = fmt.tprintf("cannot infer receiver type for %s", extension_display_name(item.protocol)), span = args[item.index].span}
         }
-        element, valid := protocol_item_type(e, item, ty)
+        element, valid := protocol_item_type(e, &item, ty)
         if !valid {
             message := fmt.tprintf("expected %s receiver, got %s", extension_display_name(item.protocol), extension_display_name(ty))
             if group, known := find_overload_decl(e, item.operation); known {
@@ -106,9 +109,15 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
             }
             return {}, Compile_Error{message = message, span = args[item.index].span}
         }
+        if item.name != "" {
+            append(&item_names, item.name)
+            append(&item_types, element)
+        }
+    }
+    if len(item_names) > 0 {
         for p, idx in callee.params {
             if !type_text_is_proc(p.ty) { continue }
-            mapping, err := protocol_item_callback(e, item, element, p.ty, args[idx], true)
+            mapping, err := protocol_item_callback(e, callee.protocol_items, item_names[:], item_types[:], p.ty, args[idx], true)
             if err.message != "" { return {}, err }
             if mapping.member != "" {
                 if _, local := lookup_local_type(e, mapping.member); !local { call.items[idx+1].text = mapping.member }
