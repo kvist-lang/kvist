@@ -175,6 +175,12 @@ def test_generated_calls(compiler, work, run):
     result("12", "hit")
     assert run(compiler, "eval", main, "(helpers.total ([]int [2 5]))", env=env).stdout.strip() == "7"
 
+    # Explicit referral from core and qualification use the same library.
+    simple = main.read_text()
+    main.write_text(simple.replace('(import helpers', '(import "kvist:core" :as k :refer [reduce])\n(import helpers'))
+    result("12", "miss")
+    main.write_text(simple)
+
     # Now it is the dependency that needs late resolution, including
     # when a different alias has already loaded that dependency.
     macros.write_text(macros.read_text() + "(defn sum [xs: []int] -> int (total xs))\n")
@@ -194,4 +200,19 @@ def test_generated_calls(compiler, work, run):
     (println (helpers.at xs 0))))
 """)
     result("6", "miss")
+    # A function declared in the importing package has priority even
+    # though its emitted name is qualified and the macro emits a bare name.
+    ops = macros.read_text()
+    macros.write_text(ops + """(defn nth [xs: []int, i: int] -> int xs[2])
+(defn lookup [xs: []int] -> int (at xs 0))
+""")
+    main.write_text(simple.replace("helpers.total", "helpers.lookup"))
+    result("6", "miss")
+    macros.write_text(ops)
+    custom = trial / "choice"
+    custom.mkdir()
+    (custom / "choice.kvist").write_text("(package choice)\n(defn nth [xs: []int, i: int] -> int xs[1])\n")
+    main.write_text(simple.replace("helpers.total xs", "helpers.at xs 0").replace(
+        '(import helpers', '(import "choice" :refer [nth])\n(import helpers'))
+    result("4", "miss")
     print("Generated collection calls, lexical shadowing, dependency edits and eval passed.")

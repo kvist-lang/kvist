@@ -25,7 +25,7 @@ repl_context_cache_top_form_clone :: proc(top: CST_Top_Form) -> CST_Top_Form {
     return cloned
 }
 
-clone_alias_prefix :: proc(alias: Alias_Prefix) -> Alias_Prefix {
+repl_context_cache_alias_clone :: proc(alias: Alias_Prefix) -> Alias_Prefix {
     return Alias_Prefix{
         alias = strings.clone(alias.alias),
         prefix = strings.clone(alias.prefix),
@@ -114,7 +114,7 @@ repl_context_expansion_cache_store :: proc(
     for alias in aliases {
         append(
             &repl_context_expansion_cache.aliases,
-            clone_alias_prefix(alias),
+            repl_context_cache_alias_clone(alias),
         )
     }
 }

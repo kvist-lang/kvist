@@ -742,7 +742,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
         }
         collect_referred_protocols(aliases[:], loaded_packages[:])
         if core_exports_cache != nil {
-            record_collection_scope(core_exports_cache.generated, all_forms[:], locals[:], aliases[:])
+            record_collection_scope(core_exports_cache.generated, all_forms[:], locals[:], aliases[:], canonical_prefix)
         }
     }
     index := index_rewrite_locals(locals[:])

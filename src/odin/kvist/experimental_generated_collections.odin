@@ -18,22 +18,52 @@ Generated_Collection_Scope :: struct {
 
 record_collection_scope :: proc(
     state: ^Generated_Collections, forms: []CST_Top_Form, locals: []string, aliases: []Alias_Prefix,
+    package_prefix := "",
 ) {
     if state == nil || len(forms) == 0 { return }
     scope: Generated_Collection_Scope
+    // Use the same precedence as ordinary calls. An imported package's
+    // own procedures have already acquired their canonical prefix.
+    if package_prefix != "" {
+        local := Alias_Prefix{alias = "__kvist_generated_local"}
+        for name in core_collection_names {
+            if contains_text(locals, name) { append(&local.refer_names, name) }
+        }
+        if len(local.refer_names) > 0 {
+            local.exports = local.refer_names
+            local.prefix = strings.clone(package_prefix)
+            local.allow_unqualified_exports = true
+            append(&scope.names, ..local.refer_names[:])
+            append(&scope.aliases, local)
+        }
+    }
     for alias in aliases {
+        if !alias.core_import && !alias.allow_unqualified_exports { continue }
+        selected := Alias_Prefix{
+            alias = strings.clone(alias.alias),
+            prefix = strings.clone(alias.prefix),
+            core_import = alias.core_import,
+            allow_unqualified_exports = alias.allow_unqualified_exports,
+        }
+        for name in alias.refer_names {
+            if !contains_text(core_collection_names, name) || contains_text(locals, name) { continue }
+            if !alias.core_import && !contains_text(alias.exports[:], name) { continue }
+            append(&selected.refer_names, strings.clone(name))
+        }
         if alias.alias == CORE_COLLECTION_ALIAS {
             scope.loaded = true
-            for name in alias.refer_names { append(&scope.names, strings.clone(name)) }
+            selected.exports = clone_string_slice(alias.exports[:])
         } else if alias.core_import {
-            append(&scope.qualified, strings.clone(alias.alias))
-            for name in alias.refer_names {
-                if contains_text(core_collection_names, name) { append(&scope.names, strings.clone(name)) }
-            }
+            // A :refer name can precede discovery of its implementation.
+            selected.exports = clone_string_slice(alias.exports[:])
+            for name in selected.refer_names { append_unique_string_clone(&selected.exports, name) }
+            append(&scope.qualified, selected.alias)
         } else {
-            continue
+            if len(selected.refer_names) == 0 { continue }
+            selected.exports = clone_string_slice(alias.exports[:])
         }
-        append(&scope.aliases, clone_alias_prefix(alias))
+        append(&scope.names, ..selected.refer_names[:])
+        append(&scope.aliases, selected)
     }
     if !scope.loaded {
         names, _ := core_collection_referrals(nil, locals, aliases)
@@ -54,12 +84,13 @@ record_collection_scope :: proc(
     }
 }
 
-generated_call_changed :: proc(before, after: CST_Form) -> bool {
+generated_call_changed :: proc(before, after: CST_Form, pending := false) -> bool {
     if before.kind == .List && len(before.items) > 0 && len(after.items) > 0 &&
-       before.items[0].text != after.items[0].text { return true }
+       before.items[0].text != after.items[0].text &&
+       (!pending || strings.has_prefix(after.items[0].text, CORE_COLLECTION_ALIAS + "__")) { return true }
     if len(before.items) != len(after.items) { return false }
     for item, i in before.items {
-        if len(item.items) > 0 && generated_call_changed(item, after.items[i]) { return true }
+        if len(item.items) > 0 && generated_call_changed(item, after.items[i], pending) { return true }
     }
     return false
 }
@@ -75,7 +106,7 @@ resolve_generated_collections :: proc(
     resolved, err, ok := rewrite_top_form({form = form^}, nil, nil, scope.aliases[:], "")
     if !ok { return err, false }
     if !generated_call_changed(form^, resolved.form) { return {}, true }
-    if !scope.loaded {
+    if !scope.loaded && generated_call_changed(form^, resolved.form, true) {
         if state.missing == nil { state.missing = make(map[string]bool) }
         state.missing[path] = true
         return {}, true
