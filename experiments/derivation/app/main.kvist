@@ -1,0 +1,11 @@
+(package main)
+(import codec "../codec")
+(import m "../model")
+(import edn "kvist:edn")
+
+(derive codec.to-data m.User user-to-data)
+(derive codec.enum-label m.Mode mode-label)
+
+(defn main []
+  (edn.prn (user-to-data (m.User 7 "Ada")))
+  (println (mode-label (m.Mode 1))))
