@@ -9,7 +9,7 @@ import "core:sync"
 import "core:time"
 import kvist "../../odin/kvist"
 
-DEPENDENCY_FINGERPRINT_VERSION :: 3
+DEPENDENCY_FINGERPRINT_VERSION :: 4
 
 running_compiler_fingerprint_mutex: sync.Mutex
 running_compiler_fingerprint_ready: bool
@@ -209,7 +209,7 @@ package_roots_hash :: proc(input: string) -> u64 {
     return hash
 }
 
-compile_key_from_manifest :: proc(manifest: Dependency_Fingerprint_Manifest) -> string {
+compile_key_from_manifest :: proc(manifest: Dependency_Fingerprint_Manifest, imports_only := false) -> string {
     hash: u64 = 14695981039346656037
     hash = fnv1a_update(hash, transmute([]byte)string(COMPILE_CACHE_VERSION))
     hash = fnv1a_update(hash, transmute([]byte)manifest.input)
@@ -218,11 +218,15 @@ compile_key_from_manifest :: proc(manifest: Dependency_Fingerprint_Manifest) -> 
     hash = append_fingerprint_hash(hash, manifest.compiler.content_hash)
     hash = fnv1a_update(hash, []byte{254})
     for record in manifest.files {
+        // Re-resolve the entry file itself. All other inputs, including
+        // sibling files and Odin sidecars, still identify the import graph.
+        if imports_only && record.path == manifest.input { continue }
         hash = fnv1a_update(hash, transmute([]byte)record.path)
         hash = fnv1a_update(hash, []byte{0})
         hash = append_fingerprint_hash(hash, record.content_hash)
         hash = fnv1a_update(hash, []byte{255})
     }
+    if imports_only { return strings.clone(fmt.tprintf("%016x", hash)) }
     for record in manifest.macro_files {
         hash = fnv1a_update(hash, []byte{253})
         hash = fnv1a_update(hash, transmute([]byte)record.path)

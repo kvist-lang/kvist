@@ -767,7 +767,7 @@ macroexpand_builtin_runtime_form :: proc(form: CST_Form) -> (expanded: CST_Form,
     }
 }
 
-macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool = false, anchor_path: string = ".") -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
+macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool = false, anchor_path: string = ".", prefix: ^Root_Imports = nil) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
     previous_anchor := macro_eval_set_anchor(anchor_path)
     defer macro_eval_restore_anchor(previous_anchor)
 
@@ -806,7 +806,28 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
     reserve(&expanded, len(forms))
     expanded_forms: [dynamic]CST_Form
     defer delete(expanded_forms)
-    for top in forms {
+    prefix_start, macro_count := 0, len(macros)
+    for top_idx in 0..=len(forms) {
+        if prefix != nil {
+            end := prefix.start + len(prefix.loaded.decls)
+            if top_idx == prefix.start {
+                prefix_start = len(expanded)
+                if prefix.reused {
+                    append(&expanded, ..prefix.expanded[:])
+                    program_gensym_counter^ = prefix.index.gensyms
+                }
+            }
+            if prefix.reused && top_idx >= prefix.start && top_idx < end { continue }
+            if top_idx == end && !prefix.reused && len(macros) == macro_count &&
+               macro_file_reads != nil && len(macro_file_reads^) == 0 {
+                // Generated macros change the environment of subsequent
+                // forms. File reads must run again and record their inputs.
+                prefix.index.gensyms = program_gensym_counter^
+                publish_import_snapshot(prefix, expanded[prefix_start:])
+            }
+        }
+        if top_idx == len(forms) { break }
+        top := forms[top_idx]
         if is_defmacro_form(top.form) {
             continue
         }

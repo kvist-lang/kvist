@@ -156,10 +156,13 @@ compile_package_path_for_command :: proc(
 ) -> (result: kvist.Package_Emit_Result, err: kvist.Compile_Error, ok: bool) {
     artifact_cache_dir := ""
     macro_files: ^[dynamic]kvist.Macro_File_Dependency
+    imports_key := ""
+    defer delete(imports_key)
     if manifest != nil {
         artifact_cache_dir = package_frontend_cache_dir(manifest.compiler.content_hash)
         kvist.delete_macro_file_reads(&manifest.macro_files)
         macro_files = &manifest.macro_files
+        imports_key = compile_key_from_manifest(manifest^, imports_only = true)
     }
     defer if artifact_cache_dir != "" {
         delete(artifact_cache_dir)
@@ -169,6 +172,7 @@ compile_package_path_for_command :: proc(
             input,
             cache_dir = artifact_cache_dir,
             macro_files = macro_files,
+            imports_key = imports_key,
         )
     } else {
         start := time.tick_now()
@@ -177,6 +181,7 @@ compile_package_path_for_command :: proc(
             &timing_compile_profile,
             artifact_cache_dir,
             macro_files,
+            imports_key,
         )
         timing_report.frontend_ms += duration_ms(start)
         timing_report.packages_reused += result.packages_reused

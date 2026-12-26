@@ -302,6 +302,7 @@ Package_Emit_Result :: struct {
 }
 
 Compile_Profile :: struct {
+    imports_reused:            bool,
     load_and_resolve_ns:       i64,
     macro_expansion_ns:        i64,
     post_expand_resolution_ns: i64,
