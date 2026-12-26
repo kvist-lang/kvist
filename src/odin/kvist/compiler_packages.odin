@@ -955,7 +955,7 @@ load_root_file_forms :: proc(
         }
 
         when EXPERIMENTAL_EXTENSIONS {
-            eval_macros := eval_aliases != nil && (has_macro_definition(all_forms[:]) || has_macro_definition(result.decls[:]))
+            eval_macros := eval_aliases != nil && (has_macro_definition(all_forms[:]) || has_imported_collection_macro(path, result.decls[:]))
             if err, ok := append_core_collections(path, all_forms[:], locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result, eval_uses_collections || eval_macros); !ok {
                 return result, err, false
             }
@@ -1084,7 +1084,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form, generated: ^Generated_Coll
     }
 
     when EXPERIMENTAL_EXTENSIONS {
-        eval_uses_collections := eval != nil && (core_collection_call(eval^) || has_macro_definition(forms) || has_macro_definition(result.decls[:]))
+        eval_uses_collections := eval != nil && (core_collection_call(eval^) || has_macro_definition(forms) || has_imported_collection_macro(".", result.decls[:]))
         if err, ok := append_core_collections(".", forms, locals[:], &aliases, &loaded_packages, &visiting, &import_keys, &core_exports_cache, &result, eval_uses_collections); !ok {
             return result, err, false
         }

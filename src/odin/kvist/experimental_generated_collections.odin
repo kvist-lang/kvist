@@ -126,6 +126,22 @@ has_macro_definition :: proc(forms: []CST_Top_Form) -> bool {
     return false
 }
 
+// Interactive forms expand after loading their context. Imported user
+// macros can synthesize a call, but bootstrap macros are already resolved
+// without the library and must not pull it into every arr or Data session.
+has_imported_collection_macro :: proc(anchor: string, forms: []CST_Top_Form) -> bool {
+    if !has_macro_definition(forms) { return false }
+    dir, ok := resolve_kvist_source_package_from_installed(anchor, "coll")
+    if !ok { return false }
+    defer delete(dir)
+    for top in forms {
+        if is_defmacro_form(top.form) && !core_collection_bootstrap_package(top.source_path, dir) {
+            return true
+        }
+    }
+    return false
+}
+
 expand_interactive_form :: proc(
     form: CST_Form, macros: []User_Macro, aliases: []Alias_Prefix,
 ) -> (CST_Form, Compile_Error, bool) {

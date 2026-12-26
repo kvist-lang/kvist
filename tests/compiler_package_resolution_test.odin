@@ -1022,7 +1022,10 @@ probe_implicit_collection_source_dependencies :: proc(t: ^testing.T) {
         {`(def Id (distinct int)) (defstruct Ledger [totals: (map string int)])`, false},
         {`(defn transform [xs: []int] -> int (transduce (map inc) + 0 xs))`, false},
         {`(import arr "kvist:arr") (def ys (arr.map inc xs))`, false},
-        {`(defmacro first-form [xs] (nth xs 0))`, false},
+        // Cache discovery precedes expansion. Even a macro without a
+        // visible call can introduce a dependency through its arguments.
+        {`(defmacro first-form [xs] (nth xs 0))`, true},
+        {`(defmacro call [xs] (list (symbol (str "red" "uce")) '+ 0 xs))`, true},
         {`(def xs '(map inc ys))`, false},
         {`(defn total [xs: []int] -> int (reduce + 0 xs))`, true},
         {`(defn rows [xs: []int] -> [dynamic]int (->> xs (map inc) distinct))`, true},
