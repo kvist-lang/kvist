@@ -395,9 +395,13 @@ def exercise_adapter(client: Client) -> None:
             "code": "*ns*",
         }
     )
-    active_probes = client.receive_until_done(
-        {"calva-java-version", "active-unknown-session-probe"}
+    client.send(
+        {"id": "overlapping-eval", "op": "eval", "session": session, "code": "(+ 1 1)"}
     )
+    active_probes = client.receive_until_done(
+        {"calva-java-version", "active-unknown-session-probe", "overlapping-eval"}
+    )
+    assert b"server-busy" in active_probes["overlapping-eval"][-1]["status"]
     active_unknown = active_probes["active-unknown-session-probe"]
     assert "unknown-session" in [
         text(status) for status in active_unknown[-1]["status"]
