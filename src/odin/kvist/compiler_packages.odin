@@ -731,6 +731,9 @@ load_root_file_forms :: proc(
 
     first_source_alias := len(aliases)
     for file in files {
+        // The entry package opts into its own registrations. Use exactly
+        // the selected files, since one folder may hold several packages.
+        if direct_imports != nil { append(direct_imports, file.path) }
         for top in file.forms {
             alias, import_path, ok_import := source_import_alias_and_path(top.form, file.path)
             if !ok_import {

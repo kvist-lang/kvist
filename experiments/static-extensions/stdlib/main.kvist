@@ -3,9 +3,19 @@
 (import arr "kvist:arr")
 (import data "kvist:data")
 (import "kvist:coll" :as coll :refer [count nth empty? reduce map map-indexed filter into])
+(import "kvist:protocols" :refer [extend-type])
 (import window "../rolling/window")
 (import basic "basic")
 (import combined "combined")
+
+;; An application can adapt its own types without importing itself.
+(defstruct Report [n: int])
+(extend-type Report
+  coll.Counted (count [r: Report] -> int r.n))
+
+(t.deftest local-adoption
+  (t.is (empty? (Report 0)))
+  (t.is (= 42 (count (Report 42)))))
 
 (defn head [xs: (coll.Indexed $C $T)] -> T
   (nth xs 0))
