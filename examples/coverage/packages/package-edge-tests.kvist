@@ -181,6 +181,54 @@
     (t.is (= (data.count literal-set) 2))
     (t.is (data.equal? literal-set runtime-set))))
 
+(defn indexed-data-total [rows: Data] -> int
+  (let [total 0]
+    (for [value i rows]
+      (mut! total += (* (+ 1 i) (int (data.int value)))))
+    total))
+
+(defn data-item-from-temporary [at: int] -> Data
+  (for [value i (edn.read "[\"one\" \"two\" \"three\"]")]
+    (when (= i at) (return value)))
+  'nil)
+
+(t.deftest indexed-data-loop
+  (t.is (= 14 (indexed-data-total '[1 2 3])))
+  (t.is (= 14 (indexed-data-total '(1 2 3))))
+  (t.is (= 14 (indexed-data-total '#{1 2 3})))
+  (t.is (= 0 (indexed-data-total 'nil)))
+  (t.is (= 0 (indexed-data-total '[])))
+  (let [doc (edn.read "{:rows [10 20 30]}")
+        result 0]
+    (for [value i (:rows doc)]
+      (when (= i 0) (continue))
+      (mut! result += (int (data.int value)))
+      (break))
+    (t.is (= 20 result)))
+  (let [kept (data-item-from-temporary 1)]
+    (t.is (= "two" (data.string kept)))))
+
+(t.deftest data-loop-keeps-source-alive
+  (let [rows (edn.read "[\"one\" \"two\"]")
+        result: Data 'nil]
+    (for [value i rows]
+      (when (= i 0) (set! rows 'nil))
+      (set! result value))
+    (t.is (data.nil? rows))
+    (t.is (= "two" (data.string result))))
+  (let [sum 0]
+    (for [value (edn.read "[8 9]")]
+      (mut! sum += (int (data.int value))))
+    (t.is (= 17 sum))))
+
+(t.deftest data-index-cases
+  (let [sum 0]
+    (for [_ i (:rows (edn.read "{:rows [100 200 300]}"))]
+      (mut! sum += i))
+    (for [x _ '[1 2]]
+      (mut! sum += (int (data.int x))))
+    (t.is (= 6 sum))))
+
 (t.deftest data-structural-keys-and-presence
   (let [key '{:a [1 2] :b #{:x :y}}
         equivalent '{:b #{:y :x} :a [1 2]}

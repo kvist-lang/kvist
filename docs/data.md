@@ -686,6 +686,16 @@ entry vectors; its callback returns one `[key value]` Data value.
      (data.map normalize))
 ```
 
+Use [`for`](language.md#for) to visit items directly. The item comes first
+and the optional zero-based index comes second. An empty or absent list
+of rows takes zero iterations.
+
+```clojure
+(let [doc (edn.read "{:rows [10 20 30]}")]
+  (for [row i (:rows doc)]
+    (println i (data.int row))))
+```
+
 ## Destructuring and structural matching
 
 Data maps and sequential values support nested `let` destructuring with

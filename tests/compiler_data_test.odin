@@ -486,6 +486,44 @@ reject_invalid_data_match_pattern_shapes :: proc(t: ^testing.T) {
 }
 
 @(test)
+compile_indexed_data_for :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn count-rows [rows: Data] -> int
+  (let [total 0]
+    (for [row rows] (mut! total += (count row)))
+    (for [row row-index rows] (mut! total += (+ row-index (count row))))
+    total))`
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+    testing.expect_value(t, strings.count(output, "Data for source must be nil, list, vector, or set"), 2)
+    testing.expect_value(t, strings.count(output, "kvist_data_retain(rows)"), 2)
+    testing.expect_value(t, strings.count(output, "defer kvist_data_release(row)"), 2)
+    testing.expect_value(t, strings.count(output, "kvist_data_count(row)"), 2)
+    testing.expect_value(t, strings.contains(output, ", row_index in "), true)
+}
+
+@(test)
+reject_duplicate_data_loop_binding :: proc(t: ^testing.T) {
+    for binding in ([]string{"row row rows", "row [row] rows"}) {
+        source := fmt.tprintf(`(package main)
+(defn visit [rows: Data] (for [%s] (println row)))`, binding)
+        output, err, ok := kvist.compile_source(source)
+        testing.expect_value(t, ok, false)
+        if ok {
+            delete(output)
+            continue
+        }
+        defer delete(err.message)
+        testing.expect_value(t, err.message, "duplicate Data loop binding `row`")
+    }
+}
+
+@(test)
 compile_data_destructuring_for :: proc(t: ^testing.T) {
     source := `(package main)
 
