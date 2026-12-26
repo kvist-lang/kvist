@@ -1502,6 +1502,35 @@ proc_decl_infers_owned_result :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, depth:
            proc_decl_infers_owned_alloc_result_depth(e, proc_decl, .Container, depth+1)
 }
 
+// Named Data results are retained or cloned on return and always cleaned
+// per slot. A managed struct can still carry independent native allocations,
+// so require every leaf to be Data or a scalar, including in nested structs.
+result_type_has_only_data_and_scalars :: proc(e: ^Emitter, ty: string, depth := 0) -> (safe, has_data: bool) {
+    if depth > 16 { return false, false }
+    if type_text_is_managed_value(e, ty) { return true, true }
+    if type_text_is_plain_value_scalar(ty) { return true, false }
+    decl, found := find_struct_decl(e, strings.trim_space(ty))
+    if !found { return false, false }
+    for field in decl.fields {
+        if field.owns_string || field.owns_dynamic_array { return false, false }
+        covered, managed := result_type_has_only_data_and_scalars(e, field.ty, depth+1)
+        if !covered { return false, false }
+        has_data = has_data || managed
+    }
+    return true, has_data
+}
+
+named_results_have_only_data_cleanup :: proc(e: ^Emitter, returns: Return_Spec) -> bool {
+    if e == nil || returns.kind != .Named || len(returns.named) < 2 { return false }
+    has_data := false
+    for result in returns.named {
+        covered, managed := result_type_has_only_data_and_scalars(e, result.ty)
+        if !covered { return false }
+        has_data = has_data || managed
+    }
+    return has_data
+}
+
 proc_decl_may_return_owned_result :: proc(
     e: ^Emitter,
     proc_decl: ^Proc_Decl,
@@ -1564,7 +1593,7 @@ proc_decl_may_return_owned_result :: proc(
         )
         delete(scoped_names)
         if may_own {
-            return true
+            return !named_results_have_only_data_cleanup(e, proc_decl.returns)
         }
     }
     return false

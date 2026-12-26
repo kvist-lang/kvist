@@ -85,3 +85,64 @@ data_construction_cleans_native_text_in_returned_branches :: proc(t: ^testing.T)
     if !ok { defer delete(err.message); testing.expect_value(t, err.message, ""); return }
     testing.expect_value(t, strings.count(output, "defer delete(kvist_thread_"), 2)
 }
+
+@(test)
+named_data_results_have_unconditional_per_slot_cleanup :: proc(t: ^testing.T) {
+    source := `(package main)
+(defstruct Detail [doc: Data, offset: int])
+(defstruct Report [nested: Detail])
+(defn fresh [] -> Data {:ok true})
+(defn choose [flag: bool, other: Data, prior: Report] -> [doc: Data, report: Report, ok: bool]
+  (if flag (return (fresh) (Report) true) (return other prior false)))
+(defn use [flag: bool, other: Data, prior: Report] -> bool
+  (let [[doc report ok] (choose flag other prior)] ok))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect_value(t, ok, true)
+    if !ok { defer kvist.compile_error_delete(&err); testing.expect_value(t, err.message, ""); return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    for warning in result.warnings {
+        testing.expect_value(t, strings.contains(warning.message, "ownership of result from choose differs"), false)
+    }
+    snippets := []string{
+        "kvist_data_retain(other)", "kvist_managed_clone_Report(prior)",
+        "kvist_data_release(doc)", "kvist_managed_destroy_Report(report)",
+    }
+    for snippet in snippets {
+        testing.expect_value(t, strings.contains(result.output, snippet), true)
+    }
+}
+
+@(test)
+named_data_results_keep_uncertain_native_ownership_warnings :: proc(t: ^testing.T) {
+    cases := []string{
+        `(package main)
+(defn choose [flag: bool, text: string] -> [doc: Data, label: string]
+  (if flag (return 'nil (str text "!")) (return 'nil text)))
+(defn use [flag: bool, text: string] -> int
+  (let [[doc label] (choose flag text)] (count label)))`,
+        `(package main)
+(defstruct Inner [items: [dynamic]int])
+(defstruct Outer [doc: Data, nested: Inner])
+(defn make-outer [] -> Outer
+  (Outer :doc {:ok true} :nested (Inner :items (make [dynamic]int))))
+(defn choose [flag: bool, other: Outer] -> [item: Outer, ok: bool]
+  (if flag (return (make-outer) true) (return other false)))
+(defn use [flag: bool, other: Outer] -> bool
+  (let [[item ok] (choose flag other)] ok))`,
+    }
+    for source in cases {
+        result, err, ok := kvist.compile_source_with_map(source)
+        testing.expect_value(t, ok, true)
+        if !ok { defer kvist.compile_error_delete(&err); testing.expect_value(t, err.message, ""); continue }
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        warned := false
+        for warning in result.warnings {
+            if strings.contains(warning.message, "ownership of result from choose differs") { warned = true }
+        }
+        testing.expect_value(t, warned, true)
+    }
+}
