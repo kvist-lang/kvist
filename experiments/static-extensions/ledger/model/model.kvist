@@ -1,0 +1,11 @@
+(package model)
+
+;; Amounts are integer minor units in a single currency. Dates are day
+;; numbers in the proleptic Gregorian calendar. Customer names borrow
+;; the parsed document, which must stay alive through the report.
+(defstruct Invoice [id: int, customer: string, due: int, amount: int])
+(defstruct Payment [id: int, invoice: int, paid: int, amount: int])
+
+;; Positive balance is outstanding, negative balance is a credit.
+;; Age is the signed number of days since the due date.
+(defstruct Row [invoice: Invoice, paid: int, balance: int, age: int])
