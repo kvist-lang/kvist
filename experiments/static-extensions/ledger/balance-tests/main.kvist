@@ -1,0 +1,99 @@
+(package tests)
+(import t "kvist:test")
+(import model "../model")
+(import b "../balance")
+
+(t.deftest empty-ledger
+  (let [[rows ignored problem line] (b.reconcile 10 ([]model.Invoice []) ([]model.Payment []))]
+    (defer (delete rows))
+    (t.is (= "" problem))
+    (t.is (= 0 line))
+    (t.is (= 0 ignored))
+    (t.is (= 0 (count rows)))))
+
+(t.deftest balances-at-cutoff
+  (let [invoices ([]model.Invoice [(model.Invoice 9 "Partial" 8 300)
+                                  (model.Invoice 1 "Unpaid" 12 200)
+                                  (model.Invoice 3 "Exact" 8 100)
+                                  (model.Invoice 7 "Credit" 10 50)])
+        payments ([]model.Payment [(model.Payment 1 9 10 110)
+                                  (model.Payment 2 1 11 200)
+                                  (model.Payment 3 7 6 75)
+                                  (model.Payment 4 3 10 100)
+                                  (model.Payment 5 9 7 90)])
+        [rows ignored problem line] (b.reconcile 10 invoices payments)]
+    (defer (delete rows))
+    (t.is (= "" problem))
+    (t.is (= 0 line))
+    (t.is (= 1 ignored))
+    (t.is (= 4 (count rows)))
+    (when (= 4 (count rows))
+      (t.is (= (model.Row invoices[2] 100 0 2) rows[0]))
+      (t.is (= (model.Row invoices[0] 200 100 2) rows[1]))
+      (t.is (= (model.Row invoices[3] 75 -25 0) rows[2]))
+      (t.is (= (model.Row invoices[1] 0 200 -2) rows[3])))))
+
+(defn rejected? [invoices: []model.Invoice, payments: []model.Payment, expected: int] -> bool
+  (let [[rows _ problem line] (b.reconcile 10 invoices payments)]
+    (defer (delete rows))
+    (and (!= "" problem) (= expected line) (= 0 (count rows)))))
+
+(t.deftest invalid-ids
+  (let [invoices ([]model.Invoice [(model.Invoice 4 "A" 8 50)
+                                  (model.Invoice 8 "B" 7 20)
+                                  (model.Invoice 4 "C" 6 30)])
+        payment (model.Payment 1 4 9 10)]
+    (t.is (rejected? invoices ([]model.Payment []) 3))
+    (t.is (rejected? invoices[:2] ([]model.Payment [payment (model.Payment 1 8 10 5)]) 2))
+    (t.is (rejected? invoices[:2] ([]model.Payment [(model.Payment 2 5 8 10)]) 1))
+    ;; A future payment is still part of the document being validated.
+    (t.is (rejected? invoices[:2] ([]model.Payment [payment (model.Payment 1 8 11 5)]) 2))
+    (t.is (rejected? invoices[:2] ([]model.Payment [payment (model.Payment 2 5 11 5)]) 2))))
+
+;; Rank by counting earlier due dates and lower IDs on the same date.
+;; Rescan the payments for each invoice, independently of the production index.
+(defn reference-rank [invoice: model.Invoice, invoices: []model.Invoice] -> int
+  (let [rank 0]
+    (for [other invoices]
+      (when (or (< other.due invoice.due)
+                (and (= other.due invoice.due) (< other.id invoice.id)))
+        (inc! rank)))
+    rank))
+
+(defn reference-row [as-of: int, invoice: model.Invoice, payments: []model.Payment] -> model.Row
+  (let [paid 0]
+    (for [p payments]
+      (when (and (= p.invoice invoice.id) (<= p.paid as-of))
+        (mut! paid += p.amount)))
+    (model.Row invoice paid (- invoice.amount paid) (- as-of invoice.due))))
+
+(t.deftest generated-ledgers
+  (let [invoices (zero [7]model.Invoice)
+        payments (zero [19]model.Payment)]
+    (for [_ seed invoices]
+      (for [_ i invoices]
+        (let [id (+ 1 (% (+ seed (* 3 i)) 7))]
+          (set! invoices[i] (model.Invoice id "Customer" (+ 8 (% id 3)) (* id 17)))))
+      (for [_ i payments]
+        (let [id (+ 1 (% (+ seed (* 5 i)) 7))
+              day (+ 7 (% (+ i seed) 6))]
+          (set! payments[i] (model.Payment (+ i 1) id day (+ 1 (* 3 i))))))
+      (for [as-of ([]int [6 7 9 12 13])]
+        (let [original-invoices invoices
+              original-payments payments
+              expected-ignored 0
+              [rows ignored problem line] (b.reconcile as-of invoices[:] payments[:])]
+          (defer (delete rows))
+          (t.is (= "" problem))
+          (t.is (= 0 line))
+          (t.is (= original-invoices invoices))
+          (t.is (= original-payments payments))
+          (for [p original-payments]
+            (when (> p.paid as-of) (inc! expected-ignored)))
+          (t.is (= expected-ignored ignored))
+          (t.is (= 7 (count rows)))
+          (when (= 7 (count rows))
+            (for [invoice original-invoices]
+              (let [rank (reference-rank invoice original-invoices[:])
+                    expected (reference-row as-of invoice original-payments[:])]
+                (t.is (= expected rows[rank]))))))))))
