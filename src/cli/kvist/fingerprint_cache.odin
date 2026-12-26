@@ -9,7 +9,7 @@ import "core:sync"
 import "core:time"
 import kvist "../../odin/kvist"
 
-DEPENDENCY_FINGERPRINT_VERSION :: 2
+DEPENDENCY_FINGERPRINT_VERSION :: 3
 
 running_compiler_fingerprint_mutex: sync.Mutex
 running_compiler_fingerprint_ready: bool
@@ -33,6 +33,7 @@ Dependency_Directory_Fingerprint :: struct {
 Dependency_Fingerprint_Manifest :: struct {
     version:     int,
     input:       string,
+    roots_hash:  u64,
     compiler:    Dependency_File_Fingerprint,
     files:       [dynamic]Dependency_File_Fingerprint,
     macro_files: [dynamic]kvist.Macro_File_Dependency,
@@ -195,11 +196,25 @@ append_fingerprint_hash :: proc(hash: u64, value: u64) -> u64 {
     return fnv1a_update(hash, transmute([]byte)text)
 }
 
+// A previously selected library can still exist with unchanged metadata
+// after KVIST_ROOT switches to another source tree.
+package_roots_hash :: proc(input: string) -> u64 {
+    roots := kvist.kvist_source_package_roots(input)
+    defer kvist.delete_string_slice(&roots)
+    hash: u64 = 14695981039346656037
+    for root in roots {
+        hash = fnv1a_update(hash, transmute([]byte)root)
+        hash = fnv1a_update(hash, []byte{0})
+    }
+    return hash
+}
+
 compile_key_from_manifest :: proc(manifest: Dependency_Fingerprint_Manifest) -> string {
     hash: u64 = 14695981039346656037
     hash = fnv1a_update(hash, transmute([]byte)string(COMPILE_CACHE_VERSION))
     hash = fnv1a_update(hash, transmute([]byte)manifest.input)
     hash = fnv1a_update(hash, []byte{0})
+    hash = append_fingerprint_hash(hash, manifest.roots_hash)
     hash = append_fingerprint_hash(hash, manifest.compiler.content_hash)
     hash = fnv1a_update(hash, []byte{254})
     for record in manifest.files {
@@ -260,6 +275,7 @@ dependency_fingerprint_manifest_valid :: proc(
 ) -> bool {
     if manifest.version != DEPENDENCY_FINGERPRINT_VERSION ||
        manifest.input != canonical_input ||
+       manifest.roots_hash != package_roots_hash(canonical_input) ||
        manifest.compiler.path != compiler.path ||
        manifest.compiler.content_hash != compiler.content_hash ||
        len(manifest.files) == 0 {
@@ -358,6 +374,7 @@ build_dependency_fingerprint_manifest :: proc(
 ) -> (manifest: Dependency_Fingerprint_Manifest, ok: bool) {
     manifest.version = DEPENDENCY_FINGERPRINT_VERSION
     manifest.input = strings.clone(canonical_input)
+    manifest.roots_hash = package_roots_hash(canonical_input)
     manifest.compiler = clone_dependency_file_fingerprint(compiler)
 
     discovery_start := timing_phase_start()

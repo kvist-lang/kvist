@@ -879,8 +879,8 @@ def test_implicit_core(compiler, work, app):
 """)
     run(compiler, "build", borrowed, "--out", work / "borrowed", failure="returns an owned result")
 
-    def total(expected, cache):
-        result = run(compiler, "run", main, "--ownership-audit", "--explain-cache")
+    def total(expected, cache, env=None):
+        result = run(compiler, "run", main, "--ownership-audit", "--explain-cache", env=env)
         assert result.stdout.strip() == str(expected), result.stdout
         assert f"cache: {cache}" in result.stderr, result.stderr
 
@@ -905,6 +905,16 @@ def test_implicit_core(compiler, work, app):
     original = library.read_text()
     edited = original.replace("(+ acc x)", "(+ (+ acc x) 1)")
     assert edited != original
+    # Keep both trees intact. File and directory metadata under the first
+    # root alone cannot tell us which library this invocation selected.
+    alternate = work / "alternate-library"
+    shutil.copytree(work / "library", alternate)
+    (alternate / "coll/coll.kvist").write_text(edited)
+    other_env = dict(os.environ, KVIST_ROOT=str(alternate))
+    total(167, "miss", other_env)
+    total(167, "hit", other_env)
+    total(165, "hit")
+
     try:
         library.write_text(edited)
         total(167, "miss")
