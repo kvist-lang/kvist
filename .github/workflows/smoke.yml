@@ -64,11 +64,15 @@ jobs:
           install_root=$(mktemp -d)
           trap 'rm -rf "$install_root"' EXIT
           ./scripts/install.sh "$install_root"
+          test -d "$install_root/coll"
+          test -d "$install_root/data/collections"
           test -d "$install_root/condition"
           test -d "$install_root/debug"
           test -d "$install_root/odin/kvist_condition"
           test -d "$install_root/odin/kvist_repl"
           test "$("$install_root/bin/kvist" root)" = "$install_root"
+          cp experiments/static-extensions/stdlib/implicit/main.kvist "$install_root/invoices.kvist"
+          (cd "$install_root" && test "$(bin/kvist run invoices.kvist)" = "165")
           "$install_root/bin/kvist" check examples/language/conditions.kvist
           "$install_root/bin/kvist" check examples/reload/reload_step_demo/main.kvist
           cp examples/coverage/packages/ownership-data-api-tests.kvist "$install_root/data-tests.kvist"

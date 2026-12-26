@@ -9,7 +9,11 @@ python3 experiments/static-extensions/bench_core_discovery.py --samples 9
 python3 experiments/static-extensions/bench_core_discovery.py --samples 3 --command build
 ```
 
-The script builds both CLIs with Odin's default build flags. Each pair runs
+Since P21, the script builds three CLIs. `legacy` disables core collections,
+`default` enables the core calls and `experimental` adds protocol declarations
+and explicit library imports. The historical tables below use the names
+from their respective revisions. The pre-P21 default corresponds to the
+current `legacy` configuration for collection discovery. Each pair runs
 two separate processes with one fresh Kvist cache. Both the output and
 fingerprint caches must miss, then hit. Compiler order alternates between
 pairs. The OS file cache stays warm. The numbers below are medians from
@@ -19,8 +23,8 @@ more reliable.
 
 ## Frontend check
 
-Each pair of columns shows default / experimental. Only the experimental
-compiler supports the unqualified eager calls. The explicit `arr` program
+Each pair of columns shows default / experimental. At that revision only the experimental
+compiler supported the unqualified eager calls. The explicit `arr` program
 does the same work using `arr.map` and `arr.reduce`.
 
 | Source | Files checked | Cold discovery | Cold total | Warm total |
