@@ -1,0 +1,199 @@
+#!/usr/bin/env python3
+"""Compare local Odin executables against one committed Kvist revision on POSIX."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+FOCUSED = (
+    "compile_hello_program", "compile_defstruct_program", "repl_unquote_odin_string",
+    "compile_repl_semantic_plan_uses_expanded_and_typed_forms",
+    "compile_soa_column_helpers", "compile_arr_sort_by_supports_captured_callbacks",
+    "emitter_import_cache_owns_odin_root", "cli_reload_command_discovers_sibling_reload_adapter",
+)
+EXAMPLES = {
+    "language/hello": "hello from kvist",
+    "collections/package-tour": "18",
+    "packages/soa": "1\n46",
+    "collections/orders-report": "922\n922\n922\n922",
+    "interop/core/core-encoding-formats": "65 3 8080 2",
+    "interop/core/core-text-encoding": "true 3 42 5 64",
+}
+SUITES = (
+    "core-collection", "arr-package", "ownership-transfer", "ownership-data-matrix",
+    "ownership-data-api", "ownership-data-edge", "ownership-overload",
+    "ownership-range", "transform-exit",
+)
+
+
+def environment(lane, compiler):
+    env = dict(os.environ)
+    for key in ("ODIN_ROOT", "KVIST_ROOT", "KVIST_NO_COMPILE_CACHE", "KVIST_LLVM_LIBRARY",
+                "LLVM_CONFIG", "KVIST_TEST_REQUIRE_ODIN_LLVM"):
+        env.pop(key, None)
+    # LLVM discovery inspects every Odin on PATH, even entries after the selected one.
+    search = [item for item in os.get_exec_path(env)
+              if item and not (Path(item) / "odin").is_file()]
+    wrapper = lane / "bin" / "odin"
+    wrapper.parent.mkdir()
+    wrapper.write_text(
+        '#!/bin/sh\nprintf "%s\\n" "$*" >> "$ODIN_TRACE"\n'
+        f'exec {shlex.quote(str(compiler))} "$@"\n'
+    )
+    wrapper.chmod(0o700)
+    env.update(PATH=os.pathsep.join([str(wrapper.parent), str(compiler.parent), *search]),
+               TMPDIR=str(lane) + "/", ODIN_TRACE=str(lane / "trace"),
+               KVIST_CACHE_DIR=str(lane / "cache"), KVIST_PBT_CACHE_DIR=str(lane / "pbt"))
+    return env
+
+
+def check_cache(run, base):
+    # The comparison keeps input, output and library paths stable even after
+    # switching compilers. A cache miss at the boundary is fine.
+    output = base / "generated"
+    statuses = []
+    previous = None
+    for disabled in (False, False, True):
+        output.mkdir()
+        try:
+            timing = base / "timing.json"
+            run("./kvist", "compile", "experiments/static-extensions/stdlib/implicit/main.kvist",
+                "--packages", "-o", output / "main.odin", "--map", output / "main.map",
+                "--timings-json", timing, KVIST_CACHE_DIR=str(base / "cross-cache"),
+                KVIST_NO_COMPILE_CACHE="1" if disabled else "")
+            statuses.append(json.loads(timing.read_text()).get("cache_status"))
+            if not (output / "main.odin").is_file() or not (output / "main.map").is_file():
+                raise ValueError("compile did not produce both source and map")
+            files = {p.relative_to(output): p.read_bytes() for p in output.rglob("*") if p.is_file()}
+            if previous is not None and files != previous:
+                raise ValueError("generated code or source maps changed with the cache disabled or warm")
+            previous = files
+        finally:
+            shutil.rmtree(output)
+    if statuses[0] not in ("hit", "miss") or statuses[1:] != ["hit", "disabled"]:
+        raise ValueError(f"unexpected cache statuses {statuses}")
+    print("  cache", *statuses, flush=True)
+
+
+def verify(source, lane, compiler, options):
+    env = environment(lane, compiler)
+
+    def run(*args, expected=None, stdin=None, **settings):
+        result = subprocess.run(args, cwd=source, env=dict(env, **settings), input=stdin,
+                                stdout=subprocess.PIPE, text=True, check=True)
+        output = result.stdout.rstrip("\n")
+        if expected is not None and output != expected:
+            raise ValueError(f"{args} printed {output!r}, expected {expected!r}")
+        return output
+
+    print(run("odin", "version"), run("odin", "root"), flush=True)
+    report = run("odin", "report")
+    if "Backend: LLVM" not in report:
+        raise ValueError(f"Odin did not report an LLVM backend\n{report}")
+    print("\n".join(line for line in report.splitlines() if line.lstrip().startswith(
+        ("Odin:", "OS:", "CPU:", "Backend:"))), flush=True)
+    flags = ["-o:speed"] if options.release else []
+    run("odin", "build", "src/cli/kvist", *flags, "-warnings-as-errors", "-out:./kvist")
+    if Path(run("./kvist", "root")).resolve() != source / "src/kvist":
+        raise ValueError("CLI selected the wrong Kvist package root")
+
+    trace = Path(env["ODIN_TRACE"])
+    trace.write_text("")
+    for name, expected in EXAMPLES.items():
+        run("./kvist", "run", f"examples/{name}.kvist", expected=expected)
+        if name == "language/hello" and not any(
+                line.startswith("build ") and "generated.odin" in line
+                for line in trace.read_text().splitlines()):
+            raise ValueError("Kvist did not build hello through the selected Odin")
+    print("  example results and Odin subprocess verified", flush=True)
+    requests = [
+        {"op": "eval", "source": "(defn foo [x: int] -> int (+ x 1))"},
+        {"op": "eval", "source": "(foo 10)"},
+        {"op": "eval", "source": "(defn foo [x: int] -> int (+ x 100))"},
+        {"op": "eval", "source": "(foo 10)"},
+        {"op": "close"},
+    ]
+    data = "".join(json.dumps(dict(r, id=str(i))) + "\n" for i, r in enumerate(requests))
+    response = run("./kvist", "repl", "examples/language/hello.kvist",
+                   "--protocol", "jsonl", stdin=data)
+    events = [json.loads(line) for line in response.splitlines()]
+    outputs = [e.get("text") for e in events if e.get("kind") == "output"]
+    if outputs != ["11\n", "110\n"] or any(e.get("success") is False for e in events):
+        raise ValueError(f"native REPL redefinition failed\n{response}")
+    print("  REPL redefinition verified", flush=True)
+    check_cache(run, source.parent)
+    tests = ["odin", "test", "tests", "-define:ODIN_TEST_THREADS=1"]
+    if not options.full:
+        tests.append("-define:ODIN_TEST_NAMES=" + ",".join("tests." + n for n in FOCUSED))
+    print("  compiler tests", "full" if options.full else len(FOCUSED), flush=True)
+    run(*tests)
+    print("  CLI tests", flush=True)
+    # Odin's default test binary for this package would overwrite ./kvist.
+    run("odin", "test", "src/cli/kvist", "-out:./cli-tests", "-define:ODIN_TEST_THREADS=1")
+    for suite in SUITES:
+        print(f"  tracked suite {suite}", flush=True)
+        run("./kvist", "test", f"examples/coverage/packages/{suite}-tests.kvist",
+            "--track-memory", "--ownership-audit")
+    if options.nrepl:
+        print("  nREPL adapter", flush=True)
+        print(run(sys.executable, "scripts/test_nrepl.py"), flush=True)
+    repl = ["odin", "test", "src/odin/kvist_repl", "-define:ODIN_TEST_THREADS=1",
+            "-warnings-as-errors"]
+    print("  REPL tests", flush=True)
+    run(*repl)
+    print("  checking mandatory LLVM discovery", flush=True)
+    run(*repl, KVIST_TEST_REQUIRE_ODIN_LLVM="1")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("odin", nargs="+", type=Path, help="explicit path to each trusted executable")
+    parser.add_argument("--revision", default="HEAD", help="committed Kvist revision to archive")
+    parser.add_argument("--full", action="store_true", help="run all compiler tests")
+    parser.add_argument("--release", action="store_true", help="build the CLI with -o:speed")
+    parser.add_argument("--nrepl", action="store_true", help="also exercise the nREPL adapter")
+    options = parser.parse_args()
+    if os.name != "posix":
+        parser.error("this harness requires a POSIX shell")
+    revision = subprocess.check_output(
+        ["git", "rev-parse", "--verify", "--end-of-options", options.revision + "^{commit}"],
+        cwd=ROOT, text=True).strip()
+    print(revision, platform.platform(), flush=True)
+    failures = []
+    with tempfile.TemporaryDirectory(prefix="kvist-odin-") as tmp:
+        base = Path(tmp).resolve()
+        source = base / "source"
+        archive = base / "source.tar"
+        subprocess.run(["git", "archive", "-o", archive, revision], cwd=ROOT, check=True)
+        for index, path in enumerate(options.odin, 1):
+            compiler = path.absolute()
+            print(f"[{index}] {compiler}", flush=True)
+            lane = base / str(index)
+            lane.mkdir()
+            source.mkdir()
+            try:
+                subprocess.run(["tar", "-xf", archive], cwd=source, check=True)
+                verify(source, lane, compiler, options)
+                print(f"[{index}] passed", flush=True)
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                if isinstance(error, subprocess.CalledProcessError) and error.stdout:
+                    print(error.stdout, file=sys.stderr)
+                print(f"[{index}] failed {error}", file=sys.stderr, flush=True)
+                failures.append(index)
+            finally:
+                shutil.rmtree(source)
+    if failures:
+        sys.exit(f"Failed configurations {failures}")
+
+
+if __name__ == "__main__":
+    main()

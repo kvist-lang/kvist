@@ -111,8 +111,11 @@ def verify(work, args):
         if compiler is None:
             compiler = work / mode
             enabled = str(mode == "experimental").lower()
+            flags = ["-define:KVIST_EXPERIMENTAL_EXTENSIONS=" + enabled]
+            if args.derive and mode == "experimental":
+                flags.append("-define:KVIST_EXPERIMENTAL_DERIVATION=true")
             run("odin", "build", ROOT / "src/cli/kvist", "-out:" + str(compiler),
-                "-define:KVIST_EXPERIMENTAL_EXTENSIONS=" + enabled, cwd=ROOT, env=env)
+                *flags, cwd=ROOT, env=env)
 
         def build(label, action, source, *flags, compare=None):
             p = run(compiler, action, source, "--ownership-audit", *flags, cwd=work, env=env)
@@ -174,6 +177,11 @@ def verify(work, args):
                 fixture = tests / "relations.kvist"
                 shutil.copyfile(HERE / fixture.name, fixture)
                 test("relations", fixture, 2, compare="managed-ownership")
+                if args.derive:
+                    shutil.copytree(ROOT / "experiments/derivation/codec", src / "codec")
+                    fixture = tests / "derive.kvist"
+                    shutil.copyfile(HERE / fixture.name, fixture)
+                    test("derivation", fixture, 2, compare="managed-ownership")
                 fixture = tests / "serialization.kvist"
                 shutil.copyfile(HERE / fixture.name, fixture)
                 original = test("serialization", fixture, 2, compare="managed-ownership")
@@ -188,7 +196,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repos", type=Path, required=True, help="Directory of local Git repositories")
     parser.add_argument("--app", action="append", choices=REVISIONS, help="Run one application only")
+    parser.add_argument("--derive", action="store_true", help="Also derive Vev encoders and labels")
     for mode in ("default", "experimental"):
         parser.add_argument("--" + mode, type=lambda p: Path(p).resolve())
+    args = parser.parse_args()
+    if args.derive and args.app and "vev" not in args.app:
+        parser.error("--derive requires Vev")
     with tempfile.TemporaryDirectory(prefix="kvist-applications-") as tmp:
-        verify(Path(tmp).resolve(), parser.parse_args())
+        verify(Path(tmp).resolve(), args)

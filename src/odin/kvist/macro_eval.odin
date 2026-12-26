@@ -115,6 +115,7 @@ parse_user_macro_decl :: proc(top: CST_Top_Form) -> (macro_decl: User_Macro, err
         append(&body, item)
     }
     return User_Macro{
+        package_qualified = form.items[1].source_text != "",
         name      = strings.clone(form.items[1].text),
         doc_lines = clone_string_slice(doc_lines[:]),
         params    = Macro_Param_Spec{
@@ -306,7 +307,7 @@ macro_eval_sequence :: proc(forms: []CST_Form, macros: []User_Macro, bindings: [
 }
 
 macro_eval_list_builder :: proc(kind: CST_Form_Kind, form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (Macro_Value, Compile_Error, bool) {
-    out := CST_Form{kind = kind, span = form.span}
+    out := CST_Form{kind = kind, span = macro_generated_span(form.span)}
     for arg in form.items[1:] {
         value, err_value, ok_value := macro_eval_expr(arg, macros, bindings)
         if !ok_value {
@@ -410,7 +411,7 @@ macro_is_symbol_call :: proc(form: CST_Form, name: string) -> bool {
     return form.kind == .List && len(form.items) > 0 && is_symbol(form.items[0], name)
 }
 
-macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding, depth: int = 0) -> (CST_Form, Compile_Error, bool) {
+macro_quasiquote_walk :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding, depth: int, names: ^Macro_Auto_Marks) -> (CST_Form, Compile_Error, bool) {
     if macro_is_symbol_call(form, "unquote") {
         if len(form.items) != 2 {
             return CST_Form{}, Compile_Error{message = "unquote expects one form", span = form.span}, false
@@ -424,7 +425,7 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
             macro_value_delete_backing(&value)
             return result, err_form, ok_form
         }
-        inner, err_inner, ok_inner := macro_quasiquote_form(form.items[1], macros, bindings, depth-1)
+        inner, err_inner, ok_inner := macro_quasiquote_walk(form.items[1], macros, bindings, depth-1, names)
         if !ok_inner {
             return CST_Form{}, err_inner, false
         }
@@ -441,7 +442,7 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
         if depth == 0 {
             return CST_Form{}, Compile_Error{message = "splice is only valid inside quasiquoted list, vector, or brace items", span = form.span}, false
         }
-        inner, err_inner, ok_inner := macro_quasiquote_form(form.items[1], macros, bindings, depth-1)
+        inner, err_inner, ok_inner := macro_quasiquote_walk(form.items[1], macros, bindings, depth-1, names)
         if !ok_inner {
             return CST_Form{}, err_inner, false
         }
@@ -457,7 +458,7 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
             if len(form.items) != 2 {
                 return CST_Form{}, Compile_Error{message = "quasiquote expects one form", span = form.span}, false
             }
-            inner, err_inner, ok_inner := macro_quasiquote_form(form.items[1], macros, bindings, depth+1)
+            inner, err_inner, ok_inner := macro_quasiquote_walk(form.items[1], macros, bindings, depth+1, names)
             if !ok_inner {
                 return CST_Form{}, err_inner, false
             }
@@ -468,6 +469,12 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
         }
 
         out := CST_Form{kind = form.kind, span = macro_generated_span(form.span)}
+        // Literal data is opaque to automatic names. Keep walking to
+        // preserve the usual unquote and splice behavior under quote.
+        child_names := names
+        when EXPERIMENTAL_HYGIENE {
+            if macro_is_symbol_call(form, "quote") { child_names = nil }
+        }
         reserve(&out.items, len(form.items))
         for item in form.items {
             if macro_is_symbol_call(item, "splice") && depth == 0 {
@@ -490,7 +497,7 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
                 macro_value_delete_backing(&value)
                 continue
             }
-            child, err_child, ok_child := macro_quasiquote_form(item, macros, bindings, depth)
+            child, err_child, ok_child := macro_quasiquote_walk(item, macros, bindings, depth, child_names)
             if !ok_child {
                 return CST_Form{}, err_child, false
             }
@@ -499,6 +506,13 @@ macro_quasiquote_form :: proc(form: CST_Form, macros: []User_Macro, bindings: []
         return out, Compile_Error{}, true
     case:
         out := clone_cst_form(form)
+        when EXPERIMENTAL_HYGIENE {
+            if depth == 0 && names != nil && form.kind == .Symbol {
+                if stem := macro_auto_stem(form.text); stem != "" {
+                    names^[raw_data(out.text)] = stem
+                }
+            }
+        }
         out.span = macro_generated_span(form.span)
         return out, Compile_Error{}, true
     }
@@ -802,6 +816,18 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
         }
         head := form.items[0]
         if head.kind == .Symbol {
+            when EXPERIMENTAL_DERIVATION {
+                if head.text == "build-call" && (EXPERIMENTAL_BUILD_CALL || active_derivation != nil) {
+                    when EXPERIMENTAL_BUILD_CALL {
+                        return macro_build_call(form, macros, bindings)
+                    } else {
+                        return {}, {message = "build-call requires -define:KVIST_EXPERIMENTAL_BUILD_CALL=true", span = macro_generated_span(form.span)}, false
+                    }
+                }
+                if head.text == "struct-fields" || head.text == "enum-variants" {
+                    return macro_declaration_members(form, macros, bindings)
+                }
+            }
             when EXPERIMENTAL_EXTENSIONS {
                 if head.text == "iterator-signature" {
                     return macro_iterator_signature(form, macros, bindings)

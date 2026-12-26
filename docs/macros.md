@@ -63,8 +63,9 @@ quasiquoted list, vector, or brace literal.
 
 The long forms `quote`, `quasiquote`, `unquote`, and `splice` remain valid.
 The reader syntax is the preferred spelling for macro code.
-Kvist backtick is simple quasiquote sugar; it does not auto-qualify symbols or
-create Clojure-style auto-gensyms.
+In the standard build, backtick preserves ordinary symbol names.
+The [hygiene experiment](macro-hygiene.md) gives marked locals such as
+`value#` a fresh name per evaluated template.
 
 ## Returning Forms
 
@@ -152,7 +153,6 @@ Sequence helpers for form collections:
 (not value)
 (and a b ...)
 (or a b ...)
-(parse-int text) ;; int or nil
 ```
 
 Small form-sequence transforms can be written as ordinary recursive macros when
@@ -186,7 +186,6 @@ Constructors and text helpers:
 (source :db/add)    ;; ":db/add"
 (str "prefix-" (name sym))
 (gensym "tmp")
-(subst template names values)
 ```
 
 Use `source` when the original token spelling is data, such as EDN-style
@@ -194,11 +193,13 @@ keywords in DSLs. `name` and `text` normalize symbols and keywords. When a
 macro receives a source form whose package-qualified symbol was rewritten for
 emission, `name` reports the original member name rather than the generated
 implementation symbol, so package DSLs do not need generated-name checks.
-`parse-int` returns an integer on success and `nil` on failure, so `0`
-remains a valid truthy parsed result in macro conditionals.
 
-Use `subst` for template-style source replacement. `names` and `values`
-are source-form lists of the same length.
+`nth` and `slice` accept an integer computed by a macro or a literal
+passed as syntax. For example, `(defmacro pick [xs i] (nth xs i))`
+makes `(pick [10 20 30] 1)` expand to `20`. Fractional and out-of-range
+integer literals are rejected as indices. A valid integer outside the
+sequence returns `nil` from `nth`. For template substitution see the
+private `subst-form` helper in [kvist:test](../src/kvist/test/test.kvist).
 
 Use `keyword` when a macro needs to emit a keyword literal back into
 ordinary Kvist code:
@@ -221,6 +222,67 @@ Use `error` for macro validation failures:
 ```
 
 Errors raised while expanding macros include the macro expansion context.
+
+## Deriving a function
+
+Build with `-define:KVIST_EXPERIMENTAL_DERIVATION=true` to try this
+syntax. A derivation is a top-level request for one named function.
+The name is visible to imports, editor navigation and REPL replacement
+before the generator runs.
+
+```clojure
+(import codec "../codec")
+(defstruct User [id: i64, name: string])
+(derive codec.to-data User user-to-data)
+```
+
+The [library](../experiments/derivation/codec/codec.kvist) defines
+`to-data` as an ordinary macro with parameters `[T fn-name]`. It chooses
+the supported field types and the keys. This request expands to the
+equivalent of the following function.
+
+```clojure
+(defn user-to-data [row: User] -> Data
+  {:id row.id :name row.name})
+```
+
+Ordinary macros run first. Their output and the other visible
+declarations form a read-only snapshot. A request can precede its
+target in a file. The generator receives the target symbol, destination
+symbol and any additional arguments as syntax. It must return one
+`defn` with that destination. It may return another `derive` for the
+same type and destination. Cycles report the chain of generators.
+
+Two helpers inspect only the requested type during generation.
+
+- `(struct-fields T)` returns a sequence of syntax vectors in declaration
+  order. For `User` these are `[id i64]` and `[name string]`. Use
+  `first` for the field name and `rest` for the type. A function type
+  can occupy several forms. Defaults and `:using` modifiers are omitted.
+- `(enum-variants T)` returns the variant symbols in declaration order,
+  including the source spellings of explicitly numbered entries.
+  `{:OK 200 :Not-Found 404}` yields `OK` and `Not-Found`.
+
+The syntax retains field and type spans. Template-generated code and
+generator errors point to the request. The emitted function goes through
+ordinary parsing and ownership analysis. Existing runtime expressions
+such as `(struct-fields 'User)` keep their separate lowering rules.
+A REPL session retains the request and regenerates the function against
+the latest type declaration. This applies to requests in the context
+file and at the prompt.
+
+Try the [verification script](../experiments/derivation/verify.py) or
+inspect a request in the example application.
+
+```sh
+odin build src/cli/kvist -define:KVIST_EXPERIMENTAL_DERIVATION=true -out:/tmp/kvist-derive
+export KVIST_ROOT="$PWD/src/kvist"
+/tmp/kvist-derive macroexpand experiments/derivation/app/main.kvist '(derive codec.to-data m.User convert)'
+```
+
+An [additional experiment](../experiments/buildtime/README.md#sharing-a-field-name-function)
+lets the generator evaluate a small typed string function also used
+by runtime code. The standard build enables neither experiment.
 
 ## Compile-Time Files
 
@@ -255,7 +317,7 @@ for these evaluations. Resident-only execution cannot refresh these inputs.
 
 ## Hygiene
 
-Kvist macros are explicit source rewriting, not a hygienic macro system. Use
+The standard compiler expands macros by explicit source rewriting. Use
 `gensym` for generated locals that must not collide with user code:
 
 ```clojure

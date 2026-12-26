@@ -1,0 +1,17 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import fields "../library")
+
+(defstruct User [user-id: i64, name: string, active?: bool])
+(derive fields.encoder User encode)
+
+(t.deftest generated-wire-keys
+  (let [encoded (encode (User 7 "Åse" true))]
+    (t.is (data.equal? encoded '{:id 7 :name "Åse" :is-active true}))
+    (t.is (data.equal? (data.keys encoded) '[:id :name :is-active]))))
+
+(t.deftest runtime-wire-keys
+  (t.is (= "id" (fields.wire-key "user-id")))
+  (t.is (= "name" (fields.wire-key "name")))
+  (t.is (= "is-active" (fields.wire-key "active?"))))

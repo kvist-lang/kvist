@@ -50,27 +50,21 @@ shared_emitter_index_caches_survive_map_growth :: proc(t: ^testing.T) {
     defer strings.builder_destroy(&child.builder)
     grandchild := kvist.proc_literal_emitter(&child, {})
     defer strings.builder_destroy(&grandchild.builder)
-    // These maps grow lazily. Sharing only copied map headers would leave the
+    // This map grows lazily. Sharing only copied map headers would leave the
     // parent with stale length/capacity or a freed backing allocation.
     for i in 0..<512 {
         name := fmt.tprintf("missing_%d", i)
-        testing.expect_value(t, kvist.kvist_package_imported(&grandchild, name), false)
-        _ = kvist.emitter_import_cache_key(&child, name, "core:fmt", "fmt", name)
+        _ = kvist.emitter_import_cache_key(&grandchild, name, "core:fmt", "fmt", name)
     }
-    testing.expect_value(t, len(parent.kvist_package_presence), 512)
     testing.expect_value(t, len(parent.odin_import_cache_keys), 512)
     for i in 0..<512 {
         name := fmt.tprintf("missing_%d", i)
-        present, found := parent.kvist_package_presence[name]
-        testing.expect_value(t, found, true)
-        testing.expect_value(t, present, false)
-        cached, cache_found := grandchild.odin_import_cache_keys[name]
+        cached, cache_found := child.odin_import_cache_keys[name]
         testing.expect_value(t, cache_found, true)
         testing.expect_value(t, cached, kvist.emitter_import_cache_key(&parent, name, "core:fmt", "fmt", name))
     }
     separate := kvist.Emitter{}
     kvist.ensure_emitter_indexes(&separate)
-    testing.expect_value(t, len(separate.kvist_package_presence), 0)
     testing.expect_value(t, len(separate.odin_import_cache_keys), 0)
 }
 

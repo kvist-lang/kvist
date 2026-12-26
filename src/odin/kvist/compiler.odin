@@ -186,7 +186,9 @@ load_path_expanded_forms :: proc(
     }
     prefix: ^Root_Imports
     if imports.path != "" && (imports.reused || len(imports.loaded.decls) > 0) { prefix = &imports }
-    expanded_forms, expanded_macros, err_expand, ok_expand := macroexpand_top_forms(combined[:], true, path, prefix, &generated)
+    expanded_forms, expanded_macros, err_expand, ok_expand := macroexpand_top_forms(
+        combined[:], true, path, prefix, &generated, retain_derivations = declarations_only,
+    )
     if profile != nil {
         profile.macro_expansion_ns += profile_elapsed_ns(macro_start) - imports.publish_ns
     }
@@ -543,10 +545,10 @@ compile_source :: proc(source: string) -> (output: string, err: Compile_Error, o
 // The in-memory compiler and eval entry points share the same expansion
 // and collection discovery as file compilation.
 expand_root_source :: proc(
-    forms: []CST_Top_Form, eval: ^CST_Form = nil, required: map[string]bool = nil,
+    forms: []CST_Top_Form, eval: ^CST_Form = nil, required: map[string]bool = nil, anchor_path := ".",
 ) -> (normalized: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, loaded: Loaded_Forms, err: Compile_Error, ok: bool) {
     generated := Generated_Collections{missing = required}
-    loaded, err, ok = load_root_source_forms(forms, &generated, eval)
+    loaded, err, ok = load_root_source_forms(forms, &generated, eval, anchor_path)
     if !ok { return }
     if !loaded.has_package {
         loaded.has_package = true
@@ -561,11 +563,11 @@ expand_root_source :: proc(
         append(&combined, form)
     }
     expanded: [dynamic]CST_Top_Form
-    expanded, macros, err, ok = macroexpand_top_forms(combined[:], true, generated = &generated)
+    expanded, macros, err, ok = macroexpand_top_forms(combined[:], true, anchor_path, generated = &generated)
     if !ok { return }
     when CORE_COLLECTIONS {
         if required == nil && len(generated.missing) > 0 {
-            return expand_root_source(forms, eval, generated.missing)
+            return expand_root_source(forms, eval, generated.missing, anchor_path)
         }
     }
     err, ok = validate_surface_package_slash_access(expanded[:], loaded.source_aliases[:])
@@ -655,6 +657,7 @@ eval_form_head :: proc(form: CST_Form) -> string {
 }
 
 eval_head_is_decl :: proc(head: string) -> bool {
+    if EXPERIMENTAL_DERIVATION && head == "derive" { return true }
     if EXPERIMENTAL_EXTENSIONS && is_extension_registration(head) { return true }
     switch head {
     case "package", "import", "foreign-import", "def", "def-", "defvar", "defvar-", "defstruct", "defstruct-", "defenum", "defenum-", "defunion", "defunion-", "odin", "@exports", "defn", "defn-", "defmacro", "defmacro-", "deftransform", "deftransform-", "defiter", "defiter-":
@@ -1326,6 +1329,16 @@ compile_eval_path_with_map :: proc(
     }
 
     if repl_generation {
+        when EXPERIMENTAL_DERIVATION {
+            // Retain the request as a template. Rebuild it against the most
+            // recent type layout instead of keeping an old native proc slot.
+            previous := macro_eval_set_anchor(path)
+            defer macro_eval_restore_anchor(previous)
+            if err, ok := expand_derivation_requests(expanded_forms[:], macros[:], aliases = aliases, interactive = true); !ok {
+                context.allocator = old_allocator
+                return result, clone_compile_error(err, result_allocator), false
+            }
+        }
         rewrite_repl_stream_output_form(&expanded_eval_form)
         for i := context_form_count; i < len(expanded_forms); i += 1 {
             rewrite_repl_stream_output_form(&expanded_forms[i].form)

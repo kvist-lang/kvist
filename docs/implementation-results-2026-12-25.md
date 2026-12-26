@@ -664,6 +664,85 @@ operation. Sorting and counting use indexed writes to pre-sized buffers.
 The [qualified operation](packages.md) now lets code in the same package
 choose native storage explicitly with `(core.append (addr out) x)`.
 
+## Derivation and build-time helpers
+
+26 December 2026. Three opt-in experiments explore how much a library
+can express using normal Kvist declarations. The default compiler still
+uses its existing macro and runtime rules.
+
+```clojure
+(derive codec.to-data vev.Query-Stats stats-to-data)
+(derive codec.enum-label vev.Value-Kind kind-label)
+```
+
+The [Vev fixture](../experiments/static-extensions/applications/derive.kvist)
+uses the same [library](../experiments/derivation/codec/codec.kvist) as the
+small model. Its two tests check the order of all 13 statistics keys,
+three nonzero values and three enum labels. All Vev declarations come
+from the unchanged upstream snapshot. The generator chooses supported
+types and the representation of each field. Kvist supplies the ordered
+syntax of the requested declaration. The explicit destination gives the
+editor, package resolver and REPL a binding before expansion.
+
+The [derivation verifier](../experiments/derivation/verify.py) compares
+generated and handwritten Odin procedure bodies after normalizing
+temporary names. It checks that a cloned string and a retained Data
+child survive the source scope. Changing a struct or enum in an imported
+package refreshes generated code, even after a same-size edit with a
+restored modification time. The CLI now checks file change time on
+macOS and Linux and verifies content when that timestamp is unavailable
+or has whole-second precision.
+
+A REPL definition of a struct with one more field immediately changes
+the generated encoder. This works for a request at the prompt or in
+the context file. An ordinary procedure invalidated by a layout change
+still needs to be resubmitted. Generator errors point at the request.
+A useful next diagnostic would also show the field in the model file.
+
+The [field-name trial](../experiments/buildtime/README.md#sharing-a-field-name-function)
+calls the same ordinary typed Kvist function at runtime and from a
+generator. Changing its mapping from `id` to `pk` changes both results.
+The generator consumes the string during expansion. Only a bounded
+subset of typed expressions runs in the compiler. Both branches must
+qualify. The [integer comparison](../experiments/buildtime/README.md)
+uses a separate native worker on a fixed trusted input. The compiler
+never starts that worker.
+
+[Marked template locals](macro-hygiene.md) such as `value#` receive a
+fresh name after interpolation, including when a later splice already
+uses the candidate name. The ordinary rules for unmarked symbols still
+apply. The [Odin comparison](odin-compatibility.md) records the separate
+toolchain and REPL checks.
+
+### A package resolution regression found in Vev
+
+A main package imported `kvist:data` as `data`. A library imported it
+as `kdata` and used both `(data.vector? item)` and
+`(kdata.equal? item item)`. Previously the first import could suppress
+implicit Data calls in the library. Odin then reported
+`Undeclared name: data` for `data.vector_p(item)`. The emitter and type
+inference now share one lookup for remaining implicit calls after the
+compiler resolves qualified source imports. The
+[regression tests](../tests/compiler_packages_test.odin) cover both import
+orders and an explicit Odin package alias named `data`.
+
+### Integrated checks
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, the full compiler
+suite passed 1,175 tests in each of two builds. One used defaults. The
+other enabled derivation, automatic local names, build calls and static
+extensions together. Some tests check the default behavior or return
+early when their experiment is off. The combined CLI passed 31 tests
+and the REPL passed 18 with mandatory LLVM integration.
+
+The [Ro quick check](../experiments/static-extensions/ro/README.md)
+produced identical single-file Odin and diagnostics for the unmodified
+native client in both builds. Each ran 15 upstream tests and two tracked
+selection tests. The temporary `keep` and `find` rewrite passed the same
+17 checks. The [Kimen and Vev verifier](../experiments/static-extensions/applications/README.md)
+compares normal application behavior, including persisted SQLite results.
+The upstream applications still have conservative ownership warnings.
+
 ## Core collections by default
 
 26 December 2026. P21 makes the [core collection operations](packages.md#core-collections)

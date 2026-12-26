@@ -219,7 +219,6 @@ Emitter_Indexes :: struct {
     union_indices: map[string]int,
     decl_indices: map[string]int,
     kvist_import_packages: map[string]string,
-    kvist_package_presence: map[string]bool,
     odin_import_aliases: map[string]bool,
     odin_import_paths: map[string]string,
     odin_import_cache_keys: map[string]string,
@@ -295,7 +294,6 @@ ensure_emitter_indexes :: proc(e: ^Emitter) {
     e.union_indices = make(map[string]int, context.temp_allocator)
     e.decl_indices = make(map[string]int, context.temp_allocator)
     e.kvist_import_packages = make(map[string]string, context.temp_allocator)
-    e.kvist_package_presence = make(map[string]bool, context.temp_allocator)
     e.odin_import_aliases = make(map[string]bool, context.temp_allocator)
     e.odin_import_paths = make(map[string]string, context.temp_allocator)
     e.odin_import_cache_keys = make(map[string]string, context.temp_allocator)
@@ -498,63 +496,18 @@ kvist_import_alias_for_decl :: proc(decl: IR_Decl) -> (alias, pkg: string, ok: b
     return import_default_alias(unquote_string(decl.import_decl.path)), pkg, true
 }
 
-kvist_package_imported :: proc(e: ^Emitter, pkg: string) -> bool {
+// Qualified Kvist source imports have already been rewritten to their
+// resolved names. A data__ declaration elsewhere in the graph says nothing
+// about a remaining data.* operation here. Preserve actual import bindings.
+implicit_data_member :: proc(e: ^Emitter, head: string) -> (string, bool) {
+    if !strings.has_prefix(head, "data.") && !strings.has_prefix(head, "data/") {
+        return "", false
+    }
     ensure_emitter_indexes(e)
-    if imported, checked := e.kvist_package_presence[pkg]; checked {
-        return imported
+    if _, found := e.kvist_import_packages["data"]; found || e.odin_import_aliases["data"] {
+        return "", false
     }
-    prefix := fmt.tprintf("%s__", pkg)
-    for decl in e.decls {
-        _, import_pkg, ok_import := kvist_import_alias_for_decl(decl)
-        if ok_import && import_pkg == pkg {
-            e.kvist_package_presence[pkg] = true
-            return true
-        }
-        #partial switch decl.kind {
-        case .Const:
-            if strings.has_prefix(decl.const_decl.name, prefix) {
-                e.kvist_package_presence[pkg] = true
-                return true
-            }
-        case .Var:
-            if strings.has_prefix(decl.var_decl.name, prefix) {
-                e.kvist_package_presence[pkg] = true
-                return true
-            }
-        case .Struct:
-            if strings.has_prefix(decl.struct_decl.name, prefix) {
-                e.kvist_package_presence[pkg] = true
-                return true
-            }
-        case .Enum:
-            if strings.has_prefix(decl.enum_decl.name, prefix) {
-                e.kvist_package_presence[pkg] = true
-                return true
-            }
-        case .Union:
-            if strings.has_prefix(decl.union_decl.name, prefix) {
-                e.kvist_package_presence[pkg] = true
-                return true
-            }
-        case .Proc:
-            if strings.has_prefix(decl.proc_decl.name, prefix) {
-                e.kvist_package_presence[pkg] = true
-                return true
-            }
-        case .Transform:
-            if strings.has_prefix(decl.transform_decl.name, prefix) {
-                e.kvist_package_presence[pkg] = true
-                return true
-            }
-        case .Source:
-            if strings.has_prefix(decl.source_decl.name, prefix) {
-                e.kvist_package_presence[pkg] = true
-                return true
-            }
-        }
-    }
-    e.kvist_package_presence[pkg] = false
-    return false
+    return head[len("data."):], true
 }
 
 resolve_kvist_head :: proc(e: ^Emitter, head: string) -> (canonical: string, matched_builtin: bool, err: Compile_Error, ok: bool) {

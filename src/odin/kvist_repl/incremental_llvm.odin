@@ -1213,6 +1213,7 @@ worker_incremental_invoke_scalar :: proc "c" (
         return .Failed
     }
     result^ = {}
+    worker_bind_direct_results(worker)
     invoked := invoke_slot.address(args, int(arg_count), result)
     if !invoked || !worker_plan_scalar_result_valid(result^, invoke_slot) {
         worker_release_owned_scalar_value(worker, result^)

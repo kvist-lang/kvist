@@ -1,0 +1,48 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import strings "core:strings")
+(import codec "../codec")
+
+(defstruct User
+  "The field names in Data should match the source spelling."
+  [user-id: i64, name: string, active?: bool :default true, roles: Data])
+
+(derive codec.to-data User user-to-data)
+(derive codec.to-data codec.User internal-to-data)
+
+(defn handwritten [row: User] -> Data
+  {:user-id row.user-id :name row.name :active? row.active? :roles row.roles})
+
+(t.deftest caller-and-library-have-distinct-types
+  (let [row (User 7 "Ada" true '[:editor])
+        result (user-to-data row)]
+    (t.is (data.equal? result (handwritten row)))
+    (t.is (data.equal? (data.keys result) '[:user-id :name :active? :roles]))
+    (t.is (data.equal? (internal-to-data (codec.User 17)) '{:internal-code 17}))))
+
+(defn escaped [] -> Data
+  (let [name (strings.clone "Åse") :defer
+        roles: Data [name :editor]
+        row (User 9 name false roles)]
+    (user-to-data row)))
+
+(t.deftest generated-map-outlives-its-input
+  (t.is (data.equal? (escaped)
+                     '{:user-id 9 :name "Åse" :active? false :roles ["Åse" :editor]})))
+
+(defmacro declare-row [T]
+  `(defstruct ~T [title: string]))
+
+(declare-row Story)
+(derive codec.to-data Story story-to-data)
+
+(t.deftest macro-generated-declaration
+  (t.is (data.equal? (story-to-data (Story "Notes")) '{:title "Notes"})))
+
+(defenum Status {:OK 200 :Not-Found 404})
+(derive codec.enum-label Status status-label)
+
+(t.deftest explicit-enum-labels
+  (t.is (= (status-label .OK) "OK"))
+  (t.is (= (status-label .Not-Found) "Not-Found")))

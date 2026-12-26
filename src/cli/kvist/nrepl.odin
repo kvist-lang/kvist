@@ -381,6 +381,18 @@ nrepl_response_session :: proc(
     }
 }
 
+// A client may issue the next request as soon as it receives "done".
+// Publish this transition before writing the terminal frame. The reader
+// must still join the handler before accessing or freeing its state.
+nrepl_send_terminal :: proc(
+    socket: net.TCP_Socket,
+    request: ^Nrepl_Request,
+    response: string,
+) -> bool {
+    sync.atomic_store(&request.sending_done, true)
+    return nrepl_send(socket, response)
+}
+
 nrepl_send_status :: proc(
     socket: net.TCP_Socket,
     request: ^Nrepl_Request,
@@ -394,7 +406,7 @@ nrepl_send_status :: proc(
     nrepl_bencode_write_string(&builder, "status")
     nrepl_bencode_write_string_list(&builder, statuses)
     nrepl_response_end(&builder)
-    return nrepl_send(socket, strings.to_string(builder))
+    return nrepl_send_terminal(socket, request, strings.to_string(builder))
 }
 
 nrepl_send_error :: proc(
@@ -438,7 +450,7 @@ nrepl_send_eval_error :: proc(
         {"eval-error", "done"},
     )
     nrepl_response_end(&builder)
-    return nrepl_send(socket, strings.to_string(builder))
+    return nrepl_send_terminal(socket, request, strings.to_string(builder))
 }
 
 nrepl_send_stream :: proc(
@@ -1279,6 +1291,13 @@ nrepl_active_request_run :: proc(data: rawptr) {
     )
 }
 
+nrepl_active_request_finished :: proc(
+    active: ^Nrepl_Active_Request,
+    handler: ^thread.Thread,
+) -> bool {
+    return sync.atomic_load(&active.request.sending_done) || thread.is_done(handler)
+}
+
 nrepl_active_request_finish :: proc(
     server: ^Nrepl_Server,
     active: ^Nrepl_Active_Request,
@@ -1349,7 +1368,7 @@ nrepl_serve_connection :: proc(
     active_thread: ^thread.Thread
     defer {
         if active_thread != nil {
-            if !thread.is_done(active_thread) {
+            if !nrepl_active_request_finished(&active, active_thread) {
                 restart_message, _ := nrepl_active_request_interrupt(
                     server,
                     &active,
@@ -1384,7 +1403,7 @@ nrepl_serve_connection :: proc(
                 nrepl_request_delete(&request)
                 return
             }
-            if active_thread != nil && thread.is_done(active_thread) {
+            if active_thread != nil && nrepl_active_request_finished(&active, active_thread) {
                 if !nrepl_active_request_finish(
                     server,
                     &active,

@@ -83,14 +83,14 @@ macro_emit_body_form :: proc(e: ^Macro_Expander, item: CST_Form, macros: []User_
     return macro_emit_expanded_form(e, "    ", item, macros, suffix)
 }
 
-write_macro_form :: proc(builder: ^strings.Builder, form: CST_Form) {
+write_macro_form :: proc(builder: ^strings.Builder, form: CST_Form, source_names := false) {
     #partial switch form.kind {
     case .List:
         if len(form.items) == 3 &&
            form.items[0].kind == .Symbol &&
            form.items[0].text == "__kvist_field" &&
            form.items[2].kind == .Symbol {
-            write_macro_form(builder, form.items[1])
+            write_macro_form(builder, form.items[1], source_names)
             strings.write_byte(builder, '.')
             strings.write_string(builder, form.items[2].text)
             return
@@ -99,7 +99,7 @@ write_macro_form :: proc(builder: ^strings.Builder, form: CST_Form) {
            form.items[0].kind == .Symbol &&
            len(form.items[0].text) > 1 &&
            form.items[0].text[0] == '.' {
-            write_macro_form(builder, form.items[1])
+            write_macro_form(builder, form.items[1], source_names)
             strings.write_string(builder, form.items[0].text)
             return
         }
@@ -108,7 +108,7 @@ write_macro_form :: proc(builder: ^strings.Builder, form: CST_Form) {
             if idx > 0 {
                 strings.write_byte(builder, ' ')
             }
-            write_macro_form(builder, item)
+            write_macro_form(builder, item, source_names)
         }
         strings.write_byte(builder, ')')
     case .Vector:
@@ -117,7 +117,7 @@ write_macro_form :: proc(builder: ^strings.Builder, form: CST_Form) {
             if idx > 0 {
                 strings.write_byte(builder, ' ')
             }
-            write_macro_form(builder, item)
+            write_macro_form(builder, item, source_names)
         }
         strings.write_byte(builder, ']')
     case .Brace:
@@ -126,11 +126,12 @@ write_macro_form :: proc(builder: ^strings.Builder, form: CST_Form) {
             if idx > 0 {
                 strings.write_byte(builder, ' ')
             }
-            write_macro_form(builder, item)
+            write_macro_form(builder, item, source_names)
         }
         strings.write_byte(builder, '}')
     case .Symbol, .Keyword, .String, .Regex, .Number, .Bool, .Nil:
-        strings.write_string(builder, form.text)
+        text := macro_source_symbol_text(form) if source_names && form.kind == .Symbol else form.text
+        strings.write_string(builder, text)
     }
 }
 
@@ -193,7 +194,7 @@ macroexpand_cst_form_with_macros :: proc(form: CST_Form, macros: []User_Macro, h
     #partial switch form.kind {
     case .List:
         if len(form.items) > 0 && form.items[0].kind == .Symbol {
-            if form.items[0].text == "quote" {
+            if form.items[0].text == "quote" || derivation_request(form) {
                 return clone_cst_form(form), Compile_Error{}, true
             }
             switch form.items[0].text {
@@ -546,10 +547,10 @@ write_macro_form_expanded :: proc(builder: ^strings.Builder, form: CST_Form, mac
     return Compile_Error{}, true
 }
 
-macro_form_text :: proc(form: CST_Form) -> string {
+macro_form_text :: proc(form: CST_Form, source_names := false) -> string {
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
-    write_macro_form(&builder, form)
+    write_macro_form(&builder, form, source_names)
     return strings.clone(strings.to_string(builder))
 }
 
@@ -767,7 +768,7 @@ macroexpand_builtin_runtime_form :: proc(form: CST_Form) -> (expanded: CST_Form,
     }
 }
 
-macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool = false, anchor_path: string = ".", prefix: ^Root_Imports = nil, generated: ^Generated_Collections = nil) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
+macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool = false, anchor_path: string = ".", prefix: ^Root_Imports = nil, generated: ^Generated_Collections = nil, retain_derivations := false) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
     previous_anchor := macro_eval_set_anchor(anchor_path)
     defer macro_eval_restore_anchor(previous_anchor)
 
@@ -900,6 +901,11 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
         }
         if recording != nil { recording.after = program_gensym_counter^ }
     }
+    if EXPERIMENTAL_DERIVATION && !retain_derivations {
+        if err, ok := expand_derivation_requests(expanded[:], macros[:], generated); !ok {
+            return expanded, macros, err, false
+        }
+    }
     return expanded, macros, Compile_Error{}, true
 }
 
@@ -957,13 +963,39 @@ macroexpand_eval_source_with_map :: proc(source, eval_source: string, anchor_pat
     if !ok_forms {
         return result, clone_compile_error(err_forms, result_allocator), false
     }
-    _, macros, err_expand, ok_expand := macroexpand_top_forms(forms[:], true, anchor_path)
-    if !ok_expand {
-        return result, clone_compile_error(err_expand, result_allocator), false
-    }
     eval_form, err_eval, ok_eval := read_single_eval_form(eval_source)
     if !ok_eval {
         return result, clone_compile_error(err_eval, result_allocator), false
+    }
+    macros: [dynamic]User_Macro
+    needs_declarations := derivation_request(eval_form)
+    when EXPERIMENTAL_DERIVATION {
+        for top in forms {
+            if derivation_request(top.form) { needs_declarations = true; break }
+        }
+    }
+    if needs_declarations {
+        // Resolve relative imports in the supplied buffer, including
+        // retained REPL definitions. Never reread an older entry file.
+        if derivation_request(eval_form) {
+            append(&forms, CST_Top_Form{form = eval_form, source = eval_source})
+        }
+        expanded, resolved, _, failure, valid := expand_root_source(forms[:], anchor_path = anchor_path)
+        if !valid { return result, clone_compile_error(failure, result_allocator), false }
+        if derivation_request(eval_form) {
+            text := macro_form_text(expanded[len(expanded)-1].form, source_names = true)
+            result.output = strings.clone(fmt.tprintf("%s\n", text), result_allocator)
+            context.allocator = result_allocator
+            append(&result.source_map, Source_Map_Entry{
+                generated_start_line = 1, generated_end_line = macro_output_line_count(text), source_span = eval_form.span,
+            })
+            return result, {}, true
+        }
+        macros = resolved
+    } else {
+        _, local, failure, valid := macroexpand_top_forms(forms[:], true, anchor_path)
+        if !valid { return result, clone_compile_error(failure, result_allocator), false }
+        macros = local
     }
     previous_anchor := macro_eval_set_anchor(anchor_path)
     temp_result, err_macro, ok_macro := macroexpand_form_with_macros(eval_form, macros[:])

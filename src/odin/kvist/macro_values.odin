@@ -29,6 +29,7 @@ clone_bool_slice :: proc(values: []bool) -> [dynamic]bool {
 }
 
 User_Macro :: struct {
+    package_qualified: bool,
     name:      string,
     doc_lines: [dynamic]string,
     params:    Macro_Param_Spec,
@@ -60,6 +61,7 @@ delete_user_macro_slice :: proc(macros: ^[dynamic]User_Macro) {
 
 clone_user_macro :: proc(macro_decl: User_Macro) -> User_Macro {
     return User_Macro{
+        package_qualified = macro_decl.package_qualified,
         name = strings.clone(macro_decl.name),
         doc_lines = clone_string_slice(macro_decl.doc_lines[:]),
         params = Macro_Param_Spec{
@@ -471,7 +473,10 @@ macro_value_to_forms :: proc(value: Macro_Value, span: Span) -> ([]CST_Form, Com
 // A temporary macro result can give its storage directly to the expansion.
 // Borrowed syntax still needs an independent copy. The caller releases the
 // remaining backing (for example a converted string) after taking the form.
-macro_take_form :: proc(value: ^Macro_Value, span: Span) -> (CST_Form, Compile_Error, bool) {
+macro_take_form :: proc(value: ^Macro_Value, fallback: Span) -> (CST_Form, Compile_Error, bool) {
+    // Scalar conversions synthesize syntax. Existing forms keep their
+    // original locations when unquoted or spliced.
+    span := macro_generated_span(fallback)
     switch value.kind {
     case .Form:
         if value.owns_form {

@@ -116,7 +116,10 @@ rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Al
             raw_member := map_source_name(member)
             defer delete(raw_member)
             is_raw_export := contains_text(alias_map.raw_exports[:], raw_member)
-            if len(alias_map.exports) > 0 && !contains_text(alias_map.exports[:], member) && !is_raw_export {
+            // A resolved source package may contain only private
+            // declarations. An empty export list grants no access.
+            if (alias_map.raw_prefix != "" || len(alias_map.exports) > 0) &&
+               !contains_text(alias_map.exports[:], member) && !is_raw_export {
                 return "", Compile_Error{message = fmt.tprintf("source package member is private or undefined: %s.%s", alias_map.alias, member), span = span}, false
             }
             if is_raw_export {
@@ -475,8 +478,9 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
                  (idx == 1 && head == "experimental-result"))
             protocol := CORE_COLLECTIONS && top_level && idx > 0 &&
                 !eval_head_is_decl(head) && referred_protocol(item, aliases)
+            generator := EXPERIMENTAL_DERIVATION && head == "derive" && (idx == 1 || idx == 2)
             active, thread_step := collection_child_context(form, idx, aliases)
-            child, err_child, ok_child := rewrite_form_symbols(item, locals, active, prefix, form.kind == .List && (idx == 0 || operation || protocol || thread_step), scope = scope)
+            child, err_child, ok_child := rewrite_form_symbols(item, locals, active, prefix, form.kind == .List && (idx == 0 || operation || protocol || thread_step || generator), scope = scope)
             if !ok_child {
                 return CST_Form{}, err_child, false
             }

@@ -915,11 +915,10 @@ semantic_analyze_expr :: proc(
             result.int_value = values[0].int_value
             arithmetic_ok := true
             if operator == "-" && len(values) == 1 {
-                if result.int_value == min(int) {
-                    arithmetic_ok = false
-                } else {
-                    result.int_value = -result.int_value
-                }
+                // Unary minus has no second operand, so the loop below
+                // cannot detect this overflow.
+                if result.int_value == min(int) { return 0, false }
+                result.int_value = -result.int_value
             }
             for value in values[1:] {
                 switch operator {
