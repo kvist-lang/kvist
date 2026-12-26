@@ -60,6 +60,7 @@ link_protocol_items :: proc(e: ^Emitter, protocols: []AST_Decl) -> (Compile_Erro
     for &decl in e.decls {
         if decl.kind != .Proc { continue }
         fn := &decl.proc_decl
+        items: [dynamic]Protocol_Item
         for param, i in fn.params {
             open := strings.index(param.ty, "(")
             if open < 1 || !strings.has_suffix(param.ty, ")") { continue }
@@ -70,8 +71,8 @@ link_protocol_items :: proc(e: ^Emitter, protocols: []AST_Decl) -> (Compile_Erro
             defer delete(args)
             form := protocol.value
             start := protocol_member_start(form)
-            if fn.protocol_item != nil || (len(args) != 1 && len(args) != 2) || !protocol_item_variable(args[0]) {
-                err.message = "expected one protocol parameter with ($C) or ($C $T)"
+            if (len(args) != 1 && len(args) != 2) || !protocol_item_variable(args[0]) {
+                err.message = "expected a protocol parameter with ($C) or ($C $T)"
                 return err, false
             }
             operation := map_name(form.items[start].text)
@@ -100,40 +101,51 @@ link_protocol_items :: proc(e: ^Emitter, protocols: []AST_Decl) -> (Compile_Erro
                 if idx == i { continue }
                 vars := generic_type_params_in_text(other.ty)
                 defer delete(vars)
-                if contains_text(vars[:], args[0][1:]) || (item_name != "" && contains_text(vars[:], item_name)) {
-                    err.message = "protocol variables must be introduced once, use their bare names in other parameters"
+                if other.ty == "typeid" && strings.has_prefix(other.name, "$") {
+                    append(&vars, other.name[1:])
+                }
+                for name in vars {
+                    if name != args[0][1:] && name != item_name { continue }
+                    err.message = fmt.tprintf("protocol variable $%s must be introduced once, use a distinct variable for each protocol parameter and bare names elsewhere", name)
                     return err, false
                 }
             }
-            item := new(Protocol_Item)
-            item^ = {index = i, name = item_name, operation = operation,
-                     protocol = protocol.name, explicit = start == 2, receivers = protocol.protocol_receivers[:]}
-            fn.protocol_item = item
-            // IR and cached AST initially share the parameter array.
-            params: [dynamic]Param
-            append(&params, ..fn.params[:])
-            params[i].ty = args[0]
-            fn.params = params
-            require_mapping(fn, []string{args[0][1:]}, item.operation, args[0], {})
+            // IR and cached AST initially share the parameter array. Copy
+            // it once, before lowering any protocol to its receiver type.
+            if len(items) == 0 {
+                params: [dynamic]Param
+                append(&params, ..fn.params[:])
+                fn.params = params
+            }
+            append(&items, Protocol_Item{
+                index = i, name = item_name, operation = operation,
+                protocol = protocol.name, explicit = start == 2, receivers = protocol.protocol_receivers[:],
+            })
+            fn.params[i].ty = args[0]
+            require_mapping(fn, []string{args[0][1:]}, operation, args[0], {})
         }
+        fn.protocol_items = items[:]
     }
     for &decl in e.decls {
         if decl.kind != .Const || !decl.const_decl.is_overload { continue }
         group := &decl.const_decl
         for member, i in group.overload_members {
             fn, found := find_proc_decl(e, member)
-            if !found || fn.protocol_item == nil { continue }
+            if !found || len(fn.protocol_items) == 0 { continue }
             err := Compile_Error{message = "a protocol overload requires one protocol receiver and concrete receivers of equal arity",
                                  span = decl.span, source_path = decl.source_path, source_file = decl.source_file}
             if len(group.overload_members) < 2 || group.operation != nil { return err, false }
-            idx := fn.protocol_item.index
+            // Derived overloads choose a single argument for precedence.
+            // Do not silently pick one of several constrained receivers.
+            if len(fn.protocol_items) != 1 { return err, false }
+            idx := fn.protocol_items[0].index
             receivers, arrays: [dynamic]string
             defer delete(receivers)
             defer delete(arrays)
             for candidate, j in group.overload_members {
                 if j == i { continue }
                 other, known := find_proc_decl(e, candidate)
-                if !known || len(other.params) != len(fn.params) || other.protocol_item != nil { return err, false }
+                if !known || len(other.params) != len(fn.params) || len(other.protocol_items) != 0 { return err, false }
                 ty := other.params[idx].ty
                 compared := &receivers
                 if elem, array := derived_array_element(ty); array {
@@ -167,21 +179,40 @@ protocol_item_type :: proc(e: ^Emitter, item: ^Protocol_Item, ty: string) -> (st
     return member.item, member.item != ""
 }
 
-// Unlike a callback forwarded directly to an operation, a predicate or
-// key function can be called from inside an entirely different reducer.
-protocol_item_callback :: proc(e: ^Emitter, item: ^Protocol_Item, elem, ty: string, arg: CST_Form, validate: bool) -> (Mapping_Callback, Compile_Error) {
-    if item.name == "" { return {}, {} }
+// Call inference has all generic bindings. Argument emission only needs
+// the associated items. Match the same item variables in both paths.
+protocol_callback_type :: proc(items: []Protocol_Item, names, types: []string, ty: string) -> (string, string) {
+    for item in items {
+        if item.name == "" || item.name != ty { continue }
+        for name, i in names {
+            if name == ty { return types[i], item.protocol }
+        }
+        return "", item.protocol
+    }
+    return ty, ""
+}
+
+// An overload can depend on several items, in any argument order.
+// Resolve it only after the receiver arguments have bound all those types.
+protocol_item_callback :: proc(
+    e: ^Emitter, items: []Protocol_Item, names, types: []string,
+    ty: string, arg: CST_Form, validate: bool,
+) -> (Mapping_Callback, Compile_Error) {
     params, valid := proc_type_param_types(ty)
     defer delete(params)
-    if !valid || len(params) == 0 || params[len(params)-1] != item.name { return {}, {} }
-    // Earlier arguments such as the index in (int, T) have fixed types.
-    // Leave signatures with further unbound variables to normal inference.
-    for param in params[:len(params)-1] {
-        if param == item.name || strings.contains(param, "$") { return {}, {} }
-    }
-    params[len(params)-1] = elem
+    if !valid || len(params) == 0 { return {}, {} }
     output, single := proc_type_single_return_type(ty)
     if !single { return {}, {} }
-    if output == item.name { output = elem }
-    return resolve_mapping_callback(e, arg, item.protocol, params[:], output, validate)
+    protocol := ""
+    for &param in params {
+        if strings.contains(param, "$") { return {}, {} }
+        actual, source := protocol_callback_type(items, names, types, param)
+        if actual == "" { return {}, {} }
+        if protocol == "" { protocol = source }
+        param = actual
+    }
+    if protocol == "" { return {}, {} }
+    result, _ := protocol_callback_type(items, names, types, output)
+    if result == "" { return {}, {} }
+    return resolve_mapping_callback(e, arg, protocol, params[:], result, validate)
 }

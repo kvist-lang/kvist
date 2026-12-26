@@ -125,7 +125,7 @@ prepare_import_edit :: proc(
     if _, valid := validate_package_files_surface_internal_call_names(files[:]); !valid { return false }
     locals := collect_local_decl_names(forms[:])
     if len(locals) != end-first { return false }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         aliases := scope.aliases[:]
         bound := len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS
         if bound { aliases = aliases[:len(aliases)-1] }
@@ -140,7 +140,7 @@ prepare_import_edit :: proc(
         if !valid { return false }
         append(&loaded.decls, rewritten)
     }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         record_collection_scope(generated, forms[:], locals[:], scope.aliases[:], scope.prefix)
     }
     for &top in loaded.imports {
@@ -180,7 +180,7 @@ load_import_snapshot :: proc(state: ^Root_Imports, path: string, forms: []CST_To
     if read_err != nil { return }
     index, loaded, expanded, ok := decode_import_snapshot(bytes, file)
     if !ok { return }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         // Adding an eager call can keep exactly the same dependency set,
         // for example if an explicit import already uses the library.
         _, needed := core_collection_referrals(forms, locals, index.aliases[:index.explicit_end])

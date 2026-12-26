@@ -48,7 +48,7 @@ qualified_collection_name :: proc(head: string, aliases: []string, eval: bool) -
 // Both ordinary code and quasiquoted templates have the same type slots
 // and threading shorthand. Keep the implicit alias out of type contexts.
 collection_child_context :: proc(form: CST_Form, i: int, aliases: []Alias_Prefix) -> ([]Alias_Prefix, bool) {
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS {
             child := form.items[i]
             if len(child.items) > 0 && core_collection_syntax(form, i) {

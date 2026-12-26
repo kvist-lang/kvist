@@ -264,8 +264,10 @@ proc_decl_generic_candidates :: proc(proc_decl: ^Proc_Decl) -> (values: [dynamic
             append_unique_text(&values, param.name[1:])
         }
     }
-    when EXPERIMENTAL_EXTENSIONS {
-        if item := proc_decl.protocol_item; item != nil && item.name != "" { append_unique_text(&values, item.name) }
+    when CORE_COLLECTIONS {
+        for item in proc_decl.protocol_items {
+            if item.name != "" { append_unique_text(&values, item.name) }
+        }
     }
     #partial switch proc_decl.returns.kind {
     case .Single:
@@ -449,7 +451,7 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
     group, found := find_overload_decl(e, name)
     if !found || first_keyword_arg_tail_start(args) >= 0 { return nil, false }
     if _, shadowed := lookup_local_type(e, name); shadowed { return nil, false }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if derived := group.derived_overload; derived != nil {
             if derived.index >= len(args) { return nil, false }
             if ty, known := obvious_form_type(e, args[derived.index]); known {
@@ -658,7 +660,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                     append(&remaining, candidate)
                 }
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if pass == .Callbacks && len(proc_decl.mapping_requirements) > 0 {
                     resolved := false
                     for req in proc_decl.mapping_requirements {
@@ -672,19 +674,15 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                         }
                         resolved = true
                     }
-                    if item := proc_decl.protocol_item; item != nil && !resolved {
-                        for name, i in names {
-                            if name != item.name { continue }
-                            mapping, _ := protocol_item_callback(e, item, types[i], param.ty, actuals[idx], false)
-                            if mapping.output != "" {
-                                signature := fmt.tprintf("proc(%s) -> %s", mapping.inputs, mapping.output)
-                                if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, signature) {
-                                    delete(remaining)
-                                    return names, types, false
-                                }
-                                resolved = true
+                    if len(proc_decl.protocol_items) > 0 && !resolved {
+                        mapping, _ := protocol_item_callback(e, proc_decl.protocol_items, names[:], types[:], param.ty, actuals[idx], false)
+                        if mapping.output != "" {
+                            signature := fmt.tprintf("proc(%s) -> %s", mapping.inputs, mapping.output)
+                            if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, signature) {
+                                delete(remaining)
+                                return names, types, false
                             }
-                            break
+                            resolved = true
                         }
                     }
                     // A callback used inside another reducer has no direct
@@ -719,9 +717,10 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                 return names, types, false
             }
             if actual_ty, ok_actual_ty := obvious_form_type(e, actuals[idx]); ok_actual_ty {
-                when EXPERIMENTAL_EXTENSIONS {
-                    if item := proc_decl.protocol_item; item != nil && item.index == idx {
-                        element, known := protocol_item_type(e, item, actual_ty)
+                when CORE_COLLECTIONS {
+                    for &item in proc_decl.protocol_items {
+                        if item.index != idx { continue }
+                        element, known := protocol_item_type(e, &item, actual_ty)
                         if !known || (item.name != "" && !bind_generic_candidate(&names, &types, candidates[:], item.name, element)) {
                             delete(remaining)
                             return names, types, false
@@ -760,7 +759,7 @@ specialize_return_spec :: proc(e: ^Emitter, returns: Return_Spec, names, types: 
     specialized := returns
     #partial switch returns.kind {
     case .Single:
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             if returns.associated != nil {
                 specialized.single_ty = associated_result_type(e, returns.associated, names, types)
                 if specialized.single_ty == "" { return {} }

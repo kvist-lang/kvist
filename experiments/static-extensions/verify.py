@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 
+from verify_constraints import test_constraints
 from verify_dispatch import test_dispatch
 from verify_native import compile_graph, test_application_edits, test_generated_calls, test_native_edits
 
@@ -1046,9 +1047,9 @@ def test_implicit_core(compiler, work, app):
     check_context(6, "hit")
 
     for name in ("map", "filter", "remove", "keep", "keep-indexed", "not-any?", "not-every?", "reduce", "nth"):
-        assert "kvist:coll" in run(compiler, "doc", main, name).stdout
+        assert "kvist:core" in run(compiler, "doc", main, name).stdout
         assert "/coll/" in run(compiler, "xref", main, name).stdout
-    assert "kvist:coll" in run(compiler, "doc", trial / "qualified/main.kvist", "k.map").stdout
+    assert "kvist:core" in run(compiler, "doc", trial / "qualified/main.kvist", "k.map").stdout
 
     print("Implicit core, eager pipeline cleanup, type names, shadowing, Counted, eval and cache edits passed.")
 
@@ -1655,6 +1656,8 @@ def verify(work):
     test_application_edits(compiler, work, app, run)
     test_generated_calls(compiler, work, run)
     test_native_edits(compiler, work, run)
+    test_constraints(compiler, work, app, run)
+    run(compiler, "test", app / "capacity/main.kvist", "--track-memory", "--ownership-audit")
     test_dispatch(compiler, work, app, run)
     test_implicit_core(compiler, work, app)
     test_ledger(compiler, work, app)

@@ -6,7 +6,7 @@ import kvist "../src/odin/kvist"
 
 @(test)
 flat_collections_follow_captures_overloads_and_source_maps :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     source := `(package main)
 (defn select [xs: []string, key: string] -> [dynamic]string
   (keep (fn [x: string] -> [value: string, ok: bool] (return x (= x key))) xs))
@@ -48,7 +48,7 @@ flat_collections_follow_captures_overloads_and_source_maps :: proc(t: ^testing.T
 
 @(test)
 flat_collections_retain_data_overloads_and_runtime_dependencies :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     source := `(package main)
 (defn select [xs: []Data] -> [dynamic]Data
   (filter (fn [x: Data] -> bool true) xs))
@@ -91,7 +91,7 @@ flat_collections_keep_user_procedures_and_raw_references :: proc(t: ^testing.T) 
 
 @(test)
 native_string_writer_respects_shadowed_overloads_and_members :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     source := `(package main)
 (defn native [dst: ^[dynamic]$T, x: T] (append dst x))
 (defn managed [dst: ^[dynamic]Data, x: Data] (append dst x))

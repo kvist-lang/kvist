@@ -802,6 +802,14 @@ infer_result_lifecycle :: proc(
     if len(proc_decl.body) == 0 {
         return {}, false
     }
+    if result_type == "string" && optional_text_slot(e, proc_decl) == result_index {
+        return Result_Lifecycle{
+            kind = .Owned_Delete,
+            result_type = strings.clone(result_type),
+            condition = .Always,
+            condition_index = -1,
+        }, true
+    }
     for prefix_form in proc_decl.body[:len(proc_decl.body)-1] {
         if result_form_contains_return(prefix_form) {
             return {}, false
@@ -986,6 +994,18 @@ form_contains_result_storage :: proc(e: ^Emitter, form: CST_Form, name: string) 
         return true
     }
     if has_head && head == "set!" && len(form.items) == 3 {
+        // A map or set can keep the key's backing storage even when the
+        // assigned value is a scalar. Reads through the same index do not.
+        target := form.items[1]
+        if len(target.items) == 3 && (is_symbol(target.items[0], "odin-get") ||
+            is_symbol(target.items[0], "__kvist_index")) &&
+            result_form_references_name(target.items[2], name) {
+            key := target.items[2]
+            // A numeric index computed from the text does not store it.
+            if e == nil || key.kind == .Symbol { return true }
+            ty, known := obvious_form_type(e, key)
+            if !known || !type_text_is_plain_value_scalar(ty) { return true }
+        }
         replacement := form.items[2]
         if result_symbol_maps_to_name(replacement, name) ||
            composite_value_transfers_owned_name(e, replacement, name) {

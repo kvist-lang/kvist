@@ -20,7 +20,9 @@ extension_actual_type :: proc(e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form,
     for param, i in callee.params {
         if i >= len(args) { break }
         ty := param.ty
-        slice_param := strings.has_prefix(ty, "[]")
+        // A requirement on []$T needs the whole input. A requirement
+        // on T instead obtains just the element from the same parameter.
+        slice_param := strings.has_prefix(ty, "[]") && ty != receiver
         if slice_param { ty = ty[2:] }
         if extension_type_name(ty) != receiver { continue }
         actual, known := obvious_form_type(e, args[i])
@@ -107,7 +109,7 @@ collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics
             for item in args[1:] { collect_extension_requirements(e, caller, generics, item) }
             return
         }
-        if head == "experimental-implementation" && len(args) == 2 && args[0].kind == .Symbol && args[1].kind == .Symbol {
+        if EXPERIMENTAL_EXTENSIONS && head == "experimental-implementation" && len(args) == 2 && args[0].kind == .Symbol && args[1].kind == .Symbol {
             if ty, known := lookup_local_type(e, map_name(args[1].text)); known {
                 require_extension(e, caller, generics, args[0].text, ty)
             }

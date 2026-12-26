@@ -57,6 +57,30 @@ collect_odin_names :: proc(text: string, names: ^map[string]bool) {
     }
 }
 
+// Follow the actual calls in the complete, unqualified package, including
+// helpers called by other helpers and every candidate of unresolved overloads.
+// The same text is available on a cache hit and a fresh compilation.
+follow_collection_references :: proc(output: string, needed: ^map[string]bool) {
+    lines := strings.split_lines(output, context.allocator)
+    defer delete(lines)
+    visited := make(map[string]bool)
+    defer delete(visited)
+    for changed := true; changed; {
+        changed = false
+        active := false
+        for line in lines {
+            if name := top_level_odin_symbol(line); name != "" {
+                active = needed^[name] && !visited[name]
+                if active {
+                    visited[name] = true
+                    changed = true
+                }
+            }
+            if active { collect_odin_names(line, needed) }
+        }
+    }
+}
+
 collection_link_view :: proc(
     groups: []IR_Package_Group, program: IR_Program, import_cache: ^Emitter_Import_Cache,
 ) -> Collection_Link {
@@ -80,15 +104,9 @@ collection_link_view :: proc(
         if i == coll || i == data { continue }
         collect_odin_names(group.emitted.output, &needed)
     }
+    follow_collection_references(groups[coll].emitted.output, &needed)
     for name in groups[data].symbols {
         if needed[name] { return {} }
-    }
-    // Retain every candidate of a group that Odin still has to resolve.
-    // The remaining procedures were selected directly by Kvist.
-    for decl in groups[coll].decls {
-        if decl.kind == .Const && needed[decl.const_decl.name] {
-            for member in decl.const_decl.overload_members { needed[member] = true }
-        }
     }
     selected: [dynamic]IR_Decl
     defer delete(selected)

@@ -316,7 +316,7 @@ ensure_emitter_indexes :: proc(e: ^Emitter) {
                 e.const_indices[decl.const_decl.name] = idx
             }
             if decl.const_decl.is_overload {
-                when EXPERIMENTAL_EXTENSIONS {
+                when CORE_COLLECTIONS {
                     if op := decl.const_decl.operation; op != nil && len(op.core_counted_receivers) > 0 {
                         e.core_counted = &decl.const_decl
                     }
@@ -330,7 +330,7 @@ ensure_emitter_indexes :: proc(e: ^Emitter) {
                 e.transform_indices[decl.transform_decl.name] = idx
             }
         case .Source:
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if decl.source_decl.protocol_operation != "" {
                     if e.protocol_source_indices == nil {
                         e.protocol_source_indices = make(map[string]int, context.temp_allocator)

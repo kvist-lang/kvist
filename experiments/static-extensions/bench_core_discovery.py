@@ -28,9 +28,11 @@ CASES = {
 def benchmark(work, command, samples):
     env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"), TMPDIR=str(work) + os.sep)
     env.pop("KVIST_NO_COMPILE_CACHE", None)
-    modes = ["default", "experimental"]
+    modes = ["legacy", "default", "experimental"]
     for mode in modes:
         flags = ["-define:KVIST_EXPERIMENTAL_EXTENSIONS=true"] if mode == "experimental" else []
+        if mode == "legacy":
+            flags.append("-define:KVIST_CORE_COLLECTIONS=false")
         subprocess.run(["odin", "build", "src/cli/kvist", "-out:" + str(work / mode), *flags],
                        cwd=ROOT, env=env, check=True)
 
@@ -44,7 +46,7 @@ def benchmark(work, command, samples):
         source.write_text("(package main)\n" + program + "\n")
         for i in range(samples):
             for mode in (reversed(modes) if i % 2 else modes):
-                if case in ("coll", "eager") and mode == "default":
+                if (case == "coll" and mode != "experimental") or (case == "eager" and mode == "legacy"):
                     continue
                 env["KVIST_CACHE_DIR"] = str(work / f"cache-{case}-{mode}-{i}")
                 args = [work / mode, command, source, "--timings-json", timing]

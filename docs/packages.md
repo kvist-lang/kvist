@@ -26,7 +26,7 @@ importing repository for shipped packages.
 
 ## Shipped Language Packages
 
-- `kvist:core` - auto-referred macros, basic helpers and [experimental collection operations](#experimental-collections).
+- `kvist:core` - auto-referred macros, basic helpers and [collection operations](#core-collections).
 - `kvist:data` - traversal and typed access for first-class quoted `Data`.
 - `kvist:edn` - parse and render first-class `Data` as EDN text.
 - `kvist:bit` - bitwise integer operations.
@@ -42,12 +42,12 @@ importing repository for shipped packages.
 See [sequences.md](sequences.md), [parallel.md](parallel.md), and
 [testing.md](testing.md) for the larger package surfaces.
 
-## Experimental collections
+## Core collections
 
-Build with `-define:KVIST_EXPERIMENTAL_EXTENSIONS=true` to use
-[`kvist:coll` and `kvist:protocols`](../experiments/static-extensions/README.md#standard-library-trial).
-In that build, the [invoice example](../experiments/static-extensions/stdlib/implicit/main.kvist)
-uses only automatically available core names.
+The standard compiler makes these operations available without an import.
+The [invoice example](../experiments/static-extensions/stdlib/implicit/main.kvist)
+prints `165`. Each eager step produces a concrete result. Kvist releases
+the two temporary arrays after their last use.
 
 ```clojure
 (defn paid-total [invoices: []Invoice] -> int
@@ -67,18 +67,33 @@ For qualified access, use `(import core "kvist:core")` and call
 `(core.map f xs)`. An explicit `:refer` wins over the automatic name.
 For example, after `(import "kvist:arr" :refer [nth])`, use `(nth i xs)`
 for the array helper and `(core.nth xs i)` for the generic operation.
-The default compiler retains its existing core and reports the required
-flag when a program imports either experimental package.
 
-`kvist:coll` supplies eager operations for native arrays, sequential Data
-and user-defined collections. A two-argument `map` produces a new dynamic
+The implementation lives in `kvist:coll`. The compiler selects an operation
+from the static type of the source. A two-argument `map` produces a new dynamic
 array for native inputs or a Data vector for sequential Data. A one-argument
 `map` in a transform runs inside its consumer. See the
-[runnable example](../experiments/static-extensions/stdlib/example/main.kvist).
+[runtime tests](../examples/coverage/packages/core-collection-tests.kvist)
+for eager and fused versions of the same computation.
+
+For a known native input length, `map` and `map-indexed` reserve space for
+every item. `filter`, `remove`, `keep` and `keep-indexed` wait for the first
+match. A large result can grow several times. Capacity is an implementation
+detail. The [measurements](../experiments/static-extensions/capacity/README.md)
+include empty, sparse and dense selections.
+
+A generic wrapper can name the element type with `[]$T` or `[dynamic]$T`.
+The compiler checks field access once it knows the element type. For
+example, this function accepts a slice of records whose `amount` field
+can be compared with an integer.
+
+```clojure
+(defn over [rows: []$T, limit: int] -> [dynamic]T
+  (filter (fn [row: T] -> bool (> row.amount limit)) rows))
+```
 
 ### Selecting successful results
 
-On native inputs and user-defined reducers, `keep` expects two results.
+On native inputs and experimental user-defined reducers, `keep` expects two results.
 The boolean decides whether to include the first result. The two names
 are up to you. `keep-indexed` also passes the zero-based input index.
 
@@ -149,17 +164,24 @@ structural frequency counts, use a sequential Data value as the source.
 | `(into target xs)` | Append to a copy of the target. The transform form `(into Target xf xs)` consumes the source in one pass. |
 | `(group-by f xs)` | Preserve input order inside each group. Native results own both a map and the buffers for its groups. |
 
-Three operations stay qualified. `(coll.some? pred xs)` returns a boolean
-and stops at the first match. Keeping it qualified leaves room for a
-one-argument presence check. `(coll.first-item xs)` reads index zero and
-requires a nonempty native input. `(coll.collect f xs)` always builds a
-native dynamic array, even for Data input.
-
 Local names take precedence over automatic names. The compiler distinguishes
 `(map K V)` and `(distinct T)` in type positions from calls in expressions.
 The [macro examples](../experiments/static-extensions/stdlib/implicit/templates/main.kvist)
 show how a template can emit a pipeline while the macro still uses its
 own compile-time collection helpers.
+
+### Experimental protocols and helpers
+
+Build with `-define:KVIST_EXPERIMENTAL_EXTENSIONS=true` to declare protocols,
+implement adapters or explicitly import [`kvist:coll` and
+`kvist:protocols`](../experiments/static-extensions/README.md#standard-library-trial).
+These imports expose additional helpers and protocol names.
+
+Three operations stay qualified. `(coll.some? pred xs)` returns a boolean
+and stops at the first match. Keeping it qualified leaves room for a
+one-argument presence check. `(coll.first-item xs)` reads index zero and
+requires a nonempty native input. `(coll.collect f xs)` always builds a
+native dynamic array, even for Data input.
 
 Use `extend-type` from `kvist:protocols` to register a type with Counted,
 Indexed or Reducible. An existing iterator can supply Reducible through

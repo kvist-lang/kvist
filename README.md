@@ -41,6 +41,9 @@ other data DSLs feel like Lisp without making every runtime value dynamic.
 - **Data-oriented programming** — immutable EDN-shaped values with
   destructuring, structural matching, persistent updates, typed validation,
   and decoding.
+- **[Core collections](docs/packages.md#core-collections)** — call `map`, `filter`,
+  `keep` and `reduce` directly on native arrays and sequential Data. Kvist
+  selects the implementation at compile time.
 - **Fused transforms and iterators** — expressive collection pipelines lower
   to direct loops without lazy sequences or intermediate collections.
 - **Source macros** — Lisp forms are transformed at compile time without adding

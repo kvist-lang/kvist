@@ -27,7 +27,7 @@ managed_proc_specialization_for_args :: proc(
             managed = true
         }
     }
-    mapping := EXPERIMENTAL_EXTENSIONS && len(original.mapping_requirements) > 0
+    mapping := CORE_COLLECTIONS && len(original.mapping_requirements) > 0
     if !managed && !mapping {
         return nil, false
     }
@@ -71,7 +71,7 @@ managed_proc_specialization_for_args :: proc(
     concrete := new(Proc_Decl)
     concrete^ = original^
     concrete.mapping_requirements = nil
-    concrete.protocol_item = nil
+    concrete.protocol_items = nil
     kind := "mapping" if mapping else "managed"
     concrete.name = strings.clone(fmt.tprintf("%s__kvist_%s_%d", original.name, kind, len(e.captured_proc_specializations^)))
     concrete.params = specialize_params(original.params[:], names[:], types[:])

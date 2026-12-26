@@ -976,7 +976,7 @@ proc_decl_transfers_param_in_result :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, 
     // Following a forwarded parameter may specialize another generic call.
     // Resolve its arguments against this declaration, even if the caller
     // happens to have a different local with the same name.
-    scoped := EXPERIMENTAL_EXTENSIONS && e != nil
+    scoped := CORE_COLLECTIONS && e != nil
     if scoped {
         push_local_type_scope(e)
         for p in proc_decl.params { bind_local_type(e, extension_type_name(p.name), p.ty, p.ownership) }

@@ -106,9 +106,8 @@ filters can skip an input. Rejecting a result still advances the counter.
 After `drop`, the first item is `1` at index zero. The two even items
 are at indices `1` and `3`, so the sum is `4`. See the
 [tracked tests](../examples/coverage/packages/transform-exit-tests.kvist).
-These transforms work with the default compiler. The experimental
-[two-argument operations](packages.md#selecting-successful-results)
-also support eager collection calls.
+The same names accept a second argument for an
+[eager collection call](packages.md#selecting-successful-results).
 
 ## Early termination
 

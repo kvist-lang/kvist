@@ -10,9 +10,22 @@ eager and have explicit ownership. There is no lazy sequence runtime.
 (import str "kvist:str")
 ```
 
-Core operations such as `count`, `empty?`, `get`, `slice`, `contains?`,
-`assoc`, and `update` dispatch from the native type. Other operations remain
-package-qualified.
+The [core collection operations](packages.md#core-collections) work
+without any of these imports. The compiler uses the source type to select
+the implementation. Use the package names to choose a representation-specific
+operation or to disambiguate a name.
+
+```clojure
+(defn odd? [n: int] -> bool (= 1 (% n 2)))
+(defn square [n: int] -> int (* n n))
+
+(defn odd-squares [xs: []int] -> int
+  (->> xs (filter odd?) (map square) (reduce + 0)))
+```
+
+Each eager step runs to completion. For one traversal, use
+`(transduce (comp (filter odd?) (map square)) + 0 xs)`.
+See [transforms](transforms.md) for early termination and `mapcat`.
 
 ## Arrays And Slices
 

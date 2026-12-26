@@ -1,0 +1,54 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import k "kvist:core")
+(import "kvist:arr" :refer [nth])
+
+(defstruct Invoice [amount: int, paid: bool])
+(defn paid? [row: Invoice] -> bool row.paid)
+(defn amount [row: Invoice] -> int row.amount)
+
+(defn total [rows: []Invoice] -> int
+  (->> rows (filter paid?) (map amount) (reduce + 0)))
+
+(t.deftest eager-and-fused
+  (let [rows ([]Invoice [(Invoice 120 true) (Invoice 90 false) (Invoice 45 true)])]
+    (t.is (= 165 (total rows)))
+    (t.is (= (total rows) (transduce (comp (filter paid?) (map amount)) + 0 rows)))
+    (t.is (= 0 (total ([]Invoice []))))))
+
+(defn over [rows: []$T, limit: int] -> [dynamic]T
+  (filter (fn [row: T] -> bool (> row.amount limit)) rows))
+
+(defn prices [rows: [dynamic]$T, tax: int] -> [dynamic]int
+  (map (fn [row: T] -> int (+ row.amount tax)) rows))
+
+(t.deftest generic-receivers-and-qualified-core
+  (let [rows ([]Invoice [(Invoice 10 true) (Invoice 40 false)])
+        selected (over rows 15) :defer
+        totals (prices selected 2) :defer]
+    (t.is (= 1 (count totals)))
+    (t.is (= 42 (nth 0 totals)))
+    (t.is (= 42 (k.nth totals 0)))))
+
+(defn pick [i: int, x: int] -> [value: int, ok: bool]
+  (return i (> x 0)))
+
+(t.deftest selection-preserves-input-indices
+  (let [values ([4]int [0 2 0 3])
+        positions (keep-indexed pick values) :defer
+        empty (keep-indexed pick ([]int [0 0])) :defer]
+    (t.is (= 2 (count positions)))
+    (t.is (= 1 positions[0]))
+    (t.is (= 3 positions[1]))
+    (t.is (= 0 (cap empty)))))
+
+(defn small? [x: Data] -> bool (< (data.int x) 3))
+(defn wrap [x: Data] -> Data [x])
+
+(t.deftest core-dispatch-on-data
+  (let [xs: Data [1 3 2]
+        rows (map wrap (filter small? xs))
+        expected: Data [[1] [2]]]
+    (t.is (= expected rows))
+    (t.is (= 2 (count rows)))))

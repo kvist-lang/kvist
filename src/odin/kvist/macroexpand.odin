@@ -883,7 +883,7 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
                 delete_cst_form(rewritten)
                 continue
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if err, ok := resolve_generated_collections(generated, top.source_path, rewritten, macros[:]); !ok {
                     err.source_path, err.source_file = top.source_path, top.source_file
                     return expanded, macros, err, false

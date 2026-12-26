@@ -174,3 +174,55 @@ percent_decoding_tracks_only_the_default_allocator_and_first_result :: proc(t: ^
     }
     testing.expect(t, !strings.contains(result.output, "delete(ok)"))
 }
+
+@(test)
+optional_text_cleanup_distinguishes_zero_from_borrowed_storage :: proc(t: ^testing.T) {
+    source := `(package sample)
+(import strings "core:strings")
+(import set "kvist:set")
+(defn copy [s: string, yes: bool] -> [v: string, ok: bool]
+  (when (not yes) (return "" false))
+  (return (strings.clone s) true))
+(defn mixed [s: string, yes: bool] -> [v: string, ok: bool]
+  (when (not yes) (return (slice s 0 0) false))
+  (return (strings.clone s) true))
+(defn constant [s: string, yes: bool] -> [v: string, ok: bool]
+  (when (not yes) (return "static" false))
+  (return (strings.clone s) true))
+(defn inspect [s: string, yes: bool]
+  (let [[safe ok] (copy s yes)
+        [borrowed _] (mixed s yes)
+        [literal _] (constant s yes)]
+    (println safe borrowed literal)))
+(defn save [s: string, seen: (ptr (map string (struct [])))]
+  (let [[key present] (copy s true)]
+    (when present (set.add! seen key))))
+(defn index-by-length [s: string, xs: []int]
+  (let [[key present] (copy s true)]
+    (when present (set! (get xs (count key)) 7))))
+(defn lookup [s: string, seen: (map string (struct []))] -> bool
+  (let [[key present] (copy s true)]
+    (and present (set.contains? seen key))))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, ok, err.message)
+    if !ok { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    inspect := aggregate_handoff_proc_body(result.output, "inspect")
+    testing.expect(t, strings.contains(inspect, "defer delete(safe)"), inspect)
+    testing.expect(t, !strings.contains(inspect, "delete(borrowed)") && !strings.contains(inspect, "delete(literal)"), inspect)
+    save := aggregate_handoff_proc_body(result.output, "save")
+    index := aggregate_handoff_proc_body(result.output, "index_by_length")
+    testing.expect(t, strings.contains(index, "defer delete(key)"), index)
+    lookup := aggregate_handoff_proc_body(result.output, "lookup")
+    testing.expect(t, !strings.contains(save, "delete(key)"), save)
+    testing.expect(t, strings.contains(lookup, "defer delete(key)"), lookup)
+    testing.expect_value(t, len(result.warnings), 3)
+    for warning in result.warnings {
+        testing.expect(t, strings.contains(warning.message, "mixed differs") ||
+            strings.contains(warning.message, "constant differs") ||
+            strings.contains(warning.message, "stored in an aggregate"), warning.message)
+    }
+}

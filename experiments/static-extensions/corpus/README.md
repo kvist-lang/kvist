@@ -1,9 +1,9 @@
 # Existing Kvist applications
 
 The [opt-in verifier](verify.py) checks what happens to existing callers
-when experimental core collection names become available. It uses the
+when core collection names become available. It uses the
 same application source, dependency revisions and standard library path
-with two separately built compilers. Each mode gets a fresh compiler cache.
+with three separately built compilers. Each mode gets a fresh compiler cache.
 
 Run from the Kvist repository root. The parent directory must contain
 the selected local Git repositories. The ordinary compiler tests have
@@ -15,9 +15,11 @@ python3 -B experiments/static-extensions/corpus/verify.py --repos .. \
   --project kvist-ui --project statecharts
 ```
 
-To reuse matching compilers, supply `--default /path/to/kvist` and
-`--experimental /path/to/kvist-exp`. The second binary must be built
-with `-define:KVIST_EXPERIMENTAL_EXTENSIONS=true`.
+To reuse matching compilers, pass `--legacy`, `--default` and
+`--experimental` with the corresponding binary paths. The first is built
+with `-define:KVIST_CORE_COLLECTIONS=false`, the second with no flags
+and the third with `-define:KVIST_EXPERIMENTAL_EXTENSIONS=true`.
+Each omitted binary is built in the temporary directory.
 
 The verifier reads pinned Git objects into a temporary directory. It
 copies source and compile-time assets, leaving local changes and data
@@ -34,7 +36,7 @@ listed tests and this demo are executed.
 
 ## Observations on 26 December 2026
 
-Compiler revision `3e6afb4f`, macOS arm64, Odin `dev-2026-09:a2fb372b7`.
+P21 rerun of the `3e6afb4f` comparison on macOS arm64 with Odin `dev-2026-09:a2fb372b7`.
 The earlier application pass is recorded in the
 [compatibility results](../../../docs/implementation-results-2026-12-25.md#application-compatibility).
 Counts are per mode. Files include copied Odin runtime support. Warnings
@@ -53,18 +55,19 @@ Several applications share dependencies and can report the same warnings.
 | kraftradar | `e1e2327c` | 20 | 15 | 4 |
 | fiskeriradar | `a6645337` | 8 | 15 | 19 |
 | mineralradar | `be0887d6` | 10 | 17 | 31 |
-| varemerkeradar | `9bcc8d12` | 21 | 127 | 6 |
+| varemerkeradar | `9bcc8d12` | 21 | 120 | 6 |
 | brev | `e46f06f3` | 66 | 300 | 9 |
-| Total | | 150 | 479 | 73 |
+| Total | | 150 | 472 | 73 |
 
 The selected source programs produced identical code, maps and
-diagnostics with experimental collections enabled. The check covers
+diagnostics in all three configurations. The previous run reported 479
+warnings. The seven fewer reports are all in Varemerkeradar. The check covers
 unchanged use of core names. See the [process adapter](../consumers/README.md)
 for an application opting into a new protocol implementation.
 
 ## Ownership of returned strings
 
-The earlier total was 686. Of the 207 fewer warnings, 152 were in Brev.
+The earlier move from 686 to 479 warnings eliminated 152 in Brev.
 Its helpers can delete an old string field and immediately replace it
 with a clone through a pointer. The caller still owns the new field.
 The [provenance tests](../../../tests/compiler_result_provenance_test.odin)
@@ -88,7 +91,7 @@ In Brev, Odin fields such as `start_text` have a JSON tag following
 embedded punctuation, grouped declarations and an actual branch mismatch.
 
 Brev also uses an integer parameter named `count` in two functions that
-call `(count account-name)`. Both compilers preserve lexical shadowing.
+call `(count account-name)`. All three builds preserve lexical shadowing.
 The verifier requires both expected Odin errors on this revision. It
 then imports `kvist:core` and qualifies the call as `core.count` in the
 temporary copy. The full application then passes Odin checking. The nine

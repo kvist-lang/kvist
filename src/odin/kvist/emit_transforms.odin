@@ -65,7 +65,7 @@ source_call_decl :: proc(e: ^Emitter, form: CST_Form) -> (^Source_Decl, bool) {
 // receiver used as an ordinary value keeps its own type and ownership.
 iteration_source :: proc(e: ^Emitter, form: CST_Form) -> (CST_Form, ^Source_Decl, bool) {
     if source, ok := source_call_decl(e, form); ok { return form, source, true }
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         ensure_emitter_indexes(e)
         if len(e.protocol_source_indices) > 0 {
             if ty, known := obvious_form_type(e, form); known {
@@ -471,7 +471,7 @@ validate_source_protocol :: proc(e: ^Emitter, source: ^Source_Decl, state_ty: st
 transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_Kind, bool) {
     // A :refer import qualifies the head before transform parsing. Only
     // unwrap known collection operations in an actual transform position.
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if e != nil && strings.contains(head, "__") {
             short := extension_display_name(head)
             if short == "map" || short == "filter" || short == "remove" || short == "keep" ||

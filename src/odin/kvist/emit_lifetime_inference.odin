@@ -1098,7 +1098,7 @@ form_is_owned_source_proc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_
                return_type_matches_owned_alloc_kind(decl.returns.single_ty, kind)
     }
     if _, proc_decl, ok := resolve_call_with_args(e, form.items[0].text, form.items[1:]); ok {
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             if len(proc_decl.mapping_requirements) > 0 {
                 return mapping_result_owned(e, proc_decl, form.items[1:])
             }
@@ -1116,7 +1116,7 @@ let_infers_owned_result :: proc(
     e: ^Emitter, bindings: []Binding, body: []CST_Form, owned_names: []string,
     kind: Owned_Alloc_Result_Kind, depth: int, all_returns: bool,
 ) -> bool {
-    typed := EXPERIMENTAL_EXTENSIONS && e != nil && kind == .Container
+    typed := CORE_COLLECTIONS && e != nil && kind == .Container
     if typed { push_local_type_scope(e) }
     defer if typed { pop_local_type_scope(e) }
     scoped_names: [dynamic]string
@@ -1467,7 +1467,7 @@ proc_decl_infers_owned_alloc_result_depth :: proc(e: ^Emitter, proc_decl: ^Proc_
     if !return_spec_matches_owned_alloc_kind(proc_decl.returns, kind) {
         return false
     }
-    bind_signature := EXPERIMENTAL_EXTENSIONS && e != nil && kind == .Container
+    bind_signature := CORE_COLLECTIONS && e != nil && kind == .Container
     if bind_signature {
         push_local_type_scope(e)
         for param in proc_decl.params { bind_local_type(e, extension_type_name(param.name), param.ty, param.ownership) }
@@ -1624,7 +1624,7 @@ proc_decl_may_return_owned_result :: proc(
         )
         delete(scoped_names)
         if may_own {
-            return !named_results_have_only_data_cleanup(e, proc_decl)
+            return !named_results_have_only_data_cleanup(e, proc_decl) && optional_text_slot(e, proc_decl) < 0
         }
     }
     return false
@@ -1639,7 +1639,7 @@ proc_decl_owned_result_call :: proc(e: ^Emitter, form: CST_Form) -> bool {
     proc_decl, ok := find_proc_decl(e, name)
     if !ok { proc_decl, _ = resolve_overload_member(e, name, form.items[1:]) }
     if proc_decl != nil {
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             if len(proc_decl.mapping_requirements) > 0 {
                 return mapping_result_owned(e, proc_decl, form.items[1:])
             }

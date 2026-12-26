@@ -5,8 +5,30 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 
-// M5 prototype. The default compiler does not reserve either experiment form.
+// Core and user-defined collections share the same static specializer.
+// The second switch allows a baseline build without either surface.
 EXPERIMENTAL_EXTENSIONS :: #config(KVIST_EXPERIMENTAL_EXTENSIONS, false)
+CORE_COLLECTIONS :: EXPERIMENTAL_EXTENSIONS || #config(KVIST_CORE_COLLECTIONS, true)
+
+extension_required :: proc(top: CST_Top_Form, name: string) -> Compile_Error {
+    return extension_error(top, fmt.tprintf(
+        "%s requires a compiler built with -define:KVIST_EXPERIMENTAL_EXTENSIONS=true", name,
+    ))
+}
+
+// Only the installed implementation of the core API may declare protocols
+// without the flag. Compare resolved directories, never package names, aliases
+// or a generated symbol prefix. Resolve at most once per parse.
+core_protocol_source :: proc(path: string, library: ^string) -> bool {
+    if path == "" { return false }
+    if library^ == "" {
+        library^ = installed_source_directory(path, "kvist:coll")
+        if library^ == "" { return false }
+    }
+    source_dir, _, ok := source_package_dir(path)
+    defer delete(source_dir)
+    return ok && source_dir == library^
+}
 
 // A transitive import never opts the application into an adapter. Test the
 // actual resolved package, not its first alias in the depth-first load order.

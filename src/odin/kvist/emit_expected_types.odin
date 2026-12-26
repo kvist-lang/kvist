@@ -172,7 +172,7 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
         // Hoisting an owned receiver must not move it before an earlier
         // argument, e.g. the seed in (reduce + (seed) (map f xs)).
         receiver := -1
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             for i in start ..< len(rewritten.items) {
                 if mapping_receiver_temporary(e, form, i) {
                     receiver = i

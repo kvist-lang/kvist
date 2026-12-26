@@ -496,7 +496,7 @@ compile_cache_distinguishes_entry_files_in_same_package :: proc(t: ^testing.T) {
 
 @(test)
 static_and_repl_collection_fingerprints :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     dir, err := os.make_directory_temp("", "kvist-collection-cache-*", context.allocator)
     testing.expect(t, err == nil)
     if err != nil { return }
@@ -1025,9 +1025,10 @@ lookup_implicit_collections_uses_source_definitions_without_importing_coll :: pr
 
     bare := filter_symbol_output(output, "map", prefer_exact = true)
     defer delete(bare)
-    when kvist.EXPERIMENTAL_EXTENSIONS {
+    when kvist.CORE_COLLECTIONS {
         testing.expect(t, strings.contains(bare, "kvist package\tmap\t"))
-        testing.expect(t, strings.contains(bare, "kvist:coll"))
+        testing.expect(t, strings.contains(bare, "kvist:core"))
+        testing.expect(t, !strings.contains(bare, "kvist:coll"))
         testing.expect(t, strings.contains(bare, "algorithms.kvist"))
         reduce := filter_symbol_output(output, "reduce", prefer_exact = true)
         defer delete(reduce)
@@ -1054,11 +1055,11 @@ lookup_local_and_referred_names_override_implicit_collections :: proc(t: ^testin
     imported := filter_symbol_output(output, "map", prefer_exact = true)
     defer delete(imported)
     testing.expect(t, strings.contains(imported, "kvist:arr"))
-    testing.expect(t, !strings.contains(imported, "kvist:coll"))
+    testing.expect(t, !strings.contains(imported, "algorithms.kvist"))
     local := filter_symbol_output(output, "filter", prefer_exact = true)
     defer delete(local)
     testing.expect(t, strings.contains(local, "proc\tfilter\t"))
-    testing.expect(t, !strings.contains(local, "kvist:coll"))
+    testing.expect(t, !strings.contains(local, "algorithms.kvist"))
     testing.expect(t, strings.contains(output, "kvist package\ta.filter\t"))
 }
 

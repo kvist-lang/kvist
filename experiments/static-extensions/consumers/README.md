@@ -35,8 +35,10 @@ builds two compilers from this checkout. To reuse matching binaries, add
 
 ## Results on 26 December 2026
 
-Kvist `c94bc9fa`, Odin `dev-2026-09:a2fb372b7`, macOS arm64. Both modes
-passed all 21 upstream tests with memory tracking and ownership auditing.
+The original check used Kvist `c94bc9fa`. P21 repeated the check with
+the nested report on macOS arm64 with Odin `dev-2026-09:a2fb372b7`.
+Both modes passed all 21 upstream tests with memory tracking and ownership
+auditing.
 
 | Repository | Revision | Tests per mode |
 |---|---|---:|
@@ -51,7 +53,7 @@ the current type check in both modes. At the tested revisions the HTML
 suite emits six conservative `KVO008` warnings and the adapter suite emits
 two. They refer to mixed return paths in HTML rendering.
 
-The six additional experimental tests cover real process output, blank
+The seven additional experimental tests cover real process output, blank
 lines, CRLF, a final unterminated record, early termination and ownership
 of the rendered text. The [fixture](fixture/main.kvist) prints a separate
 diagnostic to stderr. The script checks for both concrete Odin procedures,
@@ -61,11 +63,16 @@ recover the cached program and pass all tests.
 
 ## Borrow check
 
-The verifier audits four invalid edits without executing them. Each
+The verifier audits five invalid edits without executing them. Each
 returns a line after the process cleanup releases stdout. Each must
 produce exactly one `KVO005` naming `process.stdout`. The cases cover a
-direct reduction, a forwarded result, an eager `map` followed by `find`
-and a fused `transduce` with `map`, `filter`, `take` and `reduced`.
+direct reduction, a forwarded result, an eager `map` followed by `find`,
+a fused `transduce` and a `mapcat` pipeline returning a nested record.
+
+In `first-detail`, each fixed pair contains two views into the same line.
+The reducer drops the first view and stops at the second one. Putting
+that view into `Badge.detail.html` preserves the loan. Rendering a new
+HTML string before process cleanup lets the badge outlive the process.
 
 The [tracked examples](tests/main.kvist) also check the safe paths.
 Here the array owns its slots. Its strings still point into the process.
@@ -96,7 +103,8 @@ requires a fresh buffer of strings or slices and uses that only pass
 elements onward. Custom cleanup, mutation, slot addresses and captures
 still require the ordinary escape checks.
 
-The owner cleanup must be visible. Unknown callbacks, arbitrary control
-flow, `mapcat` and views nested in returned aggregates can prevent
-the compiler from proving a dependency. Keep the owner alive through
+The owner cleanup must be visible. A nested record can draw on several
+different owners. The analysis tracks individual fields up to 24 levels
+and 512 expressions per source. Unknown callbacks and arbitrary control
+flow can still prevent the compiler from proving a dependency. Keep the owner alive through
 the last use even when the audit is silent.

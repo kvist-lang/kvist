@@ -1136,7 +1136,7 @@ let_defer_return_error :: proc(
             }
         }
         if err_span, ok := body_escape_deferred_binding_span_names(e, body, names[:], returns); ok {
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if deferred_buffer_only_yields_items(e, bindings, binding_index, body) { continue }
             }
             marker := ":defer"

@@ -1563,7 +1563,7 @@ parse_decl :: proc(top_form: CST_Top_Form) -> (decl: AST_Decl, err: Compile_Erro
         if !ok_binding {
             return decl, err_binding, false
         }
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             if decl_head_name(value) == "experimental-operation" {
                 if has_ty { return decl, Compile_Error{message = "experimental-operation has its own signature", span = value.span}, false }
                 group, err_group, ok_group := parse_operation_contract(name, form.items[1].text, value)
@@ -1839,10 +1839,29 @@ parse_decl :: proc(top_form: CST_Top_Form) -> (decl: AST_Decl, err: Compile_Erro
 parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Compile_Error, ok: bool) {
     extensions: [dynamic]CST_Top_Form
     defer delete(extensions)
+    library: string
+    defer delete(library)
     for form in forms {
-        if EXPERIMENTAL_EXTENSIONS && is_extension_registration(decl_head_name(form.form)) {
+        head := decl_head_name(form.form)
+        if is_extension_registration(head) {
+            when !EXPERIMENTAL_EXTENSIONS {
+                return decls, extension_required(form, head), false
+            }
             append(&extensions, form)
             continue
+        }
+        when CORE_COLLECTIONS && !EXPERIMENTAL_EXTENSIONS {
+            // Check after macro expansion as well as at the import boundary.
+            // defprotocol has already lowered into ordinary def forms here.
+            if (head == "def" || head == "def-") && len(form.form.items) >= 3 {
+                value := decl_head_name(form.form.items[len(form.form.items)-1])
+                switch value {
+                case "experimental-operation", "experimental-protocol", "experimental-result":
+                    if !core_protocol_source(form.source_path, &library) {
+                        return decls, extension_required(form, "declaring a protocol"), false
+                    }
+                }
+            }
         }
         decl, err_decl, ok_decl := parse_decl(form)
         if !ok_decl {

@@ -206,6 +206,12 @@ validate_surface_internal_call_names_form :: proc(form: CST_Form) -> (Compile_Er
 
 validate_surface_internal_call_names :: proc(forms: []CST_Top_Form) -> (Compile_Error, bool) {
     for top in forms {
+        when !EXPERIMENTAL_EXTENSIONS {
+            head := decl_head_name(top.form)
+            if top.form.span.source == .Eval && (head == "defprotocol" || is_extension_registration(head)) {
+                return extension_required(top, head), false
+            }
+        }
         err_form, ok_form := validate_surface_internal_call_names_form(top.form)
         if !ok_form {
             err_form.source_path = top.source_path

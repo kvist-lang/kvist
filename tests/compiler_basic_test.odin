@@ -1016,7 +1016,7 @@ compile_leaves_legacy_unqualified_helpers_as_plain_calls :: proc(t: ^testing.T) 
   (return))`
 
     output, err, ok := kvist.compile_source(source)
-    when kvist.EXPERIMENTAL_EXTENSIONS {
+    when kvist.CORE_COLLECTIONS {
         // Automatic filter now checks the predicate's result before Odin.
         testing.expect_value(t, ok, false)
         if ok { delete(output); return }

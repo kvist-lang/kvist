@@ -94,7 +94,7 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             for member in decl.const_decl.overload_members {
                 hash = package_artifact_hash_text(hash, member)
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if derived := decl.const_decl.derived_overload; derived != nil {
                     hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%d", derived.generic, derived.index))
                 }
@@ -173,8 +173,8 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
                 hash = package_artifact_hash_text(hash, leaf.name)
                 hash = package_artifact_hash_text(hash, leaf.ty)
             }
-            when EXPERIMENTAL_EXTENSIONS {
-                if item := proc_decl.protocol_item; item != nil {
+            when CORE_COLLECTIONS {
+                for item in proc_decl.protocol_items {
                     hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%s/%s/%d/%t", item.protocol, item.operation, item.name, item.index, item.explicit))
                     for receiver in item.receivers { hash = package_artifact_hash_text(hash, receiver) }
                 }
@@ -182,7 +182,7 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             for param in proc_decl.params {
                 hash = package_artifact_hash_param(hash, param)
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if proc_decl.returns.associated != nil {
                     hash = package_artifact_hash_text(hash, "associated-result")
                     hash = package_artifact_hash_text(hash, proc_decl.returns.associated.operation)
@@ -605,6 +605,17 @@ odin_identifier_continue :: proc(ch: u8) -> bool {
     return odin_identifier_start(ch) || (ch >= '0' && ch <= '9')
 }
 
+top_level_odin_symbol :: proc(line: string) -> string {
+    if line == "" || !odin_identifier_start(line[0]) { return "" }
+    end := 1
+    for end < len(line) && odin_identifier_continue(line[end]) { end += 1 }
+    name := line[:end]
+    if name == "package" || name == "import" || !strings.has_prefix(strings.trim_space(line[end:]), ":") {
+        return ""
+    }
+    return name
+}
+
 collect_top_level_odin_symbols :: proc(output: string) -> [dynamic]string {
     symbols: [dynamic]string
     seen := make(map[string]bool)
@@ -612,20 +623,9 @@ collect_top_level_odin_symbols :: proc(output: string) -> [dynamic]string {
     lines := strings.split_lines(output, context.allocator)
     defer delete(lines)
     for line in lines {
-        if line == "" || !odin_identifier_start(line[0]) {
-            continue
-        }
-        end := 1
-        for end < len(line) && odin_identifier_continue(line[end]) {
-            end += 1
-        }
-        rest := strings.trim_space(line[end:])
-        if strings.has_prefix(rest, "::") || strings.has_prefix(rest, ":") {
-            name := line[:end]
-            if name != "package" && name != "import" && !seen[name] {
-                seen[name] = true
-                append(&symbols, strings.clone(name))
-            }
+        if name := top_level_odin_symbol(line); name != "" && !seen[name] {
+            seen[name] = true
+            append(&symbols, strings.clone(name))
         }
     }
     return symbols
@@ -860,7 +860,7 @@ prepare_package_cache_hashes :: proc(
     // Selection happens at the caller. A new candidate can change a call
     // even when the previous generation had no edge to that adapter.
     extension_hash: u64
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         for decl in program.decls {
             if decl.kind == .Source && decl.source_decl.protocol_operation != "" {
                 extension_hash = package_artifact_hash_text(extension_hash, decl.source_decl.protocol_operation)
@@ -1082,7 +1082,7 @@ emit_ir_program_with_package_artifacts :: proc(
         group.symbols = collect_top_level_odin_symbols(group.emitted.output)
     }
     link: Collection_Link
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         link = collection_link_view(groups[:], program, &import_cache)
     }
     linked_sources: [dynamic]IR_Package_Group

@@ -1696,7 +1696,7 @@ proc_call_result_ownership_is_uncertain :: proc(
     }
     contract := procedure_result_ownership_contract(proc_decl, e)
     defer procedure_ownership_contract_delete(&contract)
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         // A generic declaration can mix storage representations across
         // receivers. A concrete call can still prove every path owns its result.
         if contract.result_uncertain && len(proc_decl.mapping_requirements) > 0 &&
@@ -3820,7 +3820,7 @@ ownership_ir_lower_form :: proc(
         } else {
             body_flow = ownership_ir_lower_forms(lowering, form.items[2:], binding_block, can_transfer)
         }
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             ownership_ir_check_reduction_escape(lowering, bindings[:], form.items[2:], can_transfer)
         }
         result := Ownership_IR_Flow{}

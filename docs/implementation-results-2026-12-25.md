@@ -664,12 +664,84 @@ operation. Sorting and counting use indexed writes to pre-sized buffers.
 The [qualified operation](packages.md) now lets code in the same package
 choose native storage explicitly with `(core.append (addr out) x)`.
 
+## Core collections by default
+
+26 December 2026. P21 makes the [core collection operations](packages.md#core-collections)
+available in a standard build. The implementation and ownership checks
+are in `c8618eac`. The [invoice tests](../examples/coverage/packages/core-collection-tests.kvist)
+exercise implicit names, an explicit core alias, a shadowing import and
+both eager and fused computations. Both ways of summing paid invoices
+return 165.
+
+The compiler selects a concrete implementation for native collections
+and Data. It follows indirect helper dependencies while linking, so a
+native program can use the helpers it needs without pulling in Data.
+Generic wrappers accept `[]$T` and `[dynamic]$T`. A value or field named
+`dynamic` is escaped in Odin output. Editor queries show the public
+package `kvist:core` and retain the implementation file for navigation.
+
+Direct imports of `kvist:coll` and `kvist:protocols`, new protocols and
+adapters still require `-define:KVIST_EXPERIMENTAL_EXTENSIONS=true`.
+The import check uses the resolved package identity. In this build
+[several constrained inputs](../experiments/static-extensions/README.md#independent-protocol-parameters)
+can supply different item types to one callback. Ranking a group of
+overloaded procedures still requires a single constrained receiver.
+
+### Lifetime and allocation checks
+
+A [process adapter](../experiments/static-extensions/consumers/README.md#borrow-check)
+passes all seven tests with a cold and a warm cache. Each of five invalid
+variants produces one KVO005 for `process.stdout` before execution.
+The new case returns a record containing a view from a `mapcat` transform.
+The search follows visible owners through nested fields and constructors
+with limits of 24 levels and 512 expressions. Opaque callbacks can still
+hide a dependency.
+
+The [optional string check](ownership.md#optional-native-strings) examines
+every return path for one named string result alongside plain scalars.
+A zero string can share cleanup with a newly allocated string. A borrowed
+slice or a key retained by a native map needs separate handling. The
+[Vev audit](../experiments/static-extensions/applications/README.md#after-bounded-reservation)
+went from 636 to 631 warnings. Nineteen ambiguous results were resolved,
+eleven uses still need a decision about stored keys and three uses after
+a transfer became visible in `index_storage.kvist`.
+
+The [capacity probe](../experiments/static-extensions/capacity/README.md)
+compared five policies across 264 measurements each. On the Ro input
+with 128 matches in 1,024 rows, peak result storage fell from 16,384 to
+2,048 bytes. Selecting every row kept the 16,384-byte peak and cost one
+extra allocation. Rejecting every row required no allocation. A dense
+prefix can still overestimate the final count. These measurements cover
+allocator requests and live storage only.
+
+### Compatibility and verification
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, the standard and
+protocol builds each passed 1,158 compiler tests, 29 CLI tests, 17 LLVM
+REPL tests and 368 memory-tracked Kvist tests. Mode-specific compiler
+tests can return early. The extension verifier, cache checks, tooling
+suite and an isolated installation also passed. The installation found
+the library without `KVIST_ROOT`.
+
+The [12-project comparison](../experiments/static-extensions/corpus/README.md)
+also built a baseline with `-define:KVIST_CORE_COLLECTIONS=false`.
+All three configurations produced identical Odin, source maps and
+ownership diagnostics for the original entries. Each ran 73 tracked
+tests. The pinned Brev entry still needs `core.count` in its temporary
+copy after reproducing the two expected shadowing errors.
+
+The [application checks](../experiments/static-extensions/applications/README.md)
+covered Kimen and Vev. The Ro client passed 266 upstream tests and two
+tracked selections per build, with byte-identical UTF-8 output. The
+separate `keep` and `find` trial passed 15 upstream tests and both
+selections. All application changes were confined to temporary copies.
+
 ## Collection ownership and linking
 
 26 December 2026. The P20 follow-up used isolated copies of the same
 15 applications as the [compatibility pass](#application-compatibility).
-The compiler and standard library are at `3e6afb4f`. The new collection
-operations remain behind the experimental flag. No external checkout
+The compiler and standard library are at `3e6afb4f`. At that revision the new
+collection operations still required the experimental flag. No external checkout
 was edited.
 
 ### Which values survive a transformation

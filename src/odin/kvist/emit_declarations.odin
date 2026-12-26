@@ -153,9 +153,9 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
         }
     case .Const:
         if decl.const_decl.is_overload {
-            if EXPERIMENTAL_EXTENSIONS && decl.const_decl.derived_overload != nil { return {}, true }
+            if CORE_COLLECTIONS && decl.const_decl.derived_overload != nil { return {}, true }
             // A pure protocol operation can have all its implementations in adapters.
-            if EXPERIMENTAL_EXTENSIONS && decl.const_decl.operation != nil && len(decl.const_decl.overload_members) == 0 {
+            if CORE_COLLECTIONS && decl.const_decl.operation != nil && len(decl.const_decl.overload_members) == 0 {
                 return {}, true
             }
             emit_indent(e)
@@ -287,7 +287,7 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
         e.indent -= 1
         emit_line(e, "}")
     case .Proc:
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             // The body needs concrete result lifetimes. Emit it in the
             // calling package alongside the other concrete specializations.
             if len(decl.proc_decl.mapping_requirements) > 0 {
@@ -305,7 +305,7 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
         defer pop_local_type_scope(e)
         for param in decl.proc_decl.params {
             name := param.name
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if type_text_is_proc(param.ty) { name = extension_type_name(name) }
             }
             // A non-consuming Data argument keeps its payload alive in the caller.
@@ -357,7 +357,7 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
             fmt.sbprintf(&e.builder, ": %s", ty)
             idx = next_idx
         }
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             for requirement in e.extension_requirements {
                 fmt.sbprintf(&e.builder, ", $%s: $%s", requirement.param, requirement.param_type)
             }
@@ -535,7 +535,7 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
 
 emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Specialization) -> (Compile_Error, bool) {
     if spec.managed_decl != nil {
-        when EXPERIMENTAL_EXTENSIONS {
+        when CORE_COLLECTIONS {
             if idx, found := e.proc_indices[spec.original_name]; found &&
                len(e.decls[idx].proc_decl.mapping_requirements) > 0 {
                 original := &e.decls[idx]
@@ -652,7 +652,7 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
             if _, ok_field := field_callback_for_param(spec.field_callbacks[:], idx); ok_field {
                 continue
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 bind_local_type(e, param.name, param.ty)
             }
         } else if param.name == callback_param.name && spec.field_selector != "" {
@@ -669,7 +669,7 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
         for field_callback in spec.field_callbacks {
             param := proc_decl.params[field_callback.callback_param_index]
             name := param.name
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 // A second generic function can forward this selector.
                 // Keep its concrete callback signature available for inference.
                 name = extension_type_name(name)

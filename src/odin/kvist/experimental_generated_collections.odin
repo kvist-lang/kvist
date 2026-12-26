@@ -146,7 +146,7 @@ expand_interactive_form :: proc(
     form: CST_Form, macros: []User_Macro, aliases: []Alias_Prefix,
 ) -> (CST_Form, Compile_Error, bool) {
     expanded, err, ok := macroexpand_cst_form_with_macros(form, macros)
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         if ok && len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS && core_collection_call(expanded) {
             state: Generated_Collections
             record_collection_scope(&state, []CST_Top_Form{{form = form}}, nil, aliases)

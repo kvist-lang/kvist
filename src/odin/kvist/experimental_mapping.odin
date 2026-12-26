@@ -13,7 +13,20 @@ Mapping_Requirement :: struct {
 
 require_mapping :: proc(caller: ^Proc_Decl, generics: []string, operation, ty: string, callback: CST_Form) {
     receiver := extension_type_name(ty)
-    if !generic_param_in_slice(generics, receiver) { return }
+    if !generic_param_in_slice(generics, receiver) {
+        // A slice of T is itself the collection passed to filter or map.
+        // Specialize its caller with T before selecting a concrete reducer.
+        // Ordinary native array iteration can still be emitted by Odin.
+        if operation == ITERATION_REQUIREMENT ||
+           !(type_text_is_slice(ty) || type_text_is_dynamic_array(ty)) { return }
+        elem, known := collection_element_type(ty)
+        if !known || !generic_param_in_slice(generics, extension_type_name(elem)) { return }
+        supplied := false
+        for p in caller.params {
+            if p.ty == ty { supplied = true; break }
+        }
+        if !supplied { return }
+    }
     idx := -1
     if callback.kind == .Symbol {
         name := map_name(callback.text)
@@ -93,12 +106,15 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
     call := form
     call.items = nil
     append(&call.items, ..form.items[:])
-    if item := callee.protocol_item; item != nil {
+    item_names, item_types: [dynamic]string
+    defer delete(item_names)
+    defer delete(item_types)
+    for &item in callee.protocol_items {
         ty, known := obvious_form_type(e, args[item.index])
         if !known {
             return {}, Compile_Error{message = fmt.tprintf("cannot infer receiver type for %s", extension_display_name(item.protocol)), span = args[item.index].span}
         }
-        element, valid := protocol_item_type(e, item, ty)
+        element, valid := protocol_item_type(e, &item, ty)
         if !valid {
             message := fmt.tprintf("expected %s receiver, got %s", extension_display_name(item.protocol), extension_display_name(ty))
             if group, known := find_overload_decl(e, item.operation); known {
@@ -106,9 +122,15 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
             }
             return {}, Compile_Error{message = message, span = args[item.index].span}
         }
+        if item.name != "" {
+            append(&item_names, item.name)
+            append(&item_types, element)
+        }
+    }
+    if len(item_names) > 0 {
         for p, idx in callee.params {
             if !type_text_is_proc(p.ty) { continue }
-            mapping, err := protocol_item_callback(e, item, element, p.ty, args[idx], true)
+            mapping, err := protocol_item_callback(e, callee.protocol_items, item_names[:], item_types[:], p.ty, args[idx], true)
             if err.message != "" { return {}, err }
             if mapping.member != "" {
                 if _, local := lookup_local_type(e, mapping.member); !local { call.items[idx+1].text = mapping.member }

@@ -191,7 +191,7 @@ Proc_Decl :: struct {
     extension_requirements: [dynamic]Extension_Requirement,
     mapping_requirements: [dynamic]Mapping_Requirement,
     operation_member: bool,
-    protocol_item: ^Protocol_Item,
+    protocol_items: []Protocol_Item,
     calling_convention: string,
     params:            [dynamic]Param,
     returns:           Return_Spec,

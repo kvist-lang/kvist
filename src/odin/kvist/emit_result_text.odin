@@ -20,6 +20,7 @@ Result_Text_Proof :: struct {
     // A freshly copied string is independent of the input but still
     // needs cleanup. Never count it as static text for an ownership proof.
     allow_copies: bool,
+    optional: ^Optional_Text_Paths,
 }
 
 Result_Text_Frame :: struct {
@@ -149,8 +150,55 @@ result_text_call :: proc(frame: Result_Text_Frame, form: CST_Form) -> (^Proc_Dec
     return decl, true
 }
 
+// The string slot may be cleaned unconditionally only if every return
+// produces either a fresh allocation or the actual zero value. A borrowed
+// string can have length zero and still point inside someone else's buffer.
+Optional_Text_Paths :: struct {
+    zero, allocated: bool,
+}
+
+optional_text_slot :: proc(e: ^Emitter, decl: ^Proc_Decl) -> int {
+    if e == nil || decl.returns.kind != .Named || len(decl.returns.named) < 2 { return -1 }
+    slot := -1
+    for result, i in decl.returns.named {
+        if type_text_is_plain_value_scalar(result.ty) { continue }
+        if slot >= 0 || result.ty != "string" || result.ownership == .Borrowed { return -1 }
+        slot = i
+    }
+    if slot < 0 { return -1 }
+    paths: Optional_Text_Paths
+    proof := Result_Text_Proof{e = e, optional = &paths}
+    frame := Result_Text_Frame{proof = &proof, key = {decl = decl, result_index = slot}}
+    if !result_text_body(frame, decl.body[:], true) || !paths.zero || !paths.allocated { return -1 }
+    return slot
+}
+
+optional_text_value :: proc(frame: Result_Text_Frame, form: CST_Form) -> bool {
+    paths := frame.proof.optional
+    if form_is_owned_result_zero_value(form, .String) {
+        paths.zero = true
+        return true
+    }
+    head, call := form_head_symbol_text(form)
+    if !call || len(form.items) < 2 || form.items[0].local_call { return false }
+    e := frame.proof.e
+    // An explicit allocator may have a different lifetime. Do not infer
+    // ownership from a success flag, a local alias or a forwarded call.
+    if (len(form.items) == 2 && (direct_string_clone(e, form) ||
+        imported_interop_call_matches(e, head, "core:strings", "concatenate"))) ||
+       ((head == "fmt.aprintf" || imported_interop_call_matches(e, head, "core:fmt", "aprintf")) &&
+        first_keyword_arg_tail_start(form.items[1:]) < 0) {
+        paths.allocated = true
+        return true
+    }
+    return false
+}
+
 result_text_value :: proc(frame: Result_Text_Frame, form: CST_Form, ty: string, index := 0, count := 1) -> bool {
     if frame.depth > 64 { return false }
+    if frame.proof.optional != nil {
+        return count == 1 && optional_text_value(frame, form)
+    }
     if count == 1 && ty == "string" && result_text_literal(frame, form) { return true }
     if count == 1 && form.kind == .Symbol {
         name := map_name(form.text)

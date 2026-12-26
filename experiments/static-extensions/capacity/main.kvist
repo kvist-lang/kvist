@@ -1,0 +1,84 @@
+(package tests)
+(import t "kvist:test")
+(import arr "kvist:arr")
+(import data "kvist:data")
+
+(defstruct Row [id: int, extra: [7]int])
+
+(defvar calls: int 0)
+(defn sparse [i: int, x: int] -> [value: Row, ok: bool]
+  (assert (= i calls))
+  (inc! calls)
+  (return (Row :id x) (= 0 (% i 8))))
+
+(defn never [x: int] -> bool false)
+(defn always [x: int] -> bool true)
+(defn reject [x: int] -> [value: int, ok: bool] (return x false))
+(defn reject-at [i: int, x: int] -> [value: int, ok: bool] (return x false))
+
+(t.deftest zero-hits
+  (let [xs (arr.range 8193) :defer
+        a (filter never xs) :defer
+        b (remove always xs) :defer
+        c (keep reject xs) :defer
+        d (keep-indexed reject-at xs) :defer]
+    (t.is (= 0 (+ (cap a) (cap b) (cap c) (cap d))))))
+
+(t.deftest sparse-wide-output
+  (set! calls 0)
+  (let [xs (arr.range 1024) :defer
+        ys (keep-indexed sparse xs[:]) :defer]
+    (t.is (= 1024 calls))
+    (t.is (= 128 (len ys)))
+    (t.is (< (cap ys) (len xs)))
+    (for [v i ys] (t.is (= (* 8 i) v.id)))))
+
+(defn project [x: int] -> Row (Row :id x))
+(defn project-at [i: int, x: int] -> Row (Row :id i))
+
+(t.deftest dense-and-clustered
+  (let [xs (arr.range 8193) :defer
+        limit 8000
+        first (filter (fn [x: int] -> bool (< x limit)) xs) :defer
+        last (remove (fn [x: int] -> bool (< x limit)) xs) :defer
+        mapped (map project xs) :defer
+        indexed (map-indexed project-at xs) :defer]
+    (t.is (= 8000 (len first)))
+    (t.is (= 7999 first[7999]))
+    (t.is (<= (cap first) (len xs)))
+    (t.is (= 193 (len last)))
+    (t.is (= 8000 last[0]))
+    (t.is (= 8192 last[192]))
+    (t.is (= 193 (cap last)))
+    (t.is (= (len xs) (cap mapped)))
+    (t.is (= (len xs) (cap indexed)))))
+
+(defn wrap [x: int] -> Data [x])
+(defn take-row [x: Data] -> [value: Data, ok: bool] (return x true))
+
+(defn retained [xs: []int] -> [dynamic]Data
+  (let [rows (map wrap xs)]
+    (keep take-row rows)))
+
+(t.deftest retained-nodes-survive-growth
+  (let [xs (arr.range 2049) :defer
+        rows (retained xs[:])]
+    (t.is (= (len xs) (len rows)))
+    (for [v i rows] (t.is (= i (int (data.int (nth v 0))))))))
+
+;; The first matches underestimate the final density. The size estimate
+;; must leave room for later growth without repeating a callback.
+(defvar uneven-calls: int 0)
+(defn uneven [x: int] -> [value: int, ok: bool]
+  (assert (= x uneven-calls))
+  (inc! uneven-calls)
+  (return x (or (>= x 4096) (= 0 (% x 8)))))
+
+(t.deftest uneven-density
+  (set! uneven-calls 0)
+  (let [xs (arr.range 8193) :defer
+        ys (keep uneven xs) :defer]
+    (t.is (= 8193 uneven-calls))
+    (t.is (= 4609 (len ys)))
+    (t.is (<= (cap ys) (len xs)))
+    (for [x i ys] (t.is (= x (if (< i 512) (* 8 i) (+ 3584 i)))))))
