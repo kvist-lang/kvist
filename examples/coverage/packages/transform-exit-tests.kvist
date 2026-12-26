@@ -189,3 +189,35 @@
       (for [other xs :transform (drop 1)]
         (t.is (= kvist-item 1))
         (t.is (= other 2))))))
+
+(defn select-index [i: int, x: int] -> [position: int, ok: bool]
+  (return i (= 0 (% x 2))))
+
+(t.deftest keep-indexed-counts-its-input
+  (set! visits 0)
+  (let [xs ([]int [0 1 2 3 4 5 6])
+        result (into [dynamic]int (comp (drop 1) (map visit) (keep-indexed select-index) (take 2)) xs) :defer
+        limit 3
+        sum (transduce (keep-indexed (fn [i: int, x: int] -> [v: int, ok: bool]
+                                      (return i (> x limit)))) + 0 xs)]
+    (t.is (= 2 (count result)))
+    (t.is (= 1 result[0]))
+    (t.is (= 3 result[1]))
+    (t.is (= 4 visits))
+    (t.is (= 15 sum)))
+  (set! visits 0))
+
+(defn select-row [x: int] -> [row: Data, ok: bool]
+  (return [x] (> x 0)))
+
+(defn select-indexed-row [i: int, x: int] -> [row: Data, ok: bool]
+  (return [i x] (> x 0)))
+
+(t.deftest keep-releases-temporary-data
+  (let [xs ([]int [-1 2 -3 4])
+        n (transduce (keep select-row)
+            (fn [n: int, row: Data] -> int (+ n (data.count row))) 0 xs)
+        rows (into [dynamic]Data (comp (keep-indexed select-indexed-row) (take 1)) xs)]
+    (t.is (= 2 n))
+    (t.is (= 1 (count rows)))
+    (t.is (= [1 2] rows[0]))))

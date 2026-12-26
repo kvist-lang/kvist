@@ -50,6 +50,7 @@ Transform_Step_Kind :: enum {
     Filter,
     Remove,
     Keep,
+    Keep_Indexed,
     Take,
     Take_While,
     Drop,

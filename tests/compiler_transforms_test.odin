@@ -2454,7 +2454,7 @@ reject_functional_transform_unknown_step :: proc(t: ^testing.T) {
     }
     defer delete(err.message)
 
-    testing.expect_value(t, err.message, "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, take, take-while, drop, drop-while, distinct, and distinct-by")
+    testing.expect_value(t, err.message, "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, keep-indexed, take, take-while, drop, drop-while, distinct, and distinct-by")
 }
 
 @(test)
@@ -2489,7 +2489,7 @@ reject_named_functional_transform_unknown_step_when_used :: proc(t: ^testing.T) 
     }
     defer delete(err.message)
 
-    testing.expect_value(t, err.message, "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, take, take-while, drop, drop-while, distinct, and distinct-by")
+    testing.expect_value(t, err.message, "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, keep-indexed, take, take-while, drop, drop-while, distinct, and distinct-by")
 }
 
 @(test)
@@ -2512,7 +2512,7 @@ reject_generated_shaped_functional_transform_step :: proc(t: ^testing.T) {
     }
     defer delete(err.message)
 
-    testing.expect_value(t, err.message, "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, take, take-while, drop, drop-while, distinct, and distinct-by")
+    testing.expect_value(t, err.message, "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, keep-indexed, take, take-while, drop, drop-while, distinct, and distinct-by")
 }
 
 @(test)
@@ -2995,4 +2995,24 @@ compile_arr_sort_by_named_callbacks_are_source_owned :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(output, "kvist_sort_by_in_place_callback_identity"), false)
     testing.expect_value(t, strings.contains(output, "kvist_sort_by :: proc"), false)
     testing.expect_value(t, strings.contains(output, "kvist_sort_by_in_place :: proc"), false)
+}
+
+@(test)
+compile_keep_indexed_validates_both_inputs_and_result :: proc(t: ^testing.T) {
+    for test in ([]struct{callback, expected: string}{
+        {"(fn [i: i64 x: int] -> [v: int ok: bool] (return x true))", "parameter i must be int"},
+        {"(fn [i: int x: int] -> int x)", "must return [value: T ok: bool]"},
+        {"bad-flag", "must return [value: T ok: bool]"},
+        {"unary", "function with 2 parameters"},
+    }) {
+        source := fmt.tprintf(`(package main)
+(defn bad-flag [i: int x: int] -> [v: int ok: int] (return x i))
+(defn unary [x: int] -> [v: int ok: bool] (return x true))
+(defn run [xs: []int] -> int (transduce (keep-indexed %s) + 0 xs))`, test.callback)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok, test.callback)
+        testing.expect(t, strings.contains(err.message, "keep-indexed") && strings.contains(err.message, test.expected), err.message)
+    }
 }
