@@ -159,12 +159,14 @@ emit_selected_decls_with_source_map :: proc(
         }
     }
     data_helpers: Data_Helper_Range
+    if suppress_shared_helpers || features.data_decode {
+        emit_data_decode_aliases(&e, emitted_decls)
+    }
     if suppress_shared_helpers && parallel_helpers_needed(features) {
         emit_raw_newline(&e)
         emitted := false
         emit_parallel_helpers(&e, features, &emitted)
     } else if !suppress_shared_helpers {
-        emit_data_decode_aliases(&e, features)
         emit_core_helpers(&e, features, &data_helpers)
     }
     output := select_shared_data_helpers(strings.to_string(e.builder), data_helpers, data_helper_sources,
@@ -1535,7 +1537,7 @@ kvist_repl_stabilize_result :: proc "c" (occupied: [^]rawptr, occupied_count: in
     if !ok_specializations {
         return result, err_specializations, false
     }
-    emit_data_decode_aliases(&e, features)
+    if features.data_decode { emit_data_decode_aliases(&e, e.decls) }
     emit_core_helpers(&e, features)
     output := strings.clone(strings.to_string(e.builder))
     late_imports: [dynamic]string
