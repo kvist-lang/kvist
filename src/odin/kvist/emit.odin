@@ -733,7 +733,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         if expected_type, ok_expected := overload_literal_arg_expected_type(e, head_name, form.items[1:], arg_idx); ok_expected {
             arg_text, err_arg, ok_arg = emit_call_arg_for_expected_type(e, arg, expected_type)
             delete(expected_type)
-        } else if expected_type, ok_expected := imported_odin_proc_arg_type(e, head_name, arg_idx); ok_expected {
+        } else if expected_type, ok_expected := imported_odin_proc_arg_type(e, head_name, arg_idx, general_args); ok_expected {
             arg_text, err_arg, ok_arg = emit_call_arg_for_expected_type(e, arg, expected_type)
             delete(expected_type)
         } else {

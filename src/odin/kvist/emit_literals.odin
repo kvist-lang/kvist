@@ -1262,94 +1262,77 @@ imported_interop_call_matches :: proc(e: ^Emitter, head_name, path, member: stri
     return false
 }
 
-qualify_imported_odin_proc_part :: proc(alias, part: string) -> string {
-    text := strings.trim_space(part)
-    colon := top_level_colon_index(text)
-    if colon < 0 {
-        return qualify_imported_odin_type(alias, text)
-    }
-    name := strings.trim_space(text[:colon])
-    ty := qualify_imported_odin_type(alias, text[colon+1:])
-    defer delete(ty)
-    return fmt.tprintf("%s: %s", name, ty)
-}
-
-qualify_imported_odin_proc_type :: proc(alias, type_text: string) -> (string, bool) {
-    text := strings.trim_space(type_text)
-    if !strings.has_prefix(text, "proc(") {
-        return "", false
-    }
-
-    close := -1
-    depth := 0
-    for ch, idx in text[len("proc"):] {
-        switch ch {
-        case '(':
-            depth += 1
-        case ')':
-            depth -= 1
-            if depth == 0 {
-                close = len("proc") + idx
-                break
-            }
-        }
-    }
-    if close < len("proc(") {
+qualify_imported_odin_proc_type :: proc(alias, text: string, generics: []string) -> (string, bool) {
+    params, result, parsed := proc_type_parts(text)
+    if !parsed {
         return "", false
     }
 
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
     strings.write_string(&builder, "proc(")
-    parts := split_top_level_commas(text[len("proc("):close])
+    parts := split_top_level_commas(params)
     defer delete(parts)
+    // Odin allows both proc(A, B) and proc(a, b: B). In the latter,
+    // expand the name group before qualifying its shared type.
+    named := top_level_colon_index(params) >= 0
+    first := 0
     for part, idx in parts {
-        if part == "" {
+        colon := top_level_colon_index(part)
+        if part == "" || (named && colon < 0) {
             continue
         }
-        if idx > 0 {
-            strings.write_string(&builder, ", ")
+        ty := qualify_imported_odin_type(alias, part[colon+1:], generics)
+        for i in first..=idx {
+            if i > 0 {
+                strings.write_string(&builder, ", ")
+            }
+            if named {
+                name := parts[i]
+                if i == idx {
+                    name = strings.trim_space(part[:colon])
+                }
+                fmt.sbprintf(&builder, "%s: ", name)
+            }
+            strings.write_string(&builder, ty)
         }
-        qualified := qualify_imported_odin_proc_part(alias, part)
-        strings.write_string(&builder, qualified)
-        delete(qualified)
+        delete(ty)
+        first = idx + 1
     }
     strings.write_byte(&builder, ')')
-
-    suffix := strings.trim_space(text[close+1:])
-    if suffix != "" {
-        if !strings.has_prefix(suffix, "->") {
-            return "", false
-        }
-        return_type := qualify_imported_odin_type(alias, suffix[2:])
+    if result != "" {
+        return_type := qualify_imported_odin_type(alias, result, generics)
         defer delete(return_type)
         fmt.sbprintf(&builder, " -> %s", return_type)
     }
     return strings.clone(strings.to_string(builder)), true
 }
 
-qualify_imported_odin_type :: proc(alias, type_text: string) -> string {
+qualify_imported_odin_type :: proc(alias, type_text: string, generics: []string = nil) -> string {
     text := strings.trim_space(type_text)
     if text == "" {
         return ""
     }
-    if type_text_is_builtin_odin_scalar(text) {
+    if generic_param_in_slice(generics, text) {
+        return fmt.aprintf("$%s", text)
+    }
+    if type_text_is_builtin_odin_scalar(text) || strings.has_prefix(text, "$") {
         return strings.clone(text)
     }
     if strings.has_prefix(text, "^") {
-        inner := qualify_imported_odin_type(alias, text[1:])
+        inner := qualify_imported_odin_type(alias, text[1:], generics)
         defer delete(inner)
         return fmt.aprintf("^%s", inner)
     }
     if strings.has_prefix(text, "[") {
         close := strings.index(text, "]")
         if close > 0 && close+1 < len(text) {
-            inner := qualify_imported_odin_type(alias, text[close+1:])
+            inner := qualify_imported_odin_type(alias, text[close+1:], generics)
             defer delete(inner)
             return fmt.aprintf("%s%s", text[:close+1], inner)
         }
     }
-    if proc_type, ok_proc := qualify_imported_odin_proc_type(alias, text); ok_proc {
+    if proc_type, ok_proc := qualify_imported_odin_proc_type(alias, text, generics); ok_proc {
         return proc_type
     }
     if strings.contains_any(text, ".[](), ") || strings.has_prefix(text, "#") {
