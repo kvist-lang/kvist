@@ -129,11 +129,12 @@ package_frontend_cache_dir :: proc() -> string {
         return ""
     }
     defer delete(executable)
-    content_hash, hash_ok := hash_file_content(executable)
+    compiler, hash_ok := running_compiler_fingerprint(executable)
     if !hash_ok {
         return ""
     }
-    compiler_name := fmt.tprintf("%016x", content_hash)
+    defer delete_dependency_file_fingerprint(&compiler)
+    compiler_name := fmt.tprintf("%016x", compiler.content_hash)
     parent, parent_err := os.join_path(
         {base, "package-frontend"},
         context.allocator,
@@ -165,9 +166,10 @@ package_frontend_cache_dir :: proc() -> string {
 compile_package_path_for_command :: proc(
     input: string,
     macro_files: ^[dynamic]kvist.Macro_File_Dependency = nil,
+    allow_cache := true,
 ) -> (result: kvist.Package_Emit_Result, err: kvist.Compile_Error, ok: bool) {
     artifact_cache_dir := ""
-    if !compile_cache_disabled() {
+    if allow_cache && !compile_cache_disabled() {
         artifact_cache_dir = package_frontend_cache_dir()
     }
     defer if artifact_cache_dir != "" {
@@ -209,171 +211,6 @@ compile_eval_path_for_command :: proc(input, eval_source: string, no_print: bool
     result, err, ok = kvist.compile_eval_path_with_map(input, eval_source, no_print, &timing_compile_profile)
     timing_report.frontend_ms += duration_ms(start)
     return
-}
-
-Compile_Cache_Metadata :: struct {
-    source_map: [dynamic]kvist.Source_Map_Entry,
-    warnings:   [dynamic]kvist.Compile_Warning,
-}
-
-compile_cache_paths :: proc(key: string) -> (output_path, metadata_path: string, ok: bool) {
-    base := cache_dir_or_exit()
-    defer delete(base)
-    dir, dir_err := os.join_path({base, "compile"}, context.allocator)
-    if dir_err != nil {
-        return "", "", false
-    }
-    defer delete(dir)
-    if !os.exists(dir) {
-        if os.make_directory_all(dir) != nil {
-            return "", "", false
-        }
-    }
-    name := fmt.tprintf("%s.odin", key)
-    path_err: os.Error
-    output_path, path_err = os.join_path({dir, name}, context.allocator)
-    if path_err != nil {
-        return "", "", false
-    }
-    metadata_name := fmt.tprintf("%s.json", key)
-    metadata_err: os.Error
-    metadata_path, metadata_err = os.join_path({dir, metadata_name}, context.allocator)
-    if metadata_err != nil {
-        delete(output_path)
-        return "", "", false
-    }
-    return output_path, metadata_path, true
-}
-
-delete_compile_cache_metadata :: proc(metadata: ^Compile_Cache_Metadata) {
-    kvist.source_map_slice_delete(metadata.source_map)
-    kvist.compile_warning_slice_delete(metadata.warnings)
-    metadata^ = {}
-}
-
-publish_compile_cache_result :: proc(output_path, metadata_path: string, result: kvist.Emit_Result) {
-    dir, _ := os.split_path(output_path)
-    temp_dir, temp_err := os.make_directory_temp(dir, ".kvist-compile-*", context.allocator)
-    if temp_err != nil {
-        return
-    }
-    defer {
-        _ = os.remove_all(temp_dir)
-        delete(temp_dir)
-    }
-    temp_output_path, output_join_err := os.join_path({temp_dir, "output.odin"}, context.allocator)
-    if output_join_err != nil {
-        return
-    }
-    defer delete(temp_output_path)
-    temp_metadata_path, metadata_join_err := os.join_path({temp_dir, "metadata.json"}, context.allocator)
-    if metadata_join_err != nil {
-        return
-    }
-    defer delete(temp_metadata_path)
-    metadata := Compile_Cache_Metadata{
-        source_map = result.source_map,
-        warnings = result.warnings,
-    }
-    metadata_bytes, marshal_err := json.marshal(metadata)
-    if marshal_err != nil {
-        return
-    }
-    defer delete(metadata_bytes)
-    if os.write_entire_file_from_string(temp_output_path, result.output) != nil ||
-       os.write_entire_file(temp_metadata_path, metadata_bytes) != nil {
-        return
-    }
-    // Metadata is published first and output last. The output is the
-    // completion marker, so readers never accept a partially published entry.
-    // Concurrent compilers may race, but content-addressed entries are equal.
-    _ = os.rename(temp_metadata_path, metadata_path)
-    _ = os.rename(temp_output_path, output_path)
-}
-
-compile_path_with_execution_cache :: proc(input: string) -> (result: kvist.Emit_Result, err: kvist.Compile_Error, ok: bool) {
-    if compile_cache_disabled() {
-        timing_report.cache_status = "disabled"
-        if explain_cache_enabled {
-            fmt.eprintln("cache: disabled by KVIST_NO_COMPILE_CACHE")
-        }
-        return compile_path_for_command(input)
-    }
-    manifest: Dependency_Fingerprint_Manifest
-    defer delete_dependency_fingerprint_manifest(&manifest)
-    key, key_ok := compile_cache_key(input, &manifest)
-    if !key_ok {
-        timing_report.cache_status = "bypassed"
-        if explain_cache_enabled {
-            fmt.eprintln("cache: bypassed because the key or dependency graph could not be computed")
-        }
-        return compile_path_for_command(input)
-    }
-    defer delete(key)
-    cache_path, metadata_path, path_ok := compile_cache_paths(key)
-    if !path_ok {
-        return kvist.compile_path_with_map(input)
-    }
-    defer delete(cache_path)
-    defer delete(metadata_path)
-    cache_io_start := timing_phase_start()
-    if os.exists(cache_path) && os.exists(metadata_path) {
-        cached, read_err := os.read_entire_file_from_path(cache_path, context.allocator)
-        metadata_bytes, metadata_read_err := os.read_entire_file_from_path(metadata_path, context.allocator)
-        if read_err == nil && metadata_read_err == nil {
-            metadata := Compile_Cache_Metadata{}
-            unmarshal_err := json.unmarshal(metadata_bytes, &metadata)
-            delete(metadata_bytes)
-            if unmarshal_err == nil {
-                if timing_started {
-                    timing_report.cache_io_ms += duration_ms(cache_io_start)
-                    timing_report.cache_status = "hit"
-                }
-                explain_compile_cache(input, key, cache_path, "hit", manifest)
-                return kvist.Emit_Result{
-                    output = string(cached),
-                    source_map = metadata.source_map,
-                    warnings = metadata.warnings,
-                }, kvist.Compile_Error{}, true
-            }
-            delete_compile_cache_metadata(&metadata)
-        } else {
-            if read_err == nil {
-                delete(cached)
-            }
-            if metadata_read_err == nil {
-                delete(metadata_bytes)
-            }
-        }
-    }
-    if timing_started {
-        timing_report.cache_io_ms += duration_ms(cache_io_start)
-        timing_report.cache_status = "miss"
-    }
-    reason := "miss: output absent"
-    if os.exists(cache_path) && !os.exists(metadata_path) {
-        reason = "miss: metadata absent"
-    } else if os.exists(cache_path) && os.exists(metadata_path) {
-        reason = "miss: cached metadata invalid"
-    }
-    kvist.delete_macro_file_reads(&manifest.macro_files)
-    result, err, ok = compile_path_for_command(input, &manifest.macro_files)
-    if ok {
-        publish_start := timing_phase_start()
-        final_key := expanded_compile_cache_key(manifest)
-        defer delete(final_key)
-        output, metadata, paths_ok := compile_cache_paths(final_key)
-        if paths_ok {
-            defer delete(output)
-            defer delete(metadata)
-            explain_compile_cache(input, final_key, output, reason, manifest)
-            publish_compile_cache_result(output, metadata, result)
-        }
-        if timing_started {
-            timing_report.cache_publish_ms += duration_ms(publish_start)
-        }
-    }
-    return result, err, ok
 }
 
 Compact_Source_Map :: struct {
@@ -784,20 +621,29 @@ compile_package_path_with_execution_cache :: proc(input: string) -> (result: kvi
     set_deferred_package_maps_path("")
     if compile_cache_disabled() {
         timing_report.cache_status = "disabled"
-        return compile_package_path_for_command(input)
+        if explain_cache_enabled {
+            fmt.eprintln("cache: disabled by KVIST_NO_COMPILE_CACHE")
+        }
+        return compile_package_path_for_command(input, allow_cache = false)
     }
     manifest: Dependency_Fingerprint_Manifest
     defer delete_dependency_fingerprint_manifest(&manifest)
     key, key_ok := compile_cache_key(input, &manifest)
     if !key_ok {
         timing_report.cache_status = "bypassed"
-        return compile_package_path_for_command(input)
+        if explain_cache_enabled {
+            fmt.eprintln("cache: bypassed because the dependency graph or cache path is unavailable")
+        }
+        return compile_package_path_for_command(input, allow_cache = false)
     }
     defer delete(key)
     cache_path, path_ok := package_compile_cache_path(key)
     if !path_ok {
         timing_report.cache_status = "bypassed"
-        return compile_package_path_for_command(input)
+        if explain_cache_enabled {
+            fmt.eprintln("cache: bypassed because the dependency graph or cache path is unavailable")
+        }
+        return compile_package_path_for_command(input, allow_cache = false)
     }
     defer delete(cache_path)
     cache_start := timing_phase_start()
@@ -920,7 +766,7 @@ cache_command :: proc() {
         }
         base := cache_dir_or_exit()
         defer delete(base)
-        dir, dir_err := os.join_path({base, "compile"}, context.allocator)
+        dir, dir_err := os.join_path({base, "compile-packages"}, context.allocator)
         if dir_err != nil || !os.exists(dir) {
             if dir_err == nil {
                 delete(dir)
@@ -938,7 +784,7 @@ cache_command :: proc() {
             return a.name < b.name
         })
         for entry in entries {
-            if entry.type == .Regular {
+            if entry.type == .Directory && !strings.has_prefix(entry.name, ".") {
                 fmt.println(entry.name)
             }
         }
@@ -950,23 +796,12 @@ cache_command :: proc() {
         base := cache_dir_or_exit()
         defer delete(base)
         if len(os.args) == 3 {
-            dir, dir_err := os.join_path({base, "compile"}, context.allocator)
-            if dir_err == nil {
-                defer delete(dir)
-                _ = os.remove_all(dir)
-            }
-            fingerprint_dir, fingerprint_dir_err := os.join_path({base, "fingerprints"}, context.allocator)
-            if fingerprint_dir_err == nil {
-                defer delete(fingerprint_dir)
-                _ = os.remove_all(fingerprint_dir)
-            }
-            repl_native_dir, repl_native_dir_err := os.join_path(
-                {base, "repl-native"},
-                context.allocator,
-            )
-            if repl_native_dir_err == nil {
-                defer delete(repl_native_dir)
-                _ = os.remove_all(repl_native_dir)
+            for name in ([]string{"compile", "compile-packages", "package-frontend", "fingerprints", "repl-native"}) {
+                dir, dir_err := os.join_path({base, name}, context.allocator)
+                if dir_err == nil {
+                    defer delete(dir)
+                    if os.is_dir(dir) do _ = os.remove_all(dir)
+                }
             }
             return
         }
@@ -976,12 +811,10 @@ cache_command :: proc() {
             exit_with_timing(1)
         }
         defer delete(key)
-        output_path, metadata_path, paths_ok := compile_cache_paths(key)
-        if paths_ok {
-            defer delete(output_path)
-            defer delete(metadata_path)
-            _ = os.remove(output_path)
-            _ = os.remove(metadata_path)
+        path, path_err := os.join_path({base, "compile-packages", key}, context.allocator)
+        if path_err == nil {
+            defer delete(path)
+            _ = os.remove_all(path)
         }
     case:
         print_usage()

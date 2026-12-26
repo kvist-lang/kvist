@@ -10,9 +10,8 @@ import "core:time"
 import kvist "../../odin/kvist"
 
 compile_file_command :: proc(input, output_path, map_path: string) {
-    // `compile` exposes warnings and source maps, so preserve the complete
-    // compiler result. The execution cache intentionally stores only emitted
-    // Odin and is reserved for build/check/run/test commands.
+    // Single-file output flattens imports into the root unit. A cached
+    // package graph has different names, imports and source locations.
     result, err, ok := compile_path_for_command(input)
     if !ok {
         data := read_source_or_exit(input)
@@ -71,10 +70,7 @@ compile_package_file_command :: proc(input, output_path, map_path: string) {
         exit_with_timing(1)
     }
     defer kvist.package_emit_result_delete(&result)
-    print_compile_warnings(input, data, "", result.root.warnings[:])
-    for artifact in result.artifacts {
-        print_compile_warnings(input, data, "", artifact.warnings[:])
-    }
+    print_package_warnings(input, data, result)
     generated_start := timing_phase_start()
     defer if timing_started {
         timing_report.generated_output_ms += duration_ms(generated_start)
@@ -190,10 +186,7 @@ run_generated_command :: proc(input, generated_path, odin_command: string, binar
     }
     defer kvist.package_emit_result_delete(&result)
 
-    print_compile_warnings(input, data, "", result.root.warnings[:])
-    for artifact in result.artifacts {
-        print_compile_warnings(input, data, "", artifact.warnings[:])
-    }
+    print_package_warnings(input, data, result)
     generated_start := timing_phase_start()
     path, temp_dir, package_dir, path_ok := write_generated_for_execution(
         result.root.output,
@@ -223,21 +216,26 @@ run_generated_command :: proc(input, generated_path, odin_command: string, binar
     )
 }
 
+print_package_warnings :: proc(input, data: string, result: kvist.Package_Emit_Result) {
+    print_compile_warnings(input, data, "", result.root.warnings[:])
+    for artifact in result.artifacts {
+        print_compile_warnings(input, data, "", artifact.warnings[:])
+    }
+}
+
 frontend_check_command :: proc(input: string) -> int {
     data := read_source_or_exit(input)
     defer delete(transmute([]byte)data)
 
-    result, err, ok := compile_path_with_execution_cache(input)
+    result, err, ok := compile_package_path_with_execution_cache(input)
     if !ok {
         formatted := kvist.format_compile_error(input, data, err)
         defer delete(formatted)
         fmt.eprint(formatted)
         return 1
     }
-    defer delete(result.output)
-    defer kvist.source_map_slice_delete(result.source_map)
-    defer kvist.compile_warning_slice_delete(result.warnings)
-    print_compile_warnings(input, data, "", result.warnings[:])
+    defer kvist.package_emit_result_delete(&result)
+    print_package_warnings(input, data, result)
     return 0
 }
 
@@ -254,10 +252,7 @@ test_command :: proc(input, generated_path, test_names: string, track_memory: bo
     }
     defer kvist.package_emit_result_delete(&result)
 
-    print_compile_warnings(input, data, "", result.root.warnings[:])
-    for artifact in result.artifacts {
-        print_compile_warnings(input, data, "", artifact.warnings[:])
-    }
+    print_package_warnings(input, data, result)
     generated_start := timing_phase_start()
     path, temp_dir, package_dir, path_ok := write_generated_for_execution(
         result.root.output,
