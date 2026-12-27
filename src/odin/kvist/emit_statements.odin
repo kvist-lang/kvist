@@ -1826,9 +1826,12 @@ emit_stmt :: proc(
             name_in_list(e.repl_var_names, map_name(form.items[1].text)) &&
             has_place_ty &&
             type_text_is_dynamic_array(place_ty)
+        // As in a constructor, the destination distinguishes a slice or
+        // fixed array literal from the default dynamic vector.
         if has_place_ty &&
            (type_text_has_owned_lifecycle(e, place_ty) ||
-            is_repl_dynamic_place) {
+            is_repl_dynamic_place ||
+            (form.items[2].kind == .Vector && collection_shape(e, place_ty) == .Array)) {
             rhs, err_rhs, ok_rhs =
                 emit_expr_with_owned_nested_temps(e, form.items[2], place_ty)
         } else if form_has_nested_owned_value(form.items[2], e) {

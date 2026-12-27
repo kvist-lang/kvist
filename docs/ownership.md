@@ -99,10 +99,33 @@ Nonempty local slice literals can also have local backing arrays. Using
 `delete` or `:defer` to release such storage triggers `KVO006`. The
 compiler inserts no implicit clone. Definite findings are warnings by
 default. Use `--ownership-audit` for conservative findings such as a view
-that only borrows local storage on one path. This check covers named
-locals, aliases, further slicing and direct returned composites. Arbitrary
-pointer aliases, closure captures and storage in containers can escape
-these checks.
+that only borrows local storage on one path.
+
+The check follows aliases, further slicing, directly returned composites
+and individual slice fields of a named local struct. Copying a struct
+copies each slice descriptor. Replacing a field in one copy leaves the
+other copy pointing at the original storage.
+
+```clojure
+(defstruct Window [items: []int])
+
+(defn invalid-window [input: []int] -> Window
+  (let [buf ([3]int [1 2 3])
+        current (Window :items buf[1:])
+        saved current]
+    (set! current.items input)
+    saved))
+```
+
+Here `KVO005` points to `saved`. Returning `current` is safe while
+the caller keeps `input` alive. If you replace the assignment with
+`(set! current.items [1 2])`, the field supplies the expected `[]int`
+type. Its new backing array is local, so returning `current` now triggers
+`KVO005` as well. An empty literal has no backing array to outlive.
+
+The field check covers direct slice fields.
+Nested records, arbitrary pointer aliases, closure captures and storage in
+containers can escape these checks.
 
 ### Borrowed collection items
 
@@ -158,6 +181,28 @@ Borrowed slices and fixed arrays require no cleanup. Dynamic arrays
 require proof of ownership. For custom allocators and opaque slice
 producers, keep cleanup explicit outside the transform. The separate
 `arr.mapcat` helper expects borrowed slices.
+
+### Optional dynamic arrays
+
+A function returning a dynamic array of plain scalars can use an early
+`(return nil)` when its final expression returns an owned array. With a
+second boolean result, `(return nil false)` works the same way. The
+compiler checks the other returns for ownership and recognizes a literal
+boolean in the second slot. An exit returning a caller's array still
+prevents this proof.
+
+```clojure
+(defn checked-value [n: int] -> [items: [dynamic]int valid?: bool]
+  (when (< n 0) (return nil false))
+  (return ([dynamic]int [n]) true))
+
+(defn print-checked [n: int]
+  (let [[items valid?] (checked-value n) :defer]
+    (when valid? (println items))))
+```
+
+Use `:defer` on this destructuring binding to release the array at scope
+exit. Deleting a nil dynamic array is safe.
 
 ### Optional native strings
 

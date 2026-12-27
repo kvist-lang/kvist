@@ -1114,7 +1114,7 @@ form_is_owned_source_proc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_
 // queries, so an overload is resolved against the callee's scope.
 let_infers_owned_result :: proc(
     e: ^Emitter, bindings: []Binding, body: []CST_Form, owned_names: []string,
-    kind: Owned_Alloc_Result_Kind, depth: int, all_returns: bool,
+    kind: Owned_Alloc_Result_Kind, depth: int, all_returns: bool, nil_arity := 0,
 ) -> bool {
     typed := CORE_COLLECTIONS && e != nil && kind == .Container
     if typed { push_local_type_scope(e) }
@@ -1142,7 +1142,9 @@ let_infers_owned_result :: proc(
         }
         if typed { bind_obvious_binding_types(e, binding) }
     }
-    if all_returns { return body_all_returns_infer_owned_alloc_result(body, scoped_names[:], kind, e, depth+1) }
+    if all_returns {
+        return body_all_returns_infer_owned_alloc_result(body, scoped_names[:], kind, e, depth+1, nil_arity)
+    }
     return body_tail_infers_owned_alloc_result(body, scoped_names[:], kind, e, depth+1)
 }
 
@@ -1380,7 +1382,10 @@ return_values_infer_owned_alloc_result :: proc(values: []CST_Form, owned_names: 
     return false
 }
 
-form_all_returns_infer_owned_alloc_result :: proc(form: CST_Form, owned_names: []string, kind: Owned_Alloc_Result_Kind, e: ^Emitter = nil, depth: int = 0) -> bool {
+form_all_returns_infer_owned_alloc_result :: proc(
+    form: CST_Form, owned_names: []string,
+    kind: Owned_Alloc_Result_Kind, e: ^Emitter = nil, depth: int = 0, nil_arity := 0,
+) -> bool {
     if form.kind != .List || len(form.items) == 0 {
         return true
     }
@@ -1388,9 +1393,15 @@ form_all_returns_infer_owned_alloc_result :: proc(form: CST_Form, owned_names: [
         head := form.items[0].text
         switch head {
         case "return":
+            // An empty array needs no cleanup. This check is only reached
+            // after the procedure's tail independently proved ownership.
+            if nil_arity > 0 && len(form.items) == nil_arity+1 &&
+               form.items[1].kind == .Nil && (nil_arity == 1 || form.items[2].kind == .Bool) {
+                return true
+            }
             return return_values_infer_owned_alloc_result(form.items[1:], owned_names, kind, e, depth+1)
         case "do":
-            return body_all_returns_infer_owned_alloc_result(form.items[1:], owned_names, kind, e, depth+1)
+            return body_all_returns_infer_owned_alloc_result(form.items[1:], owned_names, kind, e, depth+1, nil_arity)
         case "fn", "quote", "quasiquote":
             return true
         case "let":
@@ -1402,22 +1413,22 @@ form_all_returns_infer_owned_alloc_result :: proc(form: CST_Form, owned_names: [
                 return true
             }
             if kind == .Slice && local_slice_result(e, bindings[:], form.items[2:]) == .Complete { return true }
-            return let_infers_owned_result(e, bindings[:], form.items[2:], owned_names, kind, depth, true)
+            return let_infers_owned_result(e, bindings[:], form.items[2:], owned_names, kind, depth, true, nil_arity)
         case "type-case":
             if len(form.items) < 5 || len(form.items)%2 == 0 {
                 return true
             }
             i := 2
             for i < len(form.items)-1 {
-                if !form_all_returns_infer_owned_alloc_result(form.items[i+1], owned_names, kind, e, depth+1) {
+                if !form_all_returns_infer_owned_alloc_result(form.items[i+1], owned_names, kind, e, depth+1, nil_arity) {
                     return false
                 }
                 i += 2
             }
-            return form_all_returns_infer_owned_alloc_result(form.items[len(form.items)-1], owned_names, kind, e, depth+1)
+            return form_all_returns_infer_owned_alloc_result(form.items[len(form.items)-1], owned_names, kind, e, depth+1, nil_arity)
         case "match":
             for i := 3; i < len(form.items); i += 2 {
-                if !form_all_returns_infer_owned_alloc_result(form.items[i], owned_names, kind, e, depth+1) {
+                if !form_all_returns_infer_owned_alloc_result(form.items[i], owned_names, kind, e, depth+1, nil_arity) {
                     return false
                 }
             }
@@ -1425,20 +1436,23 @@ form_all_returns_infer_owned_alloc_result :: proc(form: CST_Form, owned_names: [
         }
     }
     for item in form.items[1:] {
-        if !form_all_returns_infer_owned_alloc_result(item, owned_names, kind, e, depth+1) {
+        if !form_all_returns_infer_owned_alloc_result(item, owned_names, kind, e, depth+1, nil_arity) {
             return false
         }
     }
     return true
 }
 
-body_all_returns_infer_owned_alloc_result :: proc(body: []CST_Form, owned_names: []string, kind: Owned_Alloc_Result_Kind, e: ^Emitter = nil, depth: int = 0) -> bool {
+body_all_returns_infer_owned_alloc_result :: proc(
+    body: []CST_Form, owned_names: []string,
+    kind: Owned_Alloc_Result_Kind, e: ^Emitter = nil, depth: int = 0, nil_arity := 0,
+) -> bool {
     scoped_names: [dynamic]string
     for name in owned_names {
         append(&scoped_names, name)
     }
     for form in body {
-        if !form_all_returns_infer_owned_alloc_result(form, scoped_names[:], kind, e, depth+1) {
+        if !form_all_returns_infer_owned_alloc_result(form, scoped_names[:], kind, e, depth+1, nil_arity) {
             return false
         }
         track_owned_assignment(form, &scoped_names, kind, e, depth+1)
@@ -1458,6 +1472,25 @@ body_tail_infers_owned_alloc_result :: proc(body: []CST_Form, owned_names: []str
         track_owned_assignment(form, &scoped_names, kind, e, depth+1)
     }
     return form_infers_owned_alloc_result(body[len(body)-1], scoped_names[:], kind, e, depth+1)
+}
+
+// Literal nil is neutral only in the declared array slot. A second
+// owner, a slice or a pointer could itself be nil while the array borrows
+// caller storage. Keep the proof to a single array and optional status.
+owned_array_nil_return_arity :: proc(returns: Return_Spec, kind: Owned_Alloc_Result_Kind) -> int {
+    if kind != .Container { return 0 }
+    ty := returns.single_ty
+    arity := 1
+    if returns.kind == .Named {
+        arity = len(returns.named)
+        if arity < 1 || arity > 2 { return 0 }
+        if arity == 2 && returns.named[1].ty != "bool" { return 0 }
+        ty = returns.named[0].ty
+    }
+    if !type_text_is_dynamic_array(ty) { return 0 }
+    element, ok := collection_element_type(ty)
+    if !ok || !type_text_is_plain_value_scalar(element) { return 0 }
+    return arity
 }
 
 proc_decl_infers_owned_alloc_result_depth :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, kind: Owned_Alloc_Result_Kind, depth: int = 0) -> bool {
@@ -1504,6 +1537,7 @@ proc_decl_infers_owned_alloc_result_depth :: proc(e: ^Emitter, proc_decl: ^Proc_
                kind,
                e,
                depth+1,
+               owned_array_nil_return_arity(proc_decl.returns, kind),
            )
 }
 

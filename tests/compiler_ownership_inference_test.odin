@@ -1392,3 +1392,80 @@ replacement_record_fields_are_live_without_assuming_cleanup :: proc(t: ^testing.
         testing.expect(t, !strings.contains(result.output, "defer delete(current.items)"), result.output)
     }
 }
+
+@(test)
+early_nil_array_exit_keeps_owned_tail_cleanup :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn collect-valid [input: []int] -> [items: [dynamic]int, ok: bool]
+  (let [out (make [dynamic]int)]
+    (for [n input]
+      (when (< n 0)
+        (delete out)
+        (return nil false))
+      (append &out n))
+    (return out true)))
+(defn single [flag: bool] -> [dynamic]int
+  (when flag (return nil))
+  ([dynamic]int [1]))
+(defn main []
+  (let [[items valid] (collect-valid [1 2]) :defer
+        other (single true)]
+    (println items valid other)))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+
+    testing.expect_value(t, len(result.warnings), 0)
+    testing.expect_value(t, strings.count(result.output, "defer delete(items)"), 1)
+    testing.expect_value(t, strings.contains(result.output, "(&other, &kvist_owner_"), true)
+}
+
+@(test)
+nil_does_not_prove_ownership_of_borrowed_or_unrelated_results :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn mixed [flag: bool, input: [dynamic]int] -> [items: [dynamic]int, ok: bool]
+  (when flag (return nil false))
+  (when (> (count input) 1) (return input true))
+  (return ([dynamic]int [1]) true))
+(defn wrong-slot [flag: bool, input: [dynamic]int] -> [items: [dynamic]int, other: []int]
+  (when flag (return input nil))
+  (return ([dynamic]int [1]) nil))
+(defn only-nil [] -> [dynamic]int (return nil))
+(defn main []
+  (let [input ([dynamic]int [3 4])
+        [xs ok] (mixed true input)
+        [ys unused] (wrong-slot true input)
+        empty (only-nil)]
+    (println xs ys empty)))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        defer kvist.compile_error_delete(&err)
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+
+    expected := []string{"(mixed true input)", "(wrong-slot true input)"}
+    testing.expect_value(t, len(result.warnings), len(expected))
+    if len(result.warnings) != len(expected) { return }
+    for warning, i in result.warnings {
+        testing.expect_value(t, warning.code, kvist.Compile_Warning_Code.Ownership_Automatic_Cleanup_Skipped)
+        testing.expect_value(t, warning.confidence, kvist.Compile_Warning_Confidence.Conservative)
+        testing.expect_value(t, source[warning.span.start:warning.span.end], expected[i])
+    }
+    unowned := []string{"xs", "ys", "empty"}
+    for name in unowned {
+        testing.expect_value(t, strings.contains(result.output, fmt.tprintf("(&%s, &kvist_owner_", name)), false)
+        testing.expect_value(t, strings.contains(result.output, fmt.tprintf("delete(%s)", name)), false)
+    }
+}
