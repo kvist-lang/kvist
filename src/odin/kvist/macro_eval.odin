@@ -594,6 +594,7 @@ macro_eval_unary_sequence_call :: proc(operator, item: CST_Form, macros: []User_
 macro_eval_binary_sequence_call :: proc(
     operator, item: CST_Form,
     accumulator: Macro_Value,
+    sequence_owns_items: bool,
     macros: []User_Macro,
     bindings: []Macro_Binding,
 ) -> (Macro_Value, Compile_Error, bool) {
@@ -615,11 +616,15 @@ macro_eval_binary_sequence_call :: proc(
     local: [dynamic]Macro_Binding
     defer delete(local)
     append(&local, ..bindings)
+    // The local array borrows both bindings. Preserve ownership flags so
+    // macro_lookup_binding clones data that dies with this step or sequence.
+    item_value := macro_form_value(item)
+    item_value.owns_form = sequence_owns_items
     append(&local,
-        Macro_Binding{name = "__kvist_macro_sequence_item", value = macro_form_value(item)},
+        Macro_Binding{name = "__kvist_macro_sequence_item", value = item_value},
         Macro_Binding{
             name = "__kvist_macro_sequence_accumulator",
-            value = macro_value_borrow(accumulator),
+            value = accumulator,
         },
     )
     return macro_eval_expr(call, macros, local[:])
@@ -653,6 +658,7 @@ macro_eval_reduce_right :: proc(
             form.items[1],
             items[index],
             accumulator,
+            sequence.owns_form || sequence.owns_form_contents,
             macros,
             bindings,
         )
