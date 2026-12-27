@@ -1,6 +1,7 @@
 """Compare derived integers with ordinary calls and exercise failure recovery."""
 
 import argparse
+from itertools import product
 import json
 import os
 from pathlib import Path
@@ -13,6 +14,26 @@ ROOT = HERE.parents[2]
 FLAGS = ("-define:KVIST_EXPERIMENTAL_DERIVATION=true", "-define:KVIST_EXPERIMENTAL_BUILD_CALL=true")
 INPUTS = (-13, -1, 0, 1, 14, 42)
 EXPECTED = (-32, 4, 7, 10, 49, 133)
+
+
+def check_guards(work, run):
+    # Reuse one plan for all quadrants, equal inputs and both zero divisors.
+    shutil.copytree(HERE / "guards", work / "guards")
+    src = work / "pairs/main.kvist"
+    src.parent.mkdir()
+    pairs = list(product(range(-6, 7), repeat=2))
+    lines = ["(package main)", '(import guards "../guards")', "(defstruct Sample [x: int, y: int])"]
+    lines.extend(f"(derive guards.computed Sample answer{i} {x} {y})" for i, (x, y) in enumerate(pairs))
+    lines.append("(defn main []")
+    lines.extend(f"  (println (answer{i}) (guards.mix {x} {y}))" for i, (x, y) in enumerate(pairs))
+    src.write_text("\n".join(lines) + ")\n", encoding="utf-8")
+    results = run("run", src).stdout.splitlines()
+    if len(results) != len(pairs):
+        raise RuntimeError(f"expected {len(pairs)} pairs, got {len(results)}")
+    for inputs, row in zip(pairs, results):
+        generated, native = map(int, row.split())
+        if generated != native:
+            raise RuntimeError(f"mix{inputs}: generated {generated}, native {native}")
 
 
 def check_session(work, run):
@@ -104,8 +125,9 @@ def verify(work, compiler):
     change("(+ scaled 7)")
     if check(0, "hit") != baseline:
         raise RuntimeError("restored source changed the output")
+    check_guards(work, run)
     check_session(work, run)
-    print("Derived integers match native calls. Cache edits, mapped errors and REPL recovery passed.")
+    print("Derived integers match native calls including 169 guarded pairs. Cache edits, mapped errors and REPL recovery passed.")
 
 
 if __name__ == "__main__":

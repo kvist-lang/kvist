@@ -120,6 +120,11 @@ in the imported file, rejects a target query in an unused branch and
 redefines a helper twice in a running REPL. A failed edit leaves the
 previous derived procedure callable.
 
+The [guard example](integers/guards/guards.kvist) uses three potential
+zero divisors. The verifier specializes it for every pair in the range
+−6 through 6 and compares all 169 constants with direct execution. The
+same helper plan runs with different branch choices in one compilation.
+
 ```sh
 python3 -B experiments/buildtime/integers/verify.py
 ```
