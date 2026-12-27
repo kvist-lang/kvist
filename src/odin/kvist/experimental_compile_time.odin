@@ -23,10 +23,12 @@ evaluate_compile_time_expression :: proc(
     helpers: ^Build_Helpers, expr: CST_Form, expected: Semantic_Value_Kind,
 ) -> (Macro_Value, Compile_Error, bool) {
     err := Compile_Error{span = expr.span, message = "expected a compile-time int, bool or string"}
-    if expected != .Invalid {
-        ty := semantic_type_for_value_kind(expected)
-        if !build_scalar_type(ty) { return {}, err, false }
-        err.message = fmt.tprintf("expected a compile-time %s", ty)
+    #partial switch expected {
+    case .Invalid:
+    case .Int:    err.message = "expected a compile-time int"
+    case .Bool:   err.message = "expected a compile-time bool"
+    case .String: err.message = "expected a compile-time string"
+    case: return {}, err, false
     }
 
     // Most arguments are literals. Preserve the same checked decoding as
@@ -38,7 +40,12 @@ evaluate_compile_time_expression :: proc(
     case .Number:
         if expected != .Invalid && expected != .Int { return {}, err, false }
         n, parsed := repl_plan_parse_int(expr.text)
-        if !parsed { return {}, err, false }
+        if !parsed {
+            if number_literal_type(expr.text) == "int" {
+                err.message = fmt.tprintf("%s: invalid or out-of-range integer literal", err.message)
+            }
+            return {}, err, false
+        }
         wide := false
         build_check_width(&wide, n)
         if wide { return {}, {message = COMPILE_TIME_WIDTH_ERROR, span = expr.span}, false }
@@ -49,6 +56,9 @@ evaluate_compile_time_expression :: proc(
         if !ok { return {}, err, false }
         if !owned { s = strings.clone(s) }
         return macro_owned_string_value(s), {}, true
+    case .Symbol:
+        err.message = fmt.tprintf("%s: unknown compile-time symbol %s", err.message, expr.text)
+        return {}, err, false
     case .List:
     case: return {}, err, false
     }
