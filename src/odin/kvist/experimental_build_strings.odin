@@ -2,8 +2,8 @@ package kvist
 
 import "core:strings"
 
-// Only the expanded length and slice forms and explicitly resolved Odin
-// imports have intrinsic semantics. Kvist wrappers remain ordinary calls.
+// Before expansion, recognize the two core string operations only in
+// unshadowed scopes. Kvist wrappers remain ordinary calls.
 Build_String_Op :: enum {
     None, Length, Slice, Prefix, Suffix, Contains, Index, Last_Index,
     Equal_Fold, Trim_Space, Trim_Left_Space, Trim_Right_Space, Lower, Upper,
@@ -12,6 +12,11 @@ Build_String_Op :: enum {
 build_string_op :: proc(helpers: ^Build_Helpers, form: CST_Form) -> Build_String_Op {
     name := decl_head_name(form)
     switch name {
+    case "count", "slice":
+        if form.items[0].local_call || name in helpers.procedures { return .None }
+        if name == "count" && helpers.core_count && len(form.items) == 2 { return .Length }
+        if name == "slice" && helpers.core_slice && len(form.items) >= 2 && len(form.items) <= 4 { return .Slice }
+        return .None
     case "odin-call":
         if len(form.items) == 3 && form.items[1].kind == .String && form.items[1].text == `"len"` {
             return .Length
@@ -52,11 +57,16 @@ analyze_build_string :: proc(
     analyzer: ^Repl_Semantic_Analyzer, form: CST_Form, op: Build_String_Op,
 ) -> (int, bool) {
     args := form.items[1:]
+    if op == .Length || op == .Slice {
+        for local in analyzer.locals {
+            if local.name == form.items[0].text { return 0, false }
+        }
+    }
     result: Semantic_Value_Kind
     switch op {
     case .None: return 0, false
     case .Length:
-        args = args[1:] // skip the literal "len" selector
+        if len(args) == 2 { args = args[1:] } // skip the literal "len" selector
         result = .Int
     case .Slice:
         result = .String

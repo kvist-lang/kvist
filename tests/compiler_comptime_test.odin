@@ -77,3 +77,17 @@ comptime_remains_an_ordinary_name_when_disabled :: proc(t: ^testing.T) {
     defer kvist.compile_error_delete(&err)
     testing.expect(t, ok && strings.contains(code, "return comptime(41)"), err.message)
 }
+
+@(test)
+comptime_checks_core_string_operations_before_expansion :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    // Byte indices, including a multibyte character. Declare the helper
+    // last so this test cannot rely on partially expanded declarations.
+    code, err, ok := kvist.compile_source(`(package main)
+(defn label [] -> string (comptime (strip "[Å]")))
+(defn strip [s: string] -> string (slice s 1 (- (count s) 1)))
+`)
+    defer delete(code)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, ok && strings.contains(code, `return "Å"`), err.message)
+}

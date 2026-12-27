@@ -30,8 +30,16 @@ begin_compile_time_scope :: proc(scope: ^Compile_Time_Scope, forms: []CST_Top_Fo
         active_typed_macro = false
         active_compile_declarations = forms
         active_compile_helpers = &scope.helpers
+        scope.helpers.core_count, scope.helpers.core_slice = true, true
         for top in forms {
             switch decl_head_name(top.form) {
+            case "defmacro", "defmacro-":
+                if name, ok := decl_symbol_name(top.form); ok {
+                    switch name {
+                    case "count": scope.helpers.core_count = false
+                    case "slice": scope.helpers.core_slice = false
+                    }
+                }
             case "defn", "defn-":
                 if name, ok := decl_symbol_name(top.form); ok {
                     scope.helpers.procedures[name] = top

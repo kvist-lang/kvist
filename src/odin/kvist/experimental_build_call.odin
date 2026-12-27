@@ -22,6 +22,7 @@ Build_Helpers :: struct {
     scratch: [dynamic]Build_Value,
     imported_macro: bool,
     needs_wide_int: bool,
+    core_count, core_slice: bool,
 }
 
 Build_Plan :: struct {
