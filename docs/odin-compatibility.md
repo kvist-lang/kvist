@@ -171,9 +171,49 @@ This included 10 focused compiler tests, 31 CLI tests, 265 standard and
 42 experimental tracked tests, the 12-generation REPL check, reload
 linking, the nREPL adapter and both 18-test REPL runs.
 
-The last five-target run used `b705655c` with December Homebrew and all
-flags before the callback reader change. Native Windows execution and
-the official archive's LLVM compatibility remain open.
+The five-target run at `b705655c` used December Homebrew and all
+flags before the callback reader change.
+
+At `0bf0dee4`, the default December Homebrew build and the September
+Homebrew build with all experiments enabled each passed 1,221 compiler
+tests and 31 CLI tests with warnings treated as errors. The August pin
+passed 187 focused compiler tests with experiments enabled, plus three
+v9 plan and three v3 program tests. The September default compiler passed
+750 generated ownership checks across 15 properties.
+
+```sh
+./scripts/test_pbt_compiler.sh --tag ownership --num-tests 50 --text
+```
+
+The September default matrix at `1f07f44c` passed 13 focused compiler
+tests. The December experimental run passed all seven object and type
+checks at that revision. Its native tests exposed the Unicode assumption
+below. Repeating the native run at `fdc473f1` passed all 14 focused
+compiler tests. Both native runs passed 31 CLI tests, 277 tracked Kvist
+tests, both three-test codec suites, nREPL and both 18-test REPL runs
+including mandatory LLVM. The experimental run added 39 tracked tests.
+Each native run reported the seven expected ownership warnings. The
+fifth string example was added and tested separately after these runs.
+
+Native Windows execution and the official archive's LLVM compatibility
+remain open.
+
+### Unicode case conversion
+
+A test initially assumed that converting `ß` to uppercase always grew the
+UTF-8 encoding from two bytes to three. The December experimental matrix
+caught the change. On the same macOS arm64 host, the August and September
+compilers converted `ßɑı` to `ẞɑI`. December Homebrew produced `ßⱭI`.
+The [budget test](../tests/compiler_build_strings_test.odin) now uses the
+actual byte lengths returned by that distribution, checks both the exact
+limit and one byte less, and confirms that failure consumes no budget.
+All four string compiler tests passed on the three distributions.
+
+The five [tracked string tests](../experiments/buildtime/strings/main.kvist)
+also passed on each distribution when the Kvist compiler and runtime
+program used matching Odin versions. Mixing toolchains can yield different
+constants and runtime strings. Rebuild Kvist when updating Odin and check
+derived identifiers or persistent keys before migrating them.
 
 ### Linux execution
 

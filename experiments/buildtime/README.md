@@ -256,8 +256,14 @@ and `last_index`. The same import check applies to `trim_space`,
   (s.lower (s.trim key)))
 ```
 
-`(build-call normalized "  ÅPEN  ")` produces `"åpen"`. Odin supplies the
-same Unicode casing rules in both modes. A trimmed string or slice can
+`(build-call normalized "  ÅPEN  ")` produces `"åpen"`. Build Kvist and
+its generated program with the same Odin distribution when Unicode
+case conversion must agree. The evaluator uses the tables compiled into
+Kvist. Runtime calls use the tables linked into the generated program.
+[The toolchain comparison](../../docs/odin-compatibility.md#unicode-case-conversion)
+records an example that changes between Odin releases.
+
+A trimmed string or slice can
 refer to a previous conversion even after the helper that created it
 returns. The evaluator keeps each converted buffer until the macro has
 copied its result and frees all buffers on failure as well. At runtime

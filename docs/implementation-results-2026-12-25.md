@@ -887,7 +887,11 @@ tests and the two selections. [Kimen and Vev](../experiments/static-extensions/a
 agreed on the five mapping cases, persisted SQLite results and 12
 managed ownership tests. The mapped serializer ran both tests with
 601 ownership warnings across the application, down from 604. These
-checks preceded the captured callback fix in `b0e5f2b6`.
+checks preceded the captured callback fix in `b0e5f2b6`. After that fix,
+the default compiler produced byte-identical Odin, maps and diagnostics
+for all four application targets compared with the preceding build.
+The final [toolchain comparison](odin-compatibility.md#verification-after-the-fixes)
+includes both full compiler suites and the separate ownership checks.
 
 ### Checking application code during compilation
 

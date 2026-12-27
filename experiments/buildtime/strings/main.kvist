@@ -80,3 +80,19 @@
     (t.is (= (embedded) with-zero))
     (t.is (= (accented-last) last-letter))
     (t.is (= (accented-last) "blå"))))
+
+;; The Odin releases used in the matrix have different Unicode tables.
+;; Compare the two stages with the same toolchain, including byte growth.
+(defmacro uppercase-label [T f key]
+  (let [v (build-call s.upper key)]
+    `(defn ~f [] -> string ~v)))
+
+(derive uppercase-label Event capitals "ßɑı")
+(derive normalized-label Event small-letters "  ȺȾ  ")
+
+(t.deftest case-conversion-follows-the-selected-odin
+  (let [upper (s.upper "ßɑı")
+        lower (normalized "  ȺȾ  ")]
+    (defer (delete upper) (delete lower))
+    (t.is (= (capitals) upper))
+    (t.is (= (small-letters) lower))))
