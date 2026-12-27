@@ -72,10 +72,10 @@ build_reload_app_module :: proc(paths: Reload_App_Paths) -> int {
 		}
 		return exit_code
 	}
-	if os.exists(paths.module_binary) {
-		_ = os.remove(paths.module_binary)
-	}
+	// Publish in one rename. The running host polls this path and treats
+	// a missing module as a failure. A failed rebuild keeps the old one.
 	if os.rename(module_tmp, paths.module_binary) != nil {
+		_ = os.remove(module_tmp)
 		fmt.eprintln("failed to publish reload module: ", paths.module_binary)
 		return 1
 	}

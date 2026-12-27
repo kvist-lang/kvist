@@ -105,6 +105,29 @@ def check_cache(run, base):
     print("  cache", *statuses, flush=True)
 
 
+def check_native_generations(run, lane):
+    # More than eight generations expose accidental sharing of the Odin
+    # thread-local cleaner table. A generic context also catches attempts
+    # to register an unspecialized procedure as a native function pointer.
+    requests = [{"op": "eval", "source": f"(if (same? {i} {i}) {i} -1)"} for i in range(12)]
+    requests.append({"op": "close"})
+    data = "".join(json.dumps(dict(r, id=str(i))) + "\n" for i, r in enumerate(requests))
+    response = run("./kvist", "repl", "examples/language/polymorphism.kvist",
+                   "--execution", "native", "--protocol", "jsonl", stdin=data)
+    events = [json.loads(line) for line in response.splitlines()]
+    values = [e.get("text") for e in events if e.get("kind") == "output"]
+    if values != [f"{i}\n" for i in range(12)] or any(e.get("success") is False for e in events):
+        raise ValueError(f"native REPL generation failed\n{response[-3000:]}")
+    print("  12 native REPL generations with generic context", flush=True)
+
+    # Build both sides of the reload boundary without starting a watch loop.
+    root = lane / "reload-step"
+    run("./kvist", "dev", "--reload", "examples/reload/reload_step_demo/main.kvist",
+        "--generated-dir", root, "--rebuild")
+    run("odin", "build", root / "host", "-out:" + str(root / "reload-host"))
+    print("  reload module and host linked", flush=True)
+
+
 def check_object(path, target):
     with path.open("rb") as obj:
         header = obj.read(20)
@@ -197,6 +220,7 @@ def verify(source, lane, compiler, options):
     if outputs != ["11\n", "110\n"] or any(e.get("success") is False for e in events):
         raise ValueError(f"native REPL redefinition failed\n{response}")
     print("  REPL redefinition verified", flush=True)
+    check_native_generations(run, lane)
     check_cache(run, source.parent)
     tests = ["odin", "test", "tests", *defines, "-define:ODIN_TEST_THREADS=1"]
     if not options.full:
