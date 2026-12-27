@@ -101,7 +101,7 @@ def verify(work, cli):
 (defn- fallback [field: string] -> string %s)
 '''
     leaf.write_text(branch % "(println field)", encoding="utf-8")
-    run("frontend-check", errors=("build-call requires a pure string", "println"))
+    run("frontend-check", errors=("build-call requires a pure scalar", "println"))
     leaf.write_text(branch % "(wire-key field)", encoding="utf-8")
     run("frontend-check", errors=("cyclic build-call", "codec.policy.wire.wire-key -> "
                                   "codec.policy.wire.fallback -> codec.policy.wire.wire-key"))

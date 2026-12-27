@@ -164,7 +164,9 @@ expand_derivation_requests :: proc(
         switch decl_head_name(top.form) {
         case "defn", "defn-":
             when EXPERIMENTAL_BUILD_CALL {
-                if name, ok := decl_symbol_name(top.form); ok { helpers.procedures[name] = top.form }
+                if name, ok := decl_symbol_name(top.form); ok {
+                    helpers.procedures[name] = declaration_source(top, interactive, i < submitted_start, session_source, eval_source)
+                }
             }
         case "defstruct", "defstruct-", "defenum", "defenum-":
             if name, ok := decl_symbol_name(top.form); ok { types[name] = i }
@@ -190,14 +192,7 @@ expand_derivation_requests :: proc(
             err.message = fmt.tprintf("derive requires a visible defstruct or defenum, got %s", display_head_name(receiver.text))
             return err, false
         }
-        declaration := forms[index]
-        if interactive && declaration.form.span.source == .Eval {
-            if index < submitted_start {
-                declaration.source_path, declaration.source_file = REPL_SESSION_PATH, session_source
-            } else {
-                declaration.source_file = eval_source
-            }
-        }
+        declaration := declaration_source(forms[index], interactive, index < submitted_start, session_source, eval_source)
         output, failure, ok := expand_derivation(request, declaration, macros, &helpers)
         if ok && CORE_COLLECTIONS {
             failure, ok = resolve_generated_collections(generated, top.source_path, &output, macros)
@@ -221,4 +216,16 @@ expand_derivation_requests :: proc(
         top.form = output
     }
     return {}, true
+}
+
+declaration_source :: proc(top: CST_Top_Form, interactive, retained: bool, session_source, eval_source: string) -> CST_Top_Form {
+    decl := top
+    if interactive && decl.form.span.source == .Eval {
+        if retained {
+            decl.source_path, decl.source_file = REPL_SESSION_PATH, session_source
+        } else {
+            decl.source_file = eval_source
+        }
+    }
+    return decl
 }

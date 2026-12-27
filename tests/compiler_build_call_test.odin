@@ -68,7 +68,7 @@ build_calls_reject_invalid_transitive_bodies_and_shadowed_callees :: proc(t: ^te
 (defn f [s: string] -> string s)
 (defn wire [s: string] -> string (nested s))
 (defn nested [s: string] -> string %s)
-`, body), "build-call requires a pure string", false)
+`, body), "build-call requires a pure scalar", false)
     }
 }
 

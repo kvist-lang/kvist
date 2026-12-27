@@ -115,7 +115,7 @@ def verify(work, cli):
         raise RuntimeError(projected)
     # Reject the unsupported call even in the branch no field name selects.
     replace(original.replace('"id"', '(if (= field "never") (strings.clone field) "id")', 1))
-    run("frontend-check", src, failure="build-call requires a pure string")
+    run("frontend-check", src, failure="build-call requires a pure scalar")
 
     # A balanced tree hits the node budget without reaching the depth
     # limit. A chain reaches the depth limit well below 512 nodes.
@@ -130,16 +130,17 @@ def verify(work, cli):
 
     start = original.index("(defn wire-key ")
     end = original.index("(defmacro- entry ")
-    for params, body, accepted in [
-        ("field: int", '"x"', False),
-        ("field: string, n: int", "field", False),
-        ("field: string", tree(6), True),
-        ("field: string", tree(7), False),
-        ("field: string", chain(63), True),
-        ("field: string", chain(64), False),
+    unsupported = "build-call requires a pure scalar"
+    for params, body, failure in [
+        ("field: int", '"x"', "argument 1 must be int"),
+        ("field: string, n: int", "field", "expects 2 arguments"),
+        ("field: string", tree(6), None),
+        ("field: string", tree(7), unsupported),
+        ("field: string", chain(63), None),
+        ("field: string", chain(64), unsupported),
     ]:
         replace(original[:start] + f"(defn wire-key [{params}] -> string {body})\n" + original[end:])
-        run("frontend-check", src, failure=None if accepted else "build-call requires a pure string")
+        run("frontend-check", src, failure=failure)
     replace(original)
     if compare("id", "hit") != baseline:
         raise RuntimeError("the restored source did not reproduce the original build")

@@ -8,19 +8,26 @@ import "core:strings"
 EXPERIMENTAL_BUILD_CALL :: EXPERIMENTAL_DERIVATION && #config(KVIST_EXPERIMENTAL_BUILD_CALL, false)
 BUILD_MAX_FRAMES :: 32
 BUILD_MAX_STEPS :: 4096
+BUILD_MAX_ARGS :: 4
+
+build_scalar_type :: proc(ty: string) -> bool {
+    return ty == "string" || ty == "bool" || ty == "int"
+}
 
 Build_Helpers :: struct {
-    procedures: map[string]CST_Form,
-    plans: map[string]^Build_String_Plan,
+    procedures: map[string]CST_Top_Form,
+    plans: map[string]^Build_Plan,
     stack: [dynamic]string,
     scratch: [dynamic]Build_Value,
     imported_macro: bool,
 }
 
-Build_String_Plan :: struct {
+Build_Plan :: struct {
     declaration: Proc_Decl,
+    source: CST_Top_Form,
+    jumps: []Build_Jump,
     ir: Semantic_Expression_IR,
-    callees: map[string]^Build_String_Plan,
+    callees: map[string]^Build_Plan,
     slot_sources: []int,
     frames, steps: int,
 }
@@ -28,6 +35,7 @@ Build_String_Plan :: struct {
 build_helpers_delete :: proc(helpers: ^Build_Helpers) {
     for _, plan in helpers.plans {
         semantic_expression_ir_delete(&plan.ir)
+        delete(plan.jumps)
         delete(plan.slot_sources)
         delete(plan.callees)
         free(plan)
@@ -40,7 +48,7 @@ build_helpers_delete :: proc(helpers: ^Build_Helpers) {
 
 // Collect every call site, including duplicates and both branches, before
 // descending into other procedures. Never interleave the two recursion limits.
-build_string_expression :: proc(
+check_build_expression :: proc(
     form: CST_Form, remaining: ^int, calls: ^[dynamic]CST_Form, depth := 0,
 ) -> bool {
     if remaining^ <= 0 || depth > 64 { return false }
@@ -48,6 +56,10 @@ build_string_expression :: proc(
     // Lexical visibility and types of locals are checked by the semantic
     // analyzer below. It has no recent results or global bindings.
     if form.kind == .String || form.kind == .Bool || form.kind == .Symbol { return true }
+    if form.kind == .Number {
+        _, valid := repl_plan_parse_int(form.text)
+        return valid
+    }
     switch decl_head_name(form) {
     case "let":
         if len(form.items) != 3 || form.items[1].kind != .Vector { return false }
@@ -57,26 +69,28 @@ build_string_expression :: proc(
         for b in bindings {
             if b.name == "" || b.is_destructure || b.is_data_destructure || b.is_result_binding ||
                b.deferred_delete || b.err_deferred_delete || b.defer_with_cleanup || b.or_modifier != "" ||
-               (b.is_typed && b.ty != "string" && b.ty != "bool") { return false }
-            if !build_string_expression(b.value, remaining, calls, depth+1) { return false }
+               (b.is_typed && !build_scalar_type(b.ty)) { return false }
+            if !check_build_expression(b.value, remaining, calls, depth+1) { return false }
         }
-        return build_string_expression(form.items[2], remaining, calls, depth+1)
-    case "and", "or":
+        return check_build_expression(form.items[2], remaining, calls, depth+1)
+    case "+", "*", "/", "%", "and", "or":
         if len(form.items) < 3 { return false }
+    case "-":
+        if len(form.items) < 2 { return false }
     case "not":
         if len(form.items) != 2 { return false }
     case "if":
         if len(form.items) != 4 { return false }
-    case "=", "==", "!=":
+    case "=", "==", "!=", "<", ">", "<=", ">=":
         if len(form.items) != 3 { return false }
     case "":
         return false
     case:
-        if len(form.items) != 2 { return false }
+        if len(form.items) < 2 || len(form.items) > BUILD_MAX_ARGS+1 { return false }
         append(calls, form.items[0])
     }
     for item in form.items[1:] {
-        if !build_string_expression(item, remaining, calls, depth+1) { return false }
+        if !check_build_expression(item, remaining, calls, depth+1) { return false }
     }
     return true
 }
@@ -86,9 +100,10 @@ build_helper_label :: proc(name: string) -> string {
     return label
 }
 
-build_string_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, imported: bool) -> (^Build_String_Plan, string) {
+prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, imported: bool) -> (^Build_Plan, string) {
     name := reference.text
-    form, found := helpers.procedures[name]
+    top, found := helpers.procedures[name]
+    form := top.form
     // Check visibility even on a cache hit. A trusted expansion may already
     // have prepared a private helper whose internal spelling a caller guessed.
     // Calls from imported code must also have passed package resolution.
@@ -112,17 +127,20 @@ build_string_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, imported
     defer pop(&helpers.stack)
 
     helper, _, parsed := parse_proc_decl(form)
-    if !parsed || len(helper.params) != 1 || len(helper.body) != 1 ||
-       helper.params[0].ty != "string" || helper.params[0].has_default || helper.params[0].mutable ||
-       helper.returns.kind != .Single || (helper.returns.single_ty != "string" && helper.returns.single_ty != "bool") ||
+    if !parsed || len(helper.params) < 1 || len(helper.params) > BUILD_MAX_ARGS || len(helper.body) != 1 ||
+       helper.returns.kind != .Single || !build_scalar_type(helper.returns.single_ty) ||
        helper.calling_convention != "" || len(helper.where_constraints) != 0 {
         return nil, fmt.tprintf("invalid signature or body of %s", build_helper_label(name))
     }
-    parameter := helper.params[0].name
+    for param in helper.params {
+        if !build_scalar_type(param.ty) || param.has_default || param.mutable {
+            return nil, fmt.tprintf("invalid parameter %s in %s", param.name, build_helper_label(name))
+        }
+    }
     calls: [dynamic]CST_Form
     defer delete(calls)
     remaining := 512
-    if !build_string_expression(helper.body[0], &remaining, &calls) {
+    if !check_build_expression(helper.body[0], &remaining, &calls) {
         return nil, fmt.tprintf("unsupported or excessive expression in %s", build_helper_label(name))
     }
 
@@ -132,17 +150,19 @@ build_string_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, imported
     names: [dynamic]string
     defer delete(decls)
     defer delete(names)
-    plan := new(Build_String_Plan)
+    plan := new(Build_Plan)
     plan.declaration = helper
+    plan.source = top
     plan.frames, plan.steps = 1, 512 - remaining
     complete := false
     defer if !complete {
+        delete(plan.jumps)
         delete(plan.slot_sources)
         delete(plan.callees)
         free(plan)
     }
     for call in calls {
-        child, failure := build_string_plan(helpers, call, form.items[1].source_text != "")
+        child, failure := prepare_build_plan(helpers, call, form.items[1].source_text != "")
         if child == nil { return nil, failure }
         plan.steps += child.steps
         plan.frames = max(plan.frames, child.frames + 1)
@@ -159,11 +179,17 @@ build_string_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, imported
     }
     features: Emitter_Features
     emitter := Emitter{features = &features, decls = decls[:]}
-    bind_local_type(&emitter, parameter, "string")
     defer delete(emitter.local_types)
-    analyzer := Repl_Semantic_Analyzer{emitter = &emitter, next_local = 1, program_proc_names = names[:]}
-    append(&analyzer.locals, Repl_Semantic_Local{name = parameter, slot = 0, value = {kind = .String}})
-    append(&analyzer.local_kinds, Semantic_Value_Kind.String)
+    analyzer := Repl_Semantic_Analyzer{
+        emitter = &emitter, next_local = len(helper.params), program_proc_names = names[:],
+        checked_build_arithmetic = true,
+    }
+    for param, i in helper.params {
+        kind := semantic_value_kind_for_type(param.ty)
+        bind_local_type(&emitter, param.name, param.ty)
+        append(&analyzer.locals, Repl_Semantic_Local{name = param.name, slot = i, value = {kind = kind}})
+        append(&analyzer.local_kinds, kind)
+    }
     defer delete(analyzer.locals)
     defer delete(analyzer.local_kinds)
     expected := semantic_value_kind_for_type(helper.returns.single_ty)
@@ -180,25 +206,63 @@ build_string_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, imported
         plan.slot_sources = make([]int, analyzer.next_local)
         for binding in plan.ir.bindings { plan.slot_sources[binding.slot] = binding.value_expr }
     }
+    plan.jumps = build_control_flow(&plan.ir)
     helpers.plans[name] = plan
     complete = true
     return plan, ""
 }
 
-Build_Value :: struct { text: string, flag: bool }
+Build_Value :: struct { text: string, number: int, flag: bool }
 
-// The typed analyzer stores each child before its parent. A callee uses the
-// tail of its caller's scratch space. Only the final scalar escapes the plan.
-build_string_result :: proc(plan: ^Build_String_Plan, input: string, scratch: []Build_Value) -> (Build_Value, bool) {
-    ir := &plan.ir
-    if len(ir.expressions) > len(scratch) { return {}, false }
-    values := scratch[:len(ir.expressions)]
+Build_Jump :: struct {
+    when_true, when_false: int,
+}
+
+// Within a typed expression each child subtree is contiguous and ends at
+// the child's result index. Both branches were checked and budgeted, but
+// only the selected subtree may execute. All control transfers go forward.
+build_control_flow :: proc(ir: ^Semantic_Expression_IR) -> []Build_Jump {
+    jumps: []Build_Jump
     for expr, i in ir.expressions {
+        if expr.kind != .If && expr.kind != .And && expr.kind != .Or { continue }
+        if jumps == nil { jumps = make([]Build_Jump, len(ir.expressions)) }
+        children := ir.child_indices[expr.children_start:][:expr.children_count]
+        if expr.kind == .If {
+            jumps[children[0]].when_false = children[1] + 1
+            jumps[children[1]] = {i, i}
+        } else {
+            for child in children[:len(children)-1] {
+                if expr.kind == .And { jumps[child].when_false = i }
+                else { jumps[child].when_true = i }
+            }
+        }
+    }
+    return jumps
+}
+
+build_arithmetic_error :: proc(plan: ^Build_Plan, expr: Semantic_Expr, reason: string) -> Compile_Error {
+    label := build_helper_label(plan.source.form.items[1].text)
+    return Compile_Error{
+        message = fmt.tprintf("build-call: %s in %s", reason, label),
+        note = compile_note("arithmetic expression evaluated here", plan.source, expr.span),
+    }
+}
+
+// A callee uses the tail of its caller's scratch space. All local values
+// borrow from a literal or an input. Only the final scalar escapes the plan.
+evaluate_build_plan :: proc(
+    plan: ^Build_Plan, args: []Build_Value, scratch: []Build_Value,
+) -> (Build_Value, Compile_Error, bool) {
+    ir := &plan.ir
+    if len(ir.expressions) > len(scratch) { return {}, {message = "build-call expression budget exhausted"}, false }
+    values := scratch[:len(ir.expressions)]
+    for i := 0; i < len(ir.expressions); {
+        expr := ir.expressions[i]
         children := ir.child_indices[expr.children_start:][:expr.children_count]
         #partial switch expr.kind {
         case .Local:
-            if expr.operand == 0 {
-                values[i].text = input
+            if expr.operand < len(args) {
+                values[i] = args[expr.operand]
             } else {
                 values[i] = values[plan.slot_sources[expr.operand]]
             }
@@ -206,6 +270,8 @@ build_string_result :: proc(plan: ^Build_String_Plan, input: string, scratch: []
             values[i] = values[expr.body]
         case .Bool_Literal:
             values[i].flag = expr.value.bool_value
+        case .Int_Literal:
+            values[i].number = expr.value.int_value
         case .Not:
             values[i].flag = !values[children[0]].flag
         case .And, .Or:
@@ -221,44 +287,127 @@ build_string_result :: proc(plan: ^Build_String_Plan, input: string, scratch: []
             values[i].text = expr.string_value
         case .Program_Call:
             child := plan.callees[expr.resolved_name]
-            if child == nil || len(children) != 1 { return {}, false }
-            result, ok := build_string_result(child, values[children[0]].text, scratch[len(values):])
-            if !ok { return {}, false }
+            if child == nil || len(children) != len(child.declaration.params) {
+                return {}, {message = "unresolved build-call dependency"}, false
+            }
+            inputs: [BUILD_MAX_ARGS]Build_Value
+            for index, j in children { inputs[j] = values[index] }
+            result, err, ok := evaluate_build_plan(child, inputs[:len(children)], scratch[len(values):])
+            if !ok { return {}, err, false }
             values[i] = result
         case .If:
-            values[i] = values[children[1]] if values[children[0]].flag else values[children[2]]
+            branch := 1 if values[children[0]].flag else 2
+            values[i] = values[children[branch]]
         case .Equal, .Not_Equal:
             left, right := values[children[0]], values[children[1]]
-            equal := left.text == right.text if ir.expressions[children[0]].value.kind == .String else left.flag == right.flag
+            equal: bool
+            #partial switch ir.expressions[children[0]].value.kind {
+            case .String: equal = left.text == right.text
+            case .Bool: equal = left.flag == right.flag
+            case .Int: equal = left.number == right.number
+            case: return {}, {message = "unsupported build-call comparison"}, false
+            }
             values[i].flag = equal if expr.kind == .Equal else !equal
-        case: return {}, false
+        case .Less, .Less_Equal, .Greater, .Greater_Equal:
+            a, b := values[children[0]].number, values[children[1]].number
+            #partial switch expr.kind {
+            case .Less:          values[i].flag = a < b
+            case .Less_Equal:    values[i].flag = a <= b
+            case .Greater:       values[i].flag = a > b
+            case .Greater_Equal: values[i].flag = a >= b
+            }
+        case .Add, .Subtract, .Multiply, .Divide, .Modulo:
+            acc := values[children[0]].number
+            start := 1
+            if len(children) == 1 { acc, start = 0, 0 } // unary minus
+            for child in children[start:] {
+                b := values[child].number
+                value, ok := semantic_checked_integer(expr.kind, acc, b)
+                if !ok {
+                    reason := "integer overflow"
+                    if b == 0 && expr.kind == .Divide { reason = "division by zero" }
+                    if b == 0 && expr.kind == .Modulo { reason = "remainder by zero" }
+                    return {}, build_arithmetic_error(plan, expr, reason), false
+                }
+                acc = value
+            }
+            values[i].number = acc
+        case: return {}, {message = "unsupported build-call expression"}, false
         }
+        next := i + 1
+        if plan.jumps != nil {
+            jump := plan.jumps[i]
+            target := jump.when_true if values[i].flag else jump.when_false
+            if target != 0 { next = target }
+        }
+        i = next
     }
-    return values[ir.result_expr], true
+    return values[ir.result_expr], {}, true
+}
+
+// A macro parameter may contain literal syntax. Never evaluate arbitrary
+// caller syntax as an expression in the helper's environment.
+build_argument :: proc(value: ^Macro_Value, ty: string) -> (Build_Value, bool) {
+    switch ty {
+    case "int":
+        number, ok := macro_index_value(value^)
+        return {number = number}, ok
+    case "bool":
+        if value.kind == .Form && value.form.kind == .Bool { return {flag = value.form.text == "true"}, true }
+        if value.kind == .Bool { return {flag = value.bool_value}, true }
+    case "string":
+        if value.kind == .Form && value.form.kind == .String {
+            text := unquote_string(value.form.text)
+            macro_value_delete_backing(value)
+            value^ = macro_owned_string_value(text)
+        }
+        if value.kind == .String { return {text = value.string_value}, true }
+    }
+    return {}, false
 }
 
 macro_build_call :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (Macro_Value, Compile_Error, bool) {
-    err := Compile_Error{message = "build-call expects a helper and one string inside derive", span = macro_generated_span(form.span)}
-    if active_derivation == nil || len(form.items) != 3 || form.items[1].kind != .Symbol { return {}, err, false }
+    err := Compile_Error{message = "build-call expects a helper and 1 to 4 scalar arguments inside derive", span = macro_generated_span(form.span)}
+    if active_derivation == nil || len(form.items) < 3 || len(form.items) > BUILD_MAX_ARGS+2 || form.items[1].kind != .Symbol { return {}, err, false }
     helpers := active_derivation.helpers
-    plan, reason := build_string_plan(helpers, form.items[1], helpers.imported_macro)
+    plan, reason := prepare_build_plan(helpers, form.items[1], helpers.imported_macro)
     if plan == nil {
-        err.message = reason
-        if !strings.has_prefix(reason, "build-call needs") {
-            err.message = fmt.tprintf("build-call requires a pure string -> string or bool helper: %s", reason)
-        }
+        err.message = fmt.tprintf("build-call requires a pure scalar helper: %s", reason)
         return {}, err, false
     }
-    arg, failure, ok := macro_eval_expr(form.items[2], macros, bindings)
-    if !ok { return {}, failure, false }
-    defer macro_value_delete_backing(&arg)
-    if arg.kind != .String { return {}, err, false }
-    // Arguments may themselves use build-call. Reserve space only after
-    // evaluating them, and copy the result before the next invocation.
-    // Freeing per field would still grow the compiler's temporary arena.
+    name := build_helper_label(form.items[1].text)
+    params := plan.declaration.params[:]
+    if len(params) != len(form.items)-2 {
+        err.message = fmt.tprintf("build-call: %s expects %d arguments, got %d", name, len(params), len(form.items)-2)
+        return {}, err, false
+    }
+    inputs: [BUILD_MAX_ARGS]Build_Value
+    args: [BUILD_MAX_ARGS]Macro_Value
+    defer { for &arg in args { macro_value_delete_backing(&arg) } }
+    for param, i in params {
+        source := form.items[i+2]
+        // Preserve the token until the checked integer parser has seen it.
+        if source.kind == .Number {
+            args[i] = macro_form_value(source)
+        } else {
+            arg, failure, ok := macro_eval_expr(source, macros, bindings)
+            if !ok { return {}, failure, false }
+            args[i] = arg
+        }
+        input, valid := build_argument(&args[i], param.ty)
+        if !valid {
+            err.message = fmt.tprintf("build-call: %s argument %d must be %s", name, i+1, param.ty)
+            return {}, err, false
+        }
+        inputs[i] = input
+    }
+    // Nested macro arguments may have used this same buffer.
     if len(helpers.scratch) < plan.steps { resize(&helpers.scratch, plan.steps) }
-    result, evaluated := build_string_result(plan, arg.string_value, helpers.scratch[:plan.steps])
-    if !evaluated { return {}, err, false }
-    if plan.declaration.returns.single_ty == "bool" { return macro_bool_value(result.flag), {}, true }
+    result, failure, evaluated := evaluate_build_plan(plan, inputs[:len(params)], helpers.scratch[:plan.steps])
+    if !evaluated { return {}, failure, false }
+    switch plan.declaration.returns.single_ty {
+    case "bool": return macro_bool_value(result.flag), {}, true
+    case "int": return macro_int_value(result.number), {}, true
+    }
     return macro_owned_string_value(strings.clone(result.text)), {}, true
 }

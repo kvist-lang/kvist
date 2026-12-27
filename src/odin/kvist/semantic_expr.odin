@@ -130,6 +130,9 @@ Repl_Semantic_Analyzer :: struct {
     next_local:          int,
     loop_depth:          int,
     procedure_result_kind: Semantic_Value_Kind,
+    // The build evaluator checks integer operations on the selected path.
+    // Resident REPL plans must continue proving divisor safety up front.
+    checked_build_arithmetic: bool,
 }
 
 semantic_value_kind_for_type :: proc(type_text: string) -> Semantic_Value_Kind {
@@ -555,6 +558,22 @@ semantic_analyze_proc_call :: proc(
     return expression_index, true
 }
 
+semantic_checked_integer :: proc(op: Semantic_Expr_Kind, a, b: int) -> (int, bool) {
+    #partial switch op {
+    case .Add:      return repl_plan_checked_add(a, b)
+    case .Subtract: return repl_plan_checked_subtract(a, b)
+    case .Multiply: return repl_plan_checked_multiply(a, b)
+    case .Divide:
+        if b == 0 || (a == min(int) && b == -1) { return 0, false }
+        return a / b, true
+    case .Modulo:
+        if b == 0 { return 0, false }
+        if a == min(int) && b == -1 { return 0, true }
+        return a % b, true
+    }
+    return 0, false
+}
+
 semantic_analyze_expr :: proc(
     analyzer: ^Repl_Semantic_Analyzer,
     form: CST_Form,
@@ -893,6 +912,22 @@ semantic_analyze_expr :: proc(
         if operator == "%" && operand_kind != .Int {
             return 0, false
         }
+        expr_kind := Semantic_Expr_Kind.Invalid
+        switch operator {
+        case "+": expr_kind = .Add
+        case "-": expr_kind = .Subtract
+        case "*": expr_kind = .Multiply
+        case "/": expr_kind = .Divide
+        case "%": expr_kind = .Modulo
+        }
+        if operand_kind == .Int && analyzer.checked_build_arithmetic {
+            // Keep the operation in the IR, even with literal operands.
+            // A preceding guard may skip it at evaluation time.
+            index := semantic_append_expr(analyzer, Semantic_Expr{
+                kind = expr_kind, value = {kind = .Int}, span = form.span,
+            }, children[:])
+            return index, true
+        }
         // Until resident plans carry matching panic boundaries, only dynamic
         // int division/modulo with statically safe divisors is eligible.
         if operand_kind == .Int &&
@@ -919,43 +954,7 @@ semantic_analyze_expr :: proc(
                 result.int_value = -result.int_value
             }
             for value in values[1:] {
-                switch operator {
-                case "+":
-                    result.int_value, arithmetic_ok =
-                        repl_plan_checked_add(
-                            result.int_value,
-                            value.int_value,
-                        )
-                case "-":
-                    result.int_value, arithmetic_ok =
-                        repl_plan_checked_subtract(
-                            result.int_value,
-                            value.int_value,
-                        )
-                case "*":
-                    result.int_value, arithmetic_ok =
-                        repl_plan_checked_multiply(
-                            result.int_value,
-                            value.int_value,
-                        )
-                case "/":
-                    if value.int_value == 0 ||
-                       (result.int_value == min(int) &&
-                        value.int_value == -1) {
-                        arithmetic_ok = false
-                    } else {
-                        result.int_value /= value.int_value
-                    }
-                case "%":
-                    if value.int_value == 0 {
-                        arithmetic_ok = false
-                    } else if result.int_value == min(int) &&
-                              value.int_value == -1 {
-                        result.int_value = 0
-                    } else {
-                        result.int_value %= value.int_value
-                    }
-                }
+                result.int_value, arithmetic_ok = semantic_checked_integer(expr_kind, result.int_value, value.int_value)
                 if !arithmetic_ok {
                     return 0, false
                 }
@@ -977,14 +976,6 @@ semantic_analyze_expr :: proc(
                     result.float_value /= value.float_value
                 }
             }
-        }
-        expr_kind := Semantic_Expr_Kind.Invalid
-        switch operator {
-        case "+": expr_kind = .Add
-        case "-": expr_kind = .Subtract
-        case "*": expr_kind = .Multiply
-        case "/": expr_kind = .Divide
-        case "%": expr_kind = .Modulo
         }
         expr_index := semantic_append_expr(analyzer, Semantic_Expr{
             kind = expr_kind,
