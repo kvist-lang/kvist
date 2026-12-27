@@ -13,6 +13,14 @@ record the experiments. The original planning baseline was `0142e82e`.
 [Odin](#odin-compatibility) · [Verification](#verification-and-release) ·
 [Coverage](#coverage-of-the-design-review)
 
+## Next stage — collection abstractions
+
+The [collection architecture plan](collection-architecture.md) connects
+the original M6/P5 reduction-only source test with the common transform
+representation, open library steps, generic core operations, closures
+and shared compiler facts. Start with a source that implements only
+Reducible. Keep the language reference aligned with verified behavior.
+
 ## A Kvist library across builds, editors and the REPL
 
 **27 December 2026.** The [typed encoder](../experiments/typed-macros/README.md)
