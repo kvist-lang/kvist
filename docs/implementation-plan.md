@@ -7,7 +7,7 @@ compiler. The [design review](design-review-2026-12-25.md) records the
 original findings and [implementation results](implementation-results-2026-12-25.md)
 record the experiments. The original planning baseline was `0142e82e`.
 
-[Next proposal](#a-kvist-library-across-builds-editors-and-the-repl) ·
+[Library trial](#a-kvist-library-across-builds-editors-and-the-repl) ·
 [Milestones](#milestones-and-dependencies) · [First changes](#first-changes) ·
 [Architecture](#shared-compiler-architecture) · [Experiments](#experiments-and-language-work) ·
 [Odin](#odin-compatibility) · [Verification](#verification-and-release) ·
@@ -15,42 +15,43 @@ record the experiments. The original planning baseline was `0142e82e`.
 
 ## A Kvist library across builds, editors and the REPL
 
-**Proposed scope for M4, M7 and M9.** Finish one library workflow before
-adding syntax. Start with the [typed encoder](../experiments/typed-macros/README.md).
-A developer imports the library, runs `(json.defencoder encode-user User)`
-at the prompt and calls the resulting function. A second package can use
-the equivalent declaration from a file. A coding agent can locate the
-generator and its callers, change a field and verify the result.
+**27 December 2026.** The [typed encoder](../experiments/typed-macros/README.md)
+and the [strict record codec](../experiments/derivation/records/README.md)
+now work with the typed macro flag alone. A library can expose
+`(json.defencoder encode-user User)` to a file or a live session.
+A client of that file can call the generated function. The
+[change fixtures](../benchmarks/agent_changes/README.md) exercise the
+same workflow from the command line.
 
-1. **Capture the failures.** Compare an imported generator at the prompt
-   with the existing file and session-local cases. Check what `lookup`,
-   `references`, `macroexpand` and the editor report for the generated
-   function. Include aliases, a shadowing name and a private declaration.
-2. **Share declaration identity.** Resolve the destination, its source
-   span and its dependencies once for the same input. Use those facts
-   across packages, editor buffers and retained definitions. Keep
-   discovery free of macro execution. A macro that only inspects a
-   symbol must never create a declaration.
-3. **Make changes reliable.** Edit a field, a private key function and
-   an imported dependency. Compare a live session, a warm build and a
-   clean build. Require equivalent results and source locations. A
-   failed edit must preserve the last working definition.
-4. **Prove reuse in Kvist.** Port a second, independent consumer such as
-   the [record decoder](../experiments/derivation/records/README.md).
-   Keep field policy and validation in Kvist. Compare errors, ownership
-   and runtime behavior with handwritten code and the earlier prototype.
-   Identify which special cases can be removed.
+1. **Discovery.** Packages, source queries and the REPL share the
+   rule for identifying the destination argument. The source tools
+   follow aliases and references across files without executing the
+   generator. Asking for references at the declaration used to find
+   only the declaration itself. It now finds both example clients.
+2. **Edits.** The REPL retains imported requests and checks that an
+   edit cannot silently rename a retained function. Regenerated bodies
+   bypass stale native adapters even when the signature is unchanged.
+   The import cache preserves the original declarations used by typed
+   macros. An edit to a helper used in a cached expansion invalidates
+   dependent code.
+3. **Reuse.** The strict decoder selects direct or translated decoding
+   in a Kvist helper. Both generations of the library share the same
+   child validation, conversion and error handling. Tests compare them
+   with the same inputs and check the typed version against handwritten
+   readers. The compiler has no record-specific rule.
 
-**Decision after the trial.** Use the results to decide whether typed
-macros and `comptime` are ready for wider use and whether `derive` and
-`build-call` can be retired. Keep the experiments opt-in during the
-comparison. A general macro interpreter, new syntax for generated names
-and a new memory model are outside this proposal.
+**Next decision.** Keep typed macros opt-in and prefer them for new
+experiments. Retain `derive` and `build-call` as comparison paths until
+tests cover remaining differences in expansion order, generated input
+types and target-width arithmetic. Reduce the [snapshot overhead](implementation-results-2026-12-25.md#editing-a-generated-library)
+and measure interactive latency before broadening the default. Keep the direct
+destination rule. Conditional and computed names need a separate design.
 
 ## Measuring agent-assisted changes
 
-Start with three reviewable changes. Keep the starting revision, task
-description, acceptance tests and allowed tools fixed for each run.
+The [first pilot and runner](../benchmarks/agent_changes/README.md)
+cover the following changes. Keep the starting revision, task description,
+acceptance tests and allowed tools fixed for each controlled run.
 
 | Task | What to verify |
 | --- | --- |
@@ -82,8 +83,9 @@ support from work the agent had to implement.
 
 Use the first runs to find avoidable context and weak diagnostics. Keep
 correctness, human review and native costs visible even when a change
-saves tokens. This is a proposed evaluation. No comparative result is
-claimed.
+saves tokens. Four small invoice submissions exposed a misleading
+transform diagnostic. This is enough to justify the diagnostic fix.
+It gives us no basis for a relative cost or safety claim.
 
 ## Milestones and dependencies
 
@@ -236,6 +238,15 @@ adding more syntax. Never silently select a different implementation.
 
 ### M3 — Make cleanup a checked contract
 
+**27 December 2026.** [Local storage](ownership.md#views-into-local-arrays)
+now participates in borrow analysis even when it has no destructor.
+Definite escapes through a slice or an alias produce a default warning.
+Conditional paths are available under `--ownership-audit`. The
+[repair fixture](../benchmarks/agent_changes/borrow/solution.kvist)
+makes the copy and the caller's cleanup explicit. Next, track views
+stored in aggregates beyond direct return expressions and evaluate
+which proven escapes should become errors.
+
 Feed resolved calls into the existing [ownership lowering](../src/odin/kvist/ownership_ir_lowering.odin)
 and [flow analysis](../src/odin/kvist/ownership_ir.odin). Keep the independent
 cleanup verifier. One recognizably owned result must be destroyed once,
@@ -273,14 +284,13 @@ reference counting.
 supports `(json.defencoder encode-user User)`, private library helpers
 and caller-side type resolution. A direct substitution in a public
 `defn` template supplies the name for downstream imports, editor
-navigation and session-local REPL replacement. The REPL regenerates
-entry-file functions after an edit to a type or helper. A symbol
-inspection alone creates no declaration.
+navigation and REPL replacement, including imports made at the prompt.
+A symbol inspection alone creates no declaration.
 
-**Next.** Align prompt discovery for imported generators with package
-loading. Check generated type dependencies, conditional declarations and
-aliases before extending the discovery rule. Preserve the comparison
-with explicit derivation while these boundaries remain open.
+**Next.** Test dependencies on types created by earlier expansions.
+Preserve explicit derivation as an independent comparison. Track the
+remaining ambiguity between referred and local names separately from
+generator discovery.
 
 **27 December 2026.** The [derivation experiment](../experiments/derivation/README.md)
 passes the encoder, enum, cache and REPL checks below. The
@@ -517,7 +527,7 @@ and application fixtures now run with the typed flag alone.
 **Next.** Compare raw scalar planning with ordinary expansion on more
 core operations, especially user overrides. Decide how a known target
 can admit wider integer results. Keep the earlier paths for differential
-testing until import discovery and REPL behavior agree.
+testing while the expansion and integer-width differences remain.
 
 **27 December 2026.** The [integer trial](../experiments/buildtime/README.md)
 now compares the same ordinary function in a separate analyzer, a native

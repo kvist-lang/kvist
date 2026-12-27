@@ -43,6 +43,14 @@ generated code. Check the affected tests and review the diff. The
 reference index has limits around generated bindings, and a successful
 ownership audit does not establish that arbitrary native code is safe.
 
+The [change fixtures](../benchmarks/agent_changes/README.md) exercise the
+invoice task, a borrowed return and an imported encoder. In the
+[typed macro experiment](macros.md#typed-macro-parameters-and-comptime),
+`lookup` and `xref` identify the destination argument of a supported
+generator. `references` from that argument finds callers across package
+aliases. Looking up the generator itself finds the macro definition.
+Only direct, unshadowed declaration names are discoverable this way.
+
 ## Commands
 
 ```sh

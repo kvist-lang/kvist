@@ -28,17 +28,25 @@ validate_transform_spec_shape :: proc(spec: CST_Form) -> (Compile_Error, bool) {
         }
         return {}, true
     }
-    expected_len := 2
-    if head == "distinct" {
-        expected_len = 1
+    return validate_transform_step_arity(spec, head == "distinct")
+}
+
+validate_transform_step_arity :: proc(spec: CST_Form, distinct_step: bool) -> (Compile_Error, bool) {
+    if distinct_step {
+        if len(spec.items) == 1 { return {}, true }
+        return {message = "distinct transform step expects no arguments", span = spec.span}, false
     }
-    if len(spec.items) != expected_len {
-        if head == "distinct" {
-            return Compile_Error{message = "distinct transform step expects no arguments", span = spec.span}, false
-        }
-        return Compile_Error{message = "transform steps expect one argument", span = spec.span}, false
+    if len(spec.items) == 2 { return {}, true }
+    // The reader preserves # and the list as separate forms. Diagnose
+    // this common shorthand only in an already invalid step.
+    if len(spec.items) == 3 && is_symbol(spec.items[1], "#") && spec.items[2].kind == .List &&
+       spec.items[1].span.end == spec.items[2].span.start {
+        return {
+            message = "Kvist does not support #(...) shorthand. Use a typed function such as (fn [x: int] -> bool (> x 0))",
+            span = spec.items[1].span,
+        }, false
     }
-    return {}, true
+    return {message = "transform steps expect one argument", span = spec.span}, false
 }
 
 transform_comp_spec_from_forms :: proc(forms: []CST_Form, span: Span) -> CST_Form {

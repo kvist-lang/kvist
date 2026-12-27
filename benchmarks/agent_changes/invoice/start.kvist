@@ -1,0 +1,4 @@
+(defstruct Invoice [amount: int paid: bool])
+
+(defn paid-total [rows: []Invoice] -> int
+  (transduce (comp (filter .paid) (map .amount)) + 0 rows))

@@ -1,0 +1,8 @@
+(package model)
+(import json "../json")
+
+(defstruct User [user-id: int name: string active: bool])
+(json.defencoder encode-user User)
+
+(defn sample [] -> User
+  (User 7 "Ada" true))

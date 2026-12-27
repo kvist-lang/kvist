@@ -1,0 +1,4 @@
+(defn tail-values [] -> []int
+  (let [buf ([3]int [1 2 3])
+        view buf[1:]]
+    view))
