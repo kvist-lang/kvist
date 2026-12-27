@@ -20,9 +20,10 @@ the original M6/P5 reduction-only source test with the common transform
 representation, open library steps, generic core operations, closures
 and shared compiler facts. [P24 and P25](#m6--validate-generic-collections-with-map)
 establish the traversal contract and test library-defined steps.
-Next, [test reusable transforms](collection-architecture.md#next-stage--reusable-transforms)
-with ordinary bindings and simplify composition while preserving the
-two-buffer example.
+P26 adds [reusable transforms](collection-architecture.md#reusable-transforms)
+and P27 composes independent library steps. P28 tests managed groups and scratch
+storage. Next, [exercise library steps across packages](collection-architecture.md#next-stage--library-steps-across-package-boundaries)
+without requiring the author to write a wrapper for each exported rule.
 
 ## A Kvist library across builds, editors and the REPL
 
@@ -477,6 +478,9 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P23 | [Temporary mapcat buffers](implementation-results-2026-12-25.md#p23-and-application-policies) cover early exits, aliases, captured callbacks and mixed return paths. [Iterator fields](../experiments/static-extensions/consumers/README.md#borrow-check) keep the lifetime of their source even under explicit iteration. |
 | P24 | [Reduction-only transforms](implementation-results-2026-12-25.md#collection-abstractions) support `transduce`, transformed `into` and `arr.into!`. Quotas work across nested `mapcat`. Core adds `first`, `second` and `last` using the same traversal contract. |
 | P25 | [Library-defined transducers](../experiments/library-transducers/README.md) demonstrate filter, take and partition-all, including failure handling and ordered completion of two buffers. Check static callback identity when forwarding across packages. |
+| P26 | [Ordinary transform bindings](../experiments/transform-bindings/README.md) cover static definitions, local captures, aliases and imported names. A local limit runs once and every use gets its own state. |
+| P27 | [Automatic composition](../experiments/library-transducers/README.md#compose-once-and-reuse) connects typed steps in Kvist. Preserve demand, completion and failure behavior with one or two integer buffers. The macro interface remains experimental. |
+| P28 | [Managed groups and scratch input](../experiments/library-transducers/README.md#when-an-item-expires-before-the-group-is-full) exercise explicit copying, retention across two buffers and cleanup of nested local owners. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols

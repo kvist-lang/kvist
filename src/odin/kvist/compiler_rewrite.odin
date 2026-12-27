@@ -340,6 +340,17 @@ rewrite_loop_binder :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []
     return true
 }
 
+// A bare initializer can alias a named transform. Only explicit imports
+// participate here. Weak core referrals still apply only to operations.
+referred_initializer :: proc(item: CST_Form, aliases: []Alias_Prefix) -> bool {
+    if item.kind != .Symbol { return false }
+    for alias in aliases {
+        if alias.allow_unqualified_exports && alias.alias != CORE_COLLECTION_ALIAS &&
+           contains_text(alias.refer_names[:], item.text) { return true }
+    }
+    return false
+}
+
 // Bind each name only after its initializer. Templates, lets and loops
 // share the same order, while unquotes keep their evaluator scope.
 rewrite_let_symbols :: proc(
@@ -373,6 +384,7 @@ rewrite_let_symbols :: proc(
         if binding.defer_with_cleanup { value_at -= 2 }
         if binding.is_result_binding { value_at -= 1 }
         in_type := binding.is_typed && i < value_at && item.kind == .List
+        referred := i == value_at && referred_initializer(item, active)
         child: CST_Form
         err_child: Compile_Error
         ok_child: bool
@@ -383,11 +395,11 @@ rewrite_let_symbols :: proc(
         } else if template && in_type {
             child, err_child, ok_child = rewrite_quasiquote_type_form_symbols(item, locals, active, prefix, evaluator)
         } else if template {
-            child, err_child, ok_child = rewrite_quasiquote_form_symbols(item, runtime_locals, active, prefix, evaluator, generated = &inner)
+            child, err_child, ok_child = rewrite_quasiquote_form_symbols(item, runtime_locals, active, prefix, evaluator, referred, &inner)
         } else if in_type {
             child, err_child, ok_child = rewrite_type_form_symbols(item, locals, active, prefix)
         } else {
-            child, err_child, ok_child = rewrite_form_symbols(item, runtime_locals, active, prefix, scope = &inner)
+            child, err_child, ok_child = rewrite_form_symbols(item, runtime_locals, active, prefix, referred, scope = &inner)
         }
         if !ok_child {
             return CST_Form{}, err_child, false
@@ -424,6 +436,21 @@ rewrite_let_symbols :: proc(
         append(&rewritten.items, child)
     }
     return rewritten, Compile_Error{}, true
+}
+
+// A named transform is referenced as a symbol, never as a call head.
+// Resolve explicit :refer imports before expansion, including in templates.
+transform_reference_position :: proc(form: CST_Form, head: string, i: int, aliases: []Alias_Prefix) -> bool {
+    if i == 0 || form.items[i].kind != .Symbol { return false }
+    if form.kind == .Vector { return form.items[i-1].text == ":transform" }
+    switch head {
+    case "comp": return true
+    case "def", "def-": return i >= 2 && i == len(form.items)-1 && referred_initializer(form.items[i], aliases)
+    case "deftransform", "deftransform-": return i >= 2
+    case "transduce": return i == 1
+    case "into", "into!", "transform-into!": return i == 2 && len(form.items) == 4
+    }
+    return i == 2 && len(form.items) == 4 && strings.has_suffix(head, ".into!")
 }
 
 rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, allow_bare_import: bool = false, top_level := false, scope: ^Refer_Scope = nil) -> (CST_Form, Compile_Error, bool) {
@@ -559,7 +586,9 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
                 !eval_head_is_decl(head) && referred_protocol(item, aliases)
             generator := EXPERIMENTAL_DERIVATION && head == "derive" && (idx == 1 || idx == 2)
             active, thread_step := collection_child_context(form, idx, aliases)
-            child, err_child, ok_child := rewrite_form_symbols(item, locals, active, prefix, form.kind == .List && (idx == 0 || operation || protocol || thread_step || generator), scope = scope)
+            bare := (form.kind == .List && (idx == 0 || operation || protocol || thread_step || generator)) ||
+                transform_reference_position(form, head, idx, active)
+            child, err_child, ok_child := rewrite_form_symbols(item, locals, active, prefix, bare, scope = scope)
             if !ok_child {
                 return CST_Form{}, err_child, false
             }
@@ -760,7 +789,8 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals,
                 vector.items = nil
                 for part, i in item.items {
                     target_scope := &inner if i < for_source_index(item) else generated
-                    child, err, ok := rewrite_quasiquote_form_symbols(part, locals, aliases, prefix, evaluator, generated = target_scope)
+                    bare := transform_reference_position(item, "", i, aliases)
+                    child, err, ok := rewrite_quasiquote_form_symbols(part, locals, aliases, prefix, evaluator, bare, target_scope)
                     if !ok { return {}, err, false }
                     append(&vector.items, child)
                 }
@@ -772,7 +802,7 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals,
                 runtime_scope, runtime_aliases = &inner, body_aliases
             }
             active, thread_step := collection_child_context(form, idx, runtime_aliases)
-            bare := form.kind == .List && (idx == 0 || thread_step)
+            bare := (form.kind == .List && (idx == 0 || thread_step)) || transform_reference_position(form, head, idx, active)
             child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, active, prefix, evaluator, bare, runtime_scope)
             if !ok_child {
                 return CST_Form{}, err_child, false
@@ -1428,7 +1458,8 @@ rewrite_package_top_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, pri
                     }
                     return rewritten, Compile_Error{}, true
                 }
-                if type_alias_candidate_from_forms(top.form.items[:], value_index) {
+                if type_alias_candidate_from_forms(top.form.items[:], value_index) &&
+                   !(value_index+1 == len(top.form.items) && referred_initializer(top.form.items[value_index], aliases)) {
                     _, next_type, _, ok_type := parse_type_text_from_forms(top.form.items[:], value_index)
                     if ok_type && next_type == len(top.form.items) {
                         rewritten.form = top.form
@@ -1460,7 +1491,8 @@ rewrite_package_top_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, pri
                     renamed := rewrite_symbol_form_text(item, fmt.tprintf("%s__%s", prefix, item.text))
                     append(&rewritten.form.items, renamed)
                 } else {
-                    child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix)
+                    bare := transform_reference_position(top.form, head, idx, aliases)
+                    child, err_child, ok_child := rewrite_form_symbols(item, locals, aliases, prefix, bare)
                     if !ok_child {
                         return CST_Top_Form{}, err_child, false
                     }

@@ -1,0 +1,15 @@
+(package batch)
+
+;; A group is borrowed for the duration of the next call. Only owned
+;; native integers cross a buffer boundary in this experiment.
+(defmacro groups [k slot emit field]
+  (let [width (symbol (str "s.config." (name field)))]
+    `(~@(slice k 0)
+      [(slice int) (dynamic int) _
+       (open (addr ~slot) ~width)
+       (partition-all ~width (addr ~slot) s ~emit x)
+       (flush (addr ~slot) s ~emit)
+       (close (addr ~slot))])))
+
+(defmacro totals [k slot emit]
+  `(~@(slice k 0) [int _ _ _ (~emit s (reduce + 0 x)) _ _]))

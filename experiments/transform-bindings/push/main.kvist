@@ -1,0 +1,39 @@
+(package tests)
+(import t "kvist:test")
+(import interval "../../static-extensions/reduction-only/interval")
+
+(defn twice [x: int] -> int (* 2 x))
+(def doubled (map twice))
+
+(t.deftest local-captures-and-quotas-on-a-reduction-only-source
+  (let [pulls 0
+        xs (interval.Interval 1 100 (addr pulls))
+        floor 2
+        top (comp (filter (fn [x: int] -> bool (> x floor))) doubled (take 2))
+        out (into [dynamic]int top xs)]
+    (t.is (= pulls 4))
+    (t.is (= (count out) 2))
+    (t.is (= out[0] 6))
+    (t.is (= out[1] 8))
+    (t.is (= (transduce top + 0 xs) 14))
+    (t.is (= pulls 8))))
+
+(t.deftest zero-demand-short-circuits-a-reused-pipeline
+  (let [pulls 0
+        xs (interval.Interval 1 100 (addr pulls))
+        n 0
+        top (comp doubled (take n))
+        out (into [dynamic]int top xs)]
+    (t.is (empty? out))
+    (t.is (= (transduce top + 7 xs) 7))
+    (t.is (= pulls 0))))
+
+(t.deftest reduced-does-not-consume-the-next-run
+  (let [pulls 0
+        xs (interval.Interval 1 100 (addr pulls))
+        top (comp doubled (take 3))
+        first-sum (transduce top (fn [n: int x: int] -> int (reduced (+ n x))) 0 xs)]
+    (t.is (= first-sum 2))
+    (t.is (= pulls 1))
+    (t.is (= (transduce top + 0 xs) 12))
+    (t.is (= pulls 4))))

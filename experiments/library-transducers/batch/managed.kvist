@@ -1,0 +1,38 @@
+(package batch)
+(import xf "../xf")
+(import data "kvist:data")
+
+;; A managed buffer owns one reference per slot. A downstream step may
+;; read the group until it returns, or retain an item independently.
+(defn- clear-rows [buffer: ^[dynamic]Data]
+  (for [row buffer^] (data.release row))
+  (resize buffer 0))
+
+(defn- close-rows [buffer: ^[dynamic]Data]
+  (clear-rows buffer)
+  (close buffer))
+
+(defn- flush-rows
+  [buffer: ^[dynamic]Data state: (ptr $S)
+   $emit: (fn [state: (ptr S) group: []Data] -> xf.Flow)] -> xf.Flow
+  (when (= (len buffer^) 0) (return .More))
+  (let [result (emit state (slice buffer^ 0))]
+    (clear-rows buffer)
+    result))
+
+(defn- add-row
+  [width: int buffer: ^[dynamic]Data state: (ptr $S)
+   $emit: (fn [state: (ptr S) group: []Data] -> xf.Flow) x: Data] -> xf.Flow
+  (data.append-retained! buffer x)
+  (if (= (len buffer^) width)
+    (flush-rows buffer state emit)
+    .More))
+
+(defmacro row-groups [k slot emit field]
+  (let [width (symbol (str "s.config." (name field)))]
+    `(~@(slice k 0)
+      [(slice Data) (dynamic Data) _
+       (open (addr ~slot) ~width)
+       (add-row ~width (addr ~slot) s ~emit x)
+       (flush-rows (addr ~slot) s ~emit)
+       (close-rows (addr ~slot))])))

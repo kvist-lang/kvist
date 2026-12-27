@@ -321,7 +321,11 @@ emit_eval_decls_with_source_map :: proc(
             append(&e.unions, decl.union_decl)
         }
     }
-    eval_form, flow_issue := lower_eval_flow(&e, original_eval_form, no_print)
+    input := original_eval_form
+    lowered, binding_issue := lower_transform_body(&e, nil, {input})
+    if binding_issue.message != "" { return result, binding_issue, false }
+    if len(lowered) == 1 { input = lowered[0] }
+    eval_form, flow_issue := lower_eval_flow(&e, input, no_print)
     if flow_issue.message != "" { return result, flow_issue, false }
     eval_lifetime_form := eval_form
     analysis_start: time.Tick
@@ -2302,6 +2306,12 @@ emit_eval_decl_program_with_source_map :: proc(program: IR_Program, eval_decl: I
 
     if !found_eval_decl && eval_decl.kind != .Import {
         append(&decls, eval_decl)
+        // Single-form eval parses the new declaration after lowering
+        // its context. Classify def against that same linked context.
+        if eval_decl.kind == .Const {
+            e := Emitter{decls = decls[:]}
+            if err, ok := lower_checked_global_transforms(&e); !ok { return {}, err, false }
+        }
     }
 
     if !proc_decl_is_main(eval_decl) {

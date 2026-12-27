@@ -297,31 +297,31 @@ rejects.
 
 ## Fused transforms
 
-Several eager helpers in a row intentionally create intermediate immutable
-results. When that allocation matters, use a fused transform:
+When several reports need the same selection, name the rule once.
+Here the full report and a ten-item preview both exclude archived
+records and deduplicate summaries by their identifier.
 
 ```clojure
-(deftransform visible-summaries
-  (filter visible?)
-  (remove archived?)
-  (map matter-summary)
-  (distinct-by summary-id))
+(def visible-summaries
+  (comp (filter visible?)
+        (remove archived?)
+        (map matter-summary)
+        (distinct-by summary-id)))
 
 (into Data visible-summaries matters)
+(into Data (comp visible-summaries (take 10)) matters)
 ```
 
-A list, vector, set, or nil Data value is a direct transform source.
-`into Data` collects into one vector builder and freezes once. No lazy sequence
-or intermediate array is created.
+Each call starts with its own set of identifiers. The preview stops
+after ten distinct summaries. A list, vector, set, or nil Data value
+is a direct transform source. `into Data` collects into one vector
+builder and freezes once.
 
-Use `transduce` for a scalar result:
+For a different question, such as how many records pass just the first
+filter, use a single step inline.
 
 ```clojure
-(transduce
-  (filter visible?)
-  count-visible
-  (i64 0)
-  matters)
+(transduce (filter visible?) count-visible (i64 0) matters)
 ```
 
 Sorting still materializes because ordering requires all selected items.

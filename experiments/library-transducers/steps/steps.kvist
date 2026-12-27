@@ -1,0 +1,10 @@
+(package steps)
+(import xf "../xf")
+
+(defmacro select [k slot emit pred]
+  `(~@(slice k 0) [_ _ _ _ (xf.filter ~pred ~emit s x) _ _]))
+
+(defmacro limit [k slot emit field]
+  (let [n (symbol (str "s.config." (name field)))]
+    `(~@(slice k 0) [_ int (> ~n 0) (do (set! ~slot ~n) .More)
+                    (xf.take (addr ~slot) ~emit s x) _ _])))

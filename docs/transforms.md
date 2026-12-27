@@ -11,22 +11,62 @@ The compiler generates one loop with a running sum. If you also need
 the paid invoices for a second report, keep the result of an
 [eager filter](sequences.md) instead. Kvist has no lazy sequence runtime.
 
-Name a transform when the steps describe a rule that several consumers
-share. For a short, one-off operation, inline `comp` keeps the steps near
-the source. The [orders example](../examples/collections/transforms.kvist)
-uses both styles.
+## Name a rule once
+
+Suppose a billing report needs both total revenue and the two most
+recent payments. The rule for a payment stays the same. Give it a name
+with `def` and choose a result at each use.
 
 ```clojure
-(deftransform paid-totals
-  (filter paid?)
-  (map order-total)
-  (filter positive?))
+(def paid-totals
+  (comp (filter paid?) (map order-total)))
+
+(defn revenue [orders: []Order] -> int
+  (transduce paid-totals + 0 orders))
+
+(defn recent-payments [orders: []Order limit: int] -> [dynamic]int
+  (let [recent (comp paid-totals (take limit))]
+    (into [dynamic]int recent orders)))
 ```
 
-Use `deftransform` to name the steps today. Ordinary `def` and `let`
-cannot bind a transform. Each consumer runs the steps on its own input
-with fresh counters and buffers. Reusing the name does not cache results
-or make a single-use source replayable.
+Run the [billing example](../examples/collections/reusable-transforms.kvist)
+with `./kvist run examples/collections/reusable-transforms.kvist`. The
+orders arrive newest first. After refunds the payments are 100, 45 and
+50. Revenue is 195 and the first two payments are `[100, 45]`.
+
+Each consumer traverses its own source with fresh counters and buffers.
+Reusing a name neither caches results nor makes a single-use source
+replayable. For a short one-off operation, keep `comp` beside the source.
+
+### When configuration runs
+
+| Form | Use it when |
+| --- | --- |
+| `(def paid-totals (comp (filter paid?) (map order-total)))` | Several functions share the same rule. Use `def-` to keep it private to a package. |
+| `(let [top (comp paid-totals (take (quota)))] ...)` | Several uses should share the limit chosen on entry to this binding. |
+| `(deftransform top paid-totals (take (quota)))` | Each use should call `quota` again. The private form is `deftransform-`. |
+
+```clojure
+(let [top (comp paid-totals (take (quota)))
+      subtotal (transduce top + 0 orders)
+      payments (into [dynamic]int top orders)]
+  (println subtotal payments))
+```
+
+Here `quota` runs once, even if the input is empty. Each traversal
+starts with the full quota. A typed `fn` in a local transform captures
+the current values of its locals. A copied pointer still points at the
+same object. Normal borrowing and ownership rules apply.
+
+A single step also works. `(def amounts (map order-total))` names a
+transform. `(map order-total orders)` performs an eager map. A user
+function named `comp` keeps its ordinary meaning in an initializer.
+Global `take` and `drop` limits in a `def` currently accept numeric
+literals and named numeric constants. Use `let` for a computed limit.
+
+Transform names are available in `comp` and the consumers below.
+They can be aliased, imported and combined. They cannot be returned
+from a function or stored in a runtime collection.
 
 ## Using A Transform
 
@@ -43,9 +83,8 @@ Reduce without collecting:
 (transduce paid-totals + 0 orders)
 ```
 
-Extend the same rule for one report. Here `take` counts positive totals
-after the earlier filters. The next use of `paid-totals` still sees all
-positive totals.
+Extend the same rule for one report. Here `take` counts paid orders
+after filtering. The next use of `paid-totals` still sees all payments.
 
 ```clojure
 (transduce (comp paid-totals (take 3)) + 0 orders)
@@ -54,9 +93,7 @@ positive totals.
 If several reports need that limit, give the refinement its own name.
 
 ```clojure
-(deftransform first-three-paid-totals
-  paid-totals
-  (take 3))
+(def first-three-paid-totals (comp paid-totals (take 3)))
 ```
 
 Run a loop:

@@ -1,0 +1,251 @@
+(package tests)
+(import t "kvist:test")
+(import arr "kvist:arr")
+(import data "kvist:data")
+(import mem "core:mem")
+(import "billing" :as bill :refer [paid-totals])
+
+;; A use site can have its own definitions with the same names.
+(defn net [order: bill.Order] -> int 99)
+(defn paid? [order: bill.Order] -> bool false)
+(def all-payments paid-totals)
+(def first-payment (comp paid-totals (take 1)))
+(deftransform legacy-first paid-totals (take 1))
+
+(t.deftest shared-rule-keeps-its-package-bindings
+  (let [orders ([]bill.Order [(bill.Order 80 0 false)
+                              (bill.Order 120 20 true)
+                              (bill.Order 45 0 true)
+                              (bill.Order 60 10 true)])
+        shared paid-totals
+        amounts (into [dynamic]int bill.first-two orders)]
+    (t.is (= (transduce paid-totals + 0 orders) 195))
+    (t.is (= (transduce all-payments + 0 orders) 195))
+    (t.is (= (transduce shared + 0 orders) 195))
+    (t.is (= (transduce bill.first-two + 0 orders) 145))
+    (t.is (= (transduce first-payment + 0 orders) 100))
+    (t.is (= (transduce legacy-first + 0 orders) 100))
+    (t.is (= (count amounts) 2))
+    (t.is (= amounts[0] 100))
+    (t.is (= amounts[1] 45))))
+
+(defn over-one? [x: int] -> bool (> x 1))
+(defn twice [x: int] -> int (* 2 x))
+(def selected (comp (filter over-one?) (map twice)))
+(deftransform original (filter over-one?) (map twice))
+
+(t.deftest equivalent-bindings-and-inline-control
+  (let [xs ([]int [1 2 3])
+        expected (transduce (comp (filter over-one?) (map twice)) + 0 xs)
+        local (comp (filter over-one?) (map twice))
+        first-only (comp local (take 1))]
+    (t.is (= expected 10))
+    (t.is (= (transduce selected + 0 xs) expected))
+    (t.is (= (transduce original + 0 xs) expected))
+    (t.is (= (transduce local + 0 xs) expected))
+    (t.is (= (transduce first-only + 0 xs) 4))
+    (t.is (= (transduce (comp local (drop 1)) + 0 xs) 6))))
+
+(defn record [log: ^int digit: int result: int] -> int
+  (set! log^ (+ (* log^ 10) digit))
+  result)
+
+(t.deftest configure-once-and-reset-for-each-consumer
+  (let [xs ([]int [1 2 3 4 5])
+        events 0
+        window (comp selected (drop (record (addr events) 1 1))
+                              (take (record (addr events) 2 2)))
+        bound events
+        out (into [dynamic]int window xs)
+        appended ([dynamic]int [9])
+        total 0]
+    (t.is (= bound 12))
+    (t.is (= (transduce window + 0 xs) 14))
+    (arr.into! appended window xs)
+    (for [x xs :transform window]
+      (mut! total += x))
+    (t.is (= total 14))
+    (t.is (= (count out) 2))
+    (t.is (= out[0] 6))
+    (t.is (= out[1] 8))
+    (t.is (= (count appended) 3))
+    (t.is (= appended[0] 9))
+    (t.is (= appended[1] 6))
+    (t.is (= appended[2] 8))
+    (t.is (= events 12))))
+
+(t.deftest stop-before-the-next-native-input
+  (let [xs ([]int [1 2 3 4])
+        visits 0
+        log (addr visits)
+        seen (map (fn [x: int] -> int (record log x x)))
+        skip (comp seen (take 0))
+        pair (comp seen (take 2))]
+    (t.is (= (transduce skip + 7 xs) 7))
+    (t.is (= visits 0))
+    (t.is (= (transduce pair + 0 xs) 3))
+    (t.is (= visits 12))
+    (t.is (= (transduce pair + 0 xs) 3))
+    (t.is (= visits 1212))))
+
+(defvar quota-calls: int 0)
+(defn quota [] -> int
+  (inc! quota-calls)
+  2)
+(deftransform legacy-window (take (quota)))
+
+(t.deftest legacy-and-lexical-configuration-have-different-lifetimes
+  (set! quota-calls 0)
+  (let [xs ([]int [1 2 3])
+        top (comp selected (take (quota)))]
+    (t.is (= quota-calls 1))
+    (t.is (= (transduce top + 0 xs) 10))
+    (t.is (= (transduce top + 0 xs) 10))
+    (t.is (= quota-calls 1))
+    (t.is (= (transduce legacy-window + 0 xs) 3))
+    (t.is (= (transduce legacy-window + 0 xs) 3))
+    (t.is (= quota-calls 3))))
+
+(t.deftest capture-before-shadowing
+  (let [threshold 2
+        eligible (filter (fn [x: int] -> bool (> x threshold)))
+        xs ([]int [1 2 3 4])]
+    (let [threshold 100
+          price (map (fn [x: int] -> int (+ threshold x)))
+          report (comp eligible price)]
+      (t.is (= (transduce report + 0 xs) 207))
+      (t.is (= (transduce eligible + 0 xs) 7)))))
+
+(t.deftest a-later-assignment-does-not-reconfigure-a-binding
+  (let [xs ([]int [1 2 3 4])
+        limit 2
+        top (comp (filter (fn [x: int] -> bool (> x limit))) (take limit))]
+    (set! limit 3)
+    (t.is (= (transduce top + 0 xs) 7))
+    (t.is (= (transduce (take limit) + 0 xs) 6))))
+
+(t.deftest a-local-transform-can-refine-the-outer-name
+  (let [xs ([]int [1 2 3])]
+    (let [selected (comp selected (take 1))]
+      (t.is (= (transduce selected + 0 xs) 4)))
+    (t.is (= (transduce selected + 0 xs) 10))))
+
+(defn add-position [i: int x: int] -> int (+ x (* i 10)))
+
+(t.deftest repeated-step-gets-separate-state-even-in-one-consumer
+  (let [xs ([]int [1 2 3 4])
+        stage (comp (drop 1) (map-indexed add-position))
+        both (comp stage stage)]
+    ;; First pass [2 13 24], second pass [13 34].
+    (t.is (= (transduce both + 0 xs) 47))
+    (t.is (= (transduce stage + 0 xs) 39))
+    (t.is (= (transduce both + 0 xs[:0]) 0))
+    (t.is (= (transduce both + 0 xs) 47))))
+
+(t.deftest managed-distinct-state-is-private-to-one-use
+  (let [xs: Data '[[1] [1] [2] [3]]
+        preview (comp (distinct) (take 2))
+        one (into Data preview xs)
+        two (into Data preview xs)]
+    (t.is (data.equal? one '[[1] [2]]))
+    (t.is (data.equal? two one))))
+
+(t.deftest eager-calls-still-bind-ordinary-arrays
+  (let [xs ([]int [1 2 3])
+        selected (filter over-one? xs)
+        totals (map twice selected)]
+    (t.is (= (count selected) 2))
+    (t.is (= (reduce + 0 totals) 10))))
+
+(t.deftest captured-pointer-keeps-its-pointee
+  (let [offset 2
+        p (addr offset)
+        adjust (map (fn [x: int] -> int (+ x p^)))
+        xs ([]int [1 2 3])]
+    (set! offset 5)
+    (t.is (= (transduce adjust + 0 xs) 21))))
+
+(defn selection [size: int] -> Data [size])
+
+(t.deftest managed-snapshot
+  (let [limit (selection 2)
+        xf (filter (fn [x: int] -> bool (> (i64 x) (data.int (data.nth limit 0)))))
+        xs ([]int [1 2 3 4])]
+    (set! limit (selection 4))
+    (t.is (= (transduce xf + 0 xs) 7))
+    (t.is (= (data.int (data.nth limit 0)) 4))))
+
+(t.deftest no-allocations-to-bind-and-reuse-a-scalar-pipeline
+  (let [xs ([]int [1 2 3 4])
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [minimum 1
+          top (comp (filter (fn [x: int] -> bool (> x minimum))) (map twice) (take 2))
+          first-total (transduce top + 0 xs)
+          second-total (transduce top + 0 xs)
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= first-total 10))
+      (t.is (= second-total 10))
+      (t.is (= allocations 0)))))
+
+(t.deftest callback-name-resolves-where-the-transform-is-bound
+  (let [xs ([]int [1 2 3])
+        doubled (map twice)]
+    (let [twice 100]
+      (t.is (= (+ twice (transduce doubled + 0 xs)) 112)))))
+
+(def factor 3)
+(def weighted (map (fn [x: int] -> int (* factor (twice x)))))
+
+(t.deftest a-later-local-cannot-capture-package-names
+  (let [xs ([]int [1 2 3])
+        local (map (fn [x: int] -> int (* factor (twice x))))
+        alias weighted
+        doubled (map twice)]
+    (let [twice 10 factor 9 weighted 0 result 0]
+      (t.is (= (+ twice factor weighted) 19))
+      (t.is (= (transduce local + 0 xs) 36))
+      (t.is (= (transduce alias + 0 xs) 36))
+      (for [x xs :transform doubled] (mut! result += x))
+      (t.is (= result 12)))))
+
+(def double-values (map twice))
+
+(defn- consumers-agree? [xs: []int floor: int skip: int n: int] -> bool
+  (let [expected ([dynamic]int [])
+        dropped 0
+        total 0
+        qualifies (filter (fn [x: int] -> bool (> x floor)))
+        window (comp qualifies (drop skip) double-values (take n))
+        alias window
+        values (into [dynamic]int window xs)
+        appended ([dynamic]int [])
+        sum (transduce alias + 0 xs)
+        visited 0]
+    (for [x xs]
+      (when (> x floor)
+        (if (< dropped skip)
+          (inc! dropped)
+          (when (< (len expected) n)
+            (mut! total += (* 2 x))
+            (append (addr expected) (* 2 x))))))
+    (arr.into! appended alias xs)
+    (for [x xs :transform window] (mut! visited += x))
+    (when (or (!= total sum) (!= total visited) (!= (len expected) (len values))
+              (!= (len values) (len appended))) (return false))
+    (dotimes [i (len expected)]
+      (when (or (!= values[i] expected[i]) (!= appended[i] expected[i])) (return false)))
+    true))
+
+;; 10 lengths × 8 thresholds × 6 offsets × 7 limits.
+(t.deftest consumer-equivalence
+  (let [xs ([]int [4 2 1 3 8 0 6 5 7])]
+    (dotimes [size 10]
+      (dotimes [threshold 8]
+        (dotimes [skip 6]
+          (dotimes [n 7]
+            (t.is (consumers-agree? (slice xs 0 size) threshold skip n))))))))

@@ -402,6 +402,8 @@ compile_program_eval_form_with_map :: proc(
     ok_emit: bool
     eval_head := eval_form_head(eval_form)
     if repl_generation {
+        repl_value_names := repl_without_transforms(repl_value_names, lowered.decls[:])
+        repl_current_value_names := repl_without_transforms(repl_current_value_names, lowered.decls[:])
         for repl_current_proc_name in repl_current_proc_names {
             current_decl: ^Proc_Decl
             for &decl in lowered.decls {

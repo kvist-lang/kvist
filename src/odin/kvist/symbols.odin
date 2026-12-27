@@ -468,6 +468,9 @@ symbols_append_analyzed_decls :: proc(
 }
 
 symbols_infer_lifetime_decls :: proc(decls: []IR_Decl) {
+    e := Emitter{decls = decls}
+    bindings := lower_global_transforms(&e)
+    defer delete(bindings)
     features := Emitter_Features{}
     import_cache := Emitter_Import_Cache{}
     defer emitter_import_cache_delete(&import_cache)
@@ -588,7 +591,7 @@ symbols_source :: proc(
                 path := import_path_text(form.items[2])
                 symbols_write_record_doc(&builder, "import", alias, source, form.items[1].span, path, "", top.doc_lines[:])
             }
-        case "def", "def-":
+        case "def", "def-", "deftransform", "deftransform-":
             if len(form.items) >= 2 && form.items[1].kind == .Symbol {
                 name := form.items[1].text
                 if len(name) > 0 && name[len(name)-1] == ':' {
@@ -599,10 +602,18 @@ symbols_source :: proc(
                     doc_lines = symbols_append_doc_lines(doc_lines[:], symbols_doc_lines_from_string(unquote_string(form.items[2].text))[:])
                 }
                 detail := ""
-                if head == "def-" {
+                if head == "def-" || head == "deftransform-" {
                     detail = "private"
                 }
-                symbols_write_record_doc(&builder, "const", name, source, form.items[1].span, detail, "", doc_lines[:])
+                kind := "const"
+                for &decl in analyzed_decls {
+                    if decl.kind == .Transform && decl.span.start == form.span.start &&
+                       (source_path == "" || decl.source_path == source_path) {
+                        kind = "transform"
+                        break
+                    }
+                }
+                symbols_write_record_doc(&builder, kind, name, source, form.items[1].span, detail, "", doc_lines[:])
             }
         case "defvar", "defvar-":
             if len(form.items) >= 2 && form.items[1].kind == .Symbol {

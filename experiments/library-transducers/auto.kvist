@@ -1,0 +1,155 @@
+(package tests)
+(import t "kvist:test")
+(import mem "core:mem")
+(import xf "xf")
+(import steps "steps")
+(import recipes "recipes")
+(import interval "../static-extensions/reduction-only/interval")
+
+;; Keep the handwritten runs as an independent reference for every plan.
+(defn- compare-single [p: recipes.Limits values: []int] -> bool
+  (let [expected (Run :plan (Plan p.width p.items p.groups))
+        actual (zero recipes.Receipt)
+        native (zero recipes.Receipt)
+        end (+ 1 (len values))
+        reads 0 pulls 0
+        ok (run-interval (addr expected) (interval.Interval 1 end (addr reads)))
+        a (recipes.grouped p (addr actual) (interval.Interval 1 end (addr pulls)))
+        b (recipes.grouped p (addr native) values)]
+    (and (= ok a) (= ok b) (= reads pulls)
+         (= expected.groups actual.count) (= expected.sums actual.values)
+         (= actual native))))
+
+(defn- compare-double [p: recipes.Limits values: []int] -> bool
+  (let [expected (Cascade :sums-left p.items :groups-left p.groups)
+        actual (zero recipes.Receipt)
+        native (zero recipes.Receipt)
+        end (+ 1 (len values))
+        reads 0 pulls 0
+        ok (cascade (addr expected) end (addr reads))
+        a (recipes.chained p (addr actual) (interval.Interval 1 end (addr pulls)))
+        b (recipes.chained p (addr native) values)]
+    (and (= ok a) (= ok b) (= reads pulls)
+         (= expected.groups actual.count) (= expected.total actual.total)
+         (= actual native))))
+
+(t.deftest compare-compositions-over-both-sources
+  (let [data ([]int [1 2 3 4 5 6 7 8 9])]
+    (dotimes [n 10]
+      (let [xs (slice data 0 n)]
+        (dotimes [items 9]
+          (dotimes [groups 5]
+            (dotimes [width 5]
+              (t.is (compare-single (recipes.Limits width items groups) xs)))
+            (t.is (compare-double (recipes.Limits 2 items groups) xs))))))))
+
+(t.deftest failure-in-the-fifth-group
+  (let [pulls 0
+        out (zero recipes.Receipt)
+        p (recipes.Limits 2 99 99)]
+    ;; The last item triggers failure during completion, then during feeding.
+    (t.is (not (recipes.chained p (addr out) (interval.Interval 1 18 (addr pulls)))))
+    (t.is (= pulls 17))
+    (t.is (= out.total 136))
+    (set! out (zero recipes.Receipt))
+    (set! pulls 0)
+    (t.is (not (recipes.chained p (addr out) (interval.Interval 1 99 (addr pulls)))))
+    (t.is (= pulls 20))
+    (t.is (= out.total 136))
+    ;; Both quotas expire at exactly the failing offer.
+    (set! out (zero recipes.Receipt))
+    (set! pulls 0)
+    (t.is (not (recipes.grouped (recipes.Limits 1 5 5) (addr out)
+                 (interval.Interval 1 99 (addr pulls)))))
+    (t.is (= pulls 9))
+    (t.is (= out.total 16))))
+
+;; A locally defined stage can offer more than one item per input.
+(defmacro- duplicate [k slot emit]
+  `(~@(slice k 0)
+    [_ _ _ _
+     (let [first-offer (~emit s x)]
+       (if (= first-offer .More) (~emit s x) first-offer))
+     _ _]))
+
+(xf.pipeline repeat-items Plan int [Fold add]
+  (duplicate)
+  (steps.limit items))
+
+(t.deftest stop-between-two-offers
+  (let [pulls 0
+        out (zero Fold)]
+    (t.is (repeat-items (Plan 0 3 0) (addr out) (interval.Interval 1 99 (addr pulls))))
+    (t.is (= pulls 2))
+    (t.is (= out.sum 4))))
+
+(xf.pipeline collect-odds Plan int [Fold add]
+  (steps.select odd?)
+  (steps.limit items))
+
+(t.deftest allocations-are-only-for-opened-buffers
+  (let [pulls 0
+        xs (interval.Interval 1 99 (addr pulls))
+        s (zero Fold)
+        out (zero recipes.Receipt)
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [idle (recipes.chained (recipes.Limits 2 3 0) (addr out) xs)
+          scalar (collect-odds (Plan 0 3 0) (addr s) xs)
+          scalar-allocs track.total-allocation-count
+          nested (recipes.chained (recipes.Limits 2 3 9) (addr out) xs)
+          allocs track.total-allocation-count
+          live track.current-memory-allocated]
+      (set! context.allocator allocator)
+      (t.is (and idle scalar nested))
+      (t.is (= s.sum 9))
+      (t.is (= out.total 21))
+      (t.is (= pulls 11))
+      (t.is (= scalar-allocs 0))
+      (t.is (= allocs 2))
+      (t.is (= live 0)))))
+
+;; Record lifecycle order independently of the buffering implementation.
+(defstruct- Trace [log: int fail-at: int])
+
+(defn- event [trace: ^Trace id: int] -> xf.Flow
+  (set! trace.log (+ (* trace.log 10) id))
+  (if (= id trace.fail-at) .Failed .More))
+
+(defmacro- watch [k slot emit begin end close]
+  `(~@(slice k 0)
+    [_ _ _ (event s.sink ~begin) (~emit s x)
+     (event s.sink ~end) (discard (event s.sink ~close))]))
+
+(defn- receive [trace: ^Trace x: int] -> xf.Flow
+  (if (= x 0) .More .Stop))
+
+(xf.pipeline observe Plan int [Trace receive]
+  (watch 1 4 7)
+  (steps.limit items)
+  (watch 2 5 8)
+  (watch 3 6 9))
+
+(t.deftest open-and-finish-forward-close-in-reverse
+  (let [empty ([]int [])
+        p (Plan :items 1)
+        trace (zero Trace)]
+    (t.is (observe p (addr trace) empty))
+    (t.is (= trace.log 123456987))
+    (set! trace (Trace :fail-at 2))
+    (t.is (not (observe p (addr trace) empty)))
+    (t.is (= trace.log 1287))
+    (set! trace (Trace :fail-at 5))
+    (t.is (not (observe p (addr trace) empty)))
+    (t.is (= trace.log 12345987))
+    ;; The middle step stops. Only steps after it may finish.
+    (set! trace (zero Trace))
+    (t.is (observe p (addr trace) ([]int [0 1 2])))
+    (t.is (= trace.log 12356987))
+    ;; Stop at the sink disables every pending emission.
+    (set! trace (zero Trace))
+    (t.is (observe p (addr trace) ([]int [1 2 3])))
+    (t.is (= trace.log 123987))))

@@ -917,6 +917,7 @@ collect_proc_literal_captures :: proc(e: ^Emitter, body: []CST_Form, param_names
 collect_proc_literal_captures_from_form :: proc(e: ^Emitter, form: CST_Form, bound_names: []string, captures: ^[dynamic]Param) {
     #partial switch form.kind {
     case .Symbol:
+        if form.bound_transform { return }
         name := map_name(form.text)
         if name_in_list(bound_names, name) {
             return

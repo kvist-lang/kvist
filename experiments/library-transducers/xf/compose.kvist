@@ -1,0 +1,123 @@
+(package xf)
+(import coll "kvist:coll")
+
+;; A step expands to [output storage demand open feed finish close].
+;; The composer records a row for each step as it propagates types.
+;; [index slot feed-name input storage demand open feed finish close]
+;; Omit unused phases entirely so simple pipelines stay small.
+(defmacro- field [node tail]
+  (let [storage (nth node 4)]
+    (if (= storage '_)
+      tail
+      (concat (forms (symbol (str (name (nth node 1)) ":")) storage) tail))))
+
+(defmacro- has-demand? [node] (not (= (nth node 5) '_)))
+(defmacro- has-open? [node] (not (= (nth node 6) '_)))
+(defmacro- has-finish? [node] (not (= (nth node 8) '_)))
+(defmacro- has-close? [node] (not (= (nth node 9) '_)))
+
+(defmacro- preflight [node]
+  `(when (not ~(nth node 5)) (return .Stop)))
+
+(defmacro- acquire [node]
+  `(let [result: Flow ~(nth node 6)]
+     (set! s.opened ~(first node))
+     (when (= result .Stop) (set! s.stopped ~(first node)))
+     (when (!= result .More) (return result))))
+
+;; Multiple callers see the same stop on the way back up the stack.
+;; Remember the deepest step that actually asked for it.
+(defmacro- feed-one [run node]
+  `(defn- ~(nth node 2) [s: (ptr ~run) x: ~(nth node 3)] -> Flow
+     (let [result: Flow ~(nth node 7)]
+       (when (= result .Stop)
+         (set! s.stopped (max s.stopped ~(first node))))
+       result)))
+
+(defmacro- feed-all [run nodes]
+  (if (= (count nodes) 0)
+    (forms)
+    (concat (forms (feed-one run (first nodes))) (feed-all run (rest nodes)))))
+
+(defmacro- complete [node]
+  (let [index (first node)]
+    `(when (and (>= s.opened ~index) (< s.stopped ~index))
+       (let [result: Flow ~(nth node 8)]
+         (when (= result .Failed) (return .Failed))
+         (when (= result .Stop) (set! s.stopped (max s.stopped ~index)))))))
+
+(defmacro- release [nodes]
+  (if (= (count nodes) 0)
+    (forms)
+    (let [node (first nodes)]
+      (concat (release (rest nodes))
+              (forms `(when (>= s.opened ~(first node)) ~(nth node 9)))))))
+
+(defmacro- render [fn-name config input sink nodes first-feed terminal]
+  (let [run (gensym "Context")
+        start (gensym "start")
+        finish (gensym "finish")
+        close (gensym "close")
+        end (+ 1 (count nodes))]
+    (concat
+      (forms
+        `(defstruct- ~run [config: ~config sink: (ptr ~(first sink))
+                           stopped: int opened: int ~@(reduce-right field (forms) nodes)])
+        `(defn- ~start [s: (ptr ~run)] -> Flow
+           ~@(map preflight (filter has-demand? nodes))
+           ~@(map acquire (filter has-open? nodes))
+           .More)
+        `(defn- ~terminal [s: (ptr ~run) x: ~input] -> Flow
+           (let [result (~(nth sink 1) s.sink x)]
+             (when (= result .Stop) (set! s.stopped ~end))
+             result)))
+      (feed-all run nodes)
+      (forms
+        `(defn- ~finish [s: (ptr ~run)] -> Flow
+           ~@(map complete (filter has-finish? nodes))
+           .More)
+        `(defn- ~close [s: (ptr ~run)]
+           ~@(release (filter has-close? nodes))
+           (discard s))
+        `(defn- ~fn-name [config: ~config sink: (ptr ~(first sink)) xs: (coll.Reducible $C $T)] -> bool
+           (let [state (~run :config config :sink sink)]
+             (run ~start ~first-feed ~finish ~close (addr state) xs)))))))
+
+;; The step receives a continuation k and splices it into a new macro
+;; call with its description as the final argument. The step may live in
+;; the application or in a package unknown to this one.
+(defmacro- ask [fn-name config input sink stages nodes first-feed feed]
+  (let [stage (first stages)
+        slot (gensym "slot")
+        emit (gensym "feed")
+        k `(compose-step ~fn-name ~config ~input ~sink [~@(rest stages)]
+             ~nodes ~first-feed ~feed ~slot ~emit)]
+    (if (and (list? stage) (> (count stage) 0) (symbol? (first stage)))
+      `(~(first stage) ~k ~(symbol (str "s." (name slot))) ~emit ~@(rest stage))
+      (error "pipeline expects a stage call"))))
+
+(defmacro- compose-step [fn-name config input sink stages nodes first-feed feed slot emit step]
+  (cond
+    (not (and (vector? step) (= (count step) 7)))
+    (error "stage expects [output storage demand open feed finish close]")
+
+    (= (nth step 4) '_)
+    (error "a stage needs a feed operation")
+
+    (and (= (nth step 3) '_) (or (not (= (nth step 5) '_)) (not (= (nth step 6) '_))))
+    (error "a stage with finish or close needs an open operation")
+
+    :else
+    (let [output (if (= (first step) '_) input (first step))
+          index (+ 1 (count nodes))
+          row `[~index ~slot ~feed ~input ~@(slice step 1)]
+          all `[~@(slice nodes 0) ~row]]
+      (if (= (count stages) 0)
+        (render fn-name config output sink all first-feed emit)
+        (ask fn-name config output sink stages all first-feed emit)))))
+
+(defmacro pipeline [fn-name config input sink first-stage & stages]
+  (if (and (vector? sink) (= (count sink) 2))
+    (let [feed (gensym "feed")]
+      (ask fn-name config input sink `[~first-stage ~@stages] [] feed feed))
+    (error "pipeline expects [sink-type receive]")))

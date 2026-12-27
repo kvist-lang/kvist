@@ -70,6 +70,9 @@ lower_program :: proc(program: AST_Program) -> (lowered: IR_Program, err: Compil
             }
         }
     }
+    if issue, valid := lower_transform_bindings(lowered.decls[:]); !valid {
+        return lowered, issue, false
+    }
     if issue, valid := lower_flow_declarations(lowered.decls[:]); !valid {
         return lowered, issue, false
     }

@@ -1,6 +1,7 @@
 (package main)
 (import time "core:time")
 (import xf "../xf")
+(import steps "../steps")
 (import interval "../../static-extensions/reduction-only/interval")
 
 ;; Give each implementation the same source, predicate, quota and counter.
@@ -40,6 +41,16 @@
       (panic "unexpected reduction failure"))
     s.total))
 
+(xf.pipeline select-items Fold int [Fold add]
+  (steps.select selected?)
+  (steps.limit left))
+
+(defn composed [xs: interval.Interval n: int] -> int
+  (let [s (zero Fold)]
+    (when (not (select-items (Fold n 0) (addr s) xs))
+      (panic "unexpected composed reduction failure"))
+    s.total))
+
 (defstruct Sample [total: int pulls: int ns: i64])
 (defn measure [run: (fn [xs: interval.Interval n: int] -> int) offset: int] -> Sample
   (let [pulls 0
@@ -53,17 +64,20 @@
   (let [a (zero Sample)
         b (zero Sample)
         c (zero Sample)
-        order (% offset 3)]
+        d (zero Sample)
+        order (% offset 4)]
     (when (= order 0) (set! a (measure manual offset)))
-    (when (!= order 2) (set! b (measure fused offset)))
-    (set! c (measure library offset))
-    (when (!= order 0) (set! a (measure manual offset)))
-    (when (= order 2) (set! b (measure fused offset)))
-    (when (or (!= a.total b.total) (!= a.total c.total)
-              (!= a.pulls b.pulls) (!= a.pulls c.pulls))
+    (when (<= order 1) (set! b (measure fused offset)))
+    (when (<= order 2) (set! c (measure library offset)))
+    (set! d (measure composed offset))
+    (when (> order 0) (set! a (measure manual offset)))
+    (when (> order 1) (set! b (measure fused offset)))
+    (when (> order 2) (set! c (measure library offset)))
+    (when (or (!= a.total b.total) (!= a.total c.total) (!= a.total d.total)
+              (!= a.pulls b.pulls) (!= a.pulls c.pulls) (!= a.pulls d.pulls))
       (panic "pipeline results or source pulls differ"))
-    (println offset a.total a.pulls a.ns b.ns c.ns)))
+    (println offset a.total a.pulls a.ns b.ns c.ns d.ns)))
 
 (defn main []
-  (println "round total pulls manual-ns fused-ns library-ns")
-  (dotimes [i 18] (compare i)))
+  (println "round total pulls manual-ns fused-ns library-ns composed-ns")
+  (dotimes [i 20] (compare i)))

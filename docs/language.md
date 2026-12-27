@@ -220,7 +220,9 @@ The main declaration forms are:
 
 Add `-` to the form name to make a top-level declaration private to its
 package: `def-`, `defvar-`, `defstruct-`, `defenum-`, `defunion-`, and `defn-`.
-Macros, transforms, and iterators use `defmacro`, `deftransform`, and `defiter`.
+A `def` can name a transform. `deftransform` also accepts several steps
+and evaluates their configuration at each use. Macros and iterators
+use `defmacro` and `defiter`.
 The [declarations](#declaration-details) and
 [compile-time forms](#compile-time-forms) sections cover the full syntax.
 
@@ -3312,15 +3314,17 @@ Iterators are consumed by `for`, `into`, and `transduce`:
   (files items))
 ```
 
-`deftransform` defines reusable compile-time transform structure. A transform
-can be collected with `into` or reduced with `transduce`; both lower to fused
-Odin loops rather than intermediate arrays.
+An untyped `def`, `def-` or simple `let` can bind a transform step, a
+composition or another transform name. The compiler resolves the name
+before emitting a fused traversal. Each use gets fresh state. A local
+binding evaluates its configuration once in source order and captures
+local values in typed callback literals. Global limits must be numeric
+literals or named numeric constants. `deftransform` and `deftransform-`
+also support a list of steps and evaluate limits at each use.
 
 ```clojure
-(deftransform paid-order-totals
-  (filter paid?)
-  (map order-total)
-  (filter positive?))
+(def paid-order-totals
+  (comp (filter paid?) (map order-total) (filter positive?)))
 
 (into [dynamic]int paid-order-totals orders)
 (transduce paid-order-totals + 0 orders)
