@@ -717,7 +717,7 @@ compile_eval_source_with_map :: proc(source, eval_source: string, no_print: bool
         return result, clone_compile_error(err_lower, result_allocator), false
     }
     stage: Compile_Time_Scope
-    begin_compile_time_scope(&stage, normalized[:])
+    begin_compile_time_scope(&stage, normalized[:], macros[:])
     defer end_compile_time_scope(&stage)
     when EXPERIMENTAL_TYPED_MACROS {
         rewritten, issue, valid := rewrite_form_symbols(eval_form, nil, loaded.eval_aliases, "")
@@ -1249,7 +1249,7 @@ compile_eval_path_with_map :: proc(
             }
         }
     }
-    begin_compile_time_scope(&stage, stage_forms[:])
+    begin_compile_time_scope(&stage, stage_forms[:], macros[:])
     defer end_compile_time_scope(&stage)
     previous_macro_anchor := macro_eval_set_anchor(path)
     // Re-expansion can change a generated body without changing its ABI.

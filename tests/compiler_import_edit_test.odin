@@ -2,6 +2,7 @@ package tests
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import kvist "../src/odin/kvist"
 
@@ -141,6 +142,55 @@ import_snapshot_keeps_typed_macro_inputs_and_invalidates_evaluated_helpers :: pr
         for artifact, j in cached.artifacts {
             testing.expect_value(t, artifact.output, clean.artifacts[j].output)
             expect_import_edit_maps(t, artifact.source_map[:], clean.artifacts[j].source_map[:])
+        }
+    }
+}
+
+@(test)
+import_snapshot_retains_unexpanded_calls_in_scalar_helpers :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    dir, err := os.make_directory_temp("", "kvist-raw-helper-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    main := fmt.tprintf("%s/main.kvist", dir)
+    cache := fmt.tprintf("%s/cache", dir)
+    testing.expect(t, os.make_directory_all(cache) == nil)
+    testing.expect(t, os.make_directory_all(fmt.tprintf("%s/lib", dir)) == nil)
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/lib/lib.kvist", dir), `(package lib)
+(defmacro- constant [] 42)
+(defmacro- layout [T: Symbol]
+  (quasiquote (defstruct (unquote T) [id: int title: string])))
+(defmacro- width [f: Symbol T: Type]
+  (let [n (count (type.fields T))]
+    (quasiquote (defn (unquote f) [] -> int (unquote n)))))
+(width columns Row)
+(layout Row)
+(defn before [n: int] -> int (+ n 1))
+(defn hidden [] -> int (constant))
+(defn after [n: int] -> int (before n))`) == nil)
+    for expr, i in ([]string{"(l.after 1)", "(l.after 2)", "(l.hidden)", "(l.hidden)"}) {
+        source := fmt.tprintf(`(package main)
+(import l "lib")
+(defn main [] (println (l.columns) (comptime %s)))`, expr)
+        testing.expect(t, os.write_entire_file_from_string(main, source) == nil)
+        profile: kvist.Compile_Profile
+        // The last run uses no cache. Its rejection must agree with the hit.
+        key := "original" if i != 3 else ""
+        result, issue, ok := kvist.compile_path_with_package_artifacts(main, &profile, cache, imports_key = key)
+        defer kvist.compile_error_delete(&issue)
+        defer kvist.package_emit_result_delete(&result)
+        testing.expectf(t, profile.imports_reused == (i == 1 || i == 2), "reuse on step %d", i)
+        if i < 2 {
+            if !testing.expect(t, ok, issue.message) { return }
+            emitted := false
+            for artifact in result.artifacts {
+                if strings.contains(artifact.output, "columns :: proc") &&
+                   strings.contains(artifact.output, "return 2") { emitted = true }
+            }
+            testing.expect(t, emitted, "expected generated procedure in imported package")
+        } else {
+            testing.expect(t, !ok && strings.contains(issue.message, "unsupported call"), issue.message)
         }
     }
 }

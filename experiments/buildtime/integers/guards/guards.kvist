@@ -8,7 +8,3 @@
     (if (or (= d 0) (and (> d 2) (> (/ 17 d) 0)))
       (+ next (* x y))
       (- next (/ (+ y 19) d)))))
-
-(defmacro computed [T f x y]
-  (let [v (build-call mix x y)]
-    `(defn ~f [] -> int ~v)))

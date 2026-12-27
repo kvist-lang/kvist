@@ -23,7 +23,7 @@ Build_Helpers :: struct {
     imported_macro: bool,
     case_shadowed: bool,
     needs_wide_int: bool,
-    core_count, core_slice: bool,
+    core_ops: map[string]Build_String_Op,
 }
 
 Build_Plan :: struct {
@@ -44,6 +44,7 @@ build_helpers_delete :: proc(helpers: ^Build_Helpers) {
     delete(helpers.scratch)
     delete(helpers.stack)
     delete(helpers.string_imports)
+    delete(helpers.core_ops)
     delete(helpers.procedures)
     delete(helpers.plans)
 }

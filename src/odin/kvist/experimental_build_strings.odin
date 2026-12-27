@@ -1,22 +1,59 @@
 package kvist
 
+import "core:os"
 import "core:strings"
 
-// Before expansion, recognize the two core string operations only in
+// Before expansion, recognize core string operations only in
 // unshadowed scopes. Kvist wrappers remain ordinary calls.
 Build_String_Op :: enum {
-    None, Length, Slice, Prefix, Suffix, Contains, Index, Last_Index,
+    None, Length, Empty, Slice, Prefix, Suffix, Contains, Index, Last_Index,
     Equal_Fold, Trim_Space, Trim_Left_Space, Trim_Right_Space, Lower, Upper,
+}
+
+core_string_operation :: proc(name: string) -> Build_String_Op {
+    switch name {
+    case "count":  return .Length
+    case "empty?": return .Empty
+    case "slice":  return .Slice
+    }
+    return .None
+}
+
+// A qualified name is compiler-generated. The declaration must also come
+// from the installed core package, regardless of the chosen import alias.
+imported_core_string_operation :: proc(top: CST_Top_Form) -> Build_String_Op {
+    when EXPERIMENTAL_TYPED_MACROS {
+        op := core_string_operation(top.form.items[1].source_text)
+        if op == .None || top.source_path == "" { return .None }
+        core := installed_source_directory(top.source_path, "kvist:core")
+        defer delete(core)
+        path, err := os.get_absolute_path(top.source_path, context.allocator)
+        if err != nil { return .None }
+        defer delete(path)
+        dir, _ := os.split_path(path)
+        if core != "" && strings.trim_right(dir, "/\\") == core { return op }
+    }
+    return .None
+}
+
+record_core_string_op :: proc(helpers: ^Build_Helpers, m: User_Macro) {
+    if m.core_string_op != .None {
+        helpers.core_ops[m.name] = m.core_string_op
+    } else if m.name in helpers.core_ops {
+        delete_key(&helpers.core_ops, m.name)
+    }
 }
 
 build_string_op :: proc(helpers: ^Build_Helpers, form: CST_Form) -> Build_String_Op {
     name := decl_head_name(form)
-    switch name {
-    case "count", "slice":
-        if form.items[0].local_call || name in helpers.procedures { return .None }
-        if name == "count" && helpers.core_count && len(form.items) == 2 { return .Length }
-        if name == "slice" && helpers.core_slice && len(form.items) >= 2 && len(form.items) <= 4 { return .Slice }
+    if op, known := helpers.core_ops[name]; known {
+        head := form.items[0]
+        if head.local_call || name in helpers.procedures { return .None }
+        if head.source_text == "" && strings.contains(name, "__") { return .None }
+        if len(form.items) == 2 || (op == .Slice && len(form.items) >= 3 && len(form.items) <= 4) { return op }
         return .None
+    }
+    switch name {
     case "odin-call":
         if len(form.items) == 3 && form.items[1].kind == .String && form.items[1].text == `"len"` {
             return .Length
@@ -57,7 +94,7 @@ analyze_build_string :: proc(
     analyzer: ^Repl_Semantic_Analyzer, form: CST_Form, op: Build_String_Op,
 ) -> (int, bool) {
     args := form.items[1:]
-    if op == .Length || op == .Slice {
+    if op == .Length || op == .Empty || op == .Slice {
         for local in analyzer.locals {
             if local.name == form.items[0].text { return 0, false }
         }
@@ -68,6 +105,8 @@ analyze_build_string :: proc(
     case .Length:
         if len(args) == 2 { args = args[1:] } // skip the literal "len" selector
         result = .Int
+    case .Empty:
+        result = .Bool
     case .Slice:
         result = .String
     case .Prefix, .Suffix, .Contains, .Index, .Last_Index, .Equal_Fold,
@@ -138,6 +177,7 @@ evaluate_build_string :: proc(
 ) -> (Build_Value, string) {
     s := values[children[0]].text
     #partial switch op {
+    case .Empty:  return {flag = len(s) == 0}, ""
     case .Length: return {number = len(s)}, ""
     case .Lower, .Upper: return build_convert_case(storage, op, s)
     case .Trim_Space:       return {text = strings.trim_space(s)}, ""

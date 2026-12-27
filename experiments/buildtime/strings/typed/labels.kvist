@@ -1,0 +1,40 @@
+(package tests)
+(import s "kvist:str")
+
+(defmacro label [f: Symbol key: string]
+  (let [v (topic key)]
+    `(defn ~f [] -> string ~v)))
+
+(defmacro width [f: Symbol key: string part: string]
+  (let [n (span-width (topic key) part)]
+    `(defn ~f [] -> int ~n)))
+
+(defmacro initial [f: Symbol key: string]
+  (let [v (initial-byte key)]
+    `(defn ~f [] -> string ~v)))
+
+(defmacro normalized-label [f: Symbol key: string]
+  (let [v (normalized key)]
+    `(defn ~f [] -> string ~v)))
+
+(defmacro uppercase-label [f: Symbol key: string]
+  (let [v (s.upper key)]
+    `(defn ~f [] -> string ~v)))
+
+(label place "api-Ås!")
+(label plain "api-Ås")
+(label escaped "api-\x00a\n!")
+(label blank "api-!")
+(width accented "api-øfåfø!" "f")
+(width absent "api-øfåfø!" "x")
+(width empty-needle "api-øfåfø!" "")
+(initial first-byte "Ås")
+(initial no-byte "")
+
+(normalized-label team "　ÅPEN   ")
+(normalized-label empty-team "    \t")
+(normalized-label embedded " A\x00Å ")
+(normalized-label accented-last "  BLÅ  ")
+
+(uppercase-label capitals "ßɑı")
+(normalized-label small-letters "  ȺȾ  ")

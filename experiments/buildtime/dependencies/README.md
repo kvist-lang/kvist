@@ -6,8 +6,15 @@ Kvist functions and compares the results under memory tracking.
 
 ```clojure
 (defstruct Account [account-id: i64, display-name: string, active?: bool, score: int])
-(derive codec.encoder Account encode)
+(codec.encoder encode Account)
 ```
+
+The [typed macro](codec-typed/encoder.kvist) calls `(wire-key key)` and
+reads `(type.fields T)`. The [control](codec/derive.kvist) uses
+`(build-call wire-key key)` and `(derive codec.encoder Account encode)`.
+The verifier assembles each version in a temporary package, sharing
+the helper functions and runtime tests. With `--typed` it also checks
+`(comptime (codec.wire-key "account-id"))` after each edit.
 
 Each package declares its own `wire-key`. The [codec](codec/codec.kvist)
 uses a private helper to turn `account-id` into `user-id`. The
@@ -23,10 +30,12 @@ The resulting encoder body contains only the chosen keys and field reads.
 
 From the repository root, run the [verifier](verify.py) with Odin on
 the path. It builds an experimental CLI unless given
-`--compiler /path/to/kvist`. A supplied CLI must enable both
-`KVIST_EXPERIMENTAL_DERIVATION` and `KVIST_EXPERIMENTAL_BUILD_CALL`.
+`--compiler /path/to/kvist`. Use a CLI with `KVIST_EXPERIMENTAL_TYPED_MACROS`
+for `--typed`. The control requires `KVIST_EXPERIMENTAL_DERIVATION` and
+`KVIST_EXPERIMENTAL_BUILD_CALL`.
 
 ```sh
+python3 -B experiments/buildtime/dependencies/verify.py --typed
 python3 -B experiments/buildtime/dependencies/verify.py
 ```
 

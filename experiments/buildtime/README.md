@@ -90,6 +90,21 @@ For inputs `[-13 -1 0 1 14 42]` all paths agreed on
 `[-32 4 7 10 49 133]`. Each output increased by one after the edit and
 returned to its previous value after restoration.
 
+## Comparing typed macros with the earlier generators
+
+The integer, dependency and string verifiers each run with either of
+two independent compiler builds. Use `--typed` to enable only
+`KVIST_EXPERIMENTAL_TYPED_MACROS`. Omit it to run the control with
+`KVIST_EXPERIMENTAL_DERIVATION` and `KVIST_EXPERIMENTAL_BUILD_CALL`.
+Each verifier accepts `--compiler /path/to/kvist` for a matching prebuilt CLI.
+
+```sh
+for experiment in integers dependencies strings; do
+  python3 -B experiments/buildtime/$experiment/verify.py --typed
+  python3 -B experiments/buildtime/$experiment/verify.py
+done
+```
+
 ## Computing integers inside a generator
 
 The [integer example](integers/main.kvist) calls `helper.score` in a macro
@@ -111,6 +126,21 @@ process the fields of a struct. Width zero disables batching.
 (derive batch-count Row disabled 0)
 ```
 
+The [typed version](integers/typed/main.kvist) uses `comptime` for a
+single value and a macro when the caller needs a new declaration.
+Both can call ordinary Kvist helpers directly.
+
+```clojure
+(def a (comptime (helper.score -13)))
+
+(defmacro batch-count [f: Symbol T: Type width: int]
+  (let [count-at-build (batches (count (type.fields T)) width)]
+    `(defn ~f [] -> int ~count-at-build)))
+
+(batch-count pairs Row 2)
+(batch-count disabled Row 0)
+```
+
 The resulting functions return the literals `2` and `0`. Neither executes
 a division at runtime. The [verifier](integers/verify.py) checks the six
 score expansions, compares them with runtime calls, changes the helper
@@ -124,10 +154,6 @@ The [guard example](integers/guards/guards.kvist) uses three potential
 zero divisors. The verifier specializes it for every pair in the range
 −6 through 6 and compares all 169 constants with direct execution. The
 same helper plan runs with different branch choices in one compilation.
-
-```sh
-python3 -B experiments/buildtime/integers/verify.py
-```
 
 ## Sharing a field-name function
 
@@ -238,7 +264,16 @@ with a runtime argument in an ordinary procedure.
     key))
 ```
 
-`(build-call topic "api-Ås!")` returns a copy of `"Ås"`. Length, search
+The [typed generators](strings/typed/labels.kvist) call `topic` directly.
+The [control](strings/derive.kvist) uses `(build-call topic key)`.
+The [verifier](strings/verify.py) pairs each with the same helper definitions
+and five runtime tests under memory tracking and ownership auditing.
+The nested expression `(comptime (span-width (topic "api-øfåfø!") "f"))`
+and both generators must produce `4`. The verifier then widens a slice
+past the end of a string, checks the locations of the call and the slice,
+and restores the source to recover the cached result.
+
+`(comptime (topic "api-Ås!"))` returns a copy of `"Ås"`. Length, search
 and slicing use bytes. A single byte from `"Ås"` is only part of the
 first UTF-8 character. An out-of-bounds slice fails at expansion if
 execution reaches it. The tests also cover embedded zero bytes, empty
@@ -282,11 +317,12 @@ KVIST_ROOT="$PWD/src/kvist" /tmp/kvist-build-call test experiments/buildtime/str
 
 ## Target integer width
 
-The final target can be selected after Kvist has emitted Odin. When an
-input, evaluated literal or intermediate result exceeds the signed
-32-bit range, Kvist attaches a `#assert(size_of(int) >= 8, ...)` to the
-generated procedure. The assertion covers nested calls and each step
-of a fold. Arithmetic in a skipped branch adds no requirement.
+The final target can be selected after Kvist has emitted Odin. In the
+`build-call` control, when an input, evaluated literal or intermediate
+result exceeds the signed 32-bit range, Kvist attaches
+`#assert(size_of(int) >= 8, ...)` to the generated procedure. The assertion
+covers nested calls and each step of a fold. Arithmetic in a skipped branch
+adds no requirement.
 
 The [integer verifier](integers/verify.py) squares 46340 and 46341 in
 an imported generator and compares each square with zero. Both results
@@ -295,6 +331,12 @@ Odin accepts both on `linux_amd64` and rejects the second on `linux_i386`.
 Restoring the first input removes the assertion. The test checks flat
 and separate package output. This is a conservative limit. Expansion
 still uses the host's checked arithmetic and cannot emulate a wider target.
+
+The typed evaluator currently requires every evaluated integer to fit in
+a signed 32-bit integer. The verifier checks that the imported library
+rejects `(comptime (positive-square? 46341))` at the call, even though
+the final result would be boolean. Restoring 46340 must compile for both
+targets.
 
 ## Verification
 

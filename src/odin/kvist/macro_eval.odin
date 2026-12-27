@@ -157,6 +157,7 @@ parse_user_macro_decl :: proc(top: CST_Top_Form) -> (macro_decl: User_Macro, err
     }
     return User_Macro{
         package_qualified = form.items[1].source_text != "",
+        core_string_op = imported_core_string_operation(top),
         name      = strings.clone(form.items[1].text),
         doc_lines = clone_string_slice(doc_lines[:]),
         params    = Macro_Param_Spec{

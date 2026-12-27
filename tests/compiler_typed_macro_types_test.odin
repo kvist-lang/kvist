@@ -221,3 +221,60 @@ typed_macro_helpers_cannot_capture_unrelated_caller_declarations :: proc(t: ^tes
         }
     }
 }
+
+@(test)
+typed_generators_accept_local_types_from_ordinary_expansion_in_either_order :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    prefix := `(package main)
+(defmacro layout [T: Symbol] (quasiquote (defstruct (unquote T) [id: int title: string])))
+(defmacro variants [T: Symbol] (quasiquote (defenum (unquote T) [Red Blue Green])))
+(defmacro describe [f: Symbol T: Type E: Type]
+  (let [n (+ (count (type.fields T)) (count (type.variants E)))]
+    (quasiquote (defn (unquote f) [] -> int (unquote n)))))
+(def Copy (distinct Row))
+`
+    for body in ([]string{
+        "(describe size Copy Color)\n(layout Row)\n(variants Color)",
+        "(layout Row)\n(variants Color)\n(describe size Copy Color)",
+    }) {
+        source := fmt.tprintf("%s%s", prefix, body)
+        result, err, ok := kvist.compile_source_with_map(source)
+        defer kvist.compile_error_delete(&err)
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        if !testing.expect(t, ok, err.message) { continue }
+        testing.expect(t, strings.contains(result.output, "return 5"), result.output)
+        found := false
+        for entry in result.source_map {
+            if entry.source_span.start == strings.index(source, "(describe size") { found = true }
+        }
+        testing.expect(t, found)
+        expanded, issue, valid := kvist.macroexpand_eval_source_with_map(source, "(describe other Row Color)")
+        defer kvist.compile_error_delete(&issue)
+        defer delete(expanded.output)
+        defer kvist.source_map_slice_delete(expanded.source_map)
+        if testing.expect(t, valid, issue.message) {
+            testing.expect_value(t, strings.trim_space(expanded.output), "(defn other [] -> int 5)")
+        }
+    }
+}
+
+@(test)
+typed_generator_rejects_missing_and_shadowed_types_before_evaluating_body :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    for binding in ([]string{"", "(def Row 7)\n(layout Row)"}) {
+        source := fmt.tprintf(`(package main)
+(defmacro layout [T: Symbol] (quasiquote (defstruct (unquote T) [id: int])))
+(defmacro width [f: Symbol T: Type]
+  (let [n (error "unexpected execution")]
+    (quasiquote (defn (unquote f) [] -> int (unquote n)))))
+(width size Row)
+%s`, binding)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok && strings.contains(err.message, "Type parameter T"), err.message)
+        testing.expect_value(t, err.span.start, strings.index(source, "size Row")+5)
+    }
+}

@@ -1,0 +1,5 @@
+(package guards)
+
+(defmacro computed [T f x y]
+  (let [v (build-call mix x y)]
+    `(defn ~f [] -> int ~v)))
