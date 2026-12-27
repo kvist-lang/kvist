@@ -832,6 +832,8 @@ emit_stmt :: proc(
             }
             managed := false
             managed_ty := ""
+            destructured_owners: [dynamic]Destructured_Owner
+            defer delete(destructured_owners)
             automatic_native := false
             if _, elem, sequence := binding_native_sequence_type(e, binding); sequence {
                 if type_text_has_managed_lifecycle(e, elem) && form_produces_owned_value(binding.value, e) {
@@ -896,6 +898,7 @@ emit_stmt :: proc(
                         bindings[:],
                         binding_index,
                         body[:],
+                        &destructured_owners,
                     )
                 }
             }
@@ -924,6 +927,10 @@ emit_stmt :: proc(
             caller_backed_data := managed && type_text_is_managed_value(e, managed_ty) &&
                 binding_data_backed_by_caller(e, binding, bindings[binding_index+1:], body[:])
             bind_obvious_binding_types(e, binding)
+            // Register only after the new names shadow any outer locals.
+            for owner in destructured_owners {
+                bind_managed_local_owner(e, owner.name, owner.flag, false)
+            }
             ownership_ir_activate_bound_aggregate_places(
                 e,
                 binding,
@@ -973,13 +980,7 @@ emit_stmt :: proc(
                 owner_flag := managed_owner_flag_name(e)
                 emit_line(e, fmt.tprintf("%s := true", owner_flag))
                 if install_managed_cleanup {
-                    emit_line(e, fmt.tprintf(
-                        "defer (proc(kvist_place: ^%s, kvist_owner: ^bool) {{ if kvist_owner^ {{ %s }} }})(&%s, &%s)",
-                        managed_ty,
-                        ownership_destroy_value_text(e, managed_ty, "kvist_place^"),
-                        binding.name,
-                        owner_flag,
-                    ))
+                    emit_managed_owner_cleanup(e, managed_ty, binding.name, owner_flag)
                 }
                 bind_managed_local_owner(e, binding.name, owner_flag, caller_backed_data)
                 if cleanup_plan_tracked {

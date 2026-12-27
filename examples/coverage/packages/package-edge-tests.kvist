@@ -1055,6 +1055,28 @@
     (t.is (= error.related.form ":name"))
     (t.is (strings.contains error.excerpt ":name 2"))))
 
+(defstruct Contact [city: string, ids: [dynamic]i64])
+
+(defn decode-contact [x: Data, keep: bool] -> [result: Contact, err: data.Decode-Error, ok: bool]
+  (let [[value failure success] (data.decode-strict Contact x)]
+    (if keep
+      (return value failure success)
+      (return (Contact) failure false))))
+
+(defn forward-contact [x: Data, keep: bool] -> [result: Contact, ok: bool]
+  (let [[value failure success] (decode-contact x keep)]
+    (return value success)))
+
+(t.deftest decoded-native-record-escapes
+  (let [[contact ok] (forward-contact '{:city "Ås" :ids [42]} true)]
+    (t.is ok)
+    (t.is (= contact.city "Ås"))
+    (t.is (= (count contact.ids) 1))
+    (t.is (= contact.ids[0] 42)))
+  (let [[contact ok] (forward-contact '{:city "Ås" :ids [42]} false)]
+    (t.is (not ok))
+    (t.is (= (count contact.ids) 0))))
+
 (defstruct Strict-Contact [name: string, company: string, metadata: Data])
 (defstruct Strict-Contacts [contacts: [dynamic]Strict-Contact])
 
