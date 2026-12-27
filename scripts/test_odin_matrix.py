@@ -19,6 +19,7 @@ FOCUSED = (
     "compile_repl_semantic_plan_uses_expanded_and_typed_forms",
     "compile_soa_column_helpers", "compile_arr_sort_by_supports_captured_callbacks",
     "emitter_import_cache_owns_odin_root", "cli_reload_command_discovers_sibling_reload_adapter",
+    "reject_imported_odin_callback_mismatches", "odin_proc_group_requires_shared_parameter_types",
 )
 EXAMPLES = {
     "language/hello": "hello from kvist",

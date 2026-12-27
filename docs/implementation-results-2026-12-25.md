@@ -838,6 +838,63 @@ upstream cases and two selection checks. See the [toolchain
 results](odin-compatibility.md#results-on-27-december-2026) for the
 separate cross-compilation and Linux checks.
 
+### Checking application code during compilation
+
+27 December 2026. The [Vev trial](../experiments/static-extensions/applications/README.md#using-existing-vev-functions-during-compilation)
+now runs an additional unmodified procedure, `vev.attr-name-valid?`.
+When both the operation and the attribute are fixed, the generator checks
+their compatibility and the attribute spelling once. At runtime
+`add-name?` only compares two fields. An invalid literal fails at the
+request. Three tracked tests stayed within the existing warning set.
+The [string trial](../experiments/buildtime/README.md#working-with-strings)
+compared byte offsets, embedded zero bytes and partial UTF-8 slices
+against ordinary runtime calls.
+
+An [imported calculation](../experiments/buildtime/README.md#target-integer-width)
+returns `true` for both `46340 * 46340 > 0` and `46341 * 46341 > 0` on a
+64-bit host. The second multiplication requires a wider intermediate.
+Checking the emitted Odin for Linux i386 rejected only that case, even
+after switching back to the smaller argument with a warm cache.
+[Interpolated macro bindings](macro-hygiene.md#interpolated-bindings)
+also survive import reuse. The initializer calls the library helper
+while the body uses the new local binding.
+
+The [exhaustive enum trial](../experiments/exhaustive-case/README.md)
+removed the fallback `99` from Vev's `value-kind-rank` in a temporary copy.
+All 13 ranks agreed. Adding `.Decimal` pointed to `core.kvist:1168:3`.
+Restoring the declaration restored the working program. In standard
+builds a missing default now gives an error. Previously a short final
+partition could silently select `nil` or run the last body for a
+different input.
+
+### P22 and verification
+
+With [several protocol receivers](../experiments/static-extensions/README.md#choosing-an-overload-across-several-inputs),
+a concrete batch and a fixed price array can each have a specialization.
+The call needs an unambiguous winner for both. Deleting the intersection
+member now gives the same diagnostic with either declaration order.
+The [regression](../experiments/static-extensions/constraints/main.kvist)
+also checks a scalar call between two owned temporaries. The observed
+order changed from `132` to `123`, with each allocation released once.
+
+Both builds of the unchanged [Ro client](../experiments/static-extensions/ro/README.md)
+produced 1,069,494 bytes of identical Odin and the same two diagnostics.
+Each passed 266 upstream tests and two tracked selections. The separate
+`keep` and `find` variant passed 15 targeted cases and both selections.
+The Kimen and Vev CLI comparisons preserved the 13 and 631 existing
+ownership warnings. The [application checks](../experiments/static-extensions/applications/README.md)
+ran in temporary copies of pinned revisions.
+
+At `c8774500` both default and combined September Odin builds passed
+1,207 compiler tests and 31 CLI tests on macOS arm64. Some feature tests
+return early in default builds. The [Odin comparison](odin-compatibility.md#native-generations-on-macos)
+records further failures in the full December suite, fixes to native
+REPL and reload builds, and the change to imported Odin callback checks.
+[After the fixes](odin-compatibility.md#verification-after-the-fixes),
+the default December and combined September builds each passed 1,208
+compiler and 31 CLI tests. The optimized December experimental CLI
+also passed all 307 memory-tracked Kvist tests.
+
 ## Core collections by default
 
 26 December 2026. P21 makes the [core collection operations](packages.md#core-collections)

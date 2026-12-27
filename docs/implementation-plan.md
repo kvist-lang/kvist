@@ -218,8 +218,10 @@ in the REPL. The independent [hygiene experiment](macro-hygiene.md)
 now handles marked locals, private helpers, import aliases, re-exports
 and generated bindings across nested quotes. The record codec accepts
 [explicit child encoders](../experiments/derivation/records/README.md#choosing-an-encoder-for-each-field)
-by native field name. Before promotion, assess compatibility with macros
-that rely on caller lookup or assemble bindings dynamically.
+by native field name. [Interpolated bindings](macro-hygiene.md#interpolated-bindings)
+now resolve after the generator assembles its template. Before promotion,
+check macros that build entire forms with list operations or deliberately
+look up caller names.
 
 [Source expansion](../src/odin/kvist/compiler.odin#L169) currently precedes
 program parsing. [Struct metadata](../src/odin/kvist/emit.odin#L325) is
@@ -358,6 +360,7 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P19 | [Application compatibility](implementation-results-2026-12-25.md#application-compatibility) now covers Ro, Kimen, Vev and twelve other projects. [Paired checks](../experiments/static-extensions/applications/README.md#frontend-cost) measure ownership analysis on a large source tree. Borrow checking follows individual iterator fields through forwarding calls. |
 | P20 | [Collection ownership and linking](implementation-results-2026-12-25.md#collection-ownership-and-linking) covers transformed views, pointer field replacement, native result paths and single-file output. [Ro entry edits](../experiments/static-extensions/ro/README.md#replaying-entry-edits) exercise file-dependent macros and check the warm graph against clean builds. |
 | P21 | [Core collections by default](implementation-results-2026-12-25.md#core-collections-by-default) ships eager calls, bounded selection buffers, native generic wrappers and stronger return checks. [Several constrained inputs](../experiments/static-extensions/README.md#independent-protocol-parameters) are available in the protocol build. |
+| P22 | [Overloads across several inputs](../experiments/static-extensions/README.md#choosing-an-overload-across-several-inputs) require a unique best member across all positions. Direct and forwarded calls agree. Scalar arguments between owned receivers keep their source order. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
@@ -375,13 +378,13 @@ covers adapter edits. Ledger and Dispatch reuse previously resolved
 imports when one local package changes only private procedures.
 Keep checking diagnostics and source maps against clean builds.
 
-**Next checks after P21.** Keep the public protocol flag while gathering
-examples that need an overload to choose among several constrained
-positions. Require a ranking rule independent of argument order before
-supporting this. Continue checking `mapcat` callbacks that hide allocation
-or aliasing. Extend per-slot cleanup only with evidence for every return
-and for the lifetime of keys stored in native maps. Recheck the allocation
-policy on clustered inputs if measured workloads justify another change.
+**Next checks after P22.** Keep public protocols opt-in. Look for application
+code that needs a relationship between the types or lengths of two inputs.
+The current rule treats each independently. Continue checking `mapcat`
+callbacks that hide allocation or aliasing. Extend per-slot cleanup only
+with evidence for every return and for the lifetime of keys stored in
+native maps. Recheck the allocation policy on clustered inputs if measured
+workloads justify another change.
 
 The [M4 declaration experiment](#m4--let-a-library-generate-code-from-declarations)
 now shares a typed field-name helper with [M7](#m7--execute-ordinary-kvist-at-build-time).
@@ -430,10 +433,12 @@ arithmetic and [cross-package calls](../experiments/buildtime/dependencies/READM
 The [field policy](../experiments/buildtime/README.md#sharing-a-field-name-function)
 and integer trials cover REPL edits and warm caches. The
 [Vev trial](../experiments/static-extensions/applications/README.md#using-existing-vev-functions-during-compilation)
-specializes an attribute check with two existing transaction predicates. Target queries remain
-unavailable. Before broadening the subset, establish whether the compiler
-can obtain the target integer width reliably and test differing word sizes.
-Keep native execution outside the compiler.
+uses three existing transaction predicates, including one that calls
+[string operations](../experiments/buildtime/README.md#working-with-strings).
+[Integer width checks](../experiments/buildtime/README.md#target-integer-width)
+let Odin enforce the requirement when the target becomes known. Target
+queries remain unavailable. Check more application helpers for operations
+worth supporting and keep native execution outside the compiler.
 
 Compare the [resident expression subset](../src/odin/kvist/semantic_expr.odin)
 with a separately compiled host worker. Measure cold startup, repeated calls,
@@ -468,7 +473,7 @@ the language reference. Keep explicit signatures and mutable `let` bindings.
 
 | Feature and prerequisite | First deliverable and acceptance test |
 |---|---|
-| Exhaustive `case` after M2 | Preserve the final unpaired default and literal `:else`. Adding an enum variant names each missing case. Decide nil and foreign enum coverage before widening. Keep structure available until coverage is checked, since the [core macro](../src/kvist/core/core.kvist#L626) currently expands value cases early. |
+| Exhaustive `case` after M2 | The [enum experiment](../experiments/exhaustive-case/README.md) checks all labels against local and imported Kvist enums. Standard builds diagnose missing defaults. Both preserve the final unpaired default and literal `:else`. Decide nil and foreign enum coverage before widening. |
 | Native `match` after coverage and M3 | Compare constructor patterns with ordinary field tests before settling syntax. Check nested constraints, first match, one subject evaluation, borrowed captures and incomplete payloads. Preserve dot access and Data-only `:keys`. |
 | Sequence patterns after M3 | Explore rest slices and nested patterns. Check short inputs, temporary owners and exact multiple-return arity separately. |
 | `loop` and direct `recur` after M3 | Reject non-tail positions, arity and type errors. Evaluate replacements before rebinding. Swap two owned values, exercise nested targets and run a million iterations with bounded stack. |
@@ -504,10 +509,11 @@ the language reference. Keep explicit signatures and mutable `let` bindings.
 ## Odin compatibility
 
 The [Odin comparison](odin-compatibility.md) covers four macOS
-distributions, two REPL fixes and five cross-compilation targets.
-Keep the August CI pin. The next checks need native Windows execution,
-Linux process handles and a compatible LLVM library in the candidate
-distribution. Object generation alone cannot verify these dependencies.
+distributions, [repeated library loads](odin-compatibility.md#native-generations-on-macos)
+and five cross-compilation targets. Keep the August CI pin. The next
+checks need native Windows execution, Linux process handles and a
+compatible LLVM library in the candidate distribution. Object generation
+alone cannot verify these dependencies.
 
 Follow the [review's compatibility checklist](design-review-2026-12-25.md#odin-10-readiness).
 The versions below are the recorded baseline and proposed comparison.
