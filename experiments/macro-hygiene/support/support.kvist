@@ -19,3 +19,33 @@
 
 (defmacro with-binding [name init & body]
   `(let [~name ~init] ~@body))
+
+(defn- count [n: int] -> int (+ 20 n))
+
+(defmacro invoke [helper]
+  `(helper ~helper))
+
+(defmacro plus-count [& xs]
+  `(count ~(count xs)))
+
+(defmacro scoped [x]
+  `(let [helper (helper ~x)
+         second (+ helper 2)]
+     (+ helper second)))
+
+(defmacro install [name adjustment]
+  `(defmacro ~name [helper]
+     `(let [helper (helper ~helper)]
+        (+ helper ~~adjustment))))
+
+(defmacro make-adder [name]
+  `(defn ~name [helper: int] -> int (+ helper 3)))
+
+(defmacro sum-pair [n]
+  `(let [total# 0]
+     (for [helper ([2]int [(helper ~n) 1])]
+       (mut! total# += helper))
+     total#))
+
+(defmacro default-of [helper]
+  `(zero ~helper))

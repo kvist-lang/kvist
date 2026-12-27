@@ -1,6 +1,7 @@
 (package tests)
 (import t "kvist:test")
 (import lib "support")
+(import facade "facade")
 
 (defn- helper [n: int] -> int (+ 100 n))
 (defmacro- prepare [n] `0)
@@ -18,3 +19,21 @@
 
 (t.deftest intentional-binding
   (t.is (= 42 (lib.with-binding value 40 (+ value 2)))))
+
+(lib.install installed 5)
+(lib.make-adder add-three)
+
+(t.deftest definition-scope
+  (t.is (= 11 (lib.invoke 1)))
+  (t.is (= 23 (lib.plus-count a b c)))
+  (t.is (= 24 (lib.scoped 1)))
+  (t.is (= 17 (installed 2)))
+  (t.is (= 4 (add-three 1))))
+
+(t.deftest forwarded-calls
+  (t.is (= 111 (facade.via-alias (helper 1))))
+  (t.is (= 1012 (facade.via-refer 1))))
+
+(t.deftest interpolation-and-iteration
+  (t.is (= 0 (lib.default-of int)))
+  (t.is (= 12 (lib.sum-pair 1))))
