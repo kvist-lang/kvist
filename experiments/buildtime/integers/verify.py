@@ -16,6 +16,35 @@ INPUTS = (-13, -1, 0, 1, 14, 42)
 EXPECTED = (-32, 4, 7, 10, 49, 133)
 
 
+def check_target_width(work, run):
+    # Both inputs produce true on a 64-bit host. Only the second square
+    # overflows signed 32-bit arithmetic, though the final result is bool.
+    src = work / "width/main.kvist"
+    src.parent.mkdir()
+    template = """(package main)
+(defstruct Row [id: int])
+(defn positive-square? [n: int] -> bool (> (* n n) 0))
+(defmacro emit [T f n]
+  (let [v (build-call positive-square? n)]
+    `(defn ~f [] -> bool ~v)))
+(derive emit Row positive? INPUT)
+(defn main [] (println (positive?)))
+"""
+    diagnostic = "Kvist build-call requires a 64-bit int on this target"
+    for n in (46340, 46341, 46340):
+        src.write_text(template.replace("INPUT", str(n)), encoding="utf-8")
+        for mode in ([], ["--packages"]):
+            out = work / ("packages" if mode else "flat") / "main.odin"
+            out.parent.mkdir(exist_ok=True)
+            run("compile", src, *mode, "-o", out)
+            for target in ("linux_amd64", "linux_i386"):
+                result = subprocess.run(["odin", "check", out, "-file", "-target:" + target],
+                                        capture_output=True, text=True, timeout=120)
+                reject = n == 46341 and target == "linux_i386"
+                if bool(result.returncode) != reject or (reject and diagnostic not in result.stderr):
+                    raise RuntimeError(f"unexpected {target} result for {mode}, {n}: {result.stderr}")
+
+
 def check_guards(work, run):
     # Reuse one plan for all quadrants, equal inputs and both zero divisors.
     shutil.copytree(HERE / "guards", work / "guards")
@@ -125,6 +154,7 @@ def verify(work, compiler):
     change("(+ scaled 7)")
     if check(0, "hit") != baseline:
         raise RuntimeError("restored source changed the output")
+    check_target_width(work, run)
     check_guards(work, run)
     check_session(work, run)
     print("Derived integers match native calls including 169 guarded pairs. Cache edits, mapped errors and REPL recovery passed.")

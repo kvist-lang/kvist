@@ -193,6 +193,7 @@ expand_derivation_requests :: proc(
             return err, false
         }
         declaration := declaration_source(forms[index], interactive, index < submitted_start, session_source, eval_source)
+        helpers.needs_wide_int = false
         output, failure, ok := expand_derivation(request, declaration, macros, &helpers)
         if ok && CORE_COLLECTIONS {
             failure, ok = resolve_generated_collections(generated, top.source_path, &output, macros)
@@ -213,6 +214,7 @@ expand_derivation_requests :: proc(
             failure.source_path, failure.source_file = err.source_path, err.source_file
             return failure, false
         }
+        top.build_needs_wide_int = helpers.needs_wide_int
         top.form = output
     }
     return {}, true

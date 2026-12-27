@@ -91,3 +91,24 @@ build_arguments_and_nested_calls_share_scratch_safely :: proc(t: ^testing.T) {
     testing.expect(t, strings.contains(output, "return 28"))
     testing.expect_value(t, strings.count(output, "return -1"), 3)
 }
+
+@(test)
+build_integer_width_tracks_only_evaluated_operations_per_request :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_BUILD_CALL || size_of(int) < 8 { return }
+    code, err, ok := kvist.compile_source(`(package main)
+(defstruct Row [id: int])
+(defn- square? [n: int] -> bool (> (* n n) 0))
+(defn check [n: int] -> bool (or (= n 50001) (square? n)))
+(defmacro emit [T f x]
+  (let [v (build-call check x)]
+    (quasiquote (defn (unquote f) [] -> bool (unquote v)))))
+(derive emit Row small 46340)
+(derive emit Row wide 46341)
+(derive emit Row skipped 50001)
+(derive emit Row small-again 42)`)
+    defer delete(code)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect_value(t, strings.count(code, "#assert(size_of(int) >= 8"), 1)
+    testing.expect(t, strings.contains(code, "64-bit int on this target\")\nwide ::"))
+}

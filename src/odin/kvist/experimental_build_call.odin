@@ -20,6 +20,7 @@ Build_Helpers :: struct {
     stack: [dynamic]string,
     scratch: [dynamic]Build_Value,
     imported_macro: bool,
+    needs_wide_int: bool,
 }
 
 Build_Plan :: struct {
@@ -248,10 +249,16 @@ build_arithmetic_error :: proc(plan: ^Build_Plan, expr: Semantic_Expr, reason: s
     }
 }
 
+// A final boolean or small number can depend on a wider intermediate.
+// Track each executed operation, including every step of a variadic fold.
+build_check_width :: proc(wide: ^bool, n: int) {
+    if n < int(min(i32)) || n > int(max(i32)) { wide^ = true }
+}
+
 // A callee uses the tail of its caller's scratch space. All local values
 // borrow from a literal or an input. Only the final scalar escapes the plan.
 evaluate_build_plan :: proc(
-    plan: ^Build_Plan, args: []Build_Value, scratch: []Build_Value,
+    plan: ^Build_Plan, args: []Build_Value, scratch: []Build_Value, wide: ^bool,
 ) -> (Build_Value, Compile_Error, bool) {
     ir := &plan.ir
     if len(ir.expressions) > len(scratch) { return {}, {message = "build-call expression budget exhausted"}, false }
@@ -272,6 +279,7 @@ evaluate_build_plan :: proc(
             values[i].flag = expr.value.bool_value
         case .Int_Literal:
             values[i].number = expr.value.int_value
+            build_check_width(wide, values[i].number)
         case .Not:
             values[i].flag = !values[children[0]].flag
         case .And, .Or:
@@ -292,7 +300,7 @@ evaluate_build_plan :: proc(
             }
             inputs: [BUILD_MAX_ARGS]Build_Value
             for index, j in children { inputs[j] = values[index] }
-            result, err, ok := evaluate_build_plan(child, inputs[:len(children)], scratch[len(values):])
+            result, err, ok := evaluate_build_plan(child, inputs[:len(children)], scratch[len(values):], wide)
             if !ok { return {}, err, false }
             values[i] = result
         case .If:
@@ -329,6 +337,7 @@ evaluate_build_plan :: proc(
                     if b == 0 && expr.kind == .Modulo { reason = "remainder by zero" }
                     return {}, build_arithmetic_error(plan, expr, reason), false
                 }
+                build_check_width(wide, value)
                 acc = value
             }
             values[i].number = acc
@@ -399,11 +408,12 @@ macro_build_call :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro
             err.message = fmt.tprintf("build-call: %s argument %d must be %s", name, i+1, param.ty)
             return {}, err, false
         }
+        if param.ty == "int" { build_check_width(&helpers.needs_wide_int, input.number) }
         inputs[i] = input
     }
     // Nested macro arguments may have used this same buffer.
     if len(helpers.scratch) < plan.steps { resize(&helpers.scratch, plan.steps) }
-    result, failure, evaluated := evaluate_build_plan(plan, inputs[:len(params)], helpers.scratch[:plan.steps])
+    result, failure, evaluated := evaluate_build_plan(plan, inputs[:len(params)], helpers.scratch[:plan.steps], &helpers.needs_wide_int)
     if !evaluated { return {}, failure, false }
     switch plan.declaration.returns.single_ty {
     case "bool": return macro_bool_value(result.flag), {}, true

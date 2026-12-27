@@ -68,6 +68,7 @@ CST_Form :: struct {
 }
 
 CST_Top_Form :: struct {
+    build_needs_wide_int: bool,
     form:        CST_Form,
     doc_lines:   [dynamic]string,
     source:      string,
@@ -194,6 +195,7 @@ Proc_Decl :: struct {
     extension_requirements: [dynamic]Extension_Requirement,
     mapping_requirements: [dynamic]Mapping_Requirement,
     operation_member: bool,
+    build_needs_wide_int: bool,
     protocol_items: []Protocol_Item,
     calling_convention: string,
     params:            [dynamic]Param,

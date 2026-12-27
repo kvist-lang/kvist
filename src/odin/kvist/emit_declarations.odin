@@ -128,6 +128,12 @@ qualify_flattened_decl_type :: proc(e: ^Emitter, owner, text: string) -> string 
 }
 
 emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
+    when EXPERIMENTAL_BUILD_CALL {
+        if decl.kind == .Proc && decl.proc_decl.build_needs_wide_int {
+            // The target may be chosen by Odin long after Kvist emitted this file.
+            emit_line(e, `#assert(size_of(int) >= 8, "Kvist build-call requires a 64-bit int on this target")`)
+        }
+    }
     mark_decl_keyword_usage(e, decl)
     for line in decl.doc_lines {
         emit_line(e, line)
