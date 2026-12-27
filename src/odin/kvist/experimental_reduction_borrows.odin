@@ -364,6 +364,19 @@ reduction_collection_operation :: proc(e: ^Emitter, name: string) -> string {
     return extension_display_name(name)
 }
 
+// Within the installed collection library a [T, bool] query projects one
+// shallow item from its sole protocol receiver. Only the item can carry a
+// borrow. Consult the declared item variable even when the receiver is
+// preceded by a predicate or an index.
+collection_item_query_input :: proc(e: ^Emitter, name: string, arity: int) -> int {
+    fn, known := find_proc_decl(e, name)
+    if !known || len(fn.params) != arity || len(fn.protocol_items) != 1 ||
+       len(fn.returns.named) != 2 || fn.returns.named[1].ty != "bool" { return 0 }
+    item := fn.protocol_items[0]
+    if item.name == "" || fn.returns.named[0].ty != item.name { return 0 }
+    return item.index + 1
+}
+
 // Compare the resolved package of the adapter operation. A user function
 // named map or filter must never acquire collection semantics by spelling.
 collection_borrow_input :: proc(
@@ -376,7 +389,7 @@ collection_borrow_input :: proc(
     short := reduction_collection_operation(e, name)
     if short == "" { return 0 }
     n := len(call.items)-1
-    if projection == .First_Result { return 2 if short == "find" && n == 2 else 0 }
+    if projection == .First_Result { return collection_item_query_input(e, name, n) }
     switch short {
     case "reduce_full":
         if projection == .Result && n == 3 && reduction_callback_borrows(e, call.items[1], 2, 1) { return 3 }
@@ -517,9 +530,11 @@ buffer_only_yields_items :: proc(e: ^Emitter, form: CST_Form, name: string, dept
     }
     if selected == 0 { return false }
     if (head == "__kvist_index" || head == "odin-get") && len(form.items) == 3 { return selected == 1 }
-    switch reduction_collection_operation(e, mapped) {
+    operation := reduction_collection_operation(e, mapped)
+    if operation != "" && collection_item_query_input(e, mapped, len(form.items)-1) == selected { return true }
+    switch operation {
     case "nth", "first_item": return selected == 1
-    case "map", "collect", "filter", "keep", "keep_indexed", "map_indexed", "remove", "find":
+    case "map", "collect", "filter", "keep", "keep_indexed", "map_indexed", "remove":
         return selected == 2
     case "reduce_step", "reduce_full": return selected == 3
     }

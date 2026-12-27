@@ -14,6 +14,24 @@ code should get direct native calls, predictable cleanup and a single pass
 when requested. Keep ordinary eager calls eager. No implicit lazy sequences,
 runtime protocol registry or mandatory boxing.
 
+## Progress on 27 December
+
+The first implementation meets the [Interval test](#the-test-that-drives-this-work).
+The [results and regressions](implementation-results-2026-12-25.md#collection-abstractions)
+include generated code, ownership checks and a callback forwarding issue.
+
+| Area | Verified | Still open |
+|---|---|---|
+| A. Static foundation | Built-in operations select explicitly installed implementations. Removing an adapter on a warm build removes that capability. | Public declarations remain experimental. Check new capabilities separately. |
+| B. Reduction | A single reduction can feed all three terminal consumers. Quotas work before, between and after nested expansions. | Share more validation and cleanup facts with direct loops. Ordinary `for` still needs an iterator. |
+| C. Library steps | [Two Kvist packages](../experiments/library-transducers/README.md) implement selection, stopping and grouping. Two buffers finish in order. | Automate composition. Specify what buffered values may borrow and how to retain managed elements. |
+| D. Common library | [22 core operations](packages.md#core-collections), including three positional queries. | Evaluate eager selection and grouping with explicit result ownership. |
+| E and F | Direct callbacks preserve identity across wrappers. Managed named results and generic collection returns have new lifetime regressions. | Escaping closures and shared compiler queries remain separate work. |
+
+The next design test is to express the two-buffer example with less
+manual wiring, keeping the same pulls, stop behavior and cleanup. Compare
+it with the built-in pipeline before choosing a public spelling.
+
 ## The test that drives this work
 
 At revision `2ec779c3` an experimental `Interval` adapter with only
@@ -104,7 +122,7 @@ package. A list of exported names alone cannot establish generality.
 
 | Family | Candidates and decisions |
 |---|---|
-| Queries | first, second, last, peek, some, min-key and max-key need explicit empty-input behavior. |
+| Queries | first, second and last return a value and a presence flag. Decide how peek, some, min-key and max-key report absence. |
 | Selection | take, drop, take-while, drop-while and take-nth must distinguish borrowed slices from collected results. |
 | Composition | mapcat, flatten, distinct-by, dedupe, concat, interleave and interpose need element lifetime and ordering rules. |
 | Grouping | partition, partition-all, partition-by, split-at and split-with need rules for partial groups and sharing. |

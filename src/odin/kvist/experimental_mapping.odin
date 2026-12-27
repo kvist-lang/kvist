@@ -17,7 +17,7 @@ require_mapping :: proc(caller: ^Proc_Decl, generics: []string, operation, ty: s
         // A slice of T is itself the collection passed to filter or map.
         // Specialize its caller with T before selecting a concrete reducer.
         // Ordinary native array iteration can still be emitted by Odin.
-        if operation == ITERATION_REQUIREMENT ||
+        if operation == ITERATION_REQUIREMENT || operation == TRANSFORM_REQUIREMENT ||
            !(type_text_is_slice(ty) || type_text_is_dynamic_array(ty)) { return }
         elem, known := collection_element_type(ty)
         if !known || !generic_param_in_slice(generics, extension_type_name(elem)) { return }
@@ -41,6 +41,10 @@ require_mapping :: proc(caller: ^Proc_Decl, generics: []string, operation, ty: s
     append(&caller.mapping_requirements, req)
 }
 
+missing_iteration_source :: proc(ty: string, span: Span) -> Compile_Error {
+    return {message = fmt.tprintf("no iteration source for %s; for requires an iterator", extension_display_name(ty)), span = span}
+}
+
 forwarded_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, req: Mapping_Requirement, span: Span) -> (Mapping_Callback, Compile_Error) {
     // The concrete body resolves the entire tuple at the original call.
     if req.operation == DERIVED_REQUIREMENT { return {}, {} }
@@ -49,13 +53,17 @@ forwarded_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, req
     if !known || strings.contains(ty, "$") {
         return {}, Compile_Error{message = fmt.tprintf("cannot infer collection type for %s", op), span = span}
     }
-    if req.operation == ITERATION_REQUIREMENT {
+    if req.operation == ITERATION_REQUIREMENT || req.operation == TRANSFORM_REQUIREMENT {
         ensure_emitter_indexes(e)
-        // Leave native iteration rules (including maps and strings) to
-        // the consumer. A Kvist struct needs an explicit iterator.
+        // A push-only reducer can feed a transform, but cannot provide
+        // a cursor to an ordinary for loop.
+        if req.operation == TRANSFORM_REQUIREMENT && transform_reduction_member(e, ty) != nil { return {}, {} }
         _, opaque := find_struct_decl(e, ty)
         if _, found := e.protocol_source_indices[ty]; !found && opaque {
-            return {}, Compile_Error{message = fmt.tprintf("no iteration source for %s", extension_display_name(ty)), span = span}
+            if req.operation == TRANSFORM_REQUIREMENT {
+                return {}, Compile_Error{message = fmt.tprintf("no iteration source or Reducible implementation for %s", extension_display_name(ty)), span = span}
+            }
+            return {}, missing_iteration_source(ty, span)
         }
         return {}, {}
     }
@@ -72,6 +80,17 @@ mapping_implementation :: proc(e: ^Emitter, operation, ty: string, span: Span) -
     if impl != nil { return impl, {} }
     message := fmt.tprintf("no implementation of %s for %s", group.operation.source_name, extension_display_name(ty))
     return nil, Compile_Error{message = adapter_import_hint(group.operation, ty, message), span = span}
+}
+
+// Operations with the same name can be shared by distinct protocols.
+// Only an explicit implementation of the core protocol opts a receiver in.
+installed_core_member :: proc(e: ^Emitter, group: ^Const_Decl, ty: string) -> ^Operation_Member {
+    if group == nil { return nil }
+    member := operation_binding_for_type(e, group, ty)
+    if member != nil && member.external && contains_text(group.operation.core_receivers, member.receiver) {
+        return member
+    }
+    return nil
 }
 
 // Direct calls and forwarded calls must select the same member. Only a

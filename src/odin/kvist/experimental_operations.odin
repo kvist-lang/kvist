@@ -15,7 +15,7 @@ Operation_Contract :: struct {
     associated, with_output: bool,
     members: [dynamic]Operation_Member,
     protocols: [dynamic]^Protocol_Contract,
-    core_counted_receivers: []string,
+    core_receivers: []string,
     indirect_adapters: [dynamic]Indirect_Adapter,
 }
 

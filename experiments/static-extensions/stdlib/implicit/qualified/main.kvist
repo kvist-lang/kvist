@@ -1,7 +1,7 @@
 (package tests)
 (import t "kvist:test")
 (import "kvist:core" :as k :refer [map])
-(import "kvist:arr" :refer [nth])
+(import "kvist:arr" :refer [nth first])
 
 (defn twice [x: int] -> int (* 2 x))
 (defn reduce [x: int] -> int (+ 1 x))
@@ -16,3 +16,19 @@
     (t.is (= 16 (nth 1 zs)))
     (t.is (= 16 (k.nth zs 1)))
     (t.is (= 10 (apply-one twice)))))
+
+(defn second [x: int] -> int (+ x 2))
+
+(t.deftest positional-query-precedence
+  (let [xs ([]int [3 4 5])
+        last twice
+        [a ok-a] (k.first xs)
+        [b ok-b] (k.second xs)
+        [c ok-c] (k.last xs)]
+    (t.is (and ok-a ok-b ok-c))
+    (t.is (= 3 a))
+    (t.is (= 4 b))
+    (t.is (= 5 c))
+    (t.is (= 3 (first xs)))
+    (t.is (= 8 (second 6)))
+    (t.is (= 12 (last 6)))))

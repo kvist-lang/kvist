@@ -72,16 +72,18 @@ link_protocols :: proc(e: ^Emitter, definitions, result_types: []AST_Decl) -> (C
             append(&op.protocols, protocol)
         }
         if failure, ok := check_protocol_receivers(e, alias, operations[:]); !ok { return failure, false }
-        // Only the shipped Counted declaration supplies core's fallback.
-        // Access may share count without explicitly adopting Counted.
-        if len(alias.protocol_receivers) > 0 && extension_display_name(alias.name) == "Counted" &&
-           len(operations) == 1 && operations[0].source_name == "count" {
+        // Only explicit adoption of the installed protocols supplies
+        // core's fallbacks. A different protocol may share the operation.
+        if len(alias.protocol_receivers) == 0 || len(operations) != 1 { continue }
+        name := extension_display_name(alias.name)
+        op := operations[0].source_name
+        if (name == "Counted" && op == "count") || (name == "Reducible" && op == "reduce-step") {
             shipped, installed := resolve_kvist_source_package_from_installed(decl.source_path, "coll")
             defer delete(shipped)
             dir, _, known := source_package_dir(decl.source_path)
             defer delete(dir)
             if installed && known && paths_refer_to_same_file(dir, shipped) {
-                operations[0].core_counted_receivers = alias.protocol_receivers[:]
+                operations[0].core_receivers = alias.protocol_receivers[:]
             }
         }
     }

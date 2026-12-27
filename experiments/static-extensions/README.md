@@ -686,13 +686,18 @@ when linking the adapter. Each receiver can have one visible source.
 The adapter author is responsible for producing the same items in the
 same order through both interfaces.
 
-Only iteration positions open the source. `for`, `for :transform`,
-`into`, `arr.into!` and `transduce` use the existing iterator loops.
-An explicit `(stream.items xs)` still works. The receiver is evaluated
-once. A zero quota opens and closes the cursor without a pull. A push
-reducer alone cannot check that quota before it sends the first item.
-`Interval` demonstrates that a reduction-only type remains useful on
-its own. For iterator inputs, `into` currently builds a dynamic array.
+With a registered iterator, `for`, `for :transform`, transformed `into`,
+`arr.into!` and `transduce` use direct iterator loops. An explicit
+`(stream.items xs)` still works. A zero quota opens and closes the cursor
+without a pull. For iterator inputs, `into` currently builds a dynamic array.
+
+The [Interval adapter](reduction-only/interval/interval.kvist) supplies
+only `coll.Reducible`. The three terminal consumers give its implementation
+a single typed step. They check for zero demand before calling it and
+propagate a stop through nested expansions. Both paths evaluate the
+receiver once. A [generic caller](reduction-only/report/report.kvist)
+can use either path without knowing which one will be selected.
+A `for` loop still requires a cursor for a custom source.
 
 The [generic algorithm](access/algorithms/algorithms.kvist) below works
 unchanged with a slice or a stream of integers. The [caller](access/report/report.kvist)
@@ -855,8 +860,8 @@ sample. The [tests](rolling/main.kvist) also exercise the following calls.
 |---|---|
 | Counted | `count`, `empty?` |
 | Indexed | `nth`, plus `last-item` with Counted |
-| Reducible | `reduce`, `every?`, `some?`, `count-if`, `find`, `collect`, `map`, `filter`, `map-indexed`, `distinct`, `frequencies`, `group-by`, two-argument `into` |
-| Optional iterator on Reducible | `for`, `transduce` and transformed `into` |
+| Reducible | `first`, `second`, `last`, `reduce`, `every?`, `some?`, `count-if`, `find`, `collect`, `map`, `filter`, `map-indexed`, `distinct`, `frequencies`, `group-by`, both forms of `into`, `transduce`, `arr.into!` |
+| Optional iterator on Reducible | `for` and `for :transform` |
 
 ### Derived mapping versus dedicated implementations
 

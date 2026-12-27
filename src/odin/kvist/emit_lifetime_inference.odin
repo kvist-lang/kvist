@@ -733,8 +733,10 @@ form_is_owned_alloc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_Kind, 
     if kind == .Container {
         // Source slots stream directly. Outside them a defiter call
         // materializes a new dynamic array, even through a returning wrapper.
+        // A typed into allocates its output independently of the source.
+        // Propagate that fact through generic wrappers and explicit returns.
         return form_is_owned_allocation_result(form) || form_is_owned_constructor_result(form) ||
-               form_is_transform_source_call(e, form)
+               form_has_owned_output_type_operand(form) || form_is_transform_source_call(e, form)
     }
     if form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
         return false

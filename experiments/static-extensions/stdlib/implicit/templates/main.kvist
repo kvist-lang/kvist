@@ -12,3 +12,13 @@
   (let [xs ([]int [1 -2 1 3])]
     (t.is (= 2 (sum-unique xs)))
     (t.is (= 11 (helpers.sum-positive xs)))))
+
+;; The first call runs in the macro evaluator. The generated call runs on
+;; a typed collection and returns the item and its presence flag.
+(defmacro first-of-first [& args]
+  `(first ~(first args)))
+
+(t.deftest first-at-both-stages
+  (let [[item found] (first-of-first ([]int [4 5]) ([]int [6 7]))]
+    (t.is found)
+    (t.is (= 4 item))))

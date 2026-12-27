@@ -58,6 +58,7 @@ require_extension :: proc(e: ^Emitter, caller: ^Proc_Decl, generics: []string, o
 // Iteration specializes on the receiver, without selecting a callback.
 // Native collections and explicit iterator calls retain their existing loops.
 ITERATION_REQUIREMENT :: ":source"
+TRANSFORM_REQUIREMENT :: ":transform-source"
 
 // A generic caller of a multi-receiver overload must specialize before
 // selecting a member. Its concrete arms need not adopt the fallback's
@@ -84,7 +85,8 @@ collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics
         args := form.items[1:]
         if receiver := iteration_receiver(head, args); receiver.kind == .Symbol {
             if ty, known := lookup_local_type(e, map_name(receiver.text)); known {
-                require_mapping(caller, generics, ITERATION_REQUIREMENT, ty, {})
+                requirement := ITERATION_REQUIREMENT if head == "for" else TRANSFORM_REQUIREMENT
+                require_mapping(caller, generics, requirement, ty, {})
             }
         }
         if head == "for" && len(args) >= 2 && args[0].kind == .Vector {

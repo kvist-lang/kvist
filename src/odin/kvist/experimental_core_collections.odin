@@ -9,6 +9,7 @@ import "core:strings"
 CORE_COLLECTION_ALIAS :: "__kvist_core_collections"
 core_collection_names :: []string{
     "map", "filter", "remove", "keep", "keep-indexed", "map-indexed", "reduce", "into", "nth", "distinct",
+    "first", "second", "last",
     "frequencies", "group-by", "count-if", "every?", "not-every?", "not-any?", "find",
 }
 

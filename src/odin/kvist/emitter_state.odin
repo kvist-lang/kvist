@@ -22,6 +22,8 @@ Thread_Detach_Spec :: struct {
 }
 
 Captured_Proc_Specialization :: struct {
+    forwarded_decl:        ^Proc_Decl,
+    forwarded_params:      []int,
     managed_decl:          ^Proc_Decl,
     managed_key:           string,
     analysis_only:         bool,
@@ -213,7 +215,7 @@ Emitter_Indexes :: struct {
     transform_indices: map[string]int,
     source_indices: map[string]int,
     protocol_source_indices: map[string]int,
-    core_counted: ^Const_Decl,
+    core_counted, core_reducible: ^Const_Decl,
     enum_indices: map[string]int,
     struct_indices: map[string]int,
     union_indices: map[string]int,
@@ -258,6 +260,7 @@ Emitter :: struct {
     current_proc_owns_managed_result: bool,
     current_proc_borrows_managed_result: bool,
     current_proc_returns: Return_Spec,
+    callback_origins: []Callback_Origin,
     extension_requirements: []Extension_Requirement,
     mapping_ownership_query: ^Mapping_Ownership_Query,
     current_proc_zero_value: string,
@@ -316,8 +319,11 @@ ensure_emitter_indexes :: proc(e: ^Emitter) {
             }
             if decl.const_decl.is_overload {
                 when CORE_COLLECTIONS {
-                    if op := decl.const_decl.operation; op != nil && len(op.core_counted_receivers) > 0 {
-                        e.core_counted = &decl.const_decl
+                    if op := decl.const_decl.operation; op != nil && len(op.core_receivers) > 0 {
+                        switch op.source_name {
+                        case "count": e.core_counted = &decl.const_decl
+                        case "reduce-step": e.core_reducible = &decl.const_decl
+                        }
                     }
                 }
                 if _, found := e.overload_indices[decl.const_decl.name]; !found {

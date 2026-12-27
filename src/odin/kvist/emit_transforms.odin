@@ -35,10 +35,10 @@ transform_item_name_taken :: proc(e: ^Emitter, name: string, reserved: []string,
 
 // The loop item shares a scope with user bindings and is passed to inline
 // callbacks alongside their captures. Keep the short spelling when possible.
-transform_item_name :: proc(e: ^Emitter, reserved: []string = nil, body: []CST_Form = nil) -> string {
-    name := "kvist_item"
+transform_item_name :: proc(e: ^Emitter, reserved: []string = nil, body: []CST_Form = nil, stem := "item") -> string {
+    name := fmt.tprintf("kvist_%s", stem)
     for transform_item_name_taken(e, name, reserved, body) {
-        name = loop_temp_name(e, "item")
+        name = loop_temp_name(e, stem)
     }
     return name
 }
@@ -859,9 +859,9 @@ transform_callback_borrows_data_result :: proc(e: ^Emitter, callback: CST_Form) 
     return false
 }
 
-// Check every quota before calling next or any upstream callbacks. Take
-// after mapcat remains unsupported, so all quotas govern this source loop.
-transform_pull_guard :: proc(steps: []Transform_Step) -> string {
+// Demand travels upstream. Each loop checks only the quotas downstream
+// of its own input, so take before mapcat admits the entire expansion.
+transform_quota_condition :: proc(steps: []Transform_Step) -> string {
     condition := ""
     for step in steps {
         if step.kind == .Take {
@@ -871,9 +871,12 @@ transform_pull_guard :: proc(steps: []Transform_Step) -> string {
             condition = fmt.tprintf("%s%s <= 0", condition, step.state_name)
         }
     }
-    if condition == "" {
-        return ""
-    }
+    return condition
+}
+
+transform_pull_guard :: proc(steps: []Transform_Step) -> string {
+    condition := transform_quota_condition(steps)
+    if condition == "" { return "" }
     return fmt.tprintf("if %s {{ break }}", condition)
 }
 
@@ -883,15 +886,21 @@ emit_transform_pipeline_body :: proc(
     steps: []Transform_Step,
     initial_text, initial_ty: string,
     depth: int,
+    nested_stop := "",
+    skip_input := "",
 ) -> (value_text, value_ty: string, close_count: int, err: Compile_Error, ok: bool) {
     current_text := initial_text
     current_ty := initial_ty
     current_depth := depth
-    inside_mapcat := false
-    for step in steps {
-        if inside_mapcat && (step.kind == .Take || step.kind == .Take_While) {
-            return "", "", 0, Compile_Error{message = "take and take-while after mapcat need cross-loop termination and are not supported yet", span = step.span}, false
-        }
+    // A transformed for has a logical break target. Expression consumers
+    // can instead return their partial result from the generated procedure.
+    stop := nested_stop
+    if stop == "" {
+        stop = "break"
+        if e.loop_break_label != "" { stop = fmt.tprintf("break %s", e.loop_break_label) }
+    }
+    skip := skip_input if skip_input != "" else "continue"
+    for step, i in steps {
         switch step.kind {
         case .Filter:
             pred_text, pred_ty, err_pred, ok_pred := proc_callback_call(e, step.callback, current_text, current_ty)
@@ -957,7 +966,7 @@ emit_transform_pipeline_body :: proc(
             append_indent(builder, current_depth)
             fmt.sbprintf(builder, "if !(%s) %s\n", pred_text, "{")
             append_indent(builder, current_depth+1)
-            strings.write_string(builder, "break\n")
+            fmt.sbprintf(builder, "%s\n", stop)
             append_indent(builder, current_depth)
             strings.write_string(builder, "}\n")
         case .Drop:
@@ -966,7 +975,7 @@ emit_transform_pipeline_body :: proc(
             append_indent(builder, current_depth+1)
             fmt.sbprintf(builder, "%s -= 1\n", step.state_name)
             append_indent(builder, current_depth+1)
-            strings.write_string(builder, "continue\n")
+            fmt.sbprintf(builder, "%s\n", skip)
             append_indent(builder, current_depth)
             strings.write_string(builder, "}\n")
         case .Drop_While:
@@ -982,7 +991,7 @@ emit_transform_pipeline_body :: proc(
             append_indent(builder, current_depth+1)
             fmt.sbprintf(builder, "if %s %s\n", pred_text, "{")
             append_indent(builder, current_depth+2)
-            strings.write_string(builder, "continue\n")
+            fmt.sbprintf(builder, "%s\n", skip)
             append_indent(builder, current_depth+1)
             strings.write_string(builder, "}\n")
             append_indent(builder, current_depth+1)
@@ -1075,32 +1084,35 @@ emit_transform_pipeline_body :: proc(
                 )
                 current_text = inner_temp
                 current_ty = "Data"
-                current_depth += 1
-                close_count += 1
-                inside_mapcat = true
-                continue
-            }
-            cleanup, err_cleanup, ok_cleanup := mapcat_buffer_cleanup(e, &resolved, step.callback.span, mapped_ty)
-            if !ok_cleanup { return "", "", 0, err_cleanup, false }
-            inner_ty, ok_inner_ty := collection_element_type(mapped_ty)
-            if !ok_inner_ty {
-                return "", "", 0, Compile_Error{message = fmt.tprintf("mapcat transform expects array-family callback result, got %s", mapped_ty), span = step.callback.span}, false
-            }
-            mapped_temp := transform_temp_name(e)
-            inner_temp := transform_temp_name(e)
-            append_indent(builder, current_depth)
-            fmt.sbprintf(builder, "%s := %s\n", mapped_temp, mapped_text)
-            append_indent(builder, current_depth)
-            if cleanup {
-                fmt.sbprintf(builder, "defer delete(%s)\n", mapped_temp)
+            } else {
+                cleanup, err_cleanup, ok_cleanup := mapcat_buffer_cleanup(e, &resolved, step.callback.span, mapped_ty)
+                if !ok_cleanup { return "", "", 0, err_cleanup, false }
+                inner_ty, ok_inner_ty := collection_element_type(mapped_ty)
+                if !ok_inner_ty {
+                    return "", "", 0, Compile_Error{message = fmt.tprintf("mapcat transform expects array-family callback result, got %s", mapped_ty), span = step.callback.span}, false
+                }
+                mapped_temp := transform_temp_name(e)
+                inner_temp := transform_temp_name(e)
                 append_indent(builder, current_depth)
+                fmt.sbprintf(builder, "%s := %s\n", mapped_temp, mapped_text)
+                append_indent(builder, current_depth)
+                if cleanup {
+                    fmt.sbprintf(builder, "defer delete(%s)\n", mapped_temp)
+                    append_indent(builder, current_depth)
+                }
+                fmt.sbprintf(builder, "for %s in %s %s\n", inner_temp, slice_all_expr_text(mapped_temp), "{")
+                current_text = inner_temp
+                current_ty = inner_ty
             }
-            fmt.sbprintf(builder, "for %s in %s %s\n", inner_temp, slice_all_expr_text(mapped_temp), "{")
-            current_text = inner_temp
-            current_ty = inner_ty
             current_depth += 1
             close_count += 1
-            inside_mapcat = true
+            // A drop now skips one expanded element. Check demand before
+            // its first callback, including when a previous item got dropped.
+            skip = "continue"
+            if exhausted := transform_quota_condition(steps[i+1:]); exhausted != "" {
+                append_indent(builder, current_depth)
+                fmt.sbprintf(builder, "if %s {{ %s }}\n", exhausted, stop)
+            }
         case .Map:
             mapped_text, mapped_ty, err_mapped, ok_mapped := proc_callback_call(e, step.callback, current_text, current_ty)
             if !ok_mapped {
@@ -1149,7 +1161,7 @@ form_contains_reduced :: proc(form: CST_Form) -> bool {
     return false
 }
 
-emit_reduced_branch_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, acc_ty: string) -> (string, Compile_Error, bool) {
+emit_reduced_branch_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, acc_ty: string, stop := "") -> (string, Compile_Error, bool) {
     if form.kind == .List && len(form.items) > 0 && is_symbol(form.items[0], "reduced") {
         if len(form.items) != 2 {
             return "", Compile_Error{message = "reduced expects one value", span = form.span}, false
@@ -1158,6 +1170,7 @@ emit_reduced_branch_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, a
         if !ok_value {
             return "", err_value, false
         }
+        if stop != "" { return fmt.tprintf("%s = %s; %s", acc_text, value_text, stop), {}, true }
         // The generated transduce procedure encloses every mapcat loop and
         // owns the source's deferred disposal.
         return fmt.tprintf("return %s", value_text), {}, true
@@ -1172,7 +1185,7 @@ emit_reduced_branch_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, a
     return fmt.tprintf("%s = %s", acc_text, value_text), {}, true
 }
 
-emit_reduced_body_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, acc_ty: string) -> (string, Compile_Error, bool) {
+emit_reduced_body_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, acc_ty: string, stop := "") -> (string, Compile_Error, bool) {
     if form.kind == .List && len(form.items) > 0 && is_symbol(form.items[0], "if") {
         if len(form.items) != 4 {
             return "", Compile_Error{message = "reduced transduce fn reducer if expects test, then, and else", span = form.span}, false
@@ -1181,11 +1194,11 @@ emit_reduced_body_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, acc
         if !ok_test {
             return "", err_test, false
         }
-        then_text, err_then, ok_then := emit_reduced_body_update_text(e, form.items[2], acc_text, acc_ty)
+        then_text, err_then, ok_then := emit_reduced_body_update_text(e, form.items[2], acc_text, acc_ty, stop)
         if !ok_then {
             return "", err_then, false
         }
-        else_text, err_else, ok_else := emit_reduced_body_update_text(e, form.items[3], acc_text, acc_ty)
+        else_text, err_else, ok_else := emit_reduced_body_update_text(e, form.items[3], acc_text, acc_ty, stop)
         if !ok_else {
             return "", err_else, false
         }
@@ -1218,14 +1231,14 @@ emit_reduced_body_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, acc
             }
             bind_obvious_binding_types(e, binding)
         }
-        body_text, err_body, ok_body := emit_reduced_body_update_text(e, form.items[2], acc_text, acc_ty)
+        body_text, err_body, ok_body := emit_reduced_body_update_text(e, form.items[2], acc_text, acc_ty, stop)
         if !ok_body {
             return "", err_body, false
         }
         strings.write_string(&builder, body_text)
         return strings.clone(strings.to_string(builder)), {}, true
     }
-    return emit_reduced_branch_update_text(e, form, acc_text, acc_ty)
+    return emit_reduced_branch_update_text(e, form, acc_text, acc_ty, stop)
 }
 
 write_transform_reduce_text :: proc(builder: ^strings.Builder, depth: int, text: string) {
@@ -1238,20 +1251,20 @@ write_transform_reduce_text :: proc(builder: ^strings.Builder, depth: int, text:
     }
 }
 
-transform_reduced_reduce_update_text :: proc(e: ^Emitter, reducer: CST_Form, acc_text, acc_ty, value_text: string, parsed: Proc_Literal) -> (string, Compile_Error, bool) {
+transform_reduced_reduce_update_text :: proc(e: ^Emitter, reducer: CST_Form, acc_text, acc_ty, value_text: string, parsed: Proc_Literal, stop := "") -> (string, Compile_Error, bool) {
     if len(parsed.body) != 1 {
         return "", Compile_Error{message = "reduced transduce fn reducer currently expects a single body expression", span = reducer.span}, false
     }
     prefix := fmt.tprintf("%s := %s\n%s := %s\n", parsed.params[0].name, acc_text, parsed.params[1].name, value_text)
     body := parsed.body[0]
-    body_text, err_body, ok_body := emit_reduced_body_update_text(e, body, acc_text, acc_ty)
+    body_text, err_body, ok_body := emit_reduced_body_update_text(e, body, acc_text, acc_ty, stop)
     if !ok_body {
         return "", err_body, false
     }
     return fmt.tprintf("%s%s", prefix, body_text), {}, true
 }
 
-transform_reduce_update_text :: proc(e: ^Emitter, reducer: CST_Form, acc_text, acc_ty, value_text, value_ty: string) -> (string, Compile_Error, bool) {
+transform_reduce_update_text :: proc(e: ^Emitter, reducer: CST_Form, acc_text, acc_ty, value_text, value_ty: string, stop := "") -> (string, Compile_Error, bool) {
 	if reducer.kind == .List && len(reducer.items) > 0 && is_symbol(reducer.items[0], "fn") {
         parsed, err_parse, ok_parse := parse_proc_literal_form(reducer)
         if !ok_parse {
@@ -1281,7 +1294,7 @@ transform_reduce_update_text :: proc(e: ^Emitter, reducer: CST_Form, acc_text, a
             bind_local_type(e, parsed.params[0].name, acc_ty)
             bind_local_type(e, parsed.params[1].name, value_ty)
             defer pop_local_type_scope(e)
-            return transform_reduced_reduce_update_text(e, reducer, acc_text, acc_ty, value_text, parsed)
+            return transform_reduced_reduce_update_text(e, reducer, acc_text, acc_ty, value_text, parsed, stop)
         }
 		text, _, err_literal, ok_literal := transform_proc_literal_call(e, reducer, []Param{{name = acc_text, ty = acc_ty}, {name = value_text, ty = value_ty}}, "transduce fn reducer")
 		if !ok_literal {
@@ -1395,7 +1408,7 @@ emit_transform_into_source_expr :: proc(
         return "", err_prelude, false
     }
     item_name := emit_transform_iterator_open(e, &builder, source.next_name, steps[:])
-    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, item_ty, 2)
+    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, item_ty, 2, "return kvist_out")
     if !ok_body {
         return "", err_body, false
     }
@@ -1403,7 +1416,7 @@ emit_transform_into_source_expr :: proc(
         return "", Compile_Error{message = fmt.tprintf("into transform output element type is %s, but pipeline produces %s", output_elem_ty, value_ty), span = form.items[1].span}, false
     }
     append_indent(&builder, 2+close_count)
-    fmt.sbprintf(&builder, "append(&kvist_out, %s)\n", value_text)
+    emit_transform_array_append(&builder, "&kvist_out", value_text, value_ty)
     emit_transform_closers(&builder, 2+close_count, close_count)
     strings.write_string(&builder, "    }\n")
     strings.write_string(&builder, "    return kvist_out\n")
@@ -1458,6 +1471,9 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
         ok_source_elem_ty := false
         source_elem_ty, ok_source_elem_ty = transform_source_value_type(source_ty)
         if !ok_source_elem_ty {
+            if member := transform_reduction_member(e, source_ty); member != nil {
+                return emit_reduction_transform(e, member, source_form, transform_form, {kind = .Collect, output = output_spec})
+            }
             return "", Compile_Error{message = fmt.tprintf("into transform expects slice, array, or map source, got %s", source_ty), span = source_form.span}, false
         }
         err_source: Compile_Error
@@ -1504,7 +1520,7 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
         strings.write_string(&builder, "    defer { for kvist_value in kvist_out { kvist_data_release(kvist_value) }; delete(kvist_out) }\n")
     }
     item_name := emit_transform_collection_open(e, &builder, source_ty, source_is_loop_source, loop_source_spec, steps[:])
-    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2)
+    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2, fmt.tprintf("return %s", transform_into_finalize_text(output_spec)))
     if !ok_body {
         return "", err_body, false
     }
@@ -1590,7 +1606,7 @@ emit_transform_into_bang_source_expr :: proc(
         return "", err_prelude, false
     }
     item_name := emit_transform_iterator_open(e, &builder, source.next_name, steps[:])
-    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, item_ty, 2)
+    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, item_ty, 2, "return")
     if !ok_body {
         return "", err_body, false
     }
@@ -1598,7 +1614,7 @@ emit_transform_into_bang_source_expr :: proc(
         return "", Compile_Error{message = fmt.tprintf("into! transform target element type is %s, but pipeline produces %s", target_elem_ty, value_ty), span = form.items[1].span}, false
     }
     append_indent(&builder, 2+close_count)
-    fmt.sbprintf(&builder, "append(kvist_out, %s)\n", value_text)
+    emit_transform_array_append(&builder, "kvist_out", value_text, value_ty)
     emit_transform_closers(&builder, 2+close_count, close_count)
     strings.write_string(&builder, "    }\n")
     strings.write_string(&builder, "})")
@@ -1650,6 +1666,9 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         ok_source_elem_ty := false
         source_elem_ty, ok_source_elem_ty = transform_source_value_type(source_ty)
         if !ok_source_elem_ty {
+            if member := transform_reduction_member(e, source_ty); member != nil {
+                return emit_reduction_transform(e, member, source_form, transform_form, {kind = .Append, target = target_text, result_ty = target_ty})
+            }
             return "", Compile_Error{message = fmt.tprintf("into! transform expects slice, array, or map source, got %s", source_ty), span = source_form.span}, false
         }
         err_source: Compile_Error
@@ -1692,7 +1711,7 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         return "", err_prelude, false
     }
     item_name := emit_transform_collection_open(e, &builder, source_ty, source_is_loop_source, loop_source_spec, steps[:])
-    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2)
+    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2, "return")
     if !ok_body {
         return "", err_body, false
     }
@@ -1700,7 +1719,7 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         return "", Compile_Error{message = fmt.tprintf("into! transform target element type is %s, but pipeline produces %s", target_elem_ty, value_ty), span = target_form.span}, false
     }
     append_indent(&builder, 2+close_count)
-    fmt.sbprintf(&builder, "append(kvist_out, %s)\n", value_text)
+    emit_transform_array_append(&builder, "kvist_out", value_text, value_ty)
     emit_transform_closers(&builder, 2+close_count, close_count)
     strings.write_string(&builder, "    }\n")
     strings.write_string(&builder, "})")
@@ -1789,7 +1808,7 @@ emit_transform_transduce_source_expr :: proc(
         return "", err_prelude, false
     }
     item_name := emit_transform_iterator_open(e, &builder, source.next_name, steps[:])
-    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, item_ty, 2)
+    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, item_ty, 2, "return kvist_acc")
     if !ok_body {
         return "", err_body, false
     }
@@ -1844,6 +1863,9 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         ok_source_elem_ty := false
         source_elem_ty, ok_source_elem_ty = transform_source_value_type(source_ty)
         if !ok_source_elem_ty {
+            if member := transform_reduction_member(e, source_ty); member != nil {
+                return emit_reduction_transform(e, member, form.items[4], form.items[1], {kind = .Fold, reducer = reducer, init = init_text, result_ty = acc_ty})
+            }
             return "", Compile_Error{message = fmt.tprintf("transduce expects slice, array, or map source, got %s", source_ty), span = form.items[4].span}, false
         }
         err_source: Compile_Error
@@ -1895,7 +1917,7 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         return "", err_prelude, false
     }
     item_name := emit_transform_collection_open(e, &builder, source_ty, source_is_loop_source, loop_source_spec, steps[:])
-    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2)
+    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2, "return kvist_acc")
     if !ok_body {
         return "", err_body, false
     }
@@ -2259,13 +2281,23 @@ transform_output_capacity_text :: proc(source_ty: string, steps: []Transform_Ste
     if source_ty == "Data" {
         capacity = "kvist_data_count(kvist_source)"
     }
-    for step in steps {
-        if step.kind == .Mapcat {
-            // The output size is unknown. Let the target grow as needed.
-            return "0"
-        }
+    // Only quotas after the final expansion can bound the output size.
+    start := 0
+    for step, i in steps {
+        if step.kind == .Mapcat { start = i+1 }
+    }
+    bounded := false
+    for step in steps[start:] {
         if step.kind == .Take {
+            bounded = true
             capacity = fmt.tprintf("min(%s, max(0, int(%s)))", capacity, step.state_name)
+        }
+    }
+    if start != 0 {
+        if !bounded { return "0" }
+        // No expansion can produce values from an empty input.
+        if empty := transform_quota_condition(steps[:start]); empty != "" {
+            return fmt.tprintf("0 if %s else %s", empty, capacity)
         }
     }
     return capacity
@@ -2370,17 +2402,25 @@ transform_into_output_spec :: proc(output_ty: string) -> (spec: Transform_Into_O
     return spec, Compile_Error{message = "into transform expects a dynamic array, map, or set output type"}, false
 }
 
-emit_transform_into_output_write :: proc(builder: ^strings.Builder, depth: int, spec: Transform_Into_Output, value_text: string) {
+// Pipeline values are borrowed for this iteration. Both native Data arrays
+// and the staging array for a Data vector must outlive callback temporaries.
+emit_transform_array_append :: proc(builder: ^strings.Builder, target_ptr, value_text, value_ty: string) {
+    if value_ty == "Data" {
+        fmt.sbprintf(builder, "kvist_data_append_retained(%s, %s)\n", target_ptr, value_text)
+    } else {
+        fmt.sbprintf(builder, "append(%s, %s)\n", target_ptr, value_text)
+    }
+}
+
+emit_transform_into_output_write :: proc(builder: ^strings.Builder, depth: int, spec: Transform_Into_Output, value_text: string, out := "kvist_out") {
     append_indent(builder, depth)
     switch spec.kind {
-    case .Dynamic_Array:
-        fmt.sbprintf(builder, "append(&kvist_out, %s)\n", value_text)
-    case .Data_Vector:
-        fmt.sbprintf(builder, "kvist_data_append_retained(&kvist_out, %s)\n", value_text)
+    case .Dynamic_Array, .Data_Vector:
+        emit_transform_array_append(builder, fmt.tprintf("&%s", out), value_text, spec.value_ty)
     case .Map:
-        fmt.sbprintf(builder, "kvist_out[(%s).key] = (%s).value\n", value_text, value_text)
+        fmt.sbprintf(builder, "%s[(%s).key] = (%s).value\n", out, value_text, value_text)
     case .Set:
-        fmt.sbprintf(builder, "kvist_out[%s] = struct%s%s\n", value_text, "{}", "{}")
+        fmt.sbprintf(builder, "%s[%s] = struct%s%s\n", out, value_text, "{}", "{}")
     }
 }
 
@@ -2401,11 +2441,11 @@ transform_into_make_text :: proc(spec: Transform_Into_Output, capacity_text: str
     return fmt.tprintf("make(%s)", spec.output_ty)
 }
 
-transform_into_finalize_text :: proc(spec: Transform_Into_Output) -> string {
+transform_into_finalize_text :: proc(spec: Transform_Into_Output, out := "kvist_out") -> string {
     if spec.kind == .Data_Vector {
-        return "kvist_data_freeze_items(.Vector, &kvist_out)"
+        return fmt.tprintf("kvist_data_freeze_items(.Vector, &%s)", out)
     }
-    return "kvist_out"
+    return out
 }
 
 append_indent :: proc(builder: ^strings.Builder, depth: int) {

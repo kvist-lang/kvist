@@ -127,7 +127,7 @@ qualify_flattened_decl_type :: proc(e: ^Emitter, owner, text: string) -> string 
     return strings.clone(strings.to_string(builder))
 }
 
-emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
+emit_decl :: proc(e: ^Emitter, decl: IR_Decl, forwarded: []int = nil) -> (Compile_Error, bool) {
     when EXPERIMENTAL_BUILD_CALL {
         if decl.kind == .Proc && decl.proc_decl.build_needs_wide_int {
             // The target may be chosen by Odin long after Kvist emitted this file.
@@ -329,6 +329,10 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
         } else {
             strings.write_string(&e.builder, "proc(")
         }
+        origins := callback_origins(e, decl.proc_decl, forwarded)
+        for origin in origins {
+            if origin.inherited { fmt.sbprintf(&e.builder, "$%s: typeid, ", origin.tag) }
+        }
         idx := 0
         for idx < len(decl.proc_decl.params) {
             if idx > 0 {
@@ -427,6 +431,12 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
             )
         }
         debug_emit_proc_frame_scope(e)
+        previous_origins := e.callback_origins
+        defer e.callback_origins = previous_origins
+        e.callback_origins = origins
+        for origin in origins {
+            if !origin.inherited { emit_line(e, fmt.tprintf("%s :: struct{{}}", origin.tag)) }
+        }
         body := decl.proc_decl.body[:]
         rewritten_body: [dynamic]CST_Form
         if name_in_list(
@@ -540,6 +550,11 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
 }
 
 emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Specialization) -> (Compile_Error, bool) {
+    if spec.forwarded_decl != nil {
+        copy := spec.forwarded_decl^
+        copy.name = proc_specialization_name(spec)
+        return emit_decl(e, IR_Decl{kind = .Proc, proc_decl = copy}, forwarded = spec.forwarded_params)
+    }
     if spec.managed_decl != nil {
         when CORE_COLLECTIONS {
             if idx, found := e.proc_indices[spec.original_name]; found &&

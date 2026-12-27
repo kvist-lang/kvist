@@ -207,6 +207,13 @@ borrowed_reduction_tracks_intermediate_views :: proc(t: ^testing.T) {
 (defn demo [input: Log, other: Log] -> string
   (let [log input`
     for c in ([]struct{body: string, escapes: bool}{
+        {` [answer ok] (first log)] (defer (delete log.events)) answer))`, true},
+        {` [answer ok] (second log)] (defer (delete log.events)) answer))`, true},
+        {` [answer ok] (last log)] (defer (delete log.events)) answer))`, true},
+        {` rows (map view log) :defer [answer ok] (first rows)]
+           (defer (delete log.events)) answer))`, true},
+        {` rows (map copied log) :defer [answer ok] (last rows)]
+           (defer (delete log.events)) answer))`, false},
         {` rows (map view log) :defer [answer ok] (find present? rows)]
            (defer (delete log.events)) answer))`, true},
         {` rows (map copied log) :defer [answer ok] (find present? rows)]
@@ -258,6 +265,7 @@ borrowed_reduction_tracks_intermediate_views :: proc(t: ^testing.T) {
     }
 
     for c in ([]struct{ty, body: string, escapes: bool}{
+        {"bool", ` [answer ok] (second log)] (defer (delete log.events)) ok))`, false},
         {"bool", ` [answer ok] (find present? log)] (defer (delete log.events)) ok))`, false},
         {"byte", ` rows (map view log) :defer] (defer (delete log.events)) rows[0][0]))`, false},
         {"[dynamic]string", `] (defer (delete log.events)) (map view log)))`, true},

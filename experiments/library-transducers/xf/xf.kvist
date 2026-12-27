@@ -1,0 +1,39 @@
+(package xf)
+(import coll "kvist:coll")
+
+(defenum Flow [More Stop Failed])
+
+;; Stop ends input and allows completion. Failed skips completion.
+;; A pipeline's start must check every quota before requesting input.
+(defn run
+  "Run a single synchronous reduction. Always clean up, including on failure."
+  [$start: (fn [state: (ptr $S)] -> Flow)
+   $feed: (fn [state: (ptr S) x: T] -> Flow)
+   $finish: (fn [state: (ptr S)] -> Flow)
+   $cleanup: (fn [state: (ptr S)])
+   state: (ptr S) xs: (coll.Reducible $C $T)] -> bool
+  (defer (cleanup state))
+  (let [initial (start state)
+        status (if (= initial .More)
+                 (coll.reduce-step
+                   (fn [prior: Flow x: T] -> [next: Flow done?: bool]
+                     (let [result (feed state x)]
+                       (return result (!= result .More))))
+                   initial xs)
+                 initial)]
+    (and (!= status .Failed) (!= (finish state) .Failed))))
+
+(defn filter
+  [$pred: (fn [x: $T] -> bool)
+   $emit: (fn [state: (ptr $S) x: T] -> Flow)
+   state: (ptr S) x: T] -> Flow
+  (if (pred x) (emit state x) .More))
+
+(defn take
+  [left: ^int $emit: (fn [state: (ptr $S) x: $T] -> Flow)
+   state: (ptr S) x: T] -> Flow
+  ;; Do not mask a failure from the final permitted item.
+  (when (<= left^ 0) (return .Stop))
+  (dec! left^)
+  (let [result (emit state x)]
+    (if (and (= result .More) (= left^ 0)) .Stop result)))

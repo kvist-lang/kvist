@@ -1,0 +1,203 @@
+(package tests)
+(import t "kvist:test")
+(import mem "core:mem")
+(import xf "xf")
+(import batch "batch")
+(import interval "../static-extensions/reduction-only/interval")
+
+;; Filter odd items, take up to N, partition into groups, take up to M
+;; groups and sum each. Only the wiring knows where each step stores state.
+(defstruct Plan [width: int items: int groups: int])
+
+(defstruct Run
+  [plan: Plan items-left: int groups-left: int
+   buffer: [dynamic]int
+   sums: [4]int groups: int
+   offers: int completions: int cleanups: int])
+
+(defn start [s: ^Run] -> xf.Flow
+  (let [p s.plan]
+    (set! s^ (Run :plan p :items-left p.items :groups-left p.groups))
+    (when (or (<= p.items 0) (<= p.groups 0)) (return .Stop))
+    (batch.open (addr s.buffer) p.width)))
+
+(defn record [s: ^Run group: []int] -> xf.Flow
+  (when (= s.groups (len s.sums)) (return .Failed))
+  (set! s.sums[s.groups] (reduce + 0 group))
+  (inc! s.groups)
+  .More)
+
+(defn collect-group [s: ^Run group: []int] -> xf.Flow
+  (inc! s.offers)
+  (xf.take (addr s.groups-left) record s group))
+
+(defn group [s: ^Run x: int] -> xf.Flow
+  (batch.partition-all s.plan.width (addr s.buffer) s collect-group x))
+
+(defn select-item [s: ^Run x: int] -> xf.Flow
+  (xf.take (addr s.items-left) group s x))
+
+(defn odd? [x: int] -> bool (= (% x 2) 1))
+
+(defn feed [s: ^Run x: int] -> xf.Flow
+  (xf.filter odd? select-item s x))
+
+(defn finish [s: ^Run] -> xf.Flow
+  (inc! s.completions)
+  (batch.flush (addr s.buffer) s collect-group))
+
+(defn cleanup [s: ^Run]
+  (inc! s.cleanups)
+  (batch.close (addr s.buffer)))
+
+(defn run-interval [s: ^Run xs: interval.Interval] -> bool
+  (xf.run start feed finish cleanup s xs))
+
+(t.deftest upstream-stop-flushes-the-last-partial-group
+  (let [s (Run :plan (Plan 2 3 4))
+        pulls 0
+        xs (interval.Interval 1 100 (addr pulls))]
+    (t.is (run-interval (addr s) xs))
+    (t.is (= pulls 5))
+    (t.is (= s.groups 2))
+    (t.is (= s.sums[0] 4))
+    (t.is (= s.sums[1] 5))
+    (t.is (= s.completions 1))
+    (t.is (= s.cleanups 1))))
+
+(t.deftest downstream-stop-never-reoffers-the-last-group
+  (let [s (Run :plan (Plan 2 10 1))
+        pulls 0
+        xs (interval.Interval 1 100 (addr pulls))]
+    (t.is (run-interval (addr s) xs))
+    (t.is (= pulls 3))
+    (t.is (= s.groups 1))
+    (t.is (= s.sums[0] 4))
+    (t.is (= s.offers 1))
+    (t.is (= s.completions 1))
+    (t.is (= s.cleanups 1))))
+
+(t.deftest empty-or-zero-demand-does-no-work
+  (let [pulls 0
+        xs (interval.Interval 1 100 (addr pulls))
+        empty-xs (interval.Interval 1 1 (addr pulls))
+        no-items (Run :plan (Plan 2 0 1))
+        no-groups (Run :plan (Plan 2 5 0))
+        empty-run (Run :plan (Plan 2 5 1))]
+    (t.is (run-interval (addr no-items) xs))
+    (t.is (run-interval (addr no-groups) xs))
+    (t.is (run-interval (addr empty-run) empty-xs))
+    (t.is (= pulls 0))
+    (t.is (= (+ no-items.offers no-groups.offers empty-run.offers) 0))
+    (t.is (= (+ no-items.completions no-groups.completions empty-run.completions) 3))
+    (t.is (= (+ no-items.cleanups no-groups.cleanups empty-run.cleanups) 3))))
+
+(t.deftest normal-exhaustion-and-reuse-with-a-native-source
+  (let [s (Run :plan (Plan 3 8 2))
+        xs ([]int [1 2 3 4 5 6 7 8 9])]
+    (dotimes [i 3]
+      (t.is (xf.run start feed finish cleanup (addr s) xs))
+      (t.is (= s.groups 2))
+      (t.is (= s.sums[0] 9))
+      (t.is (= s.sums[1] 16))
+      (t.is (= s.offers 2))
+      (t.is (= s.completions 1))
+      (t.is (= s.cleanups 1))
+      (t.is (= (cap s.buffer) 0)))))
+
+(t.deftest invalid-width-cleans-up-without-touching-the-source
+  (let [s (Run :plan (Plan 0 3 4))
+        pulls 0
+        xs (interval.Interval 1 100 (addr pulls))]
+    (t.is (not (run-interval (addr s) xs)))
+    (t.is (= pulls 0))
+    (t.is (= s.completions 0))
+    (t.is (= s.cleanups 1))))
+
+;; The fifth group exceeds the output space. Both take steps also reach
+;; their limit on the failing item. Neither may turn failure into success.
+(t.deftest downstream-failure-at-both-limits
+  (let [s (Run :plan (Plan 1 5 5))
+        pulls 0
+        xs (interval.Interval 1 100 (addr pulls))]
+    (t.is (not (run-interval (addr s) xs)))
+    (t.is (= pulls 9))
+    (t.is (= s.groups 4))
+    (t.is (= s.offers 5))
+    (t.is (= s.completions 0))
+    (t.is (= s.cleanups 1))))
+
+(t.deftest downstream-failure-during-completion
+  (let [s (Run :plan (Plan 2 9 5))
+        pulls 0
+        xs (interval.Interval 1 100 (addr pulls))]
+    (t.is (not (run-interval (addr s) xs)))
+    (t.is (= pulls 17))
+    (t.is (= s.offers 5))
+    (t.is (= s.completions 1))
+    (t.is (= s.cleanups 1))))
+
+(defn fail-on-three [s: ^Run x: int] -> xf.Flow
+  (if (= x 3) .Failed (feed s x)))
+
+(t.deftest upstream-failure-discards-a-partial-group
+  (let [s (Run :plan (Plan 3 9 5))
+        pulls 0
+        xs (interval.Interval 1 100 (addr pulls))]
+    (t.is (not (xf.run start fail-on-three finish cleanup (addr s) xs)))
+    (t.is (= pulls 3))
+    (t.is (= s.offers 0))
+    (t.is (= s.completions 0))
+    (t.is (= s.cleanups 1))))
+
+;; A second composition omits grouping. Compare it with today's emitter
+;; on the same source, including demand and allocations.
+(defstruct Fold [left: int sum: int])
+
+(defn begin-fold [s: ^Fold] -> xf.Flow
+  (if (> s.left 0) .More .Stop))
+
+(defn add [s: ^Fold x: int] -> xf.Flow
+  (mut! s.sum += x)
+  .More)
+
+(defn take-item [s: ^Fold x: int] -> xf.Flow
+  (xf.take (addr s.left) add s x))
+
+(defn select-odd [s: ^Fold x: int] -> xf.Flow
+  (xf.filter odd? take-item s x))
+
+(defn end-fold [s: ^Fold] -> xf.Flow .More)
+(defn cleanup-fold [s: ^Fold] (discard s))
+
+(t.deftest compare-library-with-generated-reduction
+  (let [s (Fold 3 0)
+        grouped (Run :plan (Plan 2 3 2))
+        direct-pulls 0
+        library-pulls 0
+        grouped-pulls 0
+        reference (interval.Interval 1 100 (addr direct-pulls))
+        scalar (interval.Interval 1 100 (addr library-pulls))
+        batches (interval.Interval 1 100 (addr grouped-pulls))
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [expected (transduce (comp (filter odd?) (take 3)) + 0 reference)
+          ok (xf.run begin-fold select-odd end-fold cleanup-fold (addr s) scalar)
+          scalar-allocs track.total-allocation-count
+          grouped-ok (run-interval (addr grouped) batches)
+          allocs track.total-allocation-count
+          live track.current-memory-allocated]
+      (set! context.allocator allocator)
+      (t.is (and ok grouped-ok))
+      (t.is (= expected 9))
+      (t.is (= s.sum expected))
+      (t.is (= (+ grouped.sums[0] grouped.sums[1]) expected))
+      (t.is (= direct-pulls 5))
+      (t.is (= library-pulls direct-pulls))
+      (t.is (= grouped-pulls direct-pulls))
+      (t.is (= scalar-allocs 0))
+      (t.is (= allocs 1))
+      (t.is (= live 0)))))

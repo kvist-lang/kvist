@@ -1,0 +1,12 @@
+(package report)
+(import coll "kvist:coll")
+
+;; These algorithms are independent of the source and its adapter.
+(defn twice [x: int] -> int (* 2 x))
+(defn over-one? [x: int] -> bool (> x 1))
+
+(defn total [xs: (coll.Reducible $C $T)] -> int
+  (transduce (comp (filter over-one?) (map twice)) + 0 xs))
+
+(defn selected [xs: (coll.Reducible $C $T)] -> [dynamic]int
+  (into [dynamic]int (comp (filter over-one?) (map twice)) xs))

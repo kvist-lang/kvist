@@ -882,10 +882,10 @@ prepare_package_cache_hashes :: proc(
             }
             if decl.kind != .Const || len(decl.const_decl.extension_members) == 0 { continue }
             extension_hash = package_artifact_hash_text(extension_hash, decl.const_decl.name)
-            // Sharing a count implementation with Access can leave the
-            // operation unchanged when the Counted adoption disappears.
+            // A shared operation can stay unchanged when the explicit
+            // adoption that enables a core fallback disappears.
             if op := decl.const_decl.operation; op != nil {
-                for ty in op.core_counted_receivers {
+                for ty in op.core_receivers {
                     extension_hash = package_artifact_hash_text(extension_hash, ty)
                 }
             }

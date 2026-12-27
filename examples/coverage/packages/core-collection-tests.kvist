@@ -52,3 +52,89 @@
         expected: Data [[1] [2]]]
     (t.is (= expected rows))
     (t.is (= 2 (count rows)))))
+
+(t.deftest positional-queries
+  (let [fixed ([3]int [0 7 9])
+        buffer ([dynamic]int [0 7 9]) :defer
+        [a has-a] (first fixed)
+        [b has-b] (second fixed[:])
+        [c has-c] (k.last buffer)
+        [x has-x] (first ([]int []))
+        [y has-y] (second ([]int [7]))
+        [z has-z] (last ([]int []))]
+    (t.is (and has-a has-b has-c))
+    (t.is (= 0 a))
+    (t.is (= 7 b))
+    (t.is (= 9 c))
+    (t.is (not (or has-x has-y has-z)))
+    (t.is (= 0 x))
+    (t.is (= 0 y))
+    (t.is (= 0 z))))
+
+(t.deftest nil-and-missing-are-distinct
+  (let [items: Data [1 nil]
+        empty: Data nil
+        [item present] (second items)
+        [missing found] (last empty)]
+    (t.is present)
+    (t.is (data.nil? item))
+    (t.is (not found))
+    (t.is (data.nil? missing))))
+
+(defn row [x: int] -> Data [x])
+
+;; The selection must outlive both local sources. The returned vector
+;; retains its items, so the destructured results also need cleanup.
+(defn selected-rows [] -> Data
+  (let [rows (map row ([]int [5 6 7]))
+        nodes: Data [[8] [9]]
+        [a _] (first rows)
+        [b _] (second rows)
+        [c _] (last rows)
+        [d _] (last nodes)]
+    [a b c d]))
+
+(t.deftest managed-positional-results
+  (let [actual (selected-rows)
+        expected: Data [[5] [6] [7] [9]]]
+    (t.is (= expected actual))))
+
+;; Forwarding two different constant procedures with the same type used
+;; to select one of them for every call in the executable.
+(defn accepts? [x: int] -> bool true)
+(defn rejects? [x: int] -> bool false)
+
+(t.deftest distinct-predicates-share-a-signature
+  (let [xs ([]int [1 2 3])]
+    (t.is (not (not-any? accepts? xs)))
+    (t.is (not-any? rejects? xs))
+    (t.is (not-every? rejects? xs))
+    (t.is (not (not-every? accepts? xs)))))
+
+(defn read-with [s: (ptr $S) $f: (fn [n: (ptr S)] -> int)] -> int (f s))
+
+(defn relay [s: (ptr $S) $f: (fn [n: (ptr S)] -> int)] -> int
+  (read-with s f))
+
+(defn two-ways [s: (ptr $S)
+                $left: (fn [n: (ptr S)] -> int)
+                $right: (fn [n: (ptr S)] -> int)] -> int
+  (+ (* 10 (relay s left)) (relay s right)))
+
+(defn recursive-read [s: ^int f: (fn [n: ^int] -> int) depth: int] -> int
+  (if (= depth 0) (f s) (+ 1 (recursive-read s f (- depth 1)))))
+
+(defn read-one [s: ^int] -> int 1)
+(defn read-two [s: ^int] -> int 2)
+
+(defn mixed-callbacks [s: ^int $f: (fn [n: ^int] -> int)] -> int
+  (+ (* 100 (two-ways s f read-one)) (two-ways s f read-two)))
+
+(t.deftest forwarding-keeps-callbacks-distinct-across-more-than-one-call
+  (let [x 0]
+    (t.is (= (two-ways (addr x) read-one read-two) 12))
+    (t.is (= (two-ways (addr x) read-two read-one) 21))
+    (t.is (= (mixed-callbacks (addr x) read-one) 1112))
+    (t.is (= (mixed-callbacks (addr x) read-two) 2122))
+    (t.is (= (recursive-read (addr x) read-one 5) 6))
+    (t.is (= (recursive-read (addr x) read-two 5) 7))))

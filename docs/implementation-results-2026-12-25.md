@@ -2,6 +2,84 @@
 
 25 December 2026 · [Design review](design-review-2026-12-25.md) · [Implementation plan](implementation-plan.md)
 
+## Collection abstractions
+
+On 27 December 2026 the [collection plan](collection-architecture.md)
+started from a source implementing only `coll.Reducible`. At `2ec779c3`
+eager filtering, mapping and reduction worked, but the corresponding
+transform required an iterator. The [tracked suite](../experiments/static-extensions/reduction-only/main.kvist)
+now accepts all three forms. For input 1 through 3 they give 10, 10 and
+[4, 6]. The scalar pipeline records zero allocations. A 1,000-case
+comparison checks both returned values and source pulls for combinations
+of input length, drop and take.
+
+The [emitter](../src/odin/kvist/emit_reduction_transforms.odin) keeps
+mutable state and cleanup in the caller. A typed callback updates that
+state and returns a stop bit. For a zero quota the consumer evaluates
+the argument expressions and skips the reduction. The [verifier](../experiments/static-extensions/verify.py)
+checks the direct adapter call and removes and restores adapters on a
+warm cache and in the REPL. An unrelated protocol sharing the same
+operation cannot install the fallback.
+
+The direct and callback paths share the pipeline body. The [exit tests](../examples/coverage/packages/transform-exit-tests.kvist)
+cover quotas at several depths, aborting an expansion, disposal and
+retention of fresh Data elements in native arrays. A separate development
+comparison exercised 160 cases across four direct consumers. Tracked
+tests also exposed missing cleanup of returned generic `into` arrays
+and of managed items selected from generic named results. Both now
+have regressions in the standard suite.
+
+[First, second and last](../src/kvist/coll/algorithms.kvist) add three
+automatic operations to the previous 19. A [custom reducer](../experiments/static-extensions/stdlib/main.kvist)
+offering 100 items recorded 1, 2 and 100 visits. The presence flag
+distinguishes an absent item from zero or Data nil.
+
+The [library experiment](../experiments/library-transducers/README.md)
+implements filter, take, partition-all and a driver in ordinary Kvist.
+The scalar control and the built-in transform each pulled five items,
+returned 9 and allocated nothing. Grouping allocated one buffer and left
+zero bytes live. Testing two buffers revealed a [callback identity problem](odin-compatibility.md#forwarding-constant-procedures)
+that also affected `not-any?` and `not-every?` with different predicates
+of the same type. The compiler now distinguishes those calls. The
+experiment still requires explicit state, wiring and completion order.
+
+### Scalar timing and verification
+
+The [scalar comparison](../experiments/library-transducers/README.md#repeating-the-scalar-comparison)
+ran on an Apple M1 Pro, macOS 15.5 arm64, with Homebrew Odin
+`dev-2026-09:a2fb372b7`, LLVM 22.1.8 and `-o:speed`. Five executions
+each rotated the order for 18 rounds. We excluded the first three rounds
+of each execution and measured after the compiler tests had finished.
+Each implementation summed the first million matches. All checksums
+and pull counts agreed, with 3,444,442 to 3,444,448 input items per round.
+
+| Implementation | Median, 75 samples | Middle 50% |
+|---|---:|---:|
+| Handwritten loop | 3.077 ms | 3.061–3.160 ms |
+| Fused transform | 3.090 ms | 3.063–3.158 ms |
+| Library fold | 3.082 ms | 3.063–3.172 ms |
+
+Inspection with `otool -tvV` showed no `bl` or `blr` instructions inside
+the timed regions between the clock reads. The medians were closer than
+the run-to-run variation. This supports keeping the driver and these
+steps in Kvist for this workload. It says little about buffered pipelines,
+larger payloads, other targets or unoptimized builds.
+
+Both the standard compiler and the compiler with all five experiments
+enabled passed 1,293 compiler tests and 33 CLI tests each. The final
+native matrix ran 437 tracked tests across 32 suites, nREPL and the
+mandatory LLVM check. Separate cold and warm runs and optimized package
+tests passed for 28 reduction-only tests, 12 library tests and nine core
+tests. The static extension verifier exercised adapter edits in the REPL.
+The typed macro comparison produced identical Odin and diagnostics for
+all 100 example programs. Vev, Kimen and Ro Agent Ops passed their
+focused application checks with the existing 604, 13 and 24 warnings
+respectively.
+
+We also checked the generated test packages and inspected the benchmark
+object headers for Linux amd64 and arm64, Windows amd64 and macOS amd64
+and arm64. Only macOS arm64 was executed.
+
 ## Tail recurrence
 
 On 27 December 2026 the standard compiler gained

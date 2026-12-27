@@ -1266,3 +1266,15 @@
     (remember-key! (addr seen) "stored")
     (t.is (= 42 (get seen "stored")))
     (for [key _ seen] (delete key))))
+
+(defn- double-item [x: int] -> int
+  (* 2 x))
+
+(defn- generic-doubles [xs: $C] -> [dynamic]int
+  (into [dynamic]int (map double-item) xs))
+
+(t.deftest generic-transform-results-are-cleaned-up
+  (let [xs ([]int [1 2 3])
+        out (generic-doubles xs)]
+    (t.is (= (count out) 3))
+    (t.is (= out[2] 6))))

@@ -1,0 +1,23 @@
+(package interval)
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+
+;; The only way to read an Interval is to give it a reducing step.
+;; Count every item offered, including any unwanted item after a stop.
+(defstruct Interval [start: int stop: int pulls: ^int])
+
+(defn reduce-interval
+  [step: (fn [acc: $A x: int] -> [next: A done?: bool])
+   init: A xs: Interval] -> A
+  (let [acc init
+        i xs.start]
+    (while (< i xs.stop)
+      (inc! xs.pulls^)
+      (let [[next done?] (step acc i)]
+        (set! acc next)
+        (when done? (break)))
+      (inc! i))
+    acc))
+
+(extend-type Interval
+  coll.Reducible (reduce-step reduce-interval))

@@ -1,0 +1,33 @@
+(package batch)
+(import xf "../xf")
+
+;; The buffer owns its storage. Items must remain valid through the next
+;; flush. No retain or release of individual items is performed here.
+(defn open
+  [buffer: (ptr (dynamic $T)) width: int] -> xf.Flow
+  (when (<= width 0) (return .Failed))
+  (set! buffer^ (make [dynamic]T 0 width))
+  .More)
+
+(defn close [buffer: (ptr (dynamic $T))]
+  (delete buffer^)
+  (set! buffer^ (zero (dynamic T))))
+
+(defn flush
+  "Offer a borrowed group once. Even a stopping sink consumes the group."
+  [buffer: (ptr (dynamic $T))
+   state: (ptr $S)
+   $emit: (fn [state: (ptr S) group: []T] -> xf.Flow)] -> xf.Flow #force_inline
+  (when (= (len buffer^) 0) (return .More))
+  (let [result (emit state (slice buffer^ 0))]
+    (resize buffer 0)
+    result))
+
+(defn partition-all
+  [width: int buffer: (ptr (dynamic $T))
+   state: (ptr $S)
+   $emit: (fn [state: (ptr S) group: []T] -> xf.Flow) x: T] -> xf.Flow #force_inline
+  (append buffer x)
+  (if (= (len buffer^) width)
+    (flush buffer state emit)
+    .More))

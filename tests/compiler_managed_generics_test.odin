@@ -188,3 +188,19 @@ managed_generic_contextual_literals_follow_explicit_and_inferred_data :: proc(t:
     testing.expect(t, strings.contains(output, "copy__kvist_managed_"))
     testing.expect(t, strings.contains(output, "return kvist_data_retain(value)"))
 }
+
+@(test)
+managed_generic_destructured_result_reboxed_once :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn pair [x: $T] -> [value: T, ok: bool] (return x true))
+(defn rebox [d: Data] -> Data
+  (let [[item found] (pair d)]
+    [item]))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, ok, err.message)
+    testing.expect(t, strings.contains(output, "return kvist_data_retain(x), true"))
+    testing.expect(t, strings.count(output, "defer kvist_data_release(item)") == 1)
+    testing.expect(t, strings.contains(output, "return kvist_data_make_items_copy(Data_Kind.Vector, []Data{item})"))
+}
