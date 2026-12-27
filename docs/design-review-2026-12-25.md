@@ -1162,6 +1162,9 @@ Defer a wholesale rewrite and self-hosting.
 
 ### Agreed direction
 
+The [design principles](design-principles.md) are the current guide to
+language decisions. This review keeps the rationale and concrete cases.
+
 **Language level 2.** Kvist is an independent language implemented as a thin
 layer over Odin. It defines its own semantics and reuses Odin types, native
 representation, pointers, allocators and calling conventions directly.

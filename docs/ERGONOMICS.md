@@ -1,5 +1,8 @@
 # Kvist Ergonomics
 
+The [design principles](design-principles.md) guide new language and library work.
+This guide describes the corresponding implementation choices.
+
 Kvist borrows Clojure's expression-oriented, data-first programming model
 without adopting ambient laziness, universal boxing, runtime Vars, dynamic
 ordinary dispatch, or tracing garbage collection. Native values retain Odin

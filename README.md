@@ -4,74 +4,73 @@
 
 # Kvist
 
-A practical Lisp for native software that compiles to Odin.
+**A practical Lisp for native software.**
 
-[Website](https://kvist-lang.org/) · [Documentation](https://kvist-lang.org/docs/)
+Kvist is a statically typed Lisp that compiles to readable Odin. It pairs
+Clojure-inspired collection operations and source macros with Odin's
+native types and memory model.
 
-Kvist combines Clojure-inspired syntax, source macros, data-oriented
-programming, and interactive development with Odin's native, statically typed
-execution model. It explores what a Lisp can look like when concrete
-representation, predictable costs, direct interoperability, and explicit
-memory are foundational properties.
+Try a function in the native REPL, change it, then build the same code
+into an executable. The program needs no VM or garbage collector.
 
-Different programs can lean on different parts of that combination. Kvist can
-be used as a Lisp-shaped way to write ordinary native software, as a platform
-for macros and DSLs, as an interactive environment for native code, or for
-applications that mix concrete types with flexible data-oriented subsystems.
+[First program](docs/README.md) · [Design principles](docs/design-principles.md) · [Quickstart](#quickstart) · [Website](https://kvist-lang.org/) · [Language reference](docs/language.md)
 
-Ordinary values have Odin-like representation and ownership. Values are
-statically typed, allocation and mutation remain explicit, and proven
-non-escaping native storage receives deterministic scope cleanup. Generated
-programs require no VM or garbage collector. Kvist lowers to readable Odin,
-imports Odin packages directly, and allows Kvist and Odin source files to
-coexist in the same package.
+## From a pipeline to a loop
 
-When data-oriented programming is a better fit, `Data` provides EDN in memory:
-immutable maps, vectors, sets, lists, keywords, symbols, and tagged values.
-This makes Hiccup, transactions, Datalog queries, messages, configuration, and
-other data DSLs feel like Lisp without making every runtime value dynamic.
-
-## Highlights
-
-- **Native REPL** — work with statically checked Kvist in a persistent project
-  session where definitions, values, imports, macros, and recent results remain
-  available.
-- **Native by default** — concrete structs, arrays, maps, pointers, procedures,
-  allocators, and explicit ownership.
-- **Data-oriented programming** — immutable EDN-shaped values with
-  destructuring, structural matching, persistent updates, typed validation,
-  and decoding.
-- **[Core collections](docs/packages.md#core-collections)** — call `map`, `filter`,
-  `keep` and `reduce` directly on native arrays and sequential Data. Kvist
-  selects the implementation at compile time.
-- **Fused transforms and iterators** — expressive collection pipelines lower
-  to direct loops without lazy sequences or intermediate collections.
-- **Source macros** — Lisp forms are transformed at compile time without adding
-  a dynamic runtime object model.
-- **Direct Odin interoperability** — use Odin packages and types without a
-  wrapper ecosystem, including core and maintained vendor packages.
-
-## Native Code And Data As Data
-
-Ordinary Kvist values stay concrete and statically typed. This transform over
-native structs lowers to one direct loop:
+Here is a complete [program](examples/collections/paid-total.kvist) that
+adds up paid invoices. The input is a slice of native structs. The
+pipeline runs in one pass without allocating a collection for each step.
 
 ```clojure
-(defstruct User [
-  name: string
-  active?: bool
-])
+(defstruct Invoice [amount: int paid: bool])
 
-(defn active-names [users: []User] -> [dynamic]string
-  (into [dynamic]string
-    (comp
-      (filter .active?)
-      (map .name))
-    users))
+(defn paid-total [rows: []Invoice] -> int
+  (transduce
+    (comp (filter .paid) (map .amount))
+    + 0 rows))
+
+(defn main []
+  (println (paid-total [(Invoice 120 true)
+                        (Invoice 90 false)
+                        (Invoice 45 true)])))
 ```
 
-When the shape itself is data, the same language can express Lisp-shaped DSLs
-as immutable values:
+The program prints `165`. This is the loop in the generated Odin.
+
+```odin
+for kvist_item in kvist_source {
+    if kvist_item.paid {
+        kvist_xform_1 := kvist_item.amount
+        kvist_acc += kvist_xform_1
+    }
+}
+```
+
+## Programming in Kvist
+
+- **Work interactively.** Keep typed values, definitions, macros and imports
+  in a [native REPL](docs/REPL.md) session. Inspect the generated Odin
+  when you want to see what a call costs.
+- **Choose the representation.** Use native structs, slices, maps and pointers
+  for concrete layouts. Use immutable [`Data`](docs/data.md) for messages,
+  queries and other values whose shape varies.
+- **Program against collection operations.** Familiar names such as `map`,
+  `filter` and `reduce` are [available by default](docs/packages.md#core-collections).
+  Kvist selects an implementation from the input type at compile time.
+  Eager operations produce concrete results. [Transforms](docs/transforms.md)
+  let you combine steps in one loop.
+- **Extend the language in Kvist.** [Source macros](docs/macros.md) define
+  forms such as [`when` and `->>`](src/kvist/core/core.kvist).
+  The [collection library](src/kvist/coll/coll.kvist) uses ordinary
+  Kvist functions to implement operations on native slices and Data.
+- **Use Odin directly.** Import [Odin packages](docs/odin.md) and share
+  types and source packages. Kvist keeps Odin's value semantics and
+  allocators. It inserts [cleanup](docs/ownership.md) when it can prove
+  ownership and lifetime.
+
+## Data as a language
+
+A page and a database query can both be ordinary immutable values.
 
 ```clojure
 (defn page [title: string] -> Data
@@ -190,6 +189,13 @@ See the [Odin interoperability guide](docs/odin.md) and
 
 ## Tooling
 
+The CLI can answer narrow questions about a program. Use
+[`lookup` and `references`](docs/tooling.md#working-with-a-coding-agent)
+to find a contract and its callers before editing. The same commands work
+for a person at a terminal, an editor or a coding agent. Our
+[design goal](docs/design-principles.md#design-for-people-and-coding-agents)
+is to make native code economical to change and easy for a person to review.
+
 ```sh
 ./kvist check examples/language/hello.kvist
 ./kvist run examples/language/hello.kvist
@@ -211,8 +217,20 @@ are not yet covered there.
 Building Kvist requires an Odin toolchain supported by the host platform. The
 scripts in `scripts/` require a POSIX-compatible shell.
 
+## Experiments
+
+The examples above use the standard compiler. Two opt-in experiments
+explore how much more of the language can live in Kvist libraries.
+
+- [Static protocols](experiments/static-extensions/README.md#protocol-syntax)
+  let a library implement an existing operation for another type.
+- [Typed macros and `comptime`](docs/macros.md#typed-macro-parameters-and-comptime)
+  let eligible ordinary functions compute values during compilation.
+  Their syntax and limits may change.
+
 ## Documentation
 
+- [Your first Kvist program](docs/README.md)
 - [Language reference](docs/language.md)
 - [Native REPL and live development](docs/REPL.md)
 - [nREPL editor integration](docs/NREPL.md)
@@ -221,8 +239,6 @@ scripts in `scripts/` require a POSIX-compatible shell.
 - [Sequences](docs/sequences.md)
 - [Transforms and iterators](docs/transforms.md)
 - [Macros](docs/macros.md)
-- [Experimental derivation](docs/macros.md#deriving-a-function) and
-  [automatic local names](docs/macro-hygiene.md)
 - [Conditions and restarts](docs/CONDITIONS.md)
 - [Packages](docs/packages.md)
 - [Odin interoperability](docs/odin.md)

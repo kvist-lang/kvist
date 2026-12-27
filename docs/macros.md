@@ -1,18 +1,76 @@
 # Macros
 
-Kvist macros run before ordinary parsing and Odin emission. They transform
-Kvist forms into Kvist forms. They do not run at program runtime, and they do
-not introduce a dynamic runtime object model.
+A Kvist macro receives source forms and produces code before Odin
+emission. It can choose where a caller's expression appears, how often
+it runs and what names the generated code introduces.
 
-Use macros when the shape of the source is the important part:
+`defn` and `defmacro` are available in the standard compiler.
+Typed macro parameters and `comptime` require an experimental build.
 
-- declaring several related forms from one compact declaration
-- validating a small DSL before normal lowering
-- generating repetitive, predictable Odin-shaped code
-- adapting field selectors such as `.name` into specialized helpers
-- reading small compile-time resources into generated declarations
+## Choosing a function, a macro or comptime
 
-Prefer ordinary functions when runtime values are enough.
+Start with a function. The next question is what the caller needs.
+
+| The caller needs | Choose | Example |
+|---|---|---|
+| A result from values supplied by the program | `defn` | Normalize a tag from an HTTP request |
+| A fixed value computed from known inputs | A literal or `def`, or experimental `comptime` for an eligible calculation | Normalize a built-in default with the same function |
+| Control over which expressions run, or code that introduces names | `defmacro` | Run a body only on failure, or generate a named encoder |
+| Code that depends on a declared type | Experimental typed `defmacro` | Inspect the fields of a struct and emit field accesses |
+
+### When a function is enough
+
+```clojure
+(import str "kvist:str")
+
+(defn normalize [s: string] -> string
+  (str.lower (str.trim s)))
+```
+
+If the input comes from a user, call `(normalize input)`. The code works
+on values and follows the usual runtime ownership rules. If the default
+is already written as `"åpen"`, a literal is sufficient.
+
+### When you want a value during compilation
+
+With the [typed macro experiment](#typed-macro-parameters-and-comptime)
+enabled, keep the same function and choose the evaluation point at the call.
+
+```clojure
+(def default-tag (comptime (normalize "  ÅPEN  ")))
+```
+
+Here the compiler checks and evaluates the expression and emits the string
+`"åpen"`. The initializer needs no runtime normalization. A runtime argument
+such as the current request's tag would be rejected. Avoid writing a
+`tag` macro solely to give this one calculation a shorter name.
+
+### When you need the caller's code
+
+A regular function receives the results of evaluating its arguments.
+A macro can put an argument inside a branch, bind it once, or use it as
+the name of a new function. For example, this call must return from the
+*enclosing* function only when the check fails.
+
+```clojure
+(unless (> n 0)
+  (return "non-positive"))
+```
+
+The [standard macro below](#basic-form) expands it to
+`(if (> n 0) (do) (do (return "non-positive")))`. The decision still
+happens at runtime. Inspect the expansion yourself.
+
+```sh
+./kvist macroexpand examples/language/macros.kvist '(unless (> n 0) (return "non-positive"))'
+```
+
+A generator can combine the techniques. In the
+[encoder example](../experiments/typed-macros/json/json.kvist), an
+ordinary `wire-key` function decides how to spell a field name. A typed
+macro calls it while building the function, then emits code that reads
+a real record at runtime. There is no need to wrap the call inside the
+macro in `comptime`.
 
 ## Basic Form
 

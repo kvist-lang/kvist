@@ -1,7 +1,17 @@
 # Transforms
 
-Transforms describe reusable item pipelines. The compiler lowers them to direct
-loops without lazy sequences or intermediate collections.
+Use a transform when several steps can share one traversal. In the
+[invoice example](README.md#add-up-paid-invoices), only the total matters.
+
+```clojure
+(transduce (comp (filter .paid) (map .amount)) + 0 rows)
+```
+
+The compiler generates one loop with a running sum. If you also need
+the paid invoices for a second report, keep the result of an
+[eager filter](sequences.md) instead. Kvist has no lazy sequence runtime.
+
+A named transform lets several consumers reuse the same steps.
 
 ```clojure
 (deftransform paid-totals

@@ -1,26 +1,89 @@
 # Kvist implementation plan
 
-**25 December 2026 · Discussion draft · Baseline `0142e82e`**
+**Design direction agreed 27 December 2026.** The
+[design principles](design-principles.md) guide language and library
+decisions. The [language reference](language.md) describes the standard
+compiler. The [design review](design-review-2026-12-25.md) records the
+original findings and [implementation results](implementation-results-2026-12-25.md)
+record the experiments. The original planning baseline was `0142e82e`.
 
-Start with reproducible failures and one end-to-end compiler change.
-Make an overloaded `map` call select the right implementation, expose its
-result type to the next expression and release its result correctly. That
-one example tests the connection between generic code, type resolution
-and ownership that static protocols will need.
-
-Run an isolated Odin comparison and a small declaration-reflection experiment
-alongside this work. Neither requires a compiler rewrite. The first release
-can deliver correctness fixes while the language experiments are still open.
-
-This plan proposes an order of work. The [design review](design-review-2026-12-25.md)
-records the decisions, numbered findings and reproductions. The
-[language reference](language.md) describes what works today. No work below
-is marked complete by this plan.
-
+[Next proposal](#a-kvist-library-across-builds-editors-and-the-repl) ·
 [Milestones](#milestones-and-dependencies) · [First changes](#first-changes) ·
 [Architecture](#shared-compiler-architecture) · [Experiments](#experiments-and-language-work) ·
 [Odin](#odin-compatibility) · [Verification](#verification-and-release) ·
 [Coverage](#coverage-of-the-design-review)
+
+## A Kvist library across builds, editors and the REPL
+
+**Proposed scope for M4, M7 and M9.** Finish one library workflow before
+adding syntax. Start with the [typed encoder](../experiments/typed-macros/README.md).
+A developer imports the library, runs `(json.defencoder encode-user User)`
+at the prompt and calls the resulting function. A second package can use
+the equivalent declaration from a file. A coding agent can locate the
+generator and its callers, change a field and verify the result.
+
+1. **Capture the failures.** Compare an imported generator at the prompt
+   with the existing file and session-local cases. Check what `lookup`,
+   `references`, `macroexpand` and the editor report for the generated
+   function. Include aliases, a shadowing name and a private declaration.
+2. **Share declaration identity.** Resolve the destination, its source
+   span and its dependencies once for the same input. Use those facts
+   across packages, editor buffers and retained definitions. Keep
+   discovery free of macro execution. A macro that only inspects a
+   symbol must never create a declaration.
+3. **Make changes reliable.** Edit a field, a private key function and
+   an imported dependency. Compare a live session, a warm build and a
+   clean build. Require equivalent results and source locations. A
+   failed edit must preserve the last working definition.
+4. **Prove reuse in Kvist.** Port a second, independent consumer such as
+   the [record decoder](../experiments/derivation/records/README.md).
+   Keep field policy and validation in Kvist. Compare errors, ownership
+   and runtime behavior with handwritten code and the earlier prototype.
+   Identify which special cases can be removed.
+
+**Decision after the trial.** Use the results to decide whether typed
+macros and `comptime` are ready for wider use and whether `derive` and
+`build-call` can be retired. Keep the experiments opt-in during the
+comparison. A general macro interpreter, new syntax for generated names
+and a new memory model are outside this proposal.
+
+## Measuring agent-assisted changes
+
+Start with three reviewable changes. Keep the starting revision, task
+description, acceptance tests and allowed tools fixed for each run.
+
+| Task | What to verify |
+| --- | --- |
+| Add a minimum amount to the [invoice total](../examples/collections/paid-total.kvist) | Empty input, unpaid rows, boundary equality and one traversal without intermediate collections |
+| Add a field to a record used by an imported encoder | Correct keys, discoverable callers, source locations, REPL replacement and clean versus warm results |
+| Repair a function that returns a view into temporary storage | The returned value survives cleanup, the owner is clear, and failure paths release resources |
+
+Record the model, tokenizer, toolchain, target, build flags, cache state
+and context supplied. Run more than one attempt. Keep failed attempts
+in the results. Use equivalent, idiomatic starting programs and the same
+observable behavior for a Rust comparison. Separate existing library
+support from work the agent had to implement.
+
+- **Correctness and safety.** Report first-pass and eventual success,
+  regressions and invalid programs accepted. Classify each failure as a
+  compile error, warning, runtime check, test finding or manual obligation.
+  Passing tests alone cannot establish a memory-safety guarantee.
+- **Cost of a verified change.** Report input and output tokens, including
+  tool responses and repair attempts, with cached input identified. Count
+  each token once. Include elapsed time, calls and files touched. Report
+  total tokens across attempts divided by successful changes alongside
+  the success rate. If none succeed, report the failure and total cost.
+- **Human review.** Ask a reviewer without the agent transcript to explain
+  the change, ownership and main costs, and to make a follow-up edit.
+  Record mistakes, time and required context.
+- **Native behavior.** Measure runtime, allocations and peak memory on the
+  same inputs with comparable release settings. Report build and edit
+  latency separately. Inspect the generated loop where relevant.
+
+Use the first runs to find avoidable context and weak diagnostics. Keep
+correctness, human review and native costs visible even when a change
+saves tokens. This is a proposed evaluation. No comparative result is
+claimed.
 
 ## Milestones and dependencies
 
