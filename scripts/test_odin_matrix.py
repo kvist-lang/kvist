@@ -145,6 +145,7 @@ def check_object(path, target):
 def check_targets(run, lane, targets, flags, defines):
     programs = {"orders": "examples/collections/orders-report.kvist"}
     if defines:
+        programs["typed"] = "experiments/typed-macros/app/main.kvist"
         programs["derived"] = "experiments/derivation/app/main.kvist"
         programs["integers"] = "experiments/buildtime/integers/main.kvist"
     for name, path in programs.items():
@@ -206,6 +207,8 @@ def verify(source, lane, compiler, options):
                 for line in trace.read_text().splitlines()):
             raise ValueError("Kvist did not build hello through the selected Odin")
     if options.experimental:
+        run("./kvist", "run", "experiments/typed-macros/app/main.kvist",
+            expected='åpen åpen åpen\n{:id 7 :name "Ada"}\nWrite')
         run("./kvist", "run", "experiments/derivation/app/main.kvist",
             expected='{:id 7 :name "Ada"}\nWrite')
         run("./kvist", "run", "experiments/buildtime/integers/main.kvist",

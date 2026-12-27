@@ -8,6 +8,7 @@ derivation and build-call flags. Run from the repository root.
 export KVIST_ROOT="$PWD/src/kvist"
 odin build src/cli/kvist -warnings-as-errors \
   -define:KVIST_EXPERIMENTAL_TYPED_MACROS=true -out:/tmp/kvist-typed
+/tmp/kvist-typed run experiments/typed-macros/app/main.kvist
 src=experiments/typed-macros/tests/main.kvist
 /tmp/kvist-typed test "$src" --track-memory --ownership-audit
 /tmp/kvist-typed macroexpand "$src" '(double-value (+ 10 11))'
@@ -16,7 +17,9 @@ src=experiments/typed-macros/tests/main.kvist
 /tmp/kvist-typed macroexpand "$src" '(json.defencoder encode m.User)'
 ```
 
-The four expansions are
+The [application](app/main.kvist) prints `åpen åpen åpen` from a
+constant, a macro and a runtime call, then the encoded user and enum
+label. The four expansions are
 
 ```clojure
 42

@@ -1,0 +1,20 @@
+(package main)
+
+(import edn "kvist:edn")
+(import str "kvist:str")
+(import m "../model")
+
+(defn normalize [s: string] -> string
+  (str.lower (str.trim s)))
+
+(defmacro tag [s: string]
+  (normalize s))
+
+(def default-tag (comptime (normalize "  ÅPEN  ")))
+
+(defn main []
+  (let [runtime-tag (normalize "  ÅPEN  ")]
+    (defer (delete runtime-tag))
+    (println default-tag (tag "  ÅPEN  ") runtime-tag))
+  (edn.prn (m.encode-user (m.User 7 "Ada")))
+  (println (m.label (m.Mode 1))))
