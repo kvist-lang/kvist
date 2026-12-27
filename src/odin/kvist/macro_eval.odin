@@ -256,7 +256,19 @@ macro_collect_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form) -> (
 
     bindings: [dynamic]Macro_Binding
     for name, idx in macro_decl.params.names {
-        append(&bindings, Macro_Binding{name = name, value = macro_form_value(args[idx])})
+        value := macro_form_value(args[idx])
+        when EXPERIMENTAL_TYPED_MACROS {
+            err: Compile_Error
+            valid: bool
+            value, err, valid = macro_typed_argument(macro_decl.params.kinds[idx], value, args[idx].span)
+            if !valid {
+                partial := bindings[:]
+                macro_binding_slice_delete_backing(&partial)
+                err.message = fmt.tprintf("%s argument %s: %s", macro_name, name, err.message)
+                return nil, err, false
+            }
+        }
+        append(&bindings, Macro_Binding{name = name, value = value})
     }
     if macro_decl.params.has_rest {
         rest_args := args[len(macro_decl.params.names):]
@@ -265,7 +277,7 @@ macro_collect_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form) -> (
     return bindings[:], Compile_Error{}, true
 }
 
-macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> ([]Macro_Binding, Compile_Error, bool) {
+macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (result: []Macro_Binding, err: Compile_Error, ok: bool) {
     if call.kind != .List || len(call.items) == 0 {
         return nil, Compile_Error{message = "macro call must be a list", span = call.span}, false
     }
@@ -279,28 +291,24 @@ macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form,
     }
 
     out: [dynamic]Macro_Binding
+    defer if !ok {
+        partial := out[:]
+        macro_binding_slice_delete_backing(&partial)
+    }
     for name, idx in macro_decl.params.names {
-        if macro_decl.params.kinds[idx] == .Raw_Form || macro_decl.params.kinds[idx] == .Form {
-            if args[idx].kind == .Symbol {
-                if value, ok_binding := macro_lookup_binding(bindings, args[idx].text); ok_binding {
-                    if value.kind == .Form {
-                        append(&out, Macro_Binding{name = name, value = value})
-                        continue
-                    }
-                    macro_value_delete_backing(&value)
-                }
-            }
-            append(&out, Macro_Binding{name = name, value = macro_form_value(args[idx])})
-            continue
-        }
-        value, err_value, ok_value := macro_eval_expr(args[idx], macros, bindings)
+        kind := macro_decl.params.kinds[idx]
+        value, err_value, ok_value := macro_nested_argument(kind, args[idx], macros, bindings)
         if !ok_value {
+            if kind != .Untyped && kind != .Raw_Form {
+                err_value.message = fmt.tprintf("%s argument %s: %s", macro_name, name, err_value.message)
+            }
             return nil, err_value, false
         }
         append(&out, Macro_Binding{name = name, value = value})
     }
     if macro_decl.params.has_rest {
         rest_out: [dynamic]CST_Form
+        defer if !ok { delete_cst_form_slice(&rest_out) }
         for arg in args[len(macro_decl.params.names):] {
             value, err_value, ok_value := macro_eval_expr(arg, macros, bindings)
             if !ok_value {
