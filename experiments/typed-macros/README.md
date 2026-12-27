@@ -81,12 +81,16 @@ macro expansions, I/O or user-defined Odin code to compute scalar inputs.
 ## Integration checks
 
 ```sh
+python3 -B experiments/typed-macros/compare.py
 python3 -B experiments/buildtime/fields/verify.py --typed --compiler /tmp/kvist-typed
 python3 -B experiments/buildtime/applications/verify.py --typed \
   --compiler /tmp/kvist-typed --repos "$HOME/Projects"
 ```
 
-The first check compares generated keys, ordinary runtime keys and a
+The first check builds both compiler profiles and compares emitted Odin
+and diagnostics byte for byte across example programs. Use
+`--baseline /path/to/kvist` to compare against a previous compiler.
+The field check compares generated keys, ordinary runtime keys and a
 constant across same-size edits with preserved timestamps. It compares
 source maps and generated Odin against fresh compilations, checks
 resource limits and edits both the helper and the struct in a live REPL.
