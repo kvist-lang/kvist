@@ -91,3 +91,26 @@ comptime_checks_core_string_operations_before_expansion :: proc(t: ^testing.T) {
     defer kvist.compile_error_delete(&err)
     testing.expect(t, ok && strings.contains(code, `return "Å"`), err.message)
 }
+
+@(test)
+typed_macro_calls_keep_builtin_and_quoted_names_separate :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    source := `(package main)
+(defn name [s: string] -> string "helper")
+(defmacro inspect [x: Symbol] (name x))
+(defmacro emit [s: string] (quasiquote (name (unquote s))))
+`
+    for pair in ([][2]string{
+        {"(inspect label)", `"label"`},
+        {`(emit "abc")`, `(name "abc")`},
+        {`(comptime (name "abc"))`, `"helper"`},
+    }) {
+        result, err, ok := kvist.macroexpand_eval_source_with_map(source, pair[0])
+        defer kvist.compile_error_delete(&err)
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        if testing.expect(t, ok, err.message) {
+            testing.expect_value(t, strings.trim_space(result.output), pair[1])
+        }
+    }
+}
