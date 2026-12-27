@@ -65,16 +65,8 @@ def verify(work, repos):
 
     compare(client.parent, client)
     if repos:
-        # Reuse the pinned, source-only snapshots. No application is launched.
-        apps = HERE.parent / "static-extensions"
-        snapshot = runpy.run_path(str(apps / "applications/verify.py"))["snapshot"]
-        compare(snapshot(repos, work, "kimen"), "src/main.kvist")
-        compare(snapshot(repos, work, "vev"), "src/vev_cli/main.kvist")
-        ro = work / "ro"
-        ro.mkdir()
-        runpy.run_path(str(apps / "ro/verify.py"))["snapshot"](
-            repos / "ro/ro-agent-ops", repos / "temporal-sdk-odin", ro)
-        compare(ro, "src/native_client/main.kvist")
+        check_apps = runpy.run_path(str(HERE.parent / "compare_applications.py"))["compare_applications"]
+        check_apps(repos, work, env, strict, standard)
 
 
 if __name__ == "__main__":

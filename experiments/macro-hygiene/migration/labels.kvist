@@ -1,0 +1,3 @@
+(package main)
+(defmacro literal [] (name (quote abc#)))
+(defmacro automatic [] (name `abc#))

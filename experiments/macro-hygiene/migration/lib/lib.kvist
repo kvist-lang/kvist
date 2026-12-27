@@ -1,0 +1,5 @@
+(package lib)
+(defn- helper [x: int] -> int (+ x 10))
+(defmacro invoke [helper] `(helper ~helper))
+(defmacro local [x] `(helper ~x))
+(defmacro caller [x] `(~(symbol "helper") ~x))
