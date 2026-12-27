@@ -457,8 +457,15 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
     if _, shadowed := lookup_local_type(e, name); shadowed { return nil, false }
     when CORE_COLLECTIONS {
         if derived := group.derived_overload; derived != nil {
-            if derived.index >= len(args) { return nil, false }
-            if ty, known := obvious_form_type(e, args[derived.index]); known {
+            when EXPERIMENTAL_EXTENSIONS {
+                if len(derived.receivers) > 1 {
+                    selected, _ := multi_receiver_member(e, group, args)
+                    return selected, selected != nil
+                }
+            }
+            idx := derived.receivers[0].index
+            if idx >= len(args) { return nil, false }
+            if ty, known := obvious_form_type(e, args[idx]); known {
                 if concrete := derived_overload_member(e, group, ty); concrete != nil { return concrete, true }
             }
             return find_proc_decl(e, derived.generic)
@@ -721,6 +728,20 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                 return names, types, false
             }
             if actual_ty, ok_actual_ty := obvious_form_type(e, actuals[idx]); ok_actual_ty {
+                when EXPERIMENTAL_EXTENSIONS {
+                    // Odin normally binds the length. A procedure with a
+                    // protocol input needs its concrete body in Kvist first.
+                    if len(proc_decl.protocol_items) > 0 && type_text_is_fixed_array(actual_ty) {
+                        if _, fixed := derived_array_element(param.ty); fixed {
+                            length := param.ty[1:strings.index_byte(param.ty, ']')]
+                            close := strings.index_byte(actual_ty, ']')
+                            if close <= 1 || !bind_generic_candidate(&names, &types, candidates[:], length, actual_ty[1:close]) {
+                                delete(remaining)
+                                return names, types, false
+                            }
+                        }
+                    }
+                }
                 when CORE_COLLECTIONS {
                     for &item in proc_decl.protocol_items {
                         if item.index != idx { continue }

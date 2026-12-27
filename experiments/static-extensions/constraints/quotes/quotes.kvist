@@ -1,0 +1,25 @@
+(package quotes)
+(import coll "kvist:coll")
+(import billing "../../billing")
+(import pricing "../pricing")
+
+;; Both inputs are nonempty. The caller can use any two indexed sources
+;; of invoices and integer prices, including a separately adapted batch.
+(defn indexed [rows: (coll.Indexed $Rows), prices: (coll.Indexed $Prices)] -> int
+  (pricing.invoice-cost (coll.nth rows 0) (coll.nth prices 0)))
+
+(defn batch [rows: billing.Batch, prices: (coll.Indexed $Prices)] -> int
+  (pricing.invoice-cost rows.invoices[0] (coll.nth prices 0)))
+
+(defn fixed [rows: (coll.Indexed $Rows), prices: [$N]int] -> int
+  (pricing.invoice-cost (coll.nth rows 0) prices[0]))
+
+;; Both batch and fixed apply here. Specify the intersection explicitly.
+(defn batch-fixed [rows: billing.Batch, prices: [$N]int] -> int
+  (pricing.invoice-cost rows.invoices[0] prices[0]))
+
+(def cost (overload indexed fixed batch batch-fixed))
+(def reversed (overload batch-fixed batch fixed indexed))
+
+(defn forwarded [rows: $Rows, prices: $Prices] -> int
+  (cost rows prices))
