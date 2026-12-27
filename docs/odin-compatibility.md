@@ -39,6 +39,98 @@ a shared cache and once with caching disabled. It compares all generated
 files and source maps within each configuration, requires a hit on the
 second run and reports the first lookup separately.
 
+## Cross-compilation and experiments
+
+Repeat `--target` to check multiple systems with a single host CLI. Add
+`--cross-only` to skip the native test suites, including mandatory LLVM
+discovery. This mode still builds and runs the host CLI to generate the
+Odin packages. It requires at least one target and rejects `--full` and
+`--nrepl`.
+
+```sh
+python3 scripts/test_odin_matrix.py --cross-only \
+  --target linux_amd64 --target linux_arm64 --target windows_amd64 \
+  --target darwin_amd64 --target darwin_arm64 \
+  /path/to/pin/odin /path/to/candidate/odin
+```
+
+For each target the harness builds the CLI and the generated orders
+report as separate single-module objects, checks the compiler test
+package with `odin check` and treats warnings as errors. It inspects
+each ELF, Mach-O or COFF header to catch a wrong output architecture.
+This exercises code generation without a target linker or SDK. Linking,
+execution and platform-specific library discovery need separate checks.
+
+Repeat the command with `--experimental` to enable derivation, build-call,
+static extensions and macro hygiene together. The target checks now also
+build the generated record and enum example. For native tests use the
+same option with the normal matrix command.
+
+```sh
+python3 scripts/test_odin_matrix.py --experimental --release --nrepl \
+  /path/to/odin
+```
+
+The four defines apply to the CLI, its tests and the compiler tests.
+The native run checks the derived program's output and adds four tracked
+Kvist suites for collection extensions, record conversion, build-time
+dependencies and macro hygiene. The default configuration keeps all
+experiments off.
+
+## Results on 27 December 2026
+
+Kvist `59250def`, macOS 15.5 arm64 host. The August and December release
+archives and September Homebrew installation have the revisions and LLVM
+versions listed below. All five targets above passed the object and
+type checks in both configurations with each compiler. The release
+archives matched the recorded SHA-256 digests. Separate negative checks
+rejected mismatched object architectures and a truncated COFF header.
+
+The September Homebrew compiler also passed the native experimental
+run with `--release --nrepl`. The optimized CLI ran seven examples,
+the JSONL redefinition and cache checks and the nREPL adapter. Eight
+focused compiler tests, 31 CLI tests, 265 standard and 17 experimental
+memory-tracked Kvist tests passed. The ownership fixtures emitted their
+seven expected KVO008 warnings. The ordinary and mandatory LLVM runs
+each passed all 18 REPL tests. Only the CLI used `-o:speed`.
+
+### Linux execution
+
+A separate smoke test used the December macOS compiler to generate
+Linux arm64 objects. Host LLD linked them with Ubuntu 24.04.5 libraries
+and a temporary AArch64 startup stub calling `__libc_start_main`.
+The resulting CLIs ran on LinuxKit 5.10.76 arm64 in an offline Ubuntu
+container. The default CLI emitted hello and the orders report. The
+experimental CLI emitted the derived record and enum program. After the
+same host build and link step, all three executables ran on Linux arm64
+and printed the expected results (`hello from kvist`, four lines of
+`922`, and `{:id 7 :name "Ada"}` followed by `Write`). This manual check
+leaves the native Linux toolchain and installer to qualify separately.
+
+On Ubuntu 24.04.4 amd64 under QEMU, the August pin built the default
+CLI and the December archive built the experimental CLI. The
+[December Linux amd64 archive](https://github.com/odin-lang/Odin/releases/tag/dev-2026-12)
+matched SHA-256 `ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01`.
+The December CLI emitted the hello and derived packages and a separate
+`odin run` produced the expected outputs. Both CLIs failed to start Odin
+from `kvist run`. The December ordinary REPL suite passed 17/18 with
+the same process failure during toolchain discovery.
+
+An isolated August Odin program reproduced `os.process_exec` returning
+`Unsupported` even for `/bin/echo`. A direct `linux.pidfd_open` on the
+current PID returned `ENOSYS` under this emulator. The arm64 probe on
+the same kernel succeeded on both calls. Use a Linux runner with working
+process handles to assess REPL and LLVM compatibility.
+
+### 32-bit limits
+
+With September Odin, `odin check src/cli/kvist -target:linux_i386` and
+the equivalent Windows i386 check both rejected the f64 bit pattern
+`4609434218613702656` assigned to an `int` in the
+[REPL plan tests](../src/odin/kvist_repl_plan/plan_test.odin).
+Windows i386 also warned that thread-local storage is disabled. The
+matrix currently covers 64-bit targets only.
+
 ## Results on 26 December 2026
 
 Kvist `dd644bcb`, macOS 15.5 arm64, Apple M1 Pro. The

@@ -28,6 +28,26 @@ EXAMPLES = {
     "interop/core/core-encoding-formats": "65 3 8080 2",
     "interop/core/core-text-encoding": "true 3 42 5 64",
 }
+EXPERIMENTAL_FLAGS = tuple(
+    f"-define:KVIST_EXPERIMENTAL_{name}=true"
+    for name in ("DERIVATION", "BUILD_CALL", "EXTENSIONS", "HYGIENE")
+)
+EXPERIMENTAL_SUITES = (
+    "static-extensions/stdlib", "derivation/records/tests",
+    "buildtime/dependencies/tests", "macro-hygiene",
+)
+# Check the output format, object type and CPU, even when the host can
+# silently emit a usable object with the wrong target.
+OBJECT_HEADERS = {
+    # ELF64, little endian, ET_REL and e_machine
+    "linux_amd64": ((0, "7f454c460201"), (16, "01003e00")),
+    "linux_arm64": ((0, "7f454c460201"), (16, "0100b700")),
+    # Mach-O 64-bit, cputype and MH_OBJECT
+    "darwin_amd64": ((0, "cffaedfe07000001"), (12, "01000000")),
+    "darwin_arm64": ((0, "cffaedfe0c000001"), (12, "01000000")),
+    # COFF IMAGE_FILE_MACHINE_AMD64
+    "windows_amd64": ((0, "6486"),),
+}
 SUITES = (
     "core-collection", "arr-package", "ownership-transfer", "ownership-data-matrix",
     "ownership-data-api", "ownership-data-edge", "ownership-overload",
@@ -84,6 +104,36 @@ def check_cache(run, base):
     print("  cache", *statuses, flush=True)
 
 
+def check_object(path, target):
+    with path.open("rb") as obj:
+        header = obj.read(20)
+    if len(header) != 20 or any(not header.startswith(bytes.fromhex(signature), offset)
+                                for offset, signature in OBJECT_HEADERS[target]):
+        raise ValueError(f"{path} has the wrong object header for {target}: {header.hex()}")
+
+
+def check_targets(run, lane, targets, flags, defines):
+    programs = {"orders": "examples/collections/orders-report.kvist"}
+    if defines:
+        programs["derived"] = "experiments/derivation/app/main.kvist"
+    for name, path in programs.items():
+        run("./kvist", "compile", path, "--packages", "-o", lane / f"{name}.odin")
+    for target in targets:
+        print(f"  {target} CLI, compiler tests and generated packages", flush=True)
+        target_flags = [f"-target:{target}", "-warnings-as-errors"]
+        build = [*target_flags, "-build-mode:obj", "-use-single-module"]
+        # A fresh output per invocation prevents a stale host object from passing.
+        with tempfile.TemporaryDirectory(dir=lane) as directory:
+            obj = Path(directory) / "cli.o"
+            run("odin", "build", "src/cli/kvist", *build, *flags, f"-out:{obj}")
+            check_object(obj, target)
+            run("odin", "check", "tests", "-no-entry-point", *target_flags, *defines)
+            for name in programs:
+                obj = Path(directory) / f"{name}.o"
+                run("odin", "build", lane / f"{name}.odin", "-file", *build, f"-out:{obj}")
+                check_object(obj, target)
+
+
 def verify(source, lane, compiler, options):
     env = environment(lane, compiler)
 
@@ -101,10 +151,18 @@ def verify(source, lane, compiler, options):
         raise ValueError(f"Odin did not report an LLVM backend\n{report}")
     print("\n".join(line for line in report.splitlines() if line.lstrip().startswith(
         ("Odin:", "OS:", "CPU:", "Backend:"))), flush=True)
-    flags = ["-o:speed"] if options.release else []
+    defines = EXPERIMENTAL_FLAGS if options.experimental else ()
+    flags = [*defines]
+    if options.release:
+        flags.append("-o:speed")
     run("odin", "build", "src/cli/kvist", *flags, "-warnings-as-errors", "-out:./kvist")
     if Path(run("./kvist", "root")).resolve() != source / "src/kvist":
         raise ValueError("CLI selected the wrong Kvist package root")
+
+    if options.target:
+        check_targets(run, lane, options.target, flags, defines)
+    if options.cross_only:
+        return
 
     trace = Path(env["ODIN_TRACE"])
     trace.write_text("")
@@ -114,6 +172,9 @@ def verify(source, lane, compiler, options):
                 line.startswith("build ") and "generated.odin" in line
                 for line in trace.read_text().splitlines()):
             raise ValueError("Kvist did not build hello through the selected Odin")
+    if options.experimental:
+        run("./kvist", "run", "experiments/derivation/app/main.kvist",
+            expected='{:id 7 :name "Ada"}\nWrite')
     print("  example results and Odin subprocess verified", flush=True)
     requests = [
         {"op": "eval", "source": "(defn foo [x: int] -> int (+ x 1))"},
@@ -131,18 +192,24 @@ def verify(source, lane, compiler, options):
         raise ValueError(f"native REPL redefinition failed\n{response}")
     print("  REPL redefinition verified", flush=True)
     check_cache(run, source.parent)
-    tests = ["odin", "test", "tests", "-define:ODIN_TEST_THREADS=1"]
+    tests = ["odin", "test", "tests", *defines, "-define:ODIN_TEST_THREADS=1"]
     if not options.full:
         tests.append("-define:ODIN_TEST_NAMES=" + ",".join("tests." + n for n in FOCUSED))
     print("  compiler tests", "full" if options.full else len(FOCUSED), flush=True)
     run(*tests)
     print("  CLI tests", flush=True)
     # Odin's default test binary for this package would overwrite ./kvist.
-    run("odin", "test", "src/cli/kvist", "-out:./cli-tests", "-define:ODIN_TEST_THREADS=1")
+    run("odin", "test", "src/cli/kvist", *defines, "-out:./cli-tests",
+        "-define:ODIN_TEST_THREADS=1")
     for suite in SUITES:
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"examples/coverage/packages/{suite}-tests.kvist",
             "--track-memory", "--ownership-audit")
+    if options.experimental:
+        for suite in EXPERIMENTAL_SUITES:
+            print(f"  tracked experiment {suite}", flush=True)
+            run("./kvist", "test", f"experiments/{suite}/main.kvist",
+                "--track-memory", "--ownership-audit")
     if options.nrepl:
         print("  nREPL adapter", flush=True)
         print(run(sys.executable, "scripts/test_nrepl.py"), flush=True)
@@ -161,13 +228,26 @@ def main():
     parser.add_argument("--full", action="store_true", help="run all compiler tests")
     parser.add_argument("--release", action="store_true", help="build the CLI with -o:speed")
     parser.add_argument("--nrepl", action="store_true", help="also exercise the nREPL adapter")
+    parser.add_argument("--experimental", action="store_true",
+                        help="enable derivation, build-call, static extensions and macro hygiene")
+    parser.add_argument("--target", choices=OBJECT_HEADERS, action="append",
+                        help="also check CLI and generated objects for this target (repeatable)")
+    parser.add_argument("--cross-only", action="store_true",
+                        help="build the host CLI and check targets, skipping native test suites")
     options = parser.parse_args()
+    if options.cross_only and not options.target:
+        parser.error("--cross-only requires at least one --target")
+    if options.cross_only and (options.full or options.nrepl):
+        parser.error("--cross-only cannot run --full or --nrepl")
     if os.name != "posix":
         parser.error("this harness requires a POSIX shell")
     revision = subprocess.check_output(
         ["git", "rev-parse", "--verify", "--end-of-options", options.revision + "^{commit}"],
         cwd=ROOT, text=True).strip()
     print(revision, platform.platform(), flush=True)
+    print("CLI", "release" if options.release else "debug",
+          "experimental" if options.experimental else "default",
+          "target checks only" if options.cross_only else "with native tests", flush=True)
     failures = []
     with tempfile.TemporaryDirectory(prefix="kvist-odin-") as tmp:
         base = Path(tmp).resolve()
