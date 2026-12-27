@@ -96,6 +96,8 @@ LANGUAGE_SOURCE_ENTRIES :: []Language_Source_Entry{
     {name = "return", kind = "kvist form", relative = "src/odin/kvist/emit.odin", snippet = "case \"return\":"},
     {name = "discard", kind = "kvist form", relative = "src/odin/kvist/emit.odin", snippet = "(discard expr...)"},
     {name = "defer", kind = "kvist form", relative = "src/odin/kvist/emit.odin", snippet = "case \"defer\":"},
+    {name = "loop", kind = "kvist form", relative = "src/odin/kvist/recur.odin", snippet = "recur_loop :: proc"},
+    {name = "recur", kind = "kvist form", relative = "src/odin/kvist/recur.odin", snippet = "recur_jump :: proc"},
     {name = "for", kind = "kvist form", relative = "src/odin/kvist/emit.odin", snippet = "case \"for\":"},
     {name = "make", kind = "kvist form", relative = "src/odin/kvist/emit.odin", snippet = "if head.text == \"make\""},
     {name = "alloc", kind = "kvist form", relative = "src/odin/kvist/emit.odin", snippet = "if head.text == \"alloc\""},

@@ -62,7 +62,8 @@ check_local_names :: proc(scope: ^Local_Name_Scope, form: CST_Form) -> (Compile_
                 if err, bad := check_local_name(scope, target.text, map_name(target.text), target.span); bad { return err, true }
             }
             start = 2
-        case "let":
+        case "let", "loop":
+            if form.items[0].local_call { break }
             bindings, _, ok := parse_let_bindings(form.items[1])
             defer delete(bindings)
             if !ok { return {}, false } // Preserve the normal syntax diagnostic.

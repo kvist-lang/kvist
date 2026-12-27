@@ -59,6 +59,8 @@ CST_Form :: struct {
     kind:        CST_Form_Kind,
     using flags: bit_field u8 {
         local_call: bool | 1, // A callback shadows a core macro or referred name.
+        recur_slice: bool | 1, // A fresh, default-allocator slice carried by recur.
+        recur_loop: bool | 1, // Native infinite loop with a checked tail.
         try_operand: bool | 1, // Lowered call or its failure return, after macro expansion.
     },
     pending_template_member: bool, // A splice can turn package access into a field.

@@ -25,11 +25,13 @@ FOCUSED = (
     "exhaustive_case_never_proves_a_local_type_from_the_package",
     "local_slice_fields_follow_struct_copies_and_replacements",
     "set_vector_uses_the_destination_array_type",
+    "recur_rejects_invalid_targets_arguments_and_ownership", "recur_emits_a_native_loop_and_maps_updates_to_source",
     "try_validates_status_and_payload_before_odin", "try_rejects_ambiguous_partial_ownership",
 )
 EXAMPLES = {
     "language/hello": "hello from kvist",
     "language/try": "2 Invalid",
+    "language/loop": "17\n21",
     "collections/package-tour": "18",
     "packages/soa": "1\n46",
     "collections/orders-report": "922\n922\n922\n922",
@@ -254,6 +256,9 @@ def verify(source, lane, compiler, options):
         {"op": "eval", "source": "(defn good [p: bool] -> bool (let [n (try (checked p))] (= n 3)))"},
         {"op": "eval", "source": "(good false)"},
         {"op": "eval", "source": "(good true)"},
+        {"op": "eval", "source": "(loop [i 0 n 0] (if (= i 10) n (recur (+ i 1) (+ n i))))"},
+        {"op": "eval", "source": "(defn gcd [a: int b: int] -> int (if (= b 0) a (recur b (% a b))))"},
+        {"op": "eval", "source": "(gcd 1071 462)"},
         {"op": "close"},
     ]
     data = "".join(json.dumps(dict(r, id=str(i))) + "\n" for i, r in enumerate(requests))
@@ -261,9 +266,9 @@ def verify(source, lane, compiler, options):
                    "--protocol", "jsonl", stdin=data)
     events = [json.loads(line) for line in response.splitlines()]
     outputs = [e.get("text") for e in events if e.get("kind") == "output"]
-    if outputs != ["11\n", "110\n", "false\n", "true\n"] or any(e.get("success") is False for e in events):
+    if outputs != ["11\n", "110\n", "false\n", "true\n", "45\n", "21\n"] or any(e.get("success") is False for e in events):
         raise ValueError(f"native REPL redefinition failed\n{response}")
-    print("  REPL redefinition and try propagation verified", flush=True)
+    print("  REPL redefinition, try, loop and recur verified", flush=True)
     check_native_generations(run, lane)
     check_test_context(run, lane, options.experimental)
     check_cache(run, source.parent)
@@ -289,7 +294,8 @@ def verify(source, lane, compiler, options):
         run("./kvist", "test", f"examples/coverage/packages/{suite}-tests.kvist",
             "--track-memory", "--ownership-audit")
     for suite in ("exhaustive-case", "native-match", "try/imports", "try/cleanup", "try/ordering",
-                  "try/scopes", "try/retries", "try/files", "try/partials"):
+                  "try/scopes", "try/retries", "try/files", "try/partials",
+                  "recur/basics", "recur/ordering", "recur/ownership"):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"experiments/{suite}/main.kvist",
             "--track-memory", "--ownership-audit")

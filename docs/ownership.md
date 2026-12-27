@@ -278,6 +278,35 @@ the new string. Kvist recognizes an immediate delete and fresh clone
 into the same field, including one forwarding call. A pointer alias,
 intervening exit or uncertain write prevents this proof.
 
+### Ownership across iterations
+
+`recur` evaluates every argument before committing the next state.
+This makes `(recur right left)` a swap even when both bindings own
+dynamic arrays. A native owner can move to one compatible slot. Using
+the same owner twice would install two cleanup obligations for the
+same allocation, so the compiler rejects that step.
+
+```clojure
+(defn replace-buffer [turns: int] -> int
+  (loop [i 0 buffer ([dynamic]int [7])]
+    (if (= i turns)
+      buffer[0]
+      (recur (+ i 1) ([dynamic]int [(+ buffer[0] 2)])))))
+```
+
+The allocation reads the previous buffer first. Kvist releases the old
+buffer after all arguments succeed. A failed `try` halfway through a step
+leaves the original slots in place for exit cleanup. Newly allocated
+temporaries are cleaned up on that failure path as well.
+
+The [tracked examples](../experiments/recur/ownership/main.kvist) cover
+fresh dynamic arrays of plain values, default-allocator slices from
+`make`, owned strings and managed Data. Borrowed inputs keep their normal
+lifetime. Keep externally owned resources and custom cleanup in an outer
+`let`. Avoid mixing a borrowed value and a fresh allocation in the same
+slot. Kvist rejects changes of ownership it cannot establish for native
+array bindings.
+
 ### Cleanup on a `try` exit
 
 A failed call may return a partially filled buffer. With

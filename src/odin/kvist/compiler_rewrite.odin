@@ -329,10 +329,21 @@ local_shadows_refer :: proc(scope: ^Refer_Scope, aliases: []Alias_Prefix, name: 
     return false
 }
 
-// Bind each name only after its initializer. Templates and ordinary lets
+// A procedure or callback named loop retains ordinary argument semantics,
+// even when its first argument happens to be a vector.
+rewrite_loop_binder :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, scope: ^Refer_Scope) -> bool {
+    if form.items[0].local_call || scope_contains_name(scope, "loop") || rewrite_has_local(locals, "loop") { return false }
+    for alias in aliases {
+        if alias.allow_unqualified_exports && contains_text(alias.refer_names[:], "loop") &&
+           contains_text(alias.exports[:], "loop") { return false }
+    }
+    return true
+}
+
+// Bind each name only after its initializer. Templates, lets and loops
 // share the same order, while unquotes keep their evaluator scope.
 rewrite_let_symbols :: proc(
-    form: CST_Form, bindings: []Binding, locals: ^Rewrite_Locals, aliases: []Alias_Prefix,
+    form: CST_Form, bindings: []Binding, ends: []int, locals: ^Rewrite_Locals, aliases: []Alias_Prefix,
     prefix: string, scope: ^Refer_Scope, template := false, evaluator: ^Macro_Rewrite_Context = nil,
 ) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
@@ -347,39 +358,54 @@ rewrite_let_symbols :: proc(
     filtered: [dynamic]Alias_Prefix
     defer delete(filtered)
     active := aliases
-    for item in form.items[1].items {
-        in_type := binding_index < len(bindings) && bindings[binding_index].is_typed &&
-            item.span.start < bindings[binding_index].value.span.start && item.kind == .List
+    // A macro can give every item the same span. Use the parser's item
+    // boundaries to distinguish a declaration from its initializer.
+    loop_binder := decl_head_name(form) == "loop"
+    inner_locals := Rewrite_Locals{outer = locals}
+    spellings: [dynamic]string
+    defer delete(spellings)
+    runtime_locals := locals
+    for item, i in form.items[1].items {
+        binding := bindings[binding_index]
+        target := i == 0 || (binding_index > 0 && i == ends[binding_index-1])
+        value_at := ends[binding_index]-1
+        if binding.deferred_delete || binding.err_deferred_delete { value_at -= 1 }
+        if binding.defer_with_cleanup { value_at -= 2 }
+        if binding.is_result_binding { value_at -= 1 }
+        in_type := binding.is_typed && i < value_at && item.kind == .List
         child: CST_Form
         err_child: Compile_Error
         ok_child: bool
-        if EXPERIMENTAL_HYGIENE && template && binding_index < len(bindings) &&
-           item.span == bindings[binding_index].target_span {
+        if target && ((EXPERIMENTAL_HYGIENE && template) || (loop_binder && item.kind == .Symbol)) {
             // Targets declare new names. Only the initializer can refer
             // to a declaration of the same name in the outer scope.
             child, ok_child = clone_cst_form(item), true
         } else if template && in_type {
             child, err_child, ok_child = rewrite_quasiquote_type_form_symbols(item, locals, active, prefix, evaluator)
         } else if template {
-            child, err_child, ok_child = rewrite_quasiquote_form_symbols(item, locals, active, prefix, evaluator, generated = &inner)
+            child, err_child, ok_child = rewrite_quasiquote_form_symbols(item, runtime_locals, active, prefix, evaluator, generated = &inner)
         } else if in_type {
             child, err_child, ok_child = rewrite_type_form_symbols(item, locals, active, prefix)
         } else {
-            child, err_child, ok_child = rewrite_form_symbols(item, locals, active, prefix, scope = &inner)
+            child, err_child, ok_child = rewrite_form_symbols(item, runtime_locals, active, prefix, scope = &inner)
         }
         if !ok_child {
             return CST_Form{}, err_child, false
         }
         append(&binding_form.items, child)
-        if binding_index < len(bindings) &&
-           item.span == bindings[binding_index].value.span {
-            binding_declared_names_append(bindings[binding_index], &shadowed)
+        if i == value_at {
+            binding_declared_names_append(binding, &shadowed)
+            if loop_binder && prefix != "" && binding.target.kind == .Symbol {
+                append(&spellings, strings.trim_suffix(binding.target.text, ":"))
+                inner_locals.shadowed = spellings[:]
+                runtime_locals = &inner_locals
+            }
             inner.names = shadowed[:]
             delete(filtered)
             filtered = aliases_without_shadowed_names(aliases, shadowed[:], mapped = true)
             active = filtered[:]
-            binding_index += 1
         }
+        if i+1 == ends[binding_index] { binding_index += 1 }
     }
     append(&rewritten.items, binding_form)
 
@@ -388,9 +414,9 @@ rewrite_let_symbols :: proc(
         err_child: Compile_Error
         ok_child: bool
         if template {
-            child, err_child, ok_child = rewrite_quasiquote_form_symbols(item, locals, active, prefix, evaluator, generated = &inner)
+            child, err_child, ok_child = rewrite_quasiquote_form_symbols(item, runtime_locals, active, prefix, evaluator, generated = &inner)
         } else {
-            child, err_child, ok_child = rewrite_form_symbols(item, locals, active, prefix, scope = &inner)
+            child, err_child, ok_child = rewrite_form_symbols(item, runtime_locals, active, prefix, scope = &inner)
         }
         if !ok_child {
             return CST_Form{}, err_child, false
@@ -407,7 +433,8 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
         // A call in a compile-time argument must never reach a global helper
         // through a runtime parameter or let binding of the same name.
         if allow_bare_import && (local_shadows_refer(scope, aliases, form.text) ||
-           (EXPERIMENTAL_TYPED_MACROS && scope_contains_name(scope, form.text))) {
+           ((EXPERIMENTAL_TYPED_MACROS || form.text == "loop" || form.text == "recur") &&
+            scope_contains_name(scope, form.text))) {
             rewritten.local_call = true
             return rewritten, {}, true
         }
@@ -450,14 +477,17 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
                 }
                 return rewritten, Compile_Error{}, true
             }
-            if head == "let" && len(form.items) >= 3 && form.items[1].kind == .Vector {
-                bindings, err_bindings, ok_bindings := parse_let_bindings(form.items[1])
+            if (head == "let" || (head == "loop" && rewrite_loop_binder(form, locals, aliases, scope))) &&
+               len(form.items) >= 3 && form.items[1].kind == .Vector {
+                ends: [dynamic]int
+                defer delete(ends)
+                bindings, err_bindings, ok_bindings := parse_let_bindings(form.items[1], &ends)
                 defer delete(bindings)
                 if !ok_bindings {
                     return CST_Form{}, err_bindings, false
                 }
 
-                return rewrite_let_symbols(form, bindings[:], locals, aliases, prefix, scope)
+                return rewrite_let_symbols(form, bindings[:], ends[:], locals, aliases, prefix, scope)
             }
             if head == "for" && len(form.items) >= 3 && form.items[1].kind == .Vector {
                 rewritten.items = nil
@@ -556,7 +586,8 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals,
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
-        if allow_bare_import && local_shadows_refer(generated, aliases, form.text) {
+        if allow_bare_import && (local_shadows_refer(generated, aliases, form.text) ||
+           ((form.text == "loop" || form.text == "recur") && scope_contains_name(generated, form.text))) {
             rewritten.local_call = true
             return rewritten, {}, true
         }
@@ -676,12 +707,15 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals,
         if (EXPERIMENTAL_HYGIENE || evaluator.outer == nil) && len(form.items) > bindings_at && form.items[bindings_at].kind == .Vector {
             vector := form.items[bindings_at]
             switch head {
-            case "let":
-                bindings, _, parsed := parse_let_bindings(vector)
+            case "let", "loop":
+                if head == "loop" && !rewrite_loop_binder(form, locals, aliases, generated) { break }
+                ends: [dynamic]int
+                defer delete(ends)
+                bindings, _, parsed := parse_let_bindings(vector, &ends)
                 defer delete(bindings)
                 // Spliced bindings cannot be parsed until macro expansion.
                 if parsed {
-                    return rewrite_let_symbols(form, bindings[:], locals, aliases, prefix, generated, true, evaluator)
+                    return rewrite_let_symbols(form, bindings[:], ends[:], locals, aliases, prefix, generated, true, evaluator)
                 }
             case "fn", "defn", "defn-":
                 names, _, _ = param_names_from_signature_vector(vector)

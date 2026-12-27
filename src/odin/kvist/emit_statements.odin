@@ -1879,8 +1879,6 @@ emit_stmt :: proc(
         }
         ownership_ir_emit_active_reassign_update(e, form.items[1])
         return {}, true
-    case "loop":
-        return Compile_Error{message = "`loop` has been removed; use `for` for collection iteration or `while` for condition loops", span = form.span}, false
     case "each":
         return Compile_Error{message = "`each` has been removed; use `for` for collection iteration", span = form.span}, false
     case "for":
@@ -1960,19 +1958,24 @@ emit_stmt :: proc(
         if len(form.items) < 3 {
             return Compile_Error{message = "while expects condition and body", span = form.span}, false
         }
-        cond, err_cond, ok_cond := emit_condition_expr(e, form.items[1])
-        if !ok_cond {
-            return err_cond, false
-        }
-        emit_indent(e)
-        strings.write_string(&e.builder, "for ")
-        strings.write_string(&e.builder, cond)
-        if contains_newline(cond) {
-            record_source_map(e, e.line, e.line+strings.count(cond, "\n"), form.items[1].span)
+        if form.recur_loop {
+            emit_indent(e)
+            strings.write_string(&e.builder, "for")
         } else {
-            record_current_line_fragment_map(e, len("for "), cond, form.items[1].span)
+            cond, err_cond, ok_cond := emit_condition_expr(e, form.items[1])
+            if !ok_cond {
+                return err_cond, false
+            }
+            emit_indent(e)
+            strings.write_string(&e.builder, "for ")
+            strings.write_string(&e.builder, cond)
+            if contains_newline(cond) {
+                record_source_map(e, e.line, e.line+strings.count(cond, "\n"), form.items[1].span)
+            } else {
+                record_current_line_fragment_map(e, len("for "), cond, form.items[1].span)
+            }
+            e.line += strings.count(cond, "\n")
         }
-        e.line += strings.count(cond, "\n")
         strings.write_string(&e.builder, " {")
         emit_raw_newline(e)
         e.indent += 1

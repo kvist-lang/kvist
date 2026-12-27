@@ -1,0 +1,16 @@
+(package main)
+
+(defn sum [xs: []int] -> int
+  (loop [i 0 total 0]
+    (if (= i (count xs))
+      total
+      (recur (+ i 1) (+ total xs[i])))))
+
+(defn gcd [a: int b: int] -> int
+  (if (= b 0)
+    a
+    (recur b (% a b))))
+
+(defn main []
+  (println (sum [2 3 5 7]))
+  (println (gcd 1071 462)))

@@ -443,7 +443,8 @@ reference_walk :: proc(index: ^Reference_Index, form: CST_Form) {
             reference_walk_params(index, form.items[start], head == "defmacro" || head == "defmacro-")
             start += 1
         }
-    } else if head == "let" || head == "when-let" || head == "if-let" || head == "when-ok" || head == "if-ok" {
+    } else if head == "let" || (head == "loop" && reference_resolve(index, head) == "builtin\tloop") ||
+              head == "when-let" || head == "if-let" || head == "when-ok" || head == "if-ok" {
         reference_walk(index, form.items[0])
         start = 2
         if head == "if-let" || head == "if-ok" {
