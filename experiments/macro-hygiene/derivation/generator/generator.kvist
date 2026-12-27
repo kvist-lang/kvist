@@ -1,0 +1,13 @@
+(package generator)
+
+(defn- amount [n: int] -> int (+ n 10))
+
+;; The local comes from the caller's declaration. Each initializer sees
+;; the preceding locals and the first call still uses the private helper.
+(defmacro adjusted [T f]
+  (let [field (first (first (struct-fields T)))
+        read (symbol (str "row." (name field)))]
+    `(defn ~f [row: ~T] -> int
+       (let [~field (amount ~read)
+             extra (+ amount 1)]
+         (+ amount extra)))))

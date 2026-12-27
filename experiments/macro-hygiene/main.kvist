@@ -37,3 +37,26 @@
 (t.deftest interpolation-and-iteration
   (t.is (= 0 (lib.default-of int)))
   (t.is (= 12 (lib.sum-pair 1))))
+
+(lib.add-five add-five helper: int)
+(defstruct Job [invoke: int])
+
+(defn local-call [] -> int (facade.local-invoke invoke))
+(defn read-field [] -> int (facade.field-through-alias lib (Job 7)))
+
+(t.deftest interpolated-bindings
+  (t.is (= 12 (lib.bind-helper helper 1)))
+  (t.is (= 12 (lib.pair-total helper 5)))
+  (t.is (= 6 (lib.with-vector [helper 3])))
+  (t.is (= 15 (lib.with-tail n 7)))
+  (t.is (= 10 (add-five 5)))
+  (t.is (= 3 (lib.sum-named helper))))
+
+(t.deftest interpolated-namespace-shadowing
+  (t.is (= 4 (local-call)))
+  (t.is (= 7 (read-field)))
+  (t.is (= 1013 (facade.forward-with-helper 2))))
+
+(defn read-amount [] -> int (facade.unexported-field lib (Row 17)))
+(t.deftest local-field-without-a-matching-export
+  (t.is (= 17 (read-amount))))

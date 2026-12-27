@@ -431,7 +431,7 @@ macro_is_symbol_call :: proc(form: CST_Form, name: string) -> bool {
     return form.kind == .List && len(form.items) > 0 && is_symbol(form.items[0], name)
 }
 
-macro_quasiquote_walk :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding, depth: int, names: ^Macro_Auto_Marks) -> (CST_Form, Compile_Error, bool) {
+macro_quasiquote_walk :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding, depth: int, names: ^Macro_Template_Marks) -> (CST_Form, Compile_Error, bool) {
     if macro_is_symbol_call(form, "unquote") {
         if len(form.items) != 2 {
             return CST_Form{}, Compile_Error{message = "unquote expects one form", span = form.span}, false
@@ -495,6 +495,13 @@ macro_quasiquote_walk :: proc(form: CST_Form, macros: []User_Macro, bindings: []
         when EXPERIMENTAL_HYGIENE {
             if macro_is_symbol_call(form, "quote") { child_names = nil }
         }
+        binding_index := 0
+        when EXPERIMENTAL_HYGIENE {
+            if depth == 0 && child_names != nil {
+                binding_index = macro_interpolated_binding_index(form)
+                if binding_index != 0 { names.interpolated_scopes += 1 }
+            }
+        }
         reserve(&out.items, len(form.items))
         for item in form.items {
             if macro_is_symbol_call(item, "splice") && depth == 0 {
@@ -523,13 +530,22 @@ macro_quasiquote_walk :: proc(form: CST_Form, macros: []User_Macro, bindings: []
             }
             append(&out.items, child)
         }
+        when EXPERIMENTAL_HYGIENE {
+            if binding_index != 0 {
+                names.interpolated_scopes -= 1
+                macro_bind_interpolated_scope(&out, binding_index, &names.local_candidates)
+            }
+        }
         return out, Compile_Error{}, true
     case:
         out := clone_cst_form(form)
         when EXPERIMENTAL_HYGIENE {
             if depth == 0 && names != nil && form.kind == .Symbol {
                 if stem := macro_auto_stem(form.text); stem != "" {
-                    names^[raw_data(out.text)] = stem
+                    names.automatic[raw_data(out.text)] = stem
+                } else if names.interpolated_scopes > 0 || form.pending_template_member {
+                    names.local_candidates[raw_data(out.text)] = true
+                    names.pending_member = names.pending_member || form.pending_template_member
                 }
             }
         }

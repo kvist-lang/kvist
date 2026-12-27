@@ -134,3 +134,82 @@ macro_hygiene_resolves_library_and_caller_helpers_independently :: proc(t: ^test
     testing.expect_value(t, again_ok, true)
     testing.expect_value(t, again, first)
 }
+
+@(test)
+macro_hygiene_checks_deferred_aliases_after_snapshot_reuse :: proc(t: ^testing.T) {
+    scope := runtime.default_temp_allocator_temp_begin()
+    defer runtime.default_temp_allocator_temp_end(scope)
+    context.allocator = context.temp_allocator
+    forms, _, parsed := kvist.read_top_forms(`(defmacro field [target]
+        (quasiquote (let [(unquote target) 42] lib.hidden)))`)
+    if !testing.expect(t, parsed) { return }
+    index := kvist.index_rewrite_locals({"field"})
+    aliases := []kvist.Alias_Prefix{{alias = "lib", prefix = "library", raw_prefix = "library"}}
+    definition, err, ok := kvist.rewrite_package_top_form(forms[0], &index, nil, aliases, "pkg")
+    when !kvist.EXPERIMENTAL_HYGIENE {
+        testing.expect(t, !ok && strings.contains(err.message, "member is private or undefined"))
+        return
+    }
+    if !testing.expect(t, ok, err.message) { return }
+    template := definition.form.items[3].items[1]
+    writer := kvist.Cache_Writer{}
+    kvist.import_write_form(&writer, template)
+    reader := kvist.Cache_Reader{data = writer.data[:]}
+    restored: kvist.CST_Form
+    if !testing.expect(t, kvist.import_read_form(&reader, &restored)) { return }
+    for tree in ([]kvist.CST_Form{template, restored}) {
+        for target in ([]string{"lib", "other", "lib"}) {
+            params := []kvist.Macro_Binding{{name = "target", value = kvist.macro_form_value({kind = .Symbol, text = target})}}
+            output, failure, expanded := kvist.macro_quasiquote_form(tree, nil, params)
+            if target == "lib" {
+                testing.expect(t, expanded, failure.message)
+                testing.expect_value(t, kvist.macro_form_text(output), "(let [lib 42] lib.hidden)")
+                testing.expect(t, !output.items[2].pending_template_member)
+            } else {
+                testing.expect(t, !expanded)
+                testing.expect_value(t, failure.message, "source package member is private or undefined: lib.hidden")
+            }
+        }
+    }
+}
+
+@(test)
+macro_hygiene_interpolated_lets_preserve_declaration_order :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_HYGIENE { return }
+    path, ok_path := repo_temp_test_path("experiments/macro-hygiene/main.kvist")
+    if !testing.expect(t, ok_path) { return }
+    defer delete(path)
+    code, err, ok := kvist.compile_path(path)
+    defer delete(code)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    for fragment in ([]string{
+        "helper := lib__helper(1)",
+        "return (helper) + (1)",
+        "return (helper) + (3)",
+        "add_five :: proc(helper: int)",
+        "for helper in ([2]int{1, 2})",
+        "return invoke(3)",
+        "return lib.invoke",
+        "return lib.amount",
+        "return (helper) + (facade__helper(2))",
+    }) {
+        testing.expect(t, strings.contains(code, fragment), fragment)
+    }
+    testing.expect(t, !strings.contains(code, "return (lib__helper) +"))
+}
+
+@(test)
+macro_hygiene_derived_binding_uses_the_callers_field_name :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_HYGIENE || !kvist.EXPERIMENTAL_DERIVATION { return }
+    path, ok_path := repo_temp_test_path("experiments/macro-hygiene/derivation/main.kvist")
+    if !testing.expect(t, ok_path) { return }
+    defer delete(path)
+    code, err, ok := kvist.compile_path(path)
+    defer delete(code)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect(t, strings.contains(code, "amount := gen__amount(row.amount)"))
+    testing.expect(t, strings.contains(code, "extra := (amount) + (1)"))
+    testing.expect(t, strings.contains(code, "return (amount) + (extra)"))
+}

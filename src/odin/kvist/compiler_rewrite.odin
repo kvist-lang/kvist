@@ -72,7 +72,7 @@ rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string) -> bool {
     return false
 }
 
-rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, span: Span = {}, allow_bare_import: bool = false, generated: ^Refer_Scope = nil) -> (string, Compile_Error, bool) {
+rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, span: Span = {}, allow_bare_import: bool = false, generated: ^Refer_Scope = nil, pending_member: ^bool = nil) -> (string, Compile_Error, bool) {
     quote_prefix := ""
     body := text
     if len(body) > 0 && body[0] == '\'' {
@@ -120,6 +120,12 @@ rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Al
             // declarations. An empty export list grants no access.
             if (alias_map.raw_prefix != "" || len(alias_map.exports) > 0) &&
                !contains_text(alias_map.exports[:], member) && !is_raw_export {
+                when EXPERIMENTAL_HYGIENE {
+                    if pending_member != nil {
+                        pending_member^ = true
+                        return text, {}, true
+                    }
+                }
                 return "", Compile_Error{message = fmt.tprintf("source package member is private or undefined: %s.%s", alias_map.alias, member), span = span}, false
             }
             if is_raw_export {
@@ -292,6 +298,7 @@ Macro_Rewrite_Context :: struct {
     scope: ^Refer_Scope,
     definition: ^Macro_Definition,
     outer: ^Macro_Rewrite_Context,
+    interpolated_scope: bool,
 }
 
 macro_definition_context :: proc(scope: ^Refer_Scope) -> ^Macro_Definition {
@@ -550,11 +557,15 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals,
             rewritten.local_call = true
             return rewritten, {}, true
         }
-        text, err_text, ok_text := rewrite_symbol_text(form.text, locals, aliases, prefix, form.span, allow_bare_import, generated)
+        pending: ^bool
+        when EXPERIMENTAL_HYGIENE {
+            if evaluator.interpolated_scope { pending = &rewritten.pending_template_member }
+        }
+        text, err_text, ok_text := rewrite_symbol_text(form.text, locals, aliases, prefix, form.span, allow_bare_import, generated, pending)
         if !ok_text {
             return CST_Form{}, err_text, false
         }
-        return rewrite_symbol_form_text(form, text), Compile_Error{}, true
+        return rewrite_symbol_form_text(rewritten, text), Compile_Error{}, true
     case .List, .Vector, .Brace, .Set:
         if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
             head := form.items[0].text
@@ -639,6 +650,12 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals,
                 return rewritten, Compile_Error{}, true
             }
         }
+        // A field on an interpolated binding can have the same spelling
+        // as a missing or private member of an imported package. Keep the
+        // visibility check pending until the actual names are known.
+        enter_scope := EXPERIMENTAL_HYGIENE && !evaluator.interpolated_scope && macro_interpolated_binding_index(form) != 0
+        if enter_scope { evaluator.interpolated_scope = true }
+        defer if enter_scope { evaluator.interpolated_scope = false }
         // A statically spelled binding in a macro template shadows a
         // library operation only inside the generated scope. Unquoted
         // expressions continue to use the macro evaluator's bindings.
