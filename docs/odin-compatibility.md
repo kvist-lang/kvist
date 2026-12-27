@@ -51,6 +51,7 @@ Odin packages. It requires at least one target and rejects `--full` and
 python3 scripts/test_odin_matrix.py --cross-only \
   --target linux_amd64 --target linux_arm64 --target windows_amd64 \
   --target darwin_amd64 --target darwin_arm64 \
+  --target linux_i386 --target windows_i386 \
   /path/to/pin/odin /path/to/candidate/odin
 ```
 
@@ -82,7 +83,7 @@ experiments off.
 
 Kvist `59250def`, macOS 15.5 arm64 host. The August and December release
 archives and September Homebrew installation have the revisions and LLVM
-versions listed below. All five targets above passed the object and
+versions listed below. All five 64-bit targets passed the object and
 type checks in both configurations with each compiler. The release
 archives matched the recorded SHA-256 digests. Separate negative checks
 rejected mismatched object architectures and a truncated COFF header.
@@ -137,7 +138,7 @@ missing file. Publication now replaces the old module in one rename.
 
 The native matrix now exercises 12 distinct native expressions in one
 REPL with a generic context and links both the reload module and host.
-The five cross-compilation checks still stop at object files.
+The cross-compilation checks still stop at object files.
 
 ### Imported callbacks with December Odin
 
@@ -201,17 +202,44 @@ process handles to assess REPL and LLVM compatibility.
 
 ### 32-bit limits
 
-With September Odin, `odin check src/cli/kvist -target:linux_i386` and
-the equivalent Windows i386 check both rejected the f64 bit pattern
-`4609434218613702656` assigned to an `int` in the
-[REPL plan tests](../src/odin/kvist_repl_plan/plan_test.odin).
-Windows i386 also warned that thread-local storage is disabled. The
-[plan emitter](../src/odin/kvist/semantic_expr.odin) also converts the
-64-bit float representation to a host `int` for `Push_F64`. A native
-32-bit CLI would need a lossless operand before enabling that path.
-The matrix currently covers 64-bit targets only. The separate
+The [version 9 plan format](../src/odin/kvist_repl_plan/plan.odin) still
+encodes `1.5` as `f:4609434218613702656`. The compiler, decoder and worker
+now keep those bits in an `i64` field. The previous conversion through
+`int` lost the upper half on a 32-bit host. Numeric fields in both v9
+plans and [v3 programs](../src/odin/kvist_repl_program/program.odin) now
+check the destination width before narrowing. Invalid inputs such as
+`sl:4294967296` cannot wrap to local slot zero on i386. The separate
 [build-time integer check](../experiments/buildtime/README.md#target-integer-width)
 uses a 64-bit CLI and checks generated code for Linux i386 and amd64.
+
+On 27 December, the September compiler passed both i386 targets with
+default settings at `5114ba8f` and all five experiments at `63f68f86`.
+The August pin also passed both experimental target checks at
+`63f68f86`. The matrix checked the CLI and generated objects for ELF32
+with `EM_386` or COFF with `IMAGE_FILE_MACHINE_I386`. It also ran
+`odin check` on the compiler tests. Six negative controls rejected
+truncated headers, swapped formats and mismatched 64-bit targets.
+Odin still reports disabled thread-local storage on Windows i386.
+The warning does not change the exit status even with
+`-warnings-as-errors`. Windows execution remains unverified.
+
+A separate Linux i386 run used `63f68f86`, the September compiler,
+host LLD, Ubuntu glibc 2.39 for i386 and QEMU user emulation on LinuxKit.
+A 32-bit driver called the [compiler and worker](../tests/compiler_repl_test.odin)
+in one process. `0.1`, `-0.1` and `(+ 1.5 2.25)` evaluated to `0.1`,
+`-0.1` and `3.75`. Negative zero and a NaN payload survived plan round
+trips. The i386 CLI compiled hello and the orders report with
+`--packages`. Both had a cache miss followed by a hit. The host then
+built and linked the emitted orders program for i386. It printed four
+lines of `922` under QEMU. This leaves native toolchain discovery,
+process spawning and LLVM integration to verify separately.
+
+The first cached package build crashed in `runtime.map_reserve_dynamic`.
+A standalone Odin program inserting string keys into a nil
+`map[string]u64` reproduced it on i386 with the September build. The
+August and December compilers passed the same probe. Initializing the
+[package hash tables](../src/odin/kvist/package_artifacts.odin) with
+`make` before the first write worked on all three.
 
 ## Results on 26 December 2026
 
