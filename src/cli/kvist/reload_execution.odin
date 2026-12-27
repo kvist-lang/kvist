@@ -30,12 +30,32 @@ run_process_inherited :: proc(command: []string, working_dir: string) -> int {
     return 1
 }
 
+// Darwin coalesces weak globals across loaded libraries. In particular,
+// Odin's thread-local cleaner table must belong to the generation that
+// registered its callbacks. A single module keeps that storage local.
+append_dynamic_library_flags :: proc(args: ^[dynamic]string) {
+    when ODIN_OS == .Darwin {
+        append(args, "-use-single-module")
+        // Odin dev-2026-09 passes the apostrophes in
+        // -Wl,-init,'__odin_entry_point' through to ld as part of the symbol
+        // name. Preserve runtime initialization by aliasing that misspelled
+        // name to the entry point Odin emits. See odin-lang/Odin#7559.
+        append(
+            args,
+            "-extra-linker-flags:-Wl,-alias,__odin_entry_point,'__odin_entry_point'",
+        )
+    }
+}
+
 build_odin_package :: proc(package_dir, output_path: string, build_mode := "") -> int {
 	args := make([dynamic]string, 0, 6)
 	defer delete(args)
 	append(&args, "odin", "build", package_dir)
 	if build_mode != "" {
         append(&args, build_mode)
+        if build_mode == "-build-mode:dll" {
+            append_dynamic_library_flags(&args)
+        }
     }
 	append(&args, fmt.tprintf("-out:%s", output_path))
 	return run_process_inherited(args[:], ".")

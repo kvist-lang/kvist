@@ -1232,11 +1232,7 @@ kvist_repl_stabilize_result :: proc "c" (occupied: [^]rawptr, occupied_count: in
         repl_proc_signature_text := ""
         repl_proc_decl: ^Proc_Decl
         if proc_decl, found := find_proc_decl(&e, repl_proc_name); found {
-            // Mapping templates have no runtime address. Each evaluation
-            // emits the concrete versions its calls need.
-            when CORE_COLLECTIONS {
-                if len(proc_decl.mapping_requirements) > 0 { continue }
-            }
+            if !repl_proc_has_runtime_address(proc_decl) { continue }
             repl_proc_decl = proc_decl
             repl_proc_signature_text = repl_proc_signature(proc_decl, &e)
         }
@@ -1275,7 +1271,7 @@ kvist_repl_stabilize_result :: proc "c" (occupied: [^]rawptr, occupied_count: in
         emit_line(&e, "// KVIST_REPL_CONTEXT_PROCS_BEGIN")
         for &decl in e.decls {
             if decl.kind != .Proc ||
-               (CORE_COLLECTIONS && len(decl.proc_decl.mapping_requirements) > 0) ||
+               !repl_proc_has_runtime_address(&decl.proc_decl) ||
                name_in_list(repl_prior_proc_names, decl.proc_decl.name) ||
                name_in_list(repl_proc_names, decl.proc_decl.name) {
                 continue
@@ -1667,13 +1663,21 @@ repl_scalar_invoke_adapter_name :: proc(name: string) -> string {
     return fmt.tprintf("%s__kvist_repl_scalar_invoke", name)
 }
 
+// Context imports can contain templates even after filtering the session
+// names. Only a specialization has an address that the worker can retain.
+repl_proc_has_runtime_address :: proc(decl: ^Proc_Decl) -> bool {
+    return repl_proc_is_concrete(decl) &&
+           !(CORE_COLLECTIONS && len(decl.mapping_requirements) > 0)
+}
+
 repl_proc_supports_scalar_invoke :: proc(
     proc_decl: ^Proc_Decl,
     e: ^Emitter = nil,
 ) -> bool {
     if proc_decl == nil || len(proc_decl.params) > 4 ||
        proc_decl.returns.kind != .Single ||
-       !repl_scalar_invoke_type_supported(proc_decl.returns.single_ty) {
+       !repl_scalar_invoke_type_supported(proc_decl.returns.single_ty) ||
+       !repl_proc_has_runtime_address(proc_decl) {
         return false
     }
     ownership_contract := procedure_ownership_contract(proc_decl, e)

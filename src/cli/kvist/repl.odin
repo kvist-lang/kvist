@@ -57,7 +57,8 @@ REPL_MAX_TRACE_LIMIT :: 10000
 REPL_DEFAULT_TRACE_VALUE_LIMIT :: 100
 REPL_MAX_TRACE_VALUE_LIMIT :: 1000
 REPL_MAX_TIMEOUT_MS :: 3_600_000
-REPL_NATIVE_ARTIFACT_CACHE_VERSION :: 1
+// Darwin generation libraries built before v2 may share runtime state.
+REPL_NATIVE_ARTIFACT_CACHE_VERSION :: 2 when ODIN_OS == .Darwin else 1
 REPL_NATIVE_ARTIFACT_CACHE_LIMIT :: 128
 REPL_RESTART_CONTINUE :: u32(1 << 0)
 REPL_RESTART_USE_VALUE :: u32(1 << 1)
@@ -9067,7 +9068,7 @@ repl_odin_generation_build_command :: proc(
     fast_native_build,
     native_debug_symbols: bool,
 ) -> [dynamic]string {
-    command := make([dynamic]string, 0, 9)
+    command := make([dynamic]string, 0, 10)
     args := [5]string{
         "odin",
         "build",
@@ -9079,16 +9080,7 @@ repl_odin_generation_build_command :: proc(
     if fast_native_build {
         append(&command, "-o:none")
     }
-    when ODIN_OS == .Darwin {
-        // Odin dev-2026-09 passes the apostrophes in
-        // -Wl,-init,'__odin_entry_point' through to ld as part of the symbol
-        // name. Preserve runtime initialization by aliasing that misspelled
-        // name to the entry point Odin emits. See odin-lang/Odin#7559.
-        append(
-            &command,
-            "-extra-linker-flags:-Wl,-alias,__odin_entry_point,'__odin_entry_point'",
-        )
-    }
+    append_dynamic_library_flags(&command)
     if native_debug_symbols {
         append(&command, "-debug")
     }

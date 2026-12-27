@@ -2134,6 +2134,14 @@ compile_repl_generation_accepts_compile_time_definitions :: proc(t: ^testing.T) 
     defer delete(overload_use_result.output)
     defer kvist.source_map_slice_delete(overload_use_result.source_map)
     defer kvist.compile_warning_slice_delete(overload_use_result.warnings)
+    // Keep generic context declarations for specialization. Odin rejects
+    // converting a template to a procedure pointer before a call binds T.
+    for template in ([]string{"debug_str", "same_p", "render_supported"}) {
+        testing.expect(t, !strings.contains(
+            overload_use_result.output, fmt.tprintf("transmute(rawptr)%s)", template),
+        ))
+    }
+    testing.expect(t, strings.contains(overload_use_result.output, "transmute(rawptr)render_int)"))
 }
 
 @(test)
