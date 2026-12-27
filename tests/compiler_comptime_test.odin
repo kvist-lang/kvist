@@ -114,3 +114,48 @@ typed_macro_calls_keep_builtin_and_quoted_names_separate :: proc(t: ^testing.T) 
         }
     }
 }
+
+@(test)
+comptime_recognizes_resolved_core_operations_through_imports :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    source := `(package main)
+(import c "kvist:core")
+(import s "kvist:str")
+(defn part [x: string] -> string (if (empty? x) x (c.slice x 1)))
+(defn size [] -> int (comptime (s.count (s.trim-prefix "!Ås" "!"))))
+(defn tail [] -> string (comptime (part "!Ås")))
+`
+    code, issue, valid := kvist.compile_source(source)
+    defer delete(code)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, valid, issue.message) { return }
+    testing.expect(t, strings.contains(code, "return 3") && strings.contains(code, `return "Ås"`))
+    for pair in ([][2]string{
+        {`(comptime (c.count "Ås"))`, "3"},
+        {`(comptime (c.empty? ""))`, "true"},
+        {`(comptime (c.slice "Ås" 0 2))`, `"Å"`},
+    }) {
+        result, err, ok := kvist.macroexpand_eval_source_with_map(source, pair[0])
+        defer kvist.compile_error_delete(&err)
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        if testing.expect(t, ok, err.message) {
+            testing.expect_value(t, strings.trim_space(result.output), pair[1])
+        }
+    }
+}
+
+@(test)
+comptime_rejects_replacements_of_core_string_macros :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    for name in ([]string{"count", "empty?", "slice"}) {
+        source := fmt.aprintf(`(package main)
+(defmacro %s [x] 42)
+(def n (comptime (%s "")))`, name, name)
+        defer delete(source)
+        code, err, ok := kvist.compile_source(source)
+        defer delete(code)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok && strings.contains(err.message, "compile-time"), name)
+    }
+}

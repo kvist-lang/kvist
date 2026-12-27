@@ -1,4 +1,4 @@
-"""Exercise transitive build-call dependencies through the public Kvist CLI."""
+"""Exercise transitive compile-time dependencies through the public Kvist CLI."""
 
 import argparse
 import os
@@ -11,19 +11,36 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 
 
-def verify(work, cli):
+def verify(work, cli, typed=False):
+    def encoder(name):
+        if typed:
+            return f"(codec.encoder {name} Account)"
+        return f"(derive codec.encoder Account {name})"
+
+    operation = "compile-time call" if typed else "build-call"
+
     env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"),
                KVIST_CACHE_DIR=str(work / "cache"), TMPDIR=str(work) + os.sep)
     env.pop("KVIST_NO_COMPILE_CACHE", None)
     if cli is None:
         cli = work / ("kvist.exe" if os.name == "nt" else "kvist")
-        subprocess.run(["odin", "build", ROOT / "src/cli/kvist",
-                        "-define:KVIST_EXPERIMENTAL_DERIVATION=true",
-                        "-define:KVIST_EXPERIMENTAL_BUILD_CALL=true", "-out:" + str(cli)],
+        flags = ["TYPED_MACROS"] if typed else ["DERIVATION", "BUILD_CALL"]
+        subprocess.run(["odin", "build", ROOT / "src/cli/kvist", "-out:" + str(cli),
+                        *(f"-define:KVIST_EXPERIMENTAL_{flag}=true" for flag in flags)],
                        cwd=ROOT, env=env, check=True, timeout=180)
-    for folder in ("tests", "codec", "policy", "wire"):
+    encoder_src = HERE / ("codec-typed/encoder.kvist" if typed else "codec/derive.kvist")
+    generator = work / "codec" / encoder_src.name
+    generator.parent.mkdir()
+    shutil.copyfile(encoder_src, generator)
+    codec = work / "codec/codec.kvist"
+    shutil.copyfile(HERE / "codec/codec.kvist", codec)
+    for folder in ("tests", "policy", "wire"):
         shutil.copytree(HERE / folder, work / folder)
     src = work / "tests/main.kvist"
+    if typed:
+        original = src.read_text(encoding="utf-8")
+        src.write_text(original.replace("(derive codec.encoder Account encode)", encoder("encode")),
+                       encoding="utf-8")
 
     def run(action, *args, fresh=False, errors=()):
         options = dict(env, KVIST_NO_COMPILE_CACHE="1") if fresh else env
@@ -62,11 +79,15 @@ def verify(work, cli):
         for marker in (f"cache: {status}:", "Memory tracking is enabled", "Finished 2 tests"):
             if marker not in log:
                 raise RuntimeError(f"Missing {marker!r}\n{log}")
-        form = run("macroexpand", "(derive codec.encoder Account generated)").stdout.strip()
+        form = run("macroexpand", encoder("generated")).stdout.strip()
         expected = (f"(defn generated [row: Account] -> Data {{:{key} row.account-id "
                     ":name row.display-name :is-active row.active? :score row.score})")
         if form != expected:
             raise RuntimeError(f"Unexpected encoder\n{form}")
+        if typed:
+            value = run("macroexpand", '(comptime (codec.wire-key "account-id"))').stdout.strip()
+            if value != f'"{key}"':
+                raise RuntimeError(f"Unexpected comptime key {value!r}")
         warm = graph(False)
         if warm != graph(True):
             raise RuntimeError("Cached package graph or source maps differ from a fresh build")
@@ -101,23 +122,23 @@ def verify(work, cli):
 (defn- fallback [field: string] -> string %s)
 '''
     leaf.write_text(branch % "(println field)", encoding="utf-8")
-    run("frontend-check", errors=("build-call requires a pure scalar", "println"))
+    run("frontend-check", errors=(f"{operation} requires a pure scalar", "println"))
     leaf.write_text(branch % "(wire-key field)", encoding="utf-8")
-    run("frontend-check", errors=("cyclic build-call", "codec.policy.wire.wire-key -> "
+    run("frontend-check", errors=(f"cyclic {operation}", "codec.policy.wire.wire-key -> "
                                   "codec.policy.wire.fallback -> codec.policy.wire.wire-key"))
 
     # The only definitions of canonical are in referring packages.
     leaf.write_text(branch % "(canonical field)", encoding="utf-8")
-    run("frontend-check", errors=("build-call", "canonical"))
+    run("frontend-check", errors=(operation, "canonical"))
     leaf.write_bytes(original)
-    codec = work / "codec/codec.kvist"
+    macro = generator.read_text(encoding="utf-8")
+    generator.write_text(macro.replace("wire-key key)", "caller-only key)"), encoding="utf-8")
+    run("frontend-check", errors=(operation, "caller-only"))
+    generator.write_text(macro, encoding="utf-8")
     library = codec.read_text(encoding="utf-8")
-    codec.write_text(library.replace("(build-call wire-key key)", "(build-call caller-only key)"),
-                     encoding="utf-8")
-    run("frontend-check", errors=("build-call", "caller-only"))
     call = "(policy.wire-key (canonical field))"
     codec.write_text(library.replace(call, "(codec__policy__canonical field)"), encoding="utf-8")
-    run("frontend-check", errors=("build-call", "codec.policy.canonical"))
+    run("frontend-check", errors=(operation, "codec.policy.canonical"))
     private = library.replace(call, "(policy.canonical field)")
     codec.write_text(private, encoding="utf-8")
     line = private.splitlines().index("  (policy.canonical field))") + 1
@@ -131,6 +152,7 @@ def verify(work, cli):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=lambda path: Path(path).resolve(), help="prebuilt experimental CLI")
+    parser.add_argument("--typed", action="store_true", help="Use only the typed macro experiment")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="kvist-build-deps-") as tmp:
-        verify(Path(tmp).resolve(), args.compiler)
+        verify(Path(tmp).resolve(), args.compiler, args.typed)

@@ -103,10 +103,13 @@ selection. This restriction does not change runtime Odin integers.
 `Type` accepts visible named struct, enum and union declarations,
 simple aliases, distinct types over supported names, built-in scalars
 and `Data`. Only struct fields and enum variants have inspection
-operations. The compiler consults a declaration snapshot. A type
-produced by another arbitrary macro in the same pass is not guaranteed
-to appear in that snapshot. The experiment does not run arbitrary
-macro expansions, I/O or user-defined Odin code to compute scalar inputs.
+operations. A [direct function generator](../../docs/macros.md#generating-a-function)
+can consume a struct, enum or union emitted by ordinary expansion in
+the same file, even when the generator comes first. The compiler
+checks the original declarations first. The second lookup introduces
+no new exports, runs no speculative macro bodies and cannot turn an
+expanded procedure into an eligible scalar helper. Nested expressions
+and arbitrary generated names have no such ordering guarantee.
 
 ## A second library
 
@@ -121,6 +124,9 @@ skip translation.
 
 ```sh
 python3 -B experiments/typed-macros/compare.py
+python3 -B experiments/buildtime/strings/verify.py --typed --compiler /tmp/kvist-typed
+python3 -B experiments/buildtime/integers/verify.py --typed --compiler /tmp/kvist-typed
+python3 -B experiments/buildtime/dependencies/verify.py --typed --compiler /tmp/kvist-typed
 python3 -B experiments/derivation/records/verify.py --typed --compiler /tmp/kvist-typed
 python3 -B experiments/buildtime/fields/verify.py --typed --compiler /tmp/kvist-typed
 python3 -B experiments/buildtime/applications/verify.py --typed \
@@ -136,3 +142,22 @@ source maps and generated Odin against fresh compilations, checks
 resource limits and edits both the helper and the struct in a live REPL.
 The [application checks](../buildtime/applications/README.md) additionally
 require local source snapshots of Kimen, Ro, temporal-sdk-odin and Vev.
+
+## Measuring an edit and an interactive session
+
+Build each CLI with the typed flag alone. Pass one or more binaries to
+the [measurement script](measure.py) from the repository root.
+
+```sh
+python3 -B experiments/typed-macros/measure.py /tmp/kvist-typed
+```
+
+Each compiler uses the same temporary program and a private cache. The
+second check changes a literal in the entry file and requires both a
+whole-program miss and an import hit. The script reports the import
+snapshot size, then invokes the generated encoder from a fresh REPL.
+It checks every result, separates the first request and reports the
+median of five subsequent requests with different arguments. Use
+`--samples N` for longer runs. The controller time includes the frontend, generated source preparation
+and the Odin build. These figures overlap. Compare like
+builds on an idle machine and vary the order before drawing conclusions.

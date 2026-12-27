@@ -804,7 +804,7 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
         }
     }
     stage: Compile_Time_Scope
-    begin_compile_time_scope(&stage, forms)
+    begin_compile_time_scope(&stage, forms, macros[:])
     defer end_compile_time_scope(&stage)
     lookup := Macro_Lookup_Index{macros = macros[:], positions = make(map[string]int)}
     when EXPERIMENTAL_EXTENSIONS { lookup.declarations = forms }
@@ -824,10 +824,12 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
     // against the current session on each submission. Imported packages
     // remain ordinary, fully expanded snapshots shared with batch builds.
     deferred: map[string]int
-    if EXPERIMENTAL_TYPED_MACROS && retain_derivations {
+    when EXPERIMENTAL_TYPED_MACROS {
         deferred = typed_macro_destinations(forms)
     }
     defer delete(deferred)
+    pending: [dynamic]Pending_Type_Generator
+    defer delete(pending)
     prefix_start, macro_count := 0, len(macros)
     for top_idx in 0..=len(forms) {
         recording: ^Import_Scope
@@ -860,6 +862,12 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
                     if recording.before < 0 { recording.before = program_gensym_counter^ }
                 }
             }
+            if top_idx == end && len(pending) > 0 {
+                if err, ok := finish_type_generators(pending[:], expanded[:], macros[:], generated); !ok {
+                    return expanded, macros, err, false
+                }
+                clear(&pending)
+            }
             if top_idx == end && !prefix.reused && len(macros) == macro_count &&
                (generated == nil || len(generated.missing) == 0) && macro_file_reads != nil {
                 // Save only reads made before the entry package. Its macros
@@ -874,11 +882,17 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
         if is_defmacro_form(top.form) {
             continue
         }
-        if len(deferred) > 0 && (prefix == nil || top_idx >= prefix.start + len(prefix.loaded.decls)) &&
-           decl_head_name(top.form) in deferred {
-            top.deferred_generator = true
-            append(&expanded, top)
-            continue
+        if len(deferred) > 0 && decl_head_name(top.form) in deferred {
+            if retain_derivations && (prefix == nil || top_idx >= prefix.start + len(prefix.loaded.decls)) {
+                top.deferred_generator = true
+                append(&expanded, top)
+                continue
+            }
+            if pending_type_generator(top.form, macros[:]) {
+                append(&pending, Pending_Type_Generator{len(expanded), len(macros)})
+                append(&expanded, top)
+                continue
+            }
         }
         clear(&expanded_forms)
         if err_expand, ok_expand := macroexpand_append_forms(&expanded_forms, top.form, macros[:]); !ok_expand {
@@ -904,6 +918,10 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
                     return expanded, macros, err_macro, false
                 }
                 append(&macros, macro_decl)
+                when EXPERIMENTAL_TYPED_MACROS {
+                    record_core_string_op(&stage.helpers, macro_decl)
+                    if macro_decl.name == "case" { stage.helpers.case_shadowed = true }
+                }
                 // append may move the macro buffer; generated definitions also
                 // shadow earlier names just like the original reverse scan.
                 lookup.macros = macros[:]
@@ -927,6 +945,11 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
             rewritten^ = CST_Form{}
         }
         if recording != nil { recording.after = program_gensym_counter^ }
+    }
+    if len(pending) > 0 {
+        if err, ok := finish_type_generators(pending[:], expanded[:], macros[:], generated); !ok {
+            return expanded, macros, err, false
+        }
     }
     if EXPERIMENTAL_DERIVATION && !retain_derivations {
         if err, ok := expand_derivation_requests(expanded[:], macros[:], generated); !ok {
@@ -1026,6 +1049,7 @@ macroexpand_eval_in_context :: proc(
     }
     macros: [dynamic]User_Macro
     declarations := forms[:]
+    additional: []CST_Top_Form
     needs_declarations := from_path || derivation_request(eval_form)
     when EXPERIMENTAL_TYPED_MACROS {
         for top in forms {
@@ -1062,12 +1086,14 @@ macroexpand_eval_in_context :: proc(
         }
         macros = resolved
     } else {
-        _, local, failure, valid := macroexpand_top_forms(forms[:], true, anchor_path)
+        expanded, local, failure, valid := macroexpand_top_forms(forms[:], true, anchor_path)
+        additional = expanded[:]
         if !valid { return result, clone_compile_error(failure, result_allocator), false }
         macros = local
     }
     stage: Compile_Time_Scope
-    begin_compile_time_scope(&stage, declarations)
+    begin_compile_time_scope(&stage, declarations, macros[:])
+    stage.generated_types = additional
     defer end_compile_time_scope(&stage)
     previous_anchor := macro_eval_set_anchor(anchor_path)
     temp_result, err_macro, ok_macro := macroexpand_form_with_macros(eval_form, macros[:])

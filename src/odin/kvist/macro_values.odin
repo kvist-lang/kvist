@@ -44,6 +44,7 @@ clone_macro_param_kinds :: proc(values: []Macro_Param_Kind) -> [dynamic]Macro_Pa
 }
 
 User_Macro :: struct {
+    core_string_op: Build_String_Op,
     package_qualified: bool,
     name:      string,
     doc_lines: [dynamic]string,
@@ -77,6 +78,7 @@ delete_user_macro_slice :: proc(macros: ^[dynamic]User_Macro) {
 clone_user_macro :: proc(macro_decl: User_Macro) -> User_Macro {
     return User_Macro{
         package_qualified = macro_decl.package_qualified,
+        core_string_op = macro_decl.core_string_op,
         name = strings.clone(macro_decl.name),
         doc_lines = clone_string_slice(macro_decl.doc_lines[:]),
         params = Macro_Param_Spec{
@@ -615,6 +617,7 @@ core_package_local_macros :: proc(anchor_path: string = ".") -> ([]User_Macro, C
             if !ok_macro {
                 return nil, err_macro, false
             }
+            when EXPERIMENTAL_TYPED_MACROS { macro_decl.core_string_op = core_string_operation(macro_decl.name) }
             append(&macros, macro_decl)
         }
     }

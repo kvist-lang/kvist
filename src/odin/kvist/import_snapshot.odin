@@ -229,6 +229,29 @@ load_import_snapshot :: proc(state: ^Root_Imports, path: string, forms: []CST_To
     _ = os.change_times(file, now, now)
 }
 
+// An unchanged declaration can share the expanded tree on a cache hit.
+// Compare the complete serialized form, including source spelling and
+// spans. Matching names or generated Odin would lose macro boundaries.
+same_import_form :: proc(a, b: CST_Form, depth := 0) -> bool {
+    if depth > 512 || a.kind != b.kind || a.local_call != b.local_call ||
+       a.pending_template_member != b.pending_template_member ||
+       a.span != b.span || a.text != b.text || a.source_text != b.source_text ||
+       len(a.items) != len(b.items) { return false }
+    for item, i in a.items {
+        if !same_import_form(item, b.items[i], depth+1) { return false }
+    }
+    return true
+}
+
+same_import_declaration :: proc(a, b: CST_Top_Form) -> bool {
+    if a.source_path != b.source_path || a.source_file != b.source_file ||
+       a.source != b.source || len(a.doc_lines) != len(b.doc_lines) { return false }
+    for line, i in a.doc_lines {
+        if line != b.doc_lines[i] { return false }
+    }
+    return same_import_form(a.form, b.form)
+}
+
 // Recreate the same pre-expansion view for the entry package on a hit.
 // In particular, accepting an already expanded defn as a scalar helper
 // would let a warm build evaluate code that a cold build rejects.
@@ -241,10 +264,26 @@ publish_import_snapshot :: proc(state: ^Root_Imports, expanded: []CST_Top_Form) 
         state.profile.import_publish_ns += state.publish_ns
     }
     raw: [dynamic]CST_Top_Form
+    positions: map[string]int
+    order: [dynamic]int
+    when EXPERIMENTAL_TYPED_MACROS {
+        for top, i in expanded {
+            if name, ok := decl_symbol_name(top.form); ok { positions[name] = i+1 }
+        }
+    }
     for top in state.loaded.decls {
         head := decl_head_name(top.form)
         if is_macro_decl_head(head) || head == "defiter" || head == "defiter-" ||
            (EXPERIMENTAL_TYPED_MACROS && is_top_level_decl_head(head)) {
+            when EXPERIMENTAL_TYPED_MACROS {
+                name, _ := decl_symbol_name(top.form)
+                slot := positions[name]
+                if slot > 0 && same_import_declaration(top, expanded[slot-1]) {
+                    append(&order, slot)
+                    continue
+                }
+                append(&order, 0)
+            }
             append(&raw, top)
         }
     }
@@ -264,9 +303,14 @@ publish_import_snapshot :: proc(state: ^Root_Imports, expanded: []CST_Top_Form) 
     writer: Cache_Writer
     reserve(&writer.data, 256 * 1024)
     cache_write_text(&writer, string(bytes))
-    import_write_forms(&writer, state.loaded.imports[:])
-    import_write_forms(&writer, raw[:])
-    import_write_forms(&writer, expanded)
+    texts: map[string]int
+    import_write_forms(&writer, state.loaded.imports[:], &texts)
+    import_write_forms(&writer, raw[:], &texts)
+    import_write_forms(&writer, expanded, &texts)
+    when EXPERIMENTAL_TYPED_MACROS {
+        cache_write_size(&writer, len(order))
+        for slot in order { cache_write_size(&writer, slot) }
+    }
     cache_write_packet(&writer, state.path)
 }
 
@@ -284,19 +328,42 @@ import_write_form :: proc(w: ^Cache_Writer, form: CST_Form, depth := 0) {
     for child in form.items { import_write_form(w, child, depth+1) }
 }
 
-import_write_forms :: proc(w: ^Cache_Writer, forms: []CST_Top_Form) {
+// The three lists often cite the same file, path and source fragment.
+// Keep one inline copy per packet. References can only point backwards.
+import_write_source :: proc(w: ^Cache_Writer, texts: ^map[string]int, value: string) {
+    when EXPERIMENTAL_TYPED_MACROS {
+        slot := texts^[value]
+        cache_write_size(w, slot)
+        if slot > 0 { return }
+        texts^[value] = len(texts^) + 1
+    }
+    cache_write_text(w, value)
+}
+
+import_read_source :: proc(r: ^Cache_Reader, texts: ^[dynamic]string) -> (value: string, ok: bool) {
+    when EXPERIMENTAL_TYPED_MACROS {
+        slot := cache_read_size(r) or_return
+        if slot > len(texts^) { return "", false }
+        if slot > 0 { return texts^[slot-1], true }
+    }
+    value = cache_read_text(r) or_return
+    when EXPERIMENTAL_TYPED_MACROS { append(texts, value) }
+    return value, true
+}
+
+import_write_forms :: proc(w: ^Cache_Writer, forms: []CST_Top_Form, texts: ^map[string]int) {
     previous_file := ""
     cache_write_size(w, len(forms))
     for top in forms {
-        cache_write_text(w, top.source_path)
+        import_write_source(w, texts, top.source_path)
         if top.source_file == previous_file {
             append(&w.data, 0)
         } else {
             append(&w.data, 1)
-            cache_write_text(w, top.source_file)
+            import_write_source(w, texts, top.source_file)
             previous_file = top.source_file
         }
-        cache_write_text(w, top.source)
+        import_write_source(w, texts, top.source)
         cache_write_size(w, len(top.doc_lines))
         for line in top.doc_lines { cache_write_text(w, line) }
         import_write_form(w, top.form)
@@ -326,20 +393,20 @@ import_read_form :: proc(r: ^Cache_Reader, form: ^CST_Form, depth := 0) -> bool 
     return true
 }
 
-import_read_forms :: proc(r: ^Cache_Reader) -> (forms: [dynamic]CST_Top_Form, ok: bool) {
+import_read_forms :: proc(r: ^Cache_Reader, texts: ^[dynamic]string) -> (forms: [dynamic]CST_Top_Form, ok: bool) {
     n := cache_read_size(r) or_return
     if n > len(r.data)/36 { return nil, false }
     previous_file := ""
     reserve(&forms, n)
     for _ in 0..<n {
         top: CST_Top_Form
-        top.source_path = cache_read_text(r) or_return
+        top.source_path = import_read_source(r, texts) or_return
         if len(r.data) == 0 || r.data[0] > 1 { return nil, false }
         changed := r.data[0] == 1
         r.data = r.data[1:]
-        if changed { previous_file = cache_read_text(r) or_return }
+        if changed { previous_file = import_read_source(r, texts) or_return }
         top.source_file = previous_file
-        top.source = cache_read_text(r) or_return
+        top.source = import_read_source(r, texts) or_return
         lines := cache_read_size(r) or_return
         if lines > len(r.data)/4 { return nil, false }
         for _ in 0..<lines {
@@ -360,10 +427,33 @@ decode_import_snapshot :: proc(bytes: []byte, path: string) -> (
     if json.unmarshal(transmute([]byte)header, &index) != nil ||
        index.first_alias != 1 || index.explicit_end < index.first_alias ||
        index.explicit_end > len(index.aliases) || index.gensyms < 0 { return }
+    texts: [dynamic]string
     loaded.source_aliases = index.source_aliases
-    loaded.imports = import_read_forms(&r) or_return
-    loaded.decls = import_read_forms(&r) or_return
-    expanded = import_read_forms(&r) or_return
+    loaded.imports = import_read_forms(&r, &texts) or_return
+    loaded.decls = import_read_forms(&r, &texts) or_return
+    expanded = import_read_forms(&r, &texts) or_return
+    when EXPERIMENTAL_TYPED_MACROS {
+        // Zero consumes the next original tree. Other entries are
+        // one-based references into the immutable expanded prefix.
+        count := cache_read_size(&r) or_return
+        if count < len(loaded.decls) || count > len(expanded)+len(loaded.decls) ||
+           count != len(r.data)/4 { return }
+        raw := loaded.decls
+        loaded.decls = make([dynamic]CST_Top_Form, count, count)
+        next := 0
+        for &top in loaded.decls {
+            slot := cache_read_size(&r) or_return
+            if slot > len(expanded) { return }
+            if slot > 0 {
+                top = expanded[slot-1]
+            } else {
+                if next >= len(raw) { return }
+                top = raw[next]
+                next += 1
+            }
+        }
+        if next != len(raw) { return }
+    }
     ok = len(r.data) == 0 && len(expanded) > 0
     return
 }

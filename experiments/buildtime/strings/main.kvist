@@ -2,8 +2,6 @@
 (import t "kvist:test")
 (import s "kvist:str")
 
-(defstruct Event [id: int])
-
 (defn topic "Normalize a decorated event name." [key: string] -> string
   (if (and (s.starts-with? key "api-") (s.ends-with? key "!"))
     (s.trim-suffix (s.trim-prefix key "api-") "!")
@@ -17,27 +15,8 @@
 (defn initial-byte [key: string] -> string
   (if (empty? key) key (slice key 0 1)))
 
-(defmacro label [T f key]
-  (let [v (build-call topic key)]
-    `(defn ~f [] -> string ~v)))
-
-(defmacro width [T f key part]
-  (let [n (build-call span-width (build-call topic key) part)]
-    `(defn ~f [] -> int ~n)))
-
-(defmacro initial [T f key]
-  (let [v (build-call initial-byte key)]
-    `(defn ~f [] -> string ~v)))
-
-(derive label Event place "api-Ås!")
-(derive label Event plain "api-Ås")
-(derive label Event escaped "api-\x00a\n!")
-(derive label Event blank "api-!")
-(derive width Event accented "api-øfåfø!" "f")
-(derive width Event absent "api-øfåfø!" "x")
-(derive width Event empty-needle "api-øfåfø!" "")
-(derive initial Event first-byte "Ås")
-(derive initial Event no-byte "")
+(defn normalized [key: string] -> string
+  (s.lower (s.trim key)))
 
 (t.deftest decorated-labels
   (t.is (= (place) "Ås"))
@@ -57,18 +36,6 @@
   (t.is (= (first-byte) (initial-byte "Ås")))
   (t.is (= (count (first-byte)) 1)))
 
-(defn normalized [key: string] -> string
-  (s.lower (s.trim key)))
-
-(defmacro normalized-label [T f key]
-  (let [v (build-call normalized key)]
-    `(defn ~f [] -> string ~v)))
-
-(derive normalized-label Event team "　ÅPEN   ")
-(derive normalized-label Event empty-team "    \t")
-(derive normalized-label Event embedded " A\x00Å ")
-(derive normalized-label Event accented-last "  BLÅ  ")
-
 (t.deftest normalization-uses-ordinary-string-functions
   (let [label (normalized "　ÅPEN   ")
         with-zero (normalized " A\x00Å ")
@@ -83,13 +50,6 @@
 
 ;; The Odin releases used in the matrix have different Unicode tables.
 ;; Compare the two stages with the same toolchain, including byte growth.
-(defmacro uppercase-label [T f key]
-  (let [v (build-call s.upper key)]
-    `(defn ~f [] -> string ~v)))
-
-(derive uppercase-label Event capitals "ßɑı")
-(derive normalized-label Event small-letters "  ȺȾ  ")
-
 (t.deftest case-conversion-follows-the-selected-odin
   (let [upper (s.upper "ßɑı")
         lower (normalized "  ȺȾ  ")]

@@ -341,6 +341,12 @@ Helpers can use up to four immutable scalar parameters and one scalar
 result. The supported expression subset includes `let`, `if`, scalar
 `case` with a default, checked arithmetic, comparisons, boolean operations,
 selected string operations and calls to other eligible procedures.
+For strings, `count` and `slice` use byte offsets. For example,
+`(comptime (s.count "Ås"))` evaluates to `3` with
+`(import s "kvist:str")`. You can use `empty?` to guard the slice.
+The compiler resolves the actual core macros, including qualified
+imports. A local macro called `count` cannot stand in for that operation.
+
 Runtime locals, recursion, effects, loops and arbitrary Odin calls are
 outside this subset. An evaluated integer or intermediate result must
 fit a signed 32-bit target. See the [limits](../experiments/typed-macros/README.md#limits).
@@ -371,6 +377,28 @@ whose name is a direct unquote of a `Symbol` parameter in the final
 template. The template may be inside `let` or `do`. A macro that only
 inspects a symbol declares nothing. Computed names and conditional
 templates are outside this discovery rule.
+
+A generator with this direct `defn` template can also use a struct or
+enum that another macro creates in the same file. The two calls can
+appear in either order.
+
+```clojure
+(defmacro layout [T: Symbol]
+  `(defstruct ~T [id: int title: string]))
+
+(defmacro width [f: Symbol T: Type]
+  (let [n (count (type.fields T))]
+    `(defn ~f [] -> int ~n)))
+
+(width columns Row)
+(layout Row)
+```
+
+Here `(columns)` returns `2`. The compiler waits for ordinary expansion
+before running a generator whose type is missing. It preserves the
+function's position and reports errors at the original call. The extra
+lookup is local to the file. It does not export `Row` to other packages
+or run either macro during editor lookup.
 
 The same rule applies when you enter `(json.defencoder encode-user User)`
 at the REPL after importing the library. A layout change regenerates the

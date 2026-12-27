@@ -15,11 +15,13 @@ Compile_Time_Scope :: struct {
     helpers: Build_Helpers,
     outer: ^Compile_Time_Scope,
     declarations: []CST_Top_Form,
+    generated_types: []CST_Top_Form,
+    generator_path: string,
     positions: map[string]u32,
     outer_typed: bool,
 }
 
-begin_compile_time_scope :: proc(scope: ^Compile_Time_Scope, forms: []CST_Top_Form) {
+begin_compile_time_scope :: proc(scope: ^Compile_Time_Scope, forms: []CST_Top_Form, macros: []User_Macro) {
     when EXPERIMENTAL_TYPED_MACROS {
         scope.outer = active_compile_scope
         scope.declarations = forms
@@ -27,16 +29,15 @@ begin_compile_time_scope :: proc(scope: ^Compile_Time_Scope, forms: []CST_Top_Fo
         active_typed_macro = false
         active_compile_scope = scope
         active_compile_helpers = &scope.helpers
-        scope.helpers.core_count, scope.helpers.core_slice = true, true
+        // Match macro lookup order, including a later local override.
+        for m in macros {
+            record_core_string_op(&scope.helpers, m)
+        }
         for top in forms {
             switch decl_head_name(top.form) {
             case "defmacro", "defmacro-":
-                if name, ok := decl_symbol_name(top.form); ok {
-                    switch name {
-                    case "case": scope.helpers.case_shadowed = true
-                    case "count": scope.helpers.core_count = false
-                    case "slice": scope.helpers.core_slice = false
-                    }
+                if name, ok := decl_symbol_name(top.form); ok && name == "case" {
+                    scope.helpers.case_shadowed = true
                 }
             case "defn", "defn-":
                 if name, ok := decl_symbol_name(top.form); ok {

@@ -1,0 +1,28 @@
+(package main)
+(import helper "../../helper")
+
+(defstruct Row [id: int, name: string, active?: bool])
+
+(defn batches [total: int, width: int] -> int
+  (if (or (<= total 0) (<= width 0))
+    0
+    (+ 1 (/ (- total 1) width))))
+
+(defmacro batch-count [f: Symbol T: Type width: int]
+  (let [count-at-build (batches (count (type.fields T)) width)]
+    `(defn ~f [] -> int ~count-at-build)))
+
+(batch-count pairs Row 2)
+(batch-count disabled Row 0)
+(def a (comptime (helper.score -13)))
+(def b (comptime (helper.score -1)))
+(def c (comptime (helper.score 0)))
+(def d (comptime (helper.score 1)))
+(def e (comptime (helper.score 14)))
+(def f (comptime (helper.score 42)))
+
+(defn main []
+  (println a b c d e f)
+  (println (helper.score -13) (helper.score -1) (helper.score 0)
+           (helper.score 1) (helper.score 14) (helper.score 42))
+  (println (pairs) (disabled) (batches 3 2) (batches 3 0)))

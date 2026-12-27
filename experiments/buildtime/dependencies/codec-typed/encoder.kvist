@@ -1,0 +1,9 @@
+(package codec)
+
+(defmacro- entry [field]
+  (let [key (name (first field))]
+    (forms (keyword (wire-key key)) (symbol (str "row." key)))))
+
+(defmacro encoder [f: Symbol T: Type]
+  (let [entries (map entry (type.fields T))]
+    `(defn ~f [row: ~T] -> Data {~@entries})))

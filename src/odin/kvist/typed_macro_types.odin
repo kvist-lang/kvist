@@ -43,7 +43,29 @@ typed_macro_position :: proc(name: string) -> u32 {
             }
         }
     }
-    return scope.positions[name]
+    if id := scope.positions[name]; id != 0 { return id }
+    // Only a pending generator can see additional declarations. They
+    // introduce no package exports and never replace a source binding.
+    for top, i in scope.generated_types {
+        if top.source_path != scope.generator_path { continue }
+        switch decl_head_name(top.form) {
+        case "defstruct", "defstruct-", "defenum", "defenum-", "defunion", "defunion-":
+            if declared, ok := decl_symbol_name(top.form); ok && declared == name {
+                return u32(len(scope.declarations)+i+1)
+            }
+        }
+    }
+    return 0
+}
+
+typed_macro_declaration :: proc(id: u32) -> (CST_Top_Form, bool) {
+    scope := active_compile_scope
+    if scope == nil || id == 0 || id == max(u32) { return {}, false }
+    i := int(id-1)
+    if i < len(scope.declarations) { return scope.declarations[i], true }
+    i -= len(scope.declarations)
+    if i >= len(scope.generated_types) { return {}, false }
+    return scope.generated_types[i], true
 }
 
 typed_macro_resolve_type :: proc(ref: CST_Form) -> (u32, bool) {
@@ -61,7 +83,9 @@ typed_macro_resolve_type :: proc(ref: CST_Form) -> (u32, bool) {
         if imported && current.source_text == "" { return 0, false }
         id := typed_macro_position(current.text)
         if id == 0 { return 0, false }
-        decl := active_compile_scope.declarations[id-1].form
+        top, found := typed_macro_declaration(id)
+        if !found { return 0, false }
+        decl := top.form
         if unresolved_package_name(decl, current) { return 0, false }
         switch decl_head_name(decl) {
         case "defstruct", "defstruct-", "defenum", "defenum-", "defunion", "defunion-":
@@ -81,10 +105,54 @@ typed_macro_resolve_type :: proc(ref: CST_Form) -> (u32, bool) {
 }
 
 typed_macro_origin :: proc(form: CST_Form) -> (CST_Top_Form, bool) {
-    if form.typed_declaration == 0 || form.typed_declaration == max(u32) { return {}, false }
-    if active_compile_scope == nil { return {}, false }
-    declarations := active_compile_scope.declarations
-    i := int(form.typed_declaration - 1)
-    if i < 0 || i >= len(declarations) { return {}, false }
-    return declarations[i], true
+    return typed_macro_declaration(form.typed_declaration)
+}
+
+// Delay only a discoverable top-level defn whose Type argument is missing.
+// Never evaluate a macro or its scalar arguments speculatively.
+pending_type_generator :: proc(form: CST_Form, macros: []User_Macro) -> bool {
+    if len(form.items) < 2 { return false }
+    decl, ok := find_call_macro(macros, form.items[0])
+    if !ok || len(form.items)-1 < len(decl.params.kinds) { return false }
+    for kind, i in decl.params.kinds {
+        if kind != .Type { continue }
+        arg := form.items[i+1]
+        if arg.kind != .Symbol { continue }
+        if _, visible := typed_macro_resolve_type(arg); !visible { return true }
+    }
+    return false
+}
+
+Pending_Type_Generator :: struct {
+    position, macro_count: int,
+}
+
+// Finish each import prefix before publishing it. Keep output order,
+// lexical macro visibility and the original (unexpanded) scalar helpers.
+finish_type_generators :: proc(
+    pending: []Pending_Type_Generator, expanded: []CST_Top_Form,
+    macros: []User_Macro, generated: ^Generated_Collections,
+) -> (Compile_Error, bool) {
+    if len(pending) == 0 { return {}, true }
+    scope := active_compile_scope
+    scope.generated_types = expanded
+    defer {
+        scope.generated_types = nil
+        scope.generator_path = ""
+    }
+    for request in pending {
+        top := &expanded[request.position]
+        scope.generator_path = top.source_path
+        visible := macros[:request.macro_count]
+        result, issue, ok := macroexpand_cst_form_with_macros(top.form, visible)
+        when CORE_COLLECTIONS {
+            if ok { issue, ok = resolve_generated_collections(generated, top.source_path, &result, visible) }
+        }
+        if !ok {
+            issue.source_path, issue.source_file = top.source_path, top.source_file
+            return issue, false
+        }
+        top.form = result
+    }
+    return {}, true
 }
