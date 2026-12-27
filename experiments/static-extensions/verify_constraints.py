@@ -53,10 +53,30 @@ def test_constraints(compiler, work, app, run):
         ("x: X", "x: $X", "protocol variable $X must be introduced once"),
     ]:
         reject(algorithms, library.replace(before, after, 1), message)
-    reject(algorithms, library + """
-(defn concrete [xs: []int, ys: []int] -> int 0)
-(def ambiguous (overload at-count concrete))
-""", "a protocol overload requires one protocol receiver")
+    for member, args in [
+        ("indexed", "rows, prices"), ("batch", "batch, prices"), ("fixed", "rows, fixed"),
+    ]:
+        assert re.search(r"quotes__" + member + r"__kvist_mapping_\d+\(" + args + r"\)", code)
+    assert code.count("quotes__batch_fixed(batch, fixed)") == 2
+    assert re.search(r"return \w+\.quotes__batch_fixed\(rows, prices\)", code)
+    assert re.search(r"quotes__fixed__kvist_mapping_\d+ :: proc\(.*prices: \[1\]int", code)
+    assert "quotes__cost(" not in code and "quotes__reversed(" not in code
+
+    quotes = root / "quotes/quotes.kvist"
+    original = quotes.read_text()
+    try:
+        # Remove the intersection on a warm cache. Both member orders
+        # must diagnose the same call, even though each arm works alone.
+        for members in ("indexed fixed batch", "batch fixed indexed"):
+            quotes.write_text(original.replace("indexed fixed batch batch-fixed", members))
+            p = run(compiler, "frontend-check", main, failure="ambiguous protocol overload cost")
+            assert "among batch, fixed" in p.stderr and str(main) + ":" in p.stderr, p.stderr
+            line, marker = p.stderr.splitlines()[1:3]
+            assert marker.index("^") == line.index("(quotes.cost batch fixed)"), p.stderr
+    finally:
+        quotes.write_text(original)
+    check()
+    assert output.read_text() == code
 
     call = "pricing.cost rows amounts"
     for args in ("(adapter.Feed 1) amounts", "rows (adapter.Feed 1)"):
@@ -77,4 +97,4 @@ def test_constraints(compiler, work, app, run):
     finally:
         adapter.write_text(registration)
     check()
-    print("Independent protocol receivers, static binary callbacks and managed results passed.")
+    print("Independent protocol receivers, overload intersections, static callbacks and managed results passed.")
