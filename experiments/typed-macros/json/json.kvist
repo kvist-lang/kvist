@@ -1,0 +1,21 @@
+(package json)
+
+(defn- wire-key [s: string] -> string
+  (if (= s "user-id") "id" s))
+
+(defmacro- entry [field]
+  (let [key (name (first field))]
+    (forms (keyword (wire-key key)) (symbol (str "row." key)))))
+
+(defmacro defencoder [f: Symbol T: Type]
+  (let [entries (map entry (type.fields T))]
+    `(defn ~f [row: ~T] -> Data {~@entries})))
+
+(defmacro- branch [variant]
+  (let [label (name variant)]
+    (forms (symbol (str "." label)) label)))
+
+(defmacro deflabel [T: Type f: Symbol]
+  (let [branches (map branch (type.variants T))]
+    `(defn ~f [value: ~T] -> string
+       (case value ~@branches "unknown"))))

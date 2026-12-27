@@ -1,0 +1,10 @@
+(package model)
+(import json "../json")
+(defstruct User [user-id: int name: string])
+(defenum Mode [Read Write])
+
+(json.defencoder encode-user User)
+(json.deflabel Mode label)
+
+(defn read-label [] -> string
+  (label (Mode 0)))

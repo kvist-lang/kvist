@@ -1,0 +1,28 @@
+(package tests)
+(import t "kvist:test")
+(import json "../json")
+(import m "../model")
+(import str "kvist:str")
+(import data "kvist:data")
+
+(defn normalize [s: string] -> string (str.lower (str.trim s)))
+(defmacro tag [s: string] (normalize s))
+(def default-tag (comptime (normalize "  ÅPEN  ")))
+(defmacro double-value [x: int] (* x 2))
+(defmacro choose [flag: bool x: Form y: Form] (if flag x y))
+
+(t.deftest scalars
+  (let [actual (normalize "  ÅPEN  ")]
+    (defer (delete actual))
+    (t.is (= actual default-tag))
+    (t.is (= default-tag (tag "  ÅPEN  ")))
+    (t.is (= 42 (double-value (+ 10 11))))
+    (t.is (= 42 (choose (= 3 (+ 1 2)) (double-value 21) (no-such-function))))))
+
+(t.deftest generated-functions
+  (let [row (m.User 7 "Ada")
+        actual (m.encode-user row)
+        expected: Data {:id 7 :name "Ada"}]
+    (t.is (data.equal? actual expected))
+    (t.is (= "Write" (m.label (m.Mode 1))))
+    (t.is (= "Read" (m.read-label)))))

@@ -1,0 +1,23 @@
+(package main)
+(import t "kvist:test")
+
+(defmacro setting [f: Symbol s: string]
+  (let [v (sync-valid-setting? s)]
+    `(defn ~f [] -> bool ~v)))
+
+(setting allowed? "topic/Ås")
+(setting blank? " \t　")
+(setting newline? "one\ntwo")
+(setting carriage-return? "one\rtwo")
+
+(t.deftest accepted
+  (t.is (allowed?))
+  (t.is (= (allowed?) (sync-valid-setting? "topic/Ås"))))
+
+(t.deftest rejected
+  (t.is (not (blank?)))
+  (t.is (not (newline?)))
+  (t.is (not (carriage-return?)))
+  (t.is (= (blank?) (sync-valid-setting? " \t　")))
+  (t.is (= (newline?) (sync-valid-setting? "one\ntwo")))
+  (t.is (= (carriage-return?) (sync-valid-setting? "one\rtwo"))))

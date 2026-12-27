@@ -544,6 +544,7 @@ validate_package_conflicts :: proc(files: []Package_File) -> (Compile_Error, boo
 }
 
 Loaded_Source_Package :: struct {
+    generators: map[string]int,
     protocols: [dynamic]string,
     dir: string,
     prefix: string,
@@ -554,6 +555,8 @@ Loaded_Source_Package :: struct {
 
 loaded_source_package_slice_delete :: proc(packages: ^[dynamic]Loaded_Source_Package) {
     for idx in 0 ..< len(packages^) {
+        for name in packages^[idx].generators { delete(name) }
+        delete(packages^[idx].generators)
         delete_string_slice(&packages^[idx].protocols)
         delete(packages^[idx].dir)
         delete(packages^[idx].prefix)
@@ -747,6 +750,12 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
         }
     }
 
+    generators: map[string]int
+    when EXPERIMENTAL_TYPED_MACROS {
+        generators = typed_macro_destinations(all_forms[:])
+        record_generated_defns(all_forms[:], generators, loaded_packages[:], aliases[:], package_name, &locals, &result.exports)
+    }
+    defer delete(generators)
     when CORE_COLLECTIONS {
         if err, ok := append_core_collections(dir, all_forms[:], locals[:], &aliases, loaded_packages, visiting, import_keys, core_exports_cache, &result); !ok {
             return result, err, false
@@ -801,7 +810,14 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
             }
         }
     }
+    public_generators: map[string]int
+    for name, slot in generators {
+        if contains_text(result.exports[:], name) {
+            public_generators[fmt.aprintf("%s__%s", canonical_prefix, name)] = slot
+        }
+    }
     append(loaded_packages, Loaded_Source_Package{
+        generators = public_generators,
         protocols = protocols,
         dir = strings.clone(dir),
         prefix = strings.clone(canonical_prefix),

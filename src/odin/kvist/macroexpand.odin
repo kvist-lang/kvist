@@ -552,7 +552,7 @@ write_macro_form_expanded :: proc(builder: ^strings.Builder, form: CST_Form, mac
         }
         strings.write_byte(builder, '}')
     case .Symbol, .Keyword, .String, .Regex, .Number, .Bool, .Nil:
-        strings.write_string(builder, form.text)
+        write_macro_form(builder, form, source_names = EXPERIMENTAL_TYPED_MACROS)
     }
     return Compile_Error{}, true
 }

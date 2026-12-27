@@ -404,7 +404,10 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
-        if allow_bare_import && local_shadows_refer(scope, aliases, form.text) {
+        // A call in a compile-time argument must never reach a global helper
+        // through a runtime parameter or let binding of the same name.
+        if allow_bare_import && (local_shadows_refer(scope, aliases, form.text) ||
+           (EXPERIMENTAL_TYPED_MACROS && scope_contains_name(scope, form.text))) {
             rewritten.local_call = true
             return rewritten, {}, true
         }
@@ -1326,7 +1329,7 @@ rewrite_package_top_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, pri
     }
     // Both resolution passes must respect lexical bindings, including
     // when the post-expansion pass has only qualified package aliases.
-    scoped := prefix != "" || len(aliases) > 0
+    scoped := prefix != "" || len(aliases) > 0 || EXPERIMENTAL_TYPED_MACROS
     if scoped &&
        top.form.kind == .List &&
        len(top.form.items) >= 2 &&
