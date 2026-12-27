@@ -1020,7 +1020,7 @@ parse_defstruct_fields :: proc(form: CST_Form, syntax: ^[dynamic]CST_Form = nil)
         if !ok_type {
             return fields, err_type, false
         }
-        when EXPERIMENTAL_DERIVATION {
+        when EXPERIMENTAL_DERIVATION || EXPERIMENTAL_TYPED_MACROS {
             if syntax != nil {
                 append(syntax, declaration_field_form(key, source_name, form.items[type_start:next_i]))
             }

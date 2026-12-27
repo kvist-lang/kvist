@@ -47,23 +47,41 @@ macro_declaration_members :: proc(
 ) -> (Macro_Value, Compile_Error, bool) {
     target := active_derivation
     op := form.items[0].text
-    if target == nil || len(form.items) != 2 {
-        return {}, {message = fmt.tprintf("%s expects the type passed to derive", op), span = macro_generated_span(form.span)}, false
+    typed := EXPERIMENTAL_TYPED_MACROS && active_typed_macro
+    if len(form.items) != 2 || (target == nil && !typed) {
+        expected := "a Type parameter" if typed else "the type passed to derive"
+        return {}, {message = fmt.tprintf("%s expects %s", op, expected), span = macro_generated_span(form.span)}, false
     }
     arg, failure, ok := macro_eval_expr(form.items[1], macros, bindings)
     if !ok { return {}, failure, false }
     defer macro_value_delete_backing(&arg)
+    if typed && arg.kind == .Form && arg.form.member_origin == .None && arg.form.typed_declaration != 0 {
+        declaration, _ := typed_macro_origin(arg.form)
+        return macro_inspect_members(op, arg.form, declaration)
+    }
+    if target == nil {
+        return {}, {message = fmt.tprintf("%s expects a Type parameter", op), span = macro_generated_span(form.span)}, false
+    }
     if arg.kind != .Form || !is_symbol(arg.form, target.receiver.text) {
         return {}, {message = fmt.tprintf("%s can only inspect the requested type", op), span = target.receiver.span}, false
     }
-    decl := target.declaration.form
+    return macro_inspect_members(op, target.receiver, target.declaration)
+}
+
+// Both legacy derivation and typed macros use the existing declaration parsers.
+macro_inspect_members :: proc(
+    op: string, receiver: CST_Form, declaration: CST_Top_Form,
+) -> (Macro_Value, Compile_Error, bool) {
+    decl := declaration.form
     i := 2
     if len(decl.items) > i && decl.items[i].kind == .String { i += 1 }
     head := decl_head_name(decl)
-    fields := op == "struct-fields"
-    if i >= len(decl.items) || fields != (head == "defstruct" || head == "defstruct-") {
+    fields := op == "struct-fields" || op == "type.fields"
+    valid_kind := (head == "defstruct" || head == "defstruct-") if fields else
+                  (head == "defenum" || head == "defenum-")
+    if i >= len(decl.items) || !valid_kind {
         expected := "defstruct" if fields else "defenum"
-        return {}, {message = fmt.tprintf("%s expects a %s declaration", op, expected), span = target.receiver.span}, false
+        return {}, {message = fmt.tprintf("%s expects a %s declaration", op, expected), span = receiver.span}, false
     }
     members := decl.items[i]
     result := Macro_Value{kind = .Forms, owns_forms = true, owns_form_contents = true}
@@ -72,14 +90,16 @@ macro_declaration_members :: proc(
         defer delete(parsed)
         if !valid {
             macro_value_delete_backing(&result)
-            err.note = compile_note("invalid field declaration", target.declaration, err.span)
+            err.note = compile_note("invalid field declaration", declaration, err.span)
+            err.span = macro_generated_span(receiver.span)
             return {}, err, false
         }
     } else {
         parsed, err, valid := parse_enum_variants(members)
         defer delete(parsed)
         if !valid {
-            err.note = compile_note("invalid enum declaration", target.declaration, err.span)
+            err.note = compile_note("invalid enum declaration", declaration, err.span)
+            err.span = macro_generated_span(receiver.span)
             return {}, err, false
         }
         stride := 2 if members.kind == .Brace else 1
@@ -87,6 +107,12 @@ macro_declaration_members :: proc(
             symbol := runtime_macro_symbol(variant.source_name, members.items[j*stride].span)
             symbol.member_origin = .Variant
             append(&result.forms, symbol)
+        }
+    }
+    if receiver.typed_declaration != 0 {
+        for &member in result.forms {
+            member.typed_declaration = receiver.typed_declaration
+            for &item in member.items { item.typed_declaration = receiver.typed_declaration }
         }
     }
     return result, {}, true
