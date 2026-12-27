@@ -1,0 +1,32 @@
+(package tests)
+(import os "core:os")
+(import t "kvist:test")
+
+(defn bytes-read [path: string] -> [size: int problem: os.Error]
+  (let [data (try (os.read_entire_file path context.allocator))]
+    (set! size (count data))
+    (return)))
+
+(t.deftest file-read
+  (let [[size err] (bytes-read "main.kvist")]
+    (t.is (= err nil))
+    (t.is (> size 0)))
+  (let [[size err] (bytes-read "")]
+    (t.is (!= err nil))
+    (t.is (= size 0))))
+
+(defn stream-length [path: string] -> [length: int problem: os.Error]
+  (let [file (try (os.open path))
+        content (try (os.read_entire_file file context.allocator))]
+    (set! length (count content))
+    (return)))
+
+(t.deftest open-file-before-reading
+  (let [[expected err] (bytes-read "main.kvist")
+        [actual read-error] (stream-length "main.kvist")]
+    (t.is (= err nil))
+    (t.is (= read-error nil))
+    (t.is (= actual expected)))
+  (let [[length err] (stream-length "")]
+    (t.is (!= err nil))
+    (t.is (= length 0))))

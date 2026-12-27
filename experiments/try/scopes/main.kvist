@@ -1,0 +1,129 @@
+(package tests)
+(import t "kvist:test")
+(import reader "reader")
+
+(defn checked [] -> [x: int success?: bool]
+  (return 3 false))
+
+(defn shadowed [flag: bool] -> [n: int ok: bool]
+  (set! ok true)
+  (when flag
+    (let [ok true
+          a (try (checked))]
+      (return a ok)))
+  (return 7 true))
+
+(t.deftest shadowed-status
+  (let [[n ok] (shadowed true)]
+    (t.is (not ok))
+    (t.is (= n 0))))
+
+(defn same-name [flag: bool] -> [answer: int good: bool]
+  (set! answer 11)
+  (set! good true)
+  (let [good (try (checked))] (return good true)))
+
+(t.deftest local-name-is-independent-of-status
+  (let [[n ok] (same-name true)]
+    (t.is (not ok))
+    (t.is (= n 11))))
+
+(defn read-number [pass?: bool] -> [value: int ok: bool]
+  (return 6 pass?))
+
+(defn nested [pass?: bool] -> [answer: int ok: bool]
+  (set! answer 9)
+  (return (+ 1 (let [v (try (read-number pass?))]
+                  (+ v 3))) true))
+
+(t.deftest nested-let-targets-source-procedure
+  (let [[answer ok] (nested false)
+        [other valid] (nested true)]
+    (t.is (= answer 9))
+    (t.is (not ok))
+    (t.is (= other 10))
+    (t.is valid)))
+
+(defn with-callback [pass?: bool] -> [answer: int ok: bool]
+  (let [callback (fn [valid?: bool] -> [value: int status: bool]
+                   (let [x (try (read-number valid?))] (return x true)))
+        [value success] (callback pass?)]
+    (return (if success value 42) true)))
+
+(t.deftest callback-targets-its-own-return
+  (let [[answer ok] (with-callback false)
+        [other valid] (with-callback true)]
+    (t.is ok)
+    (t.is (= answer 42))
+    (t.is valid)
+    (t.is (= other 6))))
+
+(defenum Read-Error [None Missing])
+
+(defn require-number [n: int] -> Read-Error
+  (if (< n 1) .Missing .None))
+
+(defn ensure-number [n: int] -> Read-Error
+  (try (require-number n))
+  .None)
+
+(t.deftest single-error-result
+  (t.is (= (ensure-number 0) .Missing))
+  (t.is (= (ensure-number 1) .None)))
+
+(defn more [i: int stop: int] -> [next?: bool valid?: bool]
+  (return (< i 4) (!= i stop)))
+
+(defn scan [stop: int] -> [n: int ok: bool]
+  (while (try (more n stop))
+    (inc! n))
+  (return n true))
+
+(t.deftest while-test-runs-on-every-iteration
+  (let [[n ok] (scan 2)
+        [total done] (scan 9)]
+    (t.is (= n 2))
+    (t.is (not ok))
+    (t.is (= total 4))
+    (t.is done)))
+
+(defn from-package [id: int] -> [result: int error: reader.Input-Error]
+  (set! result 7)
+  (let [n (try (reader.twice id))]
+    (return (+ 1 n) nil)))
+
+(t.deftest imported-error-type-and-nested-guards
+  (let [[n err] (from-package 0)
+        [other ok] (from-package 4)]
+    (t.is (= err .Missing))
+    (t.is (= n 7))
+    (t.is (= ok nil))
+    (t.is (= other 9))))
+
+(defunion Lookup-Error [id: int label: string])
+
+(defn find-row [id: int] -> [n: int failure: Lookup-Error]
+  (if (= id 0) (return 0 (Lookup-Error :id 42)))
+  (return id nil))
+
+(defn lookup [id: int] -> [n: int failure: Lookup-Error]
+  (let [row (try (find-row id))] (return (+ row 1) nil)))
+
+(t.deftest union-status
+  (let [[n e] (lookup 0) [other good] (lookup 1)]
+    (t.is (= n 0))
+    (t.is (!= e nil))
+    (t.is (= other 2))
+    (t.is (= good nil))))
+
+(defn enabled [b: bool] -> [v: int p: bool] (return 10 b))
+
+(defn select-branch [b: bool] -> [n: int ok: bool]
+  (case b
+    true (return (try (enabled b)) true)
+    (return 11 true)))
+
+(t.deftest case-arms
+  (let [[n ok] (select-branch false)]
+    (t.is ok)
+    (t.is (= n 11))))

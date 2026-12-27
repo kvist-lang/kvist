@@ -1013,7 +1013,7 @@ let_binding_or_modifier :: proc(items: []CST_Form, idx: int) -> (string, bool) {
     }
 }
 
-parse_let_bindings :: proc(form: CST_Form) -> (bindings: [dynamic]Binding, err: Compile_Error, ok: bool) {
+parse_let_bindings :: proc(form: CST_Form, ends: ^[dynamic]int = nil) -> (bindings: [dynamic]Binding, err: Compile_Error, ok: bool) {
     if form.kind != .Vector {
         return bindings, Compile_Error{message = "let expects a binding vector", span = form.span}, false
     }
@@ -1233,6 +1233,7 @@ parse_let_bindings :: proc(form: CST_Form) -> (bindings: [dynamic]Binding, err: 
         case:
             return bindings, Compile_Error{message = "unsupported binding target", span = target.span}, false
         }
+        if ends != nil { append(ends, i) }
     }
     return bindings, {}, true
 }

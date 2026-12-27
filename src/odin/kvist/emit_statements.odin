@@ -825,6 +825,9 @@ emit_stmt :: proc(
             ownership_per_exit_mark,
         )
         for binding, binding_index in bindings {
+            if binding.value.try_operand {
+                if err, ok := validate_try_cleanup(e, binding.value); !ok { return err, false }
+            }
             if binding.is_destructure &&
                (binding.deferred_delete || binding.defer_with_cleanup) &&
                (binding_is_native_sequence_destructure(e, binding) ||

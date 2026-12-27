@@ -1824,6 +1824,77 @@ It is only supported on `[value err]` bindings with `:or-return` in a
 tail-position `let`, so the generated `defer` runs when the function exits. Use
 `:defer` for unconditional scope cleanup.
 
+### Propagating failure with `try`
+
+Use `(try call)` when the caller should receive the same failure.
+The call runs once. On success, `try` yields the values before the last
+result. On failure, the enclosing function returns immediately.
+
+```clojure
+(import os "core:os")
+
+(defn file-size [path: string] -> [size: int err: os.Error]
+  (let [file (try (os.open path))
+        bytes (try (os.read_entire_file file context.allocator))]
+    (return (count bytes) nil)))
+```
+
+If opening fails, the read never runs. If the read fails, Kvist releases
+any owned partial buffer and closes the open file. The caller receives
+the original error and the current value of `size`, which is still zero.
+
+| Call results | Successful use | Failure |
+|---|---|---|
+| `T, bool` | `(let [n (try (parse-count text))] …)` | Return `false` |
+| `T, Error` | `(count (try (read-rows path)))` | Return the error |
+| `T, U, bool` or `T, U, Error` | `(let [[x y] (try (point id))] …)` | Propagate the final status |
+| Only an error | `(try (save-user user))` as a statement | Return the error |
+
+With named results, failure sets only the final status and performs a
+bare `(return)`. Other results keep their current values. A single status
+result can also receive the failure directly. An explicit `fn` has its
+own return boundary, even inside another function.
+
+```clojure
+(defenum Import-Error [None Invalid])
+
+(defn check-id [id: int] -> Import-Error
+  (if (> id 0) .None .Invalid))
+
+(defn import-ids [ids: []int] -> [imported: int err: Import-Error]
+  (for [id ids]
+    (try (check-id id))
+    (inc! imported))
+  (return imported nil))
+```
+
+`(import-ids [7 9 -1 3])` returns `2` and `.Invalid`. The increment
+after the failing check never runs. Try the
+[complete example](../examples/language/try.kvist).
+
+Kvist must know the call signature. A final boolean means success when
+true and requires at least one preceding value. A single boolean is a
+predicate. Error results succeed when equal to `nil`. The compiler
+recognizes `os.Error`, `regex.Error`, the existing `rawptr` error convention,
+and Kvist unions or enums named `Error` or ending in `-Error` (Odin
+`_Error`). An enum must have a zero member named `None`, `OK`, `Ok`,
+`Success` or `No-Error`. The enclosing status type must match. Use an
+explicit branch to translate a failure into another error type.
+
+Earlier arguments run before a checked argument. Later arguments and
+bindings run only on success. `if`, `and` and `or` preserve branch selection
+and short-circuiting. A `let`, `do` or conditional that needs an intermediate
+result for propagation currently requires a known scalar type. Bind a
+checked value before building a collection literal or entering a more
+complex expression.
+
+Use `try` where a call already reports failure. A simple local check can
+stay in an `if`. Use `if-ok` for local recovery and `:or-return` when a partial value
+should reach the caller along with the status. With `try`, discarded
+owned results need a known cleanup rule. If ownership is ambiguous, bind
+the full result and handle the status explicitly. See
+[cleanup on a try exit](ownership.md#cleanup-on-a-try-exit).
+
 ### Guarded Multi-Return Bindings
 
 Result bindings may use `:or-return`, `:or-break`, or `:or-continue` guards:

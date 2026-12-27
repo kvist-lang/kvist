@@ -152,6 +152,13 @@ up, usually with `:defer` or `defer`:
 
 The test package does not hide ownership or allocator rules.
 
+For a function using `try`, exercise failure before the first acquisition,
+after a successful acquisition, and after the last one. Check the status,
+preserved progress and skipped effects. Run with `--track-memory` and
+`--ownership-audit` to catch discarded partial results. The
+[import example](../experiments/try/imports/main.kvist) fails on save 43
+and verifies exactly 42 completed saves.
+
 ## Property-Based Tests
 
 The property-based suite is a separate Odin runner under `tests/pbt`. It uses

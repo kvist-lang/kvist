@@ -22,6 +22,7 @@ Result_Path_Proof :: struct {
     allow_copies: bool,
     optional: ^Optional_Text_Paths,
     buffer: ^Mapcat_Buffer_Paths,
+    try_storage: ^Try_Storage_Paths,
 }
 
 Result_Path_Frame :: struct {
@@ -64,6 +65,9 @@ result_path_returns :: proc(frame: Result_Path_Frame, form: CST_Form, tail: bool
     case "quote", "quasiquote", "fn":
         return !tail
     case "return":
+        if frame.proof.try_storage != nil && form.try_operand && len(form.items) == 1 {
+            return try_array_result_untouched(decl, slot)
+        }
         if len(form.items) == count+1 {
             for value in form.items[1:] {
                 if result_form_contains_return(value) { return false }
@@ -201,6 +205,9 @@ optional_text_value :: proc(frame: Result_Path_Frame, form: CST_Form) -> bool {
 
 result_path_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, index := 0, count := 1) -> bool {
     if frame.depth > 64 { return false }
+    if frame.proof.try_storage != nil {
+        return try_storage_value(frame, form, ty, index, count)
+    }
     if frame.proof.buffer != nil {
         return count == 1 && mapcat_buffer_value(frame, form, ty)
     }
@@ -259,6 +266,14 @@ result_path_stable :: proc(frame: Result_Path_Frame, name, ty: string, forms: []
         if len(form.items) == 0 { continue }
         head, _ := form_head_symbol_text(form)
         if head == "quote" || head == "quasiquote" { continue }
+        // A native append may reallocate the buffer, but the same local
+        // still owns it. Check the arguments for other address escapes.
+        if frame.proof.try_storage != nil && head == "append" &&
+           !form.items[0].local_call && len(form.items) >= 3 &&
+           form.items[1].kind == .Symbol && strings.has_prefix(form.items[1].text, "&") {
+            if !result_path_stable(frame, name, ty, form.items[2:]) { return false }
+            continue
+        }
         if (head == "set!" || head == "mut!" || head == "addr" || head == "mut" || head == "delete") && len(form.items) >= 2 {
             if frame.proof.buffer != nil && head == "set!" && len(form.items) == 3 &&
                result_symbol_maps_to_name(form.items[2], name) { return false }

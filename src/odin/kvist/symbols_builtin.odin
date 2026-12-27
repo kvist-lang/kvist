@@ -92,6 +92,7 @@ LANGUAGE_SOURCE_ENTRIES :: []Language_Source_Entry{
     {name = "dec!", kind = "kvist form", relative = "src/odin/kvist/emit.odin", snippet = "case \"inc!\", \"dec!\", \"toggle!\", \"negate!\":", signature = "(dec! place)", doc = "Decrement a mutable numeric place by one."},
     {name = "toggle!", kind = "kvist form", relative = "src/odin/kvist/emit.odin", snippet = "case \"inc!\", \"dec!\", \"toggle!\", \"negate!\":", signature = "(toggle! place)", doc = "Negate a mutable boolean place in place."},
     {name = "negate!", kind = "kvist form", relative = "src/odin/kvist/emit.odin", snippet = "case \"inc!\", \"dec!\", \"toggle!\", \"negate!\":", signature = "(negate! place)", doc = "Negate a mutable numeric place in place."},
+    {name = "try", kind = "kvist form", relative = "src/odin/kvist/try_lowering.odin", snippet = "try_bind_call :: proc"},
     {name = "return", kind = "kvist form", relative = "src/odin/kvist/emit.odin", snippet = "case \"return\":"},
     {name = "discard", kind = "kvist form", relative = "src/odin/kvist/emit.odin", snippet = "(discard expr...)"},
     {name = "defer", kind = "kvist form", relative = "src/odin/kvist/emit.odin", snippet = "case \"defer\":"},

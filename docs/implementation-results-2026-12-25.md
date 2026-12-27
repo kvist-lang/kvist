@@ -2,6 +2,30 @@
 
 25 December 2026 · [Design review](design-review-2026-12-25.md) · [Implementation plan](implementation-plan.md)
 
+## Source-level failure propagation
+
+On 27 December 2026 the standard compiler gained
+[`try`](language.md#propagating-failure-with-try). The
+[lowering pass](../src/odin/kvist/try_lowering.odin) runs before ownership
+inference. It turns a call into a binding and an early exit in the original
+function. An anonymous function gets its own exit and cleanup plan.
+Guarded expression blocks use scalar temporaries to keep the exit visible
+to the caller's lifetime analysis.
+
+The [seven runtime suites](../experiments/try/README.md) cover 32 tests.
+Save 43 fails with a count of 42. The original error reaches the caller,
+the later saves never run and a failed load releases its partial array.
+The compiler also checks independent result slots and recognizes a
+zeroed output only if the body left it untouched. Ambiguous native buffer
+ownership requires explicit handling. Existing guard syntax can still
+forward the partial result.
+
+A [replay of the retry task](../benchmarks/agent_changes/README.md#retry-propagation-on-27-december-2026)
+used the original acceptance checks. With the same validator, `try`
+reduced the source from 136 to 111 tokens. The original inline
+implementation still uses only 85. This measures the source for one
+task and says nothing about total session cost or speed.
+
 ## What the map experiment established
 
 A [separate package](../examples/coverage/packages/overloadops/ops.kvist)

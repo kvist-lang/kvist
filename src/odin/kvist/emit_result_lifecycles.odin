@@ -605,6 +605,89 @@ infer_result_lifecycle_from_let_tail :: proc(
     )
 }
 
+// An ordinary destructure may have manual cleanup. A try binding also
+// discards partial results, so prove ownership for that slot on every path.
+// A successful sibling allocation says nothing about this result.
+Try_Storage_Paths :: struct {
+    root: ^Proc_Decl,
+    allocated, borrowed: bool,
+}
+
+try_storage_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, index, count: int) -> bool {
+    if count == 1 {
+        paths := frame.proof.try_storage
+        if form_is_owned_result_zero_value(form, .Container) { return true }
+        if ty == "string" && form.kind == .String {
+            paths.borrowed = true
+            return true
+        }
+        if form.kind == .Symbol {
+            name := map_name(form.text)
+            defer delete(name)
+            local, found := result_path_lookup(frame, name)
+            if !result_path_stable(frame, name, ty, frame.key.decl.body[:]) { return false }
+            if !found {
+                // A view into a direct input stays with its caller. Do not
+                // extend that proof to a helper borrowing from a temporary.
+                if paths.root != frame.key.decl || !(ty == "string" || type_text_is_slice(ty)) { return false }
+                for param in paths.root.params {
+                    if param.name == name && param.ty == ty {
+                        paths.borrowed = true
+                        return true
+                    }
+                }
+                return false
+            }
+            if local.cleanup { return false }
+            outer := frame
+            outer.depth += 1
+            outer.locals = frame.locals[:local.scope]
+            return result_path_value(outer, local.value, ty, local.index, local.count)
+        }
+        if decl_head_name(form) == "if" && len(form.items) == 4 {
+            next := frame
+            next.depth += 1
+            return result_path_value(next, form.items[2], ty) && result_path_value(next, form.items[3], ty)
+        }
+        if type_text_is_slice(ty) && decl_head_name(form) == "make" && len(form.items) == 3 {
+            made, _, parsed := parse_type_text(form.items[1])
+            defer delete(made)
+            if !parsed || made != ty { return false }
+            paths.allocated = true
+            return true
+        }
+        if type_text_is_dynamic_array(ty) && (form_is_owned_allocation_result(form) || form_is_owned_constructor_result(form)) {
+            paths.allocated = true
+            return true
+        }
+    }
+    callee, found := result_path_call(frame, form)
+    if !found || result_dependency_count(callee) != count ||
+       result_dependency_type(callee, index) != ty { return false }
+    if callee.returns.kind == .Named {
+        if callee.returns.named[index].ownership == .Borrowed { return false }
+    } else if callee.borrows_result || callee.returns.single_ownership == .Borrowed { return false }
+    return result_path_proc(frame.proof, {decl = callee, result_index = index}, frame.depth+1)
+}
+
+try_storage_slot :: proc(e: ^Emitter, decl: ^Proc_Decl, slot: int) -> Result_Lifecycle_Kind {
+    if decl == nil || decl.returns.kind != .Named || slot < 0 || slot >= len(decl.returns.named) { return .Unknown }
+    ret := decl.returns.named[slot]
+    if ret.ownership == .Borrowed { return .Borrowed }
+    if ret.ty != "string" {
+        if !(type_text_is_dynamic_array(ret.ty) || type_text_is_slice(ret.ty)) { return .Unknown }
+        elem, array := collection_element_type(ret.ty)
+        if !array || !type_text_is_plain_value(e, elem) { return .Unknown }
+    }
+    if ret.ownership == .Owned { return .Owned_Delete }
+    paths := Try_Storage_Paths{root = decl}
+    proof := Result_Path_Proof{e = e, seen = make(map[Result_Dependency_Key]bool), try_storage = &paths}
+    defer delete(proof.seen)
+    if !result_path_proc(&proof, {decl = decl, result_index = slot}) { return .Unknown }
+    if paths.borrowed && paths.allocated { return .Unknown }
+    return .Owned_Delete if paths.allocated else .Borrowed
+}
+
 infer_result_lifecycle :: proc(
     e: ^Emitter,
     form: CST_Form,
@@ -791,6 +874,19 @@ infer_result_lifecycle :: proc(
         proc_decl = concrete
     }
     result_type := proc_decl.returns.named[result_index].ty
+    if form.try_operand && result_index < result_count-1 &&
+       (type_text_is_dynamic_array(result_type) || type_text_is_slice(result_type)) {
+        kind := try_storage_slot(e, proc_decl, result_index)
+        if kind != .Unknown {
+            return Result_Lifecycle{
+                kind = kind,
+                result_type = strings.clone(result_type),
+                condition = .Always,
+                condition_index = -1,
+            }, true
+        }
+        if type_text_is_dynamic_array(result_type) { return {}, false }
+    }
     if type_text_has_data_lifecycle(e, result_type) {
         return Result_Lifecycle{
             kind = .Owned_Managed,
@@ -959,6 +1055,19 @@ form_contains_result_capture :: proc(form: CST_Form, name: string) -> bool {
     return false
 }
 
+// A for header binds names and reads a collection. Treating the header
+// itself as a vector literal incorrectly transfers the iterated owner.
+// Inspect the source and the whole body for real escapes.
+result_loop_operands :: proc(form: CST_Form) -> []CST_Form {
+    if decl_head_name(form) == "for" && len(form.items) >= 3 && form.items[1].kind == .Vector {
+        header := form.items[1].items
+        if len(header) == 2 || len(header) == 3 && header[1].kind == .Symbol {
+            if header[len(header)-1].kind == .Symbol { return form.items[2:] }
+        }
+    }
+    return form.items[:]
+}
+
 form_contains_result_storage :: proc(e: ^Emitter, form: CST_Form, name: string) -> bool {
     head, has_head := form_head_symbol_text(form)
     if has_head &&
@@ -1018,7 +1127,7 @@ form_contains_result_storage :: proc(e: ^Emitter, form: CST_Form, name: string) 
        form.kind != .Set {
         return false
     }
-    for item in form.items {
+    for item in result_loop_operands(form) {
         if form_contains_result_storage(e, item, name) {
             return true
         }
@@ -1157,7 +1266,7 @@ form_contains_potential_owned_transfer :: proc(
        form.kind != .Set {
         return false
     }
-    for item in form.items {
+    for item in result_loop_operands(form) {
         if form_contains_potential_owned_transfer(e, item, name) {
             return true
         }

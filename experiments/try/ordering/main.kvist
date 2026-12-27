@@ -1,0 +1,98 @@
+(package tests)
+(import t "kvist:test")
+
+;; The decimal digits record which calls ran and in which order.
+(defvar trace: int 0)
+
+(defn mark [digit: int] -> int
+  (set! trace (+ (* trace 10) digit))
+  digit)
+
+(defn checked [digit: int pass?: bool] -> [value: int ok: bool]
+  (return (mark digit) pass?))
+
+(defn add3 [a: int b: int c: int] -> int
+  (+ a b c))
+
+(defn arguments [pass?: bool] -> [answer: int valid?: bool]
+  (let [sum (add3 (mark 1) (try (checked 2 pass?)) (mark 3))
+        last (mark 4)]
+    (return (+ sum last) true)))
+
+(t.deftest argument-order-and-skipped-bindings
+  (set! trace 0)
+  (let [[answer ok] (arguments false)]
+    (t.is (not ok))
+    (t.is (= answer 0))
+    (t.is (= trace 12)))
+  (set! trace 0)
+  (let [[answer ok] (arguments true)]
+    (t.is ok)
+    (t.is (= answer 10))
+    (t.is (= trace 1234))))
+
+(defn gated [enabled?: bool pass?: bool] -> [active: bool valid?: bool]
+  (let [result (and enabled? (> (try (checked 1 pass?)) 0))]
+    (return result true)))
+
+(defn select [skip?: bool pass?: bool] -> [answer: int valid?: bool]
+  (let [result (if skip? (mark 1) (try (checked 2 pass?)))]
+    (return result true)))
+
+(t.deftest only-evaluate-selected-branches
+  (set! trace 0)
+  (let [[active ok] (gated false false)]
+    (t.is ok)
+    (t.is (not active))
+    (t.is (= trace 0)))
+  (let [[active ok] (gated true false)]
+    (t.is (not ok))
+    (t.is (not active))
+    (t.is (= trace 1)))
+  (let [[active ok] (gated true true)]
+    (t.is ok)
+    (t.is active)
+    (t.is (= trace 11)))
+  (set! trace 0)
+  (let [[answer ok] (select true false)]
+    (t.is ok)
+    (t.is (= answer 1))
+    (t.is (= trace 1)))
+  (let [[answer ok] (select false false)]
+    (t.is (not ok))
+    (t.is (= answer 0))
+    (t.is (= trace 12))))
+
+(defn pair [pass?: bool] -> [left: int right: int ok: bool]
+  (return (mark 2) 3 pass?))
+
+(defn combine [pass?: bool] -> [answer: int valid?: bool]
+  (set! answer 7)
+  (let [[a b] (try (pair pass?))]
+    (return (+ (* 10 a) b) true)))
+
+(t.deftest destructured-success-preserves-the-callers-named-slot-on-failure
+  (set! trace 0)
+  (let [[answer ok] (combine true)]
+    (t.is ok)
+    (t.is (= answer 23))
+    (t.is (= trace 2)))
+  (let [[answer ok] (combine false)]
+    (t.is (not ok))
+    (t.is (= answer 7))
+    (t.is (= trace 22))))
+
+(defn fallback [ready?: bool pass?: bool] -> [active: bool valid?: bool]
+  (let [result (or ready? (> (try (checked 1 pass?)) 0))]
+    (return result true)))
+
+(t.deftest or-skips-a-failing-call-when-already-true
+  (set! trace 0)
+  (let [[active ok] (fallback true false)]
+    (t.is ok)
+    (t.is active)
+    (t.is (= trace 0)))
+  (let [[active ok] (fallback false false)]
+    (t.is (not ok))
+    (t.is (not active))
+    (t.is (= trace 1))))

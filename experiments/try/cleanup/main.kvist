@@ -1,0 +1,92 @@
+(package tests)
+(import t "kvist:test")
+
+(defvar error-token: int 1)
+
+(defn failure [] -> rawptr
+  (transmute rawptr (addr error-token)))
+
+(defn read-buffer [fail?: bool] -> [data: [dynamic]int err: rawptr]
+  (return ([dynamic]int [7 8 9]) (if fail? (failure) nil)))
+
+(defn validate [fail?: bool] -> rawptr
+  (if fail? (failure) nil))
+
+;; Both partial results and earlier successful acquisitions must be cleaned
+;; up on every exit, including failure after the final value was acquired.
+(defn sum-first [stop: int] -> [sum: int problem: rawptr]
+  (let [first-buffer (try (read-buffer (= stop 1)))
+        second-buffer (try (read-buffer (= stop 2)))]
+    (try (validate (= stop 3)))
+    (return (+ first-buffer[0] second-buffer[0]) nil)))
+
+(t.deftest release-each-acquired-buffer-once
+  (for [stop ([]int [1 2 3])]
+    (let [[n problem] (sum-first stop)]
+      (t.is (= n 0))
+      (t.is (= problem (failure)))))
+  (let [[n problem] (sum-first 0)]
+    (t.is (= problem nil))
+    (t.is (= n 14))))
+
+(defn forward-buffer [fail?: bool] -> [data: [dynamic]int err: rawptr]
+  (let [[data err] (read-buffer fail?) :or-return]
+    (return data err)))
+
+(t.deftest or-return-still-forwards-a-partial-buffer
+  (let [[buffer problem] (forward-buffer true) :defer]
+    (t.is (= problem (failure)))
+    (t.is (= (count buffer) 3))
+    (t.is (= buffer[0] 7))))
+
+(defn checked-buffer [fail?: bool] -> [data: [dynamic]int err: rawptr]
+  (let [[data err] (read-buffer false) :or-return :errdefer]
+    (try (validate fail?))
+    (return data nil)))
+
+(t.deftest errdefer-observes-the-propagated-error
+  (let [[_ problem] (checked-buffer true)]
+    (t.is (= problem (failure))))
+  (let [[buffer problem] (checked-buffer false) :defer]
+    (t.is (= problem nil))
+    (t.is (= buffer[2] 9))))
+
+(defn accept-buffer [fail?: bool] -> [out: [dynamic]int problem: rawptr]
+  (let [contents (try (read-buffer fail?))]
+    (return contents nil)))
+
+(t.deftest transfer-success-and-discard-partial-on-failure
+  (let [[partial problem] (accept-buffer true) :defer]
+    (t.is (= problem (failure)))
+    (t.is (= (count partial) 0)))
+  (let [[contents problem] (accept-buffer false) :defer]
+    (t.is (= problem nil))
+    (t.is (= (count contents) 3))
+    (t.is (= contents[1] 8))))
+
+;; A previously assigned output belongs to the caller even when a later
+;; operation fails. Only the status slot changes on that edge.
+(defn collect-before-error [fail?: bool] -> [processed: [dynamic]int err: rawptr]
+  (set! processed ([dynamic]int [17 19]))
+  (try (validate fail?))
+  (return))
+
+(t.deftest caller-owns-the-assigned-result-on-failure
+  (let [[processed problem] (collect-before-error true) :defer]
+    (t.is (= problem (failure)))
+    (t.is (= (count processed) 2))
+    (t.is (= processed[1] 19))))
+
+(defn validated [stop: int] -> [out: [dynamic]int err: rawptr]
+  (let [buf (try (read-buffer (= stop 1)))]
+    (try (validate (= stop 2)))
+    (return buf nil)))
+
+(t.deftest transfer-only-after-all-checks-succeed
+  (for [stop ([]int [1 2])]
+    (let [[xs err] (validated stop) :defer]
+      (t.is (= err (failure)))
+      (t.is (= (count xs) 0))))
+  (let [[xs err] (validated 0) :defer]
+    (t.is (= err nil))
+    (t.is (= xs[2] 9))))

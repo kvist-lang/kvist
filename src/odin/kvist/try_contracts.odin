@@ -1,0 +1,163 @@
+package kvist
+
+import "core:fmt"
+import "core:strings"
+
+// The ordered types include the final status. Only the array is owned by
+// the caller. Type text belongs to the declaration or compilation arena.
+Try_Contract :: struct {
+    types: [dynamic]string,
+    boolean: bool,
+}
+
+try_error_type :: proc(e: ^Emitter, ty: string) -> bool {
+    name := resolved_zero_type_text(e, ty)
+    if name == "rawptr" { return true }
+    if imported_interop_call_matches(e, name, "core:os", "Error") ||
+       imported_interop_call_matches(e, name, "core:text/regex", "Error") { return true }
+
+    // Nil compares equal to a zero-valued enum member. Do not turn an
+    // arbitrary enum (or a struct with an Error suffix) into a status.
+    if name != "Error" && !strings.has_suffix(name, "_Error") { return false }
+    if _, known := find_union_decl(e, name); known { return true }
+    if decl, known := find_enum_decl(e, name); known {
+        for member, i in decl.variants {
+            if member.has_value {
+                if member.value.kind != .Number || member.value.text != "0" { continue }
+            } else if i != 0 { continue }
+            switch member.name {
+            case "None", "OK", "Ok", "Success", "No_Error": return true
+            }
+        }
+    }
+    return false
+}
+
+// A cleanup condition alone does not prove that a result is a status.
+// For example, strings.replace returns whether storage was allocated.
+try_foreign_results :: proc(e: ^Emitter, call: CST_Form) -> (types: [dynamic]string) {
+    head := call.items[0].text
+    alias, _, qualified := imported_interop_call_parts(head)
+    if !qualified { return }
+    mapped := map_name(alias)
+    defer delete(mapped)
+    if _, local := lookup_local_type(e, mapped); local { return }
+    if contract, known := ownership_imported_result_contract(e, head, 0, 2); known {
+        status: string
+        switch contract.path {
+        case "core:os":
+            switch contract.member {
+            case "read_entire_file", "open", "create", "clone":
+                status = fmt.aprintf("%s.Error", mapped)
+            }
+        case "core:text/regex":
+            switch contract.member {
+            case "create": status = fmt.aprintf("%s.Error", mapped)
+            case "match_and_allocate_capture": status = "bool"
+            }
+        }
+        if status != "" {
+            append(&types, qualify_imported_odin_type(mapped, contract.result_type), status)
+        }
+        return
+    }
+    for member in ([]string{"write_entire_file", "close", "remove", "make_directory", "make_directory_all"}) {
+        if imported_interop_call_matches(e, head, "core:os", member) {
+            append(&types, fmt.aprintf("%s.Error", mapped))
+            break
+        }
+    }
+    return
+}
+
+try_call_result_types :: proc(e: ^Emitter, call: CST_Form) -> (types: [dynamic]string) {
+    if e == nil || call.kind != .List || len(call.items) == 0 || call.items[0].kind != .Symbol {
+        return
+    }
+    head, args := call.items[0].text, call.items[1:]
+    if ty, known := proc_value_call_type(e, call); known {
+        results, ok := proc_type_return_types(ty)
+        if ok { return results }
+        return
+    }
+    name, decl, direct := resolve_proc_call_decl(e, head)
+    if !direct {
+        member, selected := resolve_overload_member(e, name, args)
+        if !selected || member == nil { return try_foreign_results(e, call) }
+        decl = member
+    }
+    names, actual, known := proc_decl_call_type_bindings(e, decl, args)
+    defer delete(names)
+    defer delete(actual)
+    if !known { return }
+    returns := decl.returns
+    if len(names) > 0 { returns = specialize_return_spec(e, returns, names[:], actual[:]) }
+    switch returns.kind {
+    case .None:
+    case .Single: append(&types, returns.single_ty)
+    case .Named:
+        for result in returns.named { append(&types, result.ty) }
+    }
+    return
+}
+
+try_call_contract :: proc(
+    e: ^Emitter, call: CST_Form, enclosing: Return_Spec,
+) -> (Try_Contract, Compile_Error, bool) {
+    dest := ""
+    switch enclosing.kind {
+    case .None:
+    case .Single: dest = enclosing.single_ty
+    case .Named:
+        if len(enclosing.named) > 0 { dest = enclosing.named[len(enclosing.named)-1].ty }
+    }
+    if e == nil || dest == "" {
+        return {}, {message = "try requires an enclosing function returning a status", span = call.span}, false
+    }
+    types := try_call_result_types(e, call)
+    if len(types) == 0 {
+        return {}, {message = "try expects a call with a known result signature", span = call.span}, false
+    }
+    status := types[len(types)-1]
+    boolean := resolved_zero_type_text(e, status) == "bool"
+    if (boolean && len(types) == 1) || (!boolean && !try_error_type(e, status)) {
+        delete(types)
+        return {}, {
+            message = fmt.tprintf("try expects a value and a final bool or a known error status, got %s", status),
+            span = call.span,
+        }, false
+    }
+    if !callback_type_texts_equivalent(e, status, dest) {
+        delete(types)
+        return {}, {
+            message = fmt.tprintf("try cannot propagate %s to the enclosing function's %s result", status, dest),
+            span = call.span,
+        }, false
+    }
+    return {types = types, boolean = boolean}, {}, true
+}
+
+// An implicit failure return has nowhere to hand a partial buffer to the
+// caller. Require a cleanup proof for each dynamic result before emitting
+// the destructure, after lifetime inference has seen all lowered bodies.
+validate_try_cleanup :: proc(e: ^Emitter, call: CST_Form) -> (Compile_Error, bool) {
+    types := try_call_result_types(e, call)
+    defer delete(types)
+    if len(types) < 2 { return {}, true }
+    _, decl, _ := resolve_proc_call_decl(e, call.items[0].text)
+    for ty, i in types[:len(types)-1] {
+        if !type_text_is_dynamic_array(ty) && !type_text_is_map(ty) &&
+           ty != "string" && !type_text_is_slice(ty) {
+            continue
+        }
+        ownership, known := infer_result_lifecycle(e, call, i, len(types))
+        defer result_lifecycle_delete(&ownership)
+        if !known && try_storage_slot(e, decl, i) != .Borrowed {
+            return {
+                message = fmt.tprintf("try cannot prove cleanup for result %d of %s on failure, bind the results explicitly and handle the status", i+1, call.items[0].text),
+                span = call.span,
+            }, false
+        }
+    }
+    return {}, true
+}

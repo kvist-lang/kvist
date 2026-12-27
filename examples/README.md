@@ -11,6 +11,7 @@ fixtures live under `coverage/` so the tutorial path stays readable.
 - [`language/keywords.kvist`](./language/keywords.kvist) - first-class `keyword` values in structs, `case`, maps, and sets
 - [`language/threading-forms.kvist`](./language/threading-forms.kvist) - `cond->`, `as->`, and value-oriented threading
 - [`language/control-flow.kvist`](./language/control-flow.kvist) - `if`, `when`, `while`, `for`, `case`
+- [`language/try.kvist`](./language/try.kvist) - stop on the first invalid ID and return the number already processed
 - [`language/errdefer.kvist`](./language/errdefer.kvist) - failure-only cleanup for owned return values
 - [`language/function-values.kvist`](./language/function-values.kvist) - `fn` and function types
 - [`language/closures.kvist`](./language/closures.kvist) - captured callback boundaries
