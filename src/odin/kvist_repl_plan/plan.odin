@@ -1,7 +1,6 @@
 package kvist_repl_plan
 
 import "core:fmt"
-import "core:strconv"
 import "core:strings"
 
 VERSION :: 9
@@ -58,6 +57,9 @@ Opcode :: enum u8 {
 Instruction :: struct {
     opcode:       Opcode,
     operand:      int,
+    // Version 9 writes the IEEE-754 bit pattern as one signed decimal
+    // integer. It must never pass through a machine-sized int.
+    float_bits:   i64,
     text_operand: string,
 }
 
@@ -291,8 +293,9 @@ execution_plan_encode :: proc(plan: Execution_Plan) -> (string, bool) {
     for instruction in plan.instructions {
         code := opcode_code(instruction.opcode)
         if code == "" ||
-           (opcode_has_text_operand(instruction.opcode) &&
+           ((opcode_has_text_operand(instruction.opcode) || instruction.opcode == .Push_F64) &&
             instruction.operand != 0) ||
+           (instruction.opcode != .Push_F64 && instruction.float_bits != 0) ||
            (!opcode_has_text_operand(instruction.opcode) &&
             instruction.text_operand != "") {
             return "", false
@@ -306,6 +309,8 @@ execution_plan_encode :: proc(plan: Execution_Plan) -> (string, bool) {
             text_bytes += len(instruction.text_operand)
             strings.write_byte(&builder, ':')
             write_hex_text(&builder, instruction.text_operand)
+        } else if instruction.opcode == .Push_F64 {
+            fmt.sbprintf(&builder, ":%d", instruction.float_bits)
         } else if opcode_has_operand(instruction.opcode) {
             fmt.sbprintf(&builder, ":%d", instruction.operand)
         }
@@ -319,7 +324,7 @@ execution_plan_decode :: proc(encoded: string) -> (Execution_Plan, bool) {
     if len(fields) < 4 || len(fields)-3 > MAX_INSTRUCTIONS {
         return plan, false
     }
-    version, version_ok := strconv.parse_int(fields[0])
+    version, version_ok := parse_signed(fields[0], int)
     if !version_ok || version != VERSION {
         return plan, false
     }
@@ -350,8 +355,7 @@ execution_plan_decode :: proc(encoded: string) -> (Execution_Plan, bool) {
             execution_plan_delete(&plan)
             return {}, false
         }
-        operand := 0
-        text_operand := ""
+        instruction := Instruction{opcode = opcode}
         if opcode_has_text_operand(opcode) {
             decoded_text, text_ok := decode_hex_text(operand_text)
             if !text_ok || len(decoded_text) > MAX_TEXT_BYTES-text_bytes {
@@ -360,20 +364,20 @@ execution_plan_decode :: proc(encoded: string) -> (Execution_Plan, bool) {
                 return {}, false
             }
             text_bytes += len(decoded_text)
-            text_operand = decoded_text
+            instruction.text_operand = decoded_text
         } else if has_operand {
-            parsed_operand, operand_ok := strconv.parse_int(operand_text)
+            operand_ok: bool
+            if opcode == .Push_F64 {
+                instruction.float_bits, operand_ok = parse_signed(operand_text, i64)
+            } else {
+                instruction.operand, operand_ok = parse_signed(operand_text, int)
+            }
             if !operand_ok {
                 execution_plan_delete(&plan)
                 return {}, false
             }
-            operand = parsed_operand
         }
-        append(&plan.instructions, Instruction{
-            opcode = opcode,
-            operand = operand,
-            text_operand = text_operand,
-        })
+        append(&plan.instructions, instruction)
     }
     for instruction, index in plan.instructions {
         switch instruction.opcode {

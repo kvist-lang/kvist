@@ -856,6 +856,10 @@ prepare_package_cache_hashes :: proc(
     expanded: []CST_Top_Form,
     interfaces, procedure_sources: ^map[string]u64,
 ) -> bool {
+    // Set the allocator before the first map[string]u64 write. On Linux
+    // i386 Odin dev-2026-09 can lose the context when growing a nil map.
+    interfaces^ = make(map[string]u64, len(groups))
+    procedure_sources^ = make(map[string]u64)
     for group in groups {
         interfaces[group.id] = package_decls_interface_hash(group.decls[:])
     }
@@ -898,7 +902,7 @@ prepare_package_cache_hashes :: proc(
     // Macro-only packages disappear before Odin dependencies are collected.
     // Hash the expansion at the use site so edits invalidate the affected
     // package even when its own file and exported signatures are unchanged.
-    expansions: map[string]u64
+    expansions := make(map[string]u64)
     defer delete(expansions)
     for top in expanded {
         hash, found := expansions[top.source_path]

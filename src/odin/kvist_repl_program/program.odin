@@ -6,8 +6,8 @@
 package kvist_repl_program
 
 import "core:fmt"
-import "core:strconv"
 import "core:strings"
+import repl_plan "../kvist_repl_plan"
 
 VERSION :: 3
 MAX_PROCEDURES :: 256
@@ -265,7 +265,7 @@ decode_hex_text :: proc(encoded: string) -> (string, bool) {
 }
 
 parse_non_negative :: proc(value: string) -> (int, bool) {
-    parsed, ok := strconv.parse_int(value)
+    parsed, ok := repl_plan.parse_signed(value, int)
     return parsed, ok && parsed >= 0
 }
 
@@ -298,13 +298,12 @@ procedure_valid :: proc(procedure: Procedure) -> bool {
         }
     }
     for expression in procedure.expressions {
-        children_end := expression.children_start+expression.children_count
-        bindings_end := expression.bindings_start+expression.bindings_count
+        // A start and count may each fit in int while their sum overflows.
         if expression.kind == .Invalid || expression.value_kind == .Invalid ||
            expression.children_start < 0 || expression.children_count < 0 ||
-           children_end > len(procedure.child_indices) ||
+           expression.children_start > len(procedure.child_indices)-expression.children_count ||
            expression.bindings_start < 0 || expression.bindings_count < 0 ||
-           bindings_end > len(procedure.bindings) {
+           expression.bindings_start > len(procedure.bindings)-expression.bindings_count {
             return false
         }
         if expression.kind == .Let &&
@@ -458,7 +457,7 @@ program_decode :: proc(encoded: string) -> (Program, bool) {
     if len(records) < 3 {
         return program, false
     }
-    version, version_ok := strconv.parse_int(records[0])
+    version, version_ok := repl_plan.parse_signed(records[0], int)
     procedure_count, count_ok := parse_non_negative(records[1])
     if !version_ok || version != VERSION || !count_ok ||
        procedure_count == 0 || procedure_count > MAX_PROCEDURES {
@@ -545,15 +544,15 @@ program_decode :: proc(encoded: string) -> (Program, bool) {
             }
             kind, kind_ok := expr_kind_from_code(expression_fields[1])
             value_kind, value_ok := value_kind_from_code(expression_fields[2])
-            operand, operand_ok := strconv.parse_int(expression_fields[3])
+            operand, operand_ok := repl_plan.parse_signed(expression_fields[3], int)
             children_start, children_start_ok := parse_non_negative(expression_fields[4])
             children_count, children_count_ok := parse_non_negative(expression_fields[5])
             bindings_start, bindings_start_ok := parse_non_negative(expression_fields[6])
             bindings_count, bindings_count_ok := parse_non_negative(expression_fields[7])
-            body, body_ok := strconv.parse_int(expression_fields[8])
-            int_value, int_ok := strconv.parse_int(expression_fields[9])
-            float_bits, float_ok := strconv.parse_i64(expression_fields[10])
-            bool_value, bool_ok := strconv.parse_int(expression_fields[11])
+            body, body_ok := repl_plan.parse_signed(expression_fields[8], int)
+            int_value, int_ok := repl_plan.parse_signed(expression_fields[9], int)
+            float_bits, float_ok := repl_plan.parse_signed(expression_fields[10], i64)
+            bool_value, bool_ok := repl_plan.parse_signed(expression_fields[11], int)
             resolved_name, name_text_ok := decode_hex_text(expression_fields[12])
             scalar_signature, signature_text_ok := decode_hex_text(expression_fields[13])
             string_value, string_ok := decode_hex_text(expression_fields[14])
@@ -601,7 +600,7 @@ program_decode :: proc(encoded: string) -> (Program, bool) {
             child := 0
             child_ok := false
             if len(child_fields) == 2 && child_fields[0] == "c" {
-                child, child_ok = strconv.parse_int(child_fields[1])
+                child, child_ok = repl_plan.parse_signed(child_fields[1], int)
             }
             if !child_ok {
                 procedure_delete(&procedure)
@@ -618,10 +617,10 @@ program_decode :: proc(encoded: string) -> (Program, bool) {
                 program_delete(&program)
                 return {}, false
             }
-            slot, slot_ok := strconv.parse_int(binding_fields[1])
-            value_expr, expression_ok := strconv.parse_int(binding_fields[2])
+            slot, slot_ok := repl_plan.parse_signed(binding_fields[1], int)
+            value_expr, expression_ok := repl_plan.parse_signed(binding_fields[2], int)
             value_kind, value_ok := value_kind_from_code(binding_fields[3])
-            managed_cleanup, cleanup_ok := strconv.parse_int(binding_fields[4])
+            managed_cleanup, cleanup_ok := repl_plan.parse_signed(binding_fields[4], int)
             if !slot_ok || !expression_ok || !value_ok || !cleanup_ok ||
                (managed_cleanup != 0 && managed_cleanup != 1) {
                 procedure_delete(&procedure)
