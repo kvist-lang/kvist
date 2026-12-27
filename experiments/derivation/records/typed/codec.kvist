@@ -1,0 +1,43 @@
+(package codec)
+(import data "kvist:data")
+(import support "../support")
+
+(defn- common-key [field: string] -> string
+  (if (= field "active?") "active" field))
+
+(defn wire-key [field: string] -> string
+  (if (= field "user-id") "id"
+    (if (= field "home") "address" (common-key field))))
+
+;; The inverse map is ambiguous if a native field already uses another
+;; field's external name. Reject this in both generators before emission.
+(defmacro- add-field [field rows]
+  (let [key (keyword (wire-key (name (first field))))]
+    (if (contains? (map first rows) key)
+      (error (str "duplicate external key " (source key)) field)
+      (forms (vector key field) rows))))
+
+(defmacro defchild-encoder [f: Symbol T: Type & options]
+  (let [fields (type.fields T)
+        arg (gensym "row")
+        typed (symbol (str (name arg) ":"))
+        entries (support.child-entries arg fields options)]
+    `(defn ~f [~typed ~T] -> Data {~@entries})))
+
+(defmacro defencoder [f: Symbol T: Type & options]
+  (let [fields (type.fields T)
+        rows (reduce-right add-field (forms) fields)
+        arg (gensym "row")
+        typed (symbol (str (name arg) ":"))
+        entries (support.entries arg fields rows options)]
+    `(defn ~f [~typed ~T] -> Data {~@entries})))
+
+(defmacro defenum-encoder [f: Symbol T: Type]
+  (let [branches (support.branches (type.variants T))]
+    `(defn ~f [item: ~T] -> Data (case item ~@branches 'nil))))
+
+(defmacro defdecoder [f: Symbol T: Type]
+  (let [rows (reduce-right add-field (forms) (type.fields T))
+        body (support.decode-body T rows)]
+    `(defn ~f [message: Data] -> [result: ~T, failure: data.Decode-Error, success: bool]
+       ~body)))

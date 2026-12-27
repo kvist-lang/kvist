@@ -51,13 +51,43 @@ Neither the order of the parameters nor a macro's name identifies a
 declaration. The tests import the library before the model to exercise
 a repeated dependency and call both functions from a third package.
 
-In the REPL, an entry file's generator requests are re-expanded against
-the current helper definitions and type layouts. A generator declared in
-the session can create and replace named functions across submissions.
-Changing which argument names a retained function is rejected. Arbitrary
-computed names, conditional templates and discovering new requests from
-an imported generator typed directly at the prompt remain outside this
-rule.
+Start the experimental CLI with the [tests](tests/main.kvist) as the
+entry file. It imports the encoder as `json` and the model as `m`.
+
+```sh
+src=experiments/typed-macros/tests/main.kvist
+/tmp/kvist-typed repl "$src"
+```
+
+Enter each form separately. The last call still uses the previous
+definition after the unknown type is rejected.
+
+```clojure
+(json.defencoder write-user m.User)
+(write-user (m.User 7 "Ada"))
+(json.defencoder write-user Missing)
+(write-user (m.User 7 "Ada"))
+```
+
+The REPL also accepts the import at the prompt. It re-expands retained
+requests against the current declaration and helper definitions. A
+prompt import may bring in files outside the entry fingerprint, so this
+path can do extra work on each submission. Changing which argument names
+a retained function requires dropping it first. Arbitrary computed names
+and conditional templates remain outside discovery.
+
+Try these queries against the file-based version.
+
+```sh
+model=experiments/typed-macros/model/model.kvist
+/tmp/kvist-typed lookup "$model" encode-user
+/tmp/kvist-typed xref "$model" encode-user
+/tmp/kvist-typed references "$model" encode-user --root experiments/typed-macros
+```
+
+The declaration is the `encode-user` argument on line 6. The callers
+are in the application and test package. Discovery reads the template
+without running the library.
 
 ## Limits
 
@@ -78,10 +108,20 @@ produced by another arbitrary macro in the same pass is not guaranteed
 to appear in that snapshot. The experiment does not run arbitrary
 macro expansions, I/O or user-defined Odin code to compute scalar inputs.
 
+## A second library
+
+The [record codec](../derivation/records/README.md) uses the same typed
+parameters for four generators, including a strict decoder. Both encoder
+and decoder compute external keys by calling an ordinary Kvist function.
+A named `Symbol` goes straight into the generated `defn`. A helper chooses
+the body so the declaration stays visible even when the decoder can
+skip translation.
+
 ## Integration checks
 
 ```sh
 python3 -B experiments/typed-macros/compare.py
+python3 -B experiments/derivation/records/verify.py --typed --compiler /tmp/kvist-typed
 python3 -B experiments/buildtime/fields/verify.py --typed --compiler /tmp/kvist-typed
 python3 -B experiments/buildtime/applications/verify.py --typed \
   --compiler /tmp/kvist-typed --repos "$HOME/Projects"

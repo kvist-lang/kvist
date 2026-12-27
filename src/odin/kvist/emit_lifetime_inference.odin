@@ -1778,10 +1778,10 @@ owned_let_result_usage_error :: proc(
     defer delete(bindings)
 
     body := form.items[2:]
-    if e != nil {
-        push_local_type_scope(e)
-        defer pop_local_type_scope(e)
-    }
+    // Bindings introduced below are visible only while checking this let.
+    // A defer inside the if would pop the scope before the first binding.
+    if e != nil { push_local_type_scope(e) }
+    defer if e != nil { pop_local_type_scope(e) }
     for binding, binding_idx in bindings {
         binding_cleans_up := binding.deferred_delete ||
                             binding.err_deferred_delete ||

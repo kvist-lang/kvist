@@ -1,7 +1,6 @@
 (package codec)
-
 (import data "kvist:data")
-(import s "kvist:str")
+(import support "../support")
 
 (defn- common-key [field: string] -> string
   (if (= field "active?") "active" field))
@@ -9,57 +8,6 @@
 (defn wire-key [field: string] -> string
   (if (= field "user-id") "id"
     (if (= field "home") "address" (common-key field))))
-
-(defmacro- scalar? [field]
-  (and (= (count field) 2)
-       (contains? '["int" "i64" "string" "bool" "Data"] (source (nth field 1)))))
-
-(defmacro- native-key [field]
-  (keyword (name (first field))))
-
-(defmacro- child? [field]
-  (not (scalar? field)))
-
-;; The first item in state is the set of native child keys. Keep the
-;; caller's original function symbols, including their package identity.
-(defmacro- checked-binding [pair state]
-  (let [key (first pair)]
-    (cond
-      (not (and (= (count pair) 2) (keyword? key) (symbol? (nth pair 1))))
-      (error "expected a native field keyword and an encoder symbol")
-      (not (contains? (first state) key))
-      (error (str "unknown child field " (source key)))
-      (contains? (map first (rest state)) key)
-      (error (str "duplicate child encoder for " (source key)))
-      :else (forms (first state) pair (rest state)))))
-
-(defmacro- child-bindings [fields options]
-  (cond
-    (= (count options) 0) nil
-    (and (= (count options) 1) (brace? (first options)))
-    (let [keys (vector (map native-key (filter child? fields)))
-          pairs (partition 2 (first options))]
-      (vector (rest (reduce-right checked-binding (forms keys) pairs))))
-    :else (error "expected one map of child encoders")))
-
-(defmacro- matching-binding [pair match]
-  (if (= (first pair) (first match)) pair match))
-
-(defmacro- field-value [field context]
-  (let [value (symbol (str (name (first context)) "." (name (first field))))
-        bindings (nth context 1)]
-    (cond
-      (scalar? field) value
-      (not (and (= (count field) 2) (symbol? (nth field 1))))
-      (error (str "unsupported field " (name (first field))) field)
-      (= bindings nil)
-      (list (symbol (str "encode-" (name (nth field 1)))) value)
-      :else
-      (let [key (native-key field)
-            pair (reduce-right matching-binding (vector key) bindings)]
-        (if (= (count pair) 2)
-          (list (nth pair 1) value)
-          (error (str "missing child encoder for " (source key)) field))))))
 
 ;; The inverse map is ambiguous if a native field already uses another
 ;; field's external name. Reject this in both generators before emission.
@@ -69,91 +17,27 @@
       (error (str "duplicate external key " (source key)) field)
       (forms (vector key field) rows))))
 
-(defmacro- child-row [field]
-  (vector (native-key field) field))
-
-(defmacro- add-entry [row state]
-  (let [context (first state)]
-    (forms context (first row) (field-value (nth row 1) context) (rest state))))
-
-(defmacro- encode-record [T f fields rows options]
-  (let [arg (gensym "row")
+(defmacro child-encoder [T f & options]
+  (let [fields (struct-fields T)
+        arg (gensym "row")
         typed (symbol (str (name arg) ":"))
-        context (vector arg (child-bindings fields options))
-        entries (rest (reduce-right add-entry (forms context) rows))]
+        entries (support.child-entries arg fields options)]
     `(defn ~f [~typed ~T] -> Data {~@entries})))
 
-(defmacro child-encoder [T f & options]
-  (let [fields (struct-fields T)]
-    (encode-record T f fields (map child-row fields) options)))
-
 (defmacro encoder [T f & options]
-  (let [fields (struct-fields T)]
-    (encode-record T f fields (reduce-right add-field (forms) fields) options)))
-
-(defn- enum-value [text: string] -> Data
-  (let [key (s.lower text) :defer]
-    (data.from-keyword key)))
-
-(defmacro- variant [item]
-  (let [name (name item)]
-    (forms (symbol (str "." name)) `(enum-value ~(str ":" name)))))
+  (let [fields (struct-fields T)
+        rows (reduce-right add-field (forms) fields)
+        arg (gensym "row")
+        typed (symbol (str (name arg) ":"))
+        entries (support.entries arg fields rows options)]
+    `(defn ~f [~typed ~T] -> Data {~@entries})))
 
 (defmacro enum-encoder [T f]
-  (let [branches (map variant (enum-variants T))]
+  (let [branches (support.branches (enum-variants T))]
     `(defn ~f [item: ~T] -> Data (case item ~@branches 'nil))))
 
-;; Only translate keys present in the input. The native decoder must see
-;; the difference between a missing field with a default and explicit nil.
-(defn- convert-keys
-  [message: Data, names: Data] -> [result: Data, failure: data.Decode-Error, success: bool]
-  (when (not (data.map? message))
-    (return (data.retain 'nil) (data.decode-error '[] .Map (data.kind message)) false))
-  ;; Both the input map and the generated translation are one-to-one.
-  ;; Retain each pair once, then transfer the buffer into a single map.
-  (let [output (make [dynamic]Data 0 (* 2 (count message)))]
-    (defer (data.delete-owned-array! output))
-    (dotimes [i (count message)]
-      (let [key (data.key-at message i)
-            [internal known?] (data.lookup names key)]
-        (when (not known?)
-          (return (data.retain 'nil)
-            (data.Decode-Error :path [(data.retain key)] :actual-value key :unknown-key? true)
-            false))
-        (data.append-retained! (addr output) internal)
-        (data.append-retained! (addr output) (data.value-at message i))))
-    (return (data.map-from-owned-unique! (addr output)) (data.Decode-Error) true)))
-
-;; The nested path already uses public names. Replace only the root.
-(defn- external-error [failure: data.Decode-Error, names: Data] -> data.Decode-Error
-  (when (= (count failure.path) 0)
-    (return failure))
-  (let [internal (data.first failure.path)]
-    (dotimes [i (count names)]
-      (when (data.equal? internal (data.value-at names i))
-        (let [key (data.key-at names i)
-              result failure]
-          (set! result.path (data.assoc failure.path '0 key))
-          (return result))))
-    failure))
-
-(defmacro- name-entry [row]
-  (forms (first row) (native-key (nth row 1))))
-
-(defmacro- native-name? [row]
-  (= (first row) (native-key (nth row 1))))
-
 (defmacro decoder [T f]
-  (let [rows (reduce-right add-field (forms) (struct-fields T))]
-    (if (every? native-name? rows)
-      `(defn ~f [message: Data] -> [result: ~T, failure: data.Decode-Error, success: bool]
-         (data.decode-strict ~T message))
-      (let [names (map name-entry rows)]
-        `(defn ~f [message: Data] -> [result: ~T, failure: data.Decode-Error, success: bool]
-           (let [names: Data {~@names}
-                 [value issue ready?] (convert-keys message names)]
-             (when (not ready?) (return (zero ~T) issue false))
-             (let [[decoded err ok] (data.decode-strict ~T value)]
-               (if ok
-                 (return decoded err true)
-                 (return (zero ~T) (external-error err names) false)))))))))
+  (let [rows (reduce-right add-field (forms) (struct-fields T))
+        body (support.decode-body T rows)]
+    `(defn ~f [message: Data] -> [result: ~T, failure: data.Decode-Error, success: bool]
+       ~body)))

@@ -1,21 +1,23 @@
-# A derived record codec
+# A record codec in Kvist
 
-This [Kvist library](codec/codec.kvist) writes a native record as Data
-and reads it back with strict key checking. The first example in the
-[caller](tests/main.kvist) uses four named functions.
+The [typed library](typed/codec.kvist) writes a native record as Data
+and reads it back with strict key checking. The generators have ordinary typed macro parameters. The
+[comparison library](codec/codec.kvist) uses the earlier derivation
+experiment. Both import the same [Kvist helpers](support/support.kvist)
+for child validation, enum encoding, key translation and error paths.
 
 ```clojure
 (import data "kvist:data")
-(import codec "../codec")
+(import codec "../typed")
 
 (defstruct Address [city: string, postal-code: i64])
 (defenum Access [Owner Read-Only])
 (defstruct User [user-id: i64, home: Address, role: Access, active?: bool :default true, extra: Data])
 
-(derive codec.child-encoder Address encode-Address)
-(derive codec.enum-encoder Access encode-Access)
-(derive codec.encoder User encode-user)
-(derive codec.decoder User decode-user)
+(codec.defchild-encoder encode-Address Address)
+(codec.defenum-encoder encode-Access Access)
+(codec.defencoder encode-user User)
+(codec.defdecoder decode-user User)
 ```
 
 For this input
@@ -33,7 +35,7 @@ the external representation is
 
 ## Choosing an encoder for each field
 
-A final map on `codec.encoder` or `codec.child-encoder` names the
+A final map on `codec.defencoder` or `codec.defchild-encoder` names the
 procedure to call for each child. The [location package](location/location.kvist)
 exports a generated `write` procedure and a handwritten `summary`. Both
 accept a `Place` and return Data.
@@ -43,11 +45,11 @@ accept a `Place` and return Data.
 
 (defstruct Contact [home: loc.Place, office: loc.Place, role: Access])
 
-(derive codec.encoder Contact write-contact
+(codec.defencoder write-contact Contact
   {:role encode-Access :office loc.write :home loc.write})
-(derive codec.decoder Contact read-contact)
+(codec.defdecoder read-contact Contact)
 
-(derive codec.encoder Contact public-contact
+(codec.defencoder public-contact Contact
   {:home loc.summary :office loc.write :role encode-Access})
 ```
 
@@ -71,8 +73,8 @@ checks the generated calls. Omitting the map keeps the original
 
 The public function `wire-key` renames `user-id` and `home`. It delegates
 to a private helper for the shared `active?` convention. The encoder and
-decoder run the same [build-time call](../../buildtime/README.md#sharing-a-field-name-function)
-for each outer field. Runtime code can also call `codec.wire-key`. If
+decoder call this procedure directly for each outer field. The
+earlier library wraps this same expression in `build-call`. Runtime code can also call `codec.wire-key`. If
 two fields would share a key, both generators reject the declaration.
 The diagnostic includes the request and the source field.
 
@@ -103,12 +105,16 @@ Run the [verifier](verify.py) from the repository root with Python and
 Odin available.
 
 ```sh
+python3 -B experiments/derivation/records/verify.py --typed
 python3 -B experiments/derivation/records/verify.py
 ```
 
-The verifier builds a temporary CLI with
-`KVIST_EXPERIMENTAL_DERIVATION=true` and
-`KVIST_EXPERIMENTAL_BUILD_CALL=true`. Pass `--compiler /path/to/kvist`
+The first run enables only `KVIST_EXPERIMENTAL_TYPED_MACROS`. The second
+enables only `KVIST_EXPERIMENTAL_DERIVATION` and `KVIST_EXPERIMENTAL_BUILD_CALL`.
+Both use the [same assertions](tests/main.kvist). The verifier adapts
+the generator calls in a temporary copy. The typed run also compares
+generated functions with [handwritten ones](typed-tests/main.kvist)
+on identical valid and invalid messages. Pass `--compiler /path/to/kvist`
 to reuse a matching binary. It runs nine memory-tracked tests with cold
 and warm caches, different caller aliases and an edit to the imported
 child package. Coverage includes EDN round trips, per-field projections,
