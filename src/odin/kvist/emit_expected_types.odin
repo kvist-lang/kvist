@@ -171,11 +171,12 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
 
         // Hoisting an owned receiver must not move it before an earlier
         // argument, e.g. the seed in (reduce + (seed) (map f xs)).
-        receiver := -1
+        // A scalar between two owned receivers precedes the second one.
+        last_receiver := -1
         when CORE_COLLECTIONS {
-            for i in start ..< len(rewritten.items) {
+            for i := len(rewritten.items)-1; i >= start; i -= 1 {
                 if mapping_receiver_temporary(e, form, i) {
-                    receiver = i
+                    last_receiver = i
                     break
                 }
             }
@@ -211,7 +212,7 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
                 item_is_owned_managed = true
             }
             earlier_scalar := false
-            if idx < receiver && (item.kind == .List || item.kind == .Symbol) {
+            if idx < last_receiver && (item.kind == .List || item.kind == .Symbol) {
                 ty, known := obvious_form_type(e, item)
                 earlier_scalar = known && (is_numeric_scalar_type(ty) || ty == "bool")
             }
