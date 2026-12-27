@@ -941,10 +941,16 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
                 return ty, true
             }
         }
-        if name_in_list(e.repl_var_names, name) {
-            if idx, found := e.decl_indices[name]; found &&
-               e.decls[idx].kind == .Var && e.decls[idx].var_decl.has_ty {
-                return e.decls[idx].var_decl.ty, true
+        if idx, found := e.decl_indices[name]; found &&
+           e.decls[idx].kind == .Var && e.decls[idx].var_decl.has_ty {
+            ty := e.decls[idx].var_decl.ty
+            if name_in_list(e.repl_var_names, name) { return ty, true }
+            // A case on a typed package variable takes a snapshot in a let.
+            // Local bindings have already had first choice above.
+            when EXHAUSTIVE_CASE {
+                if _, enum_known := case_enum_decl(e, ty); enum_known {
+                    return ty, true
+                }
             }
         }
         return "", false
@@ -971,6 +977,17 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
         }
         if _, ok := find_union_decl(e, head_name); ok {
             return head_name, true
+        }
+        when EXHAUSTIVE_CASE {
+            // An explicit enum conversion has the type named at the call,
+            // unless a local function shadows the type.
+            if len(form.items) == 2 && !form.items[0].local_call {
+                if _, found := case_enum_decl(e, head_name); found {
+                    if _, local := lookup_local_type(e, head_name); !local {
+                        return head_name, true
+                    }
+                }
+            }
         }
         delete(head_name)
     }

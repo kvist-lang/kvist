@@ -665,8 +665,9 @@
 
   Use `cond` when each branch has its own predicate. Use `case` when one subject
   is being classified. Clauses are `test expr` pairs followed by a naked default
-  expression. Type payload cases are written as `(Type name)` or `(Type _)` and
-  lower to Odin type switches."
+  expression. You can omit the default for a known Kvist enum when each variant
+  has one literal `.Variant` arm. Type payload cases are written as `(Type name)`
+  or `(Type _)` and lower to Odin type switches."
   [value & clauses]
   (cond
     ;; Only a compiler that recognizes this predicate can omit a default.

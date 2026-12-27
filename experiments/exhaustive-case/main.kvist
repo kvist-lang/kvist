@@ -57,3 +57,40 @@
   (t.is (not (ready? .Pending)))
   (t.is (= (keyword-value :else) 1))
   (t.is (= (keyword-value :other) 2)))
+
+(def Stage model.Status)
+(def Mode (distinct Stage))
+(defvar current: Mode .Pending)
+
+(defn current-score [] -> int
+  (case current .Pending 1 .In-Progress 2 .Done 3))
+
+(defn local-score [current: Code] -> int
+  (case current .OK 200 .Not-Found 404))
+
+(t.deftest typed-global-and-shadowing
+  (set! current .Pending)
+  (t.is (= (current-score) 1))
+  (set! current .Done)
+  (t.is (= (current-score) 3))
+  (t.is (= (local-score .OK) 200)))
+
+(defn from-id [id: int] -> string
+  (case (Code id) .OK "ok" .Not-Found "missing"))
+
+(defn from-untrusted-id [id: int] -> string
+  (case (Code id) .OK "ok" .Not-Found "missing" "other"))
+
+(t.deftest conversion-and-unknown-native-values
+  (t.is (= (from-id 200) "ok"))
+  (t.is (= (from-id 404) "missing"))
+  (t.is (= (from-untrusted-id 500) "other")))
+
+(t.deftest indexed-alias-and-callback
+  (let [xs ([]Stage [.Done .Pending .In-Progress])
+        scores (map (fn [s: Stage] -> int
+                      (case s .Pending 1 .In-Progress 2 .Done 3)) xs)]
+    (t.is (= (case xs[1] .Pending 1 .In-Progress 2 .Done 3) 1))
+    (t.is (= scores[0] 3))
+    (t.is (= scores[1] 1))
+    (t.is (= scores[2] 2))))

@@ -858,7 +858,7 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
         }
         head := form.items[0]
         if head.kind == .Symbol {
-            when EXPERIMENTAL_EXHAUSTIVE_CASE {
+            when EXHAUSTIVE_CASE {
                 if head.text == "kvist-intrinsic-enum-case?" {
                     return macro_enum_case_candidate(form, macros, bindings)
                 }

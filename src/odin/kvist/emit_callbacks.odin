@@ -700,6 +700,7 @@ proc_literal_emitter :: proc(e: ^Emitter, returns: Return_Spec) -> Emitter {
         indexes     = e.indexes,
         structs     = e.structs,
         unions      = e.unions,
+        enum_case_scope = e.enum_case_scope,
         local_structs = e.local_structs,
         local_unions  = e.local_unions,
         features    = e.features,

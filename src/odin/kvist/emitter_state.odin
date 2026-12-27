@@ -230,6 +230,7 @@ Emitter :: struct {
     decls:                     []IR_Decl,
     structs:                   [dynamic]Struct_Decl,
     unions:                    [dynamic]Union_Decl,
+    enum_case_scope:           ^Enum_Case_Scope,
     local_structs:             [dynamic]Struct_Decl,
     local_unions:              [dynamic]Union_Decl,
     features:                  ^Emitter_Features,
