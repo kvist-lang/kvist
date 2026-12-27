@@ -53,7 +53,7 @@ the current type check in both modes. At the tested revisions the HTML
 suite emits six conservative `KVO008` warnings and the adapter suite emits
 two. They refer to mixed return paths in HTML rendering.
 
-The seven additional experimental tests cover real process output, blank
+The eight additional experimental tests cover real process output, blank
 lines, CRLF, a final unterminated record, early termination and ownership
 of the rendered text. The [fixture](fixture/main.kvist) prints a separate
 diagnostic to stderr. The script checks for both concrete Odin procedures,
@@ -63,11 +63,20 @@ recover the cached program and pass all tests.
 
 ## Borrow check
 
-The verifier audits five invalid edits without executing them. Each
+The verifier audits seven invalid edits without executing them. Each
 returns a line after the process cleanup releases stdout. Each must
 produce exactly one `KVO005` naming `process.stdout`. The cases cover a
 direct reduction, a forwarded result, an eager `map` followed by `find`,
-a fused `transduce` and a `mapcat` pipeline returning a nested record.
+a fused `transduce`, a `mapcat` pipeline returning a nested record and
+two `mapcat` pipelines that split a line into fields.
+
+Both `split-badge` and `collected-badge` call `strings.split_n` through a
+wrapper. The transform releases the temporary slice of string descriptors
+on each iteration, including when the reducer stops with `reduced`. The
+field bytes still belong to `process.stdout`. One test selects a field
+in the reducer and the other reads it from an eager array. Both render
+the field while stdout is live. Returning either field directly triggers
+the borrow diagnostic.
 
 In `first-detail`, each fixed pair contains two views into the same line.
 The reducer drops the first view and stops at the second one. Putting

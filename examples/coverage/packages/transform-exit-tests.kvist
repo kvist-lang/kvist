@@ -1,6 +1,8 @@
 (package tests)
 
 (import mem "core:mem")
+(import text "core:strings")
+(import str "kvist:str")
 (import testing "core:testing")
 (import arr "kvist:arr")
 (import data "kvist:data")
@@ -221,3 +223,72 @@
     (t.is (= 2 n))
     (t.is (= 1 (count rows)))
     (t.is (= [1 2] rows[0]))))
+
+(defn slots [x: int] -> []int
+  (let [values (make []int 2)]
+    (set! values[0] x)
+    (set! values[1] (+ x 1))
+    values))
+
+(defn slot-alias [xs: []int] -> []int xs)
+
+(defn forwarded-slots [x: int] -> []int
+  (let [values (slots x)
+        other values]
+    (slot-alias other)))
+
+(defn dynamic-pair [x: int] -> [dynamic]int
+  ([dynamic]int [x (+ x 1)]))
+
+(deftransform expanded (comp (mapcat forwarded-slots) (mapcat dynamic-pair)))
+
+(t.deftest mapcat-cleans-each-native-buffer
+  (let [xs ([]int [1 2 3])
+        out (into [dynamic]int expanded xs) :defer
+        target (make [dynamic]int 0) :defer
+        stopped (transduce expanded (fn [sum: int, x: int] -> int
+                                     (if (= x 3) (reduced (+ sum x)) (+ sum x))) 0 xs)
+        seen 0]
+    (arr.into! target (mapcat forwarded-slots) xs)
+    (for [x xs :transform expanded]
+      (inc! seen)
+      (break))
+    (t.is (= stopped 8))
+    (t.is (= seen 1))
+    (t.is (= (count target) 6))
+    (t.is (= target[5] 4))
+    (t.is (= (count out) 12))
+    (t.is (= out[11] 5))))
+
+(defn sparse-slots [n: int] -> []int
+  (when (= n 2) (return nil))
+  (slots n))
+
+(t.deftest mapcat-distinguishes-input-and-fresh-storage
+  (let [values (slots 4)
+        borrowed (into [dynamic]int (mapcat (fn [xs: []int] -> []int (slice xs 1)))
+                   ([][]int [values values])) :defer
+        copied (into [dynamic]int (mapcat sparse-slots) ([]int [1 2 3])) :defer]
+    (defer (delete values))
+    (t.is (= (count copied) 4))
+    (t.is (= copied[3] 4))
+    (t.is (= (count borrowed) 2))
+    (t.is (= borrowed[1] 5))
+    (t.is (= values[1] 5))))
+
+(defn split-row [line: string] -> []string
+  (str.split line ","))
+
+(t.deftest mapcat-deletes-descriptors-and-keeps-bytes
+  (let [first-line (text.clone "a,ø") :defer
+        lines ([]string [(slice first-line 0) "b,雪"])
+        sep ","
+        all (into [dynamic]string (mapcat split-row) lines) :defer
+        token (transduce (comp (mapcat (fn [s: string] -> []string (text.split_n s sep 2)))
+                                (drop 1))
+                (fn [old: string, s: string] -> string (reduced s)) "" lines)]
+    (t.is (= token "ø"))
+    (t.is (= (count all) 4))
+    (t.is (= all[1] token))
+    (t.is (= all[3] "雪"))
+    (t.is (= first-line "a,ø"))))

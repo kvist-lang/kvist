@@ -1066,9 +1066,8 @@ emit_transform_pipeline_body :: proc(
                 inside_mapcat = true
                 continue
             }
-            if type_text_is_dynamic_array(mapped_ty) {
-                return "", "", 0, Compile_Error{message = "mapcat transform callback currently expects a borrowed slice or fixed array result, not an owned dynamic array", span = step.callback.span}, false
-            }
+            cleanup, err_cleanup, ok_cleanup := mapcat_buffer_cleanup(e, step.callback, mapped_ty)
+            if !ok_cleanup { return "", "", 0, err_cleanup, false }
             inner_ty, ok_inner_ty := collection_element_type(mapped_ty)
             if !ok_inner_ty {
                 return "", "", 0, Compile_Error{message = fmt.tprintf("mapcat transform expects array-family callback result, got %s", mapped_ty), span = step.callback.span}, false
@@ -1078,6 +1077,10 @@ emit_transform_pipeline_body :: proc(
             append_indent(builder, current_depth)
             fmt.sbprintf(builder, "%s := %s\n", mapped_temp, mapped_text)
             append_indent(builder, current_depth)
+            if cleanup {
+                fmt.sbprintf(builder, "defer delete(%s)\n", mapped_temp)
+                append_indent(builder, current_depth)
+            }
             fmt.sbprintf(builder, "for %s in %s %s\n", inner_temp, slice_all_expr_text(mapped_temp), "{")
             current_text = inner_temp
             current_ty = inner_ty
