@@ -842,6 +842,11 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
         }
         head := form.items[0]
         if head.kind == .Symbol {
+            when EXPERIMENTAL_EXHAUSTIVE_CASE {
+                if head.text == "kvist-intrinsic-enum-case?" {
+                    return macro_enum_case_candidate(form, macros, bindings)
+                }
+            }
             when EXPERIMENTAL_DERIVATION {
                 if head.text == "build-call" && (EXPERIMENTAL_BUILD_CALL || active_derivation != nil) {
                     when EXPERIMENTAL_BUILD_CALL {
