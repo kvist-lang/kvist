@@ -1,0 +1,32 @@
+(package main)
+(import helper "../helper")
+
+(defstruct Row [id: int, name: string, active?: bool])
+
+(defn batches [total: int, width: int] -> int
+  (if (or (<= total 0) (<= width 0))
+    0
+    (+ 1 (/ (- total 1) width))))
+
+(defmacro batch-count [T f width]
+  (let [count-at-build (build-call batches (count (struct-fields T)) width)]
+    `(defn ~f [] -> int ~count-at-build)))
+
+(defmacro scored [T f n]
+  (let [answer (build-call helper.score n)]
+    `(defn ~f [] -> int ~answer)))
+
+(derive batch-count Row pairs 2)
+(derive batch-count Row disabled 0)
+(derive scored Row a -13)
+(derive scored Row b -1)
+(derive scored Row c 0)
+(derive scored Row d 1)
+(derive scored Row e 14)
+(derive scored Row f 42)
+
+(defn main []
+  (println (a) (b) (c) (d) (e) (f))
+  (println (helper.score -13) (helper.score -1) (helper.score 0)
+           (helper.score 1) (helper.score 14) (helper.score 42))
+  (println (pairs) (disabled) (batches 3 2) (batches 3 0)))

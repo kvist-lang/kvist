@@ -1,9 +1,9 @@
 # Evaluating a typed Kvist helper during a build
 
-This standalone [M7 experiment](../../docs/implementation-plan.md#m7--execute-ordinary-kvist-at-build-time)
-compares two ways to compute integers before compiling a consumer. It
-adds no compiler flag or language form. The [only helper](helper/score.kvist)
-is an ordinary Kvist procedure.
+The [M7 experiments](../../docs/implementation-plan.md#m7--execute-ordinary-kvist-at-build-time)
+compare two standalone ways to compute an integer with a third path
+[inside the compiler](#computing-integers-inside-a-generator). All three
+use the [same ordinary Kvist procedure](helper/score.kvist).
 
 ```clojure
 (defn score [n: int] -> int
@@ -62,8 +62,8 @@ evaluation or result cache. The script records the executable fingerprint,
 helper fingerprint, host and Odin version for each run. The procedure
 has no external dependencies. A full build integration would need to
 track transitive dependencies, enforce a trust policy and establish
-target semantics across architectures. The separate string experiment
-below evaluates its restricted subset directly inside a derivation.
+target semantics across architectures. The opt-in compiler experiment
+evaluates a restricted subset directly inside a derivation.
 
 ## Measurement on 26 December 2026
 
@@ -89,6 +89,40 @@ choosing a default execution strategy.
 For inputs `[-13 -1 0 1 14 42]` all paths agreed on
 `[-32 4 7 10 49 133]`. Each output increased by one after the edit and
 returned to its previous value after restoration.
+
+## Computing integers inside a generator
+
+The [integer example](integers/main.kvist) calls `helper.score` in a macro
+and again at runtime. It also computes how many batches are needed to
+process the fields of a struct. Width zero disables batching.
+
+```clojure
+(defn batches [total: int, width: int] -> int
+  (if (or (<= total 0) (<= width 0))
+    0
+    (+ 1 (/ (- total 1) width))))
+
+(defmacro batch-count [T f width]
+  (let [count-at-build (build-call batches (count (struct-fields T)) width)]
+    `(defn ~f [] -> int ~count-at-build)))
+
+(defstruct Row [id: int, name: string, active?: bool])
+(derive batch-count Row pairs 2)
+(derive batch-count Row disabled 0)
+```
+
+The resulting functions return the literals `2` and `0`. Neither executes
+a division at runtime. The [verifier](integers/verify.py) checks the six
+score expansions, compares them with runtime calls, changes the helper
+without changing its size or modification time and compares generated
+code and source maps with a fresh build. It checks an arithmetic failure
+in the imported file, rejects a target query in an unused branch and
+redefines a helper twice in a running REPL. A failed edit leaves the
+previous derived procedure callable.
+
+```sh
+python3 -B experiments/buildtime/integers/verify.py
+```
 
 ## Sharing a field-name function
 
@@ -138,14 +172,22 @@ expansions and runs the predicate on the original inputs at runtime.
 The [compiler experiment](../../src/odin/kvist/experimental_build_call.odin)
 requires both `KVIST_EXPERIMENTAL_DERIVATION` and
 `KVIST_EXPERIMENTAL_BUILD_CALL`. It accepts an ordinary `defn` or
-`defn-` with one string parameter and a single expression returning
-a string or a boolean. The macro receives a copied string or a boolean
-value. It can use a false result directly in a macro conditional.
+`defn-` with one to four positional parameters and one expression.
+Each parameter and the result must be `int`, `bool` or `string`. The
+macro receives an integer, boolean or copied string. A macro argument
+can supply matching literal syntax. An arbitrary expression in caller
+syntax is never executed as a helper argument.
 
-Allowed expressions include string and boolean literals, the parameter,
-simple immutable `let` bindings, equality, inequality, `if`, `and`, `or`,
-`not` and direct calls to other eligible helpers. A helper can use
-private functions in its own package and public functions through
+Allowed expressions include scalar literals, parameters, simple immutable
+`let` bindings, equality, inequality, `if`, `and`, `or`, `not` and direct
+calls to other eligible helpers. Integers support ordered comparisons,
+`+`, `-`, `*`, `/` and `%`. Signed division truncates toward zero.
+An attempted overflow or zero divisor fails expansion with locations for
+the request and operation. Integer range is the compiler host's `int`
+range. Tests cover 64-bit hosts. Target properties such as `size-of`
+are unavailable and equivalence across word sizes is unproven.
+
+A helper can use private functions in its own package and public functions through
 imports. An unresolved library call cannot pick up a coincidentally
 named function in the importing application. Calls through variables,
 recursion, cleanup directives, mutation, host properties and recent REPL
@@ -155,9 +197,12 @@ Before evaluation the compiler visits every call site and both branches
 of each conditional. It prepares dependencies first, checks each body
 with the existing semantic analyzer and keeps a typed plan for each
 helper in this declaration snapshot. A cycle reports the call chain.
-The evaluator processes all children before their parent. This is safe
-for the accepted total expressions. Any future operation that can fail
-on a particular input will require branch-sensitive evaluation.
+The evaluator uses forward jumps to skip the unselected arm of `if`
+and the remaining operands of a settled `and` or `or`. Arguments and
+`let` initializers are eager. A guard can skip a division by zero, but
+cannot hide an unsupported call, cycle or type error from the checker.
+The [integer tests](../../tests/compiler_build_integer_test.odin)
+exercise these distinctions and the signed range boundaries.
 
 | Limit | Scope |
 |---|---|

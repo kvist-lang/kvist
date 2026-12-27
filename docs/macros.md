@@ -310,9 +310,15 @@ call a typed Kvist function that also runs at runtime.
       (forms))))
 ```
 
-The function takes one string and returns a string or a boolean.
-Static calls to other eligible functions are supported across packages.
-Both branches must pass the [checks and resource limits](../experiments/buildtime/README.md#which-helpers-can-run).
+The function takes one to four arguments and returns one value.
+Each can be `int`, `bool` or `string`. Static calls can cross packages.
+The [integer example](../experiments/buildtime/README.md#computing-integers-inside-a-generator)
+uses `(build-call batches (count (struct-fields T)) width)` to generate a
+constant from the number of fields. The compiler checks both branches
+against the [resource and effect limits](../experiments/buildtime/README.md#which-helpers-can-run).
+Only selected branches execute. A zero divisor or integer overflow on
+the executed path reports both the request and the arithmetic operation.
+
 The [record codec](../experiments/derivation/records/README.md) uses
 the same mapping in an encoder and a strict decoder. Both flags are
 off by default.

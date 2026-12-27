@@ -206,7 +206,7 @@ reference counting.
 
 ### M4 — Let a library generate code from declarations
 
-**26 December 2026.** The [derivation experiment](../experiments/derivation/README.md)
+**27 December 2026.** The [derivation experiment](../experiments/derivation/README.md)
 passes the encoder, enum, cache and REPL checks below. The
 [results](implementation-results-2026-12-25.md#derivation-and-build-time-helpers)
 include a trial on Vev. The [syntax](macros.md#deriving-a-function)
@@ -215,9 +215,11 @@ request. The [record codec](../experiments/derivation/records/README.md)
 now exercises strict decoding and nested records. A generator can
 point to the offending field or variant in a second file, including
 in the REPL. The independent [hygiene experiment](macro-hygiene.md)
-supports marked locals. Before promotion, test ordinary helper lookup
-and generated references across re-exports and intentional shadowing.
-The record codec currently chooses child encoders by convention.
+now handles marked locals, private helpers, import aliases, re-exports
+and generated bindings across nested quotes. The record codec accepts
+[explicit child encoders](../experiments/derivation/records/README.md#choosing-an-encoder-for-each-field)
+by native field name. Before promotion, assess compatibility with macros
+that rely on caller lookup or assemble bindings dynamically.
 
 [Source expansion](../src/odin/kvist/compiler.odin#L169) currently precedes
 program parsing. [Struct metadata](../src/odin/kvist/emit.odin#L325) is
@@ -418,18 +420,18 @@ Automatic fusion remains optional and requires equivalent effects and lifetime.
 
 ### M7 — Execute ordinary Kvist at build time
 
-**26 December 2026.** The [integer trial](../experiments/buildtime/README.md)
-compares the resident analyzer with a separately compiled worker. The
-[shared string helper](../experiments/buildtime/README.md#sharing-a-field-name-function)
-runs inside an opt-in derivation and at runtime. The
-[transitive trial](../experiments/buildtime/dependencies/README.md)
-now checks calls across packages, cycle diagnostics and cache edits.
+**27 December 2026.** The [integer trial](../experiments/buildtime/README.md)
+now compares the same ordinary function in a separate analyzer, a native
+worker and an [opt-in derivation](../experiments/buildtime/README.md#computing-integers-inside-a-generator).
 The [bounded evaluator](../experiments/buildtime/README.md#which-helpers-can-run)
-supports simple local bindings, predicates and explicit call edges.
-Next, evaluate branch-sensitive execution before allowing operations
-that can fail for some inputs. Compare the existing checked integer
-trial with the same code through this path and test target-dependent
-inputs explicitly. Keep native execution outside the compiler.
+checks every branch and executes only the selected path. It handles up to
+four scalar arguments, immutable locals, predicates, checked integer
+arithmetic and [cross-package calls](../experiments/buildtime/dependencies/README.md).
+The [field policy](../experiments/buildtime/README.md#sharing-a-field-name-function)
+and integer trials cover REPL edits and warm caches. Target queries remain
+unavailable. Before broadening the subset, establish whether the compiler
+can obtain the target integer width reliably and test differing word sizes.
+Keep native execution outside the compiler.
 
 Compare the [resident expression subset](../src/odin/kvist/semantic_expr.odin)
 with a separately compiled host worker. Measure cold startup, repeated calls,
