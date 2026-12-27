@@ -3,8 +3,8 @@ package kvist
 import "core:fmt"
 import "core:strings"
 
-// Only a derivation may evaluate a helper. No native fallback or live REPL
-// state is available. All declarations and plans belong to this expansion.
+// The legacy build-call form is specific to derivations. Typed macro arguments
+// and comptime share its bounded analyzer and evaluator independently.
 EXPERIMENTAL_BUILD_CALL :: EXPERIMENTAL_DERIVATION && #config(KVIST_EXPERIMENTAL_BUILD_CALL, false)
 BUILD_MAX_FRAMES :: 32
 BUILD_MAX_STEPS :: 4096
@@ -36,10 +36,7 @@ Build_Plan :: struct {
 
 build_helpers_delete :: proc(helpers: ^Build_Helpers) {
     for _, plan in helpers.plans {
-        semantic_expression_ir_delete(&plan.ir)
-        delete(plan.jumps)
-        delete(plan.slot_sources)
-        delete(plan.callees)
+        build_plan_delete(plan)
         free(plan)
     }
     delete(helpers.scratch)
@@ -47,6 +44,13 @@ build_helpers_delete :: proc(helpers: ^Build_Helpers) {
     delete(helpers.string_imports)
     delete(helpers.procedures)
     delete(helpers.plans)
+}
+
+build_plan_delete :: proc(plan: ^Build_Plan) {
+    semantic_expression_ir_delete(&plan.ir)
+    delete(plan.jumps)
+    delete(plan.slot_sources)
+    delete(plan.callees)
 }
 
 // Collect every call site, including duplicates and both branches, before
@@ -89,7 +93,7 @@ check_build_expression :: proc(
     case "":
         return false
     case:
-        if len(form.items) < 2 || len(form.items) > BUILD_MAX_ARGS+1 { return false }
+        if len(form.items) > BUILD_MAX_ARGS+1 || form.items[0].local_call { return false }
         if build_string_op(helpers, form) == .None { append(calls, form.items[0]) }
     }
     for item in form.items[1:] {
@@ -111,7 +115,7 @@ prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, importe
     // have prepared a private helper whose internal spelling a caller guessed.
     // Calls from imported code must also have passed package resolution.
     // A missing library helper must never bind to an entry-file procedure.
-    if !found || unresolved_package_name(form, reference) || (imported && reference.source_text == "") {
+    if !found || reference.local_call || unresolved_package_name(form, reference) || (imported && reference.source_text == "") {
         if len(helpers.stack) == 0 {
             return nil, fmt.tprintf("build-call needs an ordinary defn available before derivation: %s", build_helper_label(name))
         }
@@ -132,7 +136,7 @@ prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, importe
     // Use the ordinary declaration parser, including docstrings and directives.
     decl, _, parsed := parse_decl(top)
     helper := decl.proc_decl
-    if !parsed || len(helper.params) < 1 || len(helper.params) > BUILD_MAX_ARGS || len(helper.body) != 1 ||
+    if !parsed || len(helper.params) > BUILD_MAX_ARGS || len(helper.body) != 1 ||
        helper.returns.kind != .Single || !build_scalar_type(helper.returns.single_ty) ||
        helper.calling_convention != "" || len(helper.where_constraints) != 0 {
         return nil, fmt.tprintf("invalid signature or body of %s", build_helper_label(name))
@@ -142,11 +146,33 @@ prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, importe
             return nil, fmt.tprintf("invalid parameter %s in %s", param.name, build_helper_label(name))
         }
     }
+    plan := new(Build_Plan)
+    plan.declaration = helper
+    plan.source = top
+    expected := semantic_value_kind_for_type(helper.returns.single_ty)
+    failure := plan_build_expression(helpers, plan, helper.body[0], expected, form.items[1].source_text != "")
+    if failure != "" {
+        build_plan_delete(plan)
+        free(plan)
+        return nil, failure
+    }
+    helpers.plans[name] = plan
+    return plan, ""
+}
+
+// A root expression has no parameters or frame of its own. Only named
+// procedures are cached, so each caller keeps its own spans and expected type.
+plan_build_expression :: proc(
+    helpers: ^Build_Helpers, plan: ^Build_Plan, expr: CST_Form, expected: Semantic_Value_Kind, imported: bool,
+) -> string {
+    helper := &plan.declaration
+    is_helper := len(plan.source.form.items) != 0
+    label := build_helper_label(plan.source.form.items[1].text) if is_helper else "compile-time expression"
     calls: [dynamic]CST_Form
     defer delete(calls)
     remaining := 512
-    if !check_build_expression(helpers, helper.body[0], &remaining, &calls) {
-        return nil, fmt.tprintf("unsupported or excessive expression in %s", build_helper_label(name))
+    if !check_build_expression(helpers, expr, &remaining, &calls) {
+        return fmt.tprintf("unsupported or excessive expression in %s", label)
     }
 
     // Give the ordinary semantic analyzer only verified direct dependencies.
@@ -155,27 +181,17 @@ prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, importe
     names: [dynamic]string
     defer delete(decls)
     defer delete(names)
-    plan := new(Build_Plan)
-    plan.declaration = helper
-    plan.source = top
-    plan.frames, plan.steps = 1, 512 - remaining
-    complete := false
-    defer if !complete {
-        delete(plan.jumps)
-        delete(plan.slot_sources)
-        delete(plan.callees)
-        free(plan)
-    }
+    plan.frames, plan.steps = int(is_helper), 512 - remaining
     for call in calls {
-        child, failure := prepare_build_plan(helpers, call, form.items[1].source_text != "")
-        if child == nil { return nil, failure }
+        child, failure := prepare_build_plan(helpers, call, imported)
+        if child == nil { return failure }
         plan.steps += child.steps
-        plan.frames = max(plan.frames, child.frames + 1)
-        if plan.steps > BUILD_MAX_STEPS { return nil, "evaluation exceeds 4096 expression visits" }
-        if plan.frames > BUILD_MAX_FRAMES { return nil, "call depth exceeds 32 helpers" }
+        plan.frames = max(plan.frames, child.frames + int(is_helper))
+        if plan.steps > BUILD_MAX_STEPS { return "evaluation exceeds 4096 expression visits" }
+        if plan.frames > BUILD_MAX_FRAMES { return "call depth exceeds 32 helpers" }
         resolved := child.declaration.name
         if existing, seen := plan.callees[resolved]; seen {
-            if existing != child { return nil, fmt.tprintf("ambiguous helper %s", build_helper_label(call.text)) }
+            if existing != child { return fmt.tprintf("ambiguous helper %s", build_helper_label(call.text)) }
             continue
         }
         plan.callees[resolved] = child
@@ -197,11 +213,10 @@ prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, importe
     }
     defer delete(analyzer.locals)
     defer delete(analyzer.local_kinds)
-    expected := semantic_value_kind_for_type(helper.returns.single_ty)
-    root, valid := semantic_analyze_expr(&analyzer, helper.body[0], expected)
-    if !valid || analyzer.ir.expressions[root].value.kind != expected {
+    root, valid := semantic_analyze_expr(&analyzer, expr, expected)
+    if !valid || (expected != .Invalid && analyzer.ir.expressions[root].value.kind != expected) {
         semantic_expression_ir_delete(&analyzer.ir)
-        return nil, fmt.tprintf("ill-typed expression in %s", build_helper_label(name))
+        return fmt.tprintf("ill-typed expression in %s", label)
     }
     analyzer.ir.result_expr = root
     plan.ir = analyzer.ir
@@ -212,9 +227,7 @@ prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, importe
         for binding in plan.ir.bindings { plan.slot_sources[binding.slot] = binding.value_expr }
     }
     plan.jumps = build_control_flow(&plan.ir)
-    helpers.plans[name] = plan
-    complete = true
-    return plan, ""
+    return ""
 }
 
 Build_Value :: struct { text: string, number: int, flag: bool }
@@ -246,6 +259,9 @@ build_control_flow :: proc(ir: ^Semantic_Expression_IR) -> []Build_Jump {
 }
 
 build_evaluation_error :: proc(plan: ^Build_Plan, expr: Semantic_Expr, reason: string) -> Compile_Error {
+    if len(plan.source.form.items) == 0 {
+        return {message = fmt.tprintf("compile-time expression: %s", reason), span = expr.span}
+    }
     label := build_helper_label(plan.source.form.items[1].text)
     return Compile_Error{
         message = fmt.tprintf("build-call: %s in %s", reason, label),
