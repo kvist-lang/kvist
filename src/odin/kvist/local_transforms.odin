@@ -136,7 +136,15 @@ resolve_bound_transform :: proc(s: ^Transform_Scope, form: CST_Form, config: ^Tr
     kind, step := transform_step_kind(decl_head_name(form), s.e)
     if !step { return form }
     arg := form.items[1]
-    if kind == .Take || kind == .Drop {
+    if kind == .Library {
+        if issue, ok := library_stage_shape(form); !ok { s.error = issue; return form }
+        result.items[1] = transform_copy_form(arg)
+        config_arg := &result.items[1].items[4]
+        if config_arg.kind != .Number {
+            value := lower_transform_expr(s, config_arg^, nil)
+            config_arg^ = transform_binding_temp(s, value, config.bindings)
+        }
+    } else if kind == .Take || kind == .Drop {
         if arg.kind != .Number {
             value := lower_transform_expr(s, arg, nil)
             result.items[1] = transform_binding_temp(s, value, config.bindings)

@@ -1,0 +1,13 @@
+(package main)
+(import "../billing" :as bill :refer [report])
+
+(defn main []
+  (let [orders ([]bill.Order [(bill.Order 120 20 true)
+                              (bill.Order 80 0 false)
+                              (bill.Order 45 0 true)
+                              (bill.Order 60 10 true)])
+        totals (into [dynamic]int report orders)
+        first-batch (comp report (take 1))]
+    (println "Batches" totals)
+    (println "Revenue" (transduce report + 0 orders))
+    (println "First batch" (transduce first-batch + 0 orders))))

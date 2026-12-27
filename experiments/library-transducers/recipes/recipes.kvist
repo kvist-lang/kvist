@@ -1,5 +1,4 @@
 (package recipes)
-(import coll "kvist:coll")
 (import xf "../xf")
 (import steps "../steps")
 (import batch "../batch")
@@ -16,23 +15,27 @@
 
 (defn- odd? [x: int] -> bool (= (% x 2) 1))
 
-(xf.pipeline generated-grouped Limits int [Receipt accept]
-  (steps.select odd?)
-  (steps.limit items)
-  (batch.groups width)
-  (steps.limit groups)
-  (batch.totals))
+(defmacro odds [k slot emit]
+  `(xf.compose ~k
+     (steps.select odd?)
+     (steps.limit items)))
 
-(xf.pipeline generated-chained Limits int [Receipt accept]
+(defmacro odd-totals [k slot emit]
+  `(xf.compose ~k
+     (odds)
+     (batch.groups width)
+     (steps.limit groups)
+     (batch.totals)))
+
+(defmacro- receipt [fn-name & stages]
+  `(xf.pipeline ~fn-name Limits int [Receipt accept] ~@stages))
+
+(receipt grouped (odd-totals))
+
+(receipt chained
   (batch.groups width)
   (batch.totals)
   (steps.limit items)
   (batch.groups width)
   (steps.limit groups)
   (batch.totals))
-
-(defn grouped [config: Limits sink: ^Receipt xs: (coll.Reducible $C $T)] -> bool
-  (generated-grouped config sink xs))
-
-(defn chained [config: Limits sink: ^Receipt xs: (coll.Reducible $C $T)] -> bool
-  (generated-chained config sink xs))

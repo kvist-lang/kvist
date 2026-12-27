@@ -567,7 +567,7 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
                 e.current_source_path = original.source_path
                 e.current_source_file = original.source_file
                 err, ok := emit_decl(e, IR_Decl{kind = .Proc, proc_decl = spec.managed_decl^})
-                if !ok {
+                if !ok && err.source_path == "" {
                     err.source_path = original.source_path
                     err.source_file = original.source_file
                 }

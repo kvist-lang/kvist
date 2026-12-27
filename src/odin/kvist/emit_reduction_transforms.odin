@@ -44,6 +44,14 @@ emit_reduction_transform :: proc(
     steps, steps_err, valid := parse_transform_steps(e, transform)
     if !valid { return "", steps_err, false }
     defer delete(steps)
+    if err := scratch_transform_error(e, member, steps[:], sink, transform); err.message != "" { return "", err, false }
+    return emit_prepared_reduction(e, member.receiver, member.item, source_text, member.name, transform, sink, steps[:])
+}
+
+emit_prepared_reduction :: proc(
+    e: ^Emitter, source_ty, item_ty, source_text, adapter: string, transform: CST_Form,
+    sink: Reduction_Consumer, steps: []Transform_Step,
+) -> (string, Compile_Error, bool) {
     captures, capture_err, captured := transform_step_capture_params(e, steps[:])
     if !captured { return "", capture_err, false }
     defer delete(captures)
@@ -82,7 +90,7 @@ emit_reduction_transform :: proc(
         append(&fields, fmt.tprintf("capture_%d: %s", i, c.ty))
         append(&values, c.name)
     }
-    append(&params, fmt.tprintf("%s: %s", source_name, member.receiver))
+    append(&params, fmt.tprintf("%s: %s", source_name, source_ty))
     append(&args, source_text)
     switch sink.kind {
     case .Fold:
@@ -111,48 +119,74 @@ emit_reduction_transform :: proc(
     guard := transform_quota_condition(steps[:])
     ctx := transform_item_name(e, nil, body, "context")
     item := transform_item_name(e, {ctx}, body)
+    stages: [dynamic]Library_Stage
+    defer delete(stages)
     for &step, i in steps {
+        if step.kind == .Library {
+            stage, err := library_stage_decl(e, step)
+            if err.message != "" { return "", err, false }
+            stage.position = i
+            stage.next = transform_temp_name(e)
+            append(&stages, stage)
+            append(&fields, fmt.tprintf("stage_%d: %s", i, stage.state))
+            append(&values, "{}")
+            continue
+        }
         if step.state_name == "" { continue }
         append(&fields, fmt.tprintf("step_%d: ^%s", i, reduction_state_type(e, step)))
         append(&values, fmt.tprintf("&%s", step.state_name))
         step.state_name = fmt.tprintf("%s.step_%d^", ctx, i)
     }
-    fmt.sbprintf(&b, "    %s :: struct {{ %s }}\n", state_ty, strings.join(fields[:], ", "))
-    fmt.sbprintf(&b, "    %s :: proc(%s: ^%s, %s: %s) -> (^%s, bool) {{\n", callback, ctx, state_ty, item, member.item, state_ty)
-    for c, i in captures { fmt.sbprintf(&b, "        %s := %s.capture_%d\n", c.name, ctx, i) }
-    stop := fmt.tprintf("return %s, true", ctx)
-    quota := transform_quota_condition(steps[:])
-    next := fmt.tprintf("return %s, %s", ctx, quota if quota != "" else "false")
-    value, ty, close, err, emitted := emit_transform_pipeline_body(e, &b, steps[:], item, member.item, 2, stop, next)
-    if !emitted { return "", err, false }
-    result := fmt.tprintf("%s.result^", ctx)
-    if sink.kind == .Fold {
-        // A reducer can unconditionally return reduced. With no enclosing
-        // filter or inner loop, use one tail return even on that path.
-        on_reduced := stop
-        if close == 0 && form_contains_reduced(sink.reducer) {
-            done := transform_item_name(e, nil, body, "done")
-            fmt.sbprintf(&b, "        %s := false\n", done)
-            on_reduced = fmt.tprintf("%s = true", done)
-            next = fmt.tprintf("return %s, %s", ctx, done)
-            if quota != "" { next = fmt.tprintf("%s || (%s)", next, quota) }
-        }
-        update, issue, reduced := transform_reduce_update_text(e, sink.reducer, result, result_ty, value, ty, on_reduced)
-        if !reduced { return "", issue, false }
-        write_transform_reduce_text(&b, 2+close, update)
-    } else {
-        spec := sink.output
-        if sink.kind == .Append { spec, _, _ = transform_into_output_spec(result_ty) }
-        if !transform_into_output_accepts_value(spec, ty) {
-            return "", {message = fmt.tprintf("into transform output value type is %s, but pipeline produces %s", transform_into_output_value_description(spec), ty), span = transform.span}, false
-        }
-        emit_transform_into_output_write(&b, 2+close, spec, value, result)
+    if len(stages) > 0 {
+        append(&fields, "stopped: int")
+        append(&values, "0")
     }
-    emit_transform_closers(&b, 2+close, close)
-    fmt.sbprintf(&b, "        %s\n    }}\n", next)
+    fmt.sbprintf(&b, "    %s :: struct {{ %s }}\n", state_ty, strings.join(fields[:], ", "))
+    // Each library boundary splits the built-in pipeline into two typed
+    // callbacks. A final offer enters exactly the same suffix as a full one.
+    // Declare each callee before its caller. Odin can otherwise see an
+    // incomplete signature when checking nested procedures in parallel.
+    for index := len(stages); index >= 0; index -= 1 {
+        first, last := 0, len(steps)
+        input, name := item_ty, callback
+        if index > 0 {
+            prev := stages[index-1]
+            first, input, name = prev.position+1, prev.output, prev.next
+        }
+        boundary: ^Library_Stage
+        if index < len(stages) {
+            boundary = &stages[index]
+            last = boundary.position
+        }
+        level := index+1 if len(stages) > 0 else 0
+        if problem := emit_reduction_segment(e, &b, steps[first:last], name, ctx, state_ty, item, input, captures[:],
+                                              sink, result_ty, transform, boundary, level); problem.message != "" {
+            return "", problem, false
+        }
+    }
     fmt.sbprintf(&b, "    %s := %s{{%s}}\n", state, state_ty, strings.join(values[:], ", "))
     if guard != "" { fmt.sbprintf(&b, "    if !(%s) {{\n    ", guard) }
-    fmt.sbprintf(&b, "    _ = %s(%s, &%s, %s)\n", member.name, callback, state, source_name)
+    for stage in stages {
+        slot := fmt.tprintf("%s.stage_%d", state, stage.position)
+        fmt.sbprintf(&b, "    %s = %s(%s)\n    defer %s(&%s)\n", slot, stage.start,
+                     steps[stage.position].state_name, stage.close, slot)
+    }
+    if adapter == "" {
+        fmt.sbprintf(&b, "    for %s in %s {{\n", item, source_name)
+        done := transform_temp_name(e)
+        fmt.sbprintf(&b, "        _, %s := %s(&%s, %s)\n        if %s {{ break }}\n    }}\n", done, callback, state, item, done)
+    } else {
+        fmt.sbprintf(&b, "    _ = %s(%s, &%s, %s)\n", adapter, callback, state, source_name)
+    }
+    // A stop in segment k cancels offers from earlier stages. Stages at
+    // and after k can still hold partial results. Their final offers may
+    // move the stop downstream again. Deferred closes run in reverse.
+    for stage, index in stages {
+        fmt.sbprintf(&b, "    if %s.stopped <= %d {{\n", state, index+1)
+        call := fmt.tprintf("%s(&%s.stage_%d)", stage.finish, state, stage.position)
+        emit_library_offer(e, &b, stage, call, state, 2, true)
+        strings.write_string(&b, "    }\n")
+    }
     if guard != "" { strings.write_string(&b, "    }\n") }
     if sink.kind != .Append {
         if sink.kind == .Collect { out = transform_into_finalize_text(sink.output, out) }
@@ -160,4 +194,58 @@ emit_reduction_transform :: proc(
     }
     strings.write_string(&b, "})")
     return emit_call_text(strings.to_string(b), args[:]), {}, true
+}
+
+reduction_segment_return :: proc(ctx, condition, stop: string, level: int) -> string {
+    if condition == "" { return fmt.tprintf("return %s, false", ctx) }
+    if level == 0 { return fmt.tprintf("return %s, %s", ctx, condition) }
+    return fmt.tprintf("if %s {{ %s }}; return %s, false", condition, stop, ctx)
+}
+
+emit_reduction_segment :: proc(
+    e: ^Emitter, b: ^strings.Builder, steps: []Transform_Step,
+    callback, ctx, state_ty, item, input: string, captures: []Param,
+    sink: Reduction_Consumer, result_ty: string, transform: CST_Form,
+    boundary: ^Library_Stage, level: int,
+) -> Compile_Error {
+    fmt.sbprintf(b, "    %s :: proc(%s: ^%s, %s: %s) -> (^%s, bool) {{\n", callback, ctx, state_ty, item, input, state_ty)
+    for c, i in captures { fmt.sbprintf(b, "        %s := %s.capture_%d\n", c.name, ctx, i) }
+    stop := fmt.tprintf("return %s, true", ctx)
+    if level > 0 { stop = fmt.tprintf("%s.stopped = %d; %s", ctx, level, stop) }
+    quota := transform_quota_condition(steps[:])
+    next := reduction_segment_return(ctx, quota, stop, level)
+    value, ty, close, err, emitted := emit_transform_pipeline_body(e, b, steps[:], item, input, 2, stop, next)
+    if !emitted { return err }
+    result := fmt.tprintf("%s.result^", ctx)
+    if boundary != nil {
+        if ty != boundary.input {
+            return {message = fmt.tprintf("library step expects %s but pipeline produces %s", boundary.input, ty), span = transform.span}
+        }
+        call := fmt.tprintf("%s(&%s.stage_%d, %s)", boundary.feed, ctx, boundary.position, value)
+        emit_library_offer(e, b, boundary^, call, ctx, 2+close, false)
+    } else if sink.kind == .Fold {
+        // A reducer can unconditionally return reduced. With no enclosing
+        // filter or inner loop, use one tail return even on that path.
+        on_reduced := stop
+        if close == 0 && form_contains_reduced(sink.reducer) {
+            done := transform_item_name(e, nil, {transform, sink.reducer}, "done")
+            fmt.sbprintf(b, "        %s := false\n", done)
+            on_reduced = fmt.tprintf("%s = true", done)
+            condition := done if quota == "" else fmt.tprintf("%s || (%s)", done, quota)
+            next = reduction_segment_return(ctx, condition, stop, level)
+        }
+        update, issue, reduced := transform_reduce_update_text(e, sink.reducer, result, result_ty, value, ty, on_reduced)
+        if !reduced { return issue }
+        write_transform_reduce_text(b, 2+close, update)
+    } else {
+        spec := sink.output
+        if sink.kind == .Append { spec, _, _ = transform_into_output_spec(result_ty) }
+        if !transform_into_output_accepts_value(spec, ty) {
+            return {message = fmt.tprintf("into transform output value type is %s, but pipeline produces %s", transform_into_output_value_description(spec), ty), span = transform.span}
+        }
+        emit_transform_into_output_write(b, 2+close, spec, value, result)
+    }
+    emit_transform_closers(b, 2+close, close)
+    fmt.sbprintf(b, "        %s\n    }}\n", next)
+    return {}
 }

@@ -165,6 +165,7 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
         if _, local := lookup_local_type(e, mapping.member); local { continue }
         call.items[req.callback_index+1].text = mapping.member
     }
+    if err := scratch_mapping(e, callee, call); err.message != "" { return {}, err }
     return call, {}
 }
 
@@ -266,8 +267,11 @@ mapping_callback :: proc(
     e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form, validate_result := false,
 ) -> (Mapping_Callback, Compile_Error) {
     if !decl.operation_member || len(args) != len(decl.params) { return {}, {} }
-    if !validate_result && args[0].kind != .Symbol { return {}, {} }
     ty, _ := obvious_form_type(e, args[len(args)-1])
+    if member := transform_reduction_member(e, ty); member != nil && member.name == decl.name && scratch_reduction(e, member) {
+        if err := scratch_callback(e, args[0], true); err.message != "" { return {}, err }
+    }
+    if !validate_result && args[0].kind != .Symbol { return {}, {} }
     return mapping_callback_for_type(e, decl, args[0], ty, decl, args, 0, validate_result)
 }
 

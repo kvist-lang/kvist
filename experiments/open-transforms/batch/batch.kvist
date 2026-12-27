@@ -1,0 +1,51 @@
+(package batch)
+(import data "kvist:data")
+
+(defstruct- Totals [width: int count: int sum: int])
+
+(defn- start [width: int] -> Totals
+  (assert (> width 0))
+  (Totals :width width))
+
+(defn- flush [s: ^Totals] -> [value: int emit?: bool]
+  (let [n s.count total s.sum]
+    (set! s.count 0)
+    (set! s.sum 0)
+    (return total (> n 0))))
+
+(defn- add [s: ^Totals x: int] -> [value: int emit?: bool]
+  (mut! s.sum += x)
+  (inc! s.count)
+  (if (= s.count s.width)
+    (flush s)
+    (return 0 false)))
+
+(defn- close [s: ^Totals] (discard s))
+
+(defmacro sums [width]
+  `(experimental-step [start add flush close ~width]))
+
+;; Freeze each completed group into an independent Data vector.
+(defstruct- Buffer [width: int items: [dynamic]int])
+(defn- open-buffer [width: int] -> Buffer
+  (assert (> width 0))
+  (Buffer width (make [dynamic]int 0 width)))
+
+(defn- number [x: int] -> Data (data.from-int (i64 x)))
+
+(defn- finish [s: ^Buffer] -> [value: Data emit?: bool]
+  (when (= (len s.items) 0) (return nil false))
+  (let [group (into Data (map number) s.items)]
+    (resize (addr s.items) 0)
+    (return group true)))
+
+(defn- feed [s: ^Buffer x: int] -> [value: Data emit?: bool]
+  (append (addr s.items) x)
+  (if (= (len s.items) s.width)
+    (finish s)
+    (return nil false)))
+
+(defn- close-buffer [s: ^Buffer] (delete s.items))
+
+(defmacro partition-all [width]
+  `(experimental-step [open-buffer feed finish close-buffer ~width]))

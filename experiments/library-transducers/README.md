@@ -19,34 +19,78 @@ export KVIST_ROOT="$PWD/src/kvist" KVIST_CACHE_DIR="$work/cache"
   --track-memory --ownership-audit --generated "$work/main.odin"
 ```
 
+For the same consumer syntax as built-in transforms, see the parallel
+[open transforms experiment](../open-transforms/README.md). It accepts a
+narrower step contract. Run `python3 -B experiments/library-transducers/verify_exports.py`
+to exercise generated procedures across packages, warm edits and REPL
+redefinitions with the standard compiler.
+
 ## Compose once and reuse
 
-[The recipes package](recipes/recipes.kvist) declares the same reduction in
-terms of independently defined steps.
+[The recipes package](recipes/recipes.kvist) gives a name to the rule
+for selecting odd numbers and a second name to a refinement that groups
+and sums them. Neither declaration chooses a source or a result.
 
 ```clojure
-(xf.pipeline generated-grouped Limits int [Receipt accept]
-  (steps.select odd?)
-  (steps.limit items)
-  (batch.groups width)
-  (steps.limit groups)
-  (batch.totals))
+(defmacro odds [k slot emit]
+  `(xf.compose ~k
+     (steps.select odd?)
+     (steps.limit items)))
+
+(defmacro odd-totals [k slot emit]
+  `(xf.compose ~k
+     (odds)
+     (batch.groups width)
+     (steps.limit groups)
+     (batch.totals)))
 ```
 
-The caller supplies limits, a pointer to the output receipt and any
-`coll.Reducible` source of integers. These calls in [the tests](auto.kvist)
-use the same generated procedures and independent state.
+[Another package](rules.kvist) chooses how to consume the results. Each
+`xf.pipeline` generates an ordinary typed procedure. The first adds to
+an integer. The second appends to a dynamic array owned by the caller.
 
 ```clojure
-(recipes.grouped p (addr actual) (interval.Interval 1 end (addr pulls)))
-(recipes.grouped p (addr native) values)
+(defn- sum-into [total: ^int x: int] -> xf.Flow
+  (mut! total^ += x)
+  .More)
+
+(defn- collect-into [out: ^[dynamic]int x: int] -> xf.Flow
+  (append out x)
+  .More)
+
+(xf.pipeline sum-totals recipes.Limits int [int sum-into]
+  (recipes.odd-totals))
+
+(xf.pipeline collect-totals recipes.Limits int [(dynamic int) collect-into]
+  (recipes.odd-totals))
 ```
 
-Each use of `steps.limit` has its own counter. The `batch.groups` call
-changes the item type from `int` to a borrowed `[]int`. The next limit
-therefore counts groups. `batch.totals` changes the type back to `int`.
-A second recipe, `chained`, uses two independent buffers with an
-intermediate quota. The caller sees an ordinary boolean result.
+Run either procedure on a slice or any source of integers implementing
+`coll.Reducible`. With groups of two and a limit of three odd items,
+the first group contains 1 and 3. Completion offers the remaining 5.
+Starting with empty results gives a total of 9 and the array `[4, 5]`.
+
+```clojure
+(let [p (recipes.Limits 2 3 4)
+      total 0
+      out ([dynamic]int [])
+      pulls 0
+      xs (interval.Interval 1 100 (addr pulls))]
+  (when (and (sum-totals p (addr total) xs)
+             (collect-totals p (addr out) ([]int [1 2 3 4 5])))
+    (println total out)))
+```
+
+A third sink asks to stop after the first result. It reads three input
+items and receives 4. The same rule can even appear twice within one
+declaration. Both occurrences start with fresh counters and buffers.
+
+The defining package also exports `recipes.grouped` and `recipes.chained`.
+Its private `receipt` macro generates calls to `xf.pipeline`. The
+consumer can call the resulting procedures directly. The compiler
+qualifies their names after expansion and keeps the generated helpers
+private. The receipt has room for four results and can signal failure.
+[The tests](auto.kvist) compare it with the handwritten driver below.
 
 ### Inside the experiment
 
@@ -54,6 +98,13 @@ intermediate quota. The caller sees an ordinary boolean result.
 [Selection and limits](steps/steps.kvist), [grouping and sums](batch/steps.kvist)
 and a [local step that emits twice](auto.kvist) use the same private
 convention. The composer knows none of their names.
+
+The continuation `k` carries the steps remaining in the current pipeline.
+A recipe uses `xf.compose` to prepend its own steps to that list. Expansion
+continues at the same input type and position. Only concrete steps get
+storage, stop positions and cleanup. For example, `batch.groups` changes
+the item type from `int` to a borrowed `[]int`. The next quota counts
+groups, then `batch.totals` changes the item type back to `int`.
 
 A step receives a continuation, a fresh storage location, the next typed
 procedure and its own arguments. It resumes expansion with a description
@@ -75,10 +126,10 @@ and one call to `xf.run`. At run time it does the following.
 5. Close in reverse order on every return, including failed initialization.
 
 The positional description, generated names and implicit `s` and `x`
-bindings are private to this experiment. A declaration fixes a sink and
-an input type. Sharing it across packages currently requires ordinary
-typed wrapper functions because package discovery cannot reliably see a
-declaration produced by several rounds of macro expansion.
+bindings are private to this experiment. A recipe still uses macro
+parameters for the continuation, slot and next step. Each caller chooses
+a concrete sink and input type when declaring a pipeline. These library
+macros do not register new steps in the compiler's built-in `comp`.
 
 ## Handwritten reference
 
@@ -169,6 +220,13 @@ row while the view is valid. The first pair remains `[0 10]` after the
 source overwrites the storage for the third time. Copying the slice
 descriptor would leave all three rows pointing at the same memory.
 
+The same source also feeds a native sink through `xf.pipeline`. In
+`save-first`, replacing `(slice.clone view)` with `view` produces a
+compile error at `out.saved`. The adapter overwrites the pair even when
+the sink returns `.Stop`. The test checks that the copy still holds 0
+and 10 after exactly one pull, then deletes it. See the [scope of the
+scratch checks](../../docs/ownership.md#scratch-storage-in-a-reduction).
+
 ## Evidence and limits
 
 The scalar control compares `(transduce (comp (filter odd?) (take 3)) + 0 xs)`
@@ -196,7 +254,14 @@ passes the feed procedure and state explicitly to the callback.
 [The differential tests](auto.kvist) check 2,250 single-buffer plans and
 450 two-buffer plans against the handwritten runs. Each plan runs over
 both a slice and an Interval. The checks cover results, success or failure
-and the exact number of Interval pulls. Additional tests include the fifth
+and the exact number of Interval pulls. The 2,250 single-buffer plans also
+exercise independent sum and collection sinks with nonempty initial values.
+The [unbuffered rule](rules.kvist) agrees with built-in `transduce` and
+`into` on values and pulls for 384 combinations of input length and quota.
+With output capacity reserved in advance, the unbuffered calls allocate
+nothing. Each grouped call allocates one buffer and releases it.
+
+Additional tests include the fifth
 group failing during traversal or flush and a trace of open, finish and
 close calls. With tracking enabled, the scalar and zero-demand runs
 allocate nothing. A two-buffer run allocates twice and leaves zero bytes
@@ -224,6 +289,11 @@ Read the last four columns as elapsed nanoseconds. Discard the first four
 rounds and compare medians across the next sixteen. The
 [earlier three-way comparison](../../docs/implementation-results-2026-12-25.md#scalar-timing-and-verification)
 used the same workload before the composer was added.
+
+The timing below predates the extraction of the last implementation's
+two steps into the named `selected-items` rule. Comparing the inline and
+named versions produced identical Odin after normalizing fresh symbol
+numbers and the output directory.
 
 Five executions on 2026-12-27 gave 80 measured samples per implementation
 on an Apple M1 Pro running macOS 15.5 arm64, Odin

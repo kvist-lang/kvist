@@ -24,7 +24,7 @@ include generated code, ownership checks and a callback forwarding issue.
 |---|---|---|
 | A. Static foundation | Built-in operations select explicitly installed implementations. Removing an adapter on a warm build removes that capability. | Public declarations remain experimental. Check new capabilities separately. |
 | B. Reduction | A single reduction can feed all three terminal consumers. Quotas work before, between and after nested expansions. | Share more validation and cleanup facts with direct loops. Ordinary `for` still needs an iterator. |
-| C. Library steps | [Kvist macros](../experiments/library-transducers/README.md#compose-once-and-reuse) compose independent steps. Two buffers finish in order. | Check arbitrary borrows and remove package wrappers before reviewing a public interface. |
+| C. Library steps | [Named library rules](../experiments/open-transforms/README.md) run on arrays and reduction-only sources. Generated procedures export directly. Recognized scratch views cannot escape. | Compare group representations for runtime widths, multiple emissions and failure before reviewing a public interface. |
 | D. Common library | [22 core operations](packages.md#core-collections), including three positional queries. | Evaluate eager selection and grouping with explicit result ownership. |
 | E and F | Direct callbacks preserve identity across wrappers. Managed named results and generic collection returns have new lifetime regressions. | Escaping closures and shared compiler queries remain separate work. |
 
@@ -77,23 +77,43 @@ the fields into an owned row while the borrowed slice remains valid.
 These are explicit library choices. The compiler cannot yet infer a safe
 retention policy for every borrowed element.
 
-## Next stage — library steps across package boundaries
+## Library steps across package boundaries
 
-1. **Make exports reliable.** Today the composer uses private step
-   descriptions and ordinary typed wrappers for exported procedures.
-   Teach package discovery to see the final declarations of nested
-   expansions. Check privacy, warm edits, source locations and REPL
-   replacement. Preserve private generated helpers.
-2. **Separate the rule from its sink.** Lower one named library rule
-   for a scalar reduction and for collection on both a slice and a
-   reduction-only source. Compare generated code, pulls and cleanup
-   with the built-in path. Keep the step description private while
-   the declaration still fixes its sink and input type.
-3. **Protect borrowed input.** Reject saving the scratch view past the
-   callback, point at the field that would escape and demonstrate the
-   explicit copy in the diagnostic. Preserve the direct, allocation-free
-   scalar path. Repeat the two-buffer stop and failure tests after every
-   change to ownership or expansion.
+A [Kvist composer](../experiments/library-transducers/README.md) can now
+export the procedures it generates. It supports two buffers, failure and
+multiple emissions. The author still chooses a typed sink when generating
+the procedure. A [second experiment](../experiments/open-transforms/README.md)
+leaves that choice to the consumer. Its narrower interface uses four
+ordinary functions per step. The compiler specializes their calls at the
+point of use. The library chooses how to buffer and emit each group.
+
+```clojure
+(def report (comp (filter paid?) (map order-total) (partition-all 2) (map sum)))
+
+(into [dynamic]int report orders)
+(transduce report + 0 orders)
+(transduce (comp report (take 1)) + 0 orders)
+```
+
+The [billing package](../experiments/open-transforms/billing/billing.kvist)
+imports the grouping step from another package. Only this step needs the
+experimental bridge. Keep the descriptor private while its configuration
+is restricted to one integer and each feed or finish can emit at most once.
+
+## Next stage — groups and completion
+
+1. **Separate retention from consumption.** Fixed blocks can travel by
+   value without allocating. For runtime widths, compare a reusable
+   buffer consumed immediately with a retained group that owns its
+   contents. Reject attempts to save the temporary view and measure
+   both paths against the current Data implementation.
+2. **Match the Kvist composer.** Let a library step emit several values,
+   stop inside an emission and report failure. Verify pulls, ordered
+   completion, reverse cleanup and managed lifetimes across two buffers.
+   Preserve the direct scalar path. Keep `def`, `let` and `comp` unchanged.
+3. **Use the evidence to choose library operations.** Try eager selection
+   and grouping on native and reduction-only sources. Specify who owns
+   each result, including an incomplete group, before adding core names.
 
 ## The test that drives this work
 
@@ -176,8 +196,8 @@ Review syntax and the lifetime of buffered values before adoption.
 
 Keep the automatically available API in `kvist:core`. Implement algorithms
 in [Kvist](../src/kvist/coll/algorithms.kvist) and retain qualified helpers
-that specify representation, borrowing or mutation. The baseline has
-[19 automatic collection operations](packages.md#core-collections).
+that specify representation, borrowing or mutation. The current library has
+[22 automatic collection operations](packages.md#core-collections).
 Aim for 50–70 coherent operations if their contracts justify them.
 Count useful algorithms per abstraction and test extension by another
 package. A list of exported names alone cannot establish generality.

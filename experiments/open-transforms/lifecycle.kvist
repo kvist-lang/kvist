@@ -1,0 +1,51 @@
+(package tests)
+(import t "kvist:test")
+(import batch "batch")
+(import interval "../static-extensions/reduction-only/interval")
+
+;; An independent step with an observable lifecycle. The final offer is
+;; intentional, even on an empty input, so an extra finish changes the sum.
+(defvar- trace: int 0)
+(defn- record [x: int] (set! trace (+ (* trace 10) x)))
+(defn- open-stage [id: int] -> int (record id) id)
+(defn- forward [id: ^int x: int] -> [v: int ok?: bool]
+  (return x true))
+(defn- flush-stage [id: ^int] -> [v: int ok?: bool]
+  (record (+ 2 id^))
+  (return id^ true))
+(defn- close-stage [id: ^int] (record (+ 4 id^)))
+(defmacro- probe [id]
+  `(experimental-step [open-stage forward flush-stage close-stage ~id]))
+
+(t.deftest ordered-completion-and-reverse-cleanup
+  (let [xs ([]int [10 20])
+        both (comp (probe 1) (probe 2))]
+    (set! trace 0)
+    (t.is (= (transduce both + 0 xs) 33))
+    (t.is (= trace 123465))
+    ;; The first finish fulfills demand in the last segment.
+    (set! trace 0)
+    (t.is (= (transduce (comp both (take 1)) + 0 xs[:0]) 1))
+    (t.is (= trace 12365))
+    ;; A stop between stages still permits the second finish.
+    (set! trace 0)
+    (t.is (= (transduce (comp (probe 1) (take 1) (probe 2)) + 0 xs) 12))
+    (t.is (= trace 12465))
+    (set! trace 0)
+    (t.is (= (transduce both (fn [n: int x: int] -> int (reduced (+ n x))) 0 xs) 10))
+    (t.is (= trace 1265))
+    (set! trace 0)
+    (t.is (= (transduce (comp both (take 0)) + 5 xs) 5))
+    (t.is (= trace 0))))
+
+(defn- expand [x: int] -> [dynamic]int ([dynamic]int [x (+ x 10)]))
+
+(t.deftest expansion-can-stop-mid-group
+  (let [pulls 0 xs (interval.Interval 1 100 (addr pulls))
+        left (comp (mapcat expand) (take 3) (batch.sums 2))
+        right (comp (batch.sums 2) (mapcat expand) (take 3))]
+    (t.is (= (transduce left + 0 xs) 14))
+    (t.is (= pulls 2))
+    (set! pulls 0)
+    (t.is (= (transduce right + 0 xs) 23))
+    (t.is (= pulls 4))))

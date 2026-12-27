@@ -670,6 +670,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
     if canonical_prefix == "" {
         canonical_prefix = package_name
     }
+    record_member_scope(all_forms[:], canonical_prefix)
     result := Loaded_Forms{canonical_prefix = strings.clone(canonical_prefix)}
     for name in exported {
         append(&result.exports, strings.clone(name))
@@ -1029,6 +1030,7 @@ load_root_file_forms :: proc(
             }
             rewritten, err_rewrite, ok_rewrite := rewrite_top_form(top, locals[:], private_macros[:], aliases[:], "")
             if !ok_rewrite {
+                if err_rewrite.source_path == "" { err_rewrite.source_path = strings.clone(file.path) }
                 return result, err_rewrite, false
             }
             append(&result.decls, rewritten)
@@ -1053,6 +1055,7 @@ load_root_file_forms :: proc(
     // A transitive import may have assigned the canonical prefix before
     // the root imported the same package. REPL forms must use that prefix.
     if eval_aliases != nil { eval_aliases^ = aliases[first_source_alias:] }
+    if discovering_members != nil { discovering_members.aliases = aliases[first_source_alias:] }
     return result, Compile_Error{}, true
 }
 
@@ -1122,6 +1125,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form, generated: ^Generated_Coll
         collect_referred_protocols(aliases[:], loaded_packages[:])
         record_collection_scope(generated, forms, locals[:], aliases[:])
         if eval != nil { result.eval_aliases = aliases[:] }
+        if discovering_members != nil { discovering_members.aliases = aliases[:] }
     }
     for top in forms {
         form := top.form

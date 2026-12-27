@@ -182,6 +182,33 @@ require proof of ownership. For custom allocators and opaque slice
 producers, keep cleanup explicit outside the transform. The separate
 `arr.mapcat` helper expects borrowed slices.
 
+### Scratch storage in a reduction
+
+An experimental `coll.Reducible` adapter may lend its callback a slice
+of a local buffer. The next call can overwrite the same storage. Saving
+the slice header in a field would leave that field pointing into the
+adapter. Read the elements immediately or take an independent copy.
+
+```clojure
+(import slice "core:slice")
+
+(defn snapshot [out: ^Sink view: []int] -> ^Sink
+  (let [owned (slice.clone view)] (set! out.saved owned))
+  out)
+```
+
+This example assumes an empty slot. The owner must delete the copy when
+finished and release an earlier copy before replacing it. Cloning a slice
+copies the elements by value. Pointers inside an element still refer to
+the same storage.
+
+The [scratch checks](../tests/compiler_scratch_borrows_test.odin) cover
+recognized slices from adapter-local fixed arrays and dynamic arrays
+with deferred deletion. They follow simple aliases and forwarded callbacks
+and reject escapes through fields, appends, direct results and collection
+operations. A slice supplied by the caller can have a longer lifetime.
+Arbitrary aliasing and opaque helper calls remain the author's responsibility.
+
 ### Optional dynamic arrays
 
 A function returning a dynamic array of plain scalars can use an early

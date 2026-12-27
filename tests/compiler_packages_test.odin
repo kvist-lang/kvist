@@ -1585,12 +1585,11 @@ compile_path_rejects_private_source_package_member_access :: proc(t: ^testing.T)
         return
     }
 
-    _, err, ok := kvist.compile_path(main_path)
-    testing.expect_value(t, ok, false)
-    if ok {
-        return
-    }
-    defer delete(err.message)
+    output, err, ok := kvist.compile_path(main_path)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, !ok) { return }
+    testing.expect_value(t, err.source_path, main_path)
     testing.expect_value(t, strings.contains(err.message, "source package member is private or undefined: secret.hidden-value"), true)
 }
 

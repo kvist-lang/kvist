@@ -1,0 +1,29 @@
+(package tests)
+(import t "kvist:test")
+(import batch "batch")
+(import interval "../static-extensions/reduction-only/interval")
+
+(def blocks (batch.blocks-of-four))
+(defn- subtotal [group: batch.Block] -> int
+  (let [total 0]
+    (dotimes [i group.n] (mut! total += group.items[i]))
+    total))
+
+(t.deftest blocks-retain-their-own-values
+  (let [pulls 0 source (interval.Interval 1 10 (addr pulls))
+        saved (into [dynamic]batch.Block blocks source)
+        totals (comp blocks (map subtotal))]
+    (t.is (= pulls 9))
+    (t.is (= (len saved) 3))
+    (t.is (= (subtotal saved[0]) 10))
+    (t.is (= (subtotal saved[1]) 26))
+    (t.is (= saved[2].n 1))
+    (t.is (= saved[2].items[0] 9))
+    (t.is (= saved[2].items[1] 0))
+    (set! saved[0].items[0] 99)
+    (t.is (= saved[1].items[0] 5))
+    (set! pulls 0)
+    (t.is (= (transduce (comp totals (take 1)) + 0 source) 10))
+    (t.is (= pulls 4))
+    (t.is (= (transduce totals + 0 ([]int [1 2 3 4 5])) 15))
+    (t.is (= (transduce totals + 0 ([]int [])) 0))))

@@ -22,8 +22,10 @@ and shared compiler facts. [P24 and P25](#m6--validate-generic-collections-with-
 establish the traversal contract and test library-defined steps.
 P26 adds [reusable transforms](collection-architecture.md#reusable-transforms)
 and P27 composes independent library steps. P28 tests managed groups and scratch
-storage. Next, [exercise library steps across packages](collection-architecture.md#next-stage--library-steps-across-package-boundaries)
-without requiring the author to write a wrapper for each exported rule.
+storage. P29–P31 [cross package boundaries](collection-architecture.md#library-steps-across-package-boundaries)
+and let the consumer choose the result of a named library rule. Next,
+[compare group lifetimes and completion](collection-architecture.md#next-stage--groups-and-completion)
+before selecting a public library interface.
 
 ## A Kvist library across builds, editors and the REPL
 
@@ -481,6 +483,9 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P26 | [Ordinary transform bindings](../experiments/transform-bindings/README.md) cover static definitions, local captures, aliases and imported names. A local limit runs once and every use gets its own state. |
 | P27 | [Automatic composition](../experiments/library-transducers/README.md#compose-once-and-reuse) connects typed steps in Kvist. Preserve demand, completion and failure behavior with one or two integer buffers. The macro interface remains experimental. |
 | P28 | [Managed groups and scratch input](../experiments/library-transducers/README.md#when-an-item-expires-before-the-group-is-full) exercise explicit copying, retention across two buffers and cleanup of nested local owners. |
+| P29 | [Generated functions](macros.md#exporting-generated-functions) keep their invoking package and visibility across nested expansions, sibling files, protocol registrations and warm edits. |
+| P30 | [Reusable recipes](../experiments/library-transducers/README.md#compose-once-and-reuse) choose different sinks for one rule. Reject [escaping scratch slices](ownership.md#scratch-storage-in-a-reduction) and preserve independent copies. |
+| P31 | [Open transforms](../experiments/open-transforms/README.md) test a library step inside ordinary compositions, fresh state per consumer, early stop and completion. Compare scalar, fixed-block and Data costs. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
