@@ -1086,12 +1086,20 @@ compile_eval_path_with_map :: proc(
 
     eval_form: CST_Form
     repl_batch: Repl_Batch
+    repl_destinations: map[string]int
     repl_retained_forms: [dynamic]CST_Top_Form
     repl_import_forms: [dynamic]CST_Top_Form
     err_eval: Compile_Error
     ok_eval: bool
     if repl_generation {
-        repl_batch, err_eval, ok_eval = read_repl_batch(eval_source)
+        retained_forms, err_session, ok_session :=
+            repl_session_forms(repl_session_source, &repl_destinations)
+        if !ok_session {
+            context.allocator = old_allocator
+            return result, clone_compile_error(err_session, result_allocator), false
+        }
+        repl_retained_forms = retained_forms
+        repl_batch, err_eval, ok_eval = read_repl_batch(eval_source, repl_destinations)
         eval_form = repl_batch.eval_form
     } else {
         eval_form, err_eval, ok_eval = read_single_eval_form(eval_source)
@@ -1101,13 +1109,6 @@ compile_eval_path_with_map :: proc(
         return result, clone_compile_error(err_eval, result_allocator), false
     }
     if repl_generation {
-        retained_forms, err_session, ok_session :=
-            repl_session_forms(repl_session_source)
-        if !ok_session {
-            context.allocator = old_allocator
-            return result, clone_compile_error(err_session, result_allocator), false
-        }
-        repl_retained_forms = retained_forms
         all_import_forms: [dynamic]CST_Top_Form
         for top in repl_retained_forms {
             if eval_form_head(top.form) == "import" {
@@ -1270,7 +1271,7 @@ compile_eval_path_with_map :: proc(
     if repl_generation {
         seen_prior := make(map[string]bool)
         for top in repl_retained_forms {
-            name, _ := repl_form_decl_name(top.form)
+            name, _ := repl_form_decl_name(top.form, repl_destinations)
             head := eval_form_head(top.form)
             if !seen_prior[name] {
                 seen_prior[name] = true
@@ -1310,7 +1311,7 @@ compile_eval_path_with_map :: proc(
         submitted_start = len(expanded_forms)
         seen_current := make(map[string]bool)
         for definition in repl_batch.definitions {
-            current_name, _ := repl_form_decl_name(definition)
+            current_name, _ := repl_form_decl_name(definition, repl_batch.destinations)
             head := eval_form_head(definition)
             if !seen_current[current_name] {
                 seen_current[current_name] = true
