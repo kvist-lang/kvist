@@ -1,0 +1,113 @@
+(package tests)
+(import t "kvist:test")
+(import checked "checked")
+(import batch "batch")
+(import stream "stream")
+(import interval "../static-extensions/reduction-only/interval")
+
+(def strict-pairs (checked.strict-sums 2))
+
+(defn- valid-usage [xs: []int] -> [value: int err: checked.Batch-Error]
+  (checked.unwrap (checked.sum (comp strict-pairs (drop 1)) xs)))
+
+(defn- charge [xs: []int] -> [value: int err: checked.Batch-Error]
+  (let [usage (try (valid-usage xs))]
+    (return (+ usage 10) nil)))
+
+(t.deftest ordinary-selection-cannot-hide-errors
+  (let [[a failed] (charge ([]int [0 -5 1]))
+        [b incomplete] (charge ([]int [1]))
+        [c ok] (charge ([]int [1 2 3 4]))
+        reject (comp strict-pairs (filter (fn [x: int] -> bool false)))
+        bad (checked.sum reject ([]int [0 -5 1]))]
+    (t.is (= failed .Negative))
+    (t.is (= a 0))
+    (t.is (= incomplete .Incomplete))
+    (t.is (= b 0))
+    (t.is (= ok .None))
+    (t.is (= c 17))
+    (t.is (= bad.err .Negative))))
+
+;; A failed downstream validation cancels the whole burst and the
+;; upstream finish. A normal take can prevent that validation entirely.
+(t.deftest failure-inside-an-emission
+  (let [pulls 0 source (interval.Interval 1 100 (addr pulls))
+        plan (comp (map (fn [x: int] -> int (if (= x 3) -3 x)))
+                   (stream.reverse-blocks 4)
+                   strict-pairs
+                   (drop 20))
+        failed (checked.sum plan source)]
+    (t.is (= failed.err .Negative))
+    (t.is (= pulls 4))
+    (set! pulls 0)
+    (let [good (comp strict-pairs (stream.reverse-blocks 3) (take 1))
+          first (checked.sum good source)]
+      (t.is (= first.value 11))
+      (t.is (= first.err .None))
+      (t.is (= pulls 6))))
+  ;; The generator offers the error-triggering item during completion.
+  (let [partial (comp (stream.reverse-blocks 5) strict-pairs (drop 2))
+        bad (checked.sum partial ([]int [1 -7 2]))]
+    (t.is (= bad.err .Negative))))
+
+;; Track both paths on the same source, including failures during finish.
+(defn- channel-agrees? [n: int bad: int left: int right: int limit: int] -> bool
+  (let [pulls 0 source (interval.Interval 1 (+ n 1) (addr pulls))
+        rule (comp (map (fn [x: int] -> int (if (= x bad) (- x) x)))
+                   (checked.strict-sums left)
+                   (checked.strict-sums right)
+                   (take limit))
+        result (checked.sum rule source)
+        end (min n (* limit (* left right)))]
+    (if (and (> bad 0) (<= bad end))
+      (and (= pulls bad) (= result.err .Negative) (= result.value 0))
+      (and (= pulls end)
+           (if (> (% end (* left right)) 0)
+             (and (= result.err .Incomplete) (= result.value 0))
+             (and (= result.err .None)
+                  (= result.value (/ (* end (+ end 1)) 2))))))))
+
+(t.deftest checked-channel-agrees-on-errors-limits-and-pulls
+  (dotimes [n 13]
+    (dotimes [bad (+ n 2)]
+      (dotimes [left 3]
+        (dotimes [right 3]
+          (dotimes [limit 6]
+            (t.is (channel-agrees? n bad (+ left 1) (+ right 1) limit))))))))
+
+(t.deftest checked-rule-has-independent-consumers
+  (let [xs ([]int [1 2 3 4 5 6])
+        n (checked.sum strict-pairs xs)
+        stats (checked.summarize strict-pairs xs)
+        failed (checked.summarize strict-pairs xs[:5])]
+    (t.is (= n.value 21))
+    (t.is (= stats.batches 3))
+    (t.is (= stats.largest 11))
+    (t.is (= stats.err .None))
+    (t.is (= failed.err .Incomplete))
+    (t.is (= failed.batches 0))))
+
+;; Rejecting a row must free it even if the stage offered a value and
+;; an error together. The later stage has a pending row when this fails.
+(defn- open-check [n: int] -> int n)
+(defn- check-row [n: ^int x: int] -> [row: Data ready?: bool err: checked.Batch-Error]
+  (let [value: Data [x]]
+    (if (= x n^)
+      (return value true .Negative)
+      (return value true nil))))
+(defn- cancel-row [n: ^int] -> [row: Data ready?: bool err: checked.Batch-Error]
+  (let [value: Data [0]] (return value true .Incomplete)))
+(defn- release-check [n: ^int] (discard n))
+(defmacro- checked-row [n]
+  `(experimental-step [open-check check-row cancel-row release-check ~n]))
+
+(t.deftest failure-owns-unused-data-results
+  (let [pulls 0 source (interval.Interval 1 100 (addr pulls))
+        rule (comp (checked-row 4) (map sum) (batch.windows 2) (map sum-view))
+        early (checked.sum rule source)
+        late (checked.sum rule ([]int [1 2 3]))]
+    (t.is (= early.err .Negative))
+    (t.is (= late.err .Incomplete))
+    (t.is (= pulls 4))
+    (t.is (= early.value 0))
+    (t.is (= late.value 0))))

@@ -218,6 +218,16 @@ borrowed_reduction_tracks_intermediate_views :: proc(t: ^testing.T) {
            (defer (delete log.events)) answer))`, true},
         {` rows (map copied log) :defer [answer ok] (find present? rows)]
            (defer (delete log.events)) answer))`, false},
+        {` rows (take 2 log) :defer]
+           (defer (delete log.events)) (first-line rows)))`, true},
+        {` rows (drop 1 log) :defer]
+           (defer (delete log.events)) (first-line rows)))`, true},
+        {` rows (take-while present? log) :defer]
+           (defer (delete log.events)) (first-line rows)))`, true},
+        {` rows (drop-while present? log) :defer]
+           (defer (delete log.events)) (first-line rows)))`, true},
+        {` rows (take 2 log) :defer]
+           (defer (delete log.metadata)) (first-line rows)))`, false},
         {` rows (filter present? log) :defer selected (keep choose rows) :defer]
            (defer (delete log.events)) (first-line selected)))`, true},
         {` rows (keep replace log) :defer]

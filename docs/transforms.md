@@ -59,7 +59,9 @@ the current values of its locals. A copied pointer still points at the
 same object. Normal borrowing and ownership rules apply.
 
 A single step also works. `(def amounts (map order-total))` names a
-transform. `(map order-total orders)` performs an eager map. A user
+transform. `(map order-total orders)` performs an eager map. Likewise,
+`take`, `drop`, `take-while` and `drop-while` accept a source to [run
+immediately](packages.md#prefixes-and-suffixes). A user
 function named `comp` keeps its ordinary meaning in an initializer.
 Global `take` and `drop` limits in a `def` currently accept numeric
 literals and named numeric constants. Use `let` for a computed limit.
@@ -259,6 +261,12 @@ application collects the subtotals, sums them and requests just the first
 one. The library step requires the extensions flag and a native array,
 slice or reduction-only source. Its implementation interface is private.
 `partition-all` is available only through the example package.
+
+Library steps can also [offer multiple items](../experiments/open-transforms/stream/stream.kvist),
+[lend a group for immediate use](../experiments/open-transforms/views.md)
+or [report a typed error](../experiments/open-transforms/failure.md#separate-errors-from-items).
+These are separate private contracts. They share the same consumer-side
+composition syntax.
 
 ## Outputs
 

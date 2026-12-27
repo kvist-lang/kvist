@@ -1,7 +1,7 @@
 (package data)
 (import "kvist:data/collections" :as ops
   :refer [freeze-items! freeze-map! append-pair-retained!
-          data-index sequential? retained-array-contains?])
+          data-index sequential? retained-array-contains? range-vector])
 (import core "kvist:core")
 (import fmt "core:fmt")
 

@@ -442,3 +442,25 @@ under the candidate.
 Repeat on Linux and run the existing Windows subset. Decide how to supply
 the required LLVM API in CI before changing pins. No global toolchain or
 workflow configuration changed in this trial.
+
+## Checking generated test procedures
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, an optimized build of
+the [open transform suite](../experiments/open-transforms/README.md)
+intermittently reported a declaration cycle for a local procedure,
+followed by missing `context` errors. The failing example passes a
+statically selected callback to a buffered stage. The generated caller
+and callee have distinct names and the callee is declared first.
+
+The [verifier](../experiments/open-transforms/verify.py) uses
+`-no-threaded-checker`, matching [kvist test](../src/cli/kvist/compile_commands.odin).
+It still runs with `-o:speed`, warnings as errors and tracked allocations.
+This setting controls compiler checking. The separate
+`-define:ODIN_TEST_THREADS=1` controls test execution. Recheck parallel
+compilation across repeated builds on the next Odin candidate.
+
+In a separate run with the five-flag compiler, the arm64 linker reported
+undefined local procedure symbols including `__proclit$anon-1.kvist_step-2`
+during `kvist test`. The same compiler and source passed the full verifier
+on retry and all ten additional tracked test builds. The cause is unresolved.
+Keep this observation separate from the checker diagnostic above.

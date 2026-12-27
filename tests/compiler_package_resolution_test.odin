@@ -1020,6 +1020,10 @@ probe_implicit_collection_source_dependencies :: proc(t: ^testing.T) {
         {`(def Id (distinct int)) (defstruct Ledger [totals: (map string int)])`, false},
         {`(defn transform [xs: []int] -> int (transduce (map inc) + 0 xs))`, false},
         {`(defn transform [xs: []int] -> int (transduce (comp (remove odd?) (keep pick)) + 0 xs))`, false},
+        {`(deftransform bounds (take 2) (drop 1) (take-while ok?) (drop-while skip?))`, false},
+        {`(def bounds (comp (drop 2) (take-while ok?)))`, false},
+        {`(defn rows [xs: []int] -> [dynamic]int (take 2 xs))`, true},
+        {`(defn rows [xs: []int] -> [dynamic]int (->> xs (drop 2)))`, true},
         {`(defn pick-values [xs: []int] -> [dynamic]int (keep pick xs))`, true},
         {`(defn positions [xs: []int] -> [dynamic]int (keep-indexed pick xs))`, true},
         {`(import arr "kvist:arr") (def ys (arr.map inc xs))`, false},
@@ -1076,6 +1080,57 @@ core_collection_alias_and_explicit_refer :: proc(t: ^testing.T) {
         testing.expect(t, strings.contains(err.message, "k.nth"))
         testing.expect(t, strings.contains(err.message, "a.nth"))
     }
+}
+
+@(test)
+core_selection_distinguishes_transforms_and_ordinary_calls :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    source :: `(package main)
+(import "kvist:core" :as k :refer [take])
+(defn drop [x: int] -> int (+ x 1))
+(deftransform first-two (comp (take 2)))
+(defn check [xs: []int] -> int
+  (let [n (drop 1) picked (take n xs)]
+    (transduce first-two + 0 picked)))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect(t, strings.contains(output, "n := drop(1)"))
+    testing.expect(t, strings.contains(output, "native_take"))
+    testing.expect(t, !strings.contains(output, "kvist_data_"))
+
+    // A separate eager call loads the distinct macro. It must not
+    // reinterpret an invalid step in a nested composition.
+    mixed :: `(package main)
+(defn eager [xs: []int] -> [dynamic]int (take 2 xs))
+(deftransform wrong (comp (distinct identity)))`
+    wrong, why, accepted := kvist.compile_source(mixed)
+    defer delete(wrong)
+    defer kvist.compile_error_delete(&why)
+    testing.expect(t, !accepted && why.message == "distinct transform step expects no arguments", why.message)
+
+    // A qualified transform must also work when there is no eager
+    // operation elsewhere to trigger loading kvist:coll.
+    qualified :: `(package main)
+(import k "kvist:core")
+(deftransform prefix (comp (k.drop 1) (k.take 2)))
+(defn check [xs: []int] -> int (transduce prefix + 0 xs))`
+    direct, problem, resolved := kvist.compile_source(qualified)
+    defer delete(direct)
+    defer kvist.compile_error_delete(&problem)
+    testing.expect(t, resolved, problem.message)
+
+    // A qualified quota must follow the same static rule as an unqualified one.
+    invalid :: `(package main)
+(import k "kvist:core")
+(defn limit [] -> int 3)
+(def rule (k.take (limit)))
+(defn total [xs: []int] -> int (transduce rule + 0 xs))`
+    rejected, issue, valid := kvist.compile_source(invalid)
+    defer delete(rejected)
+    defer kvist.compile_error_delete(&issue)
+    testing.expect(t, !valid && strings.contains(issue.message, "global transform take requires a static limit"), issue.message)
 }
 
 @(test)

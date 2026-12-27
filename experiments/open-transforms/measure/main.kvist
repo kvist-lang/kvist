@@ -1,5 +1,7 @@
 (package main)
 (import batch "../batch")
+(import stream "../stream")
+(import checked "../checked")
 (import data "kvist:data")
 (import mem "core:mem")
 (import interval "../../static-extensions/reduction-only/interval")
@@ -16,6 +18,11 @@
     (dotimes [i group.n] (mut! total += group.items[i]))
     total))
 
+(defn sum-view [group: []int] -> int
+  (let [total 0]
+    (for [x group] (mut! total += x))
+    total))
+
 ;; Stopping at 8 complete groups must not request item 64.
 (def prefix (filter odd?))
 (def direct (comp prefix (take 32)))
@@ -27,6 +34,24 @@
 (defn scalar [xs: interval.Interval] -> int (transduce subtotals + 0 xs))
 (defn blocks [xs: interval.Interval] -> int (transduce bounded + 0 xs))
 (defn groups [xs: interval.Interval] -> int (transduce materialized + 0 xs))
+
+(defn sum-windows [width: int xs: interval.Interval] -> int
+  (let [rule (comp prefix (batch.windows width) (map sum-view) (take 8))]
+    (transduce rule + 0 xs)))
+
+(defn windows [xs: interval.Interval] -> int (sum-windows 4 xs))
+
+(defn separated [xs: interval.Interval] -> int
+  (transduce (comp prefix (stream.interpose 0) (take 63)) + 0 xs))
+
+(defn reversed [xs: interval.Interval] -> int
+  (transduce (comp prefix (stream.reverse-blocks 4) (take 32)) + 0 xs))
+
+(defn validated [xs: interval.Interval] -> int
+  (let [rule (comp prefix (checked.strict-sums 4) (take 8))
+        result (checked.sum rule xs)]
+    (assert (= result.err .None))
+    result.value))
 
 (defn measure [label: string f: (fn [xs: interval.Interval] -> int)]
   (let [original context.allocator
@@ -50,4 +75,8 @@
   (measure "direct" built-in)
   (measure "subtotals" scalar)
   (measure "blocks" blocks)
-  (measure "groups" groups))
+  (measure "groups" groups)
+  (measure "windows" windows)
+  (measure "interpose" separated)
+  (measure "reverse" reversed)
+  (measure "checked" validated))

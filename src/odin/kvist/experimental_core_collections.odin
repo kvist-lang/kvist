@@ -9,7 +9,7 @@ import "core:strings"
 CORE_COLLECTION_ALIAS :: "__kvist_core_collections"
 core_collection_names :: []string{
     "map", "filter", "remove", "keep", "keep-indexed", "map-indexed", "reduce", "into", "nth", "distinct",
-    "first", "second", "last",
+    "first", "second", "last", "take", "drop", "take-while", "drop-while",
     "frequencies", "group-by", "count-if", "every?", "not-every?", "not-any?", "find",
 }
 
@@ -19,7 +19,7 @@ core_collection_syntax :: proc(form: CST_Form, i: int) -> bool {
     head := decl_head_name(form)
     if i == 0 { return form.kind == .List }
     switch head {
-    case "quote", "deftransform", "deftransform-", "defmacro", "defmacro-":
+    case "quote", "defmacro", "defmacro-":
         return true
     case "def", "def-":
         if i == len(form.items)-1 && type_alias_candidate_from_forms(form.items[:], i) { return true }
@@ -52,8 +52,19 @@ collection_child_context :: proc(form: CST_Form, i: int, aliases: []Alias_Prefix
     when CORE_COLLECTIONS {
         if len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS {
             child := form.items[i]
-            if len(child.items) > 0 && core_collection_syntax(form, i) {
-                return aliases[:len(aliases)-1], false
+            if len(child.items) > 0 {
+                // A transform declaration disables automatic referrals
+                // (including the eager distinct macro), but an explicit
+                // :refer still needs the collection package's real prefix.
+                head := decl_head_name(form)
+                if head == "deftransform" || head == "deftransform-" {
+                    if !aliases[len(aliases)-1].allow_unqualified_exports { return aliases, false }
+                    scoped := make([]Alias_Prefix, len(aliases), context.temp_allocator)
+                    copy(scoped, aliases)
+                    scoped[len(scoped)-1].allow_unqualified_exports = false
+                    return scoped, false
+                }
+                if core_collection_syntax(form, i) { return aliases[:len(aliases)-1], false }
             }
             if child.kind == .Symbol && collection_thread_step(decl_head_name(form), i) {
                 return aliases, true
@@ -88,7 +99,7 @@ core_collection_call :: proc(
     if qualified_collection_name(head, core_aliases, eval) { return true }
     if contains_text(available, head) {
         switch head {
-        case "map", "filter", "remove", "keep", "keep-indexed", "map-indexed", "into":
+        case "map", "filter", "remove", "keep", "keep-indexed", "map-indexed", "into", "take", "drop", "take-while", "drop-while":
             if n == 2 { return true }
         case "distinct":
             if n == 1 { return true }

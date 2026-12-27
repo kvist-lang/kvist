@@ -1,0 +1,106 @@
+(package tests)
+(import t "kvist:test")
+(import batch "batch")
+(import interval "../static-extensions/reduction-only/interval")
+(import mem "core:mem")
+
+(defn- sum-view [group: []int] -> int
+  (let [total 0]
+    (for [x group] (mut! total += x))
+    total))
+
+(def view-totals (comp (batch.windows 3) (map sum-view)))
+
+(t.deftest window-projection
+  (let [values ([]int [1 2 3 4 5 6 7])
+        rows (into [dynamic]int view-totals values)]
+    (t.is (= (len rows) 3))
+    (t.is (= rows[0] 6))
+    (t.is (= rows[1] 15))
+    (t.is (= rows[2] 7))
+    (t.is (= (transduce view-totals + 0 values) 28))))
+
+(defstruct- Summary [count: int first: int total: int])
+
+(defn- summarize [group: []int] -> Summary
+  (let [result (zero Summary)]
+    (for [value i group]
+      (when (= i 0) (set! result.first value))
+      (inc! result.count)
+      (mut! result.total += value))
+    result))
+
+(defn- window-agrees? [values: []int width: int limit: int] -> bool
+  (let [pulls 0
+        src (interval.Interval 1 (+ (len values) 1) (addr pulls))
+        groups (batch.windows width)
+        take-groups (comp groups (map summarize) (take limit))
+        owned (comp (batch.partition-all width) (map sum) (take limit))
+        consumed (min (len values) (* width limit))
+        expected (/ (* consumed (+ consumed 1)) 2)
+        rows (into [dynamic]Summary take-groups src)
+        control (into [dynamic]int owned values)]
+    (when (or (!= pulls consumed) (!= (len rows) (len control))
+              (!= (len rows) (/ (+ consumed (- width 1)) width))) (return false))
+    (let [actual 0]
+      (for [row i rows]
+        (when (or (!= row.first (+ 1 (* i width)))
+                  (!= row.count (min width (- consumed (* i width))))
+                  (!= row.total control[i])) (return false))
+        (mut! actual += row.total))
+      (= actual expected))))
+
+(t.deftest windows-agree-with-owned-groups
+  (let [values ([]int [1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17])]
+    (dotimes [n 18]
+      (dotimes [w 9]
+        (dotimes [limit 19]
+          (t.is (window-agrees? (slice values 0 n) (+ w 1) limit)))))))
+
+(t.deftest windows-restart-and-complete-in-order
+  (let [pulls 0 src (interval.Interval 1 12 (addr pulls))
+        combined (comp view-totals view-totals)
+        saved (into [dynamic]int combined src)]
+    (t.is (= pulls 11))
+    (t.is (= (len saved) 2))
+    (t.is (= saved[0] 45))
+    (t.is (= saved[1] 21))
+    (set! pulls 0)
+    (t.is (= (transduce (comp view-totals (take 2) view-totals) + 0 src) 21))
+    (t.is (= pulls 6))
+    (set! pulls 0)
+    (t.is (= (transduce combined (fn [n: int x: int] -> int (reduced (+ n x))) 0 src) 45))
+    (t.is (= pulls 9))))
+
+;; Width is a runtime parameter. Every non-empty run opens a single
+;; buffer, even when each input is emitted as a separate group.
+(defn- window-cost? [width: int limit: int] -> bool
+  (let [pulls 0 src (interval.Interval 1 1001 (addr pulls))
+        rule (comp (batch.windows width) (map sum-view) (take limit))
+        original context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) original original)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [total (transduce rule + 0 src)
+          allocations track.total-allocation-count
+          live track.current-memory-allocated]
+      (set! context.allocator original)
+      (and (= pulls (min 1000 (* width limit)))
+           (= total (/ (* pulls (+ pulls 1)) 2))
+           (= allocations (if (= limit 0) 0 1))
+           (= live 0)))))
+
+(t.deftest windows-reuse-one-buffer
+  (for [width ([]int [1 4 9 1001])]
+    (t.is (window-cost? width 0))
+    (t.is (window-cost? width 1))
+    (t.is (window-cost? width 1000))))
+
+(t.deftest bound-window-uses-original-projection
+  (let [xs ([]int [1 2 3 4])
+        local (comp (batch.windows 2) (map sum-view))
+        sum-view (fn [group: []int] -> int 777)]
+    (t.is (= (transduce view-totals + 0 xs) 10))
+    (t.is (= (transduce local + 0 xs) 10))
+    (t.is (= (sum-view xs) 777))))

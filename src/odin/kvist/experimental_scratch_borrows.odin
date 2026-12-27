@@ -239,7 +239,8 @@ scratch_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) -> Comp
         if op != "" && collection_item_query_input(e, callee.name, len(args)) != 0 { return scratch_escape(form) }
         stores_result := false
         switch op {
-        case "native_filter", "native_remove", "into_array", "native_distinct", "native_group_by":
+        case "native_filter", "native_remove", "native_take", "native_drop", "native_take_while", "native_drop_while",
+             "into_array", "native_distinct", "native_group_by":
             return scratch_escape(form)
         case "reduce_full", "collect", "native_indexed", "native_keep", "native_keep_indexed":
             stores_result = true

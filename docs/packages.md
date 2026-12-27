@@ -61,6 +61,7 @@ the two temporary arrays after their last use.
 |---|---|
 | Size and indexing | `count`, `empty?`, `nth` |
 | Traversal | `map`, `map-indexed`, `filter`, `remove`, `keep`, `keep-indexed`, `reduce`, `into` |
+| Prefixes and suffixes | `take`, `drop`, `take-while`, `drop-while` |
 | Queries and grouping | `first`, `second`, `last`, `count-if`, `every?`, `not-every?`, `not-any?`, `find`, `distinct`, `frequencies`, `group-by` |
 
 For qualified access, use `(import core "kvist:core")` and call
@@ -106,6 +107,33 @@ can be compared with an integer.
   (filter (fn [row: T] -> bool (> row.amount limit)) rows))
 ```
 
+### Prefixes and suffixes
+
+With a source argument, `take`, `drop`, `take-while` and `drop-while` run
+immediately. Native inputs yield an owned dynamic array. Sequential Data
+yields an owned Data vector. Each keeps the original item order.
+
+```clojure
+(def page (comp (drop 1) (take 2)))
+
+(let [xs ([]int [10 20 30 40])
+      eager (->> xs (drop 1) (take 2))
+      fused (into [dynamic]int page xs)]
+  (println eager fused))  ; [20, 30] [20, 30]
+```
+
+The eager pipeline builds a suffix containing 20, 30 and 40, then copies
+its first two items. The named transform reads only the first three
+items and builds the final result directly. Either approach works on
+[a reduction-only source](../experiments/static-extensions/reduction-only/selection.kvist)
+with no length or index.
+
+Use `(arr.take n xs)` or `(arr.drop n xs)` from `kvist:arr` for a borrowed
+slice. Writing through it updates the original array. The eager core
+operations give the result independent slots. Items follow normal copy
+semantics, so a slice stored in one of those slots still borrows its
+backing storage.
+
 ### Selecting successful results
 
 On native inputs and experimental user-defined reducers, `keep` expects two results.
@@ -134,8 +162,8 @@ turns `[false nil 0 ""]` into `[false 0 ""]`.
 ### Keeping the results alive
 
 A native array of built-in `Data` holds a reference to each item. Filtering
-it retains selected items. The same rule applies when `remove`, `into`,
-`distinct` or `group-by` copies those items. A function can return the result after a
+it retains selected items. The same rule applies to the prefix and suffix operations
+and to `remove`, `into`, `distinct` and `group-by`. A function can return the result after a
 temporary input has been released.
 
 ```clojure
@@ -174,6 +202,10 @@ structural frequency counts, use a sequential Data value as the source.
 | `(first xs)`, `(second xs)` | Stop at the requested item and return it with `true`. If missing, return the item's zero value with `false`. |
 | `(last xs)` | Traverse the entire input once and return the final item with `true`. Empty inputs return the item's zero value with `false`. |
 | `(find pred xs)` | Stop at the first match and return two values, the item and `true`. On a miss return the item's zero value and `false`. |
+| `(take n xs)` | Return up to `n` items. A nonpositive count reads no items. |
+| `(drop n xs)` | Skip up to `n` items and collect the rest. A nonpositive count skips nothing. |
+| `(take-while pred xs)` | Collect the initial run of matching items. Read through the first miss and stop. |
+| `(drop-while pred xs)` | Skip the initial run of matches. Keep the first miss and everything after it without calling the predicate again. |
 | `(remove pred xs)` | Exclude matching items and preserve the order of the rest. |
 | `(not-any? pred xs)` | Stop and return `false` at the first match. Empty inputs return `true`. |
 | `(not-every? pred xs)` | Stop and return `true` at the first failure. Empty inputs return `false`. |

@@ -1,0 +1,26 @@
+(package batch)
+
+;; Lend a non-overlapping group until the next feed, finish or close.
+;; Resetting the write index leaves the offered elements intact.
+(defstruct- Window [items: [dynamic]int used: int])
+
+(defn- open-window [width: int] -> Window
+  (assert (> width 0))
+  (Window (make [dynamic]int width) 0))
+
+(defn- finish-window [s: ^Window] -> [view: []int emit?: bool]
+  (let [n s.used]
+    (set! s.used 0)
+    (return s.items[:n] (> n 0))))
+
+(defn- feed-window [s: ^Window x: int] -> [view: []int emit?: bool]
+  (set! s.items[s.used] x)
+  (inc! s.used)
+  (if (= s.used (len s.items))
+    (finish-window s)
+    (return nil false)))
+
+(defn- close-window [s: ^Window] (delete s.items))
+
+(defmacro windows [width]
+  `(experimental-step [open-window feed-window finish-window close-window ~width]))

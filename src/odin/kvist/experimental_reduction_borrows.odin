@@ -395,7 +395,7 @@ collection_borrow_input :: proc(
     case "reduce_full":
         if projection == .Result && n == 3 && reduction_callback_borrows(e, call.items[1], 2, 1) { return 3 }
     case "nth": return 1 if n == 2 && projection == .Result else 0
-    case "filter", "remove", "into_impl": return 2 if n == 2 else 0
+    case "filter", "remove", "take", "drop", "take_while", "drop_while", "into_impl": return 2 if n == 2 else 0
     case "distinct_impl", "first_item": return 1 if n == 1 else 0
     case "map", "collect", "keep", "map_indexed", "keep_indexed":
         indexed := short == "map_indexed" || short == "keep_indexed"
@@ -483,7 +483,8 @@ deferred_buffer_only_yields_items :: proc(
     defer delete(head)
     if head != "into" || len(binding.value.items) != 4 {
         switch reduction_collection_operation(e, head) {
-        case "map", "collect", "filter", "keep", "keep_indexed", "map_indexed", "remove", "distinct_impl", "into_impl":
+        case "map", "collect", "filter", "keep", "keep_indexed", "map_indexed", "remove",
+             "take", "drop", "take_while", "drop_while", "distinct_impl", "into_impl":
         case: return false
         }
     }
@@ -535,7 +536,8 @@ buffer_only_yields_items :: proc(e: ^Emitter, form: CST_Form, name: string, dept
     if operation != "" && collection_item_query_input(e, mapped, len(form.items)-1) == selected { return true }
     switch operation {
     case "nth", "first_item": return selected == 1
-    case "map", "collect", "filter", "keep", "keep_indexed", "map_indexed", "remove":
+    case "map", "collect", "filter", "keep", "keep_indexed", "map_indexed", "remove",
+         "take", "drop", "take_while", "drop_while":
         return selected == 2
     case "reduce_step", "reduce_full": return selected == 3
     }

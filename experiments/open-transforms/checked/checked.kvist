@@ -1,0 +1,87 @@
+(package checked)
+
+;; A meter must deliver complete batches of nonnegative readings. Each
+;; step can forward an invalid reading even while its own batch is open.
+(defenum Batch-Error [None InvalidWidth Negative Incomplete])
+(defstruct Reading [value: int err: Batch-Error])
+
+;; Check runtime configuration at the function boundary. An empty source
+;; or a downstream zero quota may never call a stage's start procedure.
+(defn width [n: int] -> [size: int err: Batch-Error]
+  (if (> n 0) (return n nil) (return 0 .InvalidWidth)))
+
+(defn reading [x: int] -> Reading
+  (if (< x 0) (Reading x .Negative) (Reading x .None)))
+
+(defstruct- Batch [width: int count: int total: int])
+
+(defn- start [width: int] -> Batch
+  (assert (> width 0))
+  (Batch :width width))
+
+(defn- add [s: ^Batch x: Reading] -> [result: Reading emit?: bool]
+  (when (!= x.err .None) (return x true))
+  (mut! s.total += x.value)
+  (inc! s.count)
+  (when (< s.count s.width) (return (zero Reading) false))
+  (let [total s.total]
+    (set! s.total 0)
+    (set! s.count 0)
+    (return (Reading total .None) true)))
+
+(defn- finish [s: ^Batch] -> [result: Reading emit?: bool]
+  (if (= s.count 0)
+    (return (zero Reading) false)
+    (return (Reading s.count .Incomplete) true)))
+
+(defn- close [s: ^Batch] (discard s))
+
+(defmacro exact-sums [width]
+  `(experimental-step [start add finish close ~width]))
+
+(defn- combine [acc: Reading item: Reading] -> Reading
+  (if (= item.err .None) (Reading (+ acc.value item.value) .None) item))
+
+;; Rule names are compile-time bindings, and reduced belongs to an
+;; inline reducer. Keep the syntax-sensitive part in this small macro.
+(defmacro total [rule xs]
+  `(transduce ~rule
+     (fn [acc: Reading item: Reading] -> Reading
+       (let [next (combine acc item)]
+         (if (= next.err .None) next (reduced next))))
+     (zero Reading)
+     ~xs))
+
+(defn unwrap [result: Reading] -> [value: int err: Batch-Error]
+  (if (= result.err .None) (return result.value nil) (return 0 result.err)))
+
+;; Same arithmetic, separate error channel. Selection sees only totals.
+(defn- feed-int [s: ^Batch x: int] -> [value: int emit?: bool err: Batch-Error]
+  (let [[result ready] (add s (reading x))]
+    (return result.value ready result.err)))
+
+(defn- finish-int [s: ^Batch] -> [value: int emit?: bool err: Batch-Error]
+  (let [[result ready] (finish s)]
+    (return result.value ready result.err)))
+
+(defmacro strict-sums [width]
+  `(experimental-step [start feed-int finish-int close ~width]))
+
+(defn- plus [acc: Reading value: int] -> Reading
+  (Reading (+ acc.value value) .None))
+
+(defn- failed [err: Batch-Error] -> Reading (Reading 0 err))
+
+(defmacro sum [rule xs]
+  `(transduce ~rule (experimental-checked-reducer plus failed) (zero Reading) ~xs))
+
+;; A second consumer chooses another accumulator and failure conversion.
+(defstruct Summary [batches: int largest: int err: Batch-Error])
+
+(defn- observe [acc: Summary value: int] -> Summary
+  (Summary (+ acc.batches 1) (max acc.largest value) .None))
+
+(defn- invalid [err: Batch-Error] -> Summary (Summary :err err))
+
+(defmacro summarize [rule xs]
+  `(transduce ~rule (experimental-checked-reducer observe invalid) (zero Summary) ~xs))

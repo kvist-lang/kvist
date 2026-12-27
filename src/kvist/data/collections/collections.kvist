@@ -176,6 +176,59 @@
         (append-retained! (addr out) mapped)))
     (freeze-items! .Vector (addr out))))
 
+(defn range-vector
+  [collection: Data, start: int, end: int] -> Data
+  (let [size (- end start)
+        out (make [dynamic]Data 0 size)]
+    (defer (delete-owned-array! out))
+    (dotimes [offset size]
+      (append-retained! (addr out) (item-at collection (+ start offset))))
+    (freeze-items! .Vector (addr out))))
+
+(defn take
+  "Return an owned vector containing at most the first `n` items."
+  [n: int, collection: Data] -> Data
+  (if (not (sequential? collection))
+    (panic "data.take expects nil, list, vector, or set Data"))
+  (let [end n]
+    (if (< end 0)
+      (set! end 0))
+    (if (> end (core.count collection))
+      (set! end (core.count collection)))
+    (range-vector collection 0 end)))
+
+(defn drop
+  "Return an owned vector after dropping at most the first `n` items."
+  [n: int, collection: Data] -> Data
+  (if (not (sequential? collection))
+    (panic "data.drop expects nil, list, vector, or set Data"))
+  (let [start n]
+    (if (< start 0)
+      (set! start 0))
+    (if (> start (core.count collection))
+      (set! start (core.count collection)))
+    (range-vector collection start (core.count collection))))
+
+(defn take-while
+  [pred: (fn [item: Data] -> bool), collection: Data] -> Data
+  (if (not (sequential? collection))
+    (panic "data.take-while expects nil, list, vector, or set Data"))
+  (let [end 0]
+    (while (and (< end (core.count collection))
+                (pred (item-at collection end)))
+      (set! end (+ end 1)))
+    (range-vector collection 0 end)))
+
+(defn drop-while
+  [pred: (fn [item: Data] -> bool), collection: Data] -> Data
+  (if (not (sequential? collection))
+    (panic "data.drop-while expects nil, list, vector, or set Data"))
+  (let [start 0]
+    (while (and (< start (core.count collection))
+                (pred (item-at collection start)))
+      (set! start (+ start 1)))
+    (range-vector collection start (core.count collection))))
+
 (defn filter
   [pred: (fn [item: Data] -> bool), collection: Data] -> Data
   (if (not (sequential? collection))

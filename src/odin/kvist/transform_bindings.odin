@@ -127,12 +127,12 @@ check_transform_configuration :: proc(
                     source_path = owner.source_path, source_file = owner.source_file}, false
         }
         limit.kind, limit.text = .Number, literal
-    } else if (head == "take" || head == "drop") && len(form.items) == 2 {
+    } else if kind, known := transform_step_kind(head, e); known && (kind == .Take || kind == .Drop) && len(form.items) == 2 {
         value := &form.items[1]
         literal, ok := static_transform_quota(e, value^)
         if !ok {
             return {
-                message = fmt.tprintf("global transform %s requires a static limit. Use let for a runtime limit or deftransform to evaluate it per use", head),
+                message = fmt.tprintf("global transform %s requires a static limit. Use let for a runtime limit or deftransform to evaluate it per use", extension_display_name(head)),
                 span = value.span, source_path = owner.source_path, source_file = owner.source_file,
             }, false
         }

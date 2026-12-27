@@ -33,8 +33,12 @@ def verify(work, compiler, stock):
     suite = work / "tests.odin"
     run(compiler, "test", HERE / "main.kvist", "--track-memory", "--ownership-audit",
         "--generated", suite)
+    # Match kvist test. Odin's parallel checker can report spurious
+    # declaration cycles between local procedures in the same package.
     run("odin", "test", suite, "-file", "-warnings-as-errors", "-o:speed",
-        "-define:ODIN_TEST_THREADS=1", "-out:" + str(work / "tests"))
+        "-no-threaded-checker", "-define:ODIN_TEST_THREADS=1",
+        "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+        "-out:" + str(work / "tests"))
     for folder in ("batch", "billing", "example"):
         shutil.copytree(HERE / folder, work / folder)
     main = work / "example/main.kvist"
@@ -78,15 +82,16 @@ def verify(work, compiler, stock):
     measure = work / "measure.odin"
     run(compiler, "compile", HERE / "measure/main.kvist", "--packages", "-o", measure)
     text = measure.read_text()
-    if text.count("interval__reduce_interval(") != 4 or "experimental-step" in text:
+    if text.count("interval__reduce_interval(") != 8 or "experimental-" in text:
         raise RuntimeError("expected a single direct reduction per implementation")
     rows = run("odin", "run", measure, "-file", "-warnings-as-errors", "-o:speed")
     print(rows)
     counts = {name: tuple(map(int, numbers))
               for name, *numbers in (line.split() for line in rows.splitlines()[1:])}
-    for name in ("direct", "subtotals", "blocks", "groups"):
+    for name in ("direct", "subtotals", "blocks", "groups", "windows", "interpose", "reverse", "checked"):
         total, pulls, allocations, live = counts[name]
-        if (total, pulls, live) != (1024, 63, 0) or (allocations and name != "groups"):
+        expected = 1 if name in ("windows", "reverse") else 0
+        if (total, pulls, live) != (1024, 63, 0) or (name != "groups" and allocations != expected):
             raise RuntimeError(f"unexpected result for {name}: {counts[name]}")
 
 

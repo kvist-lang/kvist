@@ -1,0 +1,49 @@
+(package stream)
+
+;; The downstream callback returns true as soon as it has enough.
+(defstruct- Separator [between: int started: bool])
+(defn- start [between: int] -> Separator (Separator between false))
+
+(defn- separate [s: ^Separator x: int ctx: (ptr $C)
+                 $emit: (fn [ctx: (ptr C) value: int] -> bool)] -> bool
+  (when s.started
+    (when (emit ctx s.between) (return true)))
+  (set! s.started true)
+  (emit ctx x))
+
+(defn- finish [s: ^Separator ctx: (ptr $C)
+               $emit: (fn [ctx: (ptr C) value: int] -> bool)]
+  (discard s))
+(defn- close [s: ^Separator] (discard s))
+
+(defmacro interpose [separator]
+  `(experimental-step [start separate finish close ~separator]))
+
+;; One buffer per run. A partial final block goes through exactly the
+;; same callback as a complete one.
+(defstruct- Buffer [width: int items: [dynamic]int])
+
+(defn- open-buffer [width: int] -> Buffer
+  (assert (> width 0))
+  (Buffer width (make [dynamic]int 0 width)))
+
+(defn- drain [s: ^Buffer ctx: (ptr $C)
+              $emit: (fn [ctx: (ptr C) value: int] -> bool)] -> bool
+  (while (> (len s.items) 0)
+    (let [value (pop (addr s.items))]
+      (when (emit ctx value) (return true))))
+  false)
+
+(defn- fill [s: ^Buffer x: int ctx: (ptr $C)
+             $emit: (fn [ctx: (ptr C) value: int] -> bool)] -> bool
+  (append (addr s.items) x)
+  (and (= (len s.items) s.width) (drain s ctx emit)))
+
+(defn- flush [s: ^Buffer ctx: (ptr $C)
+              $emit: (fn [ctx: (ptr C) value: int] -> bool)]
+  (discard (drain s ctx emit)))
+
+(defn- release [s: ^Buffer] (delete s.items))
+
+(defmacro reverse-blocks [width]
+  `(experimental-step [open-buffer fill flush release ~width]))

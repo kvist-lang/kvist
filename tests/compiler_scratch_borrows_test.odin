@@ -42,6 +42,10 @@ scratch_reduction_rejects_callback_escapes :: proc(t: ^testing.T) {
   (reduce (fn [a: []int x: []int] -> []int (reduced x)) (zero []int) (Scratch 3)))`, ""},
         {`(defn bad [] -> [dynamic][]int (into [dynamic][]int (take 2) (Scratch 3)))`, ""},
         {`(defn bad [] -> [dynamic][]int (map (fn [x: []int] -> []int x[:]) (Scratch 3)))`, ""},
+        {`(defn bad [] -> [dynamic][]int (take 1 (Scratch 3)))`, ""},
+        {`(defn bad [] -> [dynamic][]int (drop 1 (Scratch 3)))`, ""},
+        {`(defn bad [] -> [dynamic][]int (take-while (fn [x: []int] -> bool true) (Scratch 3)))`, ""},
+        {`(defn bad [] -> [dynamic][]int (drop-while (fn [x: []int] -> bool false) (Scratch 3)))`, ""},
         {`(defn bad [] -> [dynamic][]int (filter (fn [x: []int] -> bool true) (Scratch 3)))`, ""},
         {`(defn bad [] -> []int (let [[x ok] (first (Scratch 3))] x))`, ""},
     }) {

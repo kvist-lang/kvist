@@ -1,0 +1,20 @@
+(package main)
+
+;; Negative readings mark gaps. Ignore the leading gap and read only
+;; the first uninterrupted run of valid samples.
+(defn missing? [x: int] -> bool (< x 0))
+(defn valid? [x: int] -> bool (>= x 0))
+
+(def first-run (comp (drop-while missing?) (take-while valid?)))
+
+(defn sample-total [readings: []int limit: int] -> int
+  (transduce (comp first-run (take limit)) + 0 readings))
+
+(defn main []
+  (let [xs ([]int [-1 -1 8 0 5 9 -1 99])
+        run (->> xs (drop-while missing?) (take-while valid?))
+        page (comp first-run (drop 1) (take 2))
+        middle (into [dynamic]int page xs)]
+    (println "First run" run)
+    (println "Middle" middle)
+    (println "First three, summed" (sample-total xs 3))))
