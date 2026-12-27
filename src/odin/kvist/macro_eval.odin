@@ -326,6 +326,23 @@ macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form,
 macro_eval_user_body :: proc(
     decl: User_Macro, macros: []User_Macro, bindings: []Macro_Binding,
 ) -> (Macro_Value, Compile_Error, bool) {
+    when EXPERIMENTAL_TYPED_MACROS {
+        if active_typed_macro || macro_has_typed_params(decl.params) {
+            previous := active_typed_macro
+            active_typed_macro = true
+            defer active_typed_macro = previous
+            if issue, valid := bind_typed_macro_types(decl, bindings); !valid {
+                return {}, issue, false
+            }
+            helpers := active_compile_helpers
+            if helpers != nil {
+                was_imported := helpers.imported_macro
+                helpers.imported_macro = decl.package_qualified
+                defer helpers.imported_macro = was_imported
+                return macro_eval_sequence(decl.body[:], macros, bindings)
+            }
+        }
+    }
     when EXPERIMENTAL_BUILD_CALL {
         if active_derivation != nil {
             helpers := active_derivation.helpers
@@ -844,6 +861,9 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
     case .Bool:
         return macro_bool_value(form.text == "true"), Compile_Error{}, true
     case .Number:
+        if EXPERIMENTAL_TYPED_MACROS && active_typed_macro {
+            return evaluate_compile_time_expression(active_compile_helpers, form, .Int)
+        }
         value: int
         parsed, ok_parsed := strconv.parse_int(form.text)
         if ok_parsed {
@@ -909,6 +929,12 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
                     return macro_iterator_signature(form, macros, bindings)
                 }
             }
+            if EXPERIMENTAL_TYPED_MACROS && active_typed_macro {
+                switch head.text {
+                case "+", "-", "*", "/", "%":
+                    return typed_macro_arithmetic(form, macros, bindings)
+                }
+            }
             // Keep recursive evaluator frames small even in unoptimized
             // builds: builtin locals belong to their operation handlers.
             switch head.text {
@@ -949,6 +975,19 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
                 macro_binding_slice_delete_backing(&local_bindings)
                 return value, Compile_Error{}, true
             }
+        }
+        if EXPERIMENTAL_TYPED_MACROS && active_typed_macro && head.kind == .Symbol {
+            // Macro builtins and macros above retain their lookup priority.
+            // Only a statically identified procedure may be called directly.
+            for binding in bindings {
+                if binding.name == head.text {
+                    return {}, {message = "cannot call a macro value as an ordinary procedure", span = macro_generated_span(head.span)}, false
+                }
+            }
+            if active_compile_helpers != nil {
+                return macro_call_helper(active_compile_helpers, form, macros, bindings)
+            }
+            return {}, {message = "no ordinary procedure is visible during this expansion", span = macro_generated_span(head.span)}, false
         }
         return macro_form_value(form), Compile_Error{}, true
     }
