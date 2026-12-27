@@ -206,6 +206,16 @@ reference counting.
 
 ### M4 — Let a library generate code from declarations
 
+**Next interface.** Follow the [typed macro decision](design-review-2026-12-25.md#typed-macro-parameters).
+Use a library call such as `(json.defencoder encode-user User)` as the
+acceptance test. Resolve `User` in the caller's package and the encoder's
+private helpers in the library. Compare the generated function, ownership
+checks and error spans with the existing `derive` fixture. Test discovery
+of `encode-user` from a second package, editor navigation and replacement
+after a REPL type edit. A macro that merely inspects a `Symbol` must
+introduce no declaration. Keep the prototype available for comparison
+until these checks pass.
+
 **27 December 2026.** The [derivation experiment](../experiments/derivation/README.md)
 passes the encoder, enum, cache and REPL checks below. The
 [results](implementation-results-2026-12-25.md#derivation-and-build-time-helpers)
@@ -258,7 +268,9 @@ The [opt-in experiment](../experiments/static-extensions/README.md) passes
 the concrete caller cases with B. [Generic forwarding](../experiments/static-extensions/README.md#forwarding-through-generic-functions)
 also works across packages for unary operations on values and slice
 elements. M6 builds on this with callback selection for concrete collections.
-Public syntax remains open.
+Keep [`defprotocol` and `extend-type`](../experiments/static-extensions/README.md#protocol-syntax)
+as the public forms. Keep the lower-level `experimental-*` forms internal.
+Associated type notation remains open.
 
 The test is whether a separate library can add behavior to an existing
 type while the operation, the type and a generic algorithm remain unchanged.
@@ -426,6 +438,25 @@ Review borrowed results such as `take` separately.
 Automatic fusion remains optional and requires equivalent effects and lifetime.
 
 ### M7 — Execute ordinary Kvist at build time
+
+**Next implementation steps for [typed macros](design-review-2026-12-25.md#typed-macro-parameters).**
+
+1. Preserve untyped macros and rest parameters. Distinguish `Form`,
+   `Symbol` and scalar arguments in the same declaration. Compare
+   `double-value` and `twice` on a constant expression and a runtime call.
+   Check the error location and count actual executions.
+2. Let a macro call an eligible ordinary `defn` directly. Reuse the
+   existing evaluator's type, effect and resource checks. Test a helper
+   whose name collides with an existing macro operation. Keep quoted
+   calls as syntax and preserve existing untyped macro expansions.
+3. Use the same checks for `(comptime expr)` in ordinary code. Compare
+   the macro expansion, constant and runtime value of `normalize`. Verify
+   that the constant needs no runtime helper call and survives an edit
+   to an imported dependency with warm caches.
+4. Connect `Type` parameters to M4's declaration index. Migrate the field
+   and application fixtures to direct calls before retiring `build-call`
+   from the public examples. Check batch compilation, `macroexpand` and
+   the REPL at each step.
 
 **27 December 2026.** The [integer trial](../experiments/buildtime/README.md)
 now compares the same ordinary function in a separate analyzer, a native
