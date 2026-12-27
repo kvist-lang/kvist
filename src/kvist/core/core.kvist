@@ -642,9 +642,18 @@
         (if (= clause-count 2)
           (error "case expects clause/body pairs followed by default")
           (let [default-index (- clause-count 1)
-                pairs (partition 2 (slice clauses 0 default-index))]
-            (if (some? case-value-pair-type? pairs)
+                pairs (partition 2 (slice clauses 0 default-index))
+                n (count pairs)]
+            ;; A short final partition would silently compare the last
+            ;; label with nil and use its result as the fallback.
+            (cond
+              (not (= (+ n n) default-index))
+              (error "case expects clause/body pairs followed by default")
+
+              (some? case-value-pair-type? pairs)
               (error "type-case expects (Type binding)")
+
+              :else
               (let [state (reduce-right
                           case-value-step
                           (vector target (nth clauses default-index))

@@ -2159,3 +2159,21 @@ ordinary_native_storage_returns_with_odin_semantics :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(output, "defer if kvist_owner_"), false)
     testing.expect_value(t, strings.contains(output, "return items"), true)
 }
+
+@(test)
+case_rejects_incomplete_last_partition_at_the_call_site :: proc(t: ^testing.T) {
+    // A short partition used to turn the final pair into a nil arm
+    // and a default, even for a return type where nil was legal.
+    for clauses in ([]string{"1 '10 2 '20", "1 '10 2 '20 3 '30"}) {
+        source := fmt.aprintf(`(package main)
+(defn choose [x: int] -> Data
+  (case x %s))`, clauses)
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok)
+        testing.expect(t, strings.contains(err.message, "case expects clause/body pairs followed by default"), err.message)
+        testing.expect_value(t, err.span.start, strings.index(source, "(case x"))
+    }
+}
