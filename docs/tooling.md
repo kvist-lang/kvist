@@ -3,6 +3,46 @@
 The `kvist` CLI compiles Kvist source to Odin and maps Odin diagnostics back to
 Kvist source where source-map information is available.
 
+## Working with a coding agent
+
+Give the agent a source file, the behavior to change and a way to verify
+it. For example, ask it to change the [invoice report](README.md) so that
+a paid invoice counts only when its amount meets a minimum. Specify
+whether an amount equal to the minimum counts.
+
+From the repository root, find the signature and its callers before
+editing. Limit the search to the example directory for this exercise.
+
+```sh
+file=examples/collections/paid-total.kvist
+./kvist lookup "$file" paid-total
+./kvist references "$file" paid-total --root examples/collections
+./kvist check "$file" --ownership-audit
+./kvist run "$file"
+```
+
+The original signature is `(paid-total [rows: []Invoice] -> int)` and the
+program prints `165`. After adding an inclusive minimum of `100`, the same
+three invoices should total `120`. If the new signature is
+`(paid-total [rows: []Invoice minimum: int] -> int)`, check the boundary
+and an empty slice after updating the caller.
+
+```sh
+./kvist eval "$file" '(paid-total [(Invoice 100 true) (Invoice 101 false) (Invoice 99 true)] 100)'
+./kvist eval "$file" '(paid-total ([]Invoice []) 100)'
+```
+
+Expect `100` and `0`. The first check catches a strict comparison,
+an ignored payment flag and a missing threshold. To verify the storage
+cost, inspect `./kvist compile "$file"` for a single loop with no
+intermediate collection.
+
+Use [symbol queries](#symbols) for callers, [ownership inspection](#ownership-inspection)
+for resource questions and [expansion](#evaluation-and-expansion) for
+generated code. Check the affected tests and review the diff. The
+reference index has limits around generated bindings, and a successful
+ownership audit does not establish that arbitrary native code is safe.
+
 ## Commands
 
 ```sh

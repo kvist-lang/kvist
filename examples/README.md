@@ -16,6 +16,7 @@ fixtures live under `coverage/` so the tutorial path stays readable.
 - [`language/closures.kvist`](./language/closures.kvist) - captured callback boundaries
 - [`language/polymorphism.kvist`](./language/polymorphism.kvist) - `$T`, `where`, generic formatting, and overload declarations
 - [`language/macro-authoring.kvist`](./language/macro-authoring.kvist) - practical macro writing
+- [`collections/paid-total.kvist`](./collections/paid-total.kvist) - [first program](../docs/README.md) with a filter, a map and a reduction in one loop
 - [`collections/sequences.kvist`](./collections/sequences.kvist) - collection helpers over structs with `:as` imports
 - [`collections/package-tour.kvist`](./collections/package-tour.kvist) - `arr`/`map`/`set`/`str` ownership basics
 - [`collections/unaliased-arr-import.kvist`](./collections/unaliased-arr-import.kvist) - explicit `:refer` import with bare array helpers

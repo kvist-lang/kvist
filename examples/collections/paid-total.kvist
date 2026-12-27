@@ -1,0 +1,11 @@
+(defstruct Invoice [amount: int paid: bool])
+
+(defn paid-total [rows: []Invoice] -> int
+  (transduce
+    (comp (filter .paid) (map .amount))
+    + 0 rows))
+
+(defn main []
+  (println (paid-total [(Invoice 120 true)
+                        (Invoice 90 false)
+                        (Invoice 45 true)])))

@@ -1,15 +1,15 @@
 # Language Reference
 
-Kvist is a small Lisp-shaped source language that lowers to ordinary Odin.
-It keeps Odin's execution model visible: values are concrete, mutation is
-explicit, allocations are explicit, and generated `.odin` should stay readable.
+Kvist is a statically typed Lisp that compiles to readable Odin. It has
+its own source forms, macros and collection operations. Native values
+use Odin's types, representation and ownership rules.
 
-This document is the primary reference for Kvist syntax, semantics, and the
-main forms the compiler understands directly. Kvist also exposes large parts of
-ordinary Odin through its syntax and interop model, but this document is not a
-full Odin reference. When Kvist reuses an Odin concept directly, the goal here
-is to explain the Kvist spelling, semantics, and ownership rules rather than to
-restate every Odin API.
+The [design principles](design-principles.md) explain the language choices.
+This reference covers the standard compiler. Start with
+[your first program](README.md) for a walkthrough or
+[Odin interoperability](odin.md) for using Odin packages directly.
+[Typed macros and `comptime`](macros.md#typed-macro-parameters-and-comptime)
+are an opt-in experiment.
 
 ## Scope And Model
 
@@ -20,19 +20,18 @@ Kvist is easier to read if you know a few Odin-shaped ideas up front:
   identity or in-place mutation
 - a **fixed array** like `[3]int` stores three `int` values inline
 - a **slice** like `[]int` is a non-owning view of contiguous elements
-- a **dynamic array** like `[dynamic]int` owns growable storage and must be
-  deleted when you are done with it
-- a **map** like `map[string]int` is an associative container; when you create
-  one, it owns storage and must be deleted
+- a **dynamic array** like `[dynamic]int` owns growable storage
+- a **map** like `map[string]int` owns the storage for its entries
 - Odin procedures can return **multiple values** directly, and Kvist keeps that
   model
 - Odin uses explicit **allocators** for heap-backed storage; Kvist keeps that
   model too
 
-Kvist does not add a garbage collector, hidden object model, or lazy sequence
-runtime on top of those rules.
-
-Use this document as a reference, not a tutorial.
+Owned storage needs cleanup. Kvist can insert it for local values when it
+can prove ownership, the destructor and non-escape. Otherwise the owner
+must arrange cleanup or transfer ownership. See [ownership](ownership.md)
+for the exact rules. Kvist adds no garbage collector or lazy sequence
+runtime.
 
 ## Surface Index
 
@@ -3180,9 +3179,10 @@ ownership.
 Macros expand before ordinary parse and lowering. Macro code should emit current
 Kvist syntax.
 
-Use macros when the source shape matters more than runtime values.
-
-See [macros.md](macros.md) for the full macro authoring surface.
+Use an ordinary function when the caller can pass values. A macro can
+place an unevaluated expression inside a branch or generate a binding.
+See [choosing a function, a macro or comptime](macros.md#choosing-a-function-a-macro-or-comptime)
+and the [macro guide](macros.md).
 
 ## Documentation And Comments
 
