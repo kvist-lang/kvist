@@ -1,0 +1,28 @@
+(package fields)
+
+(defn wire-key [field: string] -> string
+  (if (= field "user-id") "id"
+    (if (= field "active?") "is-active" field)))
+
+(defmacro- entry [field]
+  (let [key (name (first field))]
+    (forms (keyword (wire-key key)) (symbol (str "row." key)))))
+
+(defmacro encoder [f: Symbol T: Type]
+  (let [entries (map entry (type.fields T))]
+    `(defn ~f [row: ~T] -> Data {~@entries})))
+
+;; Select the public fields by their external names. This helper can also
+;; be used by callers to check a field at runtime.
+(defn public-field? [field: string] -> bool
+  (let [key (wire-key field)]
+    (or (= key "id") (= key "name"))))
+
+(defmacro- public-entry [field]
+  (if (public-field? (name (first field)))
+    (entry field)
+    (forms)))
+
+(defmacro public-encoder [f: Symbol T: Type]
+  (let [entries (map public-entry (type.fields T))]
+    `(defn ~f [row: ~T] -> Data {~@entries})))

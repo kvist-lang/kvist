@@ -13,16 +13,24 @@ ROOT = HERE.parents[2]
 FLAGS = ("-define:KVIST_EXPERIMENTAL_DERIVATION=true", "-define:KVIST_EXPERIMENTAL_BUILD_CALL=true")
 
 
-def check_repl(work, library, run):
+def request(typed, macro, typename, name):
+    return f"({macro} {name} {typename})" if typed else f"(derive {macro} {typename} {name})"
+
+
+def check_repl(work, library, run, typed):
     # Place the library and the request in one context so an evaluation
     # can replace the ordinary helper while keeping the same generator.
     session = work / "interactive/session.kvist"
     session.parent.mkdir()
     session.write_text(library.replace("(package fields)", '(package main)\n(import edn "kvist:edn")') +
-                       "\n(defstruct Row [user-id: int])\n(derive encoder Row encode)\n"
-                       "(derive public-encoder Row public-view)\n", encoding="utf-8")
+                       "\n(defstruct Row [user-id: int])\n" +
+                       request(typed, "encoder", "Row", "encode") + "\n" +
+                       request(typed, "public-encoder", "Row", "public-view") + "\n", encoding="utf-8")
     show = "(do (edn.prn (encode (Row 7))) (edn.prn (public-view (Row 7))))"
     requests = {"before": show, "rename": '(defn wire-key [field: string] -> string "pk")', "after": show}
+    if typed:
+        requests.update(layout="(defstruct Row [user-id: int name: string])",
+                        updated='(edn.prn (encode (Row 7 "Ada")))')
     stdin = "".join(json.dumps(dict(id=key, op="eval", source=form)) + "\n" for key, form in requests.items())
     result = run("repl", session, "--protocol", "jsonl", stdin=stdin)
     events = [json.loads(line) for line in result.stdout.splitlines()]
@@ -32,30 +40,39 @@ def check_repl(work, library, run):
         if completed != [True]:
             errors = [r["diagnostics"] for r in responses if r["kind"] == "diagnostics"]
             raise RuntimeError(f"REPL request {key} failed: {errors}")
-        if key != "rename":
+        if key not in ("rename", "layout"):
             text = "".join(event["text"] for event in responses if event["kind"] == "stream-output")
             expected = "{:id 7}\n{:id 7}" if key == "before" else "{:pk 7}\n{}"
+            if key == "updated":
+                expected = '{:pk 7 :name "Ada"}'
             if text.strip() != expected:
                 raise RuntimeError(f"REPL request {key} returned {text!r}, expected {expected!r}")
 
 
-def verify(work, cli):
+def verify(work, cli, typed=False):
     env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"),
                KVIST_CACHE_DIR=str(work / "cache"), TMPDIR=str(work) + os.sep)
     env.pop("KVIST_NO_COMPILE_CACHE", None)
     if cli is None:
         cli = work / ("kvist.exe" if os.name == "nt" else "kvist")
-        subprocess.run(["odin", "build", ROOT / "src/cli/kvist", *FLAGS, "-out:" + str(cli)],
+        flags = ("-define:KVIST_EXPERIMENTAL_TYPED_MACROS=true",) if typed else FLAGS
+        subprocess.run(["odin", "build", ROOT / "src/cli/kvist", *flags, "-out:" + str(cli)],
                        cwd=ROOT, env=env, check=True, timeout=180)
-    shutil.copytree(HERE / "library", work / "library")
+    shutil.copytree(HERE / ("library-typed" if typed else "library"), work / "library")
     shutil.copytree(HERE / "tests", work / "tests")
+    if typed:
+        tests = work / "tests/main.kvist"
+        text = tests.read_text()
+        for macro, name in [("fields.encoder", "encode"), ("fields.public-encoder", "public-view")]:
+            text = text.replace(request(False, macro, "User", name), request(True, macro, "User", name))
+        tests.write_text(text)
     helper = work / "library/fields.kvist"
     src = work / "main.kvist"
-    src.write_text("""(package main)
+    src.write_text(f"""(package main)
 (import fields "library")
 (import edn "kvist:edn")
 (defstruct User [user-id: i64, name: string, active?: bool])
-(derive fields.encoder User encode)
+{request(typed, "fields.encoder", "User", "encode")}
 (defn main []
   (println (fields.wire-key "user-id"))
   (edn.prn (encode (User 7 "Åse" true))))
@@ -88,10 +105,10 @@ def verify(work, cli):
         expected = key + '\n{:' + key + ' 7 :name "Åse" :is-active true}'
         if output.stdout.strip() != expected or "cache: " + status not in output.stderr:
             raise RuntimeError(output.stdout + output.stderr)
-        form = run("macroexpand", src, "(derive fields.encoder User generated)").stdout.strip()
+        form = run("macroexpand", src, request(typed, "fields.encoder", "User", "generated")).stdout.strip()
         if form != "(defn generated [row: User] -> Data {:" + key + " row.user-id :name row.name :is-active row.active?})":
             raise RuntimeError(form)
-        projection = run("macroexpand", src, "(derive fields.public-encoder User public-view)").stdout.strip()
+        projection = run("macroexpand", src, request(typed, "fields.public-encoder", "User", "public-view")).stdout.strip()
         if projection != "(defn public-view [row: User] -> Data {:" + key + " row.user-id :name row.name})":
             raise RuntimeError(projection)
         compiled = run("compile", src, "--map", work / "warm.map")
@@ -110,12 +127,13 @@ def verify(work, cli):
     # Only rename one output key. The predicate still compares against
     # "id", so it must exclude that field after this indirect change.
     replace(original.replace('"id"', '"pk"', 1))
-    projected = run("macroexpand", src, "(derive fields.public-encoder User public-view)").stdout.strip()
+    projected = run("macroexpand", src, request(typed, "fields.public-encoder", "User", "public-view")).stdout.strip()
     if projected != "(defn public-view [row: User] -> Data {:name row.name})":
         raise RuntimeError(projected)
     # Reject the unsupported call even in the branch no field name selects.
     replace(original.replace('"id"', '(if (= field "never") (strings.clone field) "id")', 1))
-    run("frontend-check", src, failure="build-call requires a pure scalar")
+    unsupported = ("compile-time call" if typed else "build-call") + " requires a pure scalar"
+    run("frontend-check", src, failure=unsupported)
 
     # A balanced tree hits the node budget without reaching the depth
     # limit. A chain reaches the depth limit well below 512 nodes.
@@ -130,7 +148,6 @@ def verify(work, cli):
 
     start = original.index("(defn wire-key ")
     end = original.index("(defmacro- entry ")
-    unsupported = "build-call requires a pure scalar"
     for params, body, failure in [
         ("field: int", '"x"', "argument 1 must be int"),
         ("field: string, n: int", "field", "expects 2 arguments"),
@@ -144,13 +161,14 @@ def verify(work, cli):
     replace(original)
     if compare("id", "hit") != baseline:
         raise RuntimeError("the restored source did not reproduce the original build")
-    check_repl(work, original, run)
+    check_repl(work, original, run, typed)
     print("Generated and runtime keys agree. Warm edits, limits, effect rejection, recovery and REPL redefinition passed.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--typed", action="store_true", help="Test direct procedure calls inside typed macros")
     parser.add_argument("--compiler", type=lambda p: Path(p).resolve())
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="kvist-field-keys-") as temp:
-        verify(Path(temp).resolve(), args.compiler)
+        verify(Path(temp).resolve(), args.compiler, args.typed)
