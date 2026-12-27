@@ -136,21 +136,11 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
 }
 
 mapcat_buffer_cleanup :: proc(
-    e: ^Emitter, callback: CST_Form, ty: string,
+    e: ^Emitter, decl: ^Proc_Decl, span: Span, ty: string,
 ) -> (cleanup: bool, err: Compile_Error, ok: bool) {
     is_dynamic := type_text_is_dynamic_array(ty)
     if !is_dynamic && !type_text_is_slice(ty) { return false, {}, true }
-    decl: ^Proc_Decl
-    literal: Proc_Decl
-    if callback.kind == .Symbol {
-        name := map_name(callback.text)
-        defer delete(name)
-        decl, _ = find_proc_decl(e, name)
-    } else if fn, _, parsed := parse_proc_literal_form(callback); parsed {
-        literal = {params = fn.params, returns = fn.returns, body = fn.body}
-        decl = &literal
-    }
-    if decl != nil {
+    if len(decl.body) > 0 {
         paths: Mapcat_Buffer_Paths
         proof := Result_Path_Proof{e = e, seen = make(map[Result_Dependency_Key]bool), buffer = &paths}
         defer delete(proof.seen)
@@ -159,14 +149,14 @@ mapcat_buffer_cleanup :: proc(
             if complete && !paths.unknown { return true, {}, true }
             return false, {
                 message = "mapcat cannot clean up this callback safely. Return a whole fresh buffer on every non-nil path or only borrowed slices",
-                span = callback.span,
+                span = span,
             }, false
         }
     }
     if is_dynamic {
         return false, {
             message = "mapcat requires a provably owned dynamic array, a borrowed slice or a fixed array",
-            span = callback.span,
+            span = span,
         }, false
     }
     return false, {}, true

@@ -3074,3 +3074,27 @@ reject_mapcat_borrowed_dynamic_array :: proc(t: ^testing.T) {
     defer delete(err.message)
     testing.expectf(t, !ok && strings.contains(err.message, "mapcat requires a provably owned dynamic array"), "%s", err.message)
 }
+
+@(test)
+mapcat_uses_the_emitted_callback_scope_for_cleanup :: proc(t: ^testing.T) {
+    prefix :: `(package main)
+(defn rows [xs: []int] -> []int (make []int 2))
+(defn values [rows: (fn [items: []int] -> []int) input: [][]int] -> [dynamic]int
+  (into [dynamic]int (mapcat `
+    suffix :: `) input))`
+    // Named transform callbacks require a known procedure even if a
+    // same-named package declaration would have the right signature.
+    source := prefix + "rows" + suffix
+    _, err, ok := kvist.compile_source(source)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, !ok && strings.contains(err.message, "local binding"), err.message)
+    if !ok { testing.expect_value(t, source[err.span.start:err.span.end], "rows") }
+
+    wrapped :: prefix + "(fn [items: []int] -> []int (rows items))" + suffix
+    output, issue, compiled := kvist.compile_source(wrapped)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, compiled, issue.message) { return }
+    testing.expect(t, strings.contains(output, "return rows(items)"))
+    testing.expect(t, !strings.contains(output, "defer delete(kvist_xform_"))
+}
