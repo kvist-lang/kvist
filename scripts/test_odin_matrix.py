@@ -23,6 +23,8 @@ FOCUSED = (
     "macroexpand_path_resolves_siblings_imports_and_retained_forms",
     "mapcat_uses_the_emitted_callback_scope_for_cleanup",
     "exhaustive_case_never_proves_a_local_type_from_the_package",
+    "local_slice_fields_follow_struct_copies_and_replacements",
+    "set_vector_uses_the_destination_array_type",
 )
 EXAMPLES = {
     "language/hello": "hello from kvist",
@@ -264,6 +266,9 @@ def verify(source, lane, compiler, options):
     if options.experimental:
         focused.append("import_snapshot_keeps_typed_macro_inputs_and_invalidates_evaluated_helpers")
         focused.append("comptime_and_macro_calls_share_scalar_helpers")
+        focused.append("import_snapshot_retains_unexpanded_calls_in_scalar_helpers")
+        focused.append("typed_generators_accept_local_types_from_ordinary_expansion_in_either_order")
+        focused.append("comptime_recognizes_resolved_core_operations_through_imports")
         focused.append("build_string_conversion_charges_utf8_size_across_nested_calls")
     if not options.full:
         tests.append("-define:ODIN_TEST_NAMES=" + ",".join("tests." + n for n in focused))

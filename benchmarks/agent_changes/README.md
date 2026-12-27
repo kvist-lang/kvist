@@ -9,13 +9,14 @@ in a temporary directory. It does not sandbox the candidate.
 | --- | --- |
 | Invoice | Add a second parameter, minimum (same signed integer type as amount), to the invoice total function. Include only paid invoices with amount at least minimum. Empty input totals zero. Use one pass and no intermediate collections. Keep the existing function name and invoice type. |
 | Borrow | Return the last two values of the local array. Give the caller an independent mutable result per call. Preserve the element type and function name. The caller must be able to free the result once. |
+| Retries | Convert a complete batch of retry delays from seconds to milliseconds. Only values from 0 through 3600 inclusive are valid. Preserve order, duplicates and empty input. Reject the entire batch on any invalid value and release any partial result. Keep the signature. Return an empty array and false in Kvist or None in Rust on failure. |
 | Record | Add an `active` boolean to the end of `User` and set it to true in `sample`. Keep the imported `json.defencoder` declaration and its public name. The external key for `user-id` stays `:id`. |
 
 Run from the repository root. The full suite requires Odin and Rust.
 Only the record exercise needs the experimental typed macro compiler.
 The default invocation builds it locally. To check one submission, select
-one of `invoice.kvist`, `invoice.rs`, `borrow.kvist`, `borrow.rs` and
-`record.kvist`. Pass `--compiler` to supply a compatible Kvist executable.
+`invoice`, `borrow` or `retries` with the `.kvist` or `.rs` extension,
+or `record.kvist`. Pass `--compiler` to supply a compatible Kvist executable.
 
 ```sh
 python3 -B benchmarks/agent_changes/verify.py
@@ -40,6 +41,14 @@ Keep stderr and the submission on failure. The runner exits nonzero.
   integers in `slice.clone` or `to_vec`. Two calls must yield independent
   results. Kvist uses explicit caller cleanup with memory tracking.
   There is no fallible operation after acquisition in this fixture.
+- The [retry task](retries/solution.kvist) checks both bounds, invalid
+  first and later entries, and cleanup after appending two values. The
+  Kvist implementation deletes the partial buffer and returns `nil false`.
+  This exposed a conservative `KVO008` on early returns. The compiler
+  now recognizes an empty result when the successful path proves
+  ownership of the array. The caller uses `:defer` for each result.
+  The Rust implementation collects into an `Option` and drops the
+  partial vector on failure.
 - The record task uses the [actual generator](../../experiments/typed-macros/json/json.kvist).
   It checks a downstream client, its two call sites, declaration position,
   expansion, cache hits, a changed private helper, and a clean rebuild.
@@ -73,18 +82,87 @@ then received the new diagnostic and one more edit. Changing the
 compiler mid-trial makes this a diagnostic development exercise.
 The sample cannot establish language or model rankings.
 
-## A controlled follow-up
+## Retry pilot on 27 December 2026
 
-Freeze the compiler, model version, task, supplied context, tools, cache
-state, target and build flags before starting. Record the first submission
-and every repair, including failures. For each attempt retain input tokens
-(including tool responses), the cached subset, output tokens, elapsed time,
-tool calls, files changed and acceptance outcome. Count cached input once.
-Report first-pass and eventual success separately. Divide total input plus
-output across all attempts by the number of successful changes. If none
-succeed, report the full cost and zero successes.
+Four fresh agents each received only the retry task above, the language
+and the corresponding starter. Each had a single edit without tools,
+test feedback or access to the solution. We used the inherited model
+configuration throughout and verified the returned code blocks with
+a final newline, each with a fresh cache. The toolchains, target and
+source tokenizer were the same as in the invoice pilot.
 
-Full session usage and a blind human review were unavailable for this
+| Submission | Starter tokens | Submitted tokens | First check | Source SHA-256 prefix |
+| --- | ---: | ---: | --- | --- |
+| Kvist 1 | 58 | 90 | Passed | `05db4d1f2554` |
+| Kvist 2 | 58 | 85 | Passed | `f548e1521592` |
+| Rust 1 | 36 | 56 | Passed | `35fa20e24f85` |
+| Rust 2 | 36 | 56 | Passed | `35fa20e24f85` |
+
+Both Kvist edits delete the partial array. The first returns a fresh
+empty array. The second returns `nil false`, matching the reference.
+Rechecking the second edit with the previous compiler at `e38fd285`
+produced four conservative `KVO008` warnings. The new compiler reports
+none and the memory tracker is clean. The identical Rust edits use
+`then` and `collect` to stop at the first invalid item. That solution
+is shorter on this task. These counts cover the source file only.
+Full session usage, runtime comparisons and independent human review
+remain unmeasured.
+
+## Measuring complete sessions
+
+Freeze the model version, task revision, target, build flags, prompt,
+supplied context, permitted tools, cache policy and edit budget before
+starting. Keep every session, including abandonments. Save each source
+submission separately and export **usage counters only** from your
+runner. No transcript or API access is needed. Keep raw submissions and
+usage outside this repository.
+
+For a replay, prepare a JSON array of sessions. Each session requires
+a unique `id`, the `case` including its extension, `model`, `tokenizer`,
+the starting `revision`, a `protocol` identifying the frozen conditions
+and a nonempty `attempts` list in chronological order. All identifiers
+are strings. Each attempt has these fields.
+
+| Field | What to record |
+| --- | --- |
+| `candidate` | Saved source path relative to the JSON file, or `null` if there was no submission |
+| `files` | Array of project file names touched during this attempt |
+| `input_tokens` | Total input including tool responses and cached tokens |
+| `cached_input_tokens` | Cached subset of the input |
+| `output_tokens` | Output tokens from the same usage export |
+| `elapsed_ms`, `tool_calls` | Wall time in milliseconds and tool calls |
+
+Use nonnegative integer **increments** per attempt. Convert cumulative
+meters to differences before replaying. If the runner already counted
+tool replies in model input, do not add them again. Missing snapshots,
+unknown fields, duplicate sessions and invalid counters stop the run.
+The runner cannot detect sessions omitted by an exporter.
+
+```sh
+python3 -B benchmarks/agent_changes/verify.py --sessions /tmp/runs.json > /tmp/results.json
+python3 -B benchmarks/agent_changes/test_sessions.py
+```
+
+Only replay trusted sources. Each invocation uses one toolchain. The
+runner checks each selected reference solution first, then replays each
+submission in its own directory with a fresh cache. A successful report
+can contain rejected submissions, timeouts or sessions with no submission.
+These count as failures. Inspect `sessions` for per-attempt outcomes, source
+hashes and session usage. `checks` identifies the reference fixtures.
+Toolchain details apply to the entire report. Save the verifier revision
+and the build flags of any externally supplied compiler alongside it.
+
+The `groups` array separates cases, models, tokenizers, starting revisions
+and protocols. First-pass and final rates count the first and last
+attempt, respectively. Files touched are distinct within each session.
+Every attempt contributes to total input plus output. Cached input is
+already included. Divide the total by sessions ending in success.
+When none succeed, `tokens_per_success` is `null` and the total remains
+visible. The optional source tokenizer never supplies session usage.
+
+## Further measurements
+
+Full session usage and a blind human review were unavailable for the first
 pilot. Have a reviewer explain the code, ownership and costs, then make
 a follow-up change without the agent transcript. Record the time and
 mistakes. Measure runtime, allocations and peak memory separately under

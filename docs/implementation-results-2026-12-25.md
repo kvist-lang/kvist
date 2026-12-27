@@ -741,9 +741,61 @@ reused seven generated packages. On this local macOS arm64 fixture the
 import snapshot grew from 1,190,056 to 1,843,760 bytes. The absolute
 sizes include temporary paths and source text. The typed profile keeps
 original declarations so a warm build checks the same input as a cold
-one. Measure sharing unchanged trees before making this the default.
-The [snapshot test](../tests/compiler_import_edit_test.odin) also
+one. The [snapshot test](../tests/compiler_import_edit_test.odin) also
 checks invalidation through a private transitive helper.
+
+### Reusing typed declarations and measuring the REPL
+
+27 December 2026. A typed import snapshot now stores repeated source
+text once. A raw declaration can also refer to an identical expanded
+tree. The comparison includes spelling, flags, spans and documentation.
+A helper containing a user macro that expands to a literal must still
+fail the scalar check on a hit. The regression places that helper
+between ordinary procedures and uses a function generated from a
+macro-created struct in the same imported file.
+
+The [measurement script](../experiments/typed-macros/measure.py) ran
+the preceding edit with both CLIs in each order, with separate caches
+on macOS arm64 and Odin `dev-2026-09:a2fb372b7`. Both builds used only
+the typed macro flag and warnings as errors. The edited entry missed
+the whole-program cache and reused seven packages in all four runs.
+
+| Measurement | Before at `e38fd285` | With sharing and generator changes |
+| --- | ---: | ---: |
+| Import snapshot, bytes | 1,844,564 | 1,360,633 |
+| Cold frontend check, ms | 227–228 | 234–264 |
+| Edited frontend check, ms | 70–71 | 71–73 |
+| REPL frontend, ms | 188 | 189 |
+| REPL generated source preparation, ms | 329 | 328 |
+| REPL Odin build, ms | 483 | 482 |
+| REPL controller total, ms | 1,264 | 1,215 |
+
+Each session evaluated the generated encoder with six distinct inputs
+and checked the output. REPL rows show medians over the ten requests
+per compiler after excluding the first in each session. The total
+includes the phases above. Snapshot size fell 26.2 percent. Cold checks
+took longer in this small sample. The measurements do not establish a
+latency improvement. Source preparation and native compilation deserve
+separate profiling before further work on the interactive path.
+
+### Generator and ownership checks
+
+The [typed generator](macros.md#generating-a-function) can use a
+struct or enum generated earlier or later in its file. Discovery still
+requires a direct destination. The [string and integer trials](../experiments/buildtime/README.md)
+and [dependency trial](../experiments/buildtime/dependencies/README.md)
+now run in both profiles. The 169 guarded integer pairs agree with
+native execution. The typed evaluator rejects the intermediate
+`46341 * 46341` even when only the sign is used. The earlier derivation
+can attach a target-width assertion to its output procedure.
+
+An assignment to a known slice or fixed array now supplies its element
+type to a vector literal. Borrow analysis tracks the backing array
+through named struct copies and field replacement. A separate
+[retry pilot](../benchmarks/agent_changes/README.md#retry-pilot-on-27-december-2026)
+confirmed that an empty early return and a successful transfer of a
+dynamic scalar array can share a cleanup policy. The compiler continues
+to warn when a different path can return borrowed storage.
 
 The [agent pilot](../benchmarks/agent_changes/README.md) records all four
 first submissions by outcome and distinguishes source token counts from
