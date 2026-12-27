@@ -1,6 +1,7 @@
 package kvist
 
 import "core:fmt"
+import "core:slice"
 import "core:strings"
 
 // (Protocol $C) binds the receiver. The optional second variable binds
@@ -15,8 +16,8 @@ Protocol_Item :: struct {
 // Concrete receivers can provide their own representations of the result.
 // Only overloads containing an explicit protocol parameter use this rule.
 Derived_Overload :: struct {
-    index: int,
     generic: string,
+    receivers: []Protocol_Item, // borrowed from the fully constrained member
 }
 
 // Only the length can vary in a fixed-array receiver. An element
@@ -36,7 +37,7 @@ derived_overload_member :: proc(e: ^Emitter, group: ^Const_Decl, ty: string) -> 
         if name == derived.generic { continue }
         fn, known := find_proc_decl(e, name)
         if !known { continue }
-        receiver := fn.params[derived.index].ty
+        receiver := fn.params[derived.receivers[0].index].ty
         if callback_type_texts_equivalent(e, receiver, ty) { return fn }
         if elem, fixed := derived_array_element(receiver); fixed && type_text_is_fixed_array(ty) {
             if actual, ok := collection_element_type(ty); ok && callback_type_texts_equivalent(e, elem, actual) { array = fn }
@@ -129,44 +130,187 @@ link_protocol_items :: proc(e: ^Emitter, protocols: []AST_Decl) -> (Compile_Erro
     for &decl in e.decls {
         if decl.kind != .Const || !decl.const_decl.is_overload { continue }
         group := &decl.const_decl
-        for member, i in group.overload_members {
+        // The common signature must constrain every position that any
+        // member constrains. Find it before considering declaration order.
+        fallback: ^Proc_Decl
+        for member in group.overload_members {
             fn, found := find_proc_decl(e, member)
-            if !found || len(fn.protocol_items) == 0 { continue }
-            err := Compile_Error{message = "a protocol overload requires one protocol receiver and concrete receivers of equal arity",
-                                 span = decl.span, source_path = decl.source_path, source_file = decl.source_file}
-            if len(group.overload_members) < 2 || group.operation != nil { return err, false }
-            // Derived overloads choose a single argument for precedence.
-            // Do not silently pick one of several constrained receivers.
-            if len(fn.protocol_items) != 1 { return err, false }
-            idx := fn.protocol_items[0].index
-            receivers, arrays: [dynamic]string
-            defer delete(receivers)
-            defer delete(arrays)
-            for candidate, j in group.overload_members {
-                if j == i { continue }
-                other, known := find_proc_decl(e, candidate)
-                if !known || len(other.params) != len(fn.params) || len(other.protocol_items) != 0 { return err, false }
-                ty := other.params[idx].ty
-                compared := &receivers
-                if elem, array := derived_array_element(ty); array {
-                    // Ignore the length variable's spelling when checking
-                    // two fixed-array receivers for the same element type.
-                    ty, compared = elem, &arrays
-                } else if strings.contains(ty, "$") { return err, false }
-                for receiver in compared^ {
-                    if callback_type_texts_equivalent(e, ty, receiver) {
-                        err.message = fmt.tprintf("duplicate receiver %s in protocol overload %s", other.params[idx].ty, extension_display_name(group.name))
-                        return err, false
-                    }
-                }
-                append(compared, ty)
+            if found && len(fn.protocol_items) > 0 &&
+               (fallback == nil || len(fn.protocol_items) > len(fallback.protocol_items)) {
+                fallback = fn
             }
-            group.derived_overload = new(Derived_Overload)
-            group.derived_overload^ = {idx, fn.name}
-            break
+        }
+        if fallback == nil { continue }
+        if reason := link_derived_overload(e, group, fallback); reason != "" {
+            return Compile_Error{message = reason, span = decl.span, source_path = decl.source_path,
+                                 source_file = decl.source_file}, false
         }
     }
     return {}, true
+}
+
+protocol_receiver_at :: proc(fn: ^Proc_Decl, index: int) -> ^Protocol_Item {
+    for &item in fn.protocol_items {
+        if item.index == index { return &item }
+    }
+    return nil
+}
+
+Receiver_Rank :: enum { Protocol, Fixed_Array, Exact }
+
+// Compare patterns without the spelling of the receiver, item or length
+// variable. A fixed array may vary in length only.
+receiver_pattern :: proc(fn: ^Proc_Decl, index: int) -> (Receiver_Rank, string) {
+    if item := protocol_receiver_at(fn, index); item != nil { return .Protocol, item.protocol }
+    ty := fn.params[index].ty
+    if elem, fixed := derived_array_element(ty); fixed { return .Fixed_Array, elem }
+    return .Exact, ty
+}
+
+same_receiver_patterns :: proc(e: ^Emitter, slots: []Protocol_Item, a, b: ^Proc_Decl) -> bool {
+    for slot in slots {
+        rank_a, ty_a := receiver_pattern(a, slot.index)
+        rank_b, ty_b := receiver_pattern(b, slot.index)
+        if rank_a != rank_b || !callback_type_texts_equivalent(e, ty_a, ty_b) { return false }
+    }
+    return true
+}
+
+// Dependent patterns (such as [xs: (Indexed $A), ys: A]) would need
+// equality constraints in the ordering. Only independent inputs take part.
+independent_receiver_patterns :: proc(fn: ^Proc_Decl, slots: []Protocol_Item) -> bool {
+    vars := proc_decl_generic_candidates(fn)
+    defer delete(vars)
+    lengths: [dynamic]string
+    defer delete(lengths)
+    for slot in slots {
+        rank, ty := receiver_pattern(fn, slot.index)
+        if rank == .Protocol { continue }
+        for name in vars {
+            if !strings.contains(ty, name) { continue }
+            probe := substitute_type_names(ty, []string{name}, []string{"?"})
+            defer delete(probe)
+            if probe != ty { return false }
+        }
+        if rank == .Fixed_Array {
+            pattern := fn.params[slot.index].ty
+            length := pattern[2:strings.index_byte(pattern, ']')]
+            if contains_text(lengths[:], length) { return false }
+            append(&lengths, length)
+        }
+    }
+    return true
+}
+
+link_derived_overload :: proc(e: ^Emitter, group: ^Const_Decl, fallback: ^Proc_Decl) -> string {
+    slots := fallback.protocol_items
+    invalid := "a protocol overload requires one protocol receiver and concrete receivers of equal arity"
+    if len(slots) > 1 {
+        when !EXPERIMENTAL_EXTENSIONS { return invalid }
+        invalid = "a protocol overload requires a common protocol signature and alternatives of equal arity"
+    }
+    if len(group.overload_members) < 2 || group.operation != nil { return invalid }
+    members: [dynamic]^Proc_Decl
+    defer delete(members)
+    for name in group.overload_members {
+        fn, known := find_proc_decl(e, name)
+        if !known || len(fn.params) != len(fallback.params) { return invalid }
+        if len(slots) == 1 && fn != fallback && len(fn.protocol_items) != 0 { return invalid }
+        for item in fn.protocol_items {
+            base := protocol_receiver_at(fallback, item.index)
+            if base == nil || base.protocol != item.protocol { return invalid }
+        }
+        for slot in slots {
+            rank, ty := receiver_pattern(fn, slot.index)
+            if rank == .Exact && strings.contains(ty, "$") { return invalid }
+        }
+        if len(slots) > 1 && !independent_receiver_patterns(fn, slots) {
+            return "protocol overloads require independent receiver patterns"
+        }
+        for other in members {
+            if same_receiver_patterns(e, slots, fn, other) {
+                if len(slots) == 1 {
+                    return fmt.tprintf("duplicate receiver %s in protocol overload %s",
+                                       fn.params[slots[0].index].ty, extension_display_name(group.name))
+                }
+                return fmt.tprintf("duplicate receiver patterns in protocol overload %s", extension_display_name(group.name))
+            }
+        }
+        append(&members, fn)
+    }
+    group.derived_overload = new(Derived_Overload)
+    group.derived_overload^ = {fallback.name, slots}
+    return ""
+}
+
+// The best rank at every position must occur together in one applicable
+// member. A candidate with a better left and a worse right is incomparable,
+// regardless of the order of arguments or of overload declarations.
+multi_receiver_member :: proc(
+    e: ^Emitter, group: ^Const_Decl, args: []CST_Form, span: Span = {},
+) -> (^Proc_Decl, Compile_Error) {
+    derived := group.derived_overload
+    slots := derived.receivers
+    fallback, found := find_proc_decl(e, derived.generic)
+    if !found { return nil, {} }
+    name := extension_display_name(group.name)
+    if len(args) != len(fallback.params) || first_keyword_arg_tail_start(args) >= 0 {
+        return nil, {message = fmt.tprintf("%s expects %d positional arguments", name, len(fallback.params)), span = span}
+    }
+    types := make([]string, len(slots))
+    defer delete(types)
+    for slot, i in slots {
+        arg := args[slot.index]
+        ty, known := obvious_form_type(e, arg)
+        if !known || strings.contains(ty, "$") {
+            return nil, {message = fmt.tprintf("cannot infer receiver %d for %s", slot.index+1, name), span = arg.span}
+        }
+        types[i] = ty
+    }
+    best := make([]Receiver_Rank, len(slots))
+    defer delete(best)
+    matches: [dynamic]^Proc_Decl
+    defer delete(matches)
+    candidates: for member in group.overload_members {
+        fn, known := find_proc_decl(e, member)
+        if !known { continue }
+        for slot, i in slots {
+            rank, pattern := receiver_pattern(fn, slot.index)
+            actual := types[i]
+            switch rank {
+            case .Protocol:
+                if _, valid := protocol_item_type(e, protocol_receiver_at(fn, slot.index), actual); !valid { continue candidates }
+            case .Fixed_Array:
+                if !type_text_is_fixed_array(actual) { continue candidates }
+                elem, ok := collection_element_type(actual)
+                if !ok || !callback_type_texts_equivalent(e, pattern, elem) { continue candidates }
+            case .Exact:
+                if !callback_type_texts_equivalent(e, pattern, actual) { continue candidates }
+            }
+        }
+        append(&matches, fn)
+        for slot, i in slots {
+            rank, _ := receiver_pattern(fn, slot.index)
+            best[i] = max(best[i], rank)
+        }
+    }
+    // Let prepare_mapping_call give its receiver-specific adoption diagnostic.
+    if len(matches) == 0 { return fallback, {} }
+    winners: for fn in matches {
+        for slot, i in slots {
+            rank, _ := receiver_pattern(fn, slot.index)
+            if rank != best[i] { continue winners }
+        }
+        return fn, {}
+    }
+    names: [dynamic]string
+    defer delete(names)
+    for fn in matches {
+        if fn != fallback { append(&names, extension_display_name(fn.name)) }
+    }
+    slice.sort(names[:])
+    return nil, {message = fmt.tprintf("ambiguous protocol overload %s: no most-specific match among %s",
+                  name, strings.join(names[:], ", ", context.temp_allocator)), span = span}
 }
 
 protocol_item_type :: proc(e: ^Emitter, item: ^Protocol_Item, ty: string) -> (string, bool) {

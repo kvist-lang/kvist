@@ -480,7 +480,7 @@ transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_
                 if mapping_group(e, name, 2) { return transform_step_kind(short) }
                 if group, ok := find_overload_decl(e, name); ok && group.derived_overload != nil {
                     if fn, found := find_proc_decl(e, group.derived_overload.generic); found &&
-                       len(fn.params) == 2 && group.derived_overload.index == 1 && type_text_is_proc(fn.params[0].ty) {
+                       len(fn.params) == 2 && group.derived_overload.receivers[0].index == 1 && type_text_is_proc(fn.params[0].ty) {
                         return transform_step_kind(short)
                     }
                 }

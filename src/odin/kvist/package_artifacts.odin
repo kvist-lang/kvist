@@ -96,7 +96,9 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             }
             when CORE_COLLECTIONS {
                 if derived := decl.const_decl.derived_overload; derived != nil {
-                    hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%d", derived.generic, derived.index))
+                    for slot in derived.receivers {
+                        hash = package_artifact_hash_text(hash, fmt.tprintf("%s/%d", derived.generic, slot.index))
+                    }
                 }
                 if decl.const_decl.operation != nil {
                     hash = package_artifact_hash_cst(hash, decl.const_decl.operation.syntax)

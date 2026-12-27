@@ -59,6 +59,11 @@ require_extension :: proc(e: ^Emitter, caller: ^Proc_Decl, generics: []string, o
 // Native collections and explicit iterator calls retain their existing loops.
 ITERATION_REQUIREMENT :: ":source"
 
+// A generic caller of a multi-receiver overload must specialize before
+// selecting a member. Its concrete arms need not adopt the fallback's
+// protocols, so forwarding those operations would overconstrain the caller.
+DERIVED_REQUIREMENT :: ":overload"
+
 iteration_receiver :: proc(head: string, args: []CST_Form) -> CST_Form {
     if (head == "into" || head == "transform-into!" || head == "transduce") && len(args) >= 3 {
         return args[len(args)-1]
@@ -129,7 +134,17 @@ collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics
             callee, found := find_proc_decl(e, name)
             if !found {
                 if group, ok := find_overload_decl(e, name); ok && group.derived_overload != nil {
-                    callee, found = find_proc_decl(e, group.derived_overload.generic)
+                    derived := group.derived_overload
+                    if len(derived.receivers) > 1 {
+                        for slot in derived.receivers {
+                            if slot.index >= len(args) { continue }
+                            if ty, known := obvious_form_type(e, args[slot.index]); known {
+                                require_mapping(caller, generics, DERIVED_REQUIREMENT, ty, {})
+                            }
+                        }
+                    } else {
+                        callee, found = find_proc_decl(e, derived.generic)
+                    }
                 }
             }
             if found {
