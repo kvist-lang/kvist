@@ -534,16 +534,17 @@ compile_imported_odin_grouped_callbacks_per_call :: proc(t: ^testing.T) {
 
 @(test)
 reject_imported_odin_callback_mismatches :: proc(t: ^testing.T) {
-    cases := [?]struct { callback, actual: string }{
-        {"wrong-type?", "proc(string, string) -> bool"},
-        {"(fn [x: int] -> bool true)", "proc(int) -> bool"},
-        {"(fn [a: int, b: int] -> int 0)", "proc(int, int) -> int"},
+    cases := [?]struct { name, callback, actual: string }{
+        {"sort_by", "wrong-type?", "proc(string, string) -> bool"},
+        {"stable_sort_by", "wrong-type?", "proc(string, string) -> bool"},
+        {"sort_by", "(fn [x: int] -> bool true)", "proc(int) -> bool"},
+        {"sort_by", "(fn [a: int, b: int] -> int 0)", "proc(int, int) -> int"},
     }
     for c in cases {
         source := fmt.aprintf(`(package main)
 (import order "core:slice")
 (defn wrong-type? [a: string, b: string] -> bool (< a b))
-(defn demo [ns: []int] (order.sort_by ns %s))`, c.callback)
+(defn demo [ns: []int] (order.%s ns %s))`, c.name, c.callback)
         defer delete(source)
         output, err, ok := kvist.compile_source(source)
         testing.expect_value(t, ok, false)
@@ -3678,5 +3679,55 @@ sibling_package_hints_are_local_to_one_compilation :: proc(t: ^testing.T) {
         defer delete(output)
         testing.expect(t, strings.contains(output, "return 313"))
         testing.expect(t, strings.contains(output, fmt.tprintf("return %d", 821+i)))
+    }
+}
+
+@(test)
+odin_proc_group_requires_shared_parameter_types :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-odin-group-*", context.allocator)
+    testing.expect(t, err == nil)
+    if err != nil { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    // Simulate both optimization paths of core:slice.sort_by. The generic
+    // callback remains unbound until each call supplies its own slice type.
+    groups := `package demo
+order :: proc{
+    runtime_order,
+    constant_order where ODIN_OPTIMIZATION_MODE >= .Speed,
+}
+stable :: order
+reverse :: proc {constant_order, runtime_order}
+different :: proc{runtime_order, other}
+shorter :: proc{single, runtime_order}
+unknown :: proc{runtime_order, missing}
+cycle_a :: cycle_b
+cycle_b :: cycle_a
+`
+    procs := `package demo
+runtime_order :: proc(data: $T/[]$E, less: proc(i, j: E) -> bool) {}
+constant_order :: proc(data: $T/[]$E, $less: proc(i, j: E) -> bool) {}
+other :: proc(data: $T/[]$E, compare: proc(i, j: E) -> int) {}
+single :: proc(data: $T/[]$E) {}
+`
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/group.odin", dir), groups) == nil)
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/members.odin", dir), procs) == nil)
+    cache: kvist.Emitter_Import_Cache
+    defer kvist.emitter_import_cache_delete(&cache)
+    for scope in ([]^kvist.Emitter_Import_Cache{&cache, nil}) {
+        for name in ([]string{"stable", "reverse", "order"}) {
+            types, found := kvist.odin_import_proc_param_types_from_dir(dir, name, scope)
+            defer kvist.delete_string_slice(&types)
+            testing.expect(t, found && len(types) == 2)
+            if len(types) == 2 {
+                testing.expect_value(t, types[0], "$T/[]$E")
+                testing.expect_value(t, types[1], "proc(i, j: E) -> bool")
+            }
+        }
+        for name in ([]string{"different", "shorter", "unknown", "cycle_a"}) {
+            types, found := kvist.odin_import_proc_param_types_from_dir(dir, name, scope)
+            defer kvist.delete_string_slice(&types)
+            testing.expect(t, !found && len(types) == 0)
+        }
     }
 }

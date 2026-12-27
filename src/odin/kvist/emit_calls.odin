@@ -543,6 +543,7 @@ odin_proc_signature_from_line :: proc(line: string) -> (string, string, bool) {
     name := strings.trim_space(line[:decl_idx])
     if name == "" { return "", "", false }
     after := strings.trim_left(after_decl[len("proc"):], " \t")
+    if strings.has_prefix(after, "{") { return "", "", false }
     open := strings.index(after, "(")
     if open < 0 {
         return "", "", false
@@ -570,6 +571,87 @@ Odin_Proc_Directory :: struct {
     entries: []os.File_Info,
     next: int,
     params: map[string]string,
+    forwards: map[string][dynamic]string,
+}
+
+// Some Odin packages expose a procedure group or an alias in place of a
+// single declaration. Record only simple package-local names. In particular,
+// a conditional member must still agree with every other possible member.
+odin_index_proc_forward :: proc(index: ^Odin_Proc_Directory, line, rest: string) {
+    if len(line) == 0 || line[0] == ' ' || line[0] == '\t' { return }
+    sep := strings.index(line, "::")
+    if sep <= 0 { return }
+    name := strings.trim_space(line[:sep])
+    if !is_plain_identifier_text(name) { return }
+    if _, seen := index.forwards[name]; seen { return }
+    rhs := strings.trim_space(line[sep+2:])
+    members: [dynamic]string
+    defer delete_string_slice(&members)
+    if strings.has_prefix(rhs, "proc{") || strings.has_prefix(rhs, "proc {") {
+        body := rhs[strings.index_byte(rhs, '{')+1:]
+        if end := strings.index_byte(body, '}'); end >= 0 {
+            body = body[:end]
+        } else {
+            end := strings.index_byte(rest, '}')
+            if end < 0 { return }
+            body = fmt.tprintf("%s\n%s", body, rest[:end])
+        }
+        if strings.contains(body, "//") || strings.contains(body, "/*") ||
+           strings.contains(body, "{") { return }
+        for part in strings.split_iterator(&body, ",") {
+            member := strings.trim_space(part)
+            if member == "" { continue }
+            if guard := strings.index(member, " where "); guard >= 0 {
+                if strings.contains(member[guard:], "\n") { return }
+                member = strings.trim_space(member[:guard])
+            }
+            if !is_plain_identifier_text(member) { return }
+            append(&members, strings.clone(member))
+        }
+    } else if is_plain_identifier_text(rhs) {
+        append(&members, strings.clone(rhs))
+    }
+    if len(members) == 0 { return }
+    if index.forwards == nil { index.forwards = make(map[string][dynamic]string) }
+    index.forwards[strings.clone(name)] = members
+    members = nil
+}
+
+// Resolve aliases only after the directory scan. Cycles, unknown members
+// and differing signatures leave contextual typing to Odin. Do not choose
+// an overload based on declaration order or the host's optimization mode.
+odin_forwarded_proc_params :: proc(
+    index: ^Odin_Proc_Directory, name: string,
+) -> (types: [dynamic]string, ok: bool) {
+    common: [dynamic]string
+    defer delete_string_slice(&common)
+    current := name
+    for _ in 0..<len(index.forwards) {
+        members := index.forwards[current]
+        if len(members) == 0 { return }
+        if len(members) == 1 {
+            current = members[0]
+            if _, direct := index.params[current]; !direct { continue }
+        }
+        for member, i in members {
+            params, found := index.params[member]
+            if !found { return }
+            candidate := odin_proc_param_types_from_text(params)
+            if i == 0 {
+                common = candidate
+                continue
+            }
+            defer delete_string_slice(&candidate)
+            if len(candidate) != len(common) { return }
+            for ty, j in candidate {
+                if ty != common[j] { return }
+            }
+        }
+        types, common = common, nil
+        ok = true
+        return
+    }
+    return
 }
 
 odin_proc_directory_delete :: proc(index: ^Odin_Proc_Directory) {
@@ -579,6 +661,12 @@ odin_proc_directory_delete :: proc(index: ^Odin_Proc_Directory) {
         delete(params)
     }
     delete(index.params)
+    for name, members in index.forwards {
+        delete(name)
+        owned := members
+        delete_string_slice(&owned)
+    }
+    delete(index.forwards)
 }
 
 odin_import_proc_param_types_from_dir :: proc(
@@ -593,8 +681,8 @@ odin_import_proc_param_types_from_dir :: proc(
         if err != nil { return nil, false }
         local.entries = entries
         index = &local
+        local.params = make(map[string]string)
         if cache != nil {
-            local.params = make(map[string]string)
             if cache.proc_dirs == nil { cache.proc_dirs = make(map[string]Odin_Proc_Directory) }
             cache.proc_dirs[strings.clone(dir)] = local
             index = &cache.proc_dirs[dir]
@@ -604,7 +692,9 @@ odin_import_proc_param_types_from_dir :: proc(
         if params, found := index.params[proc_name]; found {
             return odin_proc_param_types_from_text(params), true
         }
-        if index.next >= len(index.entries) { return nil, false }
+        if index.next >= len(index.entries) {
+            return odin_forwarded_proc_params(index, proc_name)
+        }
         entry := index.entries[index.next]
         index.next += 1
         if entry.type != .Regular || !strings.has_suffix(entry.name, ".odin") { continue }
@@ -617,9 +707,8 @@ odin_import_proc_param_types_from_dir :: proc(
         source := string(data)
         for line in strings.split_lines_iterator(&source) {
             name, params, valid := odin_proc_signature_from_line(line)
-            if !valid { continue }
-            if cache == nil {
-                if name == proc_name { return odin_proc_param_types_from_text(params), true }
+            if !valid {
+                odin_index_proc_forward(index, line, source)
                 continue
             }
             if _, seen := index.params[name]; seen { continue }
