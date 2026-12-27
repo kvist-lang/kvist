@@ -13,15 +13,30 @@ Macro_Expander :: struct {
     source_map: ^[dynamic]Source_Map_Entry,
 }
 
+EXPERIMENTAL_TYPED_MACROS :: #config(KVIST_EXPERIMENTAL_TYPED_MACROS, false)
+
+// Raw_Form keeps the legacy #form convention for nested evaluator calls.
+// It does not opt the macro into typed evaluation of its body.
+Macro_Param_Kind :: enum u8 {
+    Untyped, Form, Symbol, Type, Int, Bool, String, Raw_Form,
+}
+
 Macro_Param_Spec :: struct {
     names:      [dynamic]string,
-    form_params: [dynamic]bool,
+    kinds:      [dynamic]Macro_Param_Kind,
     has_rest:   bool,
     rest_name:  string,
 }
 
-clone_bool_slice :: proc(values: []bool) -> [dynamic]bool {
-    out: [dynamic]bool
+macro_has_typed_params :: proc(params: Macro_Param_Spec) -> bool {
+    for kind in params.kinds {
+        if kind != .Untyped && kind != .Raw_Form { return true }
+    }
+    return false
+}
+
+clone_macro_param_kinds :: proc(values: []Macro_Param_Kind) -> [dynamic]Macro_Param_Kind {
+    out: [dynamic]Macro_Param_Kind
     for value in values {
         append(&out, value)
     }
@@ -43,7 +58,7 @@ delete_user_macro :: proc(macro_decl: ^User_Macro) {
     }
     delete_string_slice(&macro_decl.doc_lines)
     delete_string_slice(&macro_decl.params.names)
-    delete(macro_decl.params.form_params)
+    delete(macro_decl.params.kinds)
     if macro_decl.params.rest_name != "" {
         delete(macro_decl.params.rest_name)
     }
@@ -66,7 +81,7 @@ clone_user_macro :: proc(macro_decl: User_Macro) -> User_Macro {
         doc_lines = clone_string_slice(macro_decl.doc_lines[:]),
         params = Macro_Param_Spec{
             names       = clone_string_slice(macro_decl.params.names[:]),
-            form_params = clone_bool_slice(macro_decl.params.form_params[:]),
+            kinds       = clone_macro_param_kinds(macro_decl.params.kinds[:]),
             has_rest    = macro_decl.params.has_rest,
             rest_name   = strings.clone(macro_decl.params.rest_name),
         },

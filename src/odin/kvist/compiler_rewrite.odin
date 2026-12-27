@@ -1036,25 +1036,11 @@ macro_param_names_from_vector :: proc(form: CST_Form) -> (names: [dynamic]string
     if form.kind != .Vector {
         return names, Compile_Error{}, true
     }
-    i := 0
-    for i < len(form.items) {
-        item := form.items[i]
-        if item.kind != .Symbol {
-            return names, Compile_Error{message = "defmacro parameter must be a symbol", span = item.span}, false
-        }
-        if item.text == "&" {
-            if i+1 >= len(form.items) || form.items[i+1].kind != .Symbol {
-                return names, Compile_Error{message = "defmacro rest parameters must be written as '& name'", span = item.span}, false
-            }
-            append(&names, form.items[i+1].text)
-            return names, Compile_Error{}, true
-        }
-        append(&names, item.text)
-        i += 1
-        if i < len(form.items) && form.items[i].kind == .Symbol && form.items[i].text == "#form" {
-            i += 1
-        }
-    }
+    params, failure, parsed := parse_macro_param_vector(form)
+    if !parsed { return nil, failure, false }
+    defer delete(params.kinds)
+    names = params.names
+    if params.has_rest { append(&names, params.rest_name) }
     return names, Compile_Error{}, true
 }
 

@@ -42,6 +42,11 @@ parse_macro_param_vector :: proc(form: CST_Form) -> (params: Macro_Param_Spec, e
     if form.kind != .Vector {
         return params, Compile_Error{message = "defmacro expects a parameter vector", span = form.span}, false
     }
+    defer if !ok {
+        delete(params.names)
+        delete(params.kinds)
+        params = {}
+    }
     i := 0
     for i < len(form.items) {
         item := form.items[i]
@@ -56,15 +61,39 @@ parse_macro_param_vector :: proc(form: CST_Form) -> (params: Macro_Param_Spec, e
             params.rest_name = form.items[i+1].text
             return params, Compile_Error{}, true
         }
-        form_param := false
-        if i+1 < len(form.items) &&
-           form.items[i+1].kind == .Symbol &&
-           form.items[i+1].text == "#form" {
-            form_param = true
+        name := item.text
+        kind := Macro_Param_Kind.Untyped
+        when EXPERIMENTAL_TYPED_MACROS {
+            mapped, source, type_start, typed := typed_name_parts(form.items[:], i)
+            if typed {
+                delete(mapped)
+                if type_start >= len(form.items) {
+                    return params, {message = "defmacro parameter is missing its type", span = item.span}, false
+                }
+                ty := form.items[type_start]
+                switch ty.text {
+                case "Form":   kind = .Form
+                case "Symbol": kind = .Symbol
+                case "Type":   kind = .Type
+                case "int":    kind = .Int
+                case "bool":   kind = .Bool
+                case "string": kind = .String
+                case:
+                    return params, {message = "defmacro parameter type must be Form, Symbol, Type, int, bool or string", span = ty.span}, false
+                }
+                name = source
+                i = type_start
+            }
+        }
+        if i+1 < len(form.items) && is_symbol(form.items[i+1], "#form") {
+            if kind != .Untyped {
+                return params, {message = "defmacro parameter cannot combine a type and #form", span = form.items[i+1].span}, false
+            }
+            kind = .Raw_Form
             i += 1
         }
-        append(&params.names, item.text)
-        append(&params.form_params, form_param)
+        append(&params.names, name)
+        append(&params.kinds, kind)
         i += 1
     }
     return params, Compile_Error{}, true
@@ -105,7 +134,7 @@ parse_user_macro_decl :: proc(top: CST_Top_Form) -> (macro_decl: User_Macro, err
         return macro_decl, err_params, false
     }
     defer delete(params.names)
-    defer delete(params.form_params)
+    defer delete(params.kinds)
     if params_index+1 >= len(form.items) {
         return macro_decl, Compile_Error{message = "defmacro body is empty", span = form.span}, false
     }
@@ -120,7 +149,7 @@ parse_user_macro_decl :: proc(top: CST_Top_Form) -> (macro_decl: User_Macro, err
         doc_lines = clone_string_slice(doc_lines[:]),
         params    = Macro_Param_Spec{
             names       = clone_string_slice(params.names[:]),
-            form_params = clone_bool_slice(params.form_params[:]),
+            kinds       = clone_macro_param_kinds(params.kinds[:]),
             has_rest    = params.has_rest,
             rest_name   = strings.clone(params.rest_name),
         },
@@ -251,7 +280,7 @@ macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form,
 
     out: [dynamic]Macro_Binding
     for name, idx in macro_decl.params.names {
-        if idx < len(macro_decl.params.form_params) && macro_decl.params.form_params[idx] {
+        if macro_decl.params.kinds[idx] == .Raw_Form || macro_decl.params.kinds[idx] == .Form {
             if args[idx].kind == .Symbol {
                 if value, ok_binding := macro_lookup_binding(bindings, args[idx].text); ok_binding {
                     if value.kind == .Form {
