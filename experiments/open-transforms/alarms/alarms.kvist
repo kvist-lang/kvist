@@ -1,0 +1,27 @@
+(package alarms)
+
+(defstruct Band [reset: int trigger: int])
+(defstruct Sample [tick: int value: int])
+
+;; Emit the first high sample and wait until the signal falls back to
+;; the reset threshold. Values between the thresholds leave state alone.
+(defstruct- Detector [band: Band armed?: bool])
+
+(defn- start [band: Band] -> Detector
+  (assert (< band.reset band.trigger))
+  (Detector band true))
+
+(defn- feed [s: ^Detector x: Sample] -> [value: Sample emit?: bool]
+  (when (<= x.value s.band.reset) (set! s.armed? true))
+  (when (and s.armed? (>= x.value s.band.trigger))
+    (set! s.armed? false)
+    (return x true))
+  (return x false))
+
+(defn- finish [s: ^Detector] -> [value: Sample emit?: bool]
+  (return (zero Sample) false))
+
+(defn- close [s: ^Detector] (discard s))
+
+(defmacro crossings [band]
+  `(experimental-step [start feed finish close ~band]))

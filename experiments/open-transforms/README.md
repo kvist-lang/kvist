@@ -55,13 +55,15 @@ from a compiler built without extensions.
 
 ## How the step runs
 
-The private descriptor supplies four named procedures and one integer.
+The private descriptor supplies four named procedures and one
+[configuration value](config.md). The type comes from the parameter of
+the start function. A band with two thresholds is one such value.
 A global `def` needs a static argument. A local `let` can evaluate a
 configuration expression once. Each consumer gets fresh state.
 
 | Procedure | Role |
 |---|---|
-| Start | Initialize state from the integer configuration. |
+| Start | Initialize state from the configuration. |
 | Feed | Process one input and offer zero or more values. |
 | Finish | Offer pending values while the consumer wants them. |
 | Close | Release resources once for each opened stage, in reverse order. |
@@ -88,7 +90,8 @@ should stop work immediately. Subsequent offers cannot reach the sink.
 Feed can also return `true` on its own to seal the stage. Only downstream
 stages may still finish. When the quota starts at zero no stage opens.
 
-A third contract gives a single-offer stage an extra typed error result.
+Both contracts support a typed error result, including for a borrowed
+window or a [decoder that emits a whole run](checked/runs.kvist).
 A [checked consumer](failure.md#separate-errors-from-items) converts
 that error into its own accumulator type. Failure cancels all remaining
 offers and completion. Close still runs.
@@ -103,15 +106,18 @@ reversal and limits against independently calculated values and source
 reads. They include both producer and consumer stops and retained Data.
 
 The [lowering](../../src/odin/kvist/emit_reduction_transforms.odin)
-emits direct calls and one traversal for a slice, native array or
-reduction-only source. Supported consumers are `transduce`, `into` and
+emits direct calls and one traversal for a slice, native array,
+[iterator](iterator.md) or reduction-only source. Supported consumers are `transduce`, `into` and
 `arr.into!`. Fallible steps require a checked reduction. The experiment
-excludes iterator traversal, map sources and `for :transform`.
+excludes map sources and `for :transform`. The [combined test](combined.kvist)
+compares three sources and three checked consumers in 624 cases. It
+includes failure after a completed group, a final short group and
+successful stops inside the decoder.
 
 ## Choosing a group representation
 
 The [allocation probe](measure/main.kvist) sums the first 32 odd integers
-from a reduction-only source. All eight plans returned 1,024 after reading
+from a reduction-only source. All eleven plans returned 1,024 after reading
 63 values. An optimized Odin run on 27 December 2026 gave these results.
 
 | Plan | Allocations | Live bytes at return |
@@ -124,6 +130,9 @@ from a reduction-only source. All eight plans returned 1,024 after reading
 | Interpose zeros between successive integers | 0 | 0 |
 | Reverse each group of four | 1 | 0 |
 | Checked sums of four with a separate error channel | 0 | 0 |
+| Every second item with `take-nth` | 0 | 0 |
+| Checked windows and immediate projection | 1 | 0 |
+| Expand each odd reading to a record and decode it | 0 | 0 |
 
 A [fixed block](batch/blocks.kvist) copies four integer slots and a length
 by value. A [collecting sink](blocks.kvist) can keep each block after the
@@ -137,7 +146,8 @@ the run. A retained result needs independent storage. These measurements
 count allocations and source reads. They do not compare execution times.
 
 The [Kvist-only composer](../library-transducers/README.md) remains the
-reference for explicit lifecycle handling in a library. Before adopting a
-public interface, compare a common failure model across emitting steps,
-borrowed groups and collection sinks. The three private contracts above
-are deliberately separate experiments.
+reference for explicit lifecycle handling in a library. The
+[owned group trial](../owned-groups/README.md) compares independent
+native arrays with borrowed views and retained Data. A public interface
+still needs to describe cleanup and error conversion across library
+boundaries.

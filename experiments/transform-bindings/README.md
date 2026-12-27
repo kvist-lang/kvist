@@ -32,6 +32,10 @@ To reuse a local build, append `--compiler ./kvist`.
   The scalar reduction checks for zero allocations across binding and two uses.
   A handwritten loop checks 3,360 combinations of input length, predicate
   threshold, offset and limit against all four consumers of a local rule.
+* [Sampling](stride.kvist) checks that a computed stride runs once and
+  each consumer restarts its countdown. The [push comparison](push/stride.kvist)
+  checks results and exact reads for 3,600 combinations of length, stride
+  and quota, including zero and negative values.
 * [The verifier](verify.py) compares emitted Odin for an inline pipeline,
   `def` and `deftransform`. It replaces a transform in a live REPL and
   refines the new definition locally. It checks ordinary calls to a user-defined

@@ -182,6 +182,7 @@ borrowed_reduction_tracks_slice_items :: proc(t: ^testing.T) {
 borrowed_reduction_tracks_intermediate_views :: proc(t: ^testing.T) {
     when !kvist.EXPERIMENTAL_EXTENSIONS { return }
     prefix :: `(package main)
+(import k "kvist:core")
 (import coll "kvist:coll")
 (import strings "core:strings")
 (defstruct Log [events: []byte, metadata: []byte])
@@ -226,6 +227,18 @@ borrowed_reduction_tracks_intermediate_views :: proc(t: ^testing.T) {
            (defer (delete log.events)) (first-line rows)))`, true},
         {` rows (drop-while present? log) :defer]
            (defer (delete log.events)) (first-line rows)))`, true},
+        {` rows (k.take-nth 2 log) :defer]
+           (defer (delete log.events)) (first-line rows)))`, true},
+        {` rows (take-nth 2 log) :defer]
+           (defer (delete log.events)) (first-line rows)))`, true},
+        {` rows (dedupe log) :defer]
+           (defer (delete log.events)) (first-line rows)))`, true},
+        {` rows (interpose "," log) :defer]
+           (defer (delete log.events)) (first-line rows)))`, true},
+        {` [separator ok] (first log) rows (interpose separator other) :defer]
+           (defer (delete log.events)) rows[1]))`, true},
+        {` [separator ok] (first log) rows (interpose separator other) :defer]
+           (defer (delete log.metadata)) rows[1]))`, false},
         {` rows (take 2 log) :defer]
            (defer (delete log.metadata)) (first-line rows)))`, false},
         {` rows (filter present? log) :defer selected (keep choose rows) :defer]
@@ -274,6 +287,12 @@ borrowed_reduction_tracks_intermediate_views :: proc(t: ^testing.T) {
         check_reduction_borrow(t, prefix, c.body, "log.events" if c.escapes else "")
     }
 
+    check_reduction_borrow(t, prefix, ` [separator ok] (first log)
+          rows (k.interpose separator other) :defer]
+        (defer (delete log.events))
+        (defer (delete other.events))
+        (first-line rows)))`, "log.events", "other.events")
+
     for c in ([]struct{ty, body: string, escapes: bool}{
         {"bool", ` [answer ok] (second log)] (defer (delete log.events)) ok))`, false},
         {"bool", ` [answer ok] (find present? log)] (defer (delete log.events)) ok))`, false},
@@ -286,6 +305,20 @@ borrowed_reduction_tracks_intermediate_views :: proc(t: ^testing.T) {
             strings.concatenate({"other: Log] -> ", c.ty}, context.temp_allocator), context.temp_allocator)
         check_reduction_borrow(t, changed, c.body, "log.events" if c.escapes else "")
     }
+}
+
+@(test)
+interpose_cannot_return_a_deferred_separator :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    source :: `(package main)
+(import strings "core:strings")
+(defn bad [xs: []string] -> [dynamic]string
+  (let [separator (strings.clone ",") :defer]
+    (interpose separator xs)))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, !ok && strings.contains(err.message, "returned value depends on `separator`"), err.message)
 }
 
 @(test)

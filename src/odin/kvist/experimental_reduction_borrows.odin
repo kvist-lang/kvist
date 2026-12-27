@@ -246,8 +246,11 @@ reduction_item_receivers :: proc(
         }
         return
     }
-    if index := collection_borrow_input(e, source, call, projection); index > 0 {
-        reduction_item_receivers(search, scope, call.items[index], .Elements, fields, depth+1)
+    if collection, value := collection_borrow_inputs(e, source, call, projection); collection > 0 {
+        reduction_item_receivers(search, scope, call.items[collection], .Elements, fields, depth+1)
+        if value > 0 {
+            reduction_item_receivers(search, scope, call.items[value], .Result, fields, depth+1)
+        }
         return
     }
     if projection == .First_Result { return }
@@ -340,7 +343,7 @@ transform_passes_borrow :: proc(e: ^Emitter, form: CST_Form) -> bool {
             indexed := step.kind == .Map_Indexed || step.kind == .Keep_Indexed
             keep := step.kind == .Keep || step.kind == .Keep_Indexed
             if !reduction_callback_borrows(e, step.callback, 2 if indexed else 1, 2 if keep else 1) { return false }
-        case .Filter, .Remove, .Take, .Take_While, .Drop, .Drop_While, .Distinct, .Distinct_By:
+        case .Filter, .Remove, .Take, .Take_Nth, .Take_While, .Drop, .Drop_While, .Distinct, .Distinct_By:
             // Selecting or skipping items preserves their backing storage.
         case .Mapcat:
             if !reduction_callback_borrows(e, step.callback, 1, 1, flatten = true) { return false }
@@ -380,29 +383,35 @@ collection_item_query_input :: proc(e: ^Emitter, name: string, arity: int) -> in
 
 // Compare the resolved package of the adapter operation. A user function
 // named map or filter must never acquire collection semantics by spelling.
-collection_borrow_input :: proc(
+// Interpose can also copy a separator borrowed from a different source.
+collection_borrow_inputs :: proc(
     e: ^Emitter, source: ^Source_Decl, call: CST_Form, projection: Reduction_Projection,
-) -> int {
+) -> (collection, value: int) {
     name := map_name(decl_head_name(call))
     defer delete(name)
     prefix := strings.trim_suffix(source.protocol_operation, "reduce_step")
-    if !strings.has_suffix(prefix, "__") || !strings.has_prefix(name, prefix) { return 0 }
+    if !strings.has_suffix(prefix, "__") || !strings.has_prefix(name, prefix) { return 0, 0 }
     short := reduction_collection_operation(e, name)
-    if short == "" { return 0 }
+    if short == "" { return 0, 0 }
     n := len(call.items)-1
-    if projection == .First_Result { return collection_item_query_input(e, name, n) }
+    if projection == .First_Result { return collection_item_query_input(e, name, n), 0 }
     switch short {
     case "reduce_full":
-        if projection == .Result && n == 3 && reduction_callback_borrows(e, call.items[1], 2, 1) { return 3 }
-    case "nth": return 1 if n == 2 && projection == .Result else 0
-    case "filter", "remove", "take", "drop", "take_while", "drop_while", "into_impl": return 2 if n == 2 else 0
-    case "distinct_impl", "first_item": return 1 if n == 1 else 0
+        if projection == .Result && n == 3 && reduction_callback_borrows(e, call.items[1], 2, 1) { return 3, 0 }
+    case "interpose":
+        if n == 2 { return 2, 1 }
+    case "nth":
+        if n == 2 && projection == .Result { return 1, 0 }
+    case "filter", "remove", "take", "drop", "take_while", "drop_while", "take_nth", "into_impl":
+        if n == 2 { return 2, 0 }
+    case "dedupe", "distinct_impl", "first_item":
+        if n == 1 { return 1, 0 }
     case "map", "collect", "keep", "map_indexed", "keep_indexed":
         indexed := short == "map_indexed" || short == "keep_indexed"
         keep := short == "keep" || short == "keep_indexed"
-        if n == 2 && reduction_callback_borrows(e, call.items[1], 2 if indexed else 1, 2 if keep else 1) { return 2 }
+        if n == 2 && reduction_callback_borrows(e, call.items[1], 2 if indexed else 1, 2 if keep else 1) { return 2, 0 }
     }
-    return 0
+    return 0, 0
 }
 
 // A source can use named helpers for opening or pulling its cursor.
@@ -484,7 +493,7 @@ deferred_buffer_only_yields_items :: proc(
     if head != "into" || len(binding.value.items) != 4 {
         switch reduction_collection_operation(e, head) {
         case "map", "collect", "filter", "keep", "keep_indexed", "map_indexed", "remove",
-             "take", "drop", "take_while", "drop_while", "distinct_impl", "into_impl":
+             "take", "drop", "take_while", "drop_while", "take_nth", "interpose", "dedupe", "distinct_impl", "into_impl":
         case: return false
         }
     }
@@ -535,9 +544,9 @@ buffer_only_yields_items :: proc(e: ^Emitter, form: CST_Form, name: string, dept
     operation := reduction_collection_operation(e, mapped)
     if operation != "" && collection_item_query_input(e, mapped, len(form.items)-1) == selected { return true }
     switch operation {
-    case "nth", "first_item": return selected == 1
+    case "nth", "dedupe", "first_item": return selected == 1
     case "map", "collect", "filter", "keep", "keep_indexed", "map_indexed", "remove",
-         "take", "drop", "take_while", "drop_while":
+         "take", "drop", "take_while", "drop_while", "take_nth", "interpose":
         return selected == 2
     case "reduce_step", "reduce_full": return selected == 3
     }

@@ -1,0 +1,56 @@
+(package tests)
+(import t "kvist:test")
+(import g "groups")
+(import data "kvist:data")
+(import interval "../static-extensions/reduction-only/interval")
+
+(t.deftest owned-partitions
+  (let [xs ([]int [1 2 3 4 5])
+        complete (g.partition 2 xs) :defer-with g.delete!
+        all (g.partition-all 2 xs) :defer-with g.delete!]
+    (set! xs[0] 90)
+    (t.is (= (len complete) 2))
+    (t.is (= (len all) 3))
+    (t.is (= complete[0][0] 1))
+    (t.is (= all[2][0] 5))
+    (t.is (data.equal? (g.partition-all 2 '[1 2 3]) '[[1 2] [3]]))))
+
+(defn- row [x: int] -> Data [x])
+
+(defn- saved-rows [xs: []int] -> (dynamic (dynamic Data))
+  (let [rows (map row xs)] (g.partition-all 2 rows)))
+
+(t.deftest groups-keep-their-own-data-references
+  (let [xs ([]int [1 2 3 4 5])
+        rows (saved-rows xs) :defer-with g.delete!
+        original (map row xs)
+        complete (g.partition 2 original) :defer-with g.delete!]
+    (t.is (= (len rows) 3))
+    (t.is (= (len complete) 2))
+    (t.is (data.equal? rows[2][0] '[5]))
+    (t.is (data.equal? complete[1][1] '[4]))))
+
+(defn- agrees? [size: int n: int] -> bool
+  (let [pulls 0
+        xs (interval.Interval 1 (+ size 1) (addr pulls))
+        all (g.partition-all n xs) :defer-with g.delete!
+        full (g.partition n xs) :defer-with g.delete!
+        expected (if (> n 0) (/ size n) 0)
+        extra (if (and (> n 0) (> (% size n) 0)) 1 0)]
+    (when (!= pulls (if (> n 0) (* 2 size) 0)) (return false))
+    (when (!= (len full) expected) (return false))
+    (when (!= (len all) (+ expected extra)) (return false))
+    (dotimes [i (len all)]
+      (let [start (* i n)
+            width (min n (- size start))]
+        (when (!= (len all[i]) width) (return false))
+        (when (and (< i expected) (!= (len full[i]) n)) (return false))
+        (dotimes [j width]
+          (when (!= all[i][j] (+ 1 (+ start j))) (return false))
+          (when (and (< i expected) (!= all[i][j] full[i][j])) (return false)))))
+    true))
+
+(t.deftest groups-over-reduction-only-input
+  (dotimes [size 33]
+    (dotimes [i 13] (t.is (agrees? size (- i 1))))
+    (t.is (agrees? size 1000000000))))

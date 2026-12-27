@@ -382,6 +382,35 @@ odin_supports_timing_export :: proc() -> bool {
     return odin_timing_support_available
 }
 
+odin_build_failure_message :: proc(
+    state: os.Process_State,
+    process_err: os.Error,
+    single_thread_retry: bool,
+) -> string {
+    retry_text := ""
+    if single_thread_retry {
+        retry_text = " after single-thread retry"
+    }
+    if process_err != nil {
+        return fmt.aprintf(
+            "failed to run Odin compiler%s: %v",
+            retry_text,
+            process_err,
+        )
+    }
+    if state.exited {
+        return fmt.aprintf(
+            "Odin compiler terminated without diagnostics%s (exit or signal code %d)",
+            retry_text,
+            state.exit_code,
+        )
+    }
+    return fmt.aprintf(
+        "Odin compiler did not exit%s",
+        retry_text,
+    )
+}
+
 run_odin_file :: proc(command, generated_path, source_path, source, eval_source, save_name: string, source_map: []kvist.Source_Map_Entry, extra_args: []string = nil, package_dir := "", binary_output_path := "", artifacts: []kvist.Generated_Package_Artifact = nil) -> int {
     source_dir, _ := os.split_path(source_path)
     working_dir := source_dir
@@ -555,6 +584,11 @@ run_odin_file :: proc(command, generated_path, source_path, source, eval_source,
     if err != nil {
         fmt.eprintf("failed to run odin %s: %v\n", odin_command, err)
         return 1
+    }
+    if (!state.exited || state.exit_code != 0) && len(stdout) == 0 && len(stderr) == 0 {
+        message := odin_build_failure_message(state, nil, false)
+        defer delete(message)
+        fmt.eprintln(message)
     }
     if state.exited {
         if command == "run" && state.exit_code == 0 {

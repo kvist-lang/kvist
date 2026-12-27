@@ -93,8 +93,40 @@ buffer flushes after input ends.
 This interface is private and requires the extensions flag. Feed and
 finish must agree on a single error enum. The accumulator must be a
 plain value. A bare `transduce`, `into` or `arr.into!` with no matching
-error handler is rejected. A stage using the multi-emission callback
-cannot itself return the extra error result yet.
+error handler is rejected. A checked [decoder](checked/runs.kvist) can emit several readings
+from one record. Feed returns a stop flag and an error. Finish returns
+the same error type and can flag a missing reading at end of input.
+The first terminal event wins. A stage that reports an error after a
+downstream stop cannot overwrite the result. The same rule preserves an
+earlier downstream error during completion. A [checked window](checked/windows.kvist)
+still requires immediate projection and verifies where the slice came from.
+
+## Choosing what to keep on failure
+
+```clojure
+(def readings (checked.unpack 10))
+
+(let [xs ([]int [2 5 1 -2])
+      saved ([dynamic]int [42])
+      err (checked.append! (addr saved) readings xs)
+      result (checked.collect readings xs)]
+  (defer (delete result.items))
+  ;; saved holds [42, 5, 5]. result.items has no backing allocation.
+  (println err result.err))  ;; Negative Negative
+```
+
+These [Kvist consumers](checked/collect.kvist) implement policy around
+the same checked reduction. `checked.collect` owns a fresh integer buffer
+and transfers it only on success. The caller deletes the returned buffer.
+`checked.append!` leaves the accepted prefix in an existing destination.
+`checked.append-pages!` retains each accepted Data group and leaves
+cleanup to `data.delete-owned-array!`. All three use the same error
+enum. They are examples specialized to the readings library.
+
+The [delivery tests](delivery.kvist) include a producer that ignores
+a stop and reports a competing error. The [combined test](combined.kvist)
+checks a decoded, sampled stream against a closed-form result and
+counts the extra request needed to detect end of input on an iterator.
 
 ## Functions and macros
 

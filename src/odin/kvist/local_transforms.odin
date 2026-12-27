@@ -144,7 +144,7 @@ resolve_bound_transform :: proc(s: ^Transform_Scope, form: CST_Form, config: ^Tr
             value := lower_transform_expr(s, config_arg^, nil)
             config_arg^ = transform_binding_temp(s, value, config.bindings)
         }
-    } else if kind == .Take || kind == .Drop {
+    } else if transform_count_step(kind) {
         if arg.kind != .Number {
             value := lower_transform_expr(s, arg, nil)
             result.items[1] = transform_binding_temp(s, value, config.bindings)

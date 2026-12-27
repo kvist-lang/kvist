@@ -79,13 +79,12 @@ bind_global_transform :: proc(e: ^Emitter, i: int, spec: CST_Form) {
 
 // A def binds configuration once. Re-evaluating a call or a mutable
 // variable at each consumer would silently give deftransform semantics.
-static_transform_quota :: proc(e: ^Emitter, value: CST_Form) -> (string, bool) {
+transform_initializer_value :: proc(e: ^Emitter, value: CST_Form) -> (CST_Form, bool) {
     // Resolve a named constant now, before any consumer's local scope
     // can shadow it. Bound traversal also handles cyclic aliases.
     current := value
     for _ in 0..=len(e.decls) {
-        if current.kind == .Number { return current.text, true }
-        if current.kind != .Symbol { break }
+        if current.kind != .Symbol { return current, true }
         name := map_name(current.text)
         defer delete(name)
         idx, known := e.const_indices[name]
@@ -94,7 +93,40 @@ static_transform_quota :: proc(e: ^Emitter, value: CST_Form) -> (string, bool) {
         current = constant.value
         if constant.is_type_alias { current = {kind = .Symbol, text = constant.type_alias} }
     }
-    return "", false
+    return {}, false
+}
+
+// Only complete constructors can be replayed safely. An omitted field
+// might run a default expression in the scope of each consumer.
+freeze_library_configuration :: proc(e: ^Emitter, arg: ^CST_Form, depth: int = 0) -> bool {
+    // Bound recursive constructors as well as plain symbol aliases.
+    if depth > 16 { return false }
+    value, known := transform_initializer_value(e, arg^)
+    if !known { return false }
+    if value.kind == .Number || value.kind == .Bool {
+        arg.kind, arg.text = value.kind, value.text
+        return true
+    }
+    head := decl_head_name(value)
+    if head == "" { return false }
+    name := map_name(head)
+    defer delete(name)
+    index, found := e.decl_indices[name]
+    if !found || e.decls[index].kind != .Struct { return false }
+    record := &e.decls[index].struct_decl
+    // Copy every level before replacing symbols. Named initializers may
+    // also be emitted as ordinary values with their original fields.
+    copy := transform_copy_form(value)
+    copy.span = arg.span
+    arg^ = copy
+    args := arg.items[1:]
+    named := struct_args_use_named_fields(args)
+    if len(args) != len(record.fields) * (2 if named else 1) { return false }
+    for &field, i in args {
+        if named && i%2 == 0 { continue }
+        if !freeze_library_configuration(e, &field, depth+1) { return false }
+    }
+    return true
 }
 
 check_transform_configuration :: proc(
@@ -120,23 +152,21 @@ check_transform_configuration :: proc(
             err.source_path, err.source_file = owner.source_path, owner.source_file
             return err, false
         }
-        limit := &form.items[1].items[4]
-        literal, ok := static_transform_quota(e, limit^)
-        if !ok {
-            return {message = "global library step requires a static argument. Use let for a runtime value", span = limit.span,
+        arg := &form.items[1].items[4]
+        if !freeze_library_configuration(e, arg) {
+            return {message = "global library step requires a static argument. Supply all fields or use let for a runtime value", span = arg.span,
                     source_path = owner.source_path, source_file = owner.source_file}, false
         }
-        limit.kind, limit.text = .Number, literal
-    } else if kind, known := transform_step_kind(head, e); known && (kind == .Take || kind == .Drop) && len(form.items) == 2 {
+    } else if kind, known := transform_step_kind(head, e); known && transform_count_step(kind) && len(form.items) == 2 {
         value := &form.items[1]
-        literal, ok := static_transform_quota(e, value^)
-        if !ok {
+        literal, ok := transform_initializer_value(e, value^)
+        if !ok || literal.kind != .Number {
             return {
                 message = fmt.tprintf("global transform %s requires a static limit. Use let for a runtime limit or deftransform to evaluate it per use", extension_display_name(head)),
                 span = value.span, source_path = owner.source_path, source_file = owner.source_file,
             }, false
         }
-        value.kind, value.text = .Number, literal
+        value.kind, value.text = .Number, literal.text
     }
     return {}, true
 }

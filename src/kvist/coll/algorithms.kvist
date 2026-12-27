@@ -186,6 +186,51 @@
 ;; Skip the initial run satisfying pred. Collect the first miss and every later item.
 (def drop-while (overload native-drop-while data.drop-while))
 
+(defn- native-take-nth [n: int, xs: (Reducible $C $T)] -> [dynamic]T
+  (let [size (initial-capacity xs)
+        capacity (if (and (> n 0) (> size 0)) (+ 1 (/ (- size 1) n)) 0)
+        out (make [dynamic]T 0 capacity)
+        dst (addr out)]
+    (when (> n 0)
+      (discard
+        (reduce (fn [skip: int, x: T] -> int
+                  (if (= skip 0)
+                    (do (append-copy! dst x) (- n 1))
+                    (- skip 1)))
+          0 xs)))
+    out))
+
+;; Collect items at positions 0, n, 2n and so on. A nonpositive stride reads no items.
+(def take-nth (overload native-take-nth data.take-nth))
+
+(defn- native-dedupe [xs: (Reducible $C $T)] -> [dynamic]T
+  (let [out (make [dynamic]T)]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
+                (when (or (= (len dst^) 0) (not (= (deref dst)[(- (len dst^) 1)] x)))
+                  (append-copy! dst x))
+                dst)
+        (addr out) xs))
+    out))
+
+;; Collect the first item from each consecutive run of equal values.
+(def dedupe (overload native-dedupe data.dedupe))
+
+(defn- native-interpose [separator: T, xs: (Reducible $C $T)] -> [dynamic]T
+  (let [size (initial-capacity xs)
+        out (make [dynamic]T 0 (if (> size 0) (+ size (- size 1)) 0))
+        dst (addr out)]
+    (discard
+      (reduce (fn [started: bool, x: T] -> bool
+                (when started (append-copy! dst separator))
+                (append-copy! dst x)
+                true)
+        false xs))
+    out))
+
+;; Collect the items with separator between adjacent values.
+(def interpose (overload native-interpose data.interpose))
+
 (defn- native-distinct [xs: (Reducible $C $T)] -> [dynamic]T
   (let [keys (make (map T bool)) :defer
         seen (addr keys)

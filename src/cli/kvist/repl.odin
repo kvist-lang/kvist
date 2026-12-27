@@ -9067,35 +9067,6 @@ repl_odin_build_should_retry_single_thread :: proc(
            (len(stdout) == 0 && len(stderr) == 0)
 }
 
-repl_odin_build_failure_message :: proc(
-    state: os.Process_State,
-    process_err: os.Error,
-    single_thread_retry: bool,
-) -> string {
-    retry_text := ""
-    if single_thread_retry {
-        retry_text = " after single-thread retry"
-    }
-    if process_err != nil {
-        return fmt.aprintf(
-            "failed to run Odin compiler%s: %v",
-            retry_text,
-            process_err,
-        )
-    }
-    if state.exited {
-        return fmt.aprintf(
-            "Odin compiler terminated without diagnostics%s (exit or signal code %d)",
-            retry_text,
-            state.exit_code,
-        )
-    }
-    return fmt.aprintf(
-        "Odin compiler did not exit%s",
-        retry_text,
-    )
-}
-
 repl_odin_generation_build_command :: proc(
     source_path,
     output_arg: string,
@@ -9938,7 +9909,7 @@ repl_compile_generation :: proc(
         }
         if strings.to_string(combined) == "" {
             failure_message :=
-                repl_odin_build_failure_message(
+                odin_build_failure_message(
                     state,
                     process_err,
                     single_thread_retry,

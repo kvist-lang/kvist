@@ -62,6 +62,7 @@ the two temporary arrays after their last use.
 | Size and indexing | `count`, `empty?`, `nth` |
 | Traversal | `map`, `map-indexed`, `filter`, `remove`, `keep`, `keep-indexed`, `reduce`, `into` |
 | Prefixes and suffixes | `take`, `drop`, `take-while`, `drop-while` |
+| Sampling and adjacent items | `take-nth`, `dedupe`, `interpose` |
 | Queries and grouping | `first`, `second`, `last`, `count-if`, `every?`, `not-every?`, `not-any?`, `find`, `distinct`, `frequencies`, `group-by` |
 
 For qualified access, use `(import core "kvist:core")` and call
@@ -159,12 +160,38 @@ and `data.keep-indexed`. The callback returns a single Data value.
 Only `nil` is omitted. A callback that returns its argument unchanged
 turns `[false nil 0 ""]` into `[false 0 ""]`.
 
+### Sampling and adjacent items
+
+With a source, `(take-nth 3 xs)` immediately collects positions 0, 3, 6
+and so on. Without a source, [`(take-nth 3)`](transforms.md#steps) is a
+reusable transform. A zero or negative stride gives an empty result
+without requesting any items. Both `dedupe` and `interpose` require a source.
+
+Use `dedupe` when only consecutive repetitions should collapse. Each new
+run starts with the next different value. Use `distinct` to keep each
+value only once across the whole input.
+
+```clojure
+(let [xs ([]int [1 1 2 2 1 1])
+      runs (dedupe xs)
+      sampled (take-nth 3 xs)
+      joined (interpose 0 runs)]
+  (println runs sampled joined))  ; [1, 2, 1] [1, 2] [1, 0, 2, 0, 1]
+```
+
+These eager calls accept a Reducible and return an owned dynamic array.
+A sequential Data input yields an owned Data vector. `dedupe` compares
+native items with Odin equality and Data items structurally. It only
+needs the previous output item, so it works without a table of seen keys.
+
 ### Keeping the results alive
 
 A native array of built-in `Data` holds a reference to each item. Filtering
-it retains selected items. The same rule applies to the prefix and suffix operations
-and to `remove`, `into`, `distinct` and `group-by`. A function can return the result after a
-temporary input has been released.
+it retains selected items. The same rule applies to the prefix and suffix
+operations and to `take-nth`, `dedupe`, `interpose`, `remove`, `into`,
+`distinct` and `group-by`. Each inserted Data separator also gets its own
+reference. A function can return the result after a temporary input or
+separator has been released. Native views still borrow their backing storage.
 
 ```clojure
 (defn wrap [x: int] -> Data [x])
@@ -206,6 +233,9 @@ structural frequency counts, use a sequential Data value as the source.
 | `(drop n xs)` | Skip up to `n` items and collect the rest. A nonpositive count skips nothing. |
 | `(take-while pred xs)` | Collect the initial run of matching items. Read through the first miss and stop. |
 | `(drop-while pred xs)` | Skip the initial run of matches. Keep the first miss and everything after it without calling the predicate again. |
+| `(take-nth n xs)` | Collect items at indices 0, n, 2n and so on. A nonpositive stride reads no items. |
+| `(dedupe xs)` | Keep the first item of each consecutive run of equal values. |
+| `(interpose separator xs)` | Insert a separator between each pair of adjacent items. Empty and singleton inputs need no separator. |
 | `(remove pred xs)` | Exclude matching items and preserve the order of the rest. |
 | `(not-any? pred xs)` | Stop and return `false` at the first match. Empty inputs return `true`. |
 | `(not-every? pred xs)` | Stop and return `true` at the first failure. Empty inputs return `false`. |

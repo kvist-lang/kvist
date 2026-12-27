@@ -70,3 +70,24 @@
     (dotimes [skip 15]
       (dotimes [size 15]
         (t.is (page-agrees? n (- skip 2) (- size 2)))))))
+
+(t.deftest stride-runs-and-separators-reduce-once
+  (let [pulls 0 xs (interval.Interval 1 7 (addr pulls))]
+    (t.is (= 0 (count (take-nth 0 xs))))
+    (t.is (= 0 (count (take-nth -2 xs))))
+    (t.is (= 0 pulls))
+    (let [sampled (take-nth 2 xs)]
+      (t.is (= 6 pulls))
+      (t.is (= 3 (len sampled)))
+      (t.is (= 5 sampled[2])))
+    (set! pulls 0)
+    (let [joined (interpose 0 xs)]
+      (t.is (= 6 pulls))
+      (t.is (= 11 (len joined)))
+      (t.is (= 0 joined[9]))
+      (t.is (= 6 joined[10])))
+    (set! pulls 0)
+    (let [runs (dedupe xs)]
+      (t.is (= 6 pulls))
+      (t.is (= 6 (len runs)))
+      (t.is (= 6 runs[5])))))

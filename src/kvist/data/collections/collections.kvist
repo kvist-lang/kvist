@@ -209,6 +209,46 @@
       (set! start (core.count collection)))
     (range-vector collection start (core.count collection))))
 
+(defn take-nth
+  "Return an owned vector containing indexes 0, n, 2n and so on for positive n."
+  [n: int, collection: Data] -> Data
+  (if (not (sequential? collection))
+    (panic "data.take-nth expects nil, list, vector, or set Data"))
+  (let [size (core.count collection)
+        capacity (if (and (> n 0) (> size 0)) (+ 1 (/ (- size 1) n)) 0)
+        out (make [dynamic]Data 0 capacity)]
+    (defer (delete-owned-array! out))
+    (dotimes [i capacity]
+      (append-retained! (addr out) (item-at collection (* i n))))
+    (freeze-items! .Vector (addr out))))
+
+(defn dedupe
+  "Keep the first item from each run of structurally equal values."
+  [collection: Data] -> Data
+  (if (not (sequential? collection))
+    (panic "data.dedupe expects nil, list, vector, or set Data"))
+  (let [out (make [dynamic]Data)]
+    (defer (delete-owned-array! out))
+    (dotimes [index (core.count collection)]
+      (let [item (item-at collection index)]
+        (when (or (= (len out) 0) (not (= item out[(- (len out) 1)])))
+          (append-retained! (addr out) item))))
+    (freeze-items! .Vector (addr out))))
+
+(defn interpose
+  "Return an owned vector with separator between adjacent values."
+  [separator: Data, collection: Data] -> Data
+  (if (not (sequential? collection))
+    (panic "data.interpose expects nil, list, vector, or set Data"))
+  (let [size (core.count collection)
+        out (make [dynamic]Data 0 (if (> size 0) (+ size (- size 1)) 0))]
+    (defer (delete-owned-array! out))
+    (dotimes [index size]
+      (when (> index 0)
+        (append-retained! (addr out) separator))
+      (append-retained! (addr out) (item-at collection index)))
+    (freeze-items! .Vector (addr out))))
+
 (defn take-while
   [pred: (fn [item: Data] -> bool), collection: Data] -> Data
   (if (not (sequential? collection))

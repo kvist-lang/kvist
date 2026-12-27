@@ -1,0 +1,38 @@
+(package groups)
+(import coll "kvist:coll")
+(import data "kvist:data")
+
+(defn- add-native [dst: (ptr (dynamic $T)) x: T] (append dst x))
+(def- add (overload data.append-retained! add-native))
+(defn- release-native [xs: [dynamic]$T] (delete xs))
+(def- release (overload data.delete-owned-array! release-native))
+
+(defn delete! [groups: (dynamic (dynamic $T))]
+  (for [group groups] (release group))
+  (delete groups))
+
+;; Grow the current group on demand, even if n is much larger than
+;; the source. Never keep a pointer into the outer array across append.
+(defn- collect [n: int keep-last?: bool xs: (coll.Reducible $C $T)] -> (dynamic (dynamic T))
+  (let [out (make (dynamic (dynamic T)))
+        dst (addr out)]
+    (when (> n 0)
+      (discard
+        (reduce (fn [left: int x: T] -> int
+                  (when (= left n)
+                    (append dst (zero (dynamic T))))
+                  (add (addr (deref dst)[(- (len dst^) 1)]) x)
+                  (if (= left 1) n (- left 1)))
+          n xs))
+      (when (and (not keep-last?) (> (len out) 0) (< (len out[(- (len out) 1)]) n))
+        (release (pop dst))))
+    out))
+
+(defn- complete [n: int xs: (coll.Reducible $C $T)] -> (dynamic (dynamic T))
+  (collect n false xs))
+
+(defn- partial [n: int xs: (coll.Reducible $C $T)] -> (dynamic (dynamic T))
+  (collect n true xs))
+
+(def partition (overload complete data.partition))
+(def partition-all (overload partial data.partition-all))

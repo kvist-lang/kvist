@@ -924,8 +924,10 @@ repl_odin_build_retries_only_compiler_crashes :: proc(t: ^testing.T) {
         ),
         true,
     )
-    failure_message :=
-        repl_odin_build_failure_message(segfault, nil, true)
+    direct := odin_build_failure_message(segfault, nil, false)
+    defer delete(direct)
+    testing.expect_value(t, direct, "Odin compiler terminated without diagnostics (exit or signal code 11)")
+    failure_message := odin_build_failure_message(segfault, nil, true)
     defer delete(failure_message)
     testing.expect_value(
         t,

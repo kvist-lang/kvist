@@ -240,7 +240,7 @@ scratch_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) -> Comp
         stores_result := false
         switch op {
         case "native_filter", "native_remove", "native_take", "native_drop", "native_take_while", "native_drop_while",
-             "into_array", "native_distinct", "native_group_by":
+             "native_take_nth", "native_dedupe", "native_interpose", "into_array", "native_distinct", "native_group_by":
             return scratch_escape(form)
         case "reduce_full", "collect", "native_indexed", "native_keep", "native_keep_indexed":
             stores_result = true
@@ -270,8 +270,17 @@ scratch_transform_error :: proc(
     e: ^Emitter, member: ^Operation_Member, steps: []Transform_Step, sink: Reduction_Consumer, transform: CST_Form,
 ) -> Compile_Error {
     if !scratch_reduction(e, member) { return {} }
+    return borrowed_transform_error(e, steps, sink, transform)
+}
+
+borrowed_transform_error :: proc(
+    e: ^Emitter, steps: []Transform_Step, sink: Reduction_Consumer, transform: CST_Form,
+) -> Compile_Error {
     for step in steps {
-        if step.kind == .Take || step.kind == .Drop || step.kind == .Distinct { continue }
+        // A library boundary accepts only plain input. The stage checks
+        // its input type and any borrowed output independently.
+        if step.kind == .Library { return {} }
+        if transform_count_step(step.kind) || step.kind == .Distinct { continue }
         if err := scratch_callback(e, step.callback); err.message != "" { return err }
         #partial switch step.kind {
         case .Map, .Keep, .Map_Indexed, .Keep_Indexed:

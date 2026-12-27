@@ -1024,6 +1024,10 @@ probe_implicit_collection_source_dependencies :: proc(t: ^testing.T) {
         {`(def bounds (comp (drop 2) (take-while ok?)))`, false},
         {`(defn rows [xs: []int] -> [dynamic]int (take 2 xs))`, true},
         {`(defn rows [xs: []int] -> [dynamic]int (->> xs (drop 2)))`, true},
+        {`(defn rows [xs: []int] -> [dynamic]int (take-nth 2 xs))`, true},
+        {`(defn rows [xs: []int] -> [dynamic]int (->> xs dedupe))`, true},
+        {`(defn rows [xs: []int] -> [dynamic]int (->> xs (interpose 0)))`, true},
+        {`(def every-other (take-nth 2))`, false},
         {`(defn pick-values [xs: []int] -> [dynamic]int (keep pick xs))`, true},
         {`(defn positions [xs: []int] -> [dynamic]int (keep-indexed pick xs))`, true},
         {`(import arr "kvist:arr") (def ys (arr.map inc xs))`, false},
@@ -1131,6 +1135,29 @@ core_selection_distinguishes_transforms_and_ordinary_calls :: proc(t: ^testing.T
     defer delete(rejected)
     defer kvist.compile_error_delete(&issue)
     testing.expect(t, !valid && strings.contains(issue.message, "global transform take requires a static limit"), issue.message)
+}
+
+@(test)
+core_adjacent_operations_respect_shadowing :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    source :: `(package main)
+(import k "kvist:core")
+(import "kvist:arr" :refer [take-nth])
+(defn dedupe [x: int] -> int (+ x 1))
+(defn interpose [x: int y: int] -> int (+ x y))
+(defn example [xs: []int] -> [dynamic]int
+  (let [step (dedupe 1) sep (interpose 0 1)
+        samples (take-nth step xs)]
+    (->> samples (k.take-nth 2) k.dedupe (k.interpose sep))))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    for snippet in ([]string{"step := dedupe(1)", "sep := interpose(0, 1)", "arr__take_nth_impl",
+                            "native_take_nth", "native_dedupe", "native_interpose"}) {
+        testing.expect(t, strings.contains(output, snippet), snippet)
+    }
+    testing.expect(t, !strings.contains(output, "kvist_data_"))
 }
 
 @(test)

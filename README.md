@@ -61,7 +61,9 @@ for kvist_item in kvist_source {
   whether it was present. [Take a prefix](docs/packages.md#prefixes-and-suffixes)
   with `(take 3 xs)` or compose `(take 3)` with other steps in one loop.
   [Name a rule once](docs/transforms.md#name-a-rule-once) with `def`,
-  then refine it locally with `let`.
+  then refine it locally with `let`. [Sample every nth item, collapse
+  repeated readings or insert separators](docs/packages.md#sampling-and-adjacent-items)
+  with `take-nth`, `dedupe` and `interpose`.
 - **Extend the language in Kvist.** [Source macros](docs/macros.md) define
   forms such as [`when` and `->>`](src/kvist/core/core.kvist).
   The [collection library](src/kvist/coll/coll.kvist) uses ordinary

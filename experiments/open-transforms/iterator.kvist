@@ -1,0 +1,150 @@
+(package tests)
+(import t "kvist:test")
+(import arr "kvist:arr")
+(import data "kvist:data")
+(import checked "checked")
+(import stream "stream")
+(import cursor "../static-extensions/access/stream")
+(import interval "../static-extensions/reduction-only/interval")
+
+;; The same rule runs over a slice, a push-only interval and a cursor.
+;; A burst stops at its third offer, leaving a partial batch to finish.
+(def first-block (comp (stream.reverse-blocks 4) (take 3) pairs))
+
+(t.deftest one-rule-three-traversals
+  (let [xs ([]int [1 2 3 4 5])
+        pushes 0
+        source (interval.Interval 1 6 (addr pushes))
+        stats (zero cursor.Stats)
+        input (cursor.Stream 5 (addr stats))
+        saved (into [dynamic]int first-block input)
+        appended ([dynamic]int [100])]
+    (t.is (= (transduce first-block + 0 xs) 9))
+    (t.is (= (transduce first-block + 0 source) 9))
+    (t.is (= pushes 4))
+    (t.is (= (transduce first-block + 0 input) 9))
+    (arr.into! appended first-block (cursor.items input))
+    (t.is (= (len saved) 2))
+    (t.is (= saved[0] 7))
+    (t.is (= saved[1] 2))
+    (t.is (= (len appended) 3))
+    (t.is (= appended[0] 100))
+    (t.is (= appended[1] saved[0]))
+    (t.is (= appended[2] saved[1]))
+    (t.is (= stats.opens 3))
+    (t.is (= stats.pulls 12))
+    (t.is (= stats.closes 3))))
+
+(t.deftest iterator-zero-demand-and-reduced
+  (let [stats (zero cursor.Stats)
+        input (cursor.Stream 100 (addr stats))
+        none (comp pairs (take 0))
+        saved (into [dynamic]int none input)]
+    (arr.into! saved none input)
+    (t.is (= (transduce none + 42 input) 42))
+    (t.is (= (len saved) 0))
+    (t.is (= stats.opens 3))
+    (t.is (= stats.pulls 0))
+    (t.is (= stats.closes 3))
+    (t.is (= (transduce pairs (fn [n: int x: int] -> int (reduced (+ n x))) 8 input) 11))
+    (t.is (= stats.opens 4))
+    (t.is (= stats.pulls 2))
+    (t.is (= stats.closes 4))))
+
+(t.deftest iterator-failure-on-feed-and-finish
+  (let [stats (zero cursor.Stats)
+        input (cursor.Stream 5 (addr stats))
+        bad (comp (map (fn [x: int] -> int (if (= x 3) -3 x))) strict-pairs (drop 99))
+        failed (checked.sum bad input)]
+    (t.is (= failed.err .Negative))
+    (t.is (= stats.pulls 3))
+    (t.is (= stats.closes 1))
+    (let [partial (checked.sum strict-pairs (cursor.items input))]
+      (t.is (= partial.err .Incomplete))
+      ;; Five inputs plus the one request that reports EOF.
+      (t.is (= stats.pulls 9))
+      (t.is (= stats.opens 2))
+      (t.is (= stats.closes 2)))))
+
+(t.deftest iterator-group-ownership-and-specialization
+  (let [stats (zero cursor.Stats)
+        input (cursor.Stream 6 (addr stats))
+        groups (into Data chunks input)
+        kvist-source-arg-1 7
+        shift (comp pairs (map (fn [x: int] -> int (+ x kvist-source-arg-1))))]
+    (t.is (= stats.closes 1))
+    (t.is (data.equal? groups '[[4 6] [8 10] [12]]))
+    (t.is (= (transduce shift + 0 (arr.repeat 3 2)) 20))
+    (t.is (= (transduce pairs + 0 (arr.range 1 6)) 15))))
+
+(t.deftest cursor-names-respect-captures
+  (let [kvist-source 1 kvist-source-ok 2 kvist-source-arg-1 3
+        kvist-acc 4 kvist-init 5 kvist-out 6
+        shifted (map (fn [x: int] -> int
+                       (+ x kvist-source kvist-source-ok kvist-source-arg-1
+                          kvist-acc kvist-init kvist-out)))
+        values (into [dynamic]int shifted (arr.repeat 1 1))]
+    (arr.into! values (comp shifted pairs) (arr.repeat 1 2))
+    (t.is (= values[0] 22))
+    (t.is (= values[1] 23))
+    (t.is (= (transduce shifted + 0 (arr.repeat 2 1)) 44))
+    (t.is (= (transduce (comp shifted pairs) + 0 (arr.repeat 2 1)) 44))))
+
+;; Each pull overwrites the same slot. Snapshot an int before buffering.
+;; Order is visible in the same trace as the two stage probes.
+(defstruct- Scratch-Cursor [remaining: int slot: [1]int])
+(defn- pull-view [s: ^Scratch-Cursor] -> [view: []int more?: bool]
+  (when (= s.remaining 0) (return (zero []int) false))
+  (set! s.slot[0] s.remaining)
+  (dec! s.remaining)
+  (return s.slot[:] true))
+(defn- open-views [n: int] -> Scratch-Cursor
+  (record 7)
+  (Scratch-Cursor :remaining n))
+(defn- dispose-views [s: ^Scratch-Cursor]
+  (set! s.slot[0] -1)
+  (record 8))
+(defiter- views [n: int] -> Scratch-Cursor :yield []int
+  :next pull-view :dispose dispose-views (open-views n))
+(defn- argument [] -> int (record 9) 3)
+
+(t.deftest iterator-outlives-stage-cleanup
+  (let [read-slot (map (fn [x: []int] -> int x[0]))
+        rule (comp read-slot pairs (probe 1) (probe 2))]
+    (set! trace 0)
+    (t.is (= (transduce rule + 0 (views (argument))) 9))
+    (t.is (= trace 971234658))
+    (set! trace 0)
+    (t.is (= (transduce (comp rule (take 0)) + 0 (views (argument))) 0))
+    (t.is (= trace 978))
+    (set! trace 0)
+    (let [saved (into [dynamic]int (comp read-slot pairs) (views 3))]
+      (t.is (= trace 78))
+      (t.is (= (len saved) 2))
+      (t.is (= saved[0] 5))
+      (t.is (= saved[1] 1)))))
+
+;; Compare every failure position with the same plan on both other
+;; traversals. A cursor asks once more only when it needs to detect EOF.
+(defn- cursors-agree? [xs: []int bad: int limit: int] -> bool
+  (let [pushes 0
+        push (interval.Interval 1 (+ 1 (len xs)) (addr pushes))
+        stats (zero cursor.Stats)
+        pull (cursor.Stream (len xs) (addr stats))
+        rule (comp (map (fn [x: int] -> int (if (= x bad) (- x) x)))
+                   strict-pairs (take limit))
+        a (checked.sum rule xs)
+        b (checked.sum rule push)
+        c (checked.sum rule pull)
+        eof? (and (< (len xs) (* 2 limit)) (!= a.err .Negative))]
+    (and (= a.value b.value) (= b.value c.value)
+         (= a.err b.err) (= b.err c.err)
+         (= stats.opens 1) (= stats.closes 1)
+         (= stats.pulls (+ pushes (if eof? 1 0))))))
+
+(t.deftest checked-iterator-demand-matches-array-and-reduction
+  (let [values ([]int [1 2 3 4 5 6 7 8 9 10 11 12])]
+    (dotimes [n 13]
+      (dotimes [bad (+ n 2)]
+        (dotimes [limit 8]
+          (t.is (cursors-agree? (slice values 0 n) bad limit)))))))

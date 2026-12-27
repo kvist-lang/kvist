@@ -25,8 +25,9 @@ and P27 composes independent library steps. P28 tests managed groups and scratch
 storage. P29–P31 [cross package boundaries](collection-architecture.md#library-steps-across-package-boundaries)
 and let the consumer choose the result of a named library rule. P32–P35
 cover [selection, group lifetimes, completion and failure](collection-architecture.md#groups-and-completion).
-Next, [test a shared contract for consumers](collection-architecture.md#next-stage--a-shared-contract-for-consumers)
-before selecting a public library interface.
+P36–P40 exercise [a shared contract for consumers](collection-architecture.md#a-shared-contract-for-consumers).
+Next, verify [ownership across library boundaries](collection-architecture.md#next-stage--ownership-across-library-boundaries)
+with fallible writers and independent groups before selecting a public interface.
 
 ## A Kvist library across builds, editors and the REPL
 
@@ -491,6 +492,11 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P33 | [Runtime windows](../experiments/open-transforms/views.md) reuse one buffer and check immediate consumption. Reject expired views and shadowed projections. |
 | P34 | [Emitting steps](../experiments/open-transforms/emissions.kvist) exercise zero or more outputs, partial final groups and both producer and consumer stops. |
 | P35 | [Checked consumers](../experiments/open-transforms/failure.md#separate-errors-from-items) keep typed errors out of value filters. Compare two accumulators, early exit and cleanup through two stages. |
+| P36 | [Core sampling and adjacent values](packages.md#sampling-and-adjacent-items) add eager take-nth, dedupe and interpose. A named take-nth step shares demand across consumers. |
+| P37 | [Typed configuration](../experiments/open-transforms/config.md) separates a reusable rule from per-run state. Test named constants, snapshots and structs. |
+| P38 | [Iterator sources](../experiments/open-transforms/iterator.md) run library rules and dispose after stage cleanup, including on failure and zero demand. |
+| P39 | [Checked delivery](../experiments/open-transforms/failure.md#choosing-what-to-keep-on-failure) covers bursts, borrowed windows, owned results and committed prefixes. |
+| P40 | [Owned groups](../experiments/owned-groups/README.md) exercise partial batches, retained Data and explicit nested cleanup. Keep this library experimental. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
