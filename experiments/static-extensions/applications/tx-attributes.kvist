@@ -36,3 +36,28 @@
     (t.is (retract-entity-attribute? item))
     (t.is (= (retract-entity-attribute? item) (runtime-check ":db/retractEntity" item)))
     (t.is (not (add-attribute? item)))))
+
+;; If the caller supplies a fixed attribute, validate its spelling once
+;; with Vev's own predicate. Only two equality tests remain at runtime.
+(defmacro fixed-attribute [T f op attr]
+  (cond
+    (not (build-call vev.tx-data-op-known? op))
+    (error "unknown Vev transaction operation")
+    (not (build-call vev.tx-data-op-needs-attr? op))
+    (error "Vev operation does not take an attribute")
+    (not (build-call vev.attr-name-valid? attr))
+    (error "invalid Vev attribute name")
+    :else
+    `(defn ~f [item: ~T] -> bool (and (= item.op ~op) (= item.a ~attr)))))
+
+(derive fixed-attribute vev.Tx-Data add-name? ":db/add" ":user/name")
+
+(t.deftest fixed-attribute-requires-both-matches
+  (let [matching (vev.Tx-Data :op ":db/add" :a ":user/name")
+        different (vev.Tx-Data :op ":db/add" :a ":user/code")
+        retract (vev.Tx-Data :op ":db/retract" :a ":user/name")]
+    (t.is (vev.attr-name-valid? matching.a))
+    (t.is (add-name? matching))
+    (t.is (not (add-name? different)))
+    (t.is (not (add-name? retract)))
+    (t.is (not (vev.attr-name-valid? ":")))))

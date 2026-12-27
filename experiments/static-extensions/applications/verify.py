@@ -114,6 +114,19 @@ def check_transaction_expansions(compiler, fixture, work, env):
     if "unknown Vev transaction operation" not in expand(":db/unknown", 1).stderr:
         raise RuntimeError("missing diagnostic for an unknown transaction operation")
 
+    def fixed(op, attr, status=0):
+        query = f'(derive fixed-attribute vev.Tx-Data inspect "{op}" "{attr}")'
+        return run(compiler, "macroexpand", fixture, query, cwd=work, env=env, status=status)
+
+    form = fixed(":db/add", ":user/name").stdout.strip()
+    if form != '(defn inspect [item: vev.Tx-Data] -> bool (and (= item.op ":db/add") (= item.a ":user/name")))':
+        raise RuntimeError(f"unexpected fixed attribute check: {form}")
+    for attr in ("", ":", "name"):
+        if "invalid Vev attribute name" not in fixed(":db/add", attr, 1).stderr:
+            raise RuntimeError(f"missing attribute diagnostic for {attr!r}")
+    if "does not take an attribute" not in fixed(":db/retractEntity", ":user/name", 1).stderr:
+        raise RuntimeError("an operation without an attribute must reject specialization")
+
 
 def verify(work, args):
     sources = {app: snapshot(args.repos, work, app) for app in args.app or REVISIONS}
@@ -204,7 +217,7 @@ def verify(work, args):
                     fixture = tests / "tx-attributes.kvist"
                     shutil.copyfile(HERE / fixture.name, fixture)
                     check_transaction_expansions(compiler, fixture, work, env)
-                    test("tx-attributes", fixture, 2, compare="managed-ownership")
+                    test("tx-attributes", fixture, 3, compare="managed-ownership")
                 fixture = tests / "serialization.kvist"
                 shutil.copyfile(HERE / fixture.name, fixture)
                 original = test("serialization", fixture, 2, compare="managed-ownership")
