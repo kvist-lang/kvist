@@ -57,7 +57,8 @@ for kvist_item in kvist_source {
 - **Program against collection operations.** Familiar names such as `map`,
   `filter` and `reduce` are [available by default](docs/packages.md#core-collections).
   Kvist selects an implementation from the input type at compile time.
-  Eager operations produce concrete results. [Transforms](docs/transforms.md)
+  `first`, `second` and `last` return an item and a flag that tells you
+  whether it was present. Eager operations produce concrete results. [Transforms](docs/transforms.md)
   let you combine steps in one loop.
 - **Extend the language in Kvist.** [Source macros](docs/macros.md) define
   forms such as [`when` and `->>`](src/kvist/core/core.kvist).

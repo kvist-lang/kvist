@@ -1447,9 +1447,12 @@ def test_reduction(compiler, app):
         stream.write_text(alternate.replace(":source items", ":source short"))
         compare_cache("1 2 1")
         stream.write_text(alternate.replace(" :source items", ""))
-        run(compiler, "run", main, failure="no iteration source for Stream")
-        stream.write_text(alternate)
+        # With the iterator removed the push implementation takes over.
         compare_cache("6 3 1")
+        main.write_text(main.read_text().replace("sum-first 3", "sum-first 0"))
+        compare_cache("0 0 0")
+        stream.write_text(alternate)
+        compare_cache("0 0 1")
         registration = next(line for line in adapter.splitlines() if line.startswith("(experimental-extend"))
         stream.write_text(adapter + "\n" + registration + "\n")
         run(compiler, "run", main, failure="duplicate protocol source for Stream")
@@ -1457,6 +1460,54 @@ def test_reduction(compiler, app):
         main.write_text(client)
         stream.write_text(adapter)
     print("Reduce-only early exit, step signatures and cached iterator disposal passed.")
+
+
+def test_push_source(compiler, work, app):
+    root = app / "reduction-only"
+    main, interval = root / "main.kvist", root / "interval/interval.kvist"
+    suite, adapter = main.read_text(), interval.read_text()
+    program = """(package main)
+(import interval "interval")
+(defn twice [x: int] -> int (* 2 x))
+(defn main []
+  (let [pulls 0
+        xs (interval.Interval 1 9 (addr pulls))]
+    (println (transduce (comp (map twice) (take 2)) + 0 xs) pulls)))
+"""
+    generated = work / "push.odin"
+    try:
+        run(compiler, "test", main, "--track-memory", "--ownership-audit")
+        main.write_text(program)
+        result = run(compiler, "run", main, "--generated", generated)
+        assert result.stdout.strip() == "6 2"
+        code = generated.read_text()
+        assert "reduce_interval(kvist_step, &kvist_state, kvist_source)" in code
+        assert "make([dynamic]" not in code
+        # A procedure with the right shape, even one registered on the
+        # same operation via a distinct protocol, does not install Reducible.
+        plain = adapter.split("(extend-type")[0]
+        other = """(def Other (experimental-protocol coll.reduce-step))
+(extend-type Interval Other (reduce-step reduce-interval))
+"""
+        for registration in ("", other):
+            interval.write_text(plain + registration)
+            run(compiler, "compile", main, "-o", generated, failure="transduce expects")
+            interval.write_text(adapter)
+            assert run(compiler, "run", main).stdout.strip() == "6 2"
+        # Both direct loops and generic forwarders still require a cursor.
+        for binding in ("x xs", "x xs :transform (take 1)"):
+            loop = f"(for [{binding}] (println x))"
+            direct = program.split("    (println")[0] + "    " + loop + "))\n"
+            generic = direct.replace("(defn main", f"(defn visit [xs: $C] {loop})\n(defn main")
+            generic = generic.replace("    " + loop, "    (visit xs)")
+            for source in (direct, generic):
+                main.write_text(source)
+                run(compiler, "compile", main, "-o", generated,
+                    failure="no iteration source for Interval")
+    finally:
+        main.write_text(suite)
+        interval.write_text(adapter)
+    print("Push-only source, direct call, warm adapter removal and cursor diagnostics passed.")
 
 
 def test_forwarding(compiler, app):
@@ -1534,7 +1585,7 @@ def test_repl(compiler, main, adapter):
             stream.write_text(derived_stream(original_stream))
             evaluate("derived-iterator", subtotal, "6")
             stream.write_text(original_stream.replace(" :source items", ""))
-            evaluate("source-removed", subtotal, failure="no iteration source for Stream")
+            evaluate("source-removed", subtotal, "6")
         finally:
             stream.write_text(original_stream)
         evaluate("stream-restored", subtotal, "6")
@@ -1664,6 +1715,7 @@ def verify(work):
     test_access(compiler, work, app)
     test_stdlib(compiler, work, app)
     test_reduction(compiler, app)
+    test_push_source(compiler, work, app)
     test_derived(compiler, work, app)
     test_protocol_surface(compiler, work, app)
     test_window(compiler, work, app)

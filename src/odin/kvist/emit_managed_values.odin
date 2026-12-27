@@ -1812,6 +1812,11 @@ emit_managed_destructure_cleanup :: proc(
     } else {
         proc_decl, ok_proc := find_proc_decl(e, head_name)
         if !ok_proc || proc_decl.returns.kind != .Named { return }
+        // Mirror infer_result_lifecycle when a generic result is repacked
+        // into a managed value and the scope plan defers to this fallback.
+        if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, binding.value.items[1:]); specialized {
+            proc_decl = concrete
+        }
         contract := procedure_result_ownership_contract(proc_decl, e)
         defer procedure_ownership_contract_delete(&contract)
         if contract.result_flow == .Borrowed { return }

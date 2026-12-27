@@ -18,8 +18,9 @@ record the experiments. The original planning baseline was `0142e82e`.
 The [collection architecture plan](collection-architecture.md) connects
 the original M6/P5 reduction-only source test with the common transform
 representation, open library steps, generic core operations, closures
-and shared compiler facts. Start with a source that implements only
-Reducible. Keep the language reference aligned with verified behavior.
+and shared compiler facts. [P24 and P25](#m6--validate-generic-collections-with-map)
+establish the traversal contract and test library-defined steps.
+Next, simplify composition while preserving the two-buffer example.
 
 ## A Kvist library across builds, editors and the REPL
 
@@ -285,8 +286,8 @@ which uncertain cases block a build.
   sides of current cutoffs and borrowing base cases.
 - Give transformed loops logical exit targets and shared step facts for
   cardinality, pulls, captures and cleanup. Compare `for`, `into`,
-  `arr.into!` and `transduce` with a reference model before supporting
-  termination after arbitrary nested `mapcat`.
+  `arr.into!` and `transduce` with a reference model. Repeat that comparison
+  when extending the supported operations after nested `mapcat`.
 
 **Accept** when agreement holds between the verified plan and runtime
 tracking on success, failure, aliasing and transfer cases. Include the
@@ -453,7 +454,7 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P2 | Counted and Indexed support generic functions across two packages. Fixed arrays use their own generic members for count and nth. Compare code size across callers and examine the existing callback path's fixed-array copy separately. |
 | P3 | [Reducible](../experiments/static-extensions/README.md#early-termination-through-reducible) now supports count-if, every?, some? and collect from one typed step. Tests cover managed accumulators, array results containing Data and invalid step signatures. |
 | P4 | Inline reducers use `reduced` across package boundaries. The source stops before its next pull and retains the final accumulator. Predicates and mappers can capture locals through nested and forwarded callbacks. Investigate named short-circuiting reducers. |
-| P5 | [Protocol sources](../experiments/static-extensions/README.md#using-a-protocol-source-in-a-transform) feed for, into, arr.into! and transduce directly through an optional defiter. Zero demand opens and closes once without pulling. Compare this interface with a push-only reduction for sources that cannot expose a cursor. |
+| P5 | [Protocol sources](../experiments/static-extensions/README.md#using-a-protocol-source-in-a-transform) feed for, into, arr.into! and transduce directly through an optional defiter. Zero demand opens and closes once without pulling. P24 adds the alternative for sources without a cursor. |
 | P6 | [Five derived algorithms](../experiments/static-extensions/README.md#five-algorithms-from-reducible) now work in Kvist. The [allocation comparison](implementation-results-2026-12-25.md#derived-collection-algorithms) shows the cost of growth versus reserving for every input. P21 compares five reservation policies. |
 | P7 | Two explicitly adopted protocols can [share a named implementation](../experiments/static-extensions/README.md#overlapping-protocols). Both import orders give direct calls and the same diagnostics for conflicting targets. Duplicate adoption remains an error. P21 lifts the limit of one constrained parameter per procedure. |
 | P8 | The [experimental standard library packages](../experiments/static-extensions/README.md#standard-library-trial) now expose the protocols and derived algorithms directly. Explicit `:refer` takes precedence over automatic core macros in both compiler modes. The [allocation check](implementation-results-2026-12-25.md#collection-packages) compares map, map-indexed and filter with arr. |
@@ -472,6 +473,8 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P21 | [Core collections by default](implementation-results-2026-12-25.md#core-collections-by-default) ships eager calls, bounded selection buffers, native generic wrappers and stronger return checks. [Several constrained inputs](../experiments/static-extensions/README.md#independent-protocol-parameters) are available in the protocol build. |
 | P22 | [Overloads across several inputs](../experiments/static-extensions/README.md#choosing-an-overload-across-several-inputs) require a unique best member across all positions. Direct and forwarded calls agree. Scalar arguments between owned receivers keep their source order. |
 | P23 | [Temporary mapcat buffers](implementation-results-2026-12-25.md#p23-and-application-policies) cover early exits, aliases, captured callbacks and mixed return paths. [Iterator fields](../experiments/static-extensions/consumers/README.md#borrow-check) keep the lifetime of their source even under explicit iteration. |
+| P24 | [Reduction-only transforms](implementation-results-2026-12-25.md#collection-abstractions) support `transduce`, transformed `into` and `arr.into!`. Quotas work across nested `mapcat`. Core adds `first`, `second` and `last` using the same traversal contract. |
+| P25 | [Library-defined transducers](../experiments/library-transducers/README.md) demonstrate filter, take and partition-all, including failure handling and ordered completion of two buffers. Check static callback identity when forwarding across packages. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
@@ -489,7 +492,7 @@ covers adapter edits. Ledger and Dispatch reuse previously resolved
 imports when one local package changes only private procedures.
 Keep checking diagnostics and source maps against clean builds.
 
-**Next checks after P23.** Keep public protocols opt-in. Look for application
+**Next checks after P25.** Keep public protocols opt-in. Look for application
 code that needs a relationship between the types or lengths of two inputs.
 The current rule treats each independently. Investigate explicit ownership
 contracts for opaque callbacks and allocators before extending buffer

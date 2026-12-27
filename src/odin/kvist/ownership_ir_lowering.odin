@@ -1172,6 +1172,9 @@ ownership_ir_lower_binding :: proc(
                     cleanup_skip_reason = cleanup_skip_reason,
                     diagnose_use_after_transfer = true,
                     cleanup_kind = .Call,
+                    // Destructuring preserves the managed assignment contract.
+                    // Replacing this slot releases its previous value.
+                    automatic_cleanup = .Managed if managed_result else .None,
                     cleanup_form = binding.value if binding.value.try_operand && !managed_result else CST_Form{},
                 )
                 delete(cleanup_head)

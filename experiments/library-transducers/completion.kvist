@@ -1,0 +1,86 @@
+(package tests)
+(import t "kvist:test")
+(import xf "xf")
+(import batch "batch")
+(import interval "../static-extensions/reduction-only/interval")
+
+;; Sum pairs, keep at most N sums, then group those sums in pairs again.
+;; Only scalar values cross the boundary between the two borrowed groups.
+(defstruct Cascade
+  [items: [dynamic]int sums: [dynamic]int
+   sums-left: int groups-left: int
+   groups: int total: int cleanups: int fail?: bool])
+
+(defn open-cascade [s: ^Cascade] -> xf.Flow
+  (when (or (<= s.sums-left 0) (<= s.groups-left 0)) (return .Stop))
+  (when (= (batch.open (addr s.items) 2) .Failed) (return .Failed))
+  (batch.open (addr s.sums) 2))
+
+(defn close-cascade [s: ^Cascade]
+  (batch.close (addr s.sums))
+  (batch.close (addr s.items))
+  (inc! s.cleanups))
+
+(defn receive-sums [s: ^Cascade values: []int] -> xf.Flow
+  (inc! s.groups)
+  (when s.fail? (return .Failed))
+  (set! s.total (+ s.total (reduce + 0 values)))
+  (dec! s.groups-left)
+  (if (= s.groups-left 0) .Stop .More))
+
+(defn group-sum [s: ^Cascade x: int] -> xf.Flow
+  (batch.partition-all 2 (addr s.sums) s receive-sums x))
+
+(defn receive-items [s: ^Cascade values: []int] -> xf.Flow
+  (xf.take (addr s.sums-left) group-sum s (reduce + 0 values)))
+
+(defn offer-item [s: ^Cascade x: int] -> xf.Flow
+  (batch.partition-all 2 (addr s.items) s receive-items x))
+
+(defn finish-cascade [s: ^Cascade] -> xf.Flow
+  ;; Finish upstream first. Its last item can fill the next buffer.
+  ;; A middle quota stops input but the final sink may still want a group.
+  (when (and (> s.sums-left 0) (> s.groups-left 0))
+    (when (= (batch.flush (addr s.items) s receive-items) .Failed)
+      (return .Failed)))
+  (if (> s.groups-left 0) (batch.flush (addr s.sums) s receive-sums) .Stop))
+
+(defn cascade [s: ^Cascade end: int pulls: ^int] -> bool
+  (xf.run open-cascade offer-item finish-cascade close-cascade
+    s (interval.Interval 1 end pulls)))
+
+(t.deftest finish-buffered-steps-from-input-to-output
+  (let [s (Cascade :sums-left 9 :groups-left 9)
+        pulls 0]
+    ;; 1 through 5 => [3 7 5] => [[3 7] [5]]
+    (t.is (cascade (addr s) 6 (addr pulls)))
+    (t.is (= pulls 5))
+    (t.is (= s.groups 2))
+    (t.is (= s.total 15))
+    (t.is (= s.cleanups 1))))
+
+(t.deftest middle-and-final-stops-have-distinct-completion
+  (let [middle (Cascade :sums-left 3 :groups-left 9)
+        sink (Cascade :sums-left 9 :groups-left 1)
+        pulls 0]
+    (t.is (cascade (addr middle) 100 (addr pulls)))
+    (t.is (= pulls 6))
+    (t.is (= middle.groups 2))
+    (t.is (= middle.total 21))
+    (set! pulls 0)
+    (t.is (cascade (addr sink) 100 (addr pulls)))
+    (t.is (= pulls 4))
+    (t.is (= sink.groups 1))
+    (t.is (= sink.total 10))
+    (t.is (= (+ middle.cleanups sink.cleanups) 2))))
+
+(t.deftest upstream-completion-can-fail-in-the-final-sink
+  (let [s (Cascade :sums-left 9 :groups-left 9 :fail? true)
+        pulls 0]
+    ;; The partial [3] fills the pending [3 _]. Never offer that pair twice.
+    (t.is (not (cascade (addr s) 4 (addr pulls))))
+    (t.is (= pulls 3))
+    (t.is (= s.groups 1))
+    (t.is (= s.cleanups 1))
+    (t.is (= (len s.items) 0))
+    (t.is (= (len s.sums) 0))))

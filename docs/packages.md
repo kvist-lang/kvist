@@ -61,12 +61,27 @@ the two temporary arrays after their last use.
 |---|---|
 | Size and indexing | `count`, `empty?`, `nth` |
 | Traversal | `map`, `map-indexed`, `filter`, `remove`, `keep`, `keep-indexed`, `reduce`, `into` |
-| Queries and grouping | `count-if`, `every?`, `not-every?`, `not-any?`, `find`, `distinct`, `frequencies`, `group-by` |
+| Queries and grouping | `first`, `second`, `last`, `count-if`, `every?`, `not-every?`, `not-any?`, `find`, `distinct`, `frequencies`, `group-by` |
 
 For qualified access, use `(import core "kvist:core")` and call
 `(core.map f xs)`. An explicit `:refer` wins over the automatic name.
 For example, after `(import "kvist:arr" :refer [nth])`, use `(nth i xs)`
 for the array helper and `(core.nth xs i)` for the generic operation.
+
+Use `first`, `second` or `last` to select an item when a collection might
+be too short. Check the second result even if the item is zero or Data
+`nil`. Both are valid items.
+
+```clojure
+(let [[item found] (second ([]int [7 0]))]
+  (when found (println item)))  ; prints 0
+```
+
+These operations work with any Reducible, including sources without a
+length or an index. They preserve the item's usual ownership rules.
+A selected Data value can outlive its source. A borrowed native view
+still needs its backing storage. The single-result helpers in `kvist:arr`
+and `kvist:data` keep their own contracts.
 
 The implementation lives in `kvist:coll`. The compiler selects an operation
 from the static type of the source. A two-argument `map` produces a new dynamic
@@ -156,6 +171,8 @@ structural frequency counts, use a sequential Data value as the source.
 | `(count xs)`, `(empty? xs)` | Use the existing length operations or a Counted implementation. |
 | `(nth xs i)` | Read zero-based index `i`. Native indexing requires an in-bounds index. Data follows `data.nth`. |
 | `(reduce step init xs)` | Start with `init`, including for empty inputs. An inline reducer can stop with `(reduced value)`. |
+| `(first xs)`, `(second xs)` | Stop at the requested item and return it with `true`. If missing, return the item's zero value with `false`. |
+| `(last xs)` | Traverse the entire input once and return the final item with `true`. Empty inputs return the item's zero value with `false`. |
 | `(find pred xs)` | Stop at the first match and return two values, the item and `true`. On a miss return the item's zero value and `false`. |
 | `(remove pred xs)` | Exclude matching items and preserve the order of the rest. |
 | `(not-any? pred xs)` | Stop and return `false` at the first match. Empty inputs return `true`. |
@@ -187,7 +204,11 @@ Use `extend-type` from `kvist:protocols` to register a type with Counted,
 Indexed or Reducible. An existing iterator can supply Reducible through
 `coll.reducible-from`. Declare an adapter in the application package or
 import its package directly. Transitive imports do not activate adapters.
-The compiler selects the target statically. In the
+The compiler selects the target statically. A single implementation of
+`reduce-step` supports the positional queries and [fused transforms](transforms.md#sources)
+as well as eager reduction. Supply an iterator for `for` loops.
+
+In the
 [conveyor application](../experiments/static-extensions/dispatch/README.md)
 the entry package imports both `plan` and `belt`. Importing only `plan`
 leaves the compiler without a reduction for `Belt`. If it can identify

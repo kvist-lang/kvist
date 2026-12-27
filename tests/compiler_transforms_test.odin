@@ -2270,20 +2270,47 @@ compile_functional_transform_mapcat :: proc(t: ^testing.T) {
 }
 
 @(test)
-reject_take_after_mapcat :: proc(t: ^testing.T) {
+compile_take_scoped_to_each_mapcat_input :: proc(t: ^testing.T) {
     source := `(package main)
 
 (defn pair [x: int] -> [2]int
   ([2]int [x (+ x 1)]))
 
 (defn total [xs: []int] -> int
-  (transduce (comp (mapcat pair) (take 1)) + 0 xs))`
+  (transduce (comp (take 1) (mapcat pair) (take 2) (mapcat pair) (take 3)) + 0 xs))`
+
+    output, err, ok := kvist.compile_source(source)
+    testing.expect_value(t, ok, true)
+    if !ok {
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    defer delete(output)
+
+    // Check all three quotas at the source, the last two after the first
+    // expansion, and only the final one after the second expansion.
+    testing.expect_value(t, strings.count(output, "kvist_xform_1 <= 0"), 1)
+    testing.expect_value(t, strings.count(output, "kvist_xform_2 <= 0"), 2)
+    testing.expect_value(t, strings.count(output, "kvist_xform_3 <= 0"), 3)
+    testing.expect_value(t, strings.count(output, "{ return kvist_acc }"), 2)
+    testing.expect_value(t, strings.contains(output, "make([dynamic]"), false)
+}
+
+@(test)
+reject_non_bool_take_while_after_mapcat :: proc(t: ^testing.T) {
+    source := `(package main)
+
+(defn pair [x: int] -> [2]int
+  ([2]int [x (+ x 1)]))
+
+(defn total [xs: []int] -> int
+  (transduce (comp (mapcat pair) (take-while pair)) + 0 xs))`
 
     _, err, ok := kvist.compile_source(source)
     testing.expect_value(t, ok, false)
     if !ok {
         defer delete(err.message)
-        testing.expect_value(t, err.message, "take and take-while after mapcat need cross-loop termination and are not supported yet")
+        testing.expect_value(t, err.message, "take-while transform expects bool callback result, got [2]int")
     }
 }
 

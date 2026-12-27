@@ -46,7 +46,8 @@ EXPERIMENTAL_FLAGS = tuple(
     for name in ("DERIVATION", "BUILD_CALL", "EXTENSIONS", "HYGIENE", "TYPED_MACROS")
 )
 EXPERIMENTAL_SUITES = (
-    "typed-macros/tests", "static-extensions/stdlib", "derivation/records/tests",
+    "typed-macros/tests", "static-extensions/stdlib", "static-extensions/reduction-only",
+    "library-transducers", "derivation/records/tests",
     "derivation/records/typed-tests", "buildtime/dependencies/tests", "buildtime/strings", "macro-hygiene",
     "macro-hygiene/derivation", "static-extensions/constraints",
 )

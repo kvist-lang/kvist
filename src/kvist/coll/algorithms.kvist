@@ -12,6 +12,38 @@
   [xs: (Indexed $C $T)] -> T
   (nth xs 0))
 
+;; Reducible promises neither random access nor a length. Stop at the
+;; requested position, including when the item itself is zero or nil.
+(defn- select-position [index: int, xs: (Reducible $C $T)] -> [value: T, ok: bool]
+  (let [remaining index
+        left (addr remaining)
+        answer (reduce (fn [prior: T, x: T] -> T
+                         (dec! left^)
+                         (if (< left^ 0) (reduced x) prior))
+                 (zero T) xs)]
+    (return answer (< remaining 0))))
+
+(defn first
+  "Return the first item and true, or the item zero value and false on empty input."
+  [xs: (Reducible $C $T)] -> [value: T, ok: bool]
+  (select-position 0 xs))
+
+(defn second
+  "Return the second item and true, or the item zero value and false on short input."
+  [xs: (Reducible $C $T)] -> [value: T, ok: bool]
+  (select-position 1 xs))
+
+(defn last
+  "Return the final item and true, or the item zero value and false on empty input."
+  [xs: (Reducible $C $T)] -> [value: T, ok: bool]
+  (let [seen false
+        hit (addr seen)
+        answer (reduce (fn [prior: T, x: T] -> T
+                         (set! hit^ true)
+                         x)
+                 (zero T) xs)]
+    (return answer seen)))
+
 (defn count-if
   "Count the items for which pred returns true in one pass."
   [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> int

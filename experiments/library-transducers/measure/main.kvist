@@ -1,0 +1,69 @@
+(package main)
+(import time "core:time")
+(import xf "../xf")
+(import interval "../../static-extensions/reduction-only/interval")
+
+;; Give each implementation the same source, predicate, quota and counter.
+;; Change the starting item each round. Include setup and completion in time.
+(defn selected? [x: int] -> bool (< (% (* x 17) 31) 9))
+
+(defn manual [xs: interval.Interval n: int] -> int
+  (when (<= n 0) (return 0))
+  (let [i xs.start
+        left n
+        total 0]
+    (while (< i xs.stop)
+      (inc! xs.pulls^)
+      (when (selected? i)
+        (mut! total += i)
+        (dec! left)
+        (when (= left 0) (break)))
+      (inc! i))
+    total))
+
+(defn fused [xs: interval.Interval n: int] -> int
+  (transduce (comp (filter selected?) (take n)) + 0 xs))
+
+(defstruct Fold [left: int total: int])
+(defn start [s: ^Fold] -> xf.Flow (if (> s.left 0) .More .Stop))
+(defn add [s: ^Fold x: int] -> xf.Flow
+  (mut! s.total += x)
+  .More)
+(defn limit [s: ^Fold x: int] -> xf.Flow (xf.take (addr s.left) add s x))
+(defn feed [s: ^Fold x: int] -> xf.Flow (xf.filter selected? limit s x))
+(defn finish [s: ^Fold] -> xf.Flow .More)
+(defn cleanup [s: ^Fold] (discard s))
+
+(defn library [xs: interval.Interval n: int] -> int
+  (let [s (Fold n 0)]
+    (when (not (xf.run start feed finish cleanup (addr s) xs))
+      (panic "unexpected reduction failure"))
+    s.total))
+
+(defstruct Sample [total: int pulls: int ns: i64])
+(defn measure [run: (fn [xs: interval.Interval n: int] -> int) offset: int] -> Sample
+  (let [pulls 0
+        xs (interval.Interval offset (+ offset 4000000) (addr pulls))
+        before (time.tick-now)
+        result (run xs 1000000)
+        elapsed (time.duration-nanoseconds (time.tick-since before))]
+    (Sample result pulls elapsed)))
+
+(defn compare [offset: int]
+  (let [a (zero Sample)
+        b (zero Sample)
+        c (zero Sample)
+        order (% offset 3)]
+    (when (= order 0) (set! a (measure manual offset)))
+    (when (!= order 2) (set! b (measure fused offset)))
+    (set! c (measure library offset))
+    (when (!= order 0) (set! a (measure manual offset)))
+    (when (= order 2) (set! b (measure fused offset)))
+    (when (or (!= a.total b.total) (!= a.total c.total)
+              (!= a.pulls b.pulls) (!= a.pulls c.pulls))
+      (panic "pipeline results or source pulls differ"))
+    (println offset a.total a.pulls a.ns b.ns c.ns)))
+
+(defn main []
+  (println "round total pulls manual-ns fused-ns library-ns")
+  (dotimes [i 18] (compare i)))

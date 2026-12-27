@@ -6,6 +6,45 @@ library in the official December macOS archive still fails the mandatory
 REPL integration check. Record the distribution and LLVM version when
 comparing results.
 
+## Forwarding constant procedures
+
+On 27 December, Homebrew Odin `dev-2026-09:a2fb372b7` on macOS arm64
+could reuse a constant callback from a different specialization. This
+standalone Odin program should print `1 2 2`. We observed both `1 1 2`
+and `2 2 2` across builds. Optimization alone did not fix it.
+
+```odin
+package main
+import "core:fmt"
+
+call :: proc(s: ^$S, $f: proc(^S) -> int) -> int { return f(s) }
+forward :: proc(s: ^$S, $f: proc(^S) -> int) -> int { return call(s, f) }
+one :: proc(s: ^int) -> int { return 1 }
+two :: proc(s: ^int) -> int { return 2 }
+
+main :: proc() {
+    x := 0
+    fmt.println(forward(&x, one), forward(&x, two), call(&x, two))
+}
+```
+
+For direct calls forwarding a constant procedure parameter to another
+constant procedure parameter, [Kvist](../src/odin/kvist/emit_static_forwarding.odin)
+emits a local nominal type for each forwarded parameter. A private copy
+of the callee takes those types as compile-time arguments. This distinguishes
+specializations with identical input types. The public signatures and runtime
+arguments stay unchanged. [Code generation tests](../tests/compiler_static_forwarding_test.odin)
+check which arguments need tags. [Core tests](../examples/coverage/packages/core-collection-tests.kvist)
+exercise opposite predicates and combinations of local and forwarded
+functions. Recheck the standalone program before retiring this workaround.
+
+A separate limitation concerns recursion. A non-tail call of the form
+`(+ 1 (nested s f (- depth 1)))` that forwards a procedure's own `$f`
+back into itself stalled the checker on this toolchain. The equivalent
+Odin control also failed to finish within a bounded check. Use an
+ordinary typed parameter `f: (fn [n: ^int] -> int)` for that pattern.
+The core tests exercise this form. No claim is made about other releases.
+
 ## Local comparison
 
 The [matrix script](../scripts/test_odin_matrix.py) uses trusted local
@@ -77,7 +116,7 @@ python3 scripts/test_odin_matrix.py --experimental --release --nrepl \
   /path/to/odin
 ```
 
-The four defines apply to the CLI, its tests and the compiler tests.
+The five defines apply to the CLI, its tests and the compiler tests.
 The native run checks both derived programs and adds seven tracked
 Kvist suites for collection extensions, protocol overloads, record
 conversion, build-time dependencies, string operations, macro hygiene

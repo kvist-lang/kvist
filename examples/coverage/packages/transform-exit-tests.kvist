@@ -46,6 +46,7 @@
   false)
 
 (t.deftest strict-callbacks
+  (set! visits 0)
   (let [xs ([]int [1 2 3 4])
         zero (transduce (comp (map visit) (take 0)) + 0 xs)]
     (t.is (= zero 0))
@@ -85,7 +86,21 @@
   :dispose dispose-counter
   (open-counter))
 
+(defvar expansions: int 0)
+
+(defn traced-pair [x: int] -> [dynamic]int
+  (inc! expansions)
+  ([dynamic]int [x (+ x 1)]))
+
+(defn reset-traces! []
+  (set! visits 0)
+  (set! expansions 0)
+  (set! opens 0)
+  (set! pulls 0)
+  (set! disposals 0))
+
 (t.deftest iterator-exits
+  (reset-traces!)
   (let [out (into [dynamic]int (take 0) (numbers)) :defer]
     (t.is (= (count out) 0))
     (t.is (= opens 1))
@@ -124,19 +139,81 @@
   (inc! limits)
   n)
 
+(t.deftest mapcat-stops-before-callbacks-and-pulls
+  (reset-traces!)
+  (set! limits 0)
+  (let [out (into [dynamic]int (comp (mapcat traced-pair) (take 0)) (numbers)) :defer]
+    (t.is (= (count out) 0))
+    (t.is (= expansions 0))
+    (t.is (= opens 1))
+    (t.is (= pulls 0))
+    (t.is (= disposals 1))
+    (arr.into! out (comp (mapcat traced-pair) (map visit) (take (quota 3)) (filter reject?)) (numbers))
+    (t.is (= (count out) 0))
+    (t.is (= limits 1))
+    (t.is (= expansions 2))
+    (t.is (= visits 3))
+    (t.is (= pulls 2))
+    (t.is (= disposals 2))))
+
+(t.deftest mapcat-keeps-downstream-expansion
+  (reset-traces!)
+  (let [out (into [dynamic]int
+              (comp (mapcat traced-pair) (take 1) (mapcat traced-pair) (take 3))
+              (numbers)) :defer]
+    (t.is (= (count out) 2))
+    (t.is (= out[0] 1))
+    (t.is (= out[1] 2))
+    (t.is (= expansions 2))
+    (t.is (= pulls 1))
+    (t.is (= disposals 1))
+    ;; The final quota ends exactly at an inner boundary. Even when both
+    ;; values are dropped, the next expansion must never be opened.
+    (arr.into! out (comp (mapcat traced-pair) (mapcat traced-pair) (take 2) (drop 2)) (numbers))
+    (t.is (= (count out) 2))
+    (t.is (= expansions 4))
+    (t.is (= pulls 2))
+    (t.is (= disposals 2))))
+
+(t.deftest mapcat-stops-at-first-failed-predicate
+  (reset-traces!)
+  (let [total (transduce (comp (mapcat traced-pair) (take-while first-only?)) + 0 (numbers))
+        seen 0]
+    (t.is (= total 1))
+    (t.is (= visits 2))
+    (t.is (= pulls 1))
+    (t.is (= disposals 1))
+    (for [x (numbers) :transform (comp (mapcat traced-pair) (mapcat traced-pair) (take-while first-only?))]
+      (inc! seen)
+      (t.is (= x 1)))
+    (t.is (= seen 1))
+    (t.is (= visits 4))
+    (t.is (= expansions 3))
+    (t.is (= pulls 2))
+    (t.is (= disposals 2))))
+
 (t.deftest bounded-output
+  (set! limits 0)
   (let [xs (arr.range 100000) :defer
         n 1
         ys (into [dynamic]int (comp (take 3) (take (quota n))) xs) :defer
         none (into [dynamic]int (take -1) xs) :defer
-        expanded (into [dynamic]int (comp (take 1) (mapcat pair)) xs) :defer]
+        expanded (into [dynamic]int (comp (take 1) (mapcat pair)) xs) :defer
+        bounded (into [dynamic]int (comp (take 1) (mapcat pair) (take 2)) xs) :defer
+        empty (into [dynamic]int (comp (mapcat pair) (take -1)) xs) :defer
+        no-input (into [dynamic]int (comp (take 0) (mapcat pair) (take 100000)) xs) :defer]
     (t.is (= limits 1))
     (t.is (= (count ys) 1))
     (t.is (= (cap ys) 1))
     (t.is (= (count none) 0))
     (t.is (= (cap none) 0))
     (t.is (= (count expanded) 2))
-    (t.is (< (cap expanded) 100000))))
+    (t.is (< (cap expanded) 100000))
+    (t.is (= (count bounded) 2))
+    (t.is (= (cap bounded) 2))
+    (t.is (= (count empty) 0))
+    (t.is (= (cap empty) 0))
+    (t.is (= (cap no-input) 0))))
 
 (t.deftest take-allocation
   (let [xs (arr.range 100000) :defer
@@ -164,6 +241,26 @@
       (inc! seen)
       (break))
     (t.is (= seen 1))))
+
+(defn fresh-rows [x: Data] -> Data
+  [[x] [x x]])
+
+(defn single? [row: Data] -> bool
+  (= (data.count row) 1))
+
+(t.deftest mapcat-retains-managed-children
+  (let [items: Data '[1 2 3]
+        rows (into [dynamic]Data (comp (mapcat fresh-rows) (take 5)) items)
+        frozen (into Data (comp (mapcat fresh-rows) (take-while single?)) items)
+        target (make [dynamic]Data 0)]
+    (arr.into! target (comp (mapcat fresh-rows) (take 5)) items)
+    (t.is (= (count rows) 5))
+    (t.is (data.equal? rows[0] '[1]))
+    (t.is (data.equal? rows[4] '[3]))
+    (t.is (= (count target) 5))
+    (t.is (data.equal? target[0] '[1]))
+    (t.is (data.equal? target[4] '[3]))
+    (t.is (data.equal? frozen '[[1]]))))
 
 (t.deftest transform-item-names
   (let [kvist-item 42
@@ -246,6 +343,7 @@
   (let [xs ([]int [1 2 3])
         out (into [dynamic]int expanded xs) :defer
         target (make [dynamic]int 0) :defer
+        limited (into [dynamic]int (comp expanded (take 5)) xs) :defer
         stopped (transduce expanded (fn [sum: int, x: int] -> int
                                      (if (= x 3) (reduced (+ sum x)) (+ sum x))) 0 xs)
         seen 0]
@@ -253,6 +351,8 @@
     (for [x xs :transform expanded]
       (inc! seen)
       (break))
+    (t.is (= (count limited) 5))
+    (t.is (= limited[4] 2))
     (t.is (= stopped 8))
     (t.is (= seen 1))
     (t.is (= (count target) 6))

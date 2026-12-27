@@ -1469,3 +1469,34 @@ nil_does_not_prove_ownership_of_borrowed_or_unrelated_results :: proc(t: ^testin
         testing.expect_value(t, strings.contains(result.output, fmt.tprintf("delete(%s)", name)), false)
     }
 }
+
+@(test)
+destructured_managed_assignment_releases_the_previous_value :: proc(t: ^testing.T) {
+    source := `(package main)
+(import arr "kvist:arr")
+(defn pair [x: $T] -> [value: T, ok: bool] (return x true))
+(defn replace-managed [d: Data] -> Data
+  (let [[item found] (pair d)]
+    (set! item [9])
+    item))
+(defn fresh [] -> [value: [dynamic]int, ok: bool] (return (arr.empty int) true))
+(defn replace-native []
+  (let [[items found] (fresh)]
+    (set! items (arr.empty int))
+    (defer (delete items))
+    (println found)))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, ok, err.message)
+    if !ok { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+
+    testing.expect(t, strings.contains(result.output, "kvist_data_move_assign(&(item),"))
+    testing.expect(t, len(result.warnings) == 1)
+    if len(result.warnings) == 1 {
+        testing.expect(t, result.warnings[0].code == .Ownership_Overwrite)
+        testing.expect(t, strings.contains(result.warnings[0].message, "owned local items is overwritten"))
+    }
+}

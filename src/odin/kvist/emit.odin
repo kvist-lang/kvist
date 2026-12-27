@@ -689,6 +689,9 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                 if !ok_args {
                     return "", err_args, false
                 }
+                if specialized, found := static_callback_forward(e, proc_decl, call_args[:resolution.split], arg_texts_with_named[:]); found {
+                    return specialized, {}, true
+                }
                 return emit_call_text(call_name, arg_texts_with_named[:]), {}, true
             }
             if resolution.mode == .Ambiguous {
@@ -732,6 +735,9 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                         arg_texts_with_defaults[0] = fmt.tprintf("(proc(%s) -> %s)(%s)", mapping.inputs, mapping.output, arg_texts_with_defaults[0])
                     }
                 }
+            }
+            if specialized, found := static_callback_forward(e, proc_decl, call_args, arg_texts_with_defaults[:]); found {
+                return specialized, {}, true
             }
             return emit_call_text(call_name, arg_texts_with_defaults[:]), {}, true
         }

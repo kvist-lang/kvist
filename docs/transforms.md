@@ -127,10 +127,23 @@ Only values reaching the step count against its limit. The last admitted
 value finishes all downstream processing, even if a filter rejects it or a
 `mapcat` expands it. No further source pulls or upstream callbacks run.
 
+Before `mapcat`, `take` counts inputs. After `mapcat`, it counts expanded
+values across all inputs. For example, `pair` turns `1` into `1, 2`.
+
+```clojure
+(defn pair [x: int] -> [2]int
+  ([2]int [x (+ x 1)]))
+
+(transduce (comp (take 1) (mapcat pair)) + 0 ([]int [1 2 3]))  ;; 3
+(transduce (comp (mapcat pair) (take 1)) + 0 ([]int [1 2 3]))  ;; 1
+```
+
+`take-while` stops at the first failed predicate, even in a nested
+expansion. It excludes that value and never resumes at the next input.
+
 A reducer's `reduced` ends the whole reduction. A `break` in a transformed
 `for` exits that loop, including all generated `mapcat` loops. A nested
-user-written `for` or `while` keeps its own `break` target. Placing `take`
-or `take-while` after `mapcat` remains unsupported.
+user-written `for` or `while` keeps its own `break` target.
 
 ## Sources
 
@@ -141,6 +154,26 @@ Transforms accept:
 - `Data` lists, vectors, sets, and nil;
 - `defiter` calls;
 - bounded array producers such as `arr.range` and `arr.repeat`.
+
+With experimental extensions, a type can also implement
+[`coll.Reducible`](../experiments/static-extensions/reduction-only/interval/interval.kvist)
+without exposing a cursor. These calls work unchanged on a slice or on
+an Interval that supplies the integers 1, 2 and 3.
+
+```clojure
+(defn over-one? [x: int] -> bool (> x 1))
+(defn twice [x: int] -> int (* 2 x))
+
+(transduce (comp (filter over-one?) (map twice)) + 0 xs)             ;; 10
+(into [dynamic]int (comp (filter over-one?) (map twice)) xs)        ;; [4, 6]
+```
+
+`transduce`, transformed `into` and `arr.into!` give the source a typed
+callback. The source must stop when the callback returns true in its
+second result. A zero quota evaluates the source expression without
+calling its reducer. If the adapter also registers an iterator, the
+iterator takes precedence and is opened and closed even for a zero quota.
+Both ordinary and transformed `for` require an iterable source.
 
 Use `map.entries` when a transform needs both keys and values:
 
@@ -164,8 +197,21 @@ Map loops can keep the key while transforming the value:
 `into` can create owned dynamic arrays, maps, sets, or vector `Data`.
 
 For a source with a known length, `into` limits its initial reservation
-to that length and any smaller nonnegative `take` quota. A later `mapcat`
-can expand each item, so the result grows on demand instead.
+to that length and any smaller nonnegative `take` quota. Each `mapcat`
+can turn a single input into many outputs, so only quotas after the last
+expansion bound the reservation. With no such quota the result grows on
+demand. A zero or negative quota anywhere prevents any reservation.
+
+Both `into` and `arr.into!` retain values written to a `[dynamic]Data`
+array. These values survive cleanup of the temporary collection returned
+by `mapcat`, including when the expansion stops early.
+
+For an array of owned Data elements, let Kvist infer cleanup or specify
+`:defer-with data.delete-owned-array!` with `kvist:data` imported as
+`data`. A plain `:defer` requests native `delete`, which frees only the
+array storage. The [tracked examples](../experiments/static-extensions/reduction-only/main.kvist)
+show both automatic cleanup of an `arr.into!` target and an explicit
+owner for an `into` result.
 
 Map output expects `(map.entry K V)` values:
 

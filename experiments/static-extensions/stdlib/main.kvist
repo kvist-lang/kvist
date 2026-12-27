@@ -140,3 +140,37 @@
   (set! pipeline-trace 0)
   (t.is (= 10 (invoice-total ([]int []))))
   (t.is (= 9 pipeline-trace)))
+
+;; No Counted, Indexed or iterator implementation. The reducer alone
+;; determines the order and how many items the consumer requests.
+(defstruct Countdown [start: int, visits: ^int])
+
+(defn reduce-countdown [step: (fn [acc: $A, x: int] -> [value: A, done?: bool]),
+                        init: A, xs: Countdown] -> A
+  (let [acc init]
+    (for [i (arr.range 0 xs.start)]
+      (inc! xs.visits^)
+      (let [[next done] (step acc (- xs.start i))]
+        (set! acc next)
+        (when done (break))))
+    acc))
+
+(extend-type Countdown coll.Reducible (reduce-step reduce-countdown))
+
+(t.deftest positions-use-only-reduction
+  (let [visits 0
+        xs (Countdown 100 (addr visits))
+        [a ok] (first xs)]
+    (t.is ok)
+    (t.is (= 100 a))
+    (t.is (= 1 visits))
+    (set! visits 0)
+    (let [[b found] (second xs)]
+      (t.is found)
+      (t.is (= 99 b))
+      (t.is (= 2 visits)))
+    (set! visits 0)
+    (let [[c present] (coll.last xs)]
+      (t.is present)
+      (t.is (= 1 c))
+      (t.is (= 100 visits)))))

@@ -1,0 +1,337 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import mem "core:mem")
+(import arr "kvist:arr")
+(import map "kvist:map")
+(import interval "interval")
+(import report "report")
+
+(defn over-one? [x: int] -> bool (> x 1))
+(defn twice [x: int] -> int (* 2 x))
+(defn widen [x: int] -> i64 (i64 x))
+(defn number [i: int x: int] -> int (+ (* 10 i) x))
+
+(t.deftest eager-control
+  (let [pulls 0
+        xs (interval.Interval 1 4 (addr pulls))
+        total (->> xs (filter over-one?) (map twice) (reduce + 0))]
+    (t.is (= total 10))
+    (t.is (= pulls 3))))
+
+(t.deftest composed-reduction-and-collection
+  (let [pulls 0
+        xs (interval.Interval 1 4 (addr pulls))
+        total (transduce (comp (filter over-one?) (map twice)) + 0 xs)]
+    (t.is (= total 10))
+    (t.is (= pulls 3))
+    (set! pulls 0)
+    (let [out (into [dynamic]int (comp (filter over-one?) (map twice)) xs)]
+      (t.is (= pulls 3))
+      (t.is (= (count out) 2))
+      (t.is (= out[0] 4))
+      (t.is (= out[1] 6)))))
+
+(t.deftest empty-source-preserves-seed
+  (let [pulls 0
+        xs (interval.Interval 3 3 (addr pulls))
+        total (transduce (map twice) + 17 xs)
+        out (into [dynamic]int (map twice) xs)]
+    (t.is (= total 17))
+    (t.is (empty? out))
+    (t.is (= pulls 0))))
+
+(t.deftest different-item-and-result-types
+  (let [pulls 0
+        xs (interval.Interval 1 4 (addr pulls))
+        out (into [dynamic]i64 (map widen) xs)
+        total (transduce (map widen)
+                (fn [acc: int x: i64] -> int (+ acc (int x))) 3 xs)]
+    (t.is (= (count out) 3))
+    (t.is (= out[2] (i64 3)))
+    (t.is (= total 9))
+    (t.is (= pulls 6))))
+
+(t.deftest reduced-stops-at-the-source
+  (let [pulls 0
+        xs (interval.Interval 1 100 (addr pulls))
+        total (transduce (map twice)
+                (fn [acc: int x: int] -> int
+                  (if (= x 6) (reduced (+ acc x)) (+ acc x)))
+                1 xs)]
+    (t.is (= total 13))
+    (t.is (= pulls 3))))
+
+(t.deftest zero-demand-never-requests-an-item
+  (let [pulls 0
+        xs (interval.Interval 1 100 (addr pulls))
+        total (transduce (comp (filter over-one?) (take 0)) + 7 xs)
+        out (into [dynamic]int (comp (drop 1) (take -1)) xs)]
+    (t.is (= total 7))
+    (t.is (empty? out))
+    (t.is (= pulls 0))))
+
+(t.deftest take-stops-even-when-the-last-item-is-rejected
+  (let [pulls 0
+        xs (interval.Interval 1 100 (addr pulls))
+        total (transduce (comp (take 1) (filter over-one?)) + 9 xs)]
+    (t.is (= total 9))
+    (t.is (= pulls 1))))
+
+(deftransform numbered (drop 2) (map-indexed number) (take 2))
+
+(t.deftest named-pipeline-state-is-per-use
+  (let [pulls 0
+        xs (interval.Interval 1 100 (addr pulls))
+        out (into [dynamic]int numbered xs)]
+    (t.is (= pulls 4))
+    (t.is (= (count out) 2))
+    (t.is (= out[0] 3))
+    (t.is (= out[1] 14))
+    (let [total (transduce numbered + 0 xs)]
+      (t.is (= total 17))
+      (t.is (= pulls 8)))))
+
+(t.deftest captured-values-in-filter-map-and-reducer
+  (let [pulls 0
+        xs (interval.Interval 1 100 (addr pulls))
+        threshold 2
+        factor 10
+        extra 1
+        total (transduce (comp (filter (fn [x: int] -> bool (> x threshold)))
+                               (map (fn [x: int] -> int (* factor x)))
+                               (take 2))
+                (fn [acc: int x: int] -> int (+ acc x extra)) 0 xs)]
+    (t.is (= total 72))
+    (t.is (= pulls 4))))
+
+(t.deftest scalar-reduction-allocates-no-intermediate-collection
+  (let [pulls 0
+        xs (interval.Interval 1 100 (addr pulls))
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [total (transduce (comp (filter over-one?) (map twice) (take 2)) + 0 xs)
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= total 10))
+      (t.is (= pulls 3))
+      (t.is (= allocations 0)))))
+
+(defvar source-calls: int 0)
+(defvar init-calls: int 0)
+(defvar limit-calls: int 0)
+
+(defn observed [xs: interval.Interval] -> interval.Interval
+  (inc! source-calls)
+  xs)
+
+(defn seed [] -> int
+  (inc! init-calls)
+  7)
+
+(defn quota [n: int] -> int
+  (inc! limit-calls)
+  n)
+
+(t.deftest source-initializer-and-quota-evaluated-once
+  (let [pulls 0
+        xs (interval.Interval 1 100 (addr pulls))]
+    (set! source-calls 0)
+    (set! init-calls 0)
+    (set! limit-calls 0)
+    (let [total (transduce (take (quota 0)) + (seed) (observed xs))]
+      (t.is (= total 7))
+      (t.is (= pulls 0))
+      (t.is (= source-calls 1))
+      (t.is (= init-calls 1))
+      (t.is (= limit-calls 1)))
+    (let [out (into [dynamic]int (take (quota 2)) (observed xs))]
+      (t.is (= (count out) 2))
+      (t.is (= pulls 2))
+      (t.is (= source-calls 2))
+      (t.is (= limit-calls 2)))))
+
+(t.deftest generic-consumers-across-packages
+  (let [pulls 0
+        xs (interval.Interval 1 4 (addr pulls))
+        ys ([]int [1 2 3])
+        total (report.total xs)
+        out (report.selected xs)
+        reference (report.selected ys)]
+    (t.is (= (report.total ys) total))
+    (t.is (= total 10))
+    (t.is (= pulls 6))
+    (t.is (= (count out) (count reference)))
+    (t.is (= (count out) 2))
+    (t.is (= out[0] reference[0]))
+    (t.is (= out[1] reference[1]))))
+
+(t.deftest append-to-existing-output
+  (let [pulls 0
+        xs (interval.Interval 1 100 (addr pulls))
+        out ([dynamic]int [7]) :defer]
+    (arr.into! out (comp (map twice) (take 2)) xs)
+    (t.is (= pulls 2))
+    (t.is (= (count out) 3))
+    (t.is (= out[0] 7))
+    (t.is (= out[1] 2))
+    (t.is (= out[2] 4))))
+
+(defn positive? [x: int] -> bool (> x 0))
+(defn below-four? [x: int] -> bool (< x 4))
+(defn alternate [i: int x: int] -> [v: int ok: bool]
+  (return (number i x) (= (% i 2) 0)))
+
+(t.deftest drop-while-keeps-the-first-failure
+  (let [pulls 0
+        xs (interval.Interval -2 40 (addr pulls))
+        out (into [dynamic]int
+              (comp (drop-while below-four?) (keep-indexed alternate) (take 2))
+              xs)]
+    (t.is (= (count out) 2))
+    (t.is (= out[0] 4))
+    (t.is (= out[1] 26))
+    (t.is (= pulls 9))))
+
+(t.deftest take-while-reads-exactly-one-rejected-item
+  (let [pulls 0
+        xs (interval.Interval -2 40 (addr pulls))
+        total (transduce (comp (take-while below-four?) (remove positive?)) + 10 xs)]
+    (t.is (= total 7))
+    (t.is (= pulls 7))))
+
+(defn sliced [xs: interval.Interval skip: int limit: int] -> int
+  (transduce (comp (drop skip) (take limit) (map-indexed number)) + 0 xs))
+
+(t.deftest compare-all-small-drop-and-take-boundaries
+  (let [values ([]int [1 2 3 4 5 6 7 8 9])]
+    (dotimes [n 10]
+      (dotimes [skip 10]
+        (dotimes [limit 10]
+          (let [pulls 0
+                xs (interval.Interval 1 (+ 1 n) (addr pulls))
+                answer (sliced xs skip limit)
+                expected (transduce (comp (drop skip) (take limit) (map-indexed number))
+                           + 0 values[:n])]
+            (t.is (= answer expected))
+            (t.is (= pulls (if (= limit 0) 0 (min n (+ skip limit)))))))))))
+
+(defn box [x: int] -> Data
+  (if (= (% x 2) 0) '[2] '[1]))
+
+(defn pair [x: int] -> [2]int
+  ([2]int [x (+ x 10)]))
+
+(t.deftest boxed-keys-are-released
+  (let [pulls 0
+        xs (interval.Interval 1 9 (addr pulls))
+        out (into Data (comp (map box) (distinct) (take 4)) xs)]
+    (t.is (data.equal? out '[[1] [2]]))
+    (t.is (= pulls 8))))
+
+(t.deftest quota-as-u32
+  (let [pulls 0
+        xs (interval.Interval 1 9 (addr pulls))
+        quota (u32 2)
+        total (transduce (comp (drop quota) (take quota)) + 0 xs)]
+    (t.is (= total 7))
+    (t.is (= pulls 4))))
+
+(t.deftest take-after-expansion
+  (let [pulls 0
+        xs (interval.Interval 1 9 (addr pulls))
+        total (transduce (comp (mapcat pair) (take 3)) + 0 xs)]
+    (t.is (= total 14))
+    (t.is (= pulls 2))))
+
+(defn owned-key [x: Data] -> Data [x])
+(t.deftest distinct-by-stops
+  (let [pulls 0
+        xs (interval.Interval 1 9 (addr pulls))
+        out (into Data (comp (map box) (distinct-by owned-key) (take 2)) xs)]
+    (t.is (data.equal? out '[[1] [2]]))
+    (t.is (= pulls 2))))
+
+(t.deftest take-before-expansion
+  (let [pulls 0
+        xs (interval.Interval 1 9 (addr pulls))
+        total (transduce (comp (take 1) (mapcat pair) (mapcat pair)) + 0 xs)]
+    (t.is (= total 44))
+    (t.is (= pulls 1))))
+
+(t.deftest take-between-expansions
+  (let [pulls 0
+        xs (interval.Interval 1 9 (addr pulls))
+        total (transduce (comp (mapcat pair) (take 3) (mapcat pair)) + 0 xs)]
+    (t.is (= total 58))
+    (t.is (= pulls 2))))
+
+(t.deftest reducing-during-expansion
+  (let [pulls 0
+        xs (interval.Interval 1 9 (addr pulls))
+        total (transduce (comp (mapcat pair) (mapcat pair))
+                (fn [acc: int x: int] -> int
+                  (if (> x 10) (reduced (+ acc x)) (+ acc x)))
+                0 xs)]
+    (t.is (= total 12))
+    (t.is (= pulls 1))))
+
+(t.deftest pipeline-names-are-lexical
+  (let [pulls 0
+        xs (interval.Interval 1 4 (addr pulls))
+        kvist-source 1
+        kvist-init 2
+        kvist-state 3
+        kvist-step 4
+        kvist-acc 5
+        kvist-out 6
+        total (transduce (map (fn [x: int] -> int
+                                (+ x kvist-source kvist-state kvist-step)))
+                (fn [acc: int x: int] -> int (+ acc x kvist-acc kvist-init))
+                0 xs)
+        values (into [dynamic]int (map (fn [x: int] -> int (+ kvist-out x))) xs)]
+    (t.is (= total 51))
+    (t.is (= values[0] 7))
+    (t.is (= pulls 6))))
+
+(t.deftest immediate-stop
+  (let [pulls 0
+        xs (interval.Interval 1 4 (addr pulls))
+        total (transduce (map twice)
+                (fn [acc: int x: int] -> int (reduced (+ acc x))) 0 xs)]
+    (t.is (= total 2))
+    (t.is (= pulls 1))))
+
+(defn item-entry [x: int] -> (map.entry int int)
+  ((map.entry int int) :key x :value (* 2 x)))
+
+(t.deftest map-and-set-terminals
+  (let [pulls 0
+        xs (interval.Interval 1 8 (addr pulls))
+        m (into map[int]int (comp (map item-entry) (take 2)) xs) :defer
+        distinct-xs (into (map int (struct [])) (comp (mapcat pair) (take 3)) xs) :defer]
+    (t.is (= (count m) 2))
+    (t.is (= m[2] 4))
+    (t.is (= (count distinct-xs) 3))
+    (t.is (contains? distinct-xs 11))
+    (t.is (= pulls 4))))
+
+(t.deftest append-owned-values-from-map
+  (let [pulls 0
+        xs (interval.Interval 1 8 (addr pulls))
+        out ([dynamic]Data [])]
+    (arr.into! out (comp (map box) (map owned-key) (take 3)) xs)
+    (t.is (= pulls 3))
+    (t.is (= (count out) 3))
+    (t.is (= (count out[2]) 1))))
+
+(t.deftest explicit-owner-of-data-array
+  (let [pulls 0
+        xs (interval.Interval 1 8 (addr pulls))
+        out (into [dynamic]Data (comp (map box) (map owned-key) (take 2)) xs) :defer-with data.delete-owned-array!]
+    (t.is (= pulls 2))
+    (t.is (data.equal? out[0] '[[1]]))
+    (t.is (data.equal? out[1] '[[2]]))))

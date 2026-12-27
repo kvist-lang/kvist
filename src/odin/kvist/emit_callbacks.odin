@@ -148,6 +148,13 @@ emit_owned_loop_source :: proc(
 }
 
 emit_for_in_loop :: proc(e: ^Emitter, coll_form: CST_Form, first_name, second_name: string, body: []CST_Form) -> (Compile_Error, bool) {
+    // A registered iterator was already handled by iteration_source.
+    // Catch a push-only adapter here, before Odin tries to iterate a struct.
+    if e.core_reducible != nil {
+        if ty, known := obvious_form_type(e, coll_form); known && transform_reduction_member(e, ty) != nil {
+            return missing_iteration_source(ty, coll_form.span), false
+        }
+    }
     if !loop_collection_needs_temp_binding(e, coll_form) {
         err_owned, bad_owned := owned_result_usage_error(coll_form, false, e)
         if bad_owned {
@@ -419,6 +426,9 @@ emit_transform_for_body :: proc(e: ^Emitter, steps: []Transform_Step, initial_te
 emit_transform_for_collection_loop_body :: proc(e: ^Emitter, coll_form: CST_Form, coll_text, coll_ty, index_name, value_name: string, transform_form: CST_Form, body: []CST_Form) -> (Compile_Error, bool) {
     source_elem_ty, ok_source_elem_ty := transform_source_value_type(coll_ty)
     if !ok_source_elem_ty {
+        if transform_reduction_member(e, coll_ty) != nil {
+            return missing_iteration_source(coll_ty, coll_form.span), false
+        }
         return Compile_Error{message = fmt.tprintf("for :transform expects slice, array, or map source, got %s", coll_ty), span = coll_form.span}, false
     }
     key_name := ""
@@ -1360,6 +1370,11 @@ field_specialization_name :: proc(proc_name: string, callback_param_index: int, 
 }
 
 proc_specialization_name :: proc(spec: Captured_Proc_Specialization) -> string {
+    if spec.forwarded_decl != nil {
+        name := fmt.tprintf("%s__kvist_forward", spec.original_name)
+        for slot in spec.forwarded_params { name = fmt.tprintf("%s_%d", name, slot) }
+        return name
+    }
     if len(spec.field_callbacks) == 1 {
         field := spec.field_callbacks[0]
         return field_specialization_name(spec.original_name, field.callback_param_index, field.field_selector)
@@ -1505,13 +1520,10 @@ emit_odin_call_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Err
         when CORE_COLLECTIONS {
             if known && !type_text_is_string(ty) && !type_text_is_map(ty) && collection_shape(e, ty) == .Unknown {
                 ensure_emitter_indexes(e)
-                if group := e.core_counted; group != nil {
-                    member := operation_binding_for_type(e, group, ty)
-                    if member != nil && member.external && contains_text(group.operation.core_counted_receivers, member.receiver) {
-                        value, err, ok := emit_expr(e, form.items[2])
-                        if !ok { return "", err, false }
-                        return emit_call_text(member.name, []string{value}), {}, true
-                    }
+                if member := installed_core_member(e, e.core_counted, ty); member != nil {
+                    value, err, ok := emit_expr(e, form.items[2])
+                    if !ok { return "", err, false }
+                    return emit_call_text(member.name, []string{value}), {}, true
                 }
             }
         }
