@@ -771,3 +771,22 @@ macro_kvist_read_file_alias_is_not_macro_helper :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(output, "template.html"), true)
     testing.expect_value(t, strings.contains(output, "Compile-time"), false)
 }
+
+@(test)
+macroexpand_reduce_right_preserves_owned_values :: proc(t: ^testing.T) {
+    source := `(package main)
+(defmacro- keep-state [item state] state)
+(defmacro- take-item [item state] item)
+(defmacro smoke []
+  (vector (reduce-right keep-state (vector :home) '[:unused :again])
+          (reduce-right keep-state (str "a" "b") '[:unused :again])
+          (reduce-right take-item nil (partition 2 [:a :b :c :d]))
+          (reduce-right take-item nil (vector (vector :first) (vector :last)))))
+`
+    result, err, ok := kvist.macroexpand_eval_source_with_map(source, "(smoke)")
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    testing.expect_value(t, strings.trim_space(result.output), `[[:home] "ab" [:a :b] [:first]]`)
+}
