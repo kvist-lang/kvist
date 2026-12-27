@@ -264,6 +264,8 @@ symbols_append_resolved_source_import_records :: proc(
     anchor := source_package_anchor_file(files[:])
     if !core_exports_only { symbols_append_source_package_import_record(builder, seen, alias, import_path, anchor) }
     analyzed_decls := symbols_analyzed_package_decls(files[:])
+    destinations := symbols_package_macro_destinations(files[:])
+    defer delete(destinations)
     defer delete(analyzed_decls)
     for file in files {
         context.allocator = result_allocator
@@ -271,6 +273,7 @@ symbols_append_resolved_source_import_records :: proc(
             file.source,
             file.path,
             analyzed_decls[:],
+            &destinations,
         )
         context.allocator = context.temp_allocator
         if !ok_package_output {
@@ -332,7 +335,7 @@ symbols_append_local_package_records :: proc(builder: ^strings.Builder, seen: ^m
 }
 
 editor_root_package_files :: proc(path, source: string) -> ([]Package_File, bool) {
-	forms, err_forms, ok_forms := read_kvist_top_forms(source)
+	forms, err_forms, ok_forms := read_kvist_top_forms(source, path)
     if !ok_forms {
         _ = err_forms
         return nil, false
@@ -384,7 +387,7 @@ editor_root_package_files :: proc(path, source: string) -> ([]Package_File, bool
             continue
         }
         file_source := string(data)
-		file_forms, _, ok_file_forms := read_kvist_top_forms(file_source)
+		file_forms, _, ok_file_forms := read_kvist_top_forms(file_source, file_path)
         if !ok_file_forms {
             delete(data)
             continue
@@ -447,6 +450,8 @@ source_package_symbols_source :: proc(importer_path, import_path: string) -> (pa
     seen := make(map[string]bool)
     defer delete(seen)
     analyzed_decls := symbols_analyzed_package_decls(files[:])
+    destinations := symbols_package_macro_destinations(files[:])
+    defer delete(destinations)
     defer delete(analyzed_decls)
     for file in files {
         context.allocator = result_allocator
@@ -454,6 +459,7 @@ source_package_symbols_source :: proc(importer_path, import_path: string) -> (pa
             file.source,
             file.path,
             analyzed_decls[:],
+            &destinations,
         )
         context.allocator = context.temp_allocator
         if !ok_package_output {
@@ -791,6 +797,8 @@ editor_symbols_source :: proc(path, source: string) -> (output: string, err: Com
     defer delete(files_for_imports)
     if ok_package_files {
         analyzed_decls := symbols_analyzed_package_decls(package_files[:])
+        destinations := symbols_package_macro_destinations(package_files[:])
+        defer delete(destinations)
         defer delete(analyzed_decls)
         for file in package_files {
             context.allocator = result_allocator
@@ -798,6 +806,7 @@ editor_symbols_source :: proc(path, source: string) -> (output: string, err: Com
                 file.source,
                 file.path,
                 analyzed_decls[:],
+                &destinations,
             )
             context.allocator = context.temp_allocator
             if !ok_local {
@@ -817,7 +826,7 @@ editor_symbols_source :: proc(path, source: string) -> (output: string, err: Com
         }
         fallback_forms = forms
         context.allocator = result_allocator
-        local_output, local_err, ok_local := symbols_source(source)
+        local_output, local_err, ok_local := symbols_source(source, path)
         context.allocator = context.temp_allocator
         if !ok_local {
             return "", local_err, false
@@ -934,6 +943,8 @@ package_symbols_source :: proc(import_path, alias: string, package_kind: string 
     seen := make(map[string]bool)
     defer delete(seen)
     analyzed_decls := symbols_analyzed_package_decls(files[:])
+    destinations := symbols_package_macro_destinations(files[:])
+    defer delete(destinations)
     defer delete(analyzed_decls)
     for file in files {
         context.allocator = result_allocator
@@ -941,6 +952,7 @@ package_symbols_source :: proc(import_path, alias: string, package_kind: string 
             file.source,
             file.path,
             analyzed_decls[:],
+            &destinations,
         )
         context.allocator = context.temp_allocator
         if !ok_package_output {
