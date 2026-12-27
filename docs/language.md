@@ -2179,8 +2179,35 @@ A function can also recur directly on its parameters.
 
 `(gcd 1071 462)` returns `21`. The remainder uses the old values of
 both parameters. Both forms compile to native Odin loops with constant
-stack use across iterations. A call written with the function's name
-remains an ordinary call.
+stack use across iterations.
+
+**Calling the function by name.** You can also write the same algorithm
+with a direct self call. Kvist generates the same loop for both versions.
+
+```clojure
+(defn gcd [a: int b: int] -> int
+  (if (= b 0)
+    a
+    (gcd b (% a b))))
+```
+
+Use `recur` when constant stack use is part of the contract. If you
+change the last branch to `(+ 1 (recur b (% a b)))`, Kvist rejects it.
+With `(+ 1 (gcd b (% a b)))` the addition runs after the call returns,
+so the program uses ordinary recursion and may grow the stack.
+
+Kvist recognizes direct positional calls to the enclosing named function
+after macro expansion. This includes `(return (gcd b (% a b)))` and the
+last expression of a branch. All arguments must be supplied. The
+compiler can carry plain values and proven borrows such as `xs[1:]`
+from a slice parameter. A fresh call starts with zeroed named results.
+Explicit `recur` keeps their current values.
+
+Calls through aliases, calls to another function, and calls inside a
+nested function or loop keep their usual meaning. Kvist also keeps a
+call when a pending `defer` must run after it returns, or when the
+compiler cannot prove that the new arguments outlive the current
+scope. See [ownership across iterations](ownership.md#ownership-across-iterations).
 
 **Tail position.** Supply one value of the corresponding type per
 binding or parameter. The target is always the nearest `loop`, `defn`

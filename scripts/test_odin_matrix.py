@@ -26,6 +26,9 @@ FOCUSED = (
     "local_slice_fields_follow_struct_copies_and_replacements",
     "set_vector_uses_the_destination_array_type",
     "recur_rejects_invalid_targets_arguments_and_ownership", "recur_emits_a_native_loop_and_maps_updates_to_source",
+    "direct_tail_calls_share_recur_lowering_and_keep_source_spans",
+    "direct_tail_calls_select_only_the_returning_paths", "ordinary_calls_keep_their_frame_and_call_contract",
+    "direct_tail_calls_respect_nested_targets_and_user_named_recur",
     "try_validates_status_and_payload_before_odin", "try_rejects_ambiguous_partial_ownership",
 )
 EXAMPLES = {
@@ -259,6 +262,8 @@ def verify(source, lane, compiler, options):
         {"op": "eval", "source": "(loop [i 0 n 0] (if (= i 10) n (recur (+ i 1) (+ n i))))"},
         {"op": "eval", "source": "(defn gcd [a: int b: int] -> int (if (= b 0) a (recur b (% a b))))"},
         {"op": "eval", "source": "(gcd 1071 462)"},
+        {"op": "eval", "source": "(defn down [n: int] -> int (if (= n 0) 42 (down (- n 1))))"},
+        {"op": "eval", "source": "(down 1000000)"},
         {"op": "close"},
     ]
     data = "".join(json.dumps(dict(r, id=str(i))) + "\n" for i, r in enumerate(requests))
@@ -266,9 +271,9 @@ def verify(source, lane, compiler, options):
                    "--protocol", "jsonl", stdin=data)
     events = [json.loads(line) for line in response.splitlines()]
     outputs = [e.get("text") for e in events if e.get("kind") == "output"]
-    if outputs != ["11\n", "110\n", "false\n", "true\n", "45\n", "21\n"] or any(e.get("success") is False for e in events):
+    if outputs != ["11\n", "110\n", "false\n", "true\n", "45\n", "21\n", "42\n"] or any(e.get("success") is False for e in events):
         raise ValueError(f"native REPL redefinition failed\n{response}")
-    print("  REPL redefinition, try, loop and recur verified", flush=True)
+    print("  REPL redefinition, try, loop, recur and direct tail calls verified", flush=True)
     check_native_generations(run, lane)
     check_test_context(run, lane, options.experimental)
     check_cache(run, source.parent)

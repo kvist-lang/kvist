@@ -13,6 +13,8 @@ Flow_Lowering :: struct {
     names: map[string]bool,
     counter: int,
     status_target: string,
+    function_target: ^Recur_Target,
+    lexical_names: [dynamic]string,
     error: Compile_Error,
 }
 
@@ -35,6 +37,7 @@ flow_head :: proc(form: CST_Form, masked: Flow_Features) -> string {
 
 // The enclosing target cannot see recurrence inside a nested loop or fn.
 flow_features :: proc(form: CST_Form, masked: Flow_Features, current := false) -> (result: Flow_Features) {
+    if form.tail_self { result += {.Recur} }
     if len(form.items) == 0 { return }
     switch flow_head(form, masked) {
     case "quote", "quasiquote": return
@@ -218,6 +221,16 @@ flow_lower_let :: proc(s: ^Flow_Lowering, form: CST_Form, sink: ^Flow_Sink = nil
         start = end
     }
     if len(group) > 0 { append(&steps, Flow_Step{bindings = make_vector_form(group[:], form.span), span = form.span}) }
+    // A foreign call may have unknown result types. Its destructured
+    // names still shadow parameters and loop slots in the body.
+    mark := len(s.lexical_names)
+    defer resize(&s.lexical_names, mark)
+    if target != nil || s.function_target != nil {
+        names: [dynamic]string
+        defer delete(names)
+        for b in bindings { binding_declared_names_append(b, &names) }
+        append(&s.lexical_names, ..names[:])
+    }
     body := flow_body(s, form.items[2:], sink, target)
     return flow_wrap(steps[:], body[:], form.span)
 }
@@ -327,8 +340,14 @@ lower_flow_declarations :: proc(decls: []IR_Decl) -> (Compile_Error, bool) {
     features: Emitter_Features
     cache: Emitter_Import_Cache
     e := Emitter{decls = decls, features = &features, import_cache = &cache}
-    initialized := false
-    defer if initialized { emitter_import_cache_delete(&cache) }
+    // Tail-call resolution can build the declaration indexes before a
+    // procedure containing explicit flow forms is encountered.
+    for decl in decls {
+        if decl.kind == .Struct { append(&e.structs, decl.struct_decl) }
+        if decl.kind == .Union { append(&e.unions, decl.union_decl) }
+    }
+    emitter_import_cache_init(&cache)
+    defer emitter_import_cache_delete(&cache)
     for &decl in decls {
         if decl.kind == .Const || decl.kind == .Var {
             value := decl.const_decl.value if decl.kind == .Const else decl.var_decl.value
@@ -341,17 +360,11 @@ lower_flow_declarations :: proc(decls: []IR_Decl) -> (Compile_Error, bool) {
         }
         if decl.kind != .Proc { continue }
         p := &decl.proc_decl
-        found := false
-        for f in p.body { if flow_features(f, masked) != {} { found = true; break } }
-        if !found { continue }
-        if !initialized {
-            emitter_import_cache_init(&cache)
-            for other in decls {
-                if other.kind == .Struct { append(&e.structs, other.struct_decl) }
-                if other.kind == .Union { append(&e.unions, other.union_decl) }
-            }
-            initialized = true
+        found := mark_tail_calls(&e, p, masked)
+        if !found {
+            for f in p.body { if flow_features(f, masked) != {} { found = true; break } }
         }
+        if !found { continue }
         result, issue := flow_procedure(&e, p.params[:], p.returns, p.body[:], masked)
         if issue.message != "" {
             issue.source_path, issue.source_file = decl.source_path, decl.source_file

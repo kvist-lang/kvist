@@ -458,7 +458,11 @@ retain their behavior.
 in tail position relative to that target. Check argument count and types
 statically. Evaluate all arguments before replacing any target bindings.
 In `gcd`, the remainder therefore uses the previous values of both parameters.
-Lower both forms to native loops with constant stack use across iterations.
+Both forms lower to native loops with constant stack use across iterations.
+A direct call to `gcd` in the same position now produces the same loop.
+Keep `recur` as the explicit, compiler-checked guarantee. Preserve ordinary
+calls when cleanup or the lifetime of a local value requires the caller's
+frame.
 
 Track ownership across each iteration. Preserve resources carried forward
 and clean up those left behind exactly once. Test swapping two owned values,

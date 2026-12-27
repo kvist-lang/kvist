@@ -6,11 +6,18 @@
       total
       (recur (+ i 1) (+ total xs[i])))))
 
+;; The named call and explicit recur compile to the same loop.
 (defn gcd [a: int b: int] -> int
+  (if (= b 0)
+    a
+    (gcd b (% a b))))
+
+(defn gcd-explicit [a: int b: int] -> int
   (if (= b 0)
     a
     (recur b (% a b))))
 
 (defn main []
   (println (sum [2 3 5 7]))
+  (assert (= (gcd 1071 462) (gcd-explicit 1071 462)))
   (println (gcd 1071 462)))

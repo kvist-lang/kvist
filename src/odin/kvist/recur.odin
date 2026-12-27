@@ -55,10 +55,10 @@ recur_function :: proc(s: ^Flow_Lowering, params: []Param, body: []CST_Form) -> 
     }
     form := flow_form("loop", span, pairs)
     append(&form.items, ..body)
-    return recur_loop(s, form, .Return)
+    return recur_loop(s, form, .Return, function = true)
 }
 
-recur_loop :: proc(s: ^Flow_Lowering, form: CST_Form, exit: Recur_Exit, sink: ^Flow_Sink = nil) -> CST_Form {
+recur_loop :: proc(s: ^Flow_Lowering, form: CST_Form, exit: Recur_Exit, sink: ^Flow_Sink = nil, function := false) -> CST_Form {
     span := form.span
     if len(form.items) < 3 || form.items[1].kind != .Vector {
         return flow_error(s, span, "loop expects a binding vector and a body, use while for a condition loop")
@@ -69,6 +69,8 @@ recur_loop :: proc(s: ^Flow_Lowering, form: CST_Form, exit: Recur_Exit, sink: ^F
     bindings, issue, parsed := parse_let_bindings(form.items[1], &ends)
     if !parsed { s.error = issue; return {} }
     target := Recur_Target{exit = exit, sink = sink}
+    if function { s.function_target = &target }
+    defer if function { s.function_target = nil }
     initial := make_vector_form(form.items[1].items[:], form.items[1].span)
     for b, i in bindings {
         if b.name == "" || b.name == "_" || b.is_destructure || b.is_result_binding ||
@@ -98,7 +100,7 @@ recur_loop :: proc(s: ^Flow_Lowering, form: CST_Form, exit: Recur_Exit, sink: ^F
             }
         }
         bind_local_type(s.e, b.name, ty, mutable = true)
-        slot.scope = len(s.e.local_types)
+        slot.scope = len(s.lexical_names)
         slot.location = make_symbol_form(b.name, b.target_span)
         append(&target.slots, slot)
     }
@@ -133,6 +135,7 @@ recur_tail :: proc(s: ^Flow_Lowering, target: ^Recur_Target, form: CST_Form) -> 
     if s.error.message != "" { return {} }
     head := flow_head(form, s.masked)
     span := form.span
+    if form.tail_self { return recur_jump(s, target, form) }
     switch head {
     case "recur": return recur_jump(s, target, form)
     case "loop":
@@ -211,8 +214,7 @@ recur_allocation :: proc(s: ^Flow_Lowering, form: CST_Form, ty: string) -> bool 
 }
 
 recur_shadowed :: proc(s: ^Flow_Lowering, slot: Recur_Slot) -> bool {
-    for local in s.e.local_types[slot.scope:] { if local.name == slot.name { return true } }
-    return false
+    return binding_names_contain(s.lexical_names[slot.scope:], slot.name)
 }
 
 recur_source :: proc(s: ^Flow_Lowering, target: ^Recur_Target, value: CST_Form) -> int {
@@ -234,7 +236,6 @@ recur_jump :: proc(s: ^Flow_Lowering, target: ^Recur_Target, form: CST_Form) -> 
     if len(form.items)-1 != count {
         return flow_error(s, span, fmt.aprintf("recur expects %d %s, got %d", count, "argument" if count == 1 else "arguments", len(form.items)-1))
     }
-    if count == 0 { return flow_form("continue", span) }
     for &slot in target.slots {
         if slot.indirect || (!slot.owned && !recur_shadowed(s, slot)) { continue }
         ptr := recur_fresh(s, slot.location.span)
@@ -275,7 +276,9 @@ recur_jump :: proc(s: ^Flow_Lowering, target: ^Recur_Target, form: CST_Form) -> 
             }
         }
         temp := recur_fresh(s, arg.span)
-        if type_text_is_plain_value_scalar(slot.ty) || slot.ty == "Data" {
+        // Preserve the call-site context for enum selectors, fixed array
+        // literals and numerics before any destination changes.
+        if type_text_is_plain_value(s.e, slot.ty) || slot.ty == "Data" {
             append(&staged.items, make_symbol_form(fmt.aprintf("%s:", temp.text), arg.span), make_symbol_form(slot.ty, arg.span))
         } else {
             append(&staged.items, temp)
@@ -283,8 +286,17 @@ recur_jump :: proc(s: ^Flow_Lowering, target: ^Recur_Target, form: CST_Form) -> 
         append(&staged.items, value)
         append(&stores, flow_form("set!", arg.span, slot.location, temp))
     }
-    if len(staged.items) == 0 { return flow_form("continue", span) }
-    block := flow_form("let", span, staged)
+    // A fresh invocation starts with zeroed result slots. Explicit recur
+    // intentionally preserves partial progress, including across try.
+    if form.tail_self {
+        for result in s.returns.named {
+            name := make_symbol_form(result.name, span)
+            append(&stores, flow_form("set!", span, name, flow_form("zero-of", span, name)))
+        }
+    }
+    if len(stores) == 0 { return flow_form("continue", span) }
+    block := flow_form("do", span)
+    if len(staged.items) > 0 { block = flow_form("let", span, staged) }
     for slot, i in target.slots {
         if slot.owned && !moved[i] {
             append(&block.items, flow_form("delete", span, slot.location))

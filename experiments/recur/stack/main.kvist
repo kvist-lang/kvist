@@ -5,6 +5,11 @@
     total
     (recur (- i 1) (+ total i))))
 
+(defn sum-named [i: int total: int] -> int
+  (if (= i 0)
+    total
+    (sum-named (- i 1) (+ total i))))
+
 (defn sum-up [n: int] -> int
   (loop [i 0 total 0]
     (if (= i n)
@@ -14,7 +19,9 @@
 (defn main []
   (let [n 1000000
         a (sum-down n 0)
-        b (sum-up n)]
+        b (sum-up n)
+        c (sum-named n 0)]
     (assert (= a 500000500000))
     (assert (= a b))
-    (println a b)))
+    (assert (= a c))
+    (println a b c)))

@@ -8,15 +8,21 @@ On 27 December 2026 the standard compiler gained
 [`loop` and direct `recur`](language.md#loop-and-recur). The
 [lowering pass](../src/odin/kvist/recur.odin) stages arguments before
 updating any destination. It shares evaluation order and source exits
-with `try`. Each target emits a native loop. An ordinary recursive call
-keeps its usual calling convention.
+with `try`. The [direct tail call pass](../src/odin/kvist/tail_calls.odin)
+recognizes calls to the enclosing function after macro expansion. The
+[compiler tests](../tests/compiler_tail_calls_test.odin) compare generated
+Odin for the two spellings of Euclid's algorithm and check that calls with
+pending work keep their frames.
 
-The [three tracked suites](../experiments/recur/README.md) cover 23 tests.
+The [three tracked suites](../experiments/recur/README.md) cover 32 tests.
 A separate unoptimized run on macOS arm64 with a 512 KiB stack limit
-computed the sum from 1 through 1,000,000 in both directions. Both
-returned `500000500000`. A comparison with the previous compiler found
-identical Odin and diagnostics for all 99 existing example programs.
-The additional example prints `17` and `21`. Its generated Odin compiled
+computed the sum from 1 through 1,000,000 using a direct self call,
+explicit `recur` and `loop`. All three returned `500000500000`. The native
+REPL also completed a million direct self calls. Before updating the
+[loop example](../examples/language/loop.kvist), a comparison with the
+previous compiler found identical Odin and diagnostics for all 100
+example programs. The updated example compares the two versions of
+`gcd` and still prints `17` and `21`. Its generated Odin compiled
 to objects with matching headers for all seven targets in the Odin matrix.
 Only the native executable was run.
 
