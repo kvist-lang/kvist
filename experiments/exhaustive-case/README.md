@@ -70,3 +70,23 @@ time, adds two missing variants, then restores the working program. In
 a live REPL, adding a variant alone reports an error at the existing
 function and leaves the previous definition callable. Submitting both
 the enum and its updated function together succeeds.
+
+## Checking Vev's sort order
+
+The [application verifier](../static-extensions/applications/verify_enum.py)
+copies Vev revision `2dce405c` from a local checkout into a temporary
+directory. It runs the existing `value-kind-rank` on all 13 kinds in
+Vev's sort order, then removes only the trailing `99` from the copy
+and requires the same ranks 0 through 12. That order differs from the
+enum's declaration order.
+
+Adding `Decimal` to the copied enum must report the missing `.Decimal`
+at the original `case` in `src/vev/core.kvist`, line 1168. Removing
+the new variant must restore all 13 ranks. The verifier runs offline
+with a private cache and leaves the checkout unchanged.
+
+```sh
+python3 -B experiments/static-extensions/applications/verify_enum.py --repos ..
+```
+
+Use `--compiler /path/to/kvist` for an existing experimental build.
