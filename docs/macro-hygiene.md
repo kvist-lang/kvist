@@ -74,17 +74,57 @@ or splice resumes the enclosing evaluator, including in type positions.
 In the library's `install` macro, `~helper` belongs to the generated macro
 and `~~adjustment` reaches the original macro.
 
+## Interpolated bindings
+
+The flag also covers a name supplied by unquote, a spliced sequence of
+binding pairs and a complete vector supplied as one argument. For example,
+the following macro lives in the same library as the private `helper`.
+
+```clojure
+(defmacro bind-helper [target n]
+  `(let [~target (helper ~n)] (+ helper 1)))
+
+(lib.bind-helper helper 1)  ; 12
+```
+
+The initializer calls the library procedure and produces 11. The addition
+reads the local `helper`. Later initializers in the same vector can use
+the binding too. The same rule applies to generated `for` bindings,
+function parameters and macro parameters. A reference supplied by
+another template retains its own package identity. For instance, the
+[facade](../experiments/macro-hygiene/facade/facade.kvist) passes its own
+`(helper 2)` into a template that binds `helper` to 11. The result is
+1013 because the facade's procedure adds 1000.
+
+The template may also refer to a field such as `lib.amount` when the
+caller supplies `lib` as the local name. Kvist checks the assembled
+binding before reporting an unavailable package member. If the caller
+supplies another name, the package's normal export restrictions still
+apply. The import cache keeps this pending check with the template.
+
+The [generator](../experiments/macro-hygiene/derivation/generator/generator.kvist)
+uses the name of the first field of `Row` as a binding target. For the
+field `amount`, its initializer calls the generator's private `amount`
+procedure and the next binding uses the result. Run it with derivation
+and hygiene enabled.
+
+```sh
+odin build src/cli/kvist -define:KVIST_EXPERIMENTAL_HYGIENE=true \
+  -define:KVIST_EXPERIMENTAL_DERIVATION=true -out:/tmp/kvist-derive-hygiene
+/tmp/kvist-derive-hygiene test experiments/macro-hygiene/derivation/main.kvist --track-memory --ownership-audit
+```
+
 ## Limits and compatibility
 
 The default compiler preserves the spelling of `value#` and its existing
 package lookup rules. With the flag enabled, only marked locals receive
 automatic names. A macro can still capture a caller's binding by
-introducing an ordinary name. The compiler can resolve lexical shadowing
-in static binding forms. It cannot predict the names in a binding vector
-assembled by a splice. A dynamically assembled reference in a
-later expansion can also bypass the collision check, which sees the
-current assembled template. This experiment makes no general change to
-lexical binding identities.
+introducing an ordinary name. The compiler checks a binding form whose
+head is visible in the template. A binding form built entirely with
+`list` or introduced by a later macro expansion has its own expansion
+context. A dynamically assembled reference in a later expansion can
+still bypass the collision check. This experiment makes no general
+change to lexical binding identities.
 
 The [compiler tests](../tests/compiler_macro_hygiene_test.odin) check both
 modes, nested templates, explicit names, caller collisions and repeatable

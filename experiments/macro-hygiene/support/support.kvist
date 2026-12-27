@@ -74,3 +74,13 @@
 
 (defmacro call-through [target n body]
   `(let [~target (helper ~n)] (+ helper ~body)))
+
+(defmacro callback [params]
+  `(fn ~params -> int (+ helper 5)))
+
+(defmacro destructure [target values]
+  `(let [[~target] ~values] helper))
+
+(defmacro with-params [name & args]
+  `(defmacro ~name [~@args]
+     `(helper ~helper)))
