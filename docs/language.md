@@ -2097,6 +2097,12 @@ Use `case` when one subject is being classified. Arms are flat pattern and
 expression pairs followed by a naked default expression. Use `(do ...)` when an
 arm needs multiple forms.
 
+In a standard build, omitting the final expression is a compile error.
+`:else` in test position is an ordinary keyword. The opt-in
+[exhaustive enum experiment](../experiments/exhaustive-case/README.md)
+allows a default-free case when all variants of a known Kvist enum have
+exactly one arm.
+
 Value cases expand to equality tests. Union and type payload cases lower to
 Odin type switches:
 

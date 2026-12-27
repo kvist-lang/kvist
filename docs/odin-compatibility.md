@@ -62,7 +62,7 @@ This exercises code generation without a target linker or SDK. Linking,
 execution and platform-specific library discovery need separate checks.
 
 Repeat the command with `--experimental` to enable derivation, build-call,
-static extensions and macro hygiene together. The target checks now also
+static extensions, macro hygiene and exhaustive enum cases together. The target checks now also
 build the record and enum example and the generated integer functions. For native tests use the
 same option with the normal matrix command.
 
@@ -71,10 +71,11 @@ python3 scripts/test_odin_matrix.py --experimental --release --nrepl \
   /path/to/odin
 ```
 
-The four defines apply to the CLI, its tests and the compiler tests.
-The native run checks both derived programs and adds four tracked
-Kvist suites for collection extensions, record conversion, build-time
-dependencies and macro hygiene. The default configuration keeps all
+The five defines apply to the CLI, its tests and the compiler tests.
+The native run checks both derived programs and adds eight tracked
+Kvist suites for collection extensions, protocol overloads, record
+conversion, build-time dependencies, string operations, macro hygiene,
+interpolated bindings and exhaustive cases. The default configuration keeps all
 experiments off.
 
 ## Results on 27 December 2026

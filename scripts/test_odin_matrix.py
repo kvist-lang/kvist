@@ -30,11 +30,12 @@ EXAMPLES = {
 }
 EXPERIMENTAL_FLAGS = tuple(
     f"-define:KVIST_EXPERIMENTAL_{name}=true"
-    for name in ("DERIVATION", "BUILD_CALL", "EXTENSIONS", "HYGIENE")
+    for name in ("DERIVATION", "BUILD_CALL", "EXTENSIONS", "HYGIENE", "EXHAUSTIVE_CASE")
 )
 EXPERIMENTAL_SUITES = (
     "static-extensions/stdlib", "derivation/records/tests",
-    "buildtime/dependencies/tests", "macro-hygiene",
+    "buildtime/dependencies/tests", "buildtime/strings", "macro-hygiene",
+    "macro-hygiene/derivation", "static-extensions/constraints", "exhaustive-case",
 )
 # Check the output format, object type and CPU, even when the host can
 # silently emit a usable object with the wrong target.
@@ -234,7 +235,7 @@ def main():
     parser.add_argument("--release", action="store_true", help="build the CLI with -o:speed")
     parser.add_argument("--nrepl", action="store_true", help="also exercise the nREPL adapter")
     parser.add_argument("--experimental", action="store_true",
-                        help="enable derivation, build-call, static extensions and macro hygiene")
+                        help="enable derivation, build-call, extensions, hygiene and exhaustive enum cases")
     parser.add_argument("--target", choices=OBJECT_HEADERS, action="append",
                         help="also check CLI and generated objects for this target (repeatable)")
     parser.add_argument("--cross-only", action="store_true",

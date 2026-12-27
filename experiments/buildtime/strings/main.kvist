@@ -1,0 +1,58 @@
+(package tests)
+(import t "kvist:test")
+(import s "kvist:str")
+
+(defstruct Event [id: int])
+
+(defn topic "Normalize a decorated event name." [key: string] -> string
+  (if (and (s.starts-with? key "api-") (s.ends-with? key "!"))
+    (s.trim-suffix (s.trim-prefix key "api-") "!")
+    key))
+
+(defn span-width [key: string, part: string] -> int
+  (if (s.contains? key part)
+    (+ (- (s.last-index-of key part) (s.index-of key part)) (s.count part))
+    -1))
+
+(defn initial-byte [key: string] -> string
+  (if (empty? key) key (slice key 0 1)))
+
+(defmacro label [T f key]
+  (let [v (build-call topic key)]
+    `(defn ~f [] -> string ~v)))
+
+(defmacro width [T f key part]
+  (let [n (build-call span-width (build-call topic key) part)]
+    `(defn ~f [] -> int ~n)))
+
+(defmacro initial [T f key]
+  (let [v (build-call initial-byte key)]
+    `(defn ~f [] -> string ~v)))
+
+(derive label Event place "api-Ås!")
+(derive label Event plain "api-Ås")
+(derive label Event escaped "api-\x00a\n!")
+(derive label Event blank "api-!")
+(derive width Event accented "api-øfåfø!" "f")
+(derive width Event absent "api-øfåfø!" "x")
+(derive width Event empty-needle "api-øfåfø!" "")
+(derive initial Event first-byte "Ås")
+(derive initial Event no-byte "")
+
+(t.deftest decorated-labels
+  (t.is (= (place) "Ås"))
+  (t.is (= (place) (topic "api-Ås!")))
+  (t.is (= (plain) "api-Ås"))
+  (t.is (= (escaped) (topic "api-\x00a\n!")))
+  (t.is (= (blank) "")))
+
+(t.deftest byte-offsets
+  (t.is (= (accented) 4))
+  (t.is (= (accented) (span-width "øfåfø" "f")))
+  (t.is (= (absent) -1))
+  (t.is (= (empty-needle) (count "øfåfø"))))
+
+(t.deftest guarded-slices
+  (t.is (= (no-byte) ""))
+  (t.is (= (first-byte) (initial-byte "Ås")))
+  (t.is (= (count (first-byte)) 1)))
