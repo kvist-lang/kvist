@@ -73,6 +73,7 @@ CST_Form :: struct {
 
 CST_Top_Form :: struct {
     build_needs_wide_int: bool,
+    deferred_generator: bool,
     form:        CST_Form,
     doc_lines:   [dynamic]string,
     source:      string,

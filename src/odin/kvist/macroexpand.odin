@@ -820,6 +820,14 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
     reserve(&expanded, len(forms))
     expanded_forms: [dynamic]CST_Form
     defer delete(expanded_forms)
+    // A REPL context caches the entry package's requests. Expand them
+    // against the current session on each submission. Imported packages
+    // remain ordinary, fully expanded snapshots shared with batch builds.
+    deferred: map[string]int
+    if EXPERIMENTAL_TYPED_MACROS && retain_derivations {
+        deferred = typed_macro_destinations(forms)
+    }
+    defer delete(deferred)
     prefix_start, macro_count := 0, len(macros)
     for top_idx in 0..=len(forms) {
         recording: ^Import_Scope
@@ -864,6 +872,12 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
         if top_idx == len(forms) { break }
         top := forms[top_idx]
         if is_defmacro_form(top.form) {
+            continue
+        }
+        if len(deferred) > 0 && (prefix == nil || top_idx >= prefix.start + len(prefix.loaded.decls)) &&
+           decl_head_name(top.form) in deferred {
+            top.deferred_generator = true
+            append(&expanded, top)
             continue
         }
         clear(&expanded_forms)

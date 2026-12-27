@@ -26,3 +26,17 @@
     (t.is (data.equal? actual expected))
     (t.is (= "Write" (m.label (m.Mode 1))))
     (t.is (= "Read" (m.read-label)))))
+
+(defvar reads: int 0)
+
+(defn read-number [] -> int
+  (set! reads (+ 1 reads))
+  21)
+
+(defmacro twice [x: Form]
+  (let [value (gensym "value")]
+    `(let [~value ~x] (+ ~value ~value))))
+
+(t.deftest syntax-keeps-the-runtime-call
+  (t.is (= 42 (twice (read-number))))
+  (t.is (= 1 reads)))

@@ -225,7 +225,7 @@ load_path_expanded_forms :: proc(
     if declarations_only {
         declaration_forms: [dynamic]CST_Top_Form
         for form in expanded_forms {
-            if eval_head_is_decl(eval_form_head(form.form)) {
+            if form.deferred_generator || eval_head_is_decl(eval_form_head(form.form)) {
                 append(&declaration_forms, form)
             }
         }
@@ -1180,6 +1180,7 @@ compile_eval_path_with_map :: proc(
     if !context_cache_hit {
         if repl_generation {
             for &top in expanded_forms {
+                if top.deferred_generator { continue }
                 rewrite_repl_stream_output_form(&top.form)
             }
         }
@@ -1241,7 +1242,10 @@ compile_eval_path_with_map :: proc(
             switch decl_head_name(form) {
             case "defn", "defn-", "defstruct", "defstruct-", "defenum", "defenum-":
                 rewritten, issue, valid := rewrite_form_symbols(form, nil, aliases, "")
-                if !valid { return result, clone_compile_error(issue, result_allocator), false }
+                if !valid {
+                    context.allocator = old_allocator
+                    return result, clone_compile_error(issue, result_allocator), false
+                }
                 append(&stage_forms, declaration_source({form = rewritten}, true, retained, repl_session_source, eval_source))
             }
         }
@@ -1249,6 +1253,22 @@ compile_eval_path_with_map :: proc(
     begin_compile_time_scope(&stage, stage_forms[:])
     defer end_compile_time_scope(&stage)
     previous_macro_anchor := macro_eval_set_anchor(path)
+    when EXPERIMENTAL_TYPED_MACROS {
+        for &top in expanded_forms {
+            if !top.deferred_generator { continue }
+            proc_form, issue, valid := expand_interactive_form(top.form, macros[:], aliases)
+            if !valid {
+                macro_eval_restore_anchor(previous_macro_anchor)
+                context.allocator = old_allocator
+                issue.source_path, issue.source_file = top.source_path, top.source_file
+                return result, clone_compile_error(issue, result_allocator), false
+            }
+            // Replace only this submission's header. The nested tree
+            // belongs to the shared context cache.
+            top.form, top.deferred_generator = proc_form, false
+            rewrite_repl_stream_output_form(&top.form)
+        }
+    }
     expanded_eval_form, err_eval_expand, ok_eval_expand := expand_interactive_form(eval_form, macros[:], aliases)
     macro_eval_restore_anchor(previous_macro_anchor)
     if !ok_eval_expand {
