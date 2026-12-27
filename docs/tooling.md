@@ -44,7 +44,10 @@ reference index has limits around generated bindings, and a successful
 ownership audit does not establish that arbitrary native code is safe.
 
 The [change fixtures](../benchmarks/agent_changes/README.md) exercise the
-invoice task, a borrowed return and an imported encoder. In the
+invoice task, a borrowed return, cleanup on failure and an imported
+encoder. The [session runner](../benchmarks/agent_changes/README.md#measuring-complete-sessions)
+can replay saved candidates and count the cost of failed attempts.
+In the
 [typed macro experiment](macros.md#typed-macro-parameters-and-comptime),
 `lookup` and `xref` identify the destination argument of a supported
 generator. `references` from that argument finds callers across package

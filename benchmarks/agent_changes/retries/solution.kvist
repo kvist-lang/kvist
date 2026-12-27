@@ -1,0 +1,8 @@
+(defn retry-delays [seconds: []int] -> [delays: [dynamic]int valid?: bool]
+  (let [out (make [dynamic]int)]
+    (for [n seconds]
+      (when (or (< n 0) (> n 3600))
+        (delete out)
+        (return nil false))
+      (append &out (* n 1000)))
+    (return out true)))

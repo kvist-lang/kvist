@@ -41,11 +41,13 @@ same workflow from the command line.
    readers. The compiler has no record-specific rule.
 
 **Next decision.** Keep typed macros opt-in and prefer them for new
-experiments. Retain `derive` and `build-call` as comparison paths until
-tests cover remaining differences in expansion order, generated input
-types and target-width arithmetic. Reduce the [snapshot overhead](implementation-results-2026-12-25.md#editing-a-generated-library)
-and measure interactive latency before broadening the default. Keep the direct
-destination rule. Conditional and computed names need a separate design.
+experiments. Direct generators now accept types created in the same file
+in either order. The [edit and session measurement](../experiments/typed-macros/README.md#measuring-an-edit-and-an-interactive-session)
+tracks the cost of the declaration snapshot. Keep `derive` and
+`build-call` as controls while testing a package-level target-width
+requirement. It must survive imported constants, cache hits and REPL
+edits, including the edit that removes the requirement. Keep conditional
+destinations and computed names outside discovery.
 
 ## Measuring agent-assisted changes
 
@@ -57,7 +59,8 @@ acceptance tests and allowed tools fixed for each controlled run.
 | --- | --- |
 | Add a minimum amount to the [invoice total](../examples/collections/paid-total.kvist) | Empty input, unpaid rows, boundary equality and one traversal without intermediate collections |
 | Add a field to a record used by an imported encoder | Correct keys, discoverable callers, source locations, REPL replacement and clean versus warm results |
-| Repair a function that returns a view into temporary storage | The returned value survives cleanup, the owner is clear, and failure paths release resources |
+| Repair a function that returns a view into temporary storage | The returned value survives cleanup and the owner is clear |
+| Convert retry delays in one batch | Both bounds, duplicates, order, empty input and release of a partial result on a later invalid value |
 
 Record the model, tokenizer, toolchain, target, build flags, cache state
 and context supplied. Run more than one attempt. Keep failed attempts
@@ -85,7 +88,13 @@ Use the first runs to find avoidable context and weak diagnostics. Keep
 correctness, human review and native costs visible even when a change
 saves tokens. Four small invoice submissions exposed a misleading
 transform diagnostic. This is enough to justify the diagnostic fix.
-It gives us no basis for a relative cost or safety claim.
+The [retry pilot](../benchmarks/agent_changes/README.md#retry-pilot-on-27-december-2026)
+had four successful first edits. One used an early `nil` that previously
+caused four conservative warnings.
+The [session runner](../benchmarks/agent_changes/README.md#measuring-complete-sessions)
+now accepts per-attempt counters and replayable submissions. Synthetic
+accounting tests establish no relative cost or safety claim. A controlled
+run still needs actual usage records and independent human review.
 
 ## Milestones and dependencies
 
@@ -243,9 +252,11 @@ now participates in borrow analysis even when it has no destructor.
 Definite escapes through a slice or an alias produce a default warning.
 Conditional paths are available under `--ownership-audit`. The
 [repair fixture](../benchmarks/agent_changes/borrow/solution.kvist)
-makes the copy and the caller's cleanup explicit. Next, track views
-stored in aggregates beyond direct return expressions and evaluate
-which proven escapes should become errors.
+makes the copy and the caller's cleanup explicit. The analysis now
+follows direct slice fields through named records, copies, swaps and
+replacements. Check nested records and store-through-pointer cases
+separately. Classify false positives in application builds before
+deciding which proven escapes should become errors.
 
 Feed resolved calls into the existing [ownership lowering](../src/odin/kvist/ownership_ir_lowering.odin)
 and [flow analysis](../src/odin/kvist/ownership_ir.odin). Keep the independent
@@ -287,10 +298,11 @@ and caller-side type resolution. A direct substitution in a public
 navigation and REPL replacement, including imports made at the prompt.
 A symbol inspection alone creates no declaration.
 
-**Next.** Test dependencies on types created by earlier expansions.
-Preserve explicit derivation as an independent comparison. Track the
-remaining ambiguity between referred and local names separately from
-generator discovery.
+A missing `Type` argument on a direct function generator can now
+resolve against a type produced by ordinary expansion in the same file.
+The import test repeats this with a cached package and a changed client.
+Keep cross-file visibility tied to discoverable declarations. Test
+ambiguity between referred and local names separately from discovery.
 
 **27 December 2026.** The [derivation experiment](../experiments/derivation/README.md)
 passes the encoder, enum, cache and REPL checks below. The
@@ -522,12 +534,14 @@ It preserves untyped parameters and adds `Form`, `Symbol`, `Type`,
 the same checked scalar evaluator. Tests cover lookup precedence,
 runtime input, call counts, skipped branches, effect rejection,
 lexical shadowing, package visibility and dependency edits. The field
-and application fixtures now run with the typed flag alone.
+and application fixtures, string operations, integer guards and transitive
+dependencies run with the typed flag alone. The tests distinguish core
+macros from replacements even through imported aliases.
 
-**Next.** Compare raw scalar planning with ordinary expansion on more
-core operations, especially user overrides. Decide how a known target
-can admit wider integer results. Keep the earlier paths for differential
-testing while the expansion and integer-width differences remain.
+**Next.** Compare width requirements at the package boundary on the
+same 32-bit and 64-bit targets. The current typed evaluator rejects a
+wide intermediate even when the final result is a boolean. Keep the
+portable check until the target requirement covers every output path.
 
 **27 December 2026.** The [integer trial](../experiments/buildtime/README.md)
 now compares the same ordinary function in a separate analyzer, a native

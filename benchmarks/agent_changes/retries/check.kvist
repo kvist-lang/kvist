@@ -1,0 +1,18 @@
+(t.deftest validate-batch
+  (let [[xs ok] (retry-delays [2 0 3600 2]) :defer
+        [empty valid] (retry-delays ([]int [])) :defer]
+    (t.is ok)
+    (t.is (and (= (count xs) 4)
+               (= xs[0] 2000)
+               (= xs[1] 0)
+               (= xs[2] 3600000)
+               (= xs[3] 2000)))
+    (t.is valid)
+    (t.is (= (count empty) 0)))
+  (for [invalid ([]int [-1 3601])]
+    (let [[first bad] (retry-delays [invalid 2]) :defer
+          [late partial] (retry-delays [3 4 invalid 5]) :defer]
+      (t.is (not bad))
+      (t.is (= (count first) 0))
+      (t.is (not partial))
+      (t.is (= (count late) 0)))))
