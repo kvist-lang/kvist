@@ -27,7 +27,7 @@ def check_repl(work, library, run, typed):
                        request(typed, "encoder", "Row", "encode") + "\n" +
                        request(typed, "public-encoder", "Row", "public-view") + "\n", encoding="utf-8")
     show = "(do (edn.prn (encode (Row 7))) (edn.prn (public-view (Row 7))))"
-    requests = {"before": show, "rename": '(defn wire-key [field: string] -> string "pk")', "after": show}
+    requests = {"before": show, "rename": '(defn wire-key [field: string] -> string (if (= field "user-id") "pk" field))', "after": show}
     if typed:
         requests.update(layout="(defstruct Row [user-id: int name: string])",
                         updated='(edn.prn (encode (Row 7 "Ada")))')
@@ -68,12 +68,16 @@ def verify(work, cli, typed=False):
         tests.write_text(text)
     helper = work / "library/fields.kvist"
     src = work / "main.kvist"
+    constant = '(def wire-id (comptime (fields.wire-key "user-id")))' if typed else ""
+    print_id = "(println wire-id)" if typed else ""
     src.write_text(f"""(package main)
 (import fields "library")
 (import edn "kvist:edn")
 (defstruct User [user-id: i64, name: string, active?: bool])
 {request(typed, "fields.encoder", "User", "encode")}
+{constant}
 (defn main []
+  {print_id}
   (println (fields.wire-key "user-id"))
   (edn.prn (encode (User 7 "Åse" true))))
 """, encoding="utf-8")
@@ -103,6 +107,8 @@ def verify(work, cli, typed=False):
     def compare(key, status):
         output = run("run", src, "--explain-cache", "--ownership-audit")
         expected = key + '\n{:' + key + ' 7 :name "Åse" :is-active true}'
+        if typed:
+            expected = key + '\n' + expected
         if output.stdout.strip() != expected or "cache: " + status not in output.stderr:
             raise RuntimeError(output.stdout + output.stderr)
         form = run("macroexpand", src, request(typed, "fields.encoder", "User", "generated")).stdout.strip()
