@@ -1031,7 +1031,7 @@ total :: proc(xs: []int) -> int {
 }
 
 @(test)
-compile_loop_form_is_removed :: proc(t: ^testing.T) {
+compile_legacy_loop_condition_suggests_while :: proc(t: ^testing.T) {
     source := `(package main)
 
 (defn spin []
@@ -1044,7 +1044,7 @@ compile_loop_form_is_removed :: proc(t: ^testing.T) {
         return
     }
     defer delete(err.message)
-    testing.expect_value(t, err.message, "`loop` has been removed; use `for` for collection iteration or `while` for condition loops")
+    testing.expect_value(t, err.message, "loop expects a binding vector and a body, use while for a condition loop")
 }
 
 @(test)

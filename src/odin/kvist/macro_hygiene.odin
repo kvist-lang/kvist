@@ -101,6 +101,8 @@ macro_freshen_symbols :: proc(form: ^CST_Form, marks: Macro_Auto_Marks) {
 macro_interpolated_binding_index :: proc(form: CST_Form) -> int {
     index := 1
     switch decl_head_name(form) {
+    case "loop":
+        if form.items[0].local_call { return 0 }
     case "let", "for", "fn":
     case "defn", "defn-", "defmacro", "defmacro-":
         index = 2
@@ -164,7 +166,7 @@ macro_bind_interpolated_scope :: proc(form: ^CST_Form, index: int, candidates: ^
     defer delete(names)
     scope := Refer_Scope{}
     switch decl_head_name(form^) {
-    case "let":
+    case "let", "loop":
         // Every token written by the template has the same invocation
         // span. Parse a shallow view with positional spans so initializers
         // can reliably be paired with their targets, even after a splice.

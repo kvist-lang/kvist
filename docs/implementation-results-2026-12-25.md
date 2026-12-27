@@ -2,6 +2,24 @@
 
 25 December 2026 · [Design review](design-review-2026-12-25.md) · [Implementation plan](implementation-plan.md)
 
+## Tail recurrence
+
+On 27 December 2026 the standard compiler gained
+[`loop` and direct `recur`](language.md#loop-and-recur). The
+[lowering pass](../src/odin/kvist/recur.odin) stages arguments before
+updating any destination. It shares evaluation order and source exits
+with `try`. Each target emits a native loop. An ordinary recursive call
+keeps its usual calling convention.
+
+The [three tracked suites](../experiments/recur/README.md) cover 23 tests.
+A separate unoptimized run on macOS arm64 with a 512 KiB stack limit
+computed the sum from 1 through 1,000,000 in both directions. Both
+returned `500000500000`. A comparison with the previous compiler found
+identical Odin and diagnostics for all 99 existing example programs.
+The additional example prints `17` and `21`. Its generated Odin compiled
+to objects with matching headers for all seven targets in the Odin matrix.
+Only the native executable was run.
+
 ## Source-level failure propagation
 
 On 27 December 2026 the standard compiler gained

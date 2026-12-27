@@ -1507,14 +1507,15 @@ try_array_result_untouched :: proc(decl: ^Proc_Decl, slot: int) -> bool {
     return true
 }
 
-body_has_try_exit :: proc(body: []CST_Form, bare_only := true) -> bool {
+body_has_flow_exit :: proc(body: []CST_Form, bare_only := true) -> bool {
     for form in body {
         if form.kind != .List { continue }
         switch decl_head_name(form) {
         case "fn", "quote", "quasiquote": continue
+        case "while": if form.recur_loop && !bare_only { return true }
         case "return": if form.try_operand && (!bare_only || len(form.items) == 1) { return true }
         }
-        if body_has_try_exit(form.items[:], bare_only) { return true }
+        if body_has_flow_exit(form.items[:], bare_only) { return true }
     }
     return false
 }
@@ -1527,7 +1528,7 @@ proc_decl_infers_owned_alloc_result_depth :: proc(e: ^Emitter, proc_decl: ^Proc_
         return false
     }
     if e != nil && kind == .Container && proc_decl.returns.kind == .Named && len(proc_decl.returns.named) == 2 &&
-       type_text_is_dynamic_array(proc_decl.returns.named[0].ty) && body_has_try_exit(proc_decl.body[:]) {
+       type_text_is_dynamic_array(proc_decl.returns.named[0].ty) && body_has_flow_exit(proc_decl.body[:]) {
         return try_storage_slot(e, proc_decl, 0) == .Owned_Delete
     }
     bind_signature := CORE_COLLECTIONS && e != nil && kind == .Container

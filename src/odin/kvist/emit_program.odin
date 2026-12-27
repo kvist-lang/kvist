@@ -246,7 +246,7 @@ emit_decls_with_source_map :: proc(decls: []IR_Decl, profile: ^Compile_Profile =
 
 emit_eval_decls_with_source_map :: proc(
     decls: []IR_Decl,
-    eval_form: CST_Form,
+    original_eval_form: CST_Form,
     no_print: bool,
     entry_name := "main",
     export_entry := false,
@@ -321,6 +321,8 @@ emit_eval_decls_with_source_map :: proc(
             append(&e.unions, decl.union_decl)
         }
     }
+    eval_form, flow_issue := lower_eval_flow(&e, original_eval_form, no_print)
+    if flow_issue.message != "" { return result, flow_issue, false }
     eval_lifetime_form := eval_form
     analysis_start: time.Tick
     if profile != nil {

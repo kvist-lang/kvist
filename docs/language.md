@@ -1884,7 +1884,7 @@ explicit branch to translate a failure into another error type.
 Earlier arguments run before a checked argument. Later arguments and
 bindings run only on success. `if`, `and` and `or` preserve branch selection
 and short-circuiting. A `let`, `do` or conditional that needs an intermediate
-result for propagation currently requires a known scalar type. Bind a
+result for propagation currently requires a known plain value type. Bind a
 checked value before building a collection literal or entering a more
 complex expression.
 
@@ -2079,6 +2079,8 @@ The core control forms are:
 (if test then else)
 (when test body...)
 (while test body...)
+(loop [name initial ...] body...)
+(recur value...)
 (dotimes [index limit] body...)
 (do body...)
 (block body...)
@@ -2141,6 +2143,71 @@ the surrounding scope exits, not automatically after each iteration. Kvist warns
 on direct loop-body `defer` forms. Wrap the iteration body in `(block ...)` when
 you want a per-iteration scope, or clean up explicitly at the end of the loop
 body.
+
+### `loop` and `recur`
+
+Use `loop` when the next step depends on several values from the current
+step. The last expression gives the result. A branch ending in `recur`
+starts another iteration.
+
+```clojure
+(defn sum [xs: []int] -> int
+  (loop [i 0 total 0]
+    (if (= i (count xs))
+      total
+      (recur (+ i 1) (+ total xs[i])))))
+```
+
+The initializers run once, left to right, just like `let`. A later
+initializer can use an earlier binding. Each binding needs a name and
+can specify its type, as in `[i: i64 0 total: i64 0]`. Destructuring and
+cleanup modifiers belong in a separate `let`.
+
+On every step, Kvist evaluates all replacement expressions once, left to
+right, **before changing any bindings**. In `sum`, the second expression
+therefore reads `xs[i]` using the current index. An empty slice returns
+zero without reading an element.
+
+A function can also recur directly on its parameters.
+
+```clojure
+(defn gcd [a: int b: int] -> int
+  (if (= b 0)
+    a
+    (recur b (% a b))))
+```
+
+`(gcd 1071 462)` returns `21`. The remainder uses the old values of
+both parameters. Both forms compile to native Odin loops with constant
+stack use across iterations. A call written with the function's name
+remains an ordinary call.
+
+**Tail position.** Supply one value of the corresponding type per
+binding or parameter. The target is always the nearest `loop`, `defn`
+or `fn`. A final `if` passes its tail position to both branches. A final
+`let` or `do` passes it to its last expression. In `(+ 1 (recur n))` the
+addition still has to run, so the compiler rejects that call.
+
+A loop can itself be a value in a binding or call argument.
+
+```clojure
+(let [total (loop [i 0 acc 0]
+              (if (= i 10) acc (recur (+ i 1) (+ acc i))))]
+  (println total))
+;; Prints 45.
+```
+
+An intermediate loop result currently needs a type the compiler can
+infer and copy as a plain value. A loop in the function's return position
+can transfer an owned result directly. Explicit `return` and a failed
+[`try`](#propagating-failure-with-try) leave the enclosing function,
+including when the loop is inside another expression. See
+[ownership across iterations](ownership.md#ownership-across-iterations).
+
+Use `for` to visit a collection for its effects and `while` for an
+ordinary condition loop. These forms keep their existing `break` and
+`continue` behavior. Finish a `loop` with its result or use `recur` to
+continue it. Try the [complete example](../examples/language/loop.kvist).
 
 ### `cond`
 

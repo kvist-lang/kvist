@@ -1,0 +1,142 @@
+(package tests)
+(import t "kvist:test")
+
+(defn swap-buffers [turns: int] -> int
+  (loop [i 0
+         left ([dynamic]int [3 4])
+         right ([dynamic]int [5 6])]
+    (if (= i turns)
+      (+ (* 10 left[0]) right[1])
+      (recur (+ i 1) right left))))
+
+(t.deftest swapped-owners-stay-live-and-distinct
+  (t.is (= (swap-buffers 0) 36))
+  (t.is (= (swap-buffers 1) 54))
+  (t.is (= (swap-buffers 64) 36))
+  (t.is (= (swap-buffers 65) 54)))
+
+;; Each new allocation reads the previous buffer before it is released.
+(defn replace-buffer [turns: int] -> int
+  (loop [i 0 buffer ([dynamic]int [7])]
+    (if (= i turns)
+      buffer[0]
+      (recur (+ i 1) ([dynamic]int [(+ buffer[0] 2)])))))
+
+(t.deftest replacing-an-owner-drops-every-prior-allocation
+  (t.is (= (replace-buffer 0) 7))
+  (t.is (= (replace-buffer 32) 71)))
+
+(defn early-exit [stop: int] -> int
+  (let [result (loop [i 0 buffer ([dynamic]int [2 7])]
+                 (if (= i stop)
+                   (return buffer[1])
+                   (if (= i 4)
+                     buffer[0]
+                     (recur (+ i 1) buffer))))]
+    (+ 100 result)))
+
+(t.deftest early-return-bypasses-the-rest-of-the-function
+  (t.is (= (early-exit 0) 7))
+  (t.is (= (early-exit 3) 7))
+  (t.is (= (early-exit 9) 102)))
+
+(defn swap-and-return [n: int] -> [dynamic]int
+  (loop [i 0 a ([dynamic]int [6 7]) b ([dynamic]int [8 9])]
+    (if (= i n) a (recur (+ i 1) b a))))
+
+(t.deftest one-owner-can-leave-the-loop
+  (let [xs (swap-and-return 9) :defer]
+    (t.is (= xs[0] 8))))
+
+(defn grow [n: int] -> int
+  (loop [i 0 xs (make [dynamic]int)]
+    (if (= i n)
+      (count xs)
+      (do (append &xs i) (recur (+ i 1) xs)))))
+
+(t.deftest carry-after-reallocation
+  (t.is (= (grow 100) 100)))
+
+(defn next-value [i: int limit: int] -> [value: int valid?: bool]
+  (return (+ i 1) (< i limit)))
+
+(defn rotate [limit: int] -> [result: int ok: bool]
+  (loop [a ([dynamic]int [2]) i 0 b ([dynamic]int [3])]
+    (set! result (+ a[0] b[0]))
+    (if (= i 6)
+      (return result true)
+      (recur ([dynamic]int [(+ 1 a[0])]) (try (next-value i limit)) a))))
+
+(t.deftest checked-argument-fails-before-transfer
+  (let [[n ok] (rotate 3) [m success] (rotate 8)]
+    (t.is (not ok))
+    (t.is (= n 9))
+    (t.is success)
+    (t.is (= m 15))))
+
+(defn load-values [valid: bool] -> [result: [dynamic]int ok: bool]
+  (return ([dynamic]int [4]) valid))
+
+(defn carry-checked [valid: bool] -> [n: int ok: bool]
+  (loop [i 0 a (try (load-values valid))]
+    (if (= i 3) (return a[0] true) (recur (+ i 1) a))))
+
+(t.deftest checked-ownership-in-initializer
+  (let [[n ok] (carry-checked true) [v bad] (carry-checked false)]
+    (t.is ok)
+    (t.is (= n 4))
+    (t.is (not bad))
+    (t.is (= v 0))))
+
+(defn refresh [n: int] -> int
+  (loop [i 0 title (str "row" 0) values (make []int 1)]
+    (if (= i n)
+      (+ (count title) (count values))
+      (recur (+ i 1) (str "row" i) (make []int (+ i 1))))))
+
+(t.deftest replace-owned-string-and-slice
+  (t.is (= (refresh 5) 9)))
+
+(defn swap-data [n: int] -> int
+  (loop [i 0 a: Data [1] b: Data [2 3]]
+    (if (= i n) (count a) (recur (+ i 1) b a))))
+
+(defn fresh-data [n: int] -> int
+  (loop [i 0 xs: Data [1 2 3]]
+    (if (= i n) (count xs) (recur (+ i 1) [i i]))))
+
+(t.deftest managed-values-are-staged-before-reassignment
+  (t.is (= (swap-data 11) 2))
+  (t.is (= (fresh-data 4) 2)))
+
+(defn fetch [n: int valid: bool] -> [xs: [dynamic]int ok: bool]
+  (return ([dynamic]int [n]) valid))
+
+(defn swap-checked [turns: int valid: bool] -> [value: int ok: bool]
+  (loop [i 0 a (try (fetch 1 true)) b (try (fetch 2 valid))]
+    (if (= i turns)
+      (return a[0] true)
+      (recur (+ i 1) b a))))
+
+(t.deftest swap-checked-allocations-and-fail-during-initialization
+  (let [[n ok] (swap-checked 3 true)
+        [zero bad] (swap-checked 3 false)]
+    (t.is ok)
+    (t.is (= n 2))
+    (t.is (not bad))
+    (t.is (= zero 0))))
+
+(defn replace-checked [limit: int] -> [n: int ok: bool]
+  (loop [i 0 xs (try (fetch 0 true))]
+    (set! n xs[0])
+    (if (= i 4)
+      (return n true)
+      (recur (+ i 1) (try (fetch (+ i 1) (< i limit)))))))
+
+(t.deftest checked-replacement-preserves-progress
+  (let [[n ok] (replace-checked 6)
+        [m bad] (replace-checked 2)]
+    (t.is ok)
+    (t.is (not bad))
+    (t.is (= n 4))
+    (t.is (= m 2))))

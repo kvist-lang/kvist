@@ -434,9 +434,12 @@ Decide how `:as` and temporary owners behave.
 
 ### 21. Add loop and recur
 
-**Decided, pending implementation.** Support both a value-producing `loop`
-and direct tail recurrence in a function. Keep `for`, `while`, `break` and
-`continue` unchanged.
+**Implemented in the standard compiler, 27 December 2026.** Both a
+value-producing `loop` and direct function recurrence are available.
+The [language reference](language.md#loop-and-recur) and
+[executable checks](../experiments/recur/README.md) cover tail position,
+ordering and ownership. Existing `for`, `while`, `break` and `continue`
+retain their behavior.
 
 ```clojure
 (defn sum [xs: []int] -> int

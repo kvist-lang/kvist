@@ -101,7 +101,7 @@ collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics
                 return
             }
         }
-        if head == "let" && len(args) >= 2 {
+        if (head == "let" || (head == "loop" && !form.items[0].local_call)) && len(args) >= 2 && args[0].kind == .Vector {
             bindings, _, ok := parse_let_bindings(args[0])
             defer delete(bindings)
             if !ok { return }

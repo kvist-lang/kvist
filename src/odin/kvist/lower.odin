@@ -70,7 +70,7 @@ lower_program :: proc(program: AST_Program) -> (lowered: IR_Program, err: Compil
             }
         }
     }
-    if issue, valid := lower_try_declarations(lowered.decls[:]); !valid {
+    if issue, valid := lower_flow_declarations(lowered.decls[:]); !valid {
         return lowered, issue, false
     }
     return lowered, {}, true

@@ -1,0 +1,120 @@
+(package tests)
+(import t "kvist:test")
+
+(defn gcd [a: int b: int] -> int
+  (if (= b 0)
+    a
+    (recur b (% a b))))
+
+(defn sum [xs: []int] -> int
+  (loop [i 0 total 0]
+    (if (= i (count xs))
+      total
+      (recur (+ i 1) (+ total xs[i])))))
+
+(t.deftest euclid-uses-the-old-divisor
+  (t.is (= (gcd 1071 462) 21))
+  (t.is (= (gcd 35 64) 1))
+  (t.is (= (gcd 0 8) 8))
+  (t.is (= (gcd 8 0) 8)))
+
+(t.deftest sum-including-empty-input
+  (t.is (= (sum ([]int [])) 0))
+  (t.is (= (sum [7 -2 8 7]) 20)))
+
+(defn count-down [n: int acc: int] -> int
+  (if (= n 0)
+    acc
+    (recur (- n 1) (+ acc 1))))
+
+(defn count-up [n: int] -> int
+  (loop [i 0]
+    (if (= i n) i (recur (+ i 1)))))
+
+(t.deftest a-million-iterations-at-either-target
+  (t.is (= (count-down 1000000 7) 1000007))
+  (t.is (= (count-up 1000000) 1000000)))
+
+;; The inner loop counts one row. Its result is part of the
+;; enclosing function's next state, with a different recurrence arity.
+(defn rows [height: int total: int] -> int
+  (if (= height 0)
+    total
+    (let [width (loop [i 0]
+                  (if (= i height) i (recur (+ i 1))))]
+      (recur (- height 1) (+ total width)))))
+
+(t.deftest function-target-restored-after-inner-loop
+  (t.is (= (rows 5 2) 17)))
+
+(defn grid [width: int height: int] -> int
+  (loop [i 0 total 0]
+    (if (= i height)
+      total
+      (let [row (loop [j 0 value 0]
+                  (if (= j width)
+                    value
+                    (recur (+ j 1) (+ value i j))))]
+        (recur (+ i 1) (+ total row))))))
+
+(t.deftest nested-loops-use-the-nearest-target
+  (t.is (= (grid 3 2) 9))
+  (t.is (= (grid 3 0) 0)))
+
+(defn typed [x: i64] -> i64
+  (loop [a: i64 x b: i64 0]
+    (if (= a 0) b (recur (- a 1) (+ b 1)))))
+
+(defn shadowed [x: int] -> int
+  (loop [a x b (+ a 3)]
+    (if (= a 0)
+      b
+      (let [a (- a 1)]
+        (recur a (+ b a))))))
+
+(t.deftest sequential-initializers-and-shadowed-names
+  (t.is (= (typed 42) 42))
+  (t.is (= (shadowed 3) 9)))
+
+(defn with-fn [n: int] -> int
+  (let [f (fn [x: int sum: int] -> int
+            (if (= x 0) sum (recur (- x 1) (+ sum x))))]
+    (f n 0)))
+
+(defn factorial [n: int acc: int] -> int
+  (case n
+    0 acc
+    (recur (- n 1) (* n acc))))
+
+(defn sum-slice [xs: []int acc: int] -> int
+  (if (= (count xs) 0)
+    acc
+    (recur xs[1:] (+ acc xs[0]))))
+
+(t.deftest direct-targets-in-callbacks-and-case
+  (t.is (= (with-fn 5) 15))
+  (t.is (= (factorial 5 1) 120))
+  (t.is (= (sum-slice [1 2 3] 0) 6)))
+(defn second-loop [x: int] -> int
+  (let [n (loop [i 0]
+            (if (< i x)
+              (recur (+ i 1))
+              (loop [j i]
+                (if (= j 9) j (recur (+ j 1))))))]
+    (+ 1 n)))
+(defn choose [x: int] -> int
+  (loop [i 0]
+    (if (< i x)
+      (recur (+ i 1))
+      i))
+  8)
+(defn no-state [n: int] -> int
+  (let [i n]
+    (loop []
+      (if (= i 0)
+        i
+        (do (dec! i) (recur))))))
+(t.deftest nested-result-discard-and-empty-state
+  (t.is (= (second-loop 2) 10))
+  (t.is (= (choose 2) 8))
+  (t.is (= (no-state 4) 0)))

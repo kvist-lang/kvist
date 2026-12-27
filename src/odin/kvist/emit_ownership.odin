@@ -248,6 +248,7 @@ form_supports_automatic_native_delete :: proc(form: CST_Form, e: ^Emitter = nil)
 }
 
 binding_value_produces_owned_value :: proc(binding: Binding, e: ^Emitter = nil) -> bool {
+    if binding.value.recur_slice { return true }
     if binding.is_typed &&
        (binding.value.kind == .Vector || binding.value.kind == .Brace || binding.value.kind == .Set) {
         return type_text_is_owned_result(binding.ty)
