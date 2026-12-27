@@ -36,6 +36,7 @@ begin_compile_time_scope :: proc(scope: ^Compile_Time_Scope, forms: []CST_Top_Fo
             case "defmacro", "defmacro-":
                 if name, ok := decl_symbol_name(top.form); ok {
                     switch name {
+                    case "case": scope.helpers.case_shadowed = true
                     case "count": scope.helpers.core_count = false
                     case "slice": scope.helpers.core_slice = false
                     }
