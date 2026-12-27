@@ -3,6 +3,7 @@
 (import data "kvist:data")
 (import edn "kvist:edn")
 (import codec "../codec")
+(import loc "../location")
 
 (defstruct Address [city: string, postal-code: i64])
 (defenum Access [Owner Read-Only])
@@ -84,3 +85,40 @@
   (t.is (= (codec.wire-key "home") "address"))
   (t.is (= (codec.wire-key "active?") "active"))
   (t.is (= (codec.wire-key "extra") "extra")))
+
+(defstruct Contact [home: loc.Place, office: loc.Place, role: Access])
+(derive codec.encoder Contact write-contact {:role encode-Access :office loc.write :home loc.write})
+(derive codec.decoder Contact read-contact)
+(derive codec.child-encoder Contact nested-contact {:office loc.write :home loc.write :role encode-Access})
+
+;; This local name used to collide with the generated parameter.
+(defn row [role: Access] -> Data (encode-Access role))
+(derive codec.encoder Contact public-contact {:home loc.summary :office loc.write :role row})
+
+(t.deftest external-encoders
+  (let [contact (Contact (loc.Place "Ås" "NO") (loc.Place "Paris" "FR") .Owner)
+        message (write-contact contact)
+        [result failure ok] (read-contact message)]
+    (t.is (data.equal? message '{:address {:city "Ås" :country "NO"}
+                                 :office {:city "Paris" :country "FR"} :role :owner}))
+    (t.is ok)
+    (t.is (data.equal? (write-contact result) message))
+    (t.is (data.equal? (data.keys (nested-contact result)) '[:home :office :role]))
+    (t.is (data.equal? (public-contact result)
+                       '{:address "Ås" :office {:city "Paris" :country "FR"} :role :owner}))))
+
+(derive codec.decoder Address read-address)
+
+(t.deftest native-names
+  (let [[address failure ok] (read-address '{:city "Ås" :postal-code 1430})]
+    (t.is ok)
+    (t.is (= address.city "Ås")))
+  (let [[address failure ok] (read-address '{:city "Ås" :postal-code 1430 :id 1})]
+    (t.is (not ok))
+    (t.is failure.unknown-key?)
+    (t.is (data.equal? failure.path '[:id]))))
+
+(t.deftest reject-after-retaining-nested-value
+  (let [problem (issue "{:address {:city \"Ås\" :postal-code 1430} :extra [1 2] :typo 0}")]
+    (t.is problem.unknown-key?)
+    (t.is (data.equal? problem.path '[:typo]))))

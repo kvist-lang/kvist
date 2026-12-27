@@ -30,24 +30,61 @@ def verify(work, cli):
             raise RuntimeError(f"Unexpected result for {args}\n{log}")
         return log
 
-    shutil.copytree(HERE / "codec", work / "codec")
-    shutil.copytree(HERE / "tests", work / "tests")
+    for package in ("codec", "location", "tests"):
+        shutil.copytree(HERE / package, work / package)
     tests = work / "tests/main.kvist"
 
     def check(status):
         log = run("test", tests, "--track-memory", "--ownership-audit", "--explain-cache")
-        for expected in ("Memory tracking is enabled", "Finished 6 tests", "cache: " + status):
+        for expected in ("Memory tracking is enabled", "Finished 9 tests", "cache: " + status):
             if expected not in log:
                 raise RuntimeError(f"Missing {expected!r}\n{log}")
 
     check("miss")
     check("hit")
-    # Keep the library's own import unchanged while selecting a different
-    # canonical package alias at the call site.
     source = tests.read_text(encoding="utf-8")
-    tests.write_text(source.replace("import data ", "import d ").replace("data.", "d."), encoding="utf-8")
+    # Both the generator and a caller-provided procedure cross package
+    # boundaries. Rename the aliases only in the caller.
+    aliased = (source.replace("import data ", "import d ").replace("data.", "d.")
+               .replace("import loc ", "import geo ").replace("loc.", "geo."))
+    tests.write_text(aliased, encoding="utf-8")
     check("miss")
-    print("Six tracked tests passed cold, warm and with a different caller alias.")
+    check("hit")
+    location = work / "location/location.kvist"
+    location.write_text(location.read_text(encoding="utf-8").replace("place", "entry"),
+                        encoding="utf-8")
+    check("miss")
+    print("Nine tracked tests passed cold, warm, after alias changes and after a child edit.")
+
+    expansion = run("macroexpand", tests,
+                    "(derive codec.encoder Contact show {:office geo.write :role row :home geo.summary})")
+    for expected in (":address (geo.summary ", ":office (geo.write ", ":role (row "):
+        if expected not in expansion:
+            raise RuntimeError(f"Missing direct call {expected!r}\n{expansion}")
+    native = run("macroexpand", tests, "(derive codec.decoder Address read-native)")
+    if "(decode-data-strict Address message)" not in native or "convert-keys" in native:
+        raise RuntimeError(f"Expected strict decoding without translation\n{native}")
+
+    for options, expected in (
+        ("{:home geo.write :office geo.write}", "missing child encoder for :role"),
+        ("{}", "missing child encoder for :role"),
+        ("{:address geo.write}", "unknown child field :address"),
+        ("{:home geo.write :home geo.summary}", "duplicate child encoder for :home"),
+        ('{:home "geo.write"}', "expected a native field keyword and an encoder symbol"),
+        ("{:home}", "expected a native field keyword and an encoder symbol"),
+        ("[geo.write]", "expected one map of child encoders"),
+        ("{} {}", "expected one map of child encoders"),
+    ):
+        log = run("macroexpand", tests, f"(derive codec.encoder Contact show {options})", fail=True)
+        if expected not in log or ("missing child" in expected and "note: field declared here" not in log):
+            raise RuntimeError(f"Missing diagnostic for {options}\n{log}")
+    # A symbol can be syntactically valid yet take the wrong record type.
+    tests.write_text(aliased + "\n(derive codec.encoder Contact broken "
+                     "{:home row :office geo.write :role row})\n", encoding="utf-8")
+    log = run("test", tests, fail=True)
+    if not all(name in log for name in ("main.kvist:", "Place", "Access", ".home")):
+        raise RuntimeError(f"Expected a typed argument error at the derive request\n{log}")
+    print("Verified direct calls, native decoding and nine invalid encoder requests.")
 
     # A name introduced by the key policy collides with a distant native
     # field. The note should point into the model, not the generator.
