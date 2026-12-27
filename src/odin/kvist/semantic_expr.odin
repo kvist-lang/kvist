@@ -277,9 +277,7 @@ semantic_literal_expr :: proc(
         })
         return index, true
     }
-    if strings.contains(form.text, ".") ||
-       strings.contains(form.text, "e") ||
-       strings.contains(form.text, "E") {
+    if literal_kind == .F64 {
         // Generated Odin currently diagnoses positive exponent-only literals
         // such as `1e3` in int storage. Preserve that behavior.
         if !strings.contains(form.text, ".") &&

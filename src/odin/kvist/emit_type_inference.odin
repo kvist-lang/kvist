@@ -89,6 +89,10 @@ map_type_parts :: proc(text: string) -> (key, value: string, ok: bool) {
 }
 
 number_literal_type :: proc(text: string) -> string {
+    // e and E are digits in hexadecimal literals.
+    digits := text
+    if len(text) > 0 && (text[0] == '-' || text[0] == '+') { digits = text[1:] }
+    if strings.has_prefix(digits, "0x") { return "int" }
     for ch in text {
         if ch == '.' || ch == 'e' || ch == 'E' {
             return "f64"
