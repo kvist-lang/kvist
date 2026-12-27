@@ -45,6 +45,7 @@ macro_typed_argument :: proc(
 macro_nested_argument :: proc(
     kind: Macro_Param_Kind, arg: CST_Form, macros: []User_Macro, bindings: []Macro_Binding,
 ) -> (Macro_Value, Compile_Error, bool) {
+    if kind == .Untyped { return macro_eval_expr(arg, macros, bindings) }
     if kind == .Raw_Form || kind == .Form {
         if arg.kind == .Symbol {
             if value, found := macro_lookup_binding(bindings, arg.text); found {
@@ -69,7 +70,7 @@ macro_nested_argument :: proc(
         }
     }
     // Retain the literal until the checked decoder has seen it.
-    if kind != .Untyped && (arg.kind == .Number || arg.kind == .String || arg.kind == .Bool) {
+    if arg.kind == .Number || arg.kind == .String || arg.kind == .Bool {
         return macro_typed_argument(kind, macro_form_value(arg), arg.span)
     }
     value, err, valid := macro_eval_expr(arg, macros, bindings)
