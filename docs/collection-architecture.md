@@ -28,9 +28,82 @@ include generated code, ownership checks and a callback forwarding issue.
 | D. Common library | [22 core operations](packages.md#core-collections), including three positional queries. | Evaluate eager selection and grouping with explicit result ownership. |
 | E and F | Direct callbacks preserve identity across wrappers. Managed named results and generic collection returns have new lifetime regressions. | Escaping closures and shared compiler queries remain separate work. |
 
-The next design test is to express the two-buffer example with less
-manual wiring, keeping the same pulls, stop behavior and cleanup. Compare
-it with the built-in pipeline before choosing a public spelling.
+The next stage is [reusable transforms](#next-stage--reusable-transforms).
+The proposed binding syntax needs review. The [transform guide](transforms.md)
+shows what works today.
+
+## Next stage — reusable transforms
+
+**Proposal for discussion.** Give a pipeline an ordinary name, compose it
+with other steps and use it with several consumers. Keep the source and
+the choice of result outside the definition. A name should describe a
+domain operation that makes sense in more than one place.
+
+```clojure
+;; Proposed syntax
+(def paid-totals (comp (filter paid?) (map order-total)))
+(def first-three (comp paid-totals (take 3)))
+
+(transduce paid-totals + 0 orders)
+(into [dynamic]int first-three orders)
+```
+
+Today `deftransform` already supports both uses and composition by name.
+At `10f7f7d0` the inline pipeline, a multi-step declaration, a declaration
+with explicit `comp` and a second declaration adding `take` produced
+byte-identical Odin for the same arithmetic on the native slice
+`[1, 2, 3]`.
+An ordinary `def` reported that the compiler could not infer the type of a
+runtime-initialized definition. A `let` binding rejected the filter as a
+runtime value.
+
+### Binding and execution
+
+Separate the configuration captured at binding time from the mutable
+state needed to process one source. For example, a proposed local binding
+`(let [top (comp paid-totals (take (quota)))] ...)` would evaluate
+`quota` once on entering the binding. Each use of `top` would start with
+that same limit and its own counter. A later local with the same name
+must not change a captured binding.
+
+This affects migration. With today's `(deftransform top (take (quota)))`,
+a probe counted zero calls before use and two after two reductions.
+Preserve that behavior for existing declarations. Start the `def` trial
+with statically known configurations. Decide how effectful global
+initializers fit the existing `def` rules before admitting them.
+Local `let` can exercise evaluation order and lifetimes independently.
+Keep escaping captures and heterogeneous runtime containers out of the
+first trial.
+
+### Implementation order and acceptance tests
+
+1. **Share one checked representation.** Resolve inline steps, named
+   pipelines and compositions of both to the same typed description.
+   Check cycles, shadowing, private names, imports and source locations.
+   Preserve user definitions of `comp` and eager calls such as `(map f xs)`.
+   Keep transform order left to right and leave room for function composition.
+2. **Try ordinary bindings.** Exercise `def`, `def-` and lexical `let`
+   against that description. Preserve `deftransform` and `deftransform-`.
+   Compare generated code, captured arguments and evaluation counts.
+   Test two uses of a stateful transform, an empty input, zero demand,
+   changed package exports, editor lookup and a live REPL redefinition.
+3. **Compose library steps.** Derive the wiring for the existing
+   [filter, take and partition-all experiment](../experiments/library-transducers/README.md).
+   The compiler should be able to consume one more step from another
+   package without knowing its name. Test the same pipeline on a native
+   slice and a source implementing only Reducible.
+4. **Make completion and cleanup predictable.** Stop pulling immediately.
+   Finish pending groups from upstream to downstream, skipping sinks
+   that already stopped. Unwind resources in reverse order on every
+   exit. Repeat the [two-buffer tests](../experiments/library-transducers/completion.kvist).
+   Specify retention or reject borrowed elements whose lifetime ends
+   before a flush. Compare allocations, pulls and optimized code with
+   the [scalar control](../experiments/library-transducers/measure/main.kvist).
+5. **Review the public API and examples.** Prefer a named domain pipeline
+   in a guide that shows several consumers. Keep a short one-off operation
+   inline and show a final local refinement such as `(comp paid-totals (take 3))`.
+   Decide whether ordinary bindings can become the preferred spelling
+   once the tests above pass. Any deprecation needs a separate decision.
 
 ## The test that drives this work
 

@@ -11,7 +11,10 @@ The compiler generates one loop with a running sum. If you also need
 the paid invoices for a second report, keep the result of an
 [eager filter](sequences.md) instead. Kvist has no lazy sequence runtime.
 
-A named transform lets several consumers reuse the same steps.
+Name a transform when the steps describe a rule that several consumers
+share. For a short, one-off operation, inline `comp` keeps the steps near
+the source. The [orders example](../examples/collections/transforms.kvist)
+uses both styles.
 
 ```clojure
 (deftransform paid-totals
@@ -20,7 +23,10 @@ A named transform lets several consumers reuse the same steps.
   (filter positive?))
 ```
 
-A transform is compile-time syntax, not a runtime value.
+Use `deftransform` to name the steps today. Ordinary `def` and `let`
+cannot bind a transform. Each consumer runs the steps on its own input
+with fresh counters and buffers. Reusing the name does not cache results
+or make a single-use source replayable.
 
 ## Using A Transform
 
@@ -35,6 +41,22 @@ Reduce without collecting:
 
 ```clojure
 (transduce paid-totals + 0 orders)
+```
+
+Extend the same rule for one report. Here `take` counts positive totals
+after the earlier filters. The next use of `paid-totals` still sees all
+positive totals.
+
+```clojure
+(transduce (comp paid-totals (take 3)) + 0 orders)
+```
+
+If several reports need that limit, give the refinement its own name.
+
+```clojure
+(deftransform first-three-paid-totals
+  paid-totals
+  (take 3))
 ```
 
 Run a loop:

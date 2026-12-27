@@ -20,7 +20,9 @@ the original M6/P5 reduction-only source test with the common transform
 representation, open library steps, generic core operations, closures
 and shared compiler facts. [P24 and P25](#m6--validate-generic-collections-with-map)
 establish the traversal contract and test library-defined steps.
-Next, simplify composition while preserving the two-buffer example.
+Next, [test reusable transforms](collection-architecture.md#next-stage--reusable-transforms)
+with ordinary bindings and simplify composition while preserving the
+two-buffer example.
 
 ## A Kvist library across builds, editors and the REPL
 
