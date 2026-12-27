@@ -69,6 +69,36 @@ before importing Vev, which uses the alias `kdata` alongside implicit
 Data operations. Both tests use memory tracking and the same warning
 baseline as the other Vev fixtures.
 
+## Using existing Vev functions during compilation
+
+The [transaction example](tx-attributes.kvist) uses two ordinary functions
+from the pinned Vev package without editing them. The generator calls
+`vev.tx-data-op-known?` to reject unknown operations. It then calls
+`vev.tx-data-op-needs-attr?` to decide which checks to emit.
+
+```clojure
+(derive attribute-check vev.Tx-Data add-attribute? ":db/add")
+(derive attribute-check vev.Tx-Data retract-entity-attribute? ":db/retractEntity")
+```
+
+For addition the generated body is
+`(and (= item.op ":db/add") (vev.attr-name-valid? item.a))`. For entity
+retraction it is just `(= item.op ":db/retractEntity")`. Both keep the
+operation check because the actual transaction arrives at runtime.
+These predicates cover only the operation and its attribute requirement.
+Vev remains responsible for validating the transaction as a whole.
+
+```sh
+python3 -B experiments/static-extensions/applications/verify.py --repos .. --app vev --build-call
+```
+
+This option enables derivation and build calls for the experimental CLI.
+A prebuilt experimental CLI also needs static extensions. The verifier
+checks both expansions, the unknown operation diagnostic and two
+memory-tracked tests against the equivalent runtime policy. It also
+checks that the tests introduce no new ownership diagnostics. The option
+can run together with `--derive`.
+
 ## Frontend cost
 
 26 December 2026 on an Apple M1 Pro, macOS arm64, Odin
