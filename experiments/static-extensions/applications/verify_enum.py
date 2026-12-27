@@ -17,7 +17,7 @@ def verify(work, repos, compiler):
     env.pop("KVIST_NO_COMPILE_CACHE", None)
     if compiler is None:
         compiler = work / ("kvist.exe" if os.name == "nt" else "kvist")
-        run("odin", "build", ROOT / "src/cli/kvist", "-define:KVIST_EXPERIMENTAL_EXHAUSTIVE_CASE=true",
+        run("odin", "build", ROOT / "src/cli/kvist",
             "-out:" + str(compiler), cwd=ROOT, env=env)
 
     src = snapshot(repos, work, "vev") / "src"

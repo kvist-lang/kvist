@@ -15,6 +15,16 @@ compilers from this checkout, add `--default /path/to/kvist` and
 `--experimental /path/to/kvist-exp`. The Vev check compiles the database
 engine several times and may take several minutes.
 
+The [build-time policy fixtures](../../buildtime/applications/README.md)
+compare Kimen and Ro procedures with constants produced at expansion time.
+The [Vev enum verifier](verify_enum.py) runs the standard compiler against
+the sort order of all 13 value kinds, then adds a variant to the snapshot
+to check that the diagnostic names the missing case.
+
+```sh
+python3 -B experiments/static-extensions/applications/verify_enum.py --repos ..
+```
+
 ## Kimen
 
 Revision `c6d41d3` parses synthetic mapping files in a private directory.

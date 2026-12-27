@@ -133,3 +133,36 @@ example passed with a cold and a warm cache. Renaming `value#` to `fresh#`
 in a temporary library copy and then editing the caller both invalidated
 the cached output. For each edit the generated packages and source maps
 matched a compilation with `KVIST_NO_COMPILE_CACHE=1`.
+
+## Checking an existing macro
+
+Run the [migration fixture](../experiments/macro-hygiene/migration/main.kvist)
+with the standard compiler and the hygiene flag. The verifier checks
+command and REPL expansions, then alternates compiler modes on one cache.
+
+```sh
+python3 -B experiments/macro-hygiene/verify.py
+python3 -B experiments/macro-hygiene/verify.py --repos "$HOME/Projects"
+```
+
+For a library that adds ten and a caller that adds a hundred, these
+two definitions select the same procedure under either compiler.
+
+```clojure
+(defmacro local [x]  `(helper ~x))
+(defmacro caller [x] `(~(symbol "helper") ~x))
+```
+
+| Expression in the fixture | Standard | With hygiene |
+|---|---|---|
+| `(lib.invoke 1)` with parameter named `helper` | 101 | 11 |
+| `(lib.local 1)` | 11 | 11 |
+| `(lib.caller 1)` | 101 | 101 |
+| `(automatic)` reads the name of a quasiquoted `abc#` | `"abc#"` | A generated name |
+| `(literal)` uses `(name (quote abc#))` | `"abc#"` | `"abc#"` |
+
+On 27 December 2026 the optional application comparison produced identical
+Odin, source maps and diagnostics for Kimen, Vev CLI, Vev's managed ownership
+tests and Ro with December Homebrew Odin. The two changes in the table
+remain observable at runtime. Keep the flag opt-in pending a migration
+decision for existing libraries.

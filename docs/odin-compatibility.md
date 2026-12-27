@@ -62,8 +62,10 @@ each ELF, Mach-O or COFF header to catch a wrong output architecture.
 This exercises code generation without a target linker or SDK. Linking,
 execution and platform-specific library discovery need separate checks.
 
-The native matrix always runs the [exhaustive enum case suite](../experiments/exhaustive-case/main.kvist)
-with memory tracking and ownership checks. Repeat the command with
+The native matrix runs the [exhaustive enum case suite](../experiments/exhaustive-case/main.kvist)
+and [native pattern reference](../experiments/native-match/README.md)
+with memory tracking and ownership checks. It also tests the v9 REPL
+plan and v3 program codecs independently of the REPL worker. Repeat the command with
 `--experimental` to enable derivation, build-call, static extensions and
 macro hygiene together. The target checks then also build the record
 and enum example and the generated integer functions. For native tests
@@ -215,14 +217,15 @@ uses a 64-bit CLI and checks generated code for Linux i386 and amd64.
 
 On 27 December, the September compiler passed both i386 targets with
 default settings at `5114ba8f` and all five experiments at `63f68f86`.
-The August pin also passed both experimental target checks at
+The August pin and December Homebrew also passed both experimental target checks at
 `63f68f86`. The matrix checked the CLI and generated objects for ELF32
 with `EM_386` or COFF with `IMAGE_FILE_MACHINE_I386`. It also ran
 `odin check` on the compiler tests. Six negative controls rejected
 truncated headers, swapped formats and mismatched 64-bit targets.
-Odin still reports disabled thread-local storage on Windows i386.
-The warning does not change the exit status even with
-`-warnings-as-errors`. Windows execution remains unverified.
+August and September report disabled thread-local storage on Windows
+i386. The warning does not change the exit status even with
+`-warnings-as-errors`. December Homebrew emitted no such warning.
+Windows execution remains unverified.
 
 A separate Linux i386 run used `63f68f86`, the September compiler,
 host LLD, Ubuntu glibc 2.39 for i386 and QEMU user emulation on LinuxKit.

@@ -372,8 +372,8 @@ They are discussion material, outside the current language reference.
     .Failed    "Feilet"))
 ```
 
-**Decided, pending implementation.** Allow omission of the default when
-coverage is proven. Adding `.Cancelled` should identify incomplete dispatch
+**Implemented for known Kvist enums.** [Coverage checks](../experiments/exhaustive-case/README.md)
+allow omission of the default when coverage is proven. Adding `.Cancelled` should identify incomplete dispatch
 sites. Keep the [existing case syntax](language.md#case). After the subject,
 complete pairs specify alternatives. A single trailing expression is the
 default. Preserve `:else` as an ordinary keyword in a test position.
@@ -396,7 +396,8 @@ borrowed payloads behave when a branch returns them.
 
 **Candidate for discussion.** Constructor patterns mirror the named fields
 of a struct constructor. The following example illustrates the syntax
-question. Review it before implementing native patterns.
+question. Review it against the [nested union example and runnable
+reference](../experiments/native-match/README.md) before implementing native patterns.
 
 ```clojure
 (Point :x 0 :y 20)

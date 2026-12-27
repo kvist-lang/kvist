@@ -103,6 +103,13 @@ with the default allocator, plus `make` and dynamic array literals with
 plain value elements. Kvist follows simple helpers and local aliases.
 A callback may also return `nil`. Mixing a proven allocation with a
 borrowed result or returning a window into that allocation is rejected.
+
+A named transform callback must resolve to the procedure whose body
+was checked. If a parameter shadows a package procedure, call the
+parameter inside a typed `fn`. Its result cannot inherit the package
+procedure's allocation contract. The [tracked examples](../examples/coverage/packages/transform-exit-tests.kvist)
+include a callback that returns the same borrowed slice twice.
+
 Borrowed slices and fixed arrays require no cleanup. Dynamic arrays
 require proof of ownership. For custom allocators and opaque slice
 producers, keep cleanup explicit outside the transform. The separate

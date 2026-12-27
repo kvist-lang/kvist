@@ -216,6 +216,7 @@ exercise these distinctions and the signed range boundaries.
 | 64 levels below the root | One expression tree |
 | 32 helper frames | Longest call chain |
 | 4,096 expression visits | One `build-call`, including repeated calls and both branches |
+| 1 MiB of case conversions | Sum of the larger input or output byte count of each executed conversion in a `build-call` |
 
 The evaluator shares a single scratch buffer across nested calls.
 Even a previously prepared dependency consumes its full cost at
@@ -246,7 +247,24 @@ needles and a skipped slice on an empty string.
 The evaluator recognizes the expanded length and slice forms used by
 `count`, `empty?` and `slice`. Five searches require a resolved, unshadowed
 import of `core:strings` — `has_prefix`, `has_suffix`, `contains`, `index`
-and `last_index`. The `kvist:str` wrappers are ordinary typed procedures.
+and `last_index`. The same import check applies to `trim_space`,
+`trim_left_space`, `trim_right_space`, `equal_fold`, `to_lower` and
+`to_upper`. The `kvist:str` wrappers are ordinary typed procedures.
+
+```clojure
+(defn normalized [key: string] -> string
+  (s.lower (s.trim key)))
+```
+
+`(build-call normalized "  ÅPEN  ")` produces `"åpen"`. Odin supplies the
+same Unicode casing rules in both modes. A trimmed string or slice can
+refer to a previous conversion even after the helper that created it
+returns. The evaluator keeps each converted buffer until the macro has
+copied its result and frees all buffers on failure as well. At runtime
+the caller still owns the result of `s.lower` and borrows the result of
+`s.trim`. The [Ro and Kimen verifier](applications/README.md) compares
+existing application functions at both stages.
+
 The [Vev example](../static-extensions/applications/README.md#using-existing-vev-functions-during-compilation)
 uses the same support to check a fixed attribute before generating code.
 

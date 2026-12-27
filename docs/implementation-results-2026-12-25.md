@@ -838,6 +838,57 @@ upstream cases and two selection checks. See the [toolchain
 results](odin-compatibility.md#results-on-27-december-2026) for the
 separate cross-compilation and Linux checks.
 
+### P23 and application policies
+
+27 December 2026. [Enum coverage](../experiments/exhaustive-case/README.md)
+is now enabled by default. In the Vev trial described below, an explicit
+default and a proved exhaustive list both handle all 13 current variants.
+Adding a variant invalidates the latter. A local type or generic parameter
+that shadows a package type cannot borrow its coverage. The migration
+switch `-define:KVIST_EXPERIMENTAL_EXHAUSTIVE_CASE=false` restores
+the requirement to supply a default. Explicit defaults and `:else` in
+test position retain their meanings. The [native match comparison](../experiments/native-match/README.md)
+uses ordinary field tests to cover seven outcomes before a syntax decision.
+
+The [string evaluator](../experiments/buildtime/README.md#working-with-strings)
+now applies Odin whitespace, case conversion and case-insensitive equality
+rules. The [application verifier](../experiments/buildtime/applications/README.md)
+compares Ro's tag, phase and field normalization and Kimen's settings
+predicate with their ordinary runtime calls. A size- and time-preserving
+edit in Ro changed the generated constant from `"åpen"` to `"ÅPEN"`.
+Restoring the source recovered the cache hit. The tests introduced no
+ownership warnings. The two source trees already emitted 24 and 13
+respectively in those fixtures.
+
+Package-aware `macroexpand` now sees sibling declarations, import aliases
+and retained REPL definitions. The editor buffer API continues using the
+supplied text. [Hygiene migration checks](macro-hygiene.md#checking-an-existing-macro)
+and [enum migration checks](../experiments/exhaustive-case/verify_migration.py)
+separately compared generated Odin, maps and diagnostic output with
+December Homebrew Odin. Kimen, Vev, Vev's managed ownership suite and
+Ro matched in each comparison. Two valid older macros still change
+meaning with hygiene enabled, so the experiment remains opt-in.
+
+The [transform tests](../examples/coverage/packages/transform-exit-tests.kvist)
+cover temporary buffers produced by an allocating `mapcat` callback.
+A split allocates an array of string descriptors. Releasing it leaves
+the line bytes with the original owner. Only the full fresh buffer can
+be released. A window or a mix of fresh and borrowed results now gets
+a diagnostic. Closures pass their captures to the same analysis used for
+named callbacks. This prevents a shadowed package procedure from causing
+a borrowed slice to be deleted. An [explicit iterator](../experiments/static-extensions/consumers/README.md#borrow-check)
+also retains the dependency on the original field of a process result.
+
+At `daa17d67`, the [Ro verifier](../experiments/static-extensions/ro/README.md)
+linked the client in both modes. Each version emitted identical Odin
+and two warnings and passed 266 application tests and two tracked
+selections. The temporary `keep` and `find` variants passed 15 application
+tests and the two selections. [Kimen and Vev](../experiments/static-extensions/applications/README.md)
+agreed on the five mapping cases, persisted SQLite results and 12
+managed ownership tests. The mapped serializer ran both tests with
+601 ownership warnings across the application, down from 604. These
+checks preceded the captured callback fix in `b0e5f2b6`.
+
 ### Checking application code during compilation
 
 27 December 2026. The [Vev trial](../experiments/static-extensions/applications/README.md#using-existing-vev-functions-during-compilation)
@@ -862,8 +913,9 @@ while the body uses the new local binding.
 The [exhaustive enum trial](../experiments/exhaustive-case/README.md)
 removed the fallback `99` from Vev's `value-kind-rank` in a temporary copy.
 All 13 ranks agreed. Adding `.Decimal` pointed to `core.kvist:1168:3`.
-Restoring the declaration restored the working program. In standard
-builds a missing default now gives an error. Previously a short final
+Restoring the declaration restored the working program. At this stage
+the standard build still required a default. P23 enabled proven coverage
+by default. Previously a short final
 partition could silently select `nil` or run the last body for a
 different input.
 

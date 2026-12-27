@@ -399,6 +399,20 @@ Use the CLI to inspect macro output before Odin lowering:
 kvist macroexpand file.kvist '(some-macro arg)'
 ```
 
+The command reads the root package, including sibling declarations and
+relative imports. The REPL's `macroexpand` operation also sees retained
+definitions. For example, the [migration fixture](../experiments/macro-hygiene/migration/main.kvist)
+uses a macro from a sibling file and a public macro from a library.
+
+```sh
+kvist macroexpand experiments/macro-hygiene/migration/main.kvist '(literal)'
+kvist macroexpand experiments/macro-hygiene/migration/main.kvist '(lib.local 1)'
+```
+
+The first prints `"abc#"`. The second prints `(lib__helper 1)`. This
+internal name shows which helper the template selected. A direct request
+for the private `lib.helper` still reports an error at the caller's form.
+
 Use `kvist expand` to inspect the generated Odin after macro expansion and
 ordinary lowering:
 
