@@ -1,0 +1,8 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import m "../model")
+
+(t.deftest external-keys
+  (t.is (data.equal? (m.encode-user (m.sample)) '{:id 7 :name "Ada" :active true}))
+  (t.is (data.equal? (m.encode-user (m.User 8 "Bo" false)) '{:id 8 :name "Bo" :active false})))

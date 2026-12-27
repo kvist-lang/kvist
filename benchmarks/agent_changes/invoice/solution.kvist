@@ -1,0 +1,8 @@
+(defstruct Invoice [amount: int paid: bool])
+
+(defn paid-total [rows: []Invoice minimum: int] -> int
+  (transduce
+    (comp (filter .paid)
+          (map .amount)
+          (filter (fn [amount: int] -> bool (>= amount minimum))))
+    + 0 rows))

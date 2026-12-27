@@ -1,0 +1,8 @@
+(t.deftest totals
+  (let [rows ([]Invoice [(Invoice 120 true) (Invoice 150 false) (Invoice 45 true)])]
+    (t.is (= 0 (paid-total ([]Invoice []) 0)))
+    (t.is (= 0 (paid-total rows 121)))
+    (t.is (= 120 (paid-total rows 120)))
+    (t.is (= 165 (paid-total rows 45)))
+    (t.is (= 120 (paid-total rows 46)))
+    (t.is (= -3 (paid-total [(Invoice -3 true) (Invoice -4 true)] -3)))))

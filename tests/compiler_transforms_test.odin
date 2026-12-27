@@ -3098,3 +3098,21 @@ mapcat_uses_the_emitted_callback_scope_for_cleanup :: proc(t: ^testing.T) {
     testing.expect(t, strings.contains(output, "return rows(items)"))
     testing.expect(t, !strings.contains(output, "defer delete(kvist_xform_"))
 }
+
+@(test)
+transform_callback_shorthand_points_to_a_typed_function :: proc(t: ^testing.T) {
+    for source in ([]string{
+        "(package main)\n(deftransform positive (filter #(> % 0)))",
+        "(package main)\n(defn total [xs: []int] -> int (transduce (comp (filter #(> % 0))) + 0 xs))",
+    }) {
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok && strings.contains(err.message, "(fn [x: int] -> bool"), err.message)
+        testing.expect_value(t, err.span.start, strings.index(source, "#("))
+    }
+    output, err, ok := kvist.compile_source("(package main)\n(deftransform extra (filter a b))")
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, !ok && err.message == "transform steps expect one argument", err.message)
+}

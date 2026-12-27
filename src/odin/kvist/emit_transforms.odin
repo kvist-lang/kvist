@@ -559,15 +559,8 @@ parse_transform_steps_into :: proc(e: ^Emitter, form: CST_Form, steps: ^[dynamic
     if !ok_kind {
         return Compile_Error{message = "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, keep-indexed, take, take-while, drop, drop-while, distinct, and distinct-by", span = spec.items[0].span}, false
     }
-    expected_items := 2
-    if kind == .Distinct {
-        expected_items = 1
-    }
-    if len(spec.items) != expected_items {
-        if kind == .Distinct {
-            return Compile_Error{message = "distinct transform step expects no arguments", span = spec.span}, false
-        }
-        return Compile_Error{message = "transform steps expect one argument", span = spec.span}, false
+    if err, ok := validate_transform_step_arity(spec, kind == .Distinct); !ok {
+        return err, false
     }
     state_name := ""
     if kind == .Take || kind == .Drop || kind == .Drop_While || kind == .Map_Indexed ||

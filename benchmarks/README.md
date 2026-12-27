@@ -4,6 +4,12 @@ The benchmark scripts compare equivalent Kvist and Odin workloads. Treat their
 timings as local diagnostics rather than general performance claims: use the
 same machine and build configuration when comparing revisions.
 
+## Coding tasks
+
+The [agent change fixtures](agent_changes/README.md) check small edits
+to native programs and a generated encoder. They record source counts
+separately from the cost of a full coding session.
+
 ## REPL Workflow
 
 The maintained workflow checks that the normal REPL produces the same visible

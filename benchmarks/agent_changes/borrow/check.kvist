@@ -1,0 +1,10 @@
+(t.deftest independent-results
+  (let [left (tail-values) :defer
+        right (tail-values) :defer]
+    (t.is (= (count left) 2))
+    (t.is (= (count right) 2))
+    (t.is (= left[0] 2))
+    (t.is (= left[1] 3))
+    (set! left[0] 9)
+    (t.is (= right[0] 2))
+    (t.is (= right[1] 3))))

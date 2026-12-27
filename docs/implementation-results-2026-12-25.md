@@ -704,6 +704,52 @@ Cross-target checks build and inspect objects without executing them.
 The [implementation plan](implementation-plan.md#m4--let-a-library-generate-code-from-declarations)
 records the remaining discovery and evaluation limits.
 
+### Editing a generated library
+
+27 December 2026. The [typed macro example](../experiments/typed-macros/README.md)
+now supports importing a generator at the prompt and working from a test
+file. Checking a nested `let` used to leave its locals visible to later
+debug captures. A separate problem affected `kvist:test` because a
+known dynamic array could be destructured in place of the map lookup
+pair. The library now reads the entry once under its lock and returns
+an explicit pair. Both fixes are exercised in the Odin matrix.
+
+The [record library](../experiments/derivation/records/README.md) passes
+the same nine tracked tests and rejection checks with either the typed
+flag alone or the older derivation and build-call flags. A second pair
+of tests compares generated encoders and both decoder paths with
+handwritten Kvist. The test suite checks public error paths, defaults,
+alias collisions and ownership after the input goes out of scope.
+
+A whole-program cache hit can conceal a broken import snapshot. In a
+temporary directory with copies of `experiments/typed-macros/json` and
+`model`, we ran `frontend-check --timings-json` on this entry, then
+changed only the number from 7 to 8 and repeated the check.
+
+```clojure
+(package main)
+(import json "json")
+(import m "model")
+(import edn "kvist:edn")
+(json.defencoder show m.User)
+(defn main [] (edn.prn (show (m.User 7 "Ada"))))
+```
+
+Both second runs reported an import hit. With the typed compiler at
+`d57bc523` the type was missing. With the fix, compilation succeeded and
+reused seven generated packages. On this local macOS arm64 fixture the
+import snapshot grew from 1,190,056 to 1,843,760 bytes. The absolute
+sizes include temporary paths and source text. The typed profile keeps
+original declarations so a warm build checks the same input as a cold
+one. Measure sharing unchanged trees before making this the default.
+The [snapshot test](../tests/compiler_import_edit_test.odin) also
+checks invalidation through a private transitive helper.
+
+The [agent pilot](../benchmarks/agent_changes/README.md) records all four
+first submissions by outcome and distinguishes source token counts from
+session usage. The first failed edit led to a more specific diagnostic
+for unsupported callback shorthand in a transform.
+
 ## Derivation and build-time helpers
 
 26 December 2026. Three opt-in experiments explore how much a library
