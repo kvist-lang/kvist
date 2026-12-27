@@ -38,7 +38,7 @@ EXPERIMENTAL_FLAGS = tuple(
 )
 EXPERIMENTAL_SUITES = (
     "typed-macros/tests", "static-extensions/stdlib", "derivation/records/tests",
-    "buildtime/dependencies/tests", "buildtime/strings", "macro-hygiene",
+    "derivation/records/typed-tests", "buildtime/dependencies/tests", "buildtime/strings", "macro-hygiene",
     "macro-hygiene/derivation", "static-extensions/constraints",
 )
 # Check the output format, object type and CPU, even when the host can
@@ -109,6 +109,33 @@ def check_cache(run, base):
     if statuses[0] not in ("hit", "miss") or statuses[1:] != ["hit", "disabled"]:
         raise ValueError(f"unexpected cache statuses {statuses}")
     print("  cache", *statuses, flush=True)
+
+
+def check_test_context(run, lane, experimental):
+    # A declaration enables debug capture in the entry package. A let
+    # inside an assertion must not become visible at the next assertion.
+    if experimental:
+        source = "experiments/typed-macros/tests/main.kvist"
+        request = '(json.defencoder write-user m.User)\n(write-user (m.User 7 "Ada"))'
+        expected = '{:id 7 :name "Ada"}\n'
+    else:
+        source = lane / "test-context/main.kvist"
+        source.parent.mkdir()
+        source.write_text('''(package tests)
+(import t "kvist:test")
+(t.deftest nested
+  (t.is (= 42 (let [inner 21] (+ inner inner))))
+  (t.is true))
+''')
+        request = "(defn answer [] -> int 42)\n(answer)"
+        expected = "42\n"
+    data = json.dumps(dict(id="1", op="eval", source=request)) + "\n"
+    response = run("./kvist", "repl", source, "--protocol", "jsonl", stdin=data)
+    events = [json.loads(line) for line in response.splitlines()]
+    if ([e.get("text") for e in events if e["kind"] == "output"] != [expected] or
+            [e.get("success") for e in events if e["kind"] == "complete"] != [True]):
+        raise ValueError(f"REPL definition in a test package failed\n{response[-3000:]}")
+    print("  REPL definition in a test package", flush=True)
 
 
 def check_native_generations(run, lane):
@@ -230,10 +257,12 @@ def verify(source, lane, compiler, options):
         raise ValueError(f"native REPL redefinition failed\n{response}")
     print("  REPL redefinition verified", flush=True)
     check_native_generations(run, lane)
+    check_test_context(run, lane, options.experimental)
     check_cache(run, source.parent)
     tests = ["odin", "test", "tests", *defines, "-define:ODIN_TEST_THREADS=1"]
     focused = list(FOCUSED)
     if options.experimental:
+        focused.append("import_snapshot_keeps_typed_macro_inputs_and_invalidates_evaluated_helpers")
         focused.append("comptime_and_macro_calls_share_scalar_helpers")
         focused.append("build_string_conversion_charges_utf8_size_across_nested_calls")
     if not options.full:

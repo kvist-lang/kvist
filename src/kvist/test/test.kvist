@@ -10,12 +10,20 @@
 (defvar- __kvist_test_context_stacks: map[uintptr][dynamic]string)
 (defvar- __kvist_test_once_guard: sync.Once)
 
+;; Called under the context lock. Copy the descriptor before any mutation.
+;; An explicit pair keeps a known dynamic array from being destructured
+;; by position when the REPL knows the type of the package variable.
+(defn- __kvist_test_lookup_context [key: uintptr] -> [stack: [dynamic]string, found: bool]
+  (let [entry (addr __kvist_test_context_stacks[key])]
+    (when (= entry nil) (return nil false))
+    (return (deref entry) true)))
+
 (defn- __kvist_test_context_cleanup [user-data: rawptr]
   (let [key (uintptr user-data)]
     (sync.mutex-lock &__kvist_test_context_lock)
     (defer (sync.mutex-unlock &__kvist_test_context_lock))
 
-    (let [[stack ok] __kvist_test_context_stacks[key]]
+    (let [[stack ok] (__kvist_test_lookup_context key)]
       (if (not ok)
         (return))
       (for [msg stack]
@@ -30,7 +38,7 @@
 (defn- __kvist_test_context_prefix [t: ^otesting.T] -> string
   (let [key (uintptr t)]
     (sync.mutex-lock &__kvist_test_context_lock)
-    (let [[stack ok] __kvist_test_context_stacks[key]]
+    (let [[stack ok] (__kvist_test_lookup_context key)]
       (if (or (not ok) (= (count stack) 0))
         (do
           (sync.mutex-unlock &__kvist_test_context_lock)
@@ -47,7 +55,7 @@
     (sync.mutex-lock &__kvist_test_context_lock)
     (defer (sync.mutex-unlock &__kvist_test_context_lock))
 
-    (let [[stack existed] __kvist_test_context_stacks[key]]
+    (let [[stack existed] (__kvist_test_lookup_context key)]
       (if (not existed)
         (otesting.cleanup t __kvist_test_context_cleanup (rawptr t)))
       (append &stack cloned)
@@ -58,7 +66,7 @@
     (sync.mutex-lock &__kvist_test_context_lock)
     (defer (sync.mutex-unlock &__kvist_test_context_lock))
 
-    (let [[stack ok] __kvist_test_context_stacks[key]]
+    (let [[stack ok] (__kvist_test_lookup_context key)]
       (if (or (not ok) (= (count stack) 0))
         (return))
       (delete stack[(- (count stack) 1)])

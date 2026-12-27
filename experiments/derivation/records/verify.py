@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -11,15 +12,23 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 
 
-def verify(work, cli):
+def verify(work, cli, typed):
+    # Share the assertions verbatim. Only the generator requests in the
+    # two fixtures differ. Option maps can contain arbitrary caller names.
+    def request(source):
+        if not typed:
+            return source
+        return re.sub(r"\(derive codec\.([\w-]+) ([\w.-]+) ([\w-]+)",
+                      r"(codec.def\1 \3 \2", source)
+
     env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"),
                KVIST_CACHE_DIR=str(work / "cache"), TMPDIR=str(work) + os.sep)
     env.pop("KVIST_NO_COMPILE_CACHE", None)
     if cli is None:
         cli = work / ("kvist.exe" if os.name == "nt" else "kvist")
+        flags = (["TYPED_MACROS"] if typed else ["DERIVATION", "BUILD_CALL"])
         subprocess.run(["odin", "build", ROOT / "src/cli/kvist", "-out:" + str(cli),
-                        "-define:KVIST_EXPERIMENTAL_DERIVATION=true",
-                        "-define:KVIST_EXPERIMENTAL_BUILD_CALL=true"],
+                        *(f"-define:KVIST_EXPERIMENTAL_{flag}=true" for flag in flags)],
                        cwd=ROOT, env=env, check=True, timeout=180)
 
     def run(*args, fail=False):
@@ -30,8 +39,12 @@ def verify(work, cli):
             raise RuntimeError(f"Unexpected result for {args}\n{log}")
         return log
 
-    for package in ("codec", "location", "tests"):
-        shutil.copytree(HERE / package, work / package)
+    shutil.copytree(HERE / ("typed" if typed else "codec"), work / "codec")
+    shutil.copytree(HERE / "support", work / "support")
+    for fixture in ("location/location.kvist", "tests/main.kvist"):
+        target = work / fixture
+        target.parent.mkdir()
+        target.write_text(request((HERE / fixture).read_text(encoding="utf-8")), encoding="utf-8")
     tests = work / "tests/main.kvist"
 
     def check(status):
@@ -39,6 +52,12 @@ def verify(work, cli):
         for expected in ("Memory tracking is enabled", "Finished 9 tests", "cache: " + status):
             if expected not in log:
                 raise RuntimeError(f"Missing {expected!r}\n{log}")
+
+    if typed:
+        log = run("test", HERE / "typed-tests/main.kvist", "--track-memory", "--ownership-audit")
+        if "Finished 2 tests" not in log:
+            raise RuntimeError(log)
+        print("Generated and handwritten encoders and strict readers agree.")
 
     check("miss")
     check("hit")
@@ -57,11 +76,11 @@ def verify(work, cli):
     print("Nine tracked tests passed cold, warm, after alias changes and after a child edit.")
 
     expansion = run("macroexpand", tests,
-                    "(derive codec.encoder Contact show {:office geo.write :role row :home geo.summary})")
+                    request("(derive codec.encoder Contact show {:office geo.write :role row :home geo.summary})"))
     for expected in (":address (geo.summary ", ":office (geo.write ", ":role (row "):
         if expected not in expansion:
             raise RuntimeError(f"Missing direct call {expected!r}\n{expansion}")
-    native = run("macroexpand", tests, "(derive codec.decoder Address read-native)")
+    native = run("macroexpand", tests, request("(derive codec.decoder Address read-native)"))
     if "(decode-data-strict Address message)" not in native or "convert-keys" in native:
         raise RuntimeError(f"Expected strict decoding without translation\n{native}")
 
@@ -75,15 +94,15 @@ def verify(work, cli):
         ("[geo.write]", "expected one map of child encoders"),
         ("{} {}", "expected one map of child encoders"),
     ):
-        log = run("macroexpand", tests, f"(derive codec.encoder Contact show {options})", fail=True)
+        log = run("macroexpand", tests, request(f"(derive codec.encoder Contact show {options})"), fail=True)
         if expected not in log or ("missing child" in expected and "note: field declared here" not in log):
             raise RuntimeError(f"Missing diagnostic for {options}\n{log}")
     # A symbol can be syntactically valid yet take the wrong record type.
-    tests.write_text(aliased + "\n(derive codec.encoder Contact broken "
-                     "{:home row :office geo.write :role row})\n", encoding="utf-8")
+    tests.write_text(aliased + request("\n(derive codec.encoder Contact broken "
+                     "{:home row :office geo.write :role row})\n"), encoding="utf-8")
     log = run("test", tests, fail=True)
     if not all(name in log for name in ("main.kvist:", "Place", "Access", ".home")):
-        raise RuntimeError(f"Expected a typed argument error at the derive request\n{log}")
+        raise RuntimeError(f"Expected a typed argument error at the generator request\n{log}")
     print("Verified direct calls, native decoding and nine invalid encoder requests.")
 
     # A name introduced by the key policy collides with a distant native
@@ -98,7 +117,7 @@ def verify(work, cli):
         caller.write_text(
             '(package main)\n(import data "kvist:data")\n(import codec "codec")\n'
             '(import m "model")\n'
-            f'(derive codec.{generator} m.Clash convert)\n',
+            + request(f'(derive codec.{generator} m.Clash convert)\n'),
             encoding="utf-8")
         log = run("frontend-check", caller, fail=True)
         for expected in ("main.kvist:5:1:", "duplicate external key :id",
@@ -111,6 +130,7 @@ def verify(work, cli):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=lambda p: Path(p).resolve())
+    parser.add_argument("--typed", action="store_true", help="Use only the typed macro experiment")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="kvist-records-") as temp:
-        verify(Path(temp).resolve(), args.compiler)
+        verify(Path(temp).resolve(), args.compiler, args.typed)

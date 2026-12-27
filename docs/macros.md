@@ -372,6 +372,18 @@ template. The template may be inside `let` or `do`. A macro that only
 inspects a symbol declares nothing. Computed names and conditional
 templates are outside this discovery rule.
 
+The same rule applies when you enter `(json.defencoder encode-user User)`
+at the REPL after importing the library. A layout change regenerates the
+function. A failed replacement leaves the previous definition available.
+If an edit changes which argument names the retained function, drop the
+old definition before registering the new one.
+
+The [record library](../experiments/derivation/records/README.md) uses
+`(codec.defdecoder read-user User)` to generate a strict decoder. It keeps
+the outer `defn` visible and chooses the body in a helper. A record that
+uses native keys can call `data.decode-strict` directly. Records with
+renamed keys also translate errors back to the external names.
+
 ## Deriving a function
 
 The earlier prototype remains available for comparison.

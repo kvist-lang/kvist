@@ -1,0 +1,42 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import edn "kvist:edn")
+(import codec "../typed")
+
+(defstruct Row [user-id: i64 active?: bool :default true])
+(defstruct Plain [id: i64 active: bool :default true])
+(codec.defencoder write-row Row)
+(codec.defdecoder read-row Row)
+(codec.defdecoder read-plain Plain)
+
+(defn write-by-hand [row: Row] -> Data
+  {:id row.user-id :active row.active?})
+
+(defn read-by-hand [message: Data] -> [result: Plain failure: data.Decode-Error success: bool]
+  (data.decode-strict Plain message))
+
+(t.deftest compare-encoding
+  (let [row (Row 7 false)]
+    (t.is (data.equal? (write-row row) (write-by-hand row)))))
+
+(t.deftest compare-strict-decoders
+  (for [input ([]string ["{:id 7 :active false}" "{:id 8}" "{}" "[]"
+                         "{:id 9 :active nil}" "{:id false}" "{:id 10 :user-id 11}"])]
+    (let [message (edn.read input)
+          [expected issue valid?] (read-by-hand message)
+          [actual problem ok?] (read-row message)
+          [plain failure decoded?] (read-plain message)]
+      (t.is (= valid? ok?))
+      (t.is (= valid? decoded?))
+      (if valid?
+        (do
+          (t.is (= actual.user-id expected.id))
+          (t.is (= actual.active? expected.active))
+          (t.is (= plain.id expected.id))
+          (t.is (= plain.active expected.active)))
+        (let [reference (data.format-decode-error issue) :defer
+              renamed (data.format-decode-error problem) :defer
+              direct (data.format-decode-error failure) :defer]
+          (t.is (= reference renamed))
+          (t.is (= reference direct)))))))
