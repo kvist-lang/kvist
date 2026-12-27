@@ -1,0 +1,9 @@
+(package tests)
+(import t "kvist:test")
+(import gen "generator")
+
+(defstruct Row [amount: int])
+(derive gen.adjusted Row adjusted)
+
+(t.deftest field-supplies-binding
+  (t.is (= 31 (adjusted (Row 5)))))
