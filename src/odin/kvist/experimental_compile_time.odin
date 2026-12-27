@@ -69,7 +69,7 @@ evaluate_compile_time_expression :: proc(
     defer if helpers == nil { build_helpers_delete(&local) }
     plan: Build_Plan
     defer build_plan_delete(&plan)
-    reason := plan_build_expression(scope, &plan, expr, expected, false)
+    reason := plan_build_expression(scope, &plan, expr, expected, scope.imported_macro)
     if reason != "" {
         err.message = fmt.tprintf("%s: %s", err.message, reason)
         return {}, err, false

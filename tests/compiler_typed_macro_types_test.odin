@@ -163,3 +163,61 @@ typed_macro_imports_keep_caller_types_generated_locations_and_member_notes :: pr
         testing.expect(t, strings.contains(failure.note.source_line, pair[2]), failure.note.source_line)
     }
 }
+
+@(test)
+typed_macro_helpers_cannot_capture_unrelated_caller_declarations :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    dir, problem := os.make_directory_temp("", "kvist-typed-visibility-*", context.allocator)
+    if !testing.expect(t, problem == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    if !testing.expect(t, os.make_directory(fmt.tprintf("%s/lib", dir)) == nil) { return }
+    main := fmt.tprintf("%s/main.kvist", dir)
+    for file in ([][2]string{
+        {main, `(package main)
+(import lib "lib")
+(defstruct- Secret [payload: int])
+(defn- local-value [] -> int 128)
+(defmacro- local-macro [] 42)`},
+        {fmt.tprintf("%s/lib/lib.kvist", dir), `(package lib)
+(def Alias Secret)
+(defstruct Record [id: int name: string])
+(def OwnAlias Record)
+(defmacro- width [T: Type] (count (type.fields T)))
+(defmacro- scalar [n: int] n)
+(defmacro- call [f] (f))
+(defmacro forward [T: Type] (width T))
+(defmacro fabricated [n: int] (width (symbol "Secret")))
+(defmacro missing [] (width Secret))
+(defmacro quoted [n: int] (scalar '(local-value)))
+(defmacro indirect [] (scalar '(local-value)))
+(defmacro by-name [n: int] (call (symbol "local-value")))
+(defmacro by-macro [n: int] (call (symbol "local-macro")))`},
+    }) {
+        if !testing.expect(t, os.write_entire_file_from_string(file[0], file[1]) == nil) { return }
+    }
+    // Caller supplied arguments and already-resolved Type values stay valid.
+    for pair in ([][2]string{
+        {"(lib.forward Secret)", "1"},
+        {"(lib.forward lib.OwnAlias)", "2"},
+        {"(lib.forward lib.Alias)", "Type parameter T requires a visible type"},
+        {"(lib.fabricated 0)", "Type parameter T requires a visible type"},
+        {"(lib.missing)", "Type parameter T requires a visible type"},
+        {"(lib.quoted 0)", "unsupported call to local-value"},
+        {"(lib.indirect)", "unsupported call to local-value"},
+        {"(lib.by-name 0)", "unsupported call to local-value"},
+        {"(lib.by-macro 0)", "macro is private or undefined"},
+        {"(lib__width Secret)", "macro is private or undefined"},
+    }) {
+        expanded, error, ok := kvist.macroexpand_eval_path_with_map(main, pair[0])
+        defer delete(expanded.output)
+        defer kvist.source_map_slice_delete(expanded.source_map)
+        defer kvist.compile_error_delete(&error)
+        if pair[1] == "1" || pair[1] == "2" {
+            testing.expect(t, ok && strings.trim_space(expanded.output) == pair[1], error.message)
+        } else {
+            testing.expect(t, !ok && strings.contains(error.message, pair[1]), fmt.tprintf("%s got %s", pair[0], error.message))
+            testing.expect(t, error.span.source == .Eval, pair[0])
+        }
+    }
+}
