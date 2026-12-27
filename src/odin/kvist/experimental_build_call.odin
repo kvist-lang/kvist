@@ -16,6 +16,7 @@ build_scalar_type :: proc(ty: string) -> bool {
 
 Build_Helpers :: struct {
     procedures: map[string]CST_Top_Form,
+    string_imports: map[string]bool,
     plans: map[string]^Build_Plan,
     stack: [dynamic]string,
     scratch: [dynamic]Build_Value,
@@ -43,6 +44,7 @@ build_helpers_delete :: proc(helpers: ^Build_Helpers) {
     }
     delete(helpers.scratch)
     delete(helpers.stack)
+    delete(helpers.string_imports)
     delete(helpers.procedures)
     delete(helpers.plans)
 }
@@ -50,7 +52,7 @@ build_helpers_delete :: proc(helpers: ^Build_Helpers) {
 // Collect every call site, including duplicates and both branches, before
 // descending into other procedures. Never interleave the two recursion limits.
 check_build_expression :: proc(
-    form: CST_Form, remaining: ^int, calls: ^[dynamic]CST_Form, depth := 0,
+    helpers: ^Build_Helpers, form: CST_Form, remaining: ^int, calls: ^[dynamic]CST_Form, depth := 0,
 ) -> bool {
     if remaining^ <= 0 || depth > 64 { return false }
     remaining^ -= 1
@@ -71,9 +73,9 @@ check_build_expression :: proc(
             if b.name == "" || b.is_destructure || b.is_data_destructure || b.is_result_binding ||
                b.deferred_delete || b.err_deferred_delete || b.defer_with_cleanup || b.or_modifier != "" ||
                (b.is_typed && !build_scalar_type(b.ty)) { return false }
-            if !check_build_expression(b.value, remaining, calls, depth+1) { return false }
+            if !check_build_expression(helpers, b.value, remaining, calls, depth+1) { return false }
         }
-        return check_build_expression(form.items[2], remaining, calls, depth+1)
+        return check_build_expression(helpers, form.items[2], remaining, calls, depth+1)
     case "+", "*", "/", "%", "and", "or":
         if len(form.items) < 3 { return false }
     case "-":
@@ -88,10 +90,10 @@ check_build_expression :: proc(
         return false
     case:
         if len(form.items) < 2 || len(form.items) > BUILD_MAX_ARGS+1 { return false }
-        append(calls, form.items[0])
+        if build_string_op(helpers, form) == .None { append(calls, form.items[0]) }
     }
     for item in form.items[1:] {
-        if !check_build_expression(item, remaining, calls, depth+1) { return false }
+        if !check_build_expression(helpers, item, remaining, calls, depth+1) { return false }
     }
     return true
 }
@@ -127,7 +129,9 @@ prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, importe
     append(&helpers.stack, name)
     defer pop(&helpers.stack)
 
-    helper, _, parsed := parse_proc_decl(form)
+    // Use the ordinary declaration parser, including docstrings and directives.
+    decl, _, parsed := parse_decl(top)
+    helper := decl.proc_decl
     if !parsed || len(helper.params) < 1 || len(helper.params) > BUILD_MAX_ARGS || len(helper.body) != 1 ||
        helper.returns.kind != .Single || !build_scalar_type(helper.returns.single_ty) ||
        helper.calling_convention != "" || len(helper.where_constraints) != 0 {
@@ -141,7 +145,7 @@ prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, importe
     calls: [dynamic]CST_Form
     defer delete(calls)
     remaining := 512
-    if !check_build_expression(helper.body[0], &remaining, &calls) {
+    if !check_build_expression(helpers, helper.body[0], &remaining, &calls) {
         return nil, fmt.tprintf("unsupported or excessive expression in %s", build_helper_label(name))
     }
 
@@ -183,7 +187,7 @@ prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, importe
     defer delete(emitter.local_types)
     analyzer := Repl_Semantic_Analyzer{
         emitter = &emitter, next_local = len(helper.params), program_proc_names = names[:],
-        checked_build_arithmetic = true,
+        build_helpers = helpers,
     }
     for param, i in helper.params {
         kind := semantic_value_kind_for_type(param.ty)
@@ -241,11 +245,11 @@ build_control_flow :: proc(ir: ^Semantic_Expression_IR) -> []Build_Jump {
     return jumps
 }
 
-build_arithmetic_error :: proc(plan: ^Build_Plan, expr: Semantic_Expr, reason: string) -> Compile_Error {
+build_evaluation_error :: proc(plan: ^Build_Plan, expr: Semantic_Expr, reason: string) -> Compile_Error {
     label := build_helper_label(plan.source.form.items[1].text)
     return Compile_Error{
         message = fmt.tprintf("build-call: %s in %s", reason, label),
-        note = compile_note("arithmetic expression evaluated here", plan.source, expr.span),
+        note = compile_note("string slice evaluated here" if expr.kind == .Build_String else "arithmetic expression evaluated here", plan.source, expr.span),
     }
 }
 
@@ -293,6 +297,11 @@ evaluate_build_plan :: proc(
             }
         case .String_Literal:
             values[i].text = expr.string_value
+        case .Build_String:
+            result, valid := evaluate_build_string(Build_String_Op(expr.operand), values, children)
+            if !valid { return {}, build_evaluation_error(plan, expr, "string slice out of bounds"), false }
+            if expr.value.kind == .Int { build_check_width(wide, result.number) }
+            values[i] = result
         case .Program_Call:
             child := plan.callees[expr.resolved_name]
             if child == nil || len(children) != len(child.declaration.params) {
@@ -335,7 +344,7 @@ evaluate_build_plan :: proc(
                     reason := "integer overflow"
                     if b == 0 && expr.kind == .Divide { reason = "division by zero" }
                     if b == 0 && expr.kind == .Modulo { reason = "remainder by zero" }
-                    return {}, build_arithmetic_error(plan, expr, reason), false
+                    return {}, build_evaluation_error(plan, expr, reason), false
                 }
                 build_check_width(wide, value)
                 acc = value

@@ -1,0 +1,68 @@
+package tests
+
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+import kvist "../src/odin/kvist"
+
+@(test)
+build_string_helpers_use_the_import_and_preserve_bytes :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_BUILD_CALL { return }
+    source := `(package main)
+(import "core:strings" :as text)
+(defstruct Row [x: int])
+(defn part "Select the bytes after the first colon." [s: string] -> string
+  (let [i (text.index s ":")]
+    (if (and (>= i 0) (text.has_prefix s "id") (text.has_suffix s "!"))
+      (slice s (+ i 1) (- (count s) 1))
+      s)))
+(defn position [s: string, key: string] -> int
+  (if (text.contains s key) (text.last_index s key) -1))
+(defmacro pick [T f key]
+  (let [v (build-call part key)]
+    (quasiquote (defn (unquote f) [] -> string (unquote v)))))
+(defmacro search [T f key needle]
+  (let [v (build-call position key needle)]
+    (quasiquote (defn (unquote f) [] -> int (unquote v)))))
+`
+    examples := [][2]string{
+        {`(derive pick Row value "id:Ås!")`, `(defn value [] -> string "Ås")`},
+        {`(derive pick Row value "id:!")`, `(defn value [] -> string "")`},
+        {`(derive pick Row value "plain")`, `(defn value [] -> string "plain")`},
+        {`(derive search Row value "øføf" "f")`, "(defn value [] -> int 5)"},
+        {`(derive search Row value "øf" "")`, "(defn value [] -> int 3)"},
+        {`(derive search Row value "øf" "x")`, "(defn value [] -> int -1)"},
+    }
+    for example in examples {
+        result, err, ok := kvist.macroexpand_eval_source_with_map(source, example[0])
+        defer kvist.compile_error_delete(&err)
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        if testing.expect(t, ok, err.message) {
+            testing.expect_value(t, strings.trim_space(result.output), example[1])
+        }
+    }
+}
+
+@(test)
+build_string_operations_reject_wrong_imports_types_and_bounds :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_BUILD_CALL { return }
+    for example in ([][2]string{
+        {"", "(if (text.has_prefix s \"k\") s s)"},
+        {`(import text "core:fmt")`, "(if (text.has_prefix s \"k\") s s)"},
+        {`(import text "core:strings")`, "(let [text s] (if (text.contains s s) s s))"},
+        {`(import text "core:strings")`, "(if true s (text.clone s))"},
+        {`(import text "core:strings")`, "(if (text.has_suffix s 1) s s)"},
+        {"", "(if true s (slice s false 1))"},
+        {"", "(if true s (odin-call \"cap\" s))"},
+        {"", "(if (= (count 1) 0) s s)"},
+    }) {
+        check_build_label(t, fmt.tprintf("(defn wire [s: string] -> string %s)", example[1]),
+                          "build-call requires a pure scalar", false, imports = example[0])
+    }
+    for bounds in ([]string{"-1", "8", "2 1", "0 8"}) {
+        check_build_label(t, fmt.tprintf("(defn wire [s: string] -> string (slice s %s))", bounds),
+                          "string slice out of bounds", false)
+    }
+    check_build_label(t, "(defn wire [s: string] -> string (if (empty? s) (slice s 10) (slice s 5)))", "return \"id\"")
+}

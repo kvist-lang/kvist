@@ -51,6 +51,7 @@ Semantic_Expr_Kind :: enum u8 {
     Less_Equal,
     Greater,
     Greater_Equal,
+    Build_String,
 }
 
 Semantic_Value :: struct {
@@ -132,7 +133,7 @@ Repl_Semantic_Analyzer :: struct {
     procedure_result_kind: Semantic_Value_Kind,
     // The build evaluator checks integer operations on the selected path.
     // Resident REPL plans must continue proving divisor safety up front.
-    checked_build_arithmetic: bool,
+    build_helpers: ^Build_Helpers,
 }
 
 semantic_value_kind_for_type :: proc(type_text: string) -> Semantic_Value_Kind {
@@ -620,6 +621,13 @@ semantic_analyze_expr :: proc(
        form.items[0].kind != .Symbol {
         return 0, false
     }
+    when EXPERIMENTAL_BUILD_CALL {
+        if analyzer.build_helpers != nil {
+            if op := build_string_op(analyzer.build_helpers, form); op != .None {
+                return analyze_build_string(analyzer, form, op)
+            }
+        }
+    }
     operator, operator_ok :=
         semantic_resolve_operator(analyzer, form.items[0].text)
     if !operator_ok {
@@ -920,7 +928,7 @@ semantic_analyze_expr :: proc(
         case "/": expr_kind = .Divide
         case "%": expr_kind = .Modulo
         }
-        if operand_kind == .Int && analyzer.checked_build_arithmetic {
+        if operand_kind == .Int && analyzer.build_helpers != nil {
             // Keep the operation in the IR, even with literal operands.
             // A preceding guard may skip it at evaluation time.
             index := semantic_append_expr(analyzer, Semantic_Expr{
@@ -1335,7 +1343,7 @@ repl_emit_semantic_expr :: proc(
         case:
         }
         repl_plan_append(builder, opcode)
-    case .Invalid:
+    case .Invalid, .Build_String:
         return false
     }
     return true

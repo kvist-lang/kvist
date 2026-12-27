@@ -68,7 +68,7 @@ semantic_expr_kind_to_program_kind :: proc(
     case .Less_Equal:     return .Less_Equal
     case .Greater:        return .Greater
     case .Greater_Equal:  return .Greater_Equal
-    case .Invalid:
+    case .Invalid, .Build_String:
     }
     return .Invalid
 }

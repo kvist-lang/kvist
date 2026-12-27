@@ -5,7 +5,7 @@ import "core:strings"
 import "core:testing"
 import kvist "../src/odin/kvist"
 
-BUILD_LABEL_FIXTURE :: `(package main)
+BUILD_LABEL_FIXTURE :: `
 (defstruct Row [user-id: string])
 (defmacro label [T f]
   (let [key (name (first (first (struct-fields T))))]
@@ -13,8 +13,8 @@ BUILD_LABEL_FIXTURE :: `(package main)
 (derive label Row row-label)
 `
 
-check_build_label :: proc(t: ^testing.T, definitions: string, expected: string, success := true) {
-    source := fmt.aprintf("%s%s", BUILD_LABEL_FIXTURE, definitions)
+check_build_label :: proc(t: ^testing.T, definitions: string, expected: string, success := true, imports := "") {
+    source := fmt.aprintf("(package main)\n%s%s%s", imports, BUILD_LABEL_FIXTURE, definitions)
     defer delete(source)
     code, err, ok := kvist.compile_source(source)
     defer delete(code)

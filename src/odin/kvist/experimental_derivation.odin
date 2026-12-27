@@ -162,6 +162,15 @@ expand_derivation_requests :: proc(
     defer delete(types)
     for top, i in forms {
         switch decl_head_name(top.form) {
+        case "import":
+            when EXPERIMENTAL_BUILD_CALL {
+                if entry, ok := import_entry_from_form(top.form); ok {
+                    // Never infer a library from its alias. A conflicting
+                    // import makes the name ineligible regardless of order.
+                    previous, seen := helpers.string_imports[entry.alias]
+                    helpers.string_imports[entry.alias] = entry.path == "core:strings" && (!seen || previous)
+                }
+            }
         case "defn", "defn-":
             when EXPERIMENTAL_BUILD_CALL {
                 if name, ok := decl_symbol_name(top.form); ok {
