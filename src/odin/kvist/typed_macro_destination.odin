@@ -52,3 +52,22 @@ typed_macro_destination :: proc(definition: CST_Form) -> (int, bool) {
     }
     return destination, destination != 0
 }
+
+// Keys borrow the unqualified declaration names in forms. Later macro
+// definitions replace earlier ones, including definitions with no destination.
+typed_macro_destinations :: proc(forms: []CST_Top_Form) -> map[string]int {
+    destinations: map[string]int
+    when EXPERIMENTAL_TYPED_MACROS {
+        for top in forms {
+            form := top.form
+            if !is_defmacro_form(form) || len(form.items) < 2 || form.items[1].kind != .Symbol { continue }
+            name := form.items[1].text
+            if index, found := typed_macro_destination(form); found {
+                destinations[name] = index
+            } else if name in destinations {
+                delete_key(&destinations, name)
+            }
+        }
+    }
+    return destinations
+}
