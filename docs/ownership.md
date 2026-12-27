@@ -80,6 +80,41 @@ into a source buffer. Wrapping a selected item in a struct also preserves
 that dependency. Keep each owner alive until its last borrowed field is
 no longer needed.
 
+For example, `strings.split_n` allocates a temporary slice of descriptors.
+Each field still refers to its original line.
+
+```clojure
+(import strings "core:strings")
+
+(defn columns [line: string] -> []string
+  (strings.split_n line "," 2))
+
+(defn fields [lines: []string] -> [dynamic]string
+  (into [dynamic]string (mapcat columns) lines))
+```
+
+The caller owns the array returned by `fields` and must keep the line bytes
+alive. The transform deletes each temporary slice after traversing it,
+even on `reduced` or `break`. The audit can trace a borrowed field back to
+the iterator that supplied the line, including explicit `defiter` calls.
+
+Automatic cleanup covers ordinary positional `core:strings` split calls
+with the default allocator, plus `make` and dynamic array literals with
+plain value elements. Kvist follows simple helpers and local aliases.
+A callback may also return `nil`. Mixing a proven allocation with a
+borrowed result or returning a window into that allocation is rejected.
+
+A named transform callback must resolve to the procedure whose body
+was checked. If a parameter shadows a package procedure, call the
+parameter inside a typed `fn`. Its result cannot inherit the package
+procedure's allocation contract. The [tracked examples](../examples/coverage/packages/transform-exit-tests.kvist)
+include a callback that returns the same borrowed slice twice.
+
+Borrowed slices and fixed arrays require no cleanup. Dynamic arrays
+require proof of ownership. For custom allocators and opaque slice
+producers, keep cleanup explicit outside the transform. The separate
+`arr.mapcat` helper expects borrowed slices.
+
 ### Optional native strings
 
 For a named result with one string and scalar siblings, a procedure can
@@ -93,6 +128,16 @@ When the caller stores the string as a map key, the map keeps the string
 descriptor. Keep the bytes alive and arrange cleanup after the final
 lookup. The [runtime examples](../examples/coverage/packages/ownership-transfer-tests.kvist)
 cover ordinary use, discards and a key that outlives its producer.
+
+### Returning a decoded record
+
+A native record from `data.decode-strict` can own strings and dynamic
+arrays. When a wrapper destructures the results and returns the whole
+record, its caller takes ownership. If the wrapper discards the record
+on another path, the wrapper still releases it there. Records containing
+Data use their existing managed copy and release rules. The
+[package tests](../examples/coverage/packages/package-edge-tests.kvist)
+exercise both paths through two wrappers.
 
 ## Cleanup Planning
 

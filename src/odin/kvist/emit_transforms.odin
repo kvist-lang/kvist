@@ -480,7 +480,7 @@ transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_
                 if mapping_group(e, name, 2) { return transform_step_kind(short) }
                 if group, ok := find_overload_decl(e, name); ok && group.derived_overload != nil {
                     if fn, found := find_proc_decl(e, group.derived_overload.generic); found &&
-                       len(fn.params) == 2 && group.derived_overload.index == 1 && type_text_is_proc(fn.params[0].ty) {
+                       len(fn.params) == 2 && group.derived_overload.receivers[0].index == 1 && type_text_is_proc(fn.params[0].ty) {
                         return transform_step_kind(short)
                     }
                 }
@@ -595,7 +595,10 @@ parse_transform_steps :: proc(e: ^Emitter, form: CST_Form) -> (steps: [dynamic]T
     return steps, {}, true
 }
 
-transform_proc_literal_call :: proc(e: ^Emitter, callback: CST_Form, expected_params: []Param, label := "transform fn callback") -> (text: string, returns: Return_Spec, err: Compile_Error, ok: bool) {
+transform_proc_literal_call :: proc(
+    e: ^Emitter, callback: CST_Form, expected_params: []Param,
+    label := "transform fn callback", resolved: ^Proc_Decl = nil,
+) -> (text: string, returns: Return_Spec, err: Compile_Error, ok: bool) {
 	if callback.kind != .List || len(callback.items) == 0 || !is_symbol(callback.items[0], "fn") {
 		return "", {}, {}, false
 	}
@@ -642,7 +645,13 @@ transform_proc_literal_call :: proc(e: ^Emitter, callback: CST_Form, expected_pa
     if !ok_proc {
         return "", {}, err_proc, false
     }
-	return emit_call_text(proc_text, call_args[:]), parsed.returns, {}, true
+    if resolved != nil {
+        // A captured callback can shadow a package function. Ownership
+        // proofs must see the same bindings as the emitted procedure.
+        resolved^ = {returns = parsed.returns, body = parsed.body}
+        append(&resolved.params, ..proc_params[:])
+    }
+    return emit_call_text(proc_text, call_args[:]), parsed.returns, {}, true
 }
 
 transform_fn_capture_params :: proc(e: ^Emitter, callback: CST_Form) -> (captures: [dynamic]Param, err: Compile_Error, ok: bool) {
@@ -684,7 +693,9 @@ transform_step_capture_params :: proc(e: ^Emitter, steps: []Transform_Step) -> (
 	return captures, {}, true
 }
 
-proc_callback_call :: proc(e: ^Emitter, callback: CST_Form, input_text, input_ty: string) -> (text, return_ty: string, err: Compile_Error, ok: bool) {
+proc_callback_call :: proc(
+    e: ^Emitter, callback: CST_Form, input_text, input_ty: string, resolved: ^Proc_Decl = nil,
+) -> (text, return_ty: string, err: Compile_Error, ok: bool) {
     if field, ok_field := field_from_selector(callback); ok_field {
         field_ty, ok_field_ty := struct_field_type_for_update(e, input_ty, field)
         if !ok_field_ty {
@@ -693,7 +704,7 @@ proc_callback_call :: proc(e: ^Emitter, callback: CST_Form, input_text, input_ty
         return fmt.tprintf("%s.%s", input_text, field), field_ty, {}, true
     }
     if callback.kind == .List && len(callback.items) > 0 && is_symbol(callback.items[0], "fn") {
-        text, returns, err_literal, ok_literal := transform_proc_literal_call(e, callback, []Param{{name = input_text, ty = input_ty}})
+        text, returns, err_literal, ok_literal := transform_proc_literal_call(e, callback, []Param{{name = input_text, ty = input_ty}}, resolved = resolved)
         if !ok_literal {
             return "", "", err_literal, false
         }
@@ -706,6 +717,12 @@ proc_callback_call :: proc(e: ^Emitter, callback: CST_Form, input_text, input_ty
         return "", "", Compile_Error{message = "transform callback currently expects a function symbol, field selector, or fn literal", span = callback.span}, false
     }
     proc_name := map_name(callback.text)
+    if _, shadowed := lookup_local_type(e, proc_name); shadowed {
+        return "", "", Compile_Error{
+            message = fmt.tprintf("transform callback %s is a local binding. Use a typed fn literal to call it", callback.text),
+            span = callback.span,
+        }, false
+    }
     proc_decl, ok_proc := find_proc_decl(e, proc_name)
     if !ok_proc {
         return "", "", Compile_Error{message = fmt.tprintf("transform callback must be a known one-argument function: %s", callback.text), span = callback.span}, false
@@ -722,6 +739,7 @@ proc_callback_call :: proc(e: ^Emitter, callback: CST_Form, input_text, input_ty
     if err, valid := validate_callback_decl(e, proc_decl, callback.span); !valid {
         return "", "", err, false
     }
+    if resolved != nil { resolved^ = proc_decl^ }
     return emit_call_text(proc_name, []string{input_text}), proc_decl.returns.single_ty, {}, true
 }
 
@@ -1033,7 +1051,10 @@ emit_transform_pipeline_body :: proc(
             current_text = temp
             current_ty = mapped_ty
         case .Mapcat:
-            mapped_text, mapped_ty, err_mapped, ok_mapped := proc_callback_call(e, step.callback, current_text, current_ty)
+            resolved: Proc_Decl
+            mapped_text, mapped_ty, err_mapped, ok_mapped := proc_callback_call(
+                e, step.callback, current_text, current_ty, &resolved,
+            )
             if !ok_mapped {
                 return "", "", 0, err_mapped, false
             }
@@ -1066,9 +1087,8 @@ emit_transform_pipeline_body :: proc(
                 inside_mapcat = true
                 continue
             }
-            if type_text_is_dynamic_array(mapped_ty) {
-                return "", "", 0, Compile_Error{message = "mapcat transform callback currently expects a borrowed slice or fixed array result, not an owned dynamic array", span = step.callback.span}, false
-            }
+            cleanup, err_cleanup, ok_cleanup := mapcat_buffer_cleanup(e, &resolved, step.callback.span, mapped_ty)
+            if !ok_cleanup { return "", "", 0, err_cleanup, false }
             inner_ty, ok_inner_ty := collection_element_type(mapped_ty)
             if !ok_inner_ty {
                 return "", "", 0, Compile_Error{message = fmt.tprintf("mapcat transform expects array-family callback result, got %s", mapped_ty), span = step.callback.span}, false
@@ -1078,6 +1098,10 @@ emit_transform_pipeline_body :: proc(
             append_indent(builder, current_depth)
             fmt.sbprintf(builder, "%s := %s\n", mapped_temp, mapped_text)
             append_indent(builder, current_depth)
+            if cleanup {
+                fmt.sbprintf(builder, "defer delete(%s)\n", mapped_temp)
+                append_indent(builder, current_depth)
+            }
             fmt.sbprintf(builder, "for %s in %s %s\n", inner_temp, slice_all_expr_text(mapped_temp), "{")
             current_text = inner_temp
             current_ty = inner_ty

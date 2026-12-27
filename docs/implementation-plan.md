@@ -206,15 +206,32 @@ reference counting.
 
 ### M4 — Let a library generate code from declarations
 
-**26 December 2026.** The [derivation experiment](../experiments/derivation/README.md)
+**Next interface.** Follow the [typed macro decision](design-review-2026-12-25.md#typed-macro-parameters).
+Use a library call such as `(json.defencoder encode-user User)` as the
+acceptance test. Resolve `User` in the caller's package and the encoder's
+private helpers in the library. Compare the generated function, ownership
+checks and error spans with the existing `derive` fixture. Test discovery
+of `encode-user` from a second package, editor navigation and replacement
+after a REPL type edit. A macro that merely inspects a `Symbol` must
+introduce no declaration. Keep the prototype available for comparison
+until these checks pass.
+
+**27 December 2026.** The [derivation experiment](../experiments/derivation/README.md)
 passes the encoder, enum, cache and REPL checks below. The
 [results](implementation-results-2026-12-25.md#derivation-and-build-time-helpers)
 include a trial on Vev. The [syntax](macros.md#deriving-a-function)
 requires an explicit destination and emits one named procedure per
-request. The independent
-[hygiene experiment](macro-hygiene.md) supports marked locals. Before
-promotion, exercise a larger library, decide how to report a bad field
-across files and test general helper lookup separately from fresh names.
+request. The [record codec](../experiments/derivation/records/README.md)
+now exercises strict decoding and nested records. A generator can
+point to the offending field or variant in a second file, including
+in the REPL. The independent [hygiene experiment](macro-hygiene.md)
+now handles marked locals, private helpers, import aliases, re-exports
+and generated bindings across nested quotes. The record codec accepts
+[explicit child encoders](../experiments/derivation/records/README.md#choosing-an-encoder-for-each-field)
+by native field name. [Interpolated bindings](macro-hygiene.md#interpolated-bindings)
+now resolve after the generator assembles its template. Before promotion,
+check macros that build entire forms with list operations or deliberately
+look up caller names.
 
 [Source expansion](../src/odin/kvist/compiler.odin#L169) currently precedes
 program parsing. [Struct metadata](../src/odin/kvist/emit.odin#L325) is
@@ -240,8 +257,10 @@ Test macro hygiene separately. Two expansions of `value#` must get distinct
 identities. A macro's private helper and the caller's identically named
 unquoted call must resolve independently. Test nested quasiquotes, splices
 and intentional bindings from existing macros. Keep explicit `gensym`.
-If changing lookup would capture existing code, document the affected
-expansions and settle compatibility before turning it on by default.
+The [migration check](macro-hygiene.md#checking-an-existing-macro) found
+two silent changes in valid programs. Preserve the current default until
+existing users can opt into the new template rules deliberately. An
+imported macro and its caller may have different migration schedules.
 
 ### M5 — Prove open extension across package boundaries
 
@@ -249,7 +268,9 @@ The [opt-in experiment](../experiments/static-extensions/README.md) passes
 the concrete caller cases with B. [Generic forwarding](../experiments/static-extensions/README.md#forwarding-through-generic-functions)
 also works across packages for unary operations on values and slice
 elements. M6 builds on this with callback selection for concrete collections.
-Public syntax remains open.
+Keep [`defprotocol` and `extend-type`](../experiments/static-extensions/README.md#protocol-syntax)
+as the public forms. Keep the lower-level `experimental-*` forms internal.
+Associated type notation remains open.
 
 The test is whether a separate library can add behavior to an existing
 type while the operation, the type and a generic algorithm remain unchanged.
@@ -353,6 +374,8 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P19 | [Application compatibility](implementation-results-2026-12-25.md#application-compatibility) now covers Ro, Kimen, Vev and twelve other projects. [Paired checks](../experiments/static-extensions/applications/README.md#frontend-cost) measure ownership analysis on a large source tree. Borrow checking follows individual iterator fields through forwarding calls. |
 | P20 | [Collection ownership and linking](implementation-results-2026-12-25.md#collection-ownership-and-linking) covers transformed views, pointer field replacement, native result paths and single-file output. [Ro entry edits](../experiments/static-extensions/ro/README.md#replaying-entry-edits) exercise file-dependent macros and check the warm graph against clean builds. |
 | P21 | [Core collections by default](implementation-results-2026-12-25.md#core-collections-by-default) ships eager calls, bounded selection buffers, native generic wrappers and stronger return checks. [Several constrained inputs](../experiments/static-extensions/README.md#independent-protocol-parameters) are available in the protocol build. |
+| P22 | [Overloads across several inputs](../experiments/static-extensions/README.md#choosing-an-overload-across-several-inputs) require a unique best member across all positions. Direct and forwarded calls agree. Scalar arguments between owned receivers keep their source order. |
+| P23 | [Temporary mapcat buffers](implementation-results-2026-12-25.md#p23-and-application-policies) cover early exits, aliases, captured callbacks and mixed return paths. [Iterator fields](../experiments/static-extensions/consumers/README.md#borrow-check) keep the lifetime of their source even under explicit iteration. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
@@ -370,13 +393,14 @@ covers adapter edits. Ledger and Dispatch reuse previously resolved
 imports when one local package changes only private procedures.
 Keep checking diagnostics and source maps against clean builds.
 
-**Next checks after P21.** Keep the public protocol flag while gathering
-examples that need an overload to choose among several constrained
-positions. Require a ranking rule independent of argument order before
-supporting this. Continue checking `mapcat` callbacks that hide allocation
-or aliasing. Extend per-slot cleanup only with evidence for every return
-and for the lifetime of keys stored in native maps. Recheck the allocation
-policy on clustered inputs if measured workloads justify another change.
+**Next checks after P23.** Keep public protocols opt-in. Look for application
+code that needs a relationship between the types or lengths of two inputs.
+The current rule treats each independently. Investigate explicit ownership
+contracts for opaque callbacks and allocators before extending buffer
+cleanup to `arr.mapcat`. Extend per-slot cleanup only
+with evidence for every return and for the lifetime of keys stored in
+native maps. Recheck the allocation policy on clustered inputs if measured
+workloads justify another change.
 
 The [M4 declaration experiment](#m4--let-a-library-generate-code-from-declarations)
 now shares a typed field-name helper with [M7](#m7--execute-ordinary-kvist-at-build-time).
@@ -415,14 +439,44 @@ Automatic fusion remains optional and requires equivalent effects and lifetime.
 
 ### M7 — Execute ordinary Kvist at build time
 
-**26 December 2026.** The [integer trial](../experiments/buildtime/README.md)
-compares the resident analyzer with a separately compiled worker. The
-[shared string helper](../experiments/buildtime/README.md#sharing-a-field-name-function)
-runs inside an opt-in derivation and at runtime. Next, try a real
-field mapping that needs a second pure helper. Require explicit dependency
-edges, cycle diagnostics, a bounded evaluation budget and warm-cache
-equivalence before admitting calls between helpers. Keep native execution
-outside the compiler during this trial.
+**Next implementation steps for [typed macros](design-review-2026-12-25.md#typed-macro-parameters).**
+
+1. Preserve untyped macros and rest parameters. Distinguish `Form`,
+   `Symbol` and scalar arguments in the same declaration. Compare
+   `double-value` and `twice` on a constant expression and a runtime call.
+   Check the error location and count actual executions.
+2. Let a macro call an eligible ordinary `defn` directly. Reuse the
+   existing evaluator's type, effect and resource checks. Test a helper
+   whose name collides with an existing macro operation. Keep quoted
+   calls as syntax and preserve existing untyped macro expansions.
+3. Use the same checks for `(comptime expr)` in ordinary code. Compare
+   the macro expansion, constant and runtime value of `normalize`. Verify
+   that the constant needs no runtime helper call and survives an edit
+   to an imported dependency with warm caches.
+4. Connect `Type` parameters to M4's declaration index. Migrate the field
+   and application fixtures to direct calls before retiring `build-call`
+   from the public examples. Check batch compilation, `macroexpand` and
+   the REPL at each step.
+
+**27 December 2026.** The [integer trial](../experiments/buildtime/README.md)
+now compares the same ordinary function in a separate analyzer, a native
+worker and an [opt-in derivation](../experiments/buildtime/README.md#computing-integers-inside-a-generator).
+The [bounded evaluator](../experiments/buildtime/README.md#which-helpers-can-run)
+checks every branch and executes only the selected path. It handles up to
+four scalar arguments, immutable locals, predicates, checked integer
+arithmetic and [cross-package calls](../experiments/buildtime/dependencies/README.md).
+The [field policy](../experiments/buildtime/README.md#sharing-a-field-name-function)
+and integer trials cover REPL edits and warm caches. The
+[Vev trial](../experiments/static-extensions/applications/README.md#using-existing-vev-functions-during-compilation)
+uses three existing transaction predicates, including one that calls
+[string operations](../experiments/buildtime/README.md#working-with-strings).
+[Ro and Kimen](../experiments/buildtime/applications/README.md) now use
+ordinary string normalization and setting validation during compilation.
+Check other pure rules against their runtime versions before expanding the
+supported subset. Keep the conversion budget and error paths covered.
+[Integer width checks](../experiments/buildtime/README.md#target-integer-width)
+let Odin enforce the requirement when the target becomes known. Target
+queries remain unavailable. Keep native execution outside the compiler.
 
 Compare the [resident expression subset](../src/odin/kvist/semantic_expr.odin)
 with a separately compiled host worker. Measure cold startup, repeated calls,
@@ -457,8 +511,8 @@ the language reference. Keep explicit signatures and mutable `let` bindings.
 
 | Feature and prerequisite | First deliverable and acceptance test |
 |---|---|
-| Exhaustive `case` after M2 | Preserve the final unpaired default and literal `:else`. Adding an enum variant names each missing case. Decide nil and foreign enum coverage before widening. Keep structure available until coverage is checked, since the [core macro](../src/kvist/core/core.kvist#L626) currently expands value cases early. |
-| Native `match` after coverage and M3 | Compare constructor patterns with ordinary field tests before settling syntax. Check nested constraints, first match, one subject evaluation, borrowed captures and incomplete payloads. Preserve dot access and Data-only `:keys`. |
+| Exhaustive `case` after M2 | [Enabled by default](../experiments/exhaustive-case/README.md) for provably complete local and imported Kvist enums. Keep the final unpaired default and literal `:else`. Foreign enums and unions still require a fallback. |
+| Native `match` after coverage and M3 | Review [constructor and payload patterns](../experiments/native-match/README.md) against the executable field tests before settling syntax. Check nested constraints, first match, one subject evaluation, borrowed captures and incomplete payloads. Preserve dot access and Data-only `:keys`. |
 | Sequence patterns after M3 | Explore rest slices and nested patterns. Check short inputs, temporary owners and exact multiple-return arity separately. |
 | `loop` and direct `recur` after M3 | Reject non-tail positions, arity and type errors. Evaluate replacements before rebinding. Swap two owned values, exercise nested targets and run a million iterations with bounded stack. |
 | `try` after M3 | Target the source function even inside generated helpers. Failure on save 43 returns 42 and the error. Free discarded partial buffers and prior locals exactly once. Keep `:or-return` forwarding. Test boolean status, multiple results, error-only calls and incompatible errors before accepting each form. |
@@ -492,9 +546,13 @@ the language reference. Keep explicit signatures and mutable `let` bindings.
 
 ## Odin compatibility
 
-The [26 December comparison](odin-compatibility.md) covers four macOS
-distributions and two REPL fixes. Keep the August CI pin while checking
-LLVM availability and the other platforms.
+The [Odin comparison](odin-compatibility.md) covers four macOS
+distributions, [repeated library loads](odin-compatibility.md#native-generations-on-macos)
+and seven cross-compilation targets including [two i386 targets](odin-compatibility.md#32-bit-limits).
+Keep the August CI pin. The next
+checks need native Windows execution, Linux process handles and a
+compatible LLVM library in the candidate distribution. Object generation
+alone cannot verify these dependencies.
 
 Follow the [review's compatibility checklist](design-review-2026-12-25.md#odin-10-readiness).
 The versions below are the recorded baseline and proposed comparison.

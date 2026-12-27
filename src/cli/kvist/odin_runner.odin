@@ -553,7 +553,7 @@ run_odin_file :: proc(command, generated_path, source_path, source, eval_source,
         fmt.eprint(mapped_stderr)
     }
     if err != nil {
-        fmt.eprintln("failed to run odin ", odin_command)
+        fmt.eprintf("failed to run odin %s: %v\n", odin_command, err)
         return 1
     }
     if state.exited {
@@ -576,7 +576,7 @@ run_odin_file :: proc(command, generated_path, source_path, source, eval_source,
                 fmt.eprint(string(run_stderr))
             }
             if run_err != nil {
-                fmt.eprintln("failed to run built program: ", out_path)
+                fmt.eprintf("failed to run built program %s: %v\n", out_path, run_err)
                 return 1
             }
             if run_state.exited {

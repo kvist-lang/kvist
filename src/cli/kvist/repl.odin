@@ -57,7 +57,8 @@ REPL_MAX_TRACE_LIMIT :: 10000
 REPL_DEFAULT_TRACE_VALUE_LIMIT :: 100
 REPL_MAX_TRACE_VALUE_LIMIT :: 1000
 REPL_MAX_TIMEOUT_MS :: 3_600_000
-REPL_NATIVE_ARTIFACT_CACHE_VERSION :: 1
+// Darwin generation libraries built before v2 may share runtime state.
+REPL_NATIVE_ARTIFACT_CACHE_VERSION :: 2 when ODIN_OS == .Darwin else 1
 REPL_NATIVE_ARTIFACT_CACHE_LIMIT :: 128
 REPL_RESTART_CONTINUE :: u32(1 << 0)
 REPL_RESTART_USE_VALUE :: u32(1 << 1)
@@ -2833,17 +2834,9 @@ repl_inspect_source :: proc(
     if macro_only {
         retained_source := repl_session_source(session)
         defer delete(retained_source)
-        combined := strings.builder_make()
-        defer strings.builder_destroy(&combined)
-        strings.write_string(&combined, string(input_data))
-        strings.write_byte(&combined, '\n')
-        strings.write_string(&combined, retained_source)
         result, compile_err, expanded :=
-            kvist.macroexpand_eval_source_with_map(
-                strings.to_string(combined),
-                source,
-                input,
-            )
+            kvist.macroexpand_eval_path_with_map(input, source, retained_source)
+        defer kvist.compile_error_delete(&compile_err)
         if !expanded {
             diagnostic := kvist.format_eval_compile_error(
                 input,
@@ -9067,7 +9060,7 @@ repl_odin_generation_build_command :: proc(
     fast_native_build,
     native_debug_symbols: bool,
 ) -> [dynamic]string {
-    command := make([dynamic]string, 0, 9)
+    command := make([dynamic]string, 0, 10)
     args := [5]string{
         "odin",
         "build",
@@ -9079,16 +9072,7 @@ repl_odin_generation_build_command :: proc(
     if fast_native_build {
         append(&command, "-o:none")
     }
-    when ODIN_OS == .Darwin {
-        // Odin dev-2026-09 passes the apostrophes in
-        // -Wl,-init,'__odin_entry_point' through to ld as part of the symbol
-        // name. Preserve runtime initialization by aliasing that misspelled
-        // name to the entry point Odin emits. See odin-lang/Odin#7559.
-        append(
-            &command,
-            "-extra-linker-flags:-Wl,-alias,__odin_entry_point,'__odin_entry_point'",
-        )
-    }
+    append_dynamic_library_flags(&command)
     if native_debug_symbols {
         append(&command, "-debug")
     }
@@ -9371,16 +9355,29 @@ repl_compile_generation :: proc(
             time.duration_nanoseconds(time.tick_since(frontend_start))
     }
     if !compiled {
+        defer kvist.compile_error_delete(&compile_err)
+        // The compiler returns paths and spans, leaving the caller to
+        // supply the original text of the retained interactive buffer.
+        if compile_err.source_path == kvist.REPL_SESSION_PATH {
+            compile_err.source_file = session_source
+        }
         if diagnostics != nil {
             diagnostic_source := source
             diagnostic_path := eval_source_path
             diagnostic_start_line := eval_start_line
             diagnostic_start_column := eval_start_column
-            if compile_err.span.source == .File {
+            if compile_err.span.source == .File || compile_err.source_path == kvist.REPL_SESSION_PATH {
                 diagnostic_source = input_data
                 diagnostic_path = input
                 if compile_err.source_path != "" {
                     diagnostic_path = compile_err.source_path
+                }
+                if compile_err.source_file != "" {
+                    diagnostic_source = compile_err.source_file
+                } else if diagnostic_path != input {
+                    if data, e := os.read_entire_file_from_path(diagnostic_path, context.temp_allocator); e == nil {
+                        diagnostic_source = string(data)
+                    }
                 }
                 diagnostic_start_line = 1
                 diagnostic_start_column = 1
@@ -9402,6 +9399,27 @@ repl_compile_generation :: proc(
                 end_line = end_line,
                 end_column = end_column,
             })
+            if note := compile_err.note; note != nil {
+                path := note.source_path
+                line, column, end_line, end_column = note.line, note.column, note.end_line, note.end_column
+                if path == "" && note.span.source == .Eval {
+                    path = eval_source_path
+                    line, column, end_line, end_column =
+                        repl_diagnostic_range(source, note.span, eval_start_line, eval_start_column)
+                } else if path == "" {
+                    path = input
+                }
+                append(diagnostics, Repl_Diagnostic{
+                    severity = strings.clone("note"),
+                    phase = strings.clone("compile"),
+                    message = strings.clone(note.message),
+                    source_path = strings.clone(path),
+                    line = line,
+                    column = column,
+                    end_line = end_line,
+                    end_column = end_column,
+                })
+            }
         }
         formatted := kvist.format_eval_compile_error(input, input_data, source, compile_err)
         return "", "", formatted, false

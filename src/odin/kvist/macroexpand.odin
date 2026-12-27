@@ -951,7 +951,23 @@ macroexpand_program_source_with_map :: proc(source: string) -> (result: Emit_Res
     return result, Compile_Error{}, true
 }
 
-macroexpand_eval_source_with_map :: proc(source, eval_source: string, anchor_path: string = ".") -> (result: Emit_Result, err: Compile_Error, ok: bool) {
+// The buffer API must not substitute an older file on disk. CLI and REPL
+// requests explicitly select the package API and supply retained forms last.
+macroexpand_eval_source_with_map :: proc(
+    source, eval_source: string, anchor_path := ".",
+) -> (Emit_Result, Compile_Error, bool) {
+    return macroexpand_eval_in_context(source, eval_source, anchor_path, false)
+}
+
+macroexpand_eval_path_with_map :: proc(
+    path, eval_source: string, session_source := "",
+) -> (Emit_Result, Compile_Error, bool) {
+    return macroexpand_eval_in_context(session_source, eval_source, path, true)
+}
+
+macroexpand_eval_in_context :: proc(
+    source, eval_source, anchor_path: string, from_path: bool,
+) -> (result: Emit_Result, err: Compile_Error, ok: bool) {
     result_allocator := context.allocator
     old_allocator := context.allocator
     temp_scope := runtime.default_temp_allocator_temp_begin()
@@ -959,16 +975,30 @@ macroexpand_eval_source_with_map :: proc(source, eval_source: string, anchor_pat
     context.allocator = context.temp_allocator
     defer context.allocator = old_allocator
 
-    forms, err_forms, ok_forms := read_top_forms(source)
-    if !ok_forms {
-        return result, clone_compile_error(err_forms, result_allocator), false
+    forms: [dynamic]CST_Top_Form
+    if from_path {
+        files, failure, valid := read_root_package_files(anchor_path)
+        if !valid { return result, clone_compile_error(failure, result_allocator), false }
+        if conflict, clear := validate_package_conflicts(files); !clear {
+            return result, clone_compile_error(conflict, result_allocator), false
+        }
+        forms = flatten_package_forms(files)
+        if source != "" {
+            retained, issue, parsed := read_kvist_top_forms(source, REPL_SESSION_PATH)
+            if !parsed { return result, clone_compile_error(issue, result_allocator), false }
+            append(&forms, ..retained[:])
+        }
+    } else {
+        parsed, issue, valid := read_top_forms(source)
+        if !valid { return result, clone_compile_error(issue, result_allocator), false }
+        forms = parsed
     }
     eval_form, err_eval, ok_eval := read_single_eval_form(eval_source)
     if !ok_eval {
         return result, clone_compile_error(err_eval, result_allocator), false
     }
     macros: [dynamic]User_Macro
-    needs_declarations := derivation_request(eval_form)
+    needs_declarations := from_path || derivation_request(eval_form)
     when EXPERIMENTAL_DERIVATION {
         for top in forms {
             if derivation_request(top.form) { needs_declarations = true; break }
@@ -980,7 +1010,7 @@ macroexpand_eval_source_with_map :: proc(source, eval_source: string, anchor_pat
         if derivation_request(eval_form) {
             append(&forms, CST_Top_Form{form = eval_form, source = eval_source})
         }
-        expanded, resolved, _, failure, valid := expand_root_source(forms[:], anchor_path = anchor_path)
+        expanded, resolved, loaded, failure, valid := expand_root_source(forms[:], &eval_form, anchor_path = anchor_path)
         if !valid { return result, clone_compile_error(failure, result_allocator), false }
         if derivation_request(eval_form) {
             text := macro_form_text(expanded[len(expanded)-1].form, source_names = true)
@@ -990,6 +1020,11 @@ macroexpand_eval_source_with_map :: proc(source, eval_source: string, anchor_pat
                 generated_start_line = 1, generated_end_line = macro_output_line_count(text), source_span = eval_form.span,
             })
             return result, {}, true
+        }
+        if from_path && len(loaded.eval_aliases) > 0 {
+            rewritten, issue, success := rewrite_form_symbols(eval_form, nil, loaded.eval_aliases, "")
+            if !success { return result, clone_compile_error(issue, result_allocator), false }
+            eval_form = rewritten
         }
         macros = resolved
     } else {

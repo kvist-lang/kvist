@@ -15,6 +15,16 @@ compilers from this checkout, add `--default /path/to/kvist` and
 `--experimental /path/to/kvist-exp`. The Vev check compiles the database
 engine several times and may take several minutes.
 
+The [build-time policy fixtures](../../buildtime/applications/README.md)
+compare Kimen and Ro procedures with constants produced at expansion time.
+The [Vev enum verifier](verify_enum.py) runs the standard compiler against
+the sort order of all 13 value kinds, then adds a variant to the snapshot
+to check that the diagnostic names the missing case.
+
+```sh
+python3 -B experiments/static-extensions/applications/verify_enum.py --repos ..
+```
+
 ## Kimen
 
 Revision `c6d41d3` parses synthetic mapping files in a private directory.
@@ -68,6 +78,46 @@ contents of a generated Data map for `Query-Stats` and the names of
 before importing Vev, which uses the alias `kdata` alongside implicit
 Data operations. Both tests use memory tracking and the same warning
 baseline as the other Vev fixtures.
+
+## Using existing Vev functions during compilation
+
+The [transaction example](tx-attributes.kvist) uses three ordinary functions
+from the pinned Vev package without editing them. The generator calls
+`vev.tx-data-op-known?` to reject unknown operations. It then calls
+`vev.tx-data-op-needs-attr?` to decide which checks to emit.
+
+```clojure
+(derive attribute-check vev.Tx-Data add-attribute? ":db/add")
+(derive attribute-check vev.Tx-Data retract-entity-attribute? ":db/retractEntity")
+```
+
+For addition the generated body is
+`(and (= item.op ":db/add") (vev.attr-name-valid? item.a))`. For entity
+retraction it is just `(= item.op ":db/retractEntity")`. Both keep the
+operation check because the actual transaction arrives at runtime.
+When the attribute is known during expansion, the generator can also
+call the original `vev.attr-name-valid?` with its string argument.
+
+```clojure
+(derive fixed-attribute vev.Tx-Data add-name? ":db/add" ":user/name")
+```
+
+The generated body is `(and (= item.op ":db/add") (= item.a ":user/name"))`.
+An invalid attribute or an operation that takes no attribute fails at
+the derive request. These predicates cover only the operation and its
+attribute requirement.
+Vev remains responsible for validating the transaction as a whole.
+
+```sh
+python3 -B experiments/static-extensions/applications/verify.py --repos .. --app vev --build-call
+```
+
+This option enables derivation and build calls for the experimental CLI.
+A prebuilt experimental CLI also needs static extensions. The verifier
+checks all three expansions, invalid operations and attributes and three
+memory-tracked tests against the equivalent runtime policy. It also
+checks that the tests introduce no new ownership diagnostics. The option
+can run together with `--derive`.
 
 ## Frontend cost
 

@@ -2093,9 +2093,33 @@ Vector clauses are also accepted when a branch needs several body forms:
 
 ### `case`
 
-Use `case` when one subject is being classified. Arms are flat pattern and
-expression pairs followed by a naked default expression. Use `(do ...)` when an
-arm needs multiple forms.
+Use `case` to classify a subject once. Each arm pairs a test with an
+expression. The final unpaired expression supplies a default. Use
+`(do ...)` for an arm with multiple forms. In test position `:else` is an
+ordinary keyword.
+
+You can omit the default when every variant of a known Kvist enum has
+exactly one literal `.Variant` arm. This works in standard builds.
+
+```clojure
+(defenum Task-State [Queued Running Done])
+
+(defn label [s: Task-State] -> string
+  (case s
+    .Queued "waiting"
+    .Running "in progress"
+    .Done "finished"))
+```
+
+Adding a variant makes the compiler list the missing arms at each
+incomplete `case`. Unknown and repeated variants point to the offending
+label. The [coverage rules](../experiments/exhaustive-case/README.md#coverage-boundary)
+include imported Kvist enums and type aliases. Explicit numeric values
+must be distinct integer literals. Keep a default for foreign and
+function-local enums, unions and other subjects whose complete set of
+values Kvist cannot prove. If a cast or native call can supply an invalid
+enum value, a default also gives it a defined result. Without one, that
+value panics before entering the last arm.
 
 Value cases expand to equality tests. Union and type payload cases lower to
 Odin type switches:

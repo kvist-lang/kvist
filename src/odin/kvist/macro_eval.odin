@@ -179,9 +179,14 @@ find_user_macro :: proc(macros: []User_Macro, name: string) -> (User_Macro, bool
 }
 
 macro_error_with_expansion_context :: proc(macro_decl: User_Macro, err: Compile_Error) -> Compile_Error {
+    name := macro_decl.name
+    if EXPERIMENTAL_DERIVATION && active_derivation != nil && macro_decl.package_qualified {
+        name = display_head_name(name)
+    }
     return Compile_Error{
-        message = fmt.tprintf("while expanding macro %s: %s", macro_decl.name, err.message),
+        message = fmt.tprintf("while expanding macro %s: %s", name, err.message),
         span    = err.span,
+        note    = err.note,
     }
 }
 
@@ -194,7 +199,7 @@ invoke_user_macro_value :: proc(macro_decl: User_Macro, call: CST_Form, macros: 
     previous_call_span_set := active_macro_call_span_set
     active_macro_call_span = call.span
     active_macro_call_span_set = true
-    value, err, ok := macro_eval_sequence(macro_decl.body[:], macros, bindings[:])
+    value, err, ok := macro_eval_user_body(macro_decl, macros, bindings[:])
     active_macro_call_span = previous_call_span
     active_macro_call_span_set = previous_call_span_set
     if !ok {
@@ -287,6 +292,21 @@ macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form,
         delete(rest_out)
     }
     return out[:], Compile_Error{}, true
+}
+
+macro_eval_user_body :: proc(
+    decl: User_Macro, macros: []User_Macro, bindings: []Macro_Binding,
+) -> (Macro_Value, Compile_Error, bool) {
+    when EXPERIMENTAL_BUILD_CALL {
+        if active_derivation != nil {
+            helpers := active_derivation.helpers
+            previous := helpers.imported_macro
+            helpers.imported_macro = decl.package_qualified
+            defer helpers.imported_macro = previous
+            return macro_eval_sequence(decl.body[:], macros, bindings)
+        }
+    }
+    return macro_eval_sequence(decl.body[:], macros, bindings)
 }
 
 macro_eval_sequence :: proc(forms: []CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (Macro_Value, Compile_Error, bool) {
@@ -411,7 +431,7 @@ macro_is_symbol_call :: proc(form: CST_Form, name: string) -> bool {
     return form.kind == .List && len(form.items) > 0 && is_symbol(form.items[0], name)
 }
 
-macro_quasiquote_walk :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding, depth: int, names: ^Macro_Auto_Marks) -> (CST_Form, Compile_Error, bool) {
+macro_quasiquote_walk :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding, depth: int, names: ^Macro_Template_Marks) -> (CST_Form, Compile_Error, bool) {
     if macro_is_symbol_call(form, "unquote") {
         if len(form.items) != 2 {
             return CST_Form{}, Compile_Error{message = "unquote expects one form", span = form.span}, false
@@ -475,6 +495,13 @@ macro_quasiquote_walk :: proc(form: CST_Form, macros: []User_Macro, bindings: []
         when EXPERIMENTAL_HYGIENE {
             if macro_is_symbol_call(form, "quote") { child_names = nil }
         }
+        binding_index := 0
+        when EXPERIMENTAL_HYGIENE {
+            if depth == 0 && child_names != nil {
+                binding_index = macro_interpolated_binding_index(form)
+                if binding_index != 0 { names.interpolated_scopes += 1 }
+            }
+        }
         reserve(&out.items, len(form.items))
         for item in form.items {
             if macro_is_symbol_call(item, "splice") && depth == 0 {
@@ -503,13 +530,22 @@ macro_quasiquote_walk :: proc(form: CST_Form, macros: []User_Macro, bindings: []
             }
             append(&out.items, child)
         }
+        when EXPERIMENTAL_HYGIENE {
+            if binding_index != 0 {
+                names.interpolated_scopes -= 1
+                macro_bind_interpolated_scope(&out, binding_index, &names.local_candidates)
+            }
+        }
         return out, Compile_Error{}, true
     case:
         out := clone_cst_form(form)
         when EXPERIMENTAL_HYGIENE {
             if depth == 0 && names != nil && form.kind == .Symbol {
                 if stem := macro_auto_stem(form.text); stem != "" {
-                    names^[raw_data(out.text)] = stem
+                    names.automatic[raw_data(out.text)] = stem
+                } else if names.interpolated_scopes > 0 || form.pending_template_member {
+                    names.local_candidates[raw_data(out.text)] = true
+                    names.pending_member = names.pending_member || form.pending_template_member
                 }
             }
         }
@@ -574,6 +610,7 @@ macro_eval_unary_sequence_call :: proc(operator, item: CST_Form, macros: []User_
 macro_eval_binary_sequence_call :: proc(
     operator, item: CST_Form,
     accumulator: Macro_Value,
+    sequence_owns_items: bool,
     macros: []User_Macro,
     bindings: []Macro_Binding,
 ) -> (Macro_Value, Compile_Error, bool) {
@@ -595,11 +632,15 @@ macro_eval_binary_sequence_call :: proc(
     local: [dynamic]Macro_Binding
     defer delete(local)
     append(&local, ..bindings)
+    // The local array borrows both bindings. Preserve ownership flags so
+    // macro_lookup_binding clones data that dies with this step or sequence.
+    item_value := macro_form_value(item)
+    item_value.owns_form = sequence_owns_items
     append(&local,
-        Macro_Binding{name = "__kvist_macro_sequence_item", value = macro_form_value(item)},
+        Macro_Binding{name = "__kvist_macro_sequence_item", value = item_value},
         Macro_Binding{
             name = "__kvist_macro_sequence_accumulator",
-            value = macro_value_borrow(accumulator),
+            value = accumulator,
         },
     )
     return macro_eval_expr(call, macros, local[:])
@@ -633,6 +674,7 @@ macro_eval_reduce_right :: proc(
             form.items[1],
             items[index],
             accumulator,
+            sequence.owns_form || sequence.owns_form_contents,
             macros,
             bindings,
         )
@@ -816,6 +858,11 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
         }
         head := form.items[0]
         if head.kind == .Symbol {
+            when EXHAUSTIVE_CASE {
+                if head.text == "kvist-intrinsic-enum-case?" {
+                    return macro_enum_case_candidate(form, macros, bindings)
+                }
+            }
             when EXPERIMENTAL_DERIVATION {
                 if head.text == "build-call" && (EXPERIMENTAL_BUILD_CALL || active_derivation != nil) {
                     when EXPERIMENTAL_BUILD_CALL {
@@ -865,7 +912,7 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
                 if !ok_bindings {
                     return Macro_Value{}, err_bindings, false
                 }
-                value, err, ok := macro_eval_sequence(user_macro.body[:], macros, local_bindings[:])
+                value, err, ok := macro_eval_user_body(user_macro, macros, local_bindings[:])
                 if !ok {
                     macro_binding_slice_delete_backing(&local_bindings)
                     return Macro_Value{}, macro_error_with_expansion_context(user_macro, err), false

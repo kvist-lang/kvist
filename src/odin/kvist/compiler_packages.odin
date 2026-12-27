@@ -784,6 +784,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
             }
             rewritten, err_rewrite, ok_rewrite := rewrite_package_top_form(top, &index, private_macros[:], aliases[:], canonical_prefix)
             if !ok_rewrite {
+                if err_rewrite.source_path == "" { err_rewrite.source_path = strings.clone(file.path) }
                 return result, err_rewrite, false
             }
             append(&result.decls, rewritten)

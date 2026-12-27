@@ -19,6 +19,10 @@ FOCUSED = (
     "compile_repl_semantic_plan_uses_expanded_and_typed_forms",
     "compile_soa_column_helpers", "compile_arr_sort_by_supports_captured_callbacks",
     "emitter_import_cache_owns_odin_root", "cli_reload_command_discovers_sibling_reload_adapter",
+    "reject_imported_odin_callback_mismatches", "odin_proc_group_requires_shared_parameter_types",
+    "macroexpand_path_resolves_siblings_imports_and_retained_forms",
+    "mapcat_uses_the_emitted_callback_scope_for_cleanup",
+    "exhaustive_case_never_proves_a_local_type_from_the_package",
 )
 EXAMPLES = {
     "language/hello": "hello from kvist",
@@ -27,6 +31,29 @@ EXAMPLES = {
     "collections/orders-report": "922\n922\n922\n922",
     "interop/core/core-encoding-formats": "65 3 8080 2",
     "interop/core/core-text-encoding": "true 3 42 5 64",
+}
+EXPERIMENTAL_FLAGS = tuple(
+    f"-define:KVIST_EXPERIMENTAL_{name}=true"
+    for name in ("DERIVATION", "BUILD_CALL", "EXTENSIONS", "HYGIENE")
+)
+EXPERIMENTAL_SUITES = (
+    "static-extensions/stdlib", "derivation/records/tests",
+    "buildtime/dependencies/tests", "buildtime/strings", "macro-hygiene",
+    "macro-hygiene/derivation", "static-extensions/constraints",
+)
+# Check the output format, object type and CPU, even when the host can
+# silently emit a usable object with the wrong target.
+OBJECT_HEADERS = {
+    # ELF class, little endian, ET_REL and e_machine
+    "linux_i386": ((0, "7f454c460101"), (16, "01000300")),
+    "linux_amd64": ((0, "7f454c460201"), (16, "01003e00")),
+    "linux_arm64": ((0, "7f454c460201"), (16, "0100b700")),
+    # Mach-O 64-bit, cputype and MH_OBJECT
+    "darwin_amd64": ((0, "cffaedfe07000001"), (12, "01000000")),
+    "darwin_arm64": ((0, "cffaedfe0c000001"), (12, "01000000")),
+    # COFF IMAGE_FILE_MACHINE_I386 and IMAGE_FILE_MACHINE_AMD64
+    "windows_i386": ((0, "4c01"),),
+    "windows_amd64": ((0, "6486"),),
 }
 SUITES = (
     "core-collection", "arr-package", "ownership-transfer", "ownership-data-matrix",
@@ -84,6 +111,62 @@ def check_cache(run, base):
     print("  cache", *statuses, flush=True)
 
 
+def check_native_generations(run, lane):
+    # More than eight generations expose accidental sharing of the Odin
+    # thread-local cleaner table. A generic context also catches attempts
+    # to register an unspecialized procedure as a native function pointer.
+    requests = [{"op": "eval", "source": f"(if (same? {i} {i}) {i} -1)"} for i in range(12)]
+    requests.append({"op": "close"})
+    data = "".join(json.dumps(dict(r, id=str(i))) + "\n" for i, r in enumerate(requests))
+    response = run("./kvist", "repl", "examples/language/polymorphism.kvist",
+                   "--execution", "native", "--protocol", "jsonl", stdin=data)
+    events = [json.loads(line) for line in response.splitlines()]
+    values = [e.get("text") for e in events if e.get("kind") == "output"]
+    if values != [f"{i}\n" for i in range(12)] or any(e.get("success") is False for e in events):
+        raise ValueError(f"native REPL generation failed\n{response[-3000:]}")
+    print("  12 native REPL generations with generic context", flush=True)
+
+    # Build both sides of the reload boundary without starting a watch loop.
+    root = lane / "reload-step"
+    run("./kvist", "dev", "--reload", "examples/reload/reload_step_demo/main.kvist",
+        "--generated-dir", root, "--rebuild")
+    run("odin", "build", root / "host", "-out:" + str(root / "reload-host"))
+    print("  reload module and host linked", flush=True)
+
+
+def check_object(path, target):
+    with path.open("rb") as obj:
+        header = obj.read(20)
+    if len(header) != 20 or any(not header.startswith(bytes.fromhex(signature), offset)
+                                for offset, signature in OBJECT_HEADERS[target]):
+        raise ValueError(f"{path} has the wrong object header for {target}: {header.hex()}")
+
+
+def check_targets(run, lane, targets, flags, defines):
+    programs = {"orders": "examples/collections/orders-report.kvist"}
+    if defines:
+        programs["derived"] = "experiments/derivation/app/main.kvist"
+        programs["integers"] = "experiments/buildtime/integers/main.kvist"
+    for name, path in programs.items():
+        # Keep each consumer's generated dependencies with its own root.
+        (lane / name).mkdir()
+        run("./kvist", "compile", path, "--packages", "-o", lane / name / "main.odin")
+    for target in targets:
+        print(f"  {target} CLI, compiler tests and generated packages", flush=True)
+        target_flags = [f"-target:{target}", "-warnings-as-errors"]
+        build = [*target_flags, "-build-mode:obj", "-use-single-module"]
+        # A fresh output per invocation prevents a stale host object from passing.
+        with tempfile.TemporaryDirectory(dir=lane) as directory:
+            obj = Path(directory) / "cli.o"
+            run("odin", "build", "src/cli/kvist", *build, *flags, f"-out:{obj}")
+            check_object(obj, target)
+            run("odin", "check", "tests", "-no-entry-point", *target_flags, *defines)
+            for name in programs:
+                obj = Path(directory) / f"{name}.o"
+                run("odin", "build", lane / name / "main.odin", "-file", *build, f"-out:{obj}")
+                check_object(obj, target)
+
+
 def verify(source, lane, compiler, options):
     env = environment(lane, compiler)
 
@@ -101,10 +184,18 @@ def verify(source, lane, compiler, options):
         raise ValueError(f"Odin did not report an LLVM backend\n{report}")
     print("\n".join(line for line in report.splitlines() if line.lstrip().startswith(
         ("Odin:", "OS:", "CPU:", "Backend:"))), flush=True)
-    flags = ["-o:speed"] if options.release else []
+    defines = EXPERIMENTAL_FLAGS if options.experimental else ()
+    flags = [*defines]
+    if options.release:
+        flags.append("-o:speed")
     run("odin", "build", "src/cli/kvist", *flags, "-warnings-as-errors", "-out:./kvist")
     if Path(run("./kvist", "root")).resolve() != source / "src/kvist":
         raise ValueError("CLI selected the wrong Kvist package root")
+
+    if options.target:
+        check_targets(run, lane, options.target, flags, defines)
+    if options.cross_only:
+        return
 
     trace = Path(env["ODIN_TRACE"])
     trace.write_text("")
@@ -114,6 +205,11 @@ def verify(source, lane, compiler, options):
                 line.startswith("build ") and "generated.odin" in line
                 for line in trace.read_text().splitlines()):
             raise ValueError("Kvist did not build hello through the selected Odin")
+    if options.experimental:
+        run("./kvist", "run", "experiments/derivation/app/main.kvist",
+            expected='{:id 7 :name "Ada"}\nWrite')
+        run("./kvist", "run", "experiments/buildtime/integers/main.kvist",
+            expected="-32 4 7 10 49 133\n-32 4 7 10 49 133\n2 0 2 0")
     print("  example results and Odin subprocess verified", flush=True)
     requests = [
         {"op": "eval", "source": "(defn foo [x: int] -> int (+ x 1))"},
@@ -130,22 +226,40 @@ def verify(source, lane, compiler, options):
     if outputs != ["11\n", "110\n"] or any(e.get("success") is False for e in events):
         raise ValueError(f"native REPL redefinition failed\n{response}")
     print("  REPL redefinition verified", flush=True)
+    check_native_generations(run, lane)
     check_cache(run, source.parent)
-    tests = ["odin", "test", "tests", "-define:ODIN_TEST_THREADS=1"]
+    tests = ["odin", "test", "tests", *defines, "-define:ODIN_TEST_THREADS=1"]
+    focused = list(FOCUSED)
+    if options.experimental:
+        focused.append("build_string_conversion_charges_utf8_size_across_nested_calls")
     if not options.full:
-        tests.append("-define:ODIN_TEST_NAMES=" + ",".join("tests." + n for n in FOCUSED))
-    print("  compiler tests", "full" if options.full else len(FOCUSED), flush=True)
+        tests.append("-define:ODIN_TEST_NAMES=" + ",".join("tests." + n for n in focused))
+    print("  compiler tests", "full" if options.full else len(focused), flush=True)
     run(*tests)
     print("  CLI tests", flush=True)
     # Odin's default test binary for this package would overwrite ./kvist.
-    run("odin", "test", "src/cli/kvist", "-out:./cli-tests", "-define:ODIN_TEST_THREADS=1")
+    run("odin", "test", "src/cli/kvist", *defines, "-out:./cli-tests",
+        "-define:ODIN_TEST_THREADS=1")
     for suite in SUITES:
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"examples/coverage/packages/{suite}-tests.kvist",
             "--track-memory", "--ownership-audit")
+    for suite in ("exhaustive-case", "native-match"):
+        print(f"  tracked suite {suite}", flush=True)
+        run("./kvist", "test", f"experiments/{suite}/main.kvist",
+            "--track-memory", "--ownership-audit")
+    if options.experimental:
+        for suite in EXPERIMENTAL_SUITES:
+            print(f"  tracked experiment {suite}", flush=True)
+            run("./kvist", "test", f"experiments/{suite}/main.kvist",
+                "--track-memory", "--ownership-audit")
     if options.nrepl:
         print("  nREPL adapter", flush=True)
         print(run(sys.executable, "scripts/test_nrepl.py"), flush=True)
+    for codec in ("plan", "program"):
+        print(f"  REPL {codec} tests", flush=True)
+        run("odin", "test", f"src/odin/kvist_repl_{codec}", "-define:ODIN_TEST_THREADS=1",
+            "-warnings-as-errors")
     repl = ["odin", "test", "src/odin/kvist_repl", "-define:ODIN_TEST_THREADS=1",
             "-warnings-as-errors"]
     print("  REPL tests", flush=True)
@@ -161,13 +275,26 @@ def main():
     parser.add_argument("--full", action="store_true", help="run all compiler tests")
     parser.add_argument("--release", action="store_true", help="build the CLI with -o:speed")
     parser.add_argument("--nrepl", action="store_true", help="also exercise the nREPL adapter")
+    parser.add_argument("--experimental", action="store_true",
+                        help="enable derivation, build-call, extensions and hygiene")
+    parser.add_argument("--target", choices=OBJECT_HEADERS, action="append",
+                        help="also check CLI and generated objects for this target (repeatable)")
+    parser.add_argument("--cross-only", action="store_true",
+                        help="build the host CLI and check targets, skipping native test suites")
     options = parser.parse_args()
+    if options.cross_only and not options.target:
+        parser.error("--cross-only requires at least one --target")
+    if options.cross_only and (options.full or options.nrepl):
+        parser.error("--cross-only cannot run --full or --nrepl")
     if os.name != "posix":
         parser.error("this harness requires a POSIX shell")
     revision = subprocess.check_output(
         ["git", "rev-parse", "--verify", "--end-of-options", options.revision + "^{commit}"],
         cwd=ROOT, text=True).strip()
     print(revision, platform.platform(), flush=True)
+    print("CLI", "release" if options.release else "debug",
+          "experimental" if options.experimental else "default",
+          "target checks only" if options.cross_only else "with native tests", flush=True)
     failures = []
     with tempfile.TemporaryDirectory(prefix="kvist-odin-") as tmp:
         base = Path(tmp).resolve()

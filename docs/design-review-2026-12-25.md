@@ -372,8 +372,8 @@ They are discussion material, outside the current language reference.
     .Failed    "Feilet"))
 ```
 
-**Decided, pending implementation.** Allow omission of the default when
-coverage is proven. Adding `.Cancelled` should identify incomplete dispatch
+**Implemented for known Kvist enums.** [Coverage checks](../experiments/exhaustive-case/README.md)
+allow omission of the default when coverage is proven. Adding `.Cancelled` should identify incomplete dispatch
 sites. Keep the [existing case syntax](language.md#case). After the subject,
 complete pairs specify alternatives. A single trailing expression is the
 default. Preserve `:else` as an ordinary keyword in a test position.
@@ -382,7 +382,7 @@ Define coverage for nil union states and foreign enums with unknown values.
 
 ### 19. Extend match to native types
 
-**Direction agreed, syntax open.** Use `match` for structural matching
+**Constructor patterns preferred, details open.** Use `match` for structural matching
 across Data and native structs, enums and unions, including nested patterns.
 Preserve [existing match behavior](language.md#match) for evaluation order.
 Evaluate the subject once and select the first matching arm. Lower native
@@ -396,7 +396,8 @@ borrowed payloads behave when a branch returns them.
 
 **Candidate for discussion.** Constructor patterns mirror the named fields
 of a struct constructor. The following example illustrates the syntax
-question. Review it before implementing native patterns.
+question. Review it against the [nested union example and runnable
+reference](../experiments/native-match/README.md) before implementing native patterns.
 
 ```clojure
 (Point :x 0 :y 20)
@@ -542,8 +543,10 @@ much existing macros and `where` can express without new syntax.
 package should be able to implement an existing operation for an existing
 type, including one owned by another library. Generic code should work
 unchanged for new types. Select the implementation at compile time without
-boxing native inputs or introducing runtime protocol lookup. The surface
-syntax and compiler mechanism are open.
+boxing native inputs or introducing runtime protocol lookup. Keep
+[`defprotocol` and `extend-type`](../experiments/static-extensions/README.md#protocol-syntax).
+The spelling of associated types remains open. Compare named variables
+such as `$Item` with `(result Self)` before committing to a public form.
 
 **Experiment on the reviewed compiler.** Two independent packages declared
 `model.User` and `sales.Order`. A third package defined the following:
@@ -586,7 +589,8 @@ a Data value remains part of the Data implementation.
      (+ value# value#)))
 ```
 
-**Direction agreed, pending implementation.** Within one quasiquote, all
+**Implemented behind a flag.** The [migration examples](macro-hygiene.md#checking-an-existing-macro)
+show why changing the default needs a separate decision. Within one quasiquote, all
 occurrences of the same auto-gensym spelling (such as `value#`) share one
 fresh symbol. Each new expansion gets a fresh identity. Keep explicit
 [gensym and source rewriting](macros.md#hygiene) for deliberate control,
@@ -610,9 +614,77 @@ compiler capability and test it with independent libraries. Keep the
 compiler responsible for guarantees that require whole-program context
 or control over evaluation, binding and cleanup.
 
-**High strategic priority.** Enable type-aware libraries and support
-ordinary Kvist functions at compile time. The API, execution strategy
-and staging below are proposals for evaluation.
+#### Typed macro parameters
+
+**Design decision, 27 December 2026.** Keep `defmacro` and make parameter
+annotations optional. The parameter tells the compiler what the macro
+receives. The following examples describe the intended language. The
+[current experiment](macros.md#deriving-a-function) still uses `derive`
+and `build-call`.
+
+| Parameter | What the macro receives |
+|---|---|
+| `x` | A source form, preserving the existing untyped behavior |
+| `x: Form` | Unevaluated syntax, including its source location and binding context |
+| `x: Symbol` | A symbol supplied by the caller |
+| `T: Type` | A type resolved in the caller's scope, available for inspection and insertion into generated code |
+| `x: int`, `x: bool`, `x: string` | A value of that type computed during compilation |
+
+```clojure
+(defmacro double-value [x: int]
+  (* x 2))
+
+(defmacro twice [x: Form]
+  `(let [value# ~x]
+     (+ value# value#)))
+```
+
+`(double-value (+ 10 11))` expands to the literal `42`. If `read-number`
+needs runtime input, `(double-value (read-number))` must fail at the
+argument. Never execute the input operation or silently defer the call.
+`(twice (read-number))` accepts the syntax and emits one runtime read.
+The example uses the separate hygiene feature for `value#`.
+
+An ordinary typed helper can serve a runtime caller, a macro and an
+explicit compile-time expression. No annotation on the helper is needed.
+
+```clojure
+(import str "kvist:str")
+
+(defn normalize [s: string] -> string
+  (str.lower (str.trim s)))
+
+(defmacro tag [s: string]
+  (normalize s))
+
+(def default-tag (comptime (normalize "  ÅPEN  ")))
+```
+
+Both `(tag "  ÅPEN  ")` and `default-tag` yield `"åpen"`. The call
+`(normalize input)` in an ordinary function keeps its runtime meaning.
+Only eligible operations can run during compilation. A call inside a
+quasiquote remains generated syntax unless the macro unquotes it.
+
+Use the same parameter model for library-defined declarations.
+
+```clojure
+(defmacro defencoder [name: Symbol, T: Type]
+  (let [entries (map entry (type.fields T))]
+    `(defn ~name [row: ~T] -> Data {~@entries})))
+
+;; In the importing package
+(json.defencoder encode-user User)
+```
+
+Here the library supplies `entry`. The spelling `type.fields` and the
+representation of field metadata are sketches. A `Symbol` argument alone
+does not say whether a macro declares a new name. The compiler still
+needs a way to discover generated declarations for imports, navigation
+and REPL replacement. Keep that problem separate from argument evaluation.
+
+#### Earlier derivation experiment
+
+The following examples motivated the [opt-in prototype](../experiments/derivation/README.md).
 
 ```clojure
 (derive-equality User)
@@ -659,7 +731,8 @@ function should be usable during compilation and in the running application
 without a second definition. Account for this when designing the semantic
 IR, type resolution, package dependencies and REPL. Keep value computation
 distinct from syntax expansion with source locations and binding context.
-The spelling `comptime` and the choice of evaluator remain open.
+Use `(comptime expr)` to request compile-time evaluation in ordinary
+code. The choice of evaluator remains open.
 
 First compare one deterministic function called both ways. A field-name
 conversion used by a generator and a runtime importer is a useful second

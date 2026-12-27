@@ -696,8 +696,11 @@ or has whole-second precision.
 A REPL definition of a struct with one more field immediately changes
 the generated encoder. This works for a request at the prompt or in
 the context file. An ordinary procedure invalidated by a layout change
-still needs to be resubmitted. Generator errors point at the request.
-A useful next diagnostic would also show the field in the model file.
+still needs to be resubmitted. A generator can now pass the offending
+field or variant to `error`. Both the CLI and the JSONL REPL show the
+request and the original declaration. The REPL retains the working
+encoder when a type edit fails. Earlier interactive forms use the
+location `<session>` because their original editor paths are unavailable.
 
 The [field-name trial](../experiments/buildtime/README.md#sharing-a-field-name-function)
 calls the same ordinary typed Kvist function at runtime and from a
@@ -714,6 +717,39 @@ uses the candidate name. The ordinary rules for unmarked symbols still
 apply. The [Odin comparison](odin-compatibility.md) records the separate
 toolchain and REPL checks.
 
+### Transitive helper calls and record decoding
+
+The [three-package example](../experiments/buildtime/dependencies/README.md)
+uses a private helper, a condition and a second imported function with
+the same name as its caller. A dependency edit two imports away changed
+both runtime calls and generated keys. Restoring the input reproduced
+the original Odin packages and maps. An early implementation could
+resolve an undeclared library function to a caller's definition. Build
+calls now require resolution in the package that wrote the call. This
+also applies to calls from imported macros and cached private helpers.
+
+The [public view](../experiments/buildtime/fields/library/fields.kvist)
+uses a typed predicate to decide whether to include each key. The REPL
+test changes only `wire-key`. The full encoder then writes `{:pk 7}`
+and the public view writes `{}` because its predicate only accepts
+`id` and `name`. The generated code contains no predicate call.
+
+The [record codec](../experiments/derivation/records/README.md) uses
+an explicit child encoder, an enum encoder and a strict decoder. Six
+tracked tests cover an EDN round trip, an omitted default, invalid
+values, unknown keys and lifetimes after the input has left scope.
+Both generators reject duplicate external names before emission.
+Renaming currently applies to outer keys. The decoder builds an
+intermediate Data map, which can be expensive for wide records.
+
+The codec also exposed a default compiler bug. After
+`(import d "kvist:data")`, `(d.decode-strict Row {:id 7})` could
+generate `Undeclared name: d__Decode_Error` in the shared runtime.
+The package containing the actual decode error type now provides the
+aliases. The [cache test](../tests/compiler_package_artifacts_test.odin)
+builds a consumer without a decoder first, then adds decoding and
+validation while reusing library output.
+
 ### A package resolution regression found in Vev
 
 A main package imported `kvist:data` as `data`. A library imported it
@@ -729,19 +765,191 @@ orders and an explicit Odin package alias named `data`.
 ### Integrated checks
 
 On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, the full compiler
-suite passed 1,175 tests in each of two builds. One used defaults. The
+suite passed 1,183 tests in each of two builds. One used defaults. The
 other enabled derivation, automatic local names, build calls and static
 extensions together. Some tests check the default behavior or return
-early when their experiment is off. The combined CLI passed 31 tests
+early when their experiment is off. Both CLI builds passed 31 tests
 and the REPL passed 18 with mandatory LLVM integration.
 
-The [Ro quick check](../experiments/static-extensions/ro/README.md)
+The full runs preceded the [scratch storage change](../experiments/buildtime/README.md#scratch-storage).
+After it, 14 focused compiler tests and the field, dependency and record
+checks passed. The latter examples also ran with just derivation and
+build calls enabled. The [Kimen and Vev checks](../experiments/static-extensions/applications/README.md)
+included two new derived procedures on Vev and introduced no new
+ownership warnings.
+
+The earlier [Ro quick check](../experiments/static-extensions/ro/README.md)
 produced identical single-file Odin and diagnostics for the unmodified
 native client in both builds. Each ran 15 upstream tests and two tracked
 selection tests. The temporary `keep` and `find` rewrite passed the same
 17 checks. The [Kimen and Vev verifier](../experiments/static-extensions/applications/README.md)
 compares normal application behavior, including persisted SQLite results.
 The upstream applications still have conservative ownership warnings.
+
+### Ordinary Kvist functions in generators
+
+27 December 2026. The [Vev experiment](../experiments/static-extensions/applications/README.md#using-existing-vev-functions-during-compilation)
+uses the existing `tx-data-op-known?` and `tx-data-op-needs-attr?`
+from Vev revision `2dce405c` during expansion. Neither function needed a
+special declaration or a second implementation. For `:db/add` the
+generated code validates the runtime attribute name. For
+`:db/retractEntity` it only compares the operation. An unknown operation
+fails at the request. This covers one part of transaction validation.
+
+The [integer example](../experiments/buildtime/README.md#computing-integers-inside-a-generator)
+produced the same six results through a native worker, a standalone
+semantic analyzer and `build-call`. Another 169 input pairs agreed across
+generated constants and native execution with nested conditions and
+three potential zero divisors. Both arms are checked and charged to
+the expression limit. Only selected operations execute. A failed REPL
+edit left the previous result available. Word size remains host-dependent.
+
+The [record library](../experiments/derivation/records/README.md#choosing-an-encoder-for-each-field)
+now accepts explicit encoders for native child fields. It supports
+different projections of one imported type and avoids translating keys
+when all names match. Nine tracked tests covered both paths, including
+a changed package alias and an edit to a child encoder. The opt-in
+[macro resolver](macro-hygiene.md) also distinguishes a private helper
+from an identically named parameter through forwarding and nested quotes.
+
+Four fixes apply to the default compiler too.
+
+- Forwarding a decoded native record could free its strings before
+  return. The [wrapper test](../examples/coverage/packages/package-edge-tests.kvist)
+  transfers the result or cleans it up according to the selected path.
+- [Macro folds](../tests/compiler_macro_eval_test.odin) preserve an owned
+  accumulator or item returned by the reducing operation.
+- [Hexadecimal digits](../tests/compiler_numeric_literal_test.odin) in
+  `0xFE` and `-0x1e` now produce integers in Data.
+- The [REPL adapter](../tests/compiler_repl_test.odin) resolves functions
+  named `result`, `args`, `arg-count` or `value` outside its local scope.
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, both default and
+combined experimental builds passed all 1,190 compiler tests, 31 CLI
+tests and 57 tracked package edge tests. The mandatory LLVM run passed
+18 REPL tests. Some compiler tests return early when their feature is
+disabled. The Kimen and Vev CLI comparisons recorded 13 and 631 existing
+ownership warnings respectively in each mode. In the
+[Ro comparison](../experiments/static-extensions/ro/README.md), the
+unchanged client linked in both modes and produced identical Odin and
+diagnostics. Both ran 266 upstream tests and two tracked selection
+tests. The temporary `keep` and `find` variant passed the 15 targeted
+upstream cases and two selection checks. See the [toolchain
+results](odin-compatibility.md#results-on-27-december-2026) for the
+separate cross-compilation and Linux checks.
+
+### P23 and application policies
+
+27 December 2026. [Enum coverage](../experiments/exhaustive-case/README.md)
+is now enabled by default. In the Vev trial described below, an explicit
+default and a proved exhaustive list both handle all 13 current variants.
+Adding a variant invalidates the latter. A local type or generic parameter
+that shadows a package type cannot borrow its coverage. The migration
+switch `-define:KVIST_EXPERIMENTAL_EXHAUSTIVE_CASE=false` restores
+the requirement to supply a default. Explicit defaults and `:else` in
+test position retain their meanings. The [native match comparison](../experiments/native-match/README.md)
+uses ordinary field tests to cover seven outcomes before a syntax decision.
+
+The [string evaluator](../experiments/buildtime/README.md#working-with-strings)
+now applies Odin whitespace, case conversion and case-insensitive equality
+rules. The [application verifier](../experiments/buildtime/applications/README.md)
+compares Ro's tag, phase and field normalization and Kimen's settings
+predicate with their ordinary runtime calls. A size- and time-preserving
+edit in Ro changed the generated constant from `"åpen"` to `"ÅPEN"`.
+Restoring the source recovered the cache hit. The tests introduced no
+ownership warnings. The two source trees already emitted 24 and 13
+respectively in those fixtures.
+
+Package-aware `macroexpand` now sees sibling declarations, import aliases
+and retained REPL definitions. The editor buffer API continues using the
+supplied text. [Hygiene migration checks](macro-hygiene.md#checking-an-existing-macro)
+and [enum migration checks](../experiments/exhaustive-case/verify_migration.py)
+separately compared generated Odin, maps and diagnostic output with
+December Homebrew Odin. Kimen, Vev, Vev's managed ownership suite and
+Ro matched in each comparison. Two valid older macros still change
+meaning with hygiene enabled, so the experiment remains opt-in.
+
+The [transform tests](../examples/coverage/packages/transform-exit-tests.kvist)
+cover temporary buffers produced by an allocating `mapcat` callback.
+A split allocates an array of string descriptors. Releasing it leaves
+the line bytes with the original owner. Only the full fresh buffer can
+be released. A window or a mix of fresh and borrowed results now gets
+a diagnostic. Closures pass their captures to the same analysis used for
+named callbacks. This prevents a shadowed package procedure from causing
+a borrowed slice to be deleted. An [explicit iterator](../experiments/static-extensions/consumers/README.md#borrow-check)
+also retains the dependency on the original field of a process result.
+
+At `daa17d67`, the [Ro verifier](../experiments/static-extensions/ro/README.md)
+linked the client in both modes. Each version emitted identical Odin
+and two warnings and passed 266 application tests and two tracked
+selections. The temporary `keep` and `find` variants passed 15 application
+tests and the two selections. [Kimen and Vev](../experiments/static-extensions/applications/README.md)
+agreed on the five mapping cases, persisted SQLite results and 12
+managed ownership tests. The mapped serializer ran both tests with
+601 ownership warnings across the application, down from 604. These
+checks preceded the captured callback fix in `b0e5f2b6`. After that fix,
+the default compiler produced byte-identical Odin, maps and diagnostics
+for all four application targets compared with the preceding build.
+The final [toolchain comparison](odin-compatibility.md#verification-after-the-fixes)
+includes both full compiler suites and the separate ownership checks.
+
+### Checking application code during compilation
+
+27 December 2026. The [Vev trial](../experiments/static-extensions/applications/README.md#using-existing-vev-functions-during-compilation)
+now runs an additional unmodified procedure, `vev.attr-name-valid?`.
+When both the operation and the attribute are fixed, the generator checks
+their compatibility and the attribute spelling once. At runtime
+`add-name?` only compares two fields. An invalid literal fails at the
+request. Three tracked tests stayed within the existing warning set.
+The [string trial](../experiments/buildtime/README.md#working-with-strings)
+compared byte offsets, embedded zero bytes and partial UTF-8 slices
+against ordinary runtime calls.
+
+An [imported calculation](../experiments/buildtime/README.md#target-integer-width)
+returns `true` for both `46340 * 46340 > 0` and `46341 * 46341 > 0` on a
+64-bit host. The second multiplication requires a wider intermediate.
+Checking the emitted Odin for Linux i386 rejected only that case, even
+after switching back to the smaller argument with a warm cache.
+[Interpolated macro bindings](macro-hygiene.md#interpolated-bindings)
+also survive import reuse. The initializer calls the library helper
+while the body uses the new local binding.
+
+The [exhaustive enum trial](../experiments/exhaustive-case/README.md)
+removed the fallback `99` from Vev's `value-kind-rank` in a temporary copy.
+All 13 ranks agreed. Adding `.Decimal` pointed to `core.kvist:1168:3`.
+Restoring the declaration restored the working program. At this stage
+the standard build still required a default. P23 enabled proven coverage
+by default. Previously a short final
+partition could silently select `nil` or run the last body for a
+different input.
+
+### P22 and verification
+
+With [several protocol receivers](../experiments/static-extensions/README.md#choosing-an-overload-across-several-inputs),
+a concrete batch and a fixed price array can each have a specialization.
+The call needs an unambiguous winner for both. Deleting the intersection
+member now gives the same diagnostic with either declaration order.
+The [regression](../experiments/static-extensions/constraints/main.kvist)
+also checks a scalar call between two owned temporaries. The observed
+order changed from `132` to `123`, with each allocation released once.
+
+Both builds of the unchanged [Ro client](../experiments/static-extensions/ro/README.md)
+produced 1,069,494 bytes of identical Odin and the same two diagnostics.
+Each passed 266 upstream tests and two tracked selections. The separate
+`keep` and `find` variant passed 15 targeted cases and both selections.
+The Kimen and Vev CLI comparisons preserved the 13 and 631 existing
+ownership warnings. The [application checks](../experiments/static-extensions/applications/README.md)
+ran in temporary copies of pinned revisions.
+
+At `c8774500` both default and combined September Odin builds passed
+1,207 compiler tests and 31 CLI tests on macOS arm64. Some feature tests
+return early in default builds. The [Odin comparison](odin-compatibility.md#native-generations-on-macos)
+records further failures in the full December suite, fixes to native
+REPL and reload builds, and the change to imported Odin callback checks.
+[After the fixes](odin-compatibility.md#verification-after-the-fixes),
+the default December and combined September builds each passed 1,208
+compiler and 31 CLI tests. The optimized December experimental CLI
+also passed all 307 memory-tracked Kvist tests.
 
 ## Core collections by default
 

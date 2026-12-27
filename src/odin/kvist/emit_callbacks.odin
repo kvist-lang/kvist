@@ -700,6 +700,7 @@ proc_literal_emitter :: proc(e: ^Emitter, returns: Return_Spec) -> Emitter {
         indexes     = e.indexes,
         structs     = e.structs,
         unions      = e.unions,
+        enum_case_scope = e.enum_case_scope,
         local_structs = e.local_structs,
         local_unions  = e.local_unions,
         features    = e.features,
@@ -1934,15 +1935,6 @@ emit_struct_types_literal :: proc(struct_decl: ^Struct_Decl) -> string {
     return strings.clone(strings.to_string(builder))
 }
 
-number_looks_float :: proc(text: string) -> bool {
-    for ch in text {
-        if ch == '.' || ch == 'e' || ch == 'E' {
-            return true
-        }
-    }
-    return false
-}
-
 literal_matches_struct_field_type :: proc(e: ^Emitter, ty: string, value: CST_Form) -> bool {
     switch ty {
     case "string":
@@ -1952,7 +1944,7 @@ literal_matches_struct_field_type :: proc(e: ^Emitter, ty: string, value: CST_Fo
         return value.kind != .Number && value.kind != .Bool
     case "int":
         if value.kind == .Number {
-            return !number_looks_float(value.text)
+            return number_literal_type(value.text) == "int"
         }
         return value.kind != .String && value.kind != .Regex && value.kind != .Bool
     case "f64":

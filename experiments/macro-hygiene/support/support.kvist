@@ -19,3 +19,68 @@
 
 (defmacro with-binding [name init & body]
   `(let [~name ~init] ~@body))
+
+(defn- count [n: int] -> int (+ 20 n))
+
+(defmacro invoke [helper]
+  `(helper ~helper))
+
+(defmacro plus-count [& xs]
+  `(count ~(count xs)))
+
+(defmacro scoped [x]
+  `(let [helper (helper ~x)
+         second (+ helper 2)]
+     (+ helper second)))
+
+(defmacro install [name adjustment]
+  `(defmacro ~name [helper]
+     `(let [helper (helper ~helper)]
+        (+ helper ~~adjustment))))
+
+(defmacro make-adder [name]
+  `(defn ~name [helper: int] -> int (+ helper 3)))
+
+(defmacro sum-pair [n]
+  `(let [total# 0]
+     (for [helper ([2]int [(helper ~n) 1])]
+       (mut! total# += helper))
+     total#))
+
+(defmacro default-of [helper]
+  `(zero ~helper))
+
+;; The caller chooses the local name. The initializer still sees our
+;; private procedure, and subsequent bindings see the chosen local.
+(defmacro bind-helper [target n]
+  `(let [~target (helper ~n)] (+ helper 1)))
+
+(defmacro pair-total [& bindings]
+  `(let [~@bindings second (+ helper 2)] (+ helper second)))
+
+(defmacro with-vector [bindings]
+  `(let ~bindings (+ helper 3)))
+
+(defmacro with-tail [& bindings]
+  `(let [helper (helper 2) ~@bindings] (+ helper 3)))
+
+(defmacro add-five [name & params]
+  `(defn ~name [~@params] -> int (+ helper 5)))
+
+(defmacro sum-named [target]
+  `(let [sum# 0]
+     (for [~target ([2]int [1 2])] (mut! sum# += helper))
+     sum#))
+
+(defmacro call-through [target n body]
+  `(let [~target (helper ~n)] (+ helper ~body)))
+
+(defmacro callback [params]
+  `(fn ~params -> int (+ helper 5)))
+
+(defmacro destructure [target values]
+  `(let [[~target] ~values] helper))
+
+(defmacro with-params [name & args]
+  `(defmacro ~name [~@args]
+     `(helper ~helper)))

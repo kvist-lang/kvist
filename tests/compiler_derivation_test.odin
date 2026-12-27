@@ -246,6 +246,6 @@ build_call_copies_only_typed_strings_and_never_runs_effects :: proc(t: ^testing.
         output, failure, success := kvist.compile_source(text)
         defer delete(output)
         defer kvist.compile_error_delete(&failure)
-        testing.expect(t, !success && strings.contains(failure.message, "build-call requires a pure string"), fmt.tprintf("%s got %s", body, failure.message))
+        testing.expect(t, !success && strings.contains(failure.message, "build-call requires a pure scalar"), fmt.tprintf("%s got %s", body, failure.message))
     }
 }

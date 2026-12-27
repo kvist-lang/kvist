@@ -1,0 +1,23 @@
+(package facade)
+(import lib "../support")
+(import "../support" :refer [invoke])
+
+(defn- helper [n: int] -> int (+ 1000 n))
+
+(defmacro via-alias [lib]
+  `(lib.invoke ~lib))
+
+(defmacro via-refer [invoke]
+  `(+ (invoke ~invoke) (helper ~invoke)))
+
+(defmacro local-invoke [target]
+  `(let [~target (fn [n: int] -> int (+ 1 n))] (invoke 3)))
+
+(defmacro field-through-alias [& bindings]
+  `(let [~@bindings] lib.invoke))
+
+(defmacro forward-with-helper [value]
+  `(lib.call-through ~(symbol "helper") 1 (helper ~value)))
+
+(defmacro unexported-field [target row]
+  `(let [~target ~row] lib.amount))

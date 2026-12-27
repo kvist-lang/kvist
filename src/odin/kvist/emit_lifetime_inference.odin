@@ -1554,10 +1554,10 @@ named_results_have_only_data_cleanup :: proc(e: ^Emitter, decl: ^Proc_Decl) -> b
         }
     }
     if !has_data || len(text_slots) == 0 { return has_data }
-    proof := Result_Text_Proof{e = e, seen = make(map[Result_Dependency_Key]bool)}
+    proof := Result_Path_Proof{e = e, seen = make(map[Result_Dependency_Key]bool)}
     defer delete(proof.seen)
     for i in text_slots {
-        if !result_text_proc(&proof, {decl = decl, result_index = i}) { return false }
+        if !result_path_proc(&proof, {decl = decl, result_index = i}) { return false }
     }
     return true
 }

@@ -949,14 +949,15 @@ repl_odin_generation_build_handles_darwin_entrypoint_linking :: proc(
     testing.expect_value(t, command[4], "-build-mode:dll")
     testing.expect_value(t, command[5], "-o:none")
     when ODIN_OS == .Darwin {
-        testing.expect_value(t, len(command), 9)
+        testing.expect_value(t, len(command), 10)
+        testing.expect_value(t, command[6], "-use-single-module")
         testing.expect_value(
             t,
-            command[6],
+            command[7],
             "-extra-linker-flags:-Wl,-alias,__odin_entry_point,'__odin_entry_point'",
         )
-        testing.expect_value(t, command[7], "-debug")
-        testing.expect_value(t, command[8], "-out:/tmp/generation.dylib")
+        testing.expect_value(t, command[8], "-debug")
+        testing.expect_value(t, command[9], "-out:/tmp/generation.dylib")
     } else {
         testing.expect_value(t, len(command), 8)
         testing.expect_value(t, command[6], "-debug")

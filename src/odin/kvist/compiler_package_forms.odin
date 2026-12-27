@@ -433,6 +433,7 @@ delete_cst_form_slice :: proc(forms: ^[dynamic]CST_Form) {
 
 clone_cst_top_form :: proc(top: CST_Top_Form) -> CST_Top_Form {
     return CST_Top_Form{
+        build_needs_wide_int = top.build_needs_wide_int,
         form        = clone_cst_form(top.form),
         doc_lines   = clone_string_slice(top.doc_lines[:]),
         source      = strings.clone(top.source),

@@ -122,3 +122,32 @@
   (let [result (flattened-badge)]
     (defer (delete result.detail.html))
     (t.is (= "<p class=\"error\">ø &lt;&amp;&gt;</p>" result.detail.html))))
+
+;; split_n allocates the two descriptors but keeps both views in stdout.
+;; The callback's temporary buffer must go away even on reduced.
+(defn columns [line: string] -> []string
+  (strings.split_n line " " 2))
+
+(defn columns-view [line: string] -> []string
+  (let [parts (columns line)] parts))
+
+(defn split-badge [] -> string
+  (let [process (sample)
+        token (transduce (comp (filter failure?) (mapcat columns-view) (drop 1))
+                (fn [before: string, part: string] -> string (reduced part))
+                "" process)]
+    (defer (cli.delete-run-result! process))
+    (report.render token)))
+
+(defn collected-badge [] -> string
+  (let [process (sample)
+        parts (into [dynamic]string (comp (filter failure?) (mapcat columns)) process) :defer
+        picked (nth parts 1)]
+    (defer (cli.delete-run-result! process))
+    (report.render picked)))
+
+(t.deftest split-reports-outlive-process
+  (let [fused (split-badge) :defer
+        collected (collected-badge) :defer]
+    (t.is (= "<p class=\"error\">ø &lt;&amp;&gt;</p>" fused))
+    (t.is (= fused collected))))

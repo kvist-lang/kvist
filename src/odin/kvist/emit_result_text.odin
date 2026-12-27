@@ -3,34 +3,35 @@ package kvist
 import "core:fmt"
 import "core:strings"
 
-// Native string slots next to managed results are ambiguous unless every
-// path supplies static text, or a struct retains the backing Data itself.
-// Follow only the requested result through calls and destructuring. Unknown
-// expressions must preserve the conservative ownership warning.
-Result_Text_Local :: struct {
+// Shared return-path visitor. Inspect early returns and the implicit tail,
+// resolving bindings in the scope that initialized them. Different result
+// types use different obligations at the leaves.
+Result_Path_Local :: struct {
     name: string,
     ty: string,
     value: CST_Form,
     index, count, scope: int,
+    cleanup: bool,
 }
 
-Result_Text_Proof :: struct {
+Result_Path_Proof :: struct {
     e: ^Emitter,
     seen: map[Result_Dependency_Key]bool,
     // A freshly copied string is independent of the input but still
     // needs cleanup. Never count it as static text for an ownership proof.
     allow_copies: bool,
     optional: ^Optional_Text_Paths,
+    buffer: ^Mapcat_Buffer_Paths,
 }
 
-Result_Text_Frame :: struct {
-    proof: ^Result_Text_Proof,
+Result_Path_Frame :: struct {
+    proof: ^Result_Path_Proof,
     key: Result_Dependency_Key,
-    locals: []Result_Text_Local,
+    locals: []Result_Path_Local,
     depth: int,
 }
 
-result_text_proc :: proc(proof: ^Result_Text_Proof, key: Result_Dependency_Key, depth := 0) -> bool {
+result_path_proc :: proc(proof: ^Result_Path_Proof, key: Result_Dependency_Key, depth := 0) -> bool {
     if depth > 64 || len(key.decl.body) == 0 { return false }
     if key.decl.returns.kind == .Named &&
        key.decl.returns.named[key.result_index].ownership == .Owned { return false }
@@ -38,19 +39,19 @@ result_text_proc :: proc(proof: ^Result_Text_Proof, key: Result_Dependency_Key, 
     // adds no new obligation. The first failed obligation ends the proof.
     if proof.seen[key] { return true }
     proof.seen[key] = true
-    frame := Result_Text_Frame{proof = proof, key = key, depth = depth}
-    return result_text_body(frame, key.decl.body[:], true)
+    frame := Result_Path_Frame{proof = proof, key = key, depth = depth}
+    return result_path_body(frame, key.decl.body[:], true)
 }
 
-result_text_body :: proc(frame: Result_Text_Frame, body: []CST_Form, tail: bool) -> bool {
+result_path_body :: proc(frame: Result_Path_Frame, body: []CST_Form, tail: bool) -> bool {
     if len(body) == 0 { return !tail }
     for form, i in body {
-        if !result_text_returns(frame, form, tail && i == len(body)-1) { return false }
+        if !result_path_returns(frame, form, tail && i == len(body)-1) { return false }
     }
     return true
 }
 
-result_text_returns :: proc(frame: Result_Text_Frame, form: CST_Form, tail: bool) -> bool {
+result_path_returns :: proc(frame: Result_Path_Frame, form: CST_Form, tail: bool) -> bool {
     if frame.depth > 64 { return false }
     next := frame
     next.depth += 1
@@ -67,30 +68,34 @@ result_text_returns :: proc(frame: Result_Text_Frame, form: CST_Form, tail: bool
             for value in form.items[1:] {
                 if result_form_contains_return(value) { return false }
             }
-            return result_text_value(next, form.items[slot+1], ty)
+            if count == 1 && frame.proof.buffer != nil {
+                return result_path_returns(next, form.items[1], true)
+            }
+            return result_path_value(next, form.items[slot+1], ty)
         }
-        return len(form.items) == 2 && result_text_returns(next, form.items[1], true)
+        return len(form.items) == 2 && result_path_returns(next, form.items[1], true)
     case "let":
         if len(form.items) < 3 { return false }
         bindings, _, parsed := parse_let_bindings(form.items[1])
         if !parsed { return false }
         defer delete(bindings)
-        locals: [dynamic]Result_Text_Local
+        locals: [dynamic]Result_Path_Local
         defer delete(locals)
         append(&locals, ..frame.locals)
         for binding in bindings {
-            if binding.or_modifier != "" || !result_text_returns(next, binding.value, false) { return false }
+            if binding.or_modifier != "" || !result_path_returns(next, binding.value, false) { return false }
             names := []string{binding.name}
             if binding.is_destructure || binding.is_result_binding { names = binding.pattern[:] }
             scope := len(locals)
             for name, i in names {
-                append(&locals, Result_Text_Local{name, binding.ty, binding.value, i, len(names), scope})
+                cleanup := binding.deferred_delete || binding.err_deferred_delete || binding.defer_with_cleanup
+                append(&locals, Result_Path_Local{name, binding.ty, binding.value, i, len(names), scope, cleanup})
             }
             next.locals = locals[:]
         }
-        return result_text_body(next, form.items[2:], tail)
+        return result_path_body(next, form.items[2:], tail)
     case "do", "block":
-        return result_text_body(next, form.items[1:], tail)
+        return result_path_body(next, form.items[1:], tail)
     case "for", "match", "type-case":
         // The binder may shadow a parameter or local whose value was
         // proven static. A literal in an early return remains safe.
@@ -98,22 +103,22 @@ result_text_returns :: proc(frame: Result_Text_Frame, form: CST_Form, tail: bool
         next.key.parameters = 0
     case "if":
         if len(form.items) < 3 || (tail && len(form.items) != 4) { return false }
-        if !result_text_returns(next, form.items[1], false) { return false }
+        if !result_path_returns(next, form.items[1], false) { return false }
         for branch in form.items[2:] {
-            if !result_text_returns(next, branch, tail) { return false }
+            if !result_path_returns(next, branch, tail) { return false }
         }
         return true
     }
     if tail {
-        return !result_form_contains_return(form) && result_text_value(next, form, ty, slot, count)
+        return !result_form_contains_return(form) && result_path_value(next, form, ty, slot, count)
     }
     for item in form.items {
-        if len(item.items) > 0 && !result_text_returns(next, item, false) { return false }
+        if len(item.items) > 0 && !result_path_returns(next, item, false) { return false }
     }
     return true
 }
 
-result_text_lookup :: proc(frame: Result_Text_Frame, name: string) -> (Result_Text_Local, bool) {
+result_path_lookup :: proc(frame: Result_Path_Frame, name: string) -> (Result_Path_Local, bool) {
     for i := len(frame.locals)-1; i >= 0; i -= 1 {
         if frame.locals[i].name == name { return frame.locals[i], true }
     }
@@ -122,27 +127,27 @@ result_text_lookup :: proc(frame: Result_Text_Frame, name: string) -> (Result_Te
 
 // Limit parameter substitution to actual literal arguments and their direct
 // forwarding. A native string parameter at the outermost call is unknown.
-result_text_literal :: proc(frame: Result_Text_Frame, form: CST_Form) -> bool {
+result_text_literal :: proc(frame: Result_Path_Frame, form: CST_Form) -> bool {
     if form.kind == .String { return true }
     if form.kind != .Symbol { return false }
     name := map_name(form.text)
     defer delete(name)
-    if _, local := result_text_lookup(frame, name); local { return false }
+    if _, local := result_path_lookup(frame, name); local { return false }
     for param, i in frame.key.decl.params {
         if param.name == name {
             return i < 64 && frame.key.parameters & (u64(1) << uint(i)) != 0 &&
-                   result_text_stable(frame, name, "string", frame.key.decl.body[:])
+                   result_path_stable(frame, name, "string", frame.key.decl.body[:])
         }
     }
     return false
 }
 
-result_text_call :: proc(frame: Result_Text_Frame, form: CST_Form) -> (^Proc_Decl, bool) {
+result_path_call :: proc(frame: Result_Path_Frame, form: CST_Form) -> (^Proc_Decl, bool) {
     if form.kind != .List || len(form.items) == 0 ||
        form.items[0].kind != .Symbol || form.items[0].local_call { return nil, false }
     name := map_name(form.items[0].text)
     defer delete(name)
-    if _, local := result_text_lookup(frame, name); local { return nil, false }
+    if _, local := result_path_lookup(frame, name); local { return nil, false }
     for param in frame.key.decl.params { if param.name == name { return nil, false } }
     decl, found := find_proc_decl(frame.proof.e, name)
     if !found || len(decl.params) != len(form.items)-1 ||
@@ -167,13 +172,13 @@ optional_text_slot :: proc(e: ^Emitter, decl: ^Proc_Decl) -> int {
     }
     if slot < 0 { return -1 }
     paths: Optional_Text_Paths
-    proof := Result_Text_Proof{e = e, optional = &paths}
-    frame := Result_Text_Frame{proof = &proof, key = {decl = decl, result_index = slot}}
-    if !result_text_body(frame, decl.body[:], true) || !paths.zero || !paths.allocated { return -1 }
+    proof := Result_Path_Proof{e = e, optional = &paths}
+    frame := Result_Path_Frame{proof = &proof, key = {decl = decl, result_index = slot}}
+    if !result_path_body(frame, decl.body[:], true) || !paths.zero || !paths.allocated { return -1 }
     return slot
 }
 
-optional_text_value :: proc(frame: Result_Text_Frame, form: CST_Form) -> bool {
+optional_text_value :: proc(frame: Result_Path_Frame, form: CST_Form) -> bool {
     paths := frame.proof.optional
     if form_is_owned_result_zero_value(form, .String) {
         paths.zero = true
@@ -194,8 +199,11 @@ optional_text_value :: proc(frame: Result_Text_Frame, form: CST_Form) -> bool {
     return false
 }
 
-result_text_value :: proc(frame: Result_Text_Frame, form: CST_Form, ty: string, index := 0, count := 1) -> bool {
+result_path_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, index := 0, count := 1) -> bool {
     if frame.depth > 64 { return false }
+    if frame.proof.buffer != nil {
+        return count == 1 && mapcat_buffer_value(frame, form, ty)
+    }
     if frame.proof.optional != nil {
         return count == 1 && optional_text_value(frame, form)
     }
@@ -203,12 +211,12 @@ result_text_value :: proc(frame: Result_Text_Frame, form: CST_Form, ty: string, 
     if count == 1 && form.kind == .Symbol {
         name := map_name(form.text)
         defer delete(name)
-        local, found := result_text_lookup(frame, name)
-        if !found || !result_text_stable(frame, name, ty, frame.key.decl.body[:]) { return false }
+        local, found := result_path_lookup(frame, name)
+        if !found || !result_path_stable(frame, name, ty, frame.key.decl.body[:]) { return false }
         outer := frame
         outer.depth += 1
         outer.locals = frame.locals[:local.scope]
-        return result_text_value(outer, local.value, ty, local.index, local.count)
+        return result_path_value(outer, local.value, ty, local.index, local.count)
     }
     if form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol ||
        form.items[0].local_call { return false }
@@ -225,7 +233,7 @@ result_text_value :: proc(frame: Result_Text_Frame, form: CST_Form, ty: string, 
             return result_text_constructor(next, form, decl)
         }
     }
-    decl, found := result_text_call(frame, form)
+    decl, found := result_path_call(frame, form)
     if !found || result_dependency_count(decl) != count || result_dependency_type(decl, index) != ty {
         return false
     }
@@ -235,13 +243,13 @@ result_text_value :: proc(frame: Result_Text_Frame, form: CST_Form, ty: string, 
             key.parameters |= u64(1) << uint(i)
         }
     }
-    return result_text_proc(frame.proof, key, frame.depth+1)
+    return result_path_proc(frame.proof, key, frame.depth+1)
 }
 
 // A write to the result, its text or its backing storage invalidates the
 // original proof. Replacing an independent nested record is safe only when
 // its own constructor or factory satisfies the same obligation.
-result_text_stable :: proc(frame: Result_Text_Frame, name, ty: string, forms: []CST_Form) -> bool {
+result_path_stable :: proc(frame: Result_Path_Frame, name, ty: string, forms: []CST_Form) -> bool {
     for form in forms {
         if form.kind == .Symbol && strings.has_prefix(form.text, "&") {
             root := map_name(proc_literal_capture_root(form.text[1:]))
@@ -252,6 +260,8 @@ result_text_stable :: proc(frame: Result_Text_Frame, name, ty: string, forms: []
         head, _ := form_head_symbol_text(form)
         if head == "quote" || head == "quasiquote" { continue }
         if (head == "set!" || head == "mut!" || head == "addr" || head == "mut" || head == "delete") && len(form.items) >= 2 {
+            if frame.proof.buffer != nil && head == "set!" && len(form.items) == 3 &&
+               result_symbol_maps_to_name(form.items[2], name) { return false }
             target := form.items[1]
             if target.kind == .Symbol {
                 mapped := map_name(target.text)
@@ -268,17 +278,22 @@ result_text_stable :: proc(frame: Result_Text_Frame, name, ty: string, forms: []
                         if form.items[2].kind != .List || result_dependency_name(form.items[2], []string{name}) { return false }
                         next := frame
                         next.depth += 1
-                        if !result_text_value(next, form.items[2], field.ty) { return false }
+                        if !result_path_value(next, form.items[2], field.ty) { return false }
                     }
                 }
-            } else if result_dependency_name(target, []string{name}) { return false }
+            } else if result_dependency_name(target, []string{name}) {
+                // Filling an allocated slot does not replace its buffer.
+                if frame.proof.buffer == nil || head != "set!" || len(target.items) != 3 ||
+                   decl_head_name(target) != "__kvist_index" ||
+                   !result_symbol_maps_to_name(target.items[1], name) { return false }
+            }
         }
-        if !result_text_stable(frame, name, ty, form.items[:]) { return false }
+        if !result_path_stable(frame, name, ty, form.items[:]) { return false }
     }
     return true
 }
 
-result_text_constructor :: proc(frame: Result_Text_Frame, form: CST_Form, decl: ^Struct_Decl) -> bool {
+result_text_constructor :: proc(frame: Result_Path_Frame, form: CST_Form, decl: ^Struct_Decl) -> bool {
     e := frame.proof.e
     values := make(map[string]CST_Form)
     defer delete(values)
@@ -302,14 +317,14 @@ result_text_constructor :: proc(frame: Result_Text_Frame, form: CST_Form, decl: 
             return false
         }
         if field.ty == "string" && result_text_view(frame, value, owners[:]) { continue }
-        if !result_text_value(frame, value, field.ty) { return false }
+        if !result_path_value(frame, value, field.ty) { return false }
     }
     return true
 }
 
 // Recognize a thin getter by its runtime borrowing contract, never by the
 // source package or function name. A Data lookup borrows from its receiver.
-result_text_view :: proc(frame: Result_Text_Frame, form: CST_Form, owners: []string) -> bool {
+result_text_view :: proc(frame: Result_Path_Frame, form: CST_Form, owners: []string) -> bool {
     if len(owners) == 0 { return false }
     if form.kind == .Symbol {
         // Copying a text field between records must also copy the first
@@ -319,11 +334,11 @@ result_text_view :: proc(frame: Result_Text_Frame, form: CST_Form, owners: []str
         dot := strings.index(name, ".")
         if dot <= 0 { return false }
         root := name[:dot]
-        local, found := result_text_lookup(frame, root)
+        local, found := result_path_lookup(frame, root)
         if !found || local.count != 1 { return false }
         outer := frame
         outer.locals = frame.locals[:local.scope]
-        producer, called := result_text_call(outer, local.value)
+        producer, called := result_path_call(outer, local.value)
         if !called { return false }
         ty := result_dependency_type(producer, 0)
         decl, known := find_struct_decl(frame.proof.e, ty)
@@ -334,16 +349,16 @@ result_text_view :: proc(frame: Result_Text_Frame, form: CST_Form, owners: []str
             if !contains_text(owners, fmt.tprintf("%s.%s", root, field.name)) { return false }
             backed = true
         }
-        return backed && result_text_value(frame, CST_Form{kind = .Symbol, text = root}, ty)
+        return backed && result_path_value(frame, CST_Form{kind = .Symbol, text = root}, ty)
     }
-    getter, called := result_text_call(frame, form)
+    getter, called := result_path_call(frame, form)
     if !called || len(getter.params) != 1 || getter.params[0].ty != "Data" ||
        len(getter.body) != 1 || known_odin_call_lifetime(getter.body[0]) != .Borrowed ||
        len(getter.body[0].items) != 3 ||
        !result_symbol_maps_to_name(getter.body[0].items[2], getter.params[0].name) { return false }
     owner := form.items[1]
     if owner.kind == .List {
-        lookup, found := result_text_call(frame, owner)
+        lookup, found := result_path_call(frame, owner)
         if !found || len(lookup.body) != 1 || len(lookup.params) != 2 ||
            lookup.params[0].ty != "Data" || result_dependency_type(lookup, 0) != "Data" { return false }
         body := lookup.body[0]
@@ -357,7 +372,7 @@ result_text_view :: proc(frame: Result_Text_Frame, form: CST_Form, owners: []str
     if !contains_text(owners, name) { return false }
     // Both uses must name an actual Data value. Lifting native text into
     // Data independently at the two argument sites would create two owners.
-    if local, found := result_text_lookup(frame, name); found { return local.ty == "Data" }
+    if local, found := result_path_lookup(frame, name); found { return local.ty == "Data" }
     for param in frame.key.decl.params {
         if param.name == name { return param.ty == "Data" }
     }

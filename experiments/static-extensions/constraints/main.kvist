@@ -5,6 +5,7 @@
 (import adapter "../access/adapter")
 (import algorithms "algorithms")
 (import pricing "pricing")
+(import quotes "quotes")
 
 (t.deftest two-receivers
   (let [rows (billing.Batch ([]billing.Invoice [(billing.Invoice 7) (billing.Invoice 8)]))
@@ -45,3 +46,47 @@
     (t.is (= 8 forwarded[0].serial))
     (t.is (= 8 filtered[0].serial))
     (t.is (= 13 adjusted[1]))))
+
+(t.deftest price-overloads
+  (let [rows ([]billing.Invoice [(billing.Invoice 7)])
+        batch (billing.Batch rows)
+        prices ([]int [3])
+        fixed ([2]int [3 4])]
+    (t.is (= 21 (quotes.cost rows prices)))
+    (t.is (= 21 (quotes.cost batch prices)))
+    (t.is (= 21 (quotes.cost rows fixed)))
+    (t.is (= 21 (quotes.cost batch fixed)))
+    (t.is (= 21 (quotes.reversed batch fixed)))
+    (t.is (= 21 (quotes.forwarded batch fixed)))
+    (t.is (= 35 (quotes.forwarded rows ([1]int [5]))))))
+
+;; Both arrays need temporary owners. The scalar between them must
+;; still run second, exactly once, even in the fully concrete member.
+(defn ordered-indexed [a: (coll.Indexed $A), n: int, b: (coll.Indexed $B)] -> int
+  (+ (* 100 (coll.nth a 0)) (* 10 n) (coll.nth b 0)))
+(defn ordered-arrays [a: [dynamic]int, n: int, b: [dynamic]int] -> int
+  (+ (* 100 a[0]) (* 10 n) b[0]))
+(def ordered (overload ordered-indexed ordered-arrays))
+(defn next-number [order: ^int] -> int
+  (set! (deref order) (+ (deref order) 1))
+  (deref order))
+(defn next-array [order: ^int] -> [dynamic]int
+  ([dynamic]int [(next-number order)]))
+
+(t.deftest temporary-receiver-order
+  (let [order 0
+        answer (ordered (next-array (addr order))
+                        (next-number (addr order))
+                        (next-array (addr order)))]
+    (t.is (= 123 answer))
+    (t.is (= 3 order))))
+
+(t.deftest borrowed-receiver-order
+  (let [order 0
+        source (next-array (addr order)) :defer
+        answer (ordered source (next-number (addr order)) (next-array (addr order)))
+        other (ordered (next-array (addr order)) (next-number (addr order)) source)]
+    (t.is (= 123 answer))
+    (t.is (= 451 other))
+    (t.is (= 5 order))
+    (t.is (= 1 source[0]))))

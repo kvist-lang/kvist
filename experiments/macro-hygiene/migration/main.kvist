@@ -1,0 +1,5 @@
+(package main)
+(import lib "lib")
+(defn- helper [x: int] -> int (+ x 100))
+(defn main []
+  (println (lib.invoke 1) (lib.local 1) (lib.caller 1) (literal) (automatic)))

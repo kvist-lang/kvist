@@ -15,3 +15,12 @@
   (t.is (= "id" (fields.wire-key "user-id")))
   (t.is (= "name" (fields.wire-key "name")))
   (t.is (= "is-active" (fields.wire-key "active?"))))
+
+(derive fields.public-encoder User public-view)
+
+(t.deftest public-view-uses-the-runtime-predicate
+  (let [message (public-view (User 7 "Åse" true))]
+    (t.is (data.equal? message '{:id 7 :name "Åse"}))
+    (t.is (fields.public-field? "user-id"))
+    (t.is (fields.public-field? "name"))
+    (t.is (not (fields.public-field? "active?")))))

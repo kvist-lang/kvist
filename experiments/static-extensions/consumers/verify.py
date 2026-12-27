@@ -110,7 +110,7 @@ def verify_adapter(work, compiler, run, flags):
     # version the selected line still points into the released stdout.
     original = source.read_bytes()
     direct = b"(report.first-failure process)"
-    for view in (direct, b"(first-view process)", b"selected", b"hit", b"detail"):
+    for view in (direct, b"(first-view process)", b"selected", b"hit", b"detail", b"token", b"picked"):
         rendered = b"(report.render " + (direct if view == b"(first-view process)" else view) + b")"
         if original.count(rendered) != 1:
             raise RuntimeError(f"Expected one use of {rendered!r}")
@@ -119,7 +119,7 @@ def verify_adapter(work, compiler, run, flags):
         warnings = [line for line in audit.splitlines() if "warning[KVO005/" in line]
         if len(warnings) != 1 or "process.stdout" not in warnings[0]:
             raise RuntimeError(f"Expected a borrowed stdout warning for {view!r}\n{audit}")
-    print("Direct, forwarded, eager, fused and nested mapcat views were diagnosed before execution")
+    print("Direct, forwarded, eager, fused, split and nested mapcat views were diagnosed before execution")
 
 
 if __name__ == "__main__":

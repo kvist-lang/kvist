@@ -99,6 +99,35 @@ def try_serializer(src):
     path.write_text(source[:start] + cases + padding + source[end:] + "\n" + helper)
 
 
+def check_transaction_expansions(compiler, fixture, work, env):
+    def expand(op, status=0):
+        query = f'(derive attribute-check vev.Tx-Data inspect "{op}")'
+        return run(compiler, "macroexpand", fixture, query, cwd=work, env=env, status=status)
+
+    for op, expected in (
+        (":db/add", '(and (= item.op ":db/add") (vev.attr-name-valid? item.a))'),
+        (":db/retractEntity", '(= item.op ":db/retractEntity")'),
+    ):
+        form = expand(op).stdout.strip()
+        if form != f"(defn inspect [item: vev.Tx-Data] -> bool {expected})":
+            raise RuntimeError(f"unexpected attribute check for {op}: {form}")
+    if "unknown Vev transaction operation" not in expand(":db/unknown", 1).stderr:
+        raise RuntimeError("missing diagnostic for an unknown transaction operation")
+
+    def fixed(op, attr, status=0):
+        query = f'(derive fixed-attribute vev.Tx-Data inspect "{op}" "{attr}")'
+        return run(compiler, "macroexpand", fixture, query, cwd=work, env=env, status=status)
+
+    form = fixed(":db/add", ":user/name").stdout.strip()
+    if form != '(defn inspect [item: vev.Tx-Data] -> bool (and (= item.op ":db/add") (= item.a ":user/name")))':
+        raise RuntimeError(f"unexpected fixed attribute check: {form}")
+    for attr in ("", ":", "name"):
+        if "invalid Vev attribute name" not in fixed(":db/add", attr, 1).stderr:
+            raise RuntimeError(f"missing attribute diagnostic for {attr!r}")
+    if "does not take an attribute" not in fixed(":db/retractEntity", ":user/name", 1).stderr:
+        raise RuntimeError("an operation without an attribute must reject specialization")
+
+
 def verify(work, args):
     sources = {app: snapshot(args.repos, work, app) for app in args.app or REVISIONS}
     baseline = {}
@@ -112,8 +141,10 @@ def verify(work, args):
             compiler = work / mode
             enabled = str(mode == "experimental").lower()
             flags = ["-define:KVIST_EXPERIMENTAL_EXTENSIONS=" + enabled]
-            if args.derive and mode == "experimental":
+            if (args.derive or args.build_call) and mode == "experimental":
                 flags.append("-define:KVIST_EXPERIMENTAL_DERIVATION=true")
+                if args.build_call:
+                    flags.append("-define:KVIST_EXPERIMENTAL_BUILD_CALL=true")
             run("odin", "build", ROOT / "src/cli/kvist", "-out:" + str(compiler),
                 *flags, cwd=ROOT, env=env)
 
@@ -182,6 +213,11 @@ def verify(work, args):
                     fixture = tests / "derive.kvist"
                     shutil.copyfile(HERE / fixture.name, fixture)
                     test("derivation", fixture, 2, compare="managed-ownership")
+                if args.build_call:
+                    fixture = tests / "tx-attributes.kvist"
+                    shutil.copyfile(HERE / fixture.name, fixture)
+                    check_transaction_expansions(compiler, fixture, work, env)
+                    test("tx-attributes", fixture, 3, compare="managed-ownership")
                 fixture = tests / "serialization.kvist"
                 shutil.copyfile(HERE / fixture.name, fixture)
                 original = test("serialization", fixture, 2, compare="managed-ownership")
@@ -197,10 +233,11 @@ if __name__ == "__main__":
     parser.add_argument("--repos", type=Path, required=True, help="Directory of local Git repositories")
     parser.add_argument("--app", action="append", choices=REVISIONS, help="Run one application only")
     parser.add_argument("--derive", action="store_true", help="Also derive Vev encoders and labels")
+    parser.add_argument("--build-call", action="store_true", help="Specialize Vev transaction attribute checks")
     for mode in ("default", "experimental"):
         parser.add_argument("--" + mode, type=lambda p: Path(p).resolve())
     args = parser.parse_args()
-    if args.derive and args.app and "vev" not in args.app:
-        parser.error("--derive requires Vev")
+    if (args.derive or args.build_call) and args.app and "vev" not in args.app:
+        parser.error("--derive and --build-call require Vev")
     with tempfile.TemporaryDirectory(prefix="kvist-applications-") as tmp:
         verify(Path(tmp).resolve(), args)

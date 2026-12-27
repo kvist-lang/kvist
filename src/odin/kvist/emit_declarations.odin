@@ -128,6 +128,12 @@ qualify_flattened_decl_type :: proc(e: ^Emitter, owner, text: string) -> string 
 }
 
 emit_decl :: proc(e: ^Emitter, decl: IR_Decl) -> (Compile_Error, bool) {
+    when EXPERIMENTAL_BUILD_CALL {
+        if decl.kind == .Proc && decl.proc_decl.build_needs_wide_int {
+            // The target may be chosen by Odin long after Kvist emitted this file.
+            emit_line(e, `#assert(size_of(int) >= 8, "Kvist build-call requires a 64-bit int on this target")`)
+        }
+    }
     mark_decl_keyword_usage(e, decl)
     for line in decl.doc_lines {
         emit_line(e, line)
@@ -2071,36 +2077,27 @@ emit_runtime_def_lifecycle :: proc(e: ^Emitter, emitted_decls: []IR_Decl = nil) 
     return {}, true
 }
 
-emit_data_decode_aliases :: proc(e: ^Emitter, features: Emitter_Features) {
-    if !features.data_decode {
-        return
-    }
-    data_dir, data_found := resolve_kvist_source_package_from_installed(e.current_source_path, "data")
-    defer delete(data_dir)
-    data_path := ""
-    if data_found {
-        data_path, _ = os.join_path({data_dir, "data.kvist"}, context.allocator)
-    }
-    defer delete(data_path)
+// In a package build these aliases must be emitted next to Decode_Error.
+// The shared runtime cannot refer back to a package which depends on it.
+// Look only at declarations actually being emitted, even when the emitter's
+// analysis sees the entire graph. This also keeps cached groups independent
+// of whether the current consumer happens to decode a value.
+emit_data_decode_aliases :: proc(e: ^Emitter, emitted: []IR_Decl) {
     selected := ""
-    for decl in e.decls {
-        if decl.kind != .Struct {
-            continue
-        }
+    for decl in emitted {
+        if decl.kind != .Struct { continue }
         name := decl.struct_decl.name
-        // A shared source package can first be imported under any alias,
-        // including kdata. Identify its support type by origin, not alias.
-        if !strings.has_suffix(name, "__Decode_Error") ||
-           data_path == "" || decl.source_path != data_path {
-            continue
-        }
-        if selected == "" || len(name) < len(selected) {
-            selected = name
-        }
+        if name == "data__Decode_Error" || !strings.has_suffix(name, "__Decode_Error") { continue }
+        data_dir, found := resolve_kvist_source_package_from_installed(decl.source_path, "data")
+        defer delete(data_dir)
+        if !found { continue }
+        data_path, _ := os.join_path({data_dir, "data.kvist"}, context.allocator)
+        defer delete(data_path)
+        if decl.source_path != data_path { continue }
+        selected = name
+        break
     }
-    if selected == "" || selected == "data__Decode_Error" {
-        return
-    }
+    if selected == "" { return }
     suffix := "Decode_Error"
     prefix := selected[:len(selected)-len(suffix)]
     emit_raw_newline(e)

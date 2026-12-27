@@ -249,7 +249,10 @@ publish_import_snapshot :: proc(state: ^Root_Imports, expanded: []CST_Top_Form) 
 
 import_write_form :: proc(w: ^Cache_Writer, form: CST_Form, depth := 0) {
     if depth > 512 { w.failed = true; return }
-    append(&w.data, byte(form.kind), byte(form.local_call), byte(form.span.source))
+    // Preserve the existing 0/1 layout. Older readers reject a deferred
+    // member as a cache miss instead of losing its visibility check.
+    flags := byte(form.local_call) | (byte(form.pending_template_member) << 1)
+    append(&w.data, byte(form.kind), flags, byte(form.span.source))
     cache_write_size(w, form.span.start)
     cache_write_size(w, form.span.end)
     cache_write_text(w, form.text)
@@ -279,9 +282,10 @@ import_write_forms :: proc(w: ^Cache_Writer, forms: []CST_Top_Form) {
 
 import_read_form :: proc(r: ^Cache_Reader, form: ^CST_Form, depth := 0) -> bool {
     if depth > 512 || len(r.data) < 3 || r.data[0] > byte(CST_Form_Kind.Keyword) ||
-       r.data[1] > 1 || r.data[2] > byte(Source_Kind.Eval) { return false }
+       r.data[1] > (2 if EXPERIMENTAL_HYGIENE else 1) || r.data[2] > byte(Source_Kind.Eval) { return false }
     form.kind = CST_Form_Kind(r.data[0])
-    form.local_call = r.data[1] != 0
+    form.local_call = r.data[1] == 1
+    form.pending_template_member = r.data[1] == 2
     form.span.source = Source_Kind(r.data[2])
     r.data = r.data[3:]
     form.span.start = cache_read_size(r) or_return

@@ -10,7 +10,7 @@ ownership_ir_check_reduction_escape :: proc(
     lowering: ^Ownership_IR_Lowering, bindings: []Binding, body: []CST_Form, tail: bool,
 ) {
     e := lowering.emitter
-    if len(body) < 2 || len(e.protocol_source_indices) == 0 { return }
+    if len(body) < 2 || len(e.source_indices) == 0 { return }
     result := body[len(body)-1]
     if decl_head_name(result) == "return" && len(result.items) == 2 {
         result = result.items[1]
@@ -24,7 +24,7 @@ ownership_ir_check_reduction_escape :: proc(
     }
     if len(deferred) == 0 { return }
     scope := Reduction_Scope{bindings = bindings, body = body}
-    for _, source_index in e.protocol_source_indices {
+    for _, source_index in e.source_indices {
         source := &e.decls[source_index].source_decl
         if len(source.params) != 1 || !reduction_contains_views(source.item_ty) { continue }
         search := Reduction_Search{emitter = e, source = source, remaining = 512}
@@ -61,6 +61,7 @@ reduction_forwarded_result :: proc(form: CST_Form) -> CST_Form {
         bindings, _, valid := parse_let_bindings(value.items[1])
         defer delete(bindings)
         if !valid || len(bindings) != 1 || bindings[0].is_destructure ||
+           bindings[0].deferred_delete || bindings[0].err_deferred_delete || bindings[0].defer_with_cleanup ||
            !result_symbol_maps_to_name(value.items[2], bindings[0].name) { break }
         value = bindings[0].value
     }
@@ -69,7 +70,7 @@ reduction_forwarded_result :: proc(form: CST_Form) -> CST_Form {
 
 // Ask which collection supplied the returned storage. A buffer of views
 // owns its slots, while each element can still point into the iterator.
-Reduction_Projection :: enum { Result, Elements, First_Result }
+Reduction_Projection :: enum { Result, Elements, First_Result, Receiver }
 
 // Search every returned reference field. A record may contain values
 // from several sources, and several fields can share one backing buffer.
@@ -139,7 +140,11 @@ reduction_item_receivers :: proc(
         for later in bindings[i+1:] {
             if reduction_mutates_binding(later.value, name) { return }
         }
-        if scope.parent == nil && projection == .Elements && len(fields) == 0 {
+        // Only registered iterators may open implicitly by receiver type.
+        // An explicit iterator call chooses its own projection, even if
+        // several iterators take the same receiver.
+        receiver := projection == .Receiver || (projection == .Elements && source.protocol_operation != "")
+        if scope.parent == nil && receiver && len(fields) == 0 {
             if ty, known := lookup_local_type(e, name); known && ty == source.params[0].ty {
                 if !binding_names_contain(search.owners[:], name) {
                     append(&search.owners, strings.clone(name))
@@ -232,7 +237,7 @@ reduction_item_receivers :: proc(
         }
     }
     if projection == .Elements && len(args) == 1 && result_symbol_maps_to_name(call.items[0], source.name) {
-        reduction_item_receivers(search, scope, args[0], .Elements, fields, depth+1)
+        reduction_item_receivers(search, scope, args[0], .Receiver, fields, depth+1)
         return
     }
     if result_symbol_maps_to_name(call.items[0], source.protocol_operation) {

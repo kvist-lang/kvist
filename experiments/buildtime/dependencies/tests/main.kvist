@@ -1,0 +1,33 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import strings "core:strings")
+(import codec "../codec")
+
+;; These names also occur in the imported helper graph.
+(defn caller-only [field: string] -> string "caller")
+(defn canonical [field: string] -> string (caller-only field))
+(defn wire-key [field: string] -> string (canonical field))
+
+(defstruct Account [account-id: i64, display-name: string, active?: bool, score: int])
+(derive codec.encoder Account encode)
+
+(defn key-matches? [keys: Data, index: int, field: string] -> bool
+  (= (strings.trim_prefix (data.keyword (data.nth keys index)) ":")
+     (codec.wire-key field)))
+
+(t.deftest generated-keys-match-runtime-calls
+  (let [report (encode (Account 7 "Åse" true 15))
+        keys (data.keys report)]
+    (t.is (= 4 (count keys)))
+    (t.is (key-matches? keys 0 "account-id"))
+    (t.is (key-matches? keys 1 "display-name"))
+    (t.is (key-matches? keys 2 "active?"))
+    (t.is (key-matches? keys 3 "score"))
+    (t.is (data.equal? (data.vals report) '[7 "Åse" true 15]))))
+
+(t.deftest caller-has-separate-bindings
+  (t.is (= "caller" (wire-key "account-id")))
+  (t.is (= "name" (codec.wire-key "display-name")))
+  (t.is (= "is-active" (codec.wire-key "active?")))
+  (t.is (= "score" (codec.wire-key "score"))))

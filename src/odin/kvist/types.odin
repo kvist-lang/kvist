@@ -58,6 +58,11 @@ CST_Form_Kind :: enum u8 {
 CST_Form :: struct {
     kind:        CST_Form_Kind,
     local_call:  bool, // A callback binding shadows an explicitly referred name and any core macro.
+    // A splice may turn an apparent package access into a local field.
+    pending_template_member: bool,
+    // Only syntax borrowed from the active derive target can identify
+    // an offending member. Byte offsets alone can collide across files.
+    member_origin: enum u8 { None, Field, Variant },
     text:        string,
     source_text: string,
     items:       [dynamic]CST_Form,
@@ -65,6 +70,7 @@ CST_Form :: struct {
 }
 
 CST_Top_Form :: struct {
+    build_needs_wide_int: bool,
     form:        CST_Form,
     doc_lines:   [dynamic]string,
     source:      string,
@@ -191,6 +197,7 @@ Proc_Decl :: struct {
     extension_requirements: [dynamic]Extension_Requirement,
     mapping_requirements: [dynamic]Mapping_Requirement,
     operation_member: bool,
+    build_needs_wide_int: bool,
     protocol_items: []Protocol_Item,
     calling_convention: string,
     params:            [dynamic]Param,
@@ -319,7 +326,18 @@ Compile_Profile :: struct {
     analysis_and_emission_ns:  i64, // Legacy eval emitter bucket.
 }
 
+// A secondary source location. Retain just the line observed by the
+// compiler so a subsequent edit cannot change the diagnostic.
+Compile_Note :: struct {
+    message:     string,
+    source_path: string,
+    source_line: string,
+    span:        Span,
+    line, column, end_line, end_column: int,
+}
+
 Compile_Error :: struct {
+    note:        ^Compile_Note,
     message:     string,
     span:        Span,
     source_path: string,

@@ -1,0 +1,53 @@
+;; Reference behavior in ordinary Kvist. No new pattern syntax is required.
+(package tests)
+(import t "kvist:test")
+(import s "kvist:str")
+
+(defenum Role [Admin Member])
+(defstruct Profile [role: Role name: string])
+(defstruct Account [active: bool profile: Profile])
+(defunion Event [login: Account retry: int])
+
+(defvar visits: int 0)
+(defvar selections: int 0)
+
+(defn observed [event: Event] -> Event
+  (inc! visits)
+  event)
+
+(defn selected [value: string] -> string
+  (inc! selections)
+  value)
+
+(defn describe [event: Event] -> string
+  (case (observed event)
+    (Account account)
+    (cond
+      (and account.active (= account.profile.role .Admin))
+      (selected account.profile.name)
+      account.active (selected "member")
+      :else (selected "inactive"))
+    (int attempts)
+    (if (= attempts 0) (selected "first") (selected "retry"))
+    (selected "empty")))
+
+(defn login [role: Role active: bool name: string] -> Event
+  (Event :login (Account :active active :profile (Profile :role role :name name))))
+
+(t.deftest nested-constraints-and-first-match
+  (set! visits 0)
+  (set! selections 0)
+  (let [name (s.lower "  ÅSE  ")
+        view (s.trim name)]
+    (defer (delete name))
+    (t.is (= (describe (login .Admin true view)) "åse"))
+    (t.is (= (describe (login .Admin false view)) "inactive"))
+    (t.is (= (describe (login .Member true view)) "member"))
+    (t.is (= (describe (login .Member false view)) "inactive"))
+    (t.is (= name "  åse  ")))
+  (let [empty: Event (zero)]
+    (t.is (= (describe (Event :retry 0)) "first"))
+    (t.is (= (describe (Event :retry 2)) "retry"))
+    (t.is (= (describe empty) "empty")))
+  (t.is (= visits 7))
+  (t.is (= selections 7)))

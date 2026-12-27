@@ -1631,12 +1631,44 @@ managed_return_value_text :: proc(e: ^Emitter, form: CST_Form, value: string, re
     return value
 }
 
+emit_managed_owner_cleanup :: proc(e: ^Emitter, ty, name, flag: string) {
+    emit_line(e, fmt.tprintf(
+        "defer (proc(kvist_place: ^%s, kvist_owner: ^bool) {{ if kvist_owner^ {{ %s }} }})(&%s, &%s)",
+        ty,
+        ownership_destroy_value_text(e, ty, "kvist_place^"),
+        name,
+        flag,
+    ))
+}
+
+Destructured_Owner :: struct {
+    name, flag: string,
+}
+
+emit_destructured_value_cleanup :: proc(
+    e: ^Emitter,
+    ty, name: string,
+    owners: ^[dynamic]Destructured_Owner,
+) {
+    // Data-bearing returns acquire a separate reference. Native owned
+    // results move instead, so a return must disarm cleanup for that slot.
+    if type_text_has_data_lifecycle(e, ty) {
+        emit_line(e, fmt.tprintf("defer %s", managed_destroy_value_text(e, ty, name)))
+        return
+    }
+    flag := managed_owner_flag_name(e)
+    emit_line(e, fmt.tprintf("%s := true", flag))
+    emit_managed_owner_cleanup(e, ty, name, flag)
+    append(owners, Destructured_Owner{name, flag})
+}
+
 emit_managed_destructure_cleanup :: proc(
     e: ^Emitter,
     binding: Binding,
     bindings: []Binding,
     binding_index: int,
     body: []CST_Form,
+    owners: ^[dynamic]Destructured_Owner,
 ) {
     lifecycle_binding :=
         binding.is_destructure ||
@@ -1658,10 +1690,7 @@ emit_managed_destructure_cleanup :: proc(
             if binding.pattern[0] != "" &&
                (type_text_has_managed_lifecycle(e, target_ty) ||
                 type_text_is_owned_result(target_ty)) {
-                emit_line(e, fmt.tprintf(
-                    "defer %s",
-                    managed_destroy_value_text(e, target_ty, binding.pattern[0]),
-                ))
+                emit_destructured_value_cleanup(e, target_ty, binding.pattern[0], owners)
             }
             if binding.pattern[1] != "" {
                 emit_line(e, fmt.tprintf(
@@ -1801,10 +1830,7 @@ emit_managed_destructure_cleanup :: proc(
         // or adopted cleanup. The managed-type path remains the fallback for
         // Data results which still need ABI-level scoped cleanup. Letting both
         // paths install cleanup releases the same owned Data value twice.
-        emit_line(e, fmt.tprintf(
-            "defer %s",
-            managed_destroy_value_text(e, result_types[idx], name),
-        ))
+        emit_destructured_value_cleanup(e, result_types[idx], name, owners)
     }
 }
 

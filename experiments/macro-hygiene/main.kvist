@@ -1,6 +1,7 @@
 (package tests)
 (import t "kvist:test")
 (import lib "support")
+(import facade "facade")
 
 (defn- helper [n: int] -> int (+ 100 n))
 (defmacro- prepare [n] `0)
@@ -18,3 +19,51 @@
 
 (t.deftest intentional-binding
   (t.is (= 42 (lib.with-binding value 40 (+ value 2)))))
+
+(lib.install installed 5)
+(lib.make-adder add-three)
+
+(t.deftest definition-scope
+  (t.is (= 11 (lib.invoke 1)))
+  (t.is (= 23 (lib.plus-count a b c)))
+  (t.is (= 24 (lib.scoped 1)))
+  (t.is (= 17 (installed 2)))
+  (t.is (= 4 (add-three 1))))
+
+(t.deftest forwarded-calls
+  (t.is (= 111 (facade.via-alias (helper 1))))
+  (t.is (= 1012 (facade.via-refer 1))))
+
+(t.deftest interpolation-and-iteration
+  (t.is (= 0 (lib.default-of int)))
+  (t.is (= 12 (lib.sum-pair 1))))
+
+(lib.add-five add-five helper: int)
+(lib.with-params invoke-with-params helper)
+(defstruct Job [invoke: int])
+
+(defn local-call [] -> int (facade.local-invoke invoke))
+(defn use-callback [] -> int
+  (let [apply (lib.callback [helper: int])] (apply 4)))
+(defn unpack [] -> Data (lib.destructure helper '[12]))
+(defn read-field [] -> int (facade.field-through-alias lib (Job 7)))
+
+(t.deftest interpolated-bindings
+  (t.is (= 12 (lib.bind-helper helper 1)))
+  (t.is (= 12 (lib.pair-total helper 5)))
+  (t.is (= 6 (lib.with-vector [helper 3])))
+  (t.is (= 15 (lib.with-tail n 7)))
+  (t.is (= 10 (add-five 5)))
+  (t.is (= 3 (lib.sum-named helper)))
+  (t.is (= 9 (use-callback)))
+  (t.is (= 13 (invoke-with-params 3)))
+  (t.is (= '12 (unpack))))
+
+(t.deftest interpolated-namespace-shadowing
+  (t.is (= 4 (local-call)))
+  (t.is (= 7 (read-field)))
+  (t.is (= 1013 (facade.forward-with-helper 2))))
+
+(defn read-amount [] -> int (facade.unexported-field lib (Row 17)))
+(t.deftest local-field-without-a-matching-export
+  (t.is (= 17 (read-amount))))

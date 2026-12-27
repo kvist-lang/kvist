@@ -271,6 +271,19 @@ A REPL session retains the request and regenerates the function against
 the latest type declaration. This applies to requests in the context
 file and at the prompt.
 
+Inside a generator, pass the offending syntax as a second argument to
+`error` to add a note at its declaration.
+
+```clojure
+(error (str "to-data cannot encode field " (name (first field))) field)
+```
+
+Use a row from `struct-fields`, its name, one of its type forms or a
+symbol from `enum-variants`. This works through helpers such as `map`.
+A newly constructed symbol or a quoted lookalike has no declaration
+location and is rejected. The primary error still points to `derive`.
+Ordinary macros continue to use `(error message)`.
+
 Try the [verification script](../experiments/derivation/verify.py) or
 inspect a request in the example application.
 
@@ -280,9 +293,39 @@ export KVIST_ROOT="$PWD/src/kvist"
 /tmp/kvist-derive macroexpand experiments/derivation/app/main.kvist '(derive codec.to-data m.User convert)'
 ```
 
-An [additional experiment](../experiments/buildtime/README.md#sharing-a-field-name-function)
-lets the generator evaluate a small typed string function also used
-by runtime code. The standard build enables neither experiment.
+### Calling an ordinary function during derivation
+
+With `KVIST_EXPERIMENTAL_BUILD_CALL=true` as well, a generator can
+call a typed Kvist function that also runs at runtime.
+
+```clojure
+(defn public-field? [field: string] -> bool
+  (let [key (wire-key field)]
+    (or (= key "id") (= key "name"))))
+
+(defmacro- public-entry [field]
+  (let [key (name (first field))]
+    (if (build-call public-field? key)
+      (forms (keyword (build-call wire-key key)) (symbol (str "row." key)))
+      (forms))))
+```
+
+The function takes one to four arguments and returns one value.
+Each can be `int`, `bool` or `string`. Static calls can cross packages.
+The [integer example](../experiments/buildtime/README.md#computing-integers-inside-a-generator)
+uses `(build-call batches (count (struct-fields T)) width)` to generate a
+constant from the number of fields. The compiler checks both branches
+against the [resource and effect limits](../experiments/buildtime/README.md#which-helpers-can-run).
+Only selected branches execute. A zero divisor or integer overflow on
+the executed path reports both the request and the arithmetic operation.
+[Ordinary string helpers](../experiments/buildtime/README.md#working-with-strings)
+use byte offsets. If an intermediate integer requires 64 bits, the generated
+[width check](../experiments/buildtime/README.md#target-integer-width) runs
+when Odin compiles the code for the selected target.
+
+The [record codec](../experiments/derivation/records/README.md) uses
+the same mapping in an encoder and a strict decoder. Both flags are
+off by default.
 
 ## Compile-Time Files
 
@@ -355,6 +398,20 @@ Use the CLI to inspect macro output before Odin lowering:
 ```sh
 kvist macroexpand file.kvist '(some-macro arg)'
 ```
+
+The command reads the root package, including sibling declarations and
+relative imports. The REPL's `macroexpand` operation also sees retained
+definitions. For example, the [migration fixture](../experiments/macro-hygiene/migration/main.kvist)
+uses a macro from a sibling file and a public macro from a library.
+
+```sh
+kvist macroexpand experiments/macro-hygiene/migration/main.kvist '(literal)'
+kvist macroexpand experiments/macro-hygiene/migration/main.kvist '(lib.local 1)'
+```
+
+The first prints `"abc#"`. The second prints `(lib__helper 1)`. This
+internal name shows which helper the template selected. A direct request
+for the private `lib.helper` still reports an error at the caller's form.
 
 Use `kvist expand` to inspect the generated Odin after macro expansion and
 ordinary lowering:

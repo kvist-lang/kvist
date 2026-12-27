@@ -1797,6 +1797,7 @@ parse_decl :: proc(top_form: CST_Top_Form) -> (decl: AST_Decl, err: Compile_Erro
         if !ok_proc {
             return decl, err_proc, false
         }
+        proc_decl.build_needs_wide_int = top_form.build_needs_wide_int
         return AST_Decl{
             kind = .Proc,
             span = form.span,

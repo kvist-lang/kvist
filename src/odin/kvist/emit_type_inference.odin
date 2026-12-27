@@ -89,6 +89,10 @@ map_type_parts :: proc(text: string) -> (key, value: string, ok: bool) {
 }
 
 number_literal_type :: proc(text: string) -> string {
+    // e and E are digits in hexadecimal literals.
+    digits := text
+    if len(text) > 0 && (text[0] == '-' || text[0] == '+') { digits = text[1:] }
+    if strings.has_prefix(digits, "0x") { return "int" }
     for ch in text {
         if ch == '.' || ch == 'e' || ch == 'E' {
             return "f64"
@@ -453,8 +457,15 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
     if _, shadowed := lookup_local_type(e, name); shadowed { return nil, false }
     when CORE_COLLECTIONS {
         if derived := group.derived_overload; derived != nil {
-            if derived.index >= len(args) { return nil, false }
-            if ty, known := obvious_form_type(e, args[derived.index]); known {
+            when EXPERIMENTAL_EXTENSIONS {
+                if len(derived.receivers) > 1 {
+                    selected, _ := multi_receiver_member(e, group, args)
+                    return selected, selected != nil
+                }
+            }
+            idx := derived.receivers[0].index
+            if idx >= len(args) { return nil, false }
+            if ty, known := obvious_form_type(e, args[idx]); known {
                 if concrete := derived_overload_member(e, group, ty); concrete != nil { return concrete, true }
             }
             return find_proc_decl(e, derived.generic)
@@ -717,6 +728,20 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                 return names, types, false
             }
             if actual_ty, ok_actual_ty := obvious_form_type(e, actuals[idx]); ok_actual_ty {
+                when EXPERIMENTAL_EXTENSIONS {
+                    // Odin normally binds the length. A procedure with a
+                    // protocol input needs its concrete body in Kvist first.
+                    if len(proc_decl.protocol_items) > 0 && type_text_is_fixed_array(actual_ty) {
+                        if _, fixed := derived_array_element(param.ty); fixed {
+                            length := param.ty[1:strings.index_byte(param.ty, ']')]
+                            close := strings.index_byte(actual_ty, ']')
+                            if close <= 1 || !bind_generic_candidate(&names, &types, candidates[:], length, actual_ty[1:close]) {
+                                delete(remaining)
+                                return names, types, false
+                            }
+                        }
+                    }
+                }
                 when CORE_COLLECTIONS {
                     for &item in proc_decl.protocol_items {
                         if item.index != idx { continue }
@@ -916,10 +941,16 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
                 return ty, true
             }
         }
-        if name_in_list(e.repl_var_names, name) {
-            if idx, found := e.decl_indices[name]; found &&
-               e.decls[idx].kind == .Var && e.decls[idx].var_decl.has_ty {
-                return e.decls[idx].var_decl.ty, true
+        if idx, found := e.decl_indices[name]; found &&
+           e.decls[idx].kind == .Var && e.decls[idx].var_decl.has_ty {
+            ty := e.decls[idx].var_decl.ty
+            if name_in_list(e.repl_var_names, name) { return ty, true }
+            // A case on a typed package variable takes a snapshot in a let.
+            // Local bindings have already had first choice above.
+            when EXHAUSTIVE_CASE {
+                if _, enum_known := case_enum_decl(e, ty); enum_known {
+                    return ty, true
+                }
             }
         }
         return "", false
@@ -946,6 +977,17 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
         }
         if _, ok := find_union_decl(e, head_name); ok {
             return head_name, true
+        }
+        when EXHAUSTIVE_CASE {
+            // An explicit enum conversion has the type named at the call,
+            // unless a local function shadows the type.
+            if len(form.items) == 2 && !form.items[0].local_call {
+                if _, found := case_enum_decl(e, head_name); found {
+                    if _, local := lookup_local_type(e, head_name); !local {
+                        return head_name, true
+                    }
+                }
+            }
         }
         delete(head_name)
     }

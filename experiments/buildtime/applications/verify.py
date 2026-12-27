@@ -1,0 +1,109 @@
+"""Exercise existing policy functions in isolated, pinned source snapshots."""
+
+import argparse
+import importlib.util
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+FLAGS = ("-define:KVIST_EXPERIMENTAL_DERIVATION=true", "-define:KVIST_EXPERIMENTAL_BUILD_CALL=true")
+
+
+def load_snapshot(name):
+    path = ROOT / "experiments/static-extensions" / name / "verify.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.snapshot
+
+
+def check(args, work):
+    home = work / "home"
+    home.mkdir()
+    env = dict(PATH=os.environ["PATH"], HOME=str(home), TMPDIR=str(work) + os.sep,
+               KVIST_ROOT=str(ROOT / "src/kvist"), KVIST_CACHE_DIR=str(work / "cache"))
+    compiler = args.compiler or work / "kvist"
+    if not args.compiler:
+        subprocess.run(["odin", "build", ROOT / "src/cli/kvist", *FLAGS, "-out:" + str(compiler)],
+                       cwd=ROOT, env=env, check=True, timeout=180)
+
+    def run(folder, command, path, *flags, fresh=False):
+        p = subprocess.run([compiler, command, path, *flags], cwd=folder, timeout=180,
+                           env=dict(env, KVIST_NO_COMPILE_CACHE="1") if fresh else env,
+                           capture_output=True, text=True)
+        if p.returncode:
+            raise RuntimeError((p.stdout + p.stderr)[-1800:])
+        return p
+
+    def tracked(folder, path, status="miss"):
+        p = run(folder, "test", path, "--track-memory", "--ownership-audit", "--explain-cache")
+        log = p.stdout + p.stderr
+        if f"cache: {status}:" not in log:
+            raise RuntimeError(log[:250])
+        if "Finished 2 tests" not in log or "Memory tracking is enabled" not in log:
+            raise RuntimeError(log[-1200:])
+        if any("warning[KVO" in line and path in line for line in log.splitlines()):
+            raise RuntimeError("New ownership warning in " + path)
+        print(f"{path} passed both tracked tests ({log.count('warning[KVO')} upstream warnings).")
+
+    if args.app != "ro":
+        folder = load_snapshot("applications")(args.repos, work, "kimen")
+        path = "src/derived_test.kvist"
+        shutil.copyfile(HERE / "kimen.kvist", folder / path)
+        tracked(folder, path)
+        for value, result in [('topic/Ås', 'true'), ('  ', 'false'), ('a\\nb', 'false')]:
+            request = f'(derive setting SyncState valid? "{value}")'
+            expansion = run(folder, "macroexpand", path, request).stdout.strip()
+            if expansion != f"(defn valid? [] -> bool {result})":
+                raise RuntimeError(expansion)
+
+    if args.app != "kimen":
+        folder = work / "ro"
+        folder.mkdir()
+        load_snapshot("ro")(args.repos / "ro/ro-agent-ops", args.repos / "temporal-sdk-odin", folder)
+        path = "tests/policy.kvist"
+        shutil.copyfile(HERE / "ro.kvist", folder / path)
+        helper = folder / "src/company.kvist"
+        original = helper.read_text()
+        stamp = helper.stat()
+
+        def verify_tag(tag, status):
+            tracked(folder, path, status)
+            request = '(derive specialize c.Record selected? "  ÅPEN  " "in-progress" "add_tags")'
+            expected = ('(defn selected? [tag: string phase: string key: string] -> bool '
+                        f'(and (= tag "{tag}") (= phase "active") (= key "tags")))')
+            expansion = run(folder, "macroexpand", path, request).stdout.strip()
+            if expansion != expected:
+                raise RuntimeError(expansion)
+            warm = run(folder, "compile", path)
+            if warm.stdout != run(folder, "compile", path, fresh=True).stdout:
+                raise RuntimeError("Generated Odin differs from a fresh compilation")
+            return warm.stdout
+
+        def edit(text):
+            helper.write_text(text)
+            os.utime(helper, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+        initial = verify_tag("åpen", "miss")
+        edit(original.replace("(strings.to_lower (strings.trim_space value))",
+                              "(strings.to_upper (strings.trim_space value))", 1))
+        if initial == verify_tag("ÅPEN", "miss"):
+            raise RuntimeError("The edited procedure did not invalidate the derived code")
+        edit(original)
+        if initial != verify_tag("åpen", "hit"):
+            raise RuntimeError("Restoring the source changed the generated code")
+        print("Changing case conversion with the same file size and mtime refreshed the generated predicate.")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repos", type=Path, required=True)
+    parser.add_argument("--app", choices=["ro", "kimen"])
+    parser.add_argument("--compiler", type=lambda p: Path(p).resolve())
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="kvist-policies-") as temp:
+        check(args, Path(temp).resolve())

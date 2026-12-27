@@ -19,8 +19,9 @@ def check_repl(work, library, run):
     session = work / "interactive/session.kvist"
     session.parent.mkdir()
     session.write_text(library.replace("(package fields)", '(package main)\n(import edn "kvist:edn")') +
-                       "\n(defstruct Row [user-id: int])\n(derive encoder Row encode)\n", encoding="utf-8")
-    show = "(edn.prn (encode (Row 7)))"
+                       "\n(defstruct Row [user-id: int])\n(derive encoder Row encode)\n"
+                       "(derive public-encoder Row public-view)\n", encoding="utf-8")
+    show = "(do (edn.prn (encode (Row 7))) (edn.prn (public-view (Row 7))))"
     requests = {"before": show, "rename": '(defn wire-key [field: string] -> string "pk")', "after": show}
     stdin = "".join(json.dumps(dict(id=key, op="eval", source=form)) + "\n" for key, form in requests.items())
     result = run("repl", session, "--protocol", "jsonl", stdin=stdin)
@@ -33,7 +34,7 @@ def check_repl(work, library, run):
             raise RuntimeError(f"REPL request {key} failed: {errors}")
         if key != "rename":
             text = "".join(event["text"] for event in responses if event["kind"] == "stream-output")
-            expected = "{:id 7}" if key == "before" else "{:pk 7}"
+            expected = "{:id 7}\n{:id 7}" if key == "before" else "{:pk 7}\n{}"
             if text.strip() != expected:
                 raise RuntimeError(f"REPL request {key} returned {text!r}, expected {expected!r}")
 
@@ -72,7 +73,7 @@ def verify(work, cli):
         return p
 
     tests = run("test", work / "tests/main.kvist", "--track-memory", "--ownership-audit")
-    for marker in ("Finished 2 tests", "Memory tracking is enabled"):
+    for marker in ("Finished 3 tests", "Memory tracking is enabled"):
         if marker not in tests.stdout + tests.stderr:
             raise RuntimeError(f"Missing test result: {marker}")
     original = helper.read_text(encoding="utf-8")
@@ -90,6 +91,9 @@ def verify(work, cli):
         form = run("macroexpand", src, "(derive fields.encoder User generated)").stdout.strip()
         if form != "(defn generated [row: User] -> Data {:" + key + " row.user-id :name row.name :is-active row.active?})":
             raise RuntimeError(form)
+        projection = run("macroexpand", src, "(derive fields.public-encoder User public-view)").stdout.strip()
+        if projection != "(defn public-view [row: User] -> Data {:" + key + " row.user-id :name row.name})":
+            raise RuntimeError(projection)
         compiled = run("compile", src, "--map", work / "warm.map")
         fresh = run("compile", src, "--map", work / "fresh.map", fresh=True)
         if compiled.stdout != fresh.stdout or (work / "warm.map").read_bytes() != (work / "fresh.map").read_bytes():
@@ -103,9 +107,15 @@ def verify(work, cli):
     if baseline == edited:
         raise RuntimeError("the helper edit did not change generated code")
     compare("pk", "hit")
+    # Only rename one output key. The predicate still compares against
+    # "id", so it must exclude that field after this indirect change.
+    replace(original.replace('"id"', '"pk"', 1))
+    projected = run("macroexpand", src, "(derive fields.public-encoder User public-view)").stdout.strip()
+    if projected != "(defn public-view [row: User] -> Data {:name row.name})":
+        raise RuntimeError(projected)
     # Reject the unsupported call even in the branch no field name selects.
-    replace(original.replace('"id"', '(if (= field "never") (strings.clone field) "id")'))
-    run("frontend-check", src, failure="build-call requires a pure string")
+    replace(original.replace('"id"', '(if (= field "never") (strings.clone field) "id")', 1))
+    run("frontend-check", src, failure="build-call requires a pure scalar")
 
     # A balanced tree hits the node budget without reaching the depth
     # limit. A chain reaches the depth limit well below 512 nodes.
@@ -120,16 +130,17 @@ def verify(work, cli):
 
     start = original.index("(defn wire-key ")
     end = original.index("(defmacro- entry ")
-    for params, body, accepted in [
-        ("field: int", '"x"', False),
-        ("field: string, n: int", "field", False),
-        ("field: string", tree(6), True),
-        ("field: string", tree(7), False),
-        ("field: string", chain(63), True),
-        ("field: string", chain(64), False),
+    unsupported = "build-call requires a pure scalar"
+    for params, body, failure in [
+        ("field: int", '"x"', "argument 1 must be int"),
+        ("field: string, n: int", "field", "expects 2 arguments"),
+        ("field: string", tree(6), None),
+        ("field: string", tree(7), unsupported),
+        ("field: string", chain(63), None),
+        ("field: string", chain(64), unsupported),
     ]:
         replace(original[:start] + f"(defn wire-key [{params}] -> string {body})\n" + original[end:])
-        run("frontend-check", src, failure=None if accepted else "build-call requires a pure string")
+        run("frontend-check", src, failure=failure)
     replace(original)
     if compare("id", "hit") != baseline:
         raise RuntimeError("the restored source did not reproduce the original build")

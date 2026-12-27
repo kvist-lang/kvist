@@ -118,9 +118,53 @@ uses the item types from two collections to select an overloaded callback.
 
 Both inputs must be nonempty. Swapping an invoice batch and an integer
 array selects a different concrete procedure. The [tests](constraints/main.kvist)
-also combine three receivers and exercise a captured callback. If the
-procedure itself is a member of an overload group, the group still needs
-one protocol receiver to rank candidates.
+also combine three receivers and exercise a captured callback.
+
+### Choosing an overload across several inputs
+
+The [pricing example](constraints/quotes/quotes.kvist) accepts two nonempty
+indexed collections of invoices and prices. The generic procedure uses
+`nth` twice. Three alternatives can read a known representation directly.
+
+```clojure
+(def cost (overload indexed fixed batch batch-fixed))
+```
+
+| Member | Invoices | Prices |
+|---|---|---|
+| `indexed` | Indexed | Indexed |
+| `fixed` | Indexed | `[$N]int` |
+| `batch` | `billing.Batch` | Indexed |
+| `batch-fixed` | `billing.Batch` | `[$N]int` |
+
+Kvist first discards members that do not match every receiver. At
+each position an exact type ranks above a fixed array of variable
+length, which ranks above a protocol. The selected member must achieve
+the best rank in **every** position. Declaration order, argument order
+and the number of exact arguments never break ties.
+
+For a batch and a fixed price table, `batch` and `fixed` each improve
+one position. Removing `batch-fixed` makes that call ambiguous.
+Supplying an invoice slice and a fixed table still selects `fixed`.
+The [verifier](verify_constraints.py) checks both member orders after
+a warm edit, restores the missing procedure and inspects the direct
+calls in generated Odin. A generic wrapper postpones the choice until
+the receiver types are known.
+
+This experiment requires `KVIST_EXPERIMENTAL_EXTENSIONS=true`. One
+member must declare every protocol position. At each such position
+an alternative can keep the same protocol or specialize to a concrete
+type or fixed array family. A concrete position does not require
+adopting the protocol. Receiver patterns must be independent. Reusing
+another receiver's type or a common length variable as an equality
+constraint is unsupported. Every member must have equal arity, and
+callers supply all arguments positionally. Callbacks and result types
+do not participate in ranking. Ordinary overloads retain Odin's rules.
+
+```sh
+odin build src/cli/kvist -define:KVIST_EXPERIMENTAL_EXTENSIONS=true -out:/tmp/kvist-protocols
+KVIST_ROOT="$PWD/src/kvist" /tmp/kvist-protocols test experiments/static-extensions/constraints/main.kvist --track-memory --ownership-audit
+```
 
 ### Overlapping protocols
 

@@ -1,0 +1,25 @@
+(package tests)
+(import t "kvist:test")
+(import c "../src/company.kvist")
+(defmacro specialize [T f tag status field]
+  (let [canonical (build-call c.normalized-tag tag)
+        phase (build-call c.manual-phase status)
+        key (build-call c.delta-field field)]
+    `(defn ~f [tag: string, phase: string, key: string] -> bool
+       (and (= tag ~canonical) (= phase ~phase) (= key ~key)))))
+(derive specialize c.Record selected? "  ÅPEN  " "in-progress" "add_tags")
+(t.deftest specialization
+  (let [tag (c.normalized-tag "  ÅPEN  ")]
+    (defer (delete tag))
+    (t.is (selected? tag (c.manual-phase "in-progress") (c.delta-field "add_tags")))
+    (t.is (not (selected? tag "ready" "tags")))))
+
+(derive specialize c.Record closing? "ÅPEN" "done" "remove_tags")
+(derive specialize c.Record unknown? "   " "unknown" "unlisted")
+
+(t.deftest other-branches
+  (let [tag (c.normalized-tag "ÅPEN")]
+    (defer (delete tag))
+    (t.is (closing? tag (c.manual-phase "done") (c.delta-field "remove_tags")))
+    (t.is (unknown? "" (c.manual-phase "unknown") (c.delta-field "unlisted")))
+    (t.is (not (closing? tag "closed" "project_ids")))))

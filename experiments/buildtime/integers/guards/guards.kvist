@@ -1,0 +1,14 @@
+(package guards)
+
+;; Each division and remainder is safe only after the preceding guards.
+(defn mix [x: int, y: int] -> int
+  (let [ok (and (!= y 0) (or (= x 0) (>= (/ x y) -1)))
+        next (if ok (% x y) (if (= x 0) 77 (% y x)))
+        d (- x y)]
+    (if (or (= d 0) (and (> d 2) (> (/ 17 d) 0)))
+      (+ next (* x y))
+      (- next (/ (+ y 19) d)))))
+
+(defmacro computed [T f x y]
+  (let [v (build-call mix x y)]
+    `(defn ~f [] -> int ~v)))

@@ -290,15 +290,6 @@ macro_value_delete_backing :: proc(value: ^Macro_Value) {
     value^ = Macro_Value{}
 }
 
-macro_value_borrow :: proc(value: Macro_Value) -> Macro_Value {
-    borrowed := value
-    borrowed.owns_string = false
-    borrowed.owns_form = false
-    borrowed.owns_forms = false
-    borrowed.owns_form_contents = false
-    return borrowed
-}
-
 macro_binding_slice_delete_backing :: proc(bindings: ^[]Macro_Binding) {
     for i in 0 ..< len(bindings^) {
         macro_value_delete_backing(&bindings^[i].value)

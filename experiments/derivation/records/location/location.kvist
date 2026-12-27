@@ -1,0 +1,9 @@
+(package location)
+(import data "kvist:data")
+(import codec "../codec")
+
+(defstruct Place [city: string, country: string])
+(derive codec.child-encoder Place write)
+
+(defn summary [place: Place] -> Data
+  (data.from-string place.city))

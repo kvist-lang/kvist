@@ -159,12 +159,14 @@ emit_selected_decls_with_source_map :: proc(
         }
     }
     data_helpers: Data_Helper_Range
+    if suppress_shared_helpers || features.data_decode {
+        emit_data_decode_aliases(&e, emitted_decls)
+    }
     if suppress_shared_helpers && parallel_helpers_needed(features) {
         emit_raw_newline(&e)
         emitted := false
         emit_parallel_helpers(&e, features, &emitted)
     } else if !suppress_shared_helpers {
-        emit_data_decode_aliases(&e, features)
         emit_core_helpers(&e, features, &data_helpers)
     }
     output := select_shared_data_helpers(strings.to_string(e.builder), data_helpers, data_helper_sources,
@@ -1230,11 +1232,7 @@ kvist_repl_stabilize_result :: proc "c" (occupied: [^]rawptr, occupied_count: in
         repl_proc_signature_text := ""
         repl_proc_decl: ^Proc_Decl
         if proc_decl, found := find_proc_decl(&e, repl_proc_name); found {
-            // Mapping templates have no runtime address. Each evaluation
-            // emits the concrete versions its calls need.
-            when CORE_COLLECTIONS {
-                if len(proc_decl.mapping_requirements) > 0 { continue }
-            }
+            if !repl_proc_has_runtime_address(proc_decl) { continue }
             repl_proc_decl = proc_decl
             repl_proc_signature_text = repl_proc_signature(proc_decl, &e)
         }
@@ -1273,7 +1271,7 @@ kvist_repl_stabilize_result :: proc "c" (occupied: [^]rawptr, occupied_count: in
         emit_line(&e, "// KVIST_REPL_CONTEXT_PROCS_BEGIN")
         for &decl in e.decls {
             if decl.kind != .Proc ||
-               (CORE_COLLECTIONS && len(decl.proc_decl.mapping_requirements) > 0) ||
+               !repl_proc_has_runtime_address(&decl.proc_decl) ||
                name_in_list(repl_prior_proc_names, decl.proc_decl.name) ||
                name_in_list(repl_proc_names, decl.proc_decl.name) {
                 continue
@@ -1535,7 +1533,7 @@ kvist_repl_stabilize_result :: proc "c" (occupied: [^]rawptr, occupied_count: in
     if !ok_specializations {
         return result, err_specializations, false
     }
-    emit_data_decode_aliases(&e, features)
+    if features.data_decode { emit_data_decode_aliases(&e, e.decls) }
     emit_core_helpers(&e, features)
     output := strings.clone(strings.to_string(e.builder))
     late_imports: [dynamic]string
@@ -1665,13 +1663,21 @@ repl_scalar_invoke_adapter_name :: proc(name: string) -> string {
     return fmt.tprintf("%s__kvist_repl_scalar_invoke", name)
 }
 
+// Context imports can contain templates even after filtering the session
+// names. Only a specialization has an address that the worker can retain.
+repl_proc_has_runtime_address :: proc(decl: ^Proc_Decl) -> bool {
+    return repl_proc_is_concrete(decl) &&
+           !(CORE_COLLECTIONS && len(decl.mapping_requirements) > 0)
+}
+
 repl_proc_supports_scalar_invoke :: proc(
     proc_decl: ^Proc_Decl,
     e: ^Emitter = nil,
 ) -> bool {
     if proc_decl == nil || len(proc_decl.params) > 4 ||
        proc_decl.returns.kind != .Single ||
-       !repl_scalar_invoke_type_supported(proc_decl.returns.single_ty) {
+       !repl_scalar_invoke_type_supported(proc_decl.returns.single_ty) ||
+       !repl_proc_has_runtime_address(proc_decl) {
         return false
     }
     ownership_contract := procedure_ownership_contract(proc_decl, e)
@@ -1817,6 +1823,13 @@ emit_repl_scalar_invoke_adapter :: proc(
         e.indent -= 1
         emit_line(e, "}")
     }
+    // Resolve a target hidden by an adapter parameter at package scope.
+    target := proc_decl.name
+    switch target {
+    case "args", "arg_count", "result", "value":
+        target = fmt.tprintf("%s__target", adapter)
+        emit_line(e, fmt.tprintf("%s :: %s", target, proc_decl.name))
+    }
     emit_line(
         e,
         fmt.tprintf(
@@ -1894,7 +1907,7 @@ emit_repl_scalar_invoke_adapter :: proc(
         e,
         fmt.tprintf(
             "value := %s(%s)",
-            proc_decl.name,
+            target,
             strings.to_string(arguments),
         ),
     )

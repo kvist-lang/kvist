@@ -311,6 +311,31 @@ deferred_view_array_still_protects_its_slots :: proc(t: ^testing.T) {
 }
 
 @(test)
+borrowed_reduction_follows_explicit_mapcat_iterator :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    prefix :: `(package main)
+(import strings "core:strings")
+(defstruct Log [events: []byte, metadata: []byte])
+(defstruct Scan [text: string])
+(defn read [it: ^Scan] -> [item: string, ok: bool] (return it.text true))
+(defiter entries [log: Log] -> Scan :yield string :next read (Scan (string log.events)))
+(defiter notes [log: Log] -> Scan :yield string :next read (Scan (string log.metadata)))
+(defn columns [s: string] -> []string (let [parts (strings.split_n s " " 2)] parts))
+(defn separator-only [s: string] -> []string (strings.split "fixed" s))
+(defn pick [old: string, s: string] -> string s)
+(defn demo [input: Log] -> string (let [log input`
+    for c in ([]struct{body, owner: string}{
+        {`] (defer (delete log.events)) (transduce (mapcat columns) (fn [old: string, s: string] -> string (reduced s)) "" (entries log))))`, "log.events"},
+        {`] (defer (delete log.events)) (transduce (mapcat columns) pick "" (notes log))))`, ""},
+        {`] (defer (delete log.metadata)) (transduce (mapcat columns) pick "" (notes log))))`, "log.metadata"},
+        {`] (defer (delete log.events)) (transduce (mapcat separator-only) pick "" (entries log))))`, ""},
+        {` rows (into [dynamic]string (mapcat columns) (entries log)) :defer] (defer (delete log.events)) rows[0]))`, "log.events"},
+    }) {
+        check_reduction_borrow(t, prefix, c.body, c.owner)
+    }
+}
+
+@(test)
 borrowed_reduction_tracks_mapcat_elements :: proc(t: ^testing.T) {
     when !kvist.EXPERIMENTAL_EXTENSIONS { return }
     prefix :: `(package main)
@@ -328,9 +353,16 @@ borrowed_reduction_tracks_mapcat_elements :: proc(t: ^testing.T) {
 (defn flatten [xs: [2]string] -> [2]string xs)
 (defn first-line [old: string, s: string] -> string s)
 (deftransform pairs (comp (mapcat pair) (filter (fn [s: string] -> bool (> (count s) 1)))))
+(defn words [s: string] -> []string (strings.split s " "))
+(defn columns [s: string] -> []string (let [parts (words s)] parts))
+(defn separator-only [s: string] -> []string (strings.split "fixed" s))
 (defn demo [input: Log] -> string
   (let [log input`
     for c in ([]struct{body, owner: string}{
+        {`] (defer (delete log.events)) (transduce (mapcat columns) first-line "" log)))`, "log.events"},
+        {`] (defer (delete log.events)) (transduce (mapcat separator-only) first-line "" log)))`, ""},
+        {`] (defer (delete log.events)) (transduce (mapcat (fn [s: string] -> []string (strings.split_n s " " 2))) first-line "" log)))`, "log.events"},
+        {` rows (into [dynamic]string (mapcat columns) log) :defer] (defer (delete log.events)) (nth rows 0)))`, "log.events"},
         {`] (defer (delete log.events)) (transduce pairs first-line "" log)))`, "log.events"},
         {`] (defer (delete log.metadata)) (transduce pairs first-line "" log)))`, ""},
         {`] (defer (delete log.events)) (transduce (comp (mapcat nested) (mapcat flatten)) first-line "" log)))`, "log.events"},

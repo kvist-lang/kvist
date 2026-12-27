@@ -42,6 +42,8 @@ require_mapping :: proc(caller: ^Proc_Decl, generics: []string, operation, ty: s
 }
 
 forwarded_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, req: Mapping_Requirement, span: Span) -> (Mapping_Callback, Compile_Error) {
+    // The concrete body resolves the entire tuple at the original call.
+    if req.operation == DERIVED_REQUIREMENT { return {}, {} }
     ty, known := extension_actual_type(e, callee, args, req.receiver)
     op := extension_display_name(req.operation)
     if !known || strings.contains(ty, "$") {
@@ -171,7 +173,9 @@ mapping_receiver_temporary :: proc(e: ^Emitter, form: CST_Form, index: int) -> b
     // A concrete specialization still consumes the collection in the
     // same argument slot, even though it has no mapping requirements.
     if group, ok := find_overload_decl(e, name); ok && group.derived_overload != nil {
-        receiver = group.derived_overload.index == index-1
+        for slot in group.derived_overload.receivers {
+            if slot.index == index-1 { receiver = true; break }
+        }
     }
     for req in callee.mapping_requirements {
         if req.receiver == extension_type_name(callee.params[index-1].ty) {
@@ -383,6 +387,14 @@ mapping_group :: proc(e: ^Emitter, name: string, arity: int) -> bool {
 }
 
 unresolved_operation_call :: proc(e: ^Emitter, name: string, args: []CST_Form, span: Span) -> (Compile_Error, bool) {
+    when EXPERIMENTAL_EXTENSIONS {
+        if group, ok := find_overload_decl(e, name); ok && group.derived_overload != nil &&
+           len(group.derived_overload.receivers) > 1 {
+            if _, local := lookup_local_type(e, name); local { return {}, false }
+            _, err := multi_receiver_member(e, group, args, span)
+            return err, err.message != ""
+        }
+    }
     contract := operation_contract(e, name)
     if contract == nil { return {}, false }
     if len(contract.params) != len(args) || first_keyword_arg_tail_start(args) >= 0 {

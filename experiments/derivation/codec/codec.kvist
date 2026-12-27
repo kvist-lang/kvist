@@ -8,7 +8,7 @@
     (if (and (= (count field) 2)
              (contains? '["int" "i64" "string" "bool" "Data"] (source (nth field 1))))
       (forms (keyword key) (symbol (str "row." key)))
-      (error (str "to-data cannot encode field " key)))))
+      (error (str "to-data cannot encode field " key) field))))
 
 (defmacro to-data [T fn-name]
   (let [entries (map entry (struct-fields T))]

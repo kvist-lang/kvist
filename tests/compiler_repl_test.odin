@@ -430,6 +430,32 @@ compile_repl_incremental_program_models_structured_procedure_control :: proc(
 }
 
 @(test)
+compile_repl_f64_plan_retains_literal_bits_through_execution :: proc(t: ^testing.T) {
+    plan: kvist.Repl_Execution_Plan
+    defer kvist.repl_execution_plan_delete(&plan)
+    result, err, ok := kvist.compile_eval_path_with_map(
+        "examples/language/hello.kvist",
+        "0.1",
+        repl_generation = true,
+        repl_execution_plan = &plan,
+    )
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    if !ok {
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    testing.expect_value(t, plan.encoded, "9|f|r|f:4591870180066957722")
+    worker: kvist_repl.Worker
+    defer kvist_repl.worker_delete(&worker)
+    message, executed := kvist_repl.worker_execute_plan(&worker, plan.encoded)
+    defer delete(message)
+    testing.expect(t, executed)
+    testing.expect_value(t, worker.direct_f64_results[0], f64(0.1))
+}
+
+@(test)
 compile_repl_semantic_plan_uses_expanded_and_typed_forms :: proc(
     t: ^testing.T,
 ) {
@@ -2134,6 +2160,14 @@ compile_repl_generation_accepts_compile_time_definitions :: proc(t: ^testing.T) 
     defer delete(overload_use_result.output)
     defer kvist.source_map_slice_delete(overload_use_result.source_map)
     defer kvist.compile_warning_slice_delete(overload_use_result.warnings)
+    // Keep generic context declarations for specialization. Odin rejects
+    // converting a template to a procedure pointer before a call binds T.
+    for template in ([]string{"debug_str", "same_p", "render_supported"}) {
+        testing.expect(t, !strings.contains(
+            overload_use_result.output, fmt.tprintf("transmute(rawptr)%s)", template),
+        ))
+    }
+    testing.expect(t, strings.contains(overload_use_result.output, "transmute(rawptr)render_int)"))
 }
 
 @(test)
@@ -9809,4 +9843,27 @@ compile_repl_preserves_transitive_macro_prefix :: proc(t: ^testing.T) {
     defer kvist.compile_warning_slice_delete(result.warnings)
     testing.expect(t, !strings.contains(result.output, "add_one("))
     testing.expect(t, strings.contains(result.output, "return (x) + (1)"))
+}
+
+@(test)
+repl_scalar_adapter_resolves_functions_named_like_its_locals :: proc(t: ^testing.T) {
+    result, err, ok := kvist.compile_eval_path_with_map(
+        "examples/collections/higher-order.kvist",
+        `(defn result [] -> int 7)
+(defn args [] -> int 8)
+(defn arg-count [] -> int 9)
+(defn value [] -> int 10)
+(+ (result) (args) (arg-count) (value))`,
+        repl_generation = true,
+    )
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    for name in ([]string{"result", "args", "arg_count", "value"}) {
+        alias := fmt.tprintf("%s__kvist_repl_scalar_invoke__target", name)
+        testing.expect(t, strings.contains(result.output, fmt.tprintf("%s :: %s", alias, name)), name)
+        testing.expect(t, strings.contains(result.output, fmt.tprintf("value := %s()", alias)), name)
+    }
 }

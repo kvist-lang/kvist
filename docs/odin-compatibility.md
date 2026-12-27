@@ -39,6 +39,252 @@ a shared cache and once with caching disabled. It compares all generated
 files and source maps within each configuration, requires a hit on the
 second run and reports the first lookup separately.
 
+## Cross-compilation and experiments
+
+Repeat `--target` to check multiple systems with a single host CLI. Add
+`--cross-only` to skip the native test suites, including mandatory LLVM
+discovery. This mode still builds and runs the host CLI to generate the
+Odin packages. It requires at least one target and rejects `--full` and
+`--nrepl`.
+
+```sh
+python3 scripts/test_odin_matrix.py --cross-only \
+  --target linux_amd64 --target linux_arm64 --target windows_amd64 \
+  --target darwin_amd64 --target darwin_arm64 \
+  --target linux_i386 --target windows_i386 \
+  /path/to/pin/odin /path/to/candidate/odin
+```
+
+For each target the harness builds the CLI and the generated orders
+report as separate single-module objects, checks the compiler test
+package with `odin check` and treats warnings as errors. It inspects
+each ELF, Mach-O or COFF header to catch a wrong output architecture.
+This exercises code generation without a target linker or SDK. Linking,
+execution and platform-specific library discovery need separate checks.
+
+The native matrix runs the [exhaustive enum case suite](../experiments/exhaustive-case/main.kvist)
+and [native pattern reference](../experiments/native-match/README.md)
+with memory tracking and ownership checks. It also tests the v9 REPL
+plan and v3 program codecs independently of the REPL worker. Repeat the command with
+`--experimental` to enable derivation, build-call, static extensions and
+macro hygiene together. The target checks then also build the record
+and enum example and the generated integer functions. For native tests
+use the same option with the normal matrix command.
+
+```sh
+python3 scripts/test_odin_matrix.py --experimental --release --nrepl \
+  /path/to/odin
+```
+
+The four defines apply to the CLI, its tests and the compiler tests.
+The native run checks both derived programs and adds seven tracked
+Kvist suites for collection extensions, protocol overloads, record
+conversion, build-time dependencies, string operations, macro hygiene
+and interpolated bindings.
+
+## Results on 27 December 2026
+
+Kvist `59250def`, macOS 15.5 arm64 host. The August and December release
+archives and September Homebrew installation have the revisions and LLVM
+versions listed below. All five 64-bit targets passed the object and
+type checks in both configurations with each compiler. The release
+archives matched the recorded SHA-256 digests. Separate negative checks
+rejected mismatched object architectures and a truncated COFF header.
+
+The September Homebrew compiler also passed the native experimental
+run with `--release --nrepl`. The optimized CLI ran seven examples,
+the JSONL redefinition and cache checks and the nREPL adapter. Eight
+focused compiler tests, 31 CLI tests, 265 standard and 17 experimental
+memory-tracked Kvist tests passed. The ownership fixtures emitted their
+seven expected KVO008 warnings. The ordinary and mandatory LLVM runs
+each passed all 18 REPL tests. Only the CLI used `-o:speed`.
+
+With September Homebrew, Kvist `fa64da22` passed all five experimental
+target checks again after adding the integer example and separating
+generated package directories. A native experimental run of `9ca28b24`
+passed the eight examples, cache and REPL edits, nREPL, eight focused
+compiler tests, 31 CLI tests, 265 standard and 23 experimental tracked
+Kvist tests and both 18-test REPL runs. These follow-up runs used the
+debug CLI.
+
+### Native generations on macOS
+
+At `c8774500` the September debug and December Homebrew release builds
+passed all five experimental target checks, the eight examples, cache
+checks, nREPL, 8 focused compiler tests, 31 CLI tests, 265 standard and
+42 experimental tracked tests and both 18-test REPL runs. Both used
+LLVM 22.1.8 on macOS 15.5 arm64. The full December compiler suite then
+exposed two issues that these shorter runs missed.
+
+1. Odin rejected `transmute(rawptr)` on unspecialized procedures imported
+   through `kvist:arr`. The REPL already filtered generic declarations
+   in the session. [Context registration](../src/odin/kvist/emit_program.odin)
+   now applies the same eligibility test. Concrete functions still get
+   runtime slots. Generic definitions remain available for specialization.
+2. A minimal Odin host loading distinct copies of a library importing
+   `core:os` exhausted the eight thread-local cleaner slots on load eight.
+   `nm -m` showed a weak external table in the executable and each
+   library. Darwin merged their storage. Passing `-use-single-module`
+   to the [library build](../src/cli/kvist/reload_execution.odin) kept each
+   table local. Both Odins then loaded 13 actual REPL generations with
+   the expected ABI. Darwin's native artifact cache moved to version 2
+   to avoid loading libraries built with the previous flags.
+
+The same issue affected [reload_step_demo](../examples/reload/reload_step_demo/).
+The generated host had invalid Odin field declarations. After fixing them,
+the unmodified December library build stopped at generation eight. Using
+the REPL's Darwin linker settings for reload modules too, both versions
+preserved state through 14 generations. September also needs the existing
+entry point alias. A live rebuild exposed a separate race. Removing the
+previous module before renaming its replacement let the host observe a
+missing file. Publication now replaces the old module in one rename.
+
+The native matrix now exercises 12 distinct native expressions in one
+REPL with a generic context and links both the reload module and host.
+The cross-compilation checks still stop at object files.
+
+### Imported callbacks with December Odin
+
+After the runtime fixes, one of 1,207 compiler tests still failed with
+December Homebrew. Its `core:slice` declares `sort_by` as a group with
+a runtime member and a conditional constant member. It also makes
+`stable_sort_by` an alias of that group. September uses two procedures.
+Kvist had stopped diagnosing a `proc(string, string) -> bool` argument
+passed with an integer slice.
+
+The [import reader](../src/odin/kvist/emit_calls.odin) follows simple
+package-local aliases and compares the parameter types of every member
+before applying context to a call. The conditional member participates
+regardless of the host optimization mode. An unresolved member, alias
+cycle or disagreement leaves the call to Odin. The focused matrix now
+includes both the [real callback errors and a two-file fixture](../tests/compiler_imports_test.odin)
+covering both member orders with and without the directory cache.
+
+### Verification after the fixes
+
+With source revision `20f66c6b`, both the default build on December
+Homebrew and the five-flag build on September Homebrew passed all 1,208
+compiler tests and 31 CLI tests with warnings treated as errors.
+Feature-specific tests can return early in default builds. The optimized
+December CLI with all five flags also passed the expanded native matrix.
+This included 10 focused compiler tests, 31 CLI tests, 265 standard and
+42 experimental tracked tests, the 12-generation REPL check, reload
+linking, the nREPL adapter and both 18-test REPL runs.
+
+The five-target run at `b705655c` used December Homebrew and all
+flags before the callback reader change.
+
+At `0bf0dee4`, the default December Homebrew build and the September
+Homebrew build with all experiments enabled each passed 1,221 compiler
+tests and 31 CLI tests with warnings treated as errors. The August pin
+passed 187 focused compiler tests with experiments enabled, plus three
+v9 plan and three v3 program tests. The September default compiler passed
+750 generated ownership checks across 15 properties.
+
+```sh
+./scripts/test_pbt_compiler.sh --tag ownership --num-tests 50 --text
+```
+
+The September default matrix at `1f07f44c` passed 13 focused compiler
+tests. The December experimental run passed all seven object and type
+checks at that revision. Its native tests exposed the Unicode assumption
+below. Repeating the native run at `fdc473f1` passed all 14 focused
+compiler tests. Both native runs passed 31 CLI tests, 277 tracked Kvist
+tests, both three-test codec suites, nREPL and both 18-test REPL runs
+including mandatory LLVM. The experimental run added 39 tracked tests.
+Each native run reported the seven expected ownership warnings. The
+fifth string example was added and tested separately after these runs.
+
+Native Windows execution and the official archive's LLVM compatibility
+remain open.
+
+### Unicode case conversion
+
+A test initially assumed that converting `ß` to uppercase always grew the
+UTF-8 encoding from two bytes to three. The December experimental matrix
+caught the change. On the same macOS arm64 host, the August and September
+compilers converted `ßɑı` to `ẞɑI`. December Homebrew produced `ßⱭI`.
+The [budget test](../tests/compiler_build_strings_test.odin) now uses the
+actual byte lengths returned by that distribution, checks both the exact
+limit and one byte less, and confirms that failure consumes no budget.
+All four string compiler tests passed on the three distributions.
+
+The five [tracked string tests](../experiments/buildtime/strings/main.kvist)
+also passed on each distribution when the Kvist compiler and runtime
+program used matching Odin versions. Mixing toolchains can yield different
+constants and runtime strings. Rebuild Kvist when updating Odin and check
+derived identifiers or persistent keys before migrating them.
+
+### Linux execution
+
+A separate smoke test used the December macOS compiler to generate
+Linux arm64 objects. Host LLD linked them with Ubuntu 24.04.5 libraries
+and a temporary AArch64 startup stub calling `__libc_start_main`.
+The resulting CLIs ran on LinuxKit 5.10.76 arm64 in an offline Ubuntu
+container. The default CLI emitted hello and the orders report. The
+experimental CLI emitted the derived record and enum program. After the
+same host build and link step, all three executables ran on Linux arm64
+and printed the expected results (`hello from kvist`, four lines of
+`922`, and `{:id 7 :name "Ada"}` followed by `Write`). This manual check
+leaves the native Linux toolchain and installer to qualify separately.
+
+On Ubuntu 24.04.4 amd64 under QEMU, the August pin built the default
+CLI and the December archive built the experimental CLI. The
+[December Linux amd64 archive](https://github.com/odin-lang/Odin/releases/tag/dev-2026-12)
+matched SHA-256 `ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01`.
+The December CLI emitted the hello and derived packages and a separate
+`odin run` produced the expected outputs. Both CLIs failed to start Odin
+from `kvist run`. The December ordinary REPL suite passed 17/18 with
+the same process failure during toolchain discovery.
+
+An isolated August Odin program reproduced `os.process_exec` returning
+`Unsupported` even for `/bin/echo`. A direct `linux.pidfd_open` on the
+current PID returned `ENOSYS` under this emulator. The arm64 probe on
+the same kernel succeeded on both calls. Use a Linux runner with working
+process handles to assess REPL and LLVM compatibility.
+
+### 32-bit limits
+
+The [version 9 plan format](../src/odin/kvist_repl_plan/plan.odin) still
+encodes `1.5` as `f:4609434218613702656`. The compiler, decoder and worker
+now keep those bits in an `i64` field. The previous conversion through
+`int` lost the upper half on a 32-bit host. Numeric fields in both v9
+plans and [v3 programs](../src/odin/kvist_repl_program/program.odin) now
+check the destination width before narrowing. Invalid inputs such as
+`sl:4294967296` cannot wrap to local slot zero on i386. The separate
+[build-time integer check](../experiments/buildtime/README.md#target-integer-width)
+uses a 64-bit CLI and checks generated code for Linux i386 and amd64.
+
+On 27 December, the September compiler passed both i386 targets with
+default settings at `5114ba8f` and all five experiments at `63f68f86`.
+The August pin and December Homebrew also passed both experimental target checks at
+`63f68f86`. The matrix checked the CLI and generated objects for ELF32
+with `EM_386` or COFF with `IMAGE_FILE_MACHINE_I386`. It also ran
+`odin check` on the compiler tests. Six negative controls rejected
+truncated headers, swapped formats and mismatched 64-bit targets.
+August and September report disabled thread-local storage on Windows
+i386. The warning does not change the exit status even with
+`-warnings-as-errors`. December Homebrew emitted no such warning.
+Windows execution remains unverified.
+
+A separate Linux i386 run used `63f68f86`, the September compiler,
+host LLD, Ubuntu glibc 2.39 for i386 and QEMU user emulation on LinuxKit.
+A 32-bit driver called the [compiler and worker](../tests/compiler_repl_test.odin)
+in one process. `0.1`, `-0.1` and `(+ 1.5 2.25)` evaluated to `0.1`,
+`-0.1` and `3.75`. Negative zero and a NaN payload survived plan round
+trips. The i386 CLI compiled hello and the orders report with
+`--packages`. Both had a cache miss followed by a hit. The host then
+built and linked the emitted orders program for i386. It printed four
+lines of `922` under QEMU. This leaves native toolchain discovery,
+process spawning and LLVM integration to verify separately.
+
+The first cached package build crashed in `runtime.map_reserve_dynamic`.
+A standalone Odin program inserting string keys into a nil
+`map[string]u64` reproduced it on i386 with the September build. The
+August and December compilers passed the same probe. Initializing the
+[package hash tables](../src/odin/kvist/package_artifacts.odin) with
+`make` before the first write worked on all three.
+
 ## Results on 26 December 2026
 
 Kvist `dd644bcb`, macOS 15.5 arm64, Apple M1 Pro. The
@@ -151,8 +397,8 @@ the output path was corrected.
 ### Remaining checks
 
 Keep [promotion](implementation-plan.md#odin-compatibility) separate from
-this focused comparison. Check the release build, full compiler suite,
-editor integrations, installer and pinned consumers under the candidate.
+this focused comparison. Check the remaining editor integrations, installer and pinned consumers
+under the candidate.
 Repeat on Linux and run the existing Windows subset. Decide how to supply
 the required LLVM API in CI before changing pins. No global toolchain or
 workflow configuration changed in this trial.

@@ -698,3 +698,45 @@ native_selection_packages_follow_indirect_helpers :: proc(t: ^testing.T) {
         testing.expect(t, found)
     }
 }
+
+@(test)
+data_decode_aliases_live_in_the_package_owning_the_type :: proc(t: ^testing.T) {
+    dir, problem := os.make_directory_temp("", "kvist-decode-alias-*", context.allocator)
+    if !testing.expect(t, problem == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path := fmt.tprintf("%s/main.kvist", dir)
+    cache := fmt.tprintf("%s/cache", dir)
+    testing.expect(t, os.make_directory(cache) == nil)
+    // Cache the library before any consumer requests a decoder.
+    for body, i in ([]string{
+        "(println 0)",
+        "(let [[row err ok] (d.decode-strict Row {:id 7})] (println ok))",
+        "(let [[err ok] (d.validate Row {:id 7})] (println ok))",
+    }) {
+        source := fmt.tprintf(`(package main)
+(import d "kvist:data")
+(defstruct Row [id: int])
+(defn main [] %s)`, body)
+        testing.expect(t, os.write_entire_file_from_string(path, source) == nil)
+        graph, failure, ok := kvist.compile_path_with_package_artifacts(path, cache_dir = cache)
+        if !testing.expect(t, ok, failure.message) { return }
+        defer kvist.package_emit_result_delete(&graph)
+        owner := ""
+        for artifact in graph.artifacts {
+            if artifact.id == "kvp_shared" {
+                testing.expect(t, !strings.contains(artifact.output, "Decode_Error"))
+            }
+            if strings.contains(artifact.output, "d__Decode_Error :: struct") {
+                owner = artifact.id
+                testing.expect(t, strings.contains(artifact.output, "data__Decode_Error :: d__Decode_Error"))
+                testing.expect(t, strings.contains(artifact.output, "kvist_managed_destroy_data__Decode_Error :: kvist_managed_destroy_d__Decode_Error"))
+            }
+        }
+        testing.expect(t, owner != "")
+        if i > 0 {
+            testing.expect(t, graph.packages_reused > 0)
+            testing.expect(t, strings.contains(graph.root.output, fmt.tprintf("%s.data__Decode_Error", owner)))
+        }
+    }
+}
