@@ -38,7 +38,28 @@ emit_exhaustive_enum_tail :: proc(e: ^Emitter, form: CST_Form) -> (Compile_Error
     labels := form.items[2:]
     names := make(map[string]int)
     defer delete(names)
-    for variant, i in decl.variants { names[variant.source_name] = i }
+    values: map[int]string
+    defer delete(values)
+    for variant, i in decl.variants {
+        names[variant.source_name] = i
+        if !variant.has_value { continue }
+        // Odin permits aliases. Equal discriminants make one arm
+        // unreachable even when the syntax names every variant.
+        n, valid := repl_plan_parse_int(variant.value.text)
+        if variant.value.kind != .Number || !valid {
+            return {
+                message = fmt.tprintf("case for %s needs a default because .%s has no known integer literal value", display, variant.source_name),
+                span = form.span,
+            }, false
+        }
+        if previous, repeated := values[n]; repeated {
+            return {
+                message = fmt.tprintf("case for %s needs a default because .%s and .%s share value %d", display, previous, variant.source_name, n),
+                span = form.span,
+            }, false
+        }
+        values[n] = variant.source_name
+    }
     seen := make([]bool, len(decl.variants))
     defer delete(seen)
     last := ""

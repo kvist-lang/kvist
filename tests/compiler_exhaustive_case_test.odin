@@ -88,3 +88,26 @@ exhaustive_case_preserves_ordinary_defaults_and_macro_shadowing :: proc(t: ^test
     defer kvist.compile_error_delete(&failure)
     testing.expect(t, valid && strings.contains(shadowed, "return 42"), failure.message)
 }
+
+@(test)
+exhaustive_case_requires_distinct_known_discriminants :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXHAUSTIVE_CASE { return }
+    for example in ([][2]string{
+        {"0x1", ".Ready and .Working share value 1"},
+        {"(+ 1 1)", ".Working has no known integer literal value"},
+    }) {
+        for fallback in ([]string{"", " 0"}) {
+            source := fmt.tprintf(`(package main)
+(defenum State {{:Ready 1 :Working %s}})
+(defn value [s: State] -> int (case s .Ready 1 .Working 2%s))`, example[0], fallback)
+            output, err, ok := kvist.compile_source(source)
+            defer delete(output)
+            defer kvist.compile_error_delete(&err)
+            if fallback == "" {
+                testing.expect(t, !ok && strings.contains(err.message, example[1]), err.message)
+            } else {
+                testing.expect(t, ok, err.message)
+            }
+        }
+    }
+}
