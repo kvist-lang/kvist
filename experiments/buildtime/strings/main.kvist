@@ -56,3 +56,27 @@
   (t.is (= (no-byte) ""))
   (t.is (= (first-byte) (initial-byte "Ås")))
   (t.is (= (count (first-byte)) 1)))
+
+(defn normalized [key: string] -> string
+  (s.lower (s.trim key)))
+
+(defmacro normalized-label [T f key]
+  (let [v (build-call normalized key)]
+    `(defn ~f [] -> string ~v)))
+
+(derive normalized-label Event team "　ÅPEN   ")
+(derive normalized-label Event empty-team "    \t")
+(derive normalized-label Event embedded " A\x00Å ")
+(derive normalized-label Event accented-last "  BLÅ  ")
+
+(t.deftest normalization-uses-ordinary-string-functions
+  (let [label (normalized "　ÅPEN   ")
+        with-zero (normalized " A\x00Å ")
+        last-letter (normalized "  BLÅ  ")]
+    (defer (delete label) (delete with-zero) (delete last-letter))
+    (t.is (= (team) "åpen"))
+    (t.is (= (team) label))
+    (t.is (= (empty-team) ""))
+    (t.is (= (embedded) with-zero))
+    (t.is (= (accented-last) last-letter))
+    (t.is (= (accented-last) "blå"))))

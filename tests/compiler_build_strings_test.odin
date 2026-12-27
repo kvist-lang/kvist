@@ -66,3 +66,55 @@ build_string_operations_reject_wrong_imports_types_and_bounds :: proc(t: ^testin
     }
     check_build_label(t, "(defn wire [s: string] -> string (if (empty? s) (slice s 10) (slice s 5)))", "return \"id\"")
 }
+
+@(test)
+build_string_conversions_keep_views_until_the_result_is_copied :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_BUILD_CALL { return }
+    imports :: "(import text \"core:strings\")\n"
+    check_build_label(t, `
+(defn strip [s: string] -> string
+  (text.trim_right_space (text.trim_left_space s)))
+(defn wire [s: string] -> string
+  (let [first (strip (text.to_lower "  ÆØÅ  "))
+        second (strip (text.to_upper s))]
+    (if (and (text.equal_fold first "ÆøÅ") (= second "USER-ID"))
+      (slice first 2)
+      second)))
+`, "return \"øå\"", imports = imports)
+    check_build_label(t, `(defn wire [s: string] -> string
+  (slice (text.to_upper s) 10))`, "string slice out of bounds", false, imports)
+    for body in ([]string{
+        "(text.to_lower s s)", "(text.to_upper 1)", "(text.trim_space true)",
+        "(if (text.equal_fold s false) s s)", "(text.to_lower s context.allocator)",
+        "(let [text s] (text.to_upper s))",
+    }) {
+        check_build_label(t, fmt.tprintf("(defn wire [s: string] -> string (if true s %s))", body),
+                          "build-call requires a pure scalar", false, imports)
+    }
+    check_build_label(t, "(defn wire [s: string] -> string (text.to_lower s))",
+                      "unsupported call", false, "(import text \"core:fmt\")\n")
+}
+
+@(test)
+build_string_conversion_charges_utf8_size_across_nested_calls :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_BUILD_CALL { return }
+    storage: kvist.Build_String_Storage
+    defer kvist.build_string_storage_delete(&storage)
+    storage.bytes = kvist.BUILD_MAX_CASE_BYTES - 2
+    // U+00DF occupies two bytes, its Odin uppercase form U+1E9E occupies three.
+    _, failure := kvist.build_convert_case(&storage, .Upper, "ß")
+    testing.expect(t, strings.contains(failure, "1 MiB") && len(storage.buffers) == 0)
+    value, error := kvist.build_convert_case(&storage, .Upper, "ab")
+    testing.expect(t, error == "" && value.text == "AB" && storage.bytes == kvist.BUILD_MAX_CASE_BYTES)
+    _, again := kvist.build_convert_case(&storage, .Lower, "A")
+    testing.expect(t, again != "")
+    empty, empty_error := kvist.build_convert_case(&storage, .Upper, "")
+    testing.expect(t, empty_error == "" && empty.text == "")
+    // Repeated invocations share a plan, but each live output needs storage.
+    source := strings.repeat("a", kvist.BUILD_MAX_CASE_BYTES/2 + 1)
+    defer delete(source)
+    check_build_label(t, fmt.tprintf(`
+(defn down [s: string] -> string (text.to_lower s))
+(defn wire [s: string] -> string (down (down "%s")))
+`, source), "1 MiB", false, "(import text \"core:strings\")\n")
+}

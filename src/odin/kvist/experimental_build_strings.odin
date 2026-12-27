@@ -6,6 +6,7 @@ import "core:strings"
 // imports have intrinsic semantics. Kvist wrappers remain ordinary calls.
 Build_String_Op :: enum {
     None, Length, Slice, Prefix, Suffix, Contains, Index, Last_Index,
+    Equal_Fold, Trim_Space, Trim_Left_Space, Trim_Right_Space, Lower, Upper,
 }
 
 build_string_op :: proc(helpers: ^Build_Helpers, form: CST_Form) -> Build_String_Op {
@@ -20,13 +21,24 @@ build_string_op :: proc(helpers: ^Build_Helpers, form: CST_Form) -> Build_String
         if len(form.items) >= 2 && len(form.items) <= 4 { return .Slice }
         return .None
     }
-    if len(form.items) != 3 || form.items[0].local_call { return .None }
+    if (len(form.items) != 2 && len(form.items) != 3) || form.items[0].local_call { return .None }
     dot := strings.index_byte(name, '.')
     if dot <= 0 { return .None }
     alias := map_source_name(name[:dot])
     defer delete(alias)
     if !helpers.string_imports[alias] { return .None }
+    if len(form.items) == 2 {
+        switch name[dot+1:] {
+        case "trim_space":       return .Trim_Space
+        case "trim_left_space":  return .Trim_Left_Space
+        case "trim_right_space": return .Trim_Right_Space
+        case "to_lower":         return .Lower
+        case "to_upper":         return .Upper
+        }
+        return .None
+    }
     switch name[dot+1:] {
+    case "equal_fold": return .Equal_Fold
     case "has_prefix": return .Prefix
     case "has_suffix": return .Suffix
     case "contains":   return .Contains
@@ -48,14 +60,19 @@ analyze_build_string :: proc(
         result = .Int
     case .Slice:
         result = .String
-    case .Prefix, .Suffix, .Contains, .Index, .Last_Index:
+    case .Prefix, .Suffix, .Contains, .Index, .Last_Index, .Equal_Fold,
+         .Trim_Space, .Trim_Left_Space, .Trim_Right_Space, .Lower, .Upper:
         name := form.items[0].text
         alias := map_source_name(name[:strings.index_byte(name, '.')])
         defer delete(alias)
         for local in analyzer.locals {
             if local.name == alias { return 0, false }
         }
-        result = .Int if op == .Index || op == .Last_Index else .Bool
+        #partial switch op {
+        case .Index, .Last_Index: result = .Int
+        case .Trim_Space, .Trim_Left_Space, .Trim_Right_Space, .Lower, .Upper: result = .String
+        case: result = .Bool
+        }
     }
     children: [3]int
     for arg, i in args {
@@ -69,26 +86,67 @@ analyze_build_string :: proc(
     }, children[:len(args)]), true
 }
 
-// A view never escapes the plan. macro_build_call copies a final string
-// before releasing either the macro arguments or the helper snapshot.
+// Borrowed views can outlive a nested call and its reused scratch slots.
+// Keep the backing buffers until macro_build_call copies the final result.
+BUILD_MAX_CASE_BYTES :: 1 << 20
+
+Build_String_Storage :: struct {
+    buffers: [dynamic]string,
+    bytes: int,
+}
+
+build_string_storage_delete :: proc(storage: ^Build_String_Storage) {
+    delete_string_slice(&storage.buffers)
+    storage.bytes = 0
+}
+
+build_convert_case :: proc(
+    storage: ^Build_String_Storage, op: Build_String_Op, s: string,
+) -> (Build_Value, string) {
+    if len(s) == 0 { return {}, "" }
+    limit :: "case conversion exceeds the 1 MiB string budget"
+    remaining := BUILD_MAX_CASE_BYTES - storage.bytes
+    if len(s) > remaining { return {}, limit }
+    convert := strings.to_lower
+    if op == .Upper { convert = strings.to_upper }
+    output, err := convert(s)
+    if err != nil { return {}, "string conversion failed" }
+    // Unicode conversion can grow the UTF-8 representation. Charge the
+    // larger size so narrowing conversions cannot evade the input bound.
+    charge := max(len(s), len(output))
+    if charge > remaining {
+        delete(output)
+        return {}, limit
+    }
+    append(&storage.buffers, output)
+    storage.bytes += charge
+    return {text = output}, ""
+}
+
 evaluate_build_string :: proc(
-    op: Build_String_Op, values: []Build_Value, children: []int,
-) -> (Build_Value, bool) {
+    op: Build_String_Op, values: []Build_Value, children: []int, storage: ^Build_String_Storage,
+) -> (Build_Value, string) {
     s := values[children[0]].text
-    if op == .Length { return {number = len(s)}, true }
-    if op == .Slice {
+    #partial switch op {
+    case .Length: return {number = len(s)}, ""
+    case .Lower, .Upper: return build_convert_case(storage, op, s)
+    case .Trim_Space:       return {text = strings.trim_space(s)}, ""
+    case .Trim_Left_Space:  return {text = strings.trim_left_space(s)}, ""
+    case .Trim_Right_Space: return {text = strings.trim_right_space(s)}, ""
+    case .Slice:
         start := values[children[1]].number if len(children) >= 2 else 0
         end := values[children[2]].number if len(children) >= 3 else len(s)
-        if start < 0 || end < start || end > len(s) { return {}, false }
-        return {text = s[start:end]}, true
+        if start < 0 || end < start || end > len(s) { return {}, "string slice out of bounds" }
+        return {text = s[start:end]}, ""
     }
     needle := values[children[1]].text
     #partial switch op {
-    case .Prefix:     return {flag = strings.has_prefix(s, needle)}, true
-    case .Suffix:     return {flag = strings.has_suffix(s, needle)}, true
-    case .Contains:   return {flag = strings.contains(s, needle)}, true
-    case .Index:      return {number = strings.index(s, needle)}, true
-    case .Last_Index: return {number = strings.last_index(s, needle)}, true
+    case .Prefix:     return {flag = strings.has_prefix(s, needle)}, ""
+    case .Suffix:     return {flag = strings.has_suffix(s, needle)}, ""
+    case .Contains:   return {flag = strings.contains(s, needle)}, ""
+    case .Equal_Fold: return {flag = strings.equal_fold(s, needle)}, ""
+    case .Index:      return {number = strings.index(s, needle)}, ""
+    case .Last_Index: return {number = strings.last_index(s, needle)}, ""
     }
-    return {}, false
+    return {}, "unsupported string operation"
 }

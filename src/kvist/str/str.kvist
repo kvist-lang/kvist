@@ -1,7 +1,6 @@
 (package str)
 (import core "kvist:core")
 (import strings "core:strings")
-(import utf8 "core:unicode/utf8")
 
 (defmacro slice
   "Return a string slice view of `s`.
@@ -107,12 +106,9 @@
   The result is a string slice view into the original string; no new string
   contents are allocated."
   [s: string] -> string #force_inline
-  (let [start (strings.index_proc s strings.is_space false)]
-    (if (= start -1)
-      (odin-slice s 0 0)
-      (let [last (strings.last_index_proc s strings.is_space false)
-            [_ width] (utf8.decode_rune_in_string (odin-slice s last))]
-        (odin-slice s start (+ last width))))))
+  ;; Keep even an empty view anchored at the start of the input.
+  (let [trimmed (strings.trim_space s)]
+    (if (= trimmed "") (odin-slice s 0 0) trimmed)))
 
 (defn trim-prefix
   "Remove `prefix` from the start of `s` when it is present.

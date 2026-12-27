@@ -249,7 +249,7 @@ build_evaluation_error :: proc(plan: ^Build_Plan, expr: Semantic_Expr, reason: s
     label := build_helper_label(plan.source.form.items[1].text)
     return Compile_Error{
         message = fmt.tprintf("build-call: %s in %s", reason, label),
-        note = compile_note("string slice evaluated here" if expr.kind == .Build_String else "arithmetic expression evaluated here", plan.source, expr.span),
+        note = compile_note("string operation evaluated here" if expr.kind == .Build_String else "arithmetic expression evaluated here", plan.source, expr.span),
     }
 }
 
@@ -260,9 +260,9 @@ build_check_width :: proc(wide: ^bool, n: int) {
 }
 
 // A callee uses the tail of its caller's scratch space. All local values
-// borrow from a literal or an input. Only the final scalar escapes the plan.
+// borrow from literals, arguments or shared storage for this evaluation.
 evaluate_build_plan :: proc(
-    plan: ^Build_Plan, args: []Build_Value, scratch: []Build_Value, wide: ^bool,
+    plan: ^Build_Plan, args: []Build_Value, scratch: []Build_Value, wide: ^bool, storage: ^Build_String_Storage,
 ) -> (Build_Value, Compile_Error, bool) {
     ir := &plan.ir
     if len(ir.expressions) > len(scratch) { return {}, {message = "build-call expression budget exhausted"}, false }
@@ -298,8 +298,8 @@ evaluate_build_plan :: proc(
         case .String_Literal:
             values[i].text = expr.string_value
         case .Build_String:
-            result, valid := evaluate_build_string(Build_String_Op(expr.operand), values, children)
-            if !valid { return {}, build_evaluation_error(plan, expr, "string slice out of bounds"), false }
+            result, failure := evaluate_build_string(Build_String_Op(expr.operand), values, children, storage)
+            if failure != "" { return {}, build_evaluation_error(plan, expr, failure), false }
             if expr.value.kind == .Int { build_check_width(wide, result.number) }
             values[i] = result
         case .Program_Call:
@@ -309,7 +309,7 @@ evaluate_build_plan :: proc(
             }
             inputs: [BUILD_MAX_ARGS]Build_Value
             for index, j in children { inputs[j] = values[index] }
-            result, err, ok := evaluate_build_plan(child, inputs[:len(children)], scratch[len(values):], wide)
+            result, err, ok := evaluate_build_plan(child, inputs[:len(children)], scratch[len(values):], wide, storage)
             if !ok { return {}, err, false }
             values[i] = result
         case .If:
@@ -422,7 +422,11 @@ macro_build_call :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro
     }
     // Nested macro arguments may have used this same buffer.
     if len(helpers.scratch) < plan.steps { resize(&helpers.scratch, plan.steps) }
-    result, failure, evaluated := evaluate_build_plan(plan, inputs[:len(params)], helpers.scratch[:plan.steps], &helpers.needs_wide_int)
+    storage: Build_String_Storage
+    defer build_string_storage_delete(&storage)
+    result, failure, evaluated := evaluate_build_plan(
+        plan, inputs[:len(params)], helpers.scratch[:plan.steps], &helpers.needs_wide_int, &storage,
+    )
     if !evaluated { return {}, failure, false }
     switch plan.declaration.returns.single_ty {
     case "bool": return macro_bool_value(result.flag), {}, true
