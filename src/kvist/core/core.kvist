@@ -642,9 +642,18 @@
         (if (= clause-count 2)
           (error "case expects clause/body pairs followed by default")
           (let [default-index (- clause-count 1)
-                pairs (partition 2 (slice clauses 0 default-index))]
-            (if (some? case-value-pair-type? pairs)
+                pairs (partition 2 (slice clauses 0 default-index))
+                n (count pairs)]
+            ;; A short final partition would silently compare the last
+            ;; label with nil and use its result as the fallback.
+            (cond
+              (not (= (+ n n) default-index))
+              (error "case expects clause/body pairs followed by default")
+
+              (some? case-value-pair-type? pairs)
               (error "type-case expects (Type binding)")
+
+              :else
               (let [state (reduce-right
                           case-value-step
                           (vector target (nth clauses default-index))
@@ -660,6 +669,18 @@
   lower to Odin type switches."
   [value & clauses]
   (cond
+    ;; Only a compiler that recognizes this predicate can omit a default.
+    ;; Keep all labels until the temporary has a known type. Guard the
+    ;; final arm against invalid discriminants from casts or foreign code.
+    (and (not (vector? value)) (= (kvist-intrinsic-enum-case? clauses) true))
+    (let [target (gensym "kvist_case")
+          pairs (partition 2 clauses)
+          end (- (count clauses) 2)
+          tail `(do (kvist-intrinsic-enum-tail ~target ~@(map first pairs))
+                    ~(nth clauses (+ end 1)))]
+      `(let [~target ~value]
+         ~(case-value-chain target (forms (slice clauses 0 end) tail))))
+
     (< (count clauses) 3)
     (error "case expects subject, clause/body pairs, and default")
 

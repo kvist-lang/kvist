@@ -700,6 +700,12 @@ emit_stmt :: proc(
         return emit_local_decl_stmt(e, form)
     }
 
+    when EXPERIMENTAL_EXHAUSTIVE_CASE {
+        if head.text == "kvist-intrinsic-enum-tail" {
+            return emit_exhaustive_enum_tail(e, form)
+        }
+    }
+
     if head.text == REPL_IGNORE_RESULT_HEAD {
         if len(form.items) != 2 {
             return Compile_Error{

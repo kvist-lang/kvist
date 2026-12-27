@@ -1,0 +1,59 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import model "model")
+
+(defvar visits: int 0)
+(defvar selections: int 0)
+
+(defn subject [s: model.Status] -> model.Status
+  (inc! visits)
+  s)
+
+(defn selected [text: string] -> string
+  (inc! selections)
+  text)
+
+(defn label [s: model.Status] -> string
+  (case (subject s)
+    .Done (selected "done")
+    .Pending (selected "wait")
+    .In-Progress (selected "working")))
+
+(t.deftest subject-and-one-branch-once
+  (set! visits 0)
+  (set! selections 0)
+  (t.is (= (label .Pending) "wait"))
+  (t.is (= (label .In-Progress) "working"))
+  (t.is (= (label .Done) "done"))
+  (t.is (= visits 3))
+  (t.is (= selections 3)))
+
+(defn score [job: model.Job] -> int
+  (let [points (case job.status .Pending 1 .In-Progress 2 .Done 3)]
+    (+ points 10)))
+
+(t.deftest field-initializer
+  (t.is (= (score (model.Job .Pending)) 11))
+  (t.is (= (score (model.Job .Done)) 13)))
+
+(defenum Code {:OK 200 :Not-Found 404})
+
+(defn response [code: Code] -> Data
+  (case code .OK '{:ok true} .Not-Found '{:ok false}))
+
+(t.deftest explicit-values-and-data
+  (t.is (data.equal? (response .OK) '{:ok true}))
+  (t.is (data.equal? (response .Not-Found) '{:ok false})))
+
+(defn ready? [s: model.Status] -> bool
+  (case s .Done true false))
+
+(defn keyword-value [key: keyword] -> int
+  (case key :else 1 2))
+
+(t.deftest ordinary-default-and-keyword
+  (t.is (ready? .Done))
+  (t.is (not (ready? .Pending)))
+  (t.is (= (keyword-value :else) 1))
+  (t.is (= (keyword-value :other) 2)))

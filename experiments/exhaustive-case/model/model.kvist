@@ -1,0 +1,4 @@
+(package model)
+
+(defenum Status [Pending In-Progress Done])
+(defstruct Job [status: Status])

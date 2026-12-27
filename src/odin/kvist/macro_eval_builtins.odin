@@ -731,7 +731,7 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
             return Macro_Value{}, err_message, false
         }
         macro_value_delete_backing(&value)
-        rejection := Compile_Error{message = message, span = form.items[1].span}
+        rejection := Compile_Error{message = message, span = macro_generated_span(form.items[1].span)}
         if with_member {
             member, failure, ok := macro_eval_expr(form.items[2], macros, bindings)
             if !ok { return {}, failure, false }
