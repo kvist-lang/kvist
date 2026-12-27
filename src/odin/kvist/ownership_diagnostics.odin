@@ -154,6 +154,24 @@ emit_ownership_plan_diagnostics :: proc(
                 .Ownership_Discarded_Result,
                 .Definite,
             )
+        case .Local_Storage_Escape:
+            confidence := Compile_Warning_Confidence.Definite
+            verb := "escapes"
+            if diagnostic.certainty == .Conservative {
+                confidence = .Conservative
+                verb = "may escape"
+            }
+            emit_coded_warning(
+                e,
+                fmt.tprintf(
+                    "borrowed view %s local storage of `%s`. The storage expires at scope exit. Return an owned copy or borrow from caller-owned storage",
+                    verb,
+                    diagnostic.subject,
+                ),
+                diagnostic.span,
+                .Ownership_Borrowed_Escape,
+                confidence,
+            )
         case .Borrowed_Escape:
             emit_coded_warning(
                 e,
@@ -184,6 +202,19 @@ emit_ownership_plan_diagnostics :: proc(
                 .Ownership_Borrowed_Escape,
                 confidence,
             )
+        case .Local_Storage_Delete:
+            confidence := Compile_Warning_Confidence.Definite
+            message := "this borrowed view must not be deleted. Remove delete or :defer"
+            if diagnostic.certainty == .Conservative {
+                confidence = .Conservative
+                message = "this view may borrow local array storage. Only delete an owned allocation"
+            } else if diagnostic.subject != "" {
+                message = fmt.tprintf(
+                    "this view borrows local storage of `%s`. Remove delete or :defer. Local array storage needs no cleanup",
+                    diagnostic.subject,
+                )
+            }
+            emit_coded_warning(e, message, diagnostic.span, .Ownership_Delete_Borrowed, confidence)
         case .Borrowed_Delete_Result:
             confidence := Compile_Warning_Confidence.Definite
             if diagnostic.certainty == .Conservative {

@@ -60,6 +60,50 @@ some paths destroyed the owner, the finding is conservative. Reassigning the
 borrower clears the stale relation, and a stale value that is never used does
 not produce a use-after-destroy warning.
 
+### Views into local arrays
+
+A local fixed array owns its storage until the end of its scope. No
+destructor runs. A slice still points into that storage when assigned to
+another name. The following function produces `KVO005` at `view` and the
+diagnostic names `buf`.
+
+```clojure
+(defn bad-tail [] -> []int
+  (let [buf ([3]int [1 2 3])
+        view buf[1:]]
+    view))
+```
+
+When the caller needs independent storage, copy the items and give the
+caller responsibility for freeing the slice.
+
+```clojure
+(import slice "core:slice")
+
+(defn tail-values [] -> []int
+  (let [buf ([3]int [1 2 3])
+        view buf[1:]]
+    (slice.clone view)))
+
+(defn main []
+  (let [xs (tail-values) :defer]
+    (println xs)))
+```
+
+For a borrowed result, accept storage from the caller and keep it alive
+through the last use. Returning a fixed array by value is also valid.
+`slice.clone` copies the elements. Any pointers inside an element still
+need their own lifetime analysis.
+
+Nonempty local slice literals can also have local backing arrays. Using
+`delete` or `:defer` to release such storage triggers `KVO006`. The
+compiler inserts no implicit clone. Definite findings are warnings by
+default. Use `--ownership-audit` for conservative findings such as a view
+that only borrows local storage on one path. This check covers named
+locals, aliases, further slicing and direct returned composites. Arbitrary
+pointer aliases, closure captures and storage in containers can escape
+these checks.
+
 ### Borrowed collection items
 
 A fresh native array of strings

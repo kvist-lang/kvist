@@ -53,6 +53,7 @@ Ownership_IR_Event :: struct {
     place:       int,
     target:      int,
     conditional: bool,
+    inferred_owner: bool,
     span:        Span,
 }
 
@@ -97,6 +98,9 @@ Ownership_IR_Analysis :: struct {
 Ownership_IR_Borrow_Fact :: struct {
     may_borrowed:  bool,
     must_borrowed: bool,
+    // A call contract can establish that a result borrows without proving
+    // which argument supplies the storage.
+    inferred_owner: bool,
 }
 
 Ownership_IR_Borrow_Invalid_Fact :: struct {
@@ -151,9 +155,11 @@ Ownership_IR_Diagnostic_Kind :: enum {
     Unreleased_Local,
     Discarded_Result,
     Borrowed_Escape,
+    Local_Storage_Escape,
     Borrowed_Use_After_Destroy,
     Borrowed_Delete_Result,
     Borrowed_Delete_Local,
+    Local_Storage_Delete,
 }
 
 Ownership_IR_Cleanup_Skip_Reason :: enum {
@@ -559,10 +565,15 @@ ownership_ir_apply_borrow_event :: proc(
             event.place,
         )
         owners[event.place*place_count+event.target] = true
-        facts[event.place] = {may_borrowed = true, must_borrowed = true}
+        facts[event.place] = {
+            may_borrowed = true,
+            must_borrowed = true,
+            inferred_owner = event.inferred_owner,
+        }
         invalid_facts[event.place] = {}
     case .Borrow_Copy:
         if event.place == event.target {
+            if event.inferred_owner { facts[event.place].inferred_owner = true }
             return
         }
         ownership_ir_borrow_row_clear(owners, place_count, event.place)
@@ -579,6 +590,7 @@ ownership_ir_apply_borrow_event :: proc(
                 invalid_owners[source_start+index]
         }
         facts[event.place] = facts[event.target]
+        if event.inferred_owner { facts[event.place].inferred_owner = true }
         invalid_facts[event.place] = invalid_facts[event.target]
     case .Borrow_Clear:
         ownership_ir_borrow_row_clear(owners, place_count, event.place)
@@ -712,6 +724,9 @@ ownership_ir_analyze_borrows :: proc(
                         must_borrowed =
                             successor_facts.entry[index].must_borrowed &&
                             fact.must_borrowed,
+                        inferred_owner =
+                            successor_facts.entry[index].inferred_owner ||
+                            fact.inferred_owner,
                     }
                     if joined != successor_facts.entry[index] {
                         successor_facts.entry[index] = joined
