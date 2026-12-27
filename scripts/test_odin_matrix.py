@@ -38,6 +38,7 @@ EXAMPLES = {
     "collections/package-tour": "18",
     "packages/soa": "1\n46",
     "collections/orders-report": "922\n922\n922\n922",
+    "collections/reusable-transforms": "Revenue 195\nLatest payments [100, 45]",
     "interop/core/core-encoding-formats": "65 3 8080 2",
     "interop/core/core-text-encoding": "true 3 42 5 64",
 }
@@ -47,7 +48,7 @@ EXPERIMENTAL_FLAGS = tuple(
 )
 EXPERIMENTAL_SUITES = (
     "typed-macros/tests", "static-extensions/stdlib", "static-extensions/reduction-only",
-    "library-transducers", "derivation/records/tests",
+    "library-transducers", "transform-bindings/push", "derivation/records/tests",
     "derivation/records/typed-tests", "buildtime/dependencies/tests", "buildtime/strings", "macro-hygiene",
     "macro-hygiene/derivation", "static-extensions/constraints",
 )
@@ -301,7 +302,7 @@ def verify(source, lane, compiler, options):
             "--track-memory", "--ownership-audit")
     for suite in ("exhaustive-case", "native-match", "try/imports", "try/cleanup", "try/ordering",
                   "try/scopes", "try/retries", "try/files", "try/partials",
-                  "recur/basics", "recur/ordering", "recur/ownership"):
+                  "recur/basics", "recur/ordering", "recur/ownership", "transform-bindings"):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"experiments/{suite}/main.kvist",
             "--track-memory", "--ownership-audit")

@@ -59,7 +59,8 @@ for kvist_item in kvist_source {
   Kvist selects an implementation from the input type at compile time.
   `first`, `second` and `last` return an item and a flag that tells you
   whether it was present. Eager operations produce concrete results. [Transforms](docs/transforms.md)
-  let you combine steps in one loop.
+  let you combine steps in one loop. [Name a rule once](docs/transforms.md#name-a-rule-once)
+  with `def`, then refine it locally with `let`.
 - **Extend the language in Kvist.** [Source macros](docs/macros.md) define
   forms such as [`when` and `->>`](src/kvist/core/core.kvist).
   The [collection library](src/kvist/coll/coll.kvist) uses ordinary

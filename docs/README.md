@@ -88,6 +88,25 @@ For example, this function returns a new dynamic array to its caller.
 The caller now owns the result. See [core collections](packages.md#core-collections),
 [transforms](transforms.md) and [ownership](ownership.md) for the tradeoffs.
 
+## Share a rule between reports
+
+When a second report needs the same steps, give them a name.
+
+```clojure
+(def paid-amounts (comp (filter .paid) (map .amount)))
+
+(defn paid-total [rows: []Invoice] -> int
+  (transduce paid-amounts + 0 rows))
+
+(defn first-payments [rows: []Invoice n: int] -> [dynamic]int
+  (let [first-n (comp paid-amounts (take n))]
+    (into [dynamic]int first-n rows)))
+```
+
+The total includes every paid invoice. The second report stops after
+`n` paid invoices. Each call runs its own loop. The [billing example](../examples/collections/reusable-transforms.kvist)
+adds refunds and uses the same pattern.
+
 ## Where to go next
 
 - Read the [design principles](design-principles.md) to see how Kvist balances expressiveness, safety and native costs.

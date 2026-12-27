@@ -538,17 +538,21 @@ transform_spec_form :: proc(e: ^Emitter, form: CST_Form) -> (CST_Form, Compile_E
     return {}, Compile_Error{message = "transform expects a named transform, (comp ...), or a transform step", span = form.span}, false
 }
 
-parse_transform_steps_into :: proc(e: ^Emitter, form: CST_Form, steps: ^[dynamic]Transform_Step) -> (Compile_Error, bool) {
+parse_transform_steps_into :: proc(e: ^Emitter, form: CST_Form, steps: ^[dynamic]Transform_Step, named := false) -> (Compile_Error, bool) {
     spec, err_spec, ok_spec := transform_spec_form(e, form)
     if !ok_spec {
         return err_spec, false
+    }
+    if spec.kind == .Symbol {
+        // Named aliases have already been checked for cycles at lowering.
+        return parse_transform_steps_into(e, spec, steps, true)
     }
     if spec.kind != .List || len(spec.items) == 0 || spec.items[0].kind != .Symbol {
         return Compile_Error{message = "transform spec expects (comp ...) or a transform step", span = spec.span}, false
     }
     if spec.items[0].text == "comp" {
         for step_form in spec.items[1:] {
-            err_step, ok_step := parse_transform_steps_into(e, step_form, steps)
+            err_step, ok_step := parse_transform_steps_into(e, step_form, steps, named || form.kind == .Symbol)
             if !ok_step {
                 return err_step, false
             }
@@ -570,6 +574,9 @@ parse_transform_steps_into :: proc(e: ^Emitter, form: CST_Form, steps: ^[dynamic
     callback := CST_Form{}
     if len(spec.items) == 2 {
         callback = spec.items[1]
+        if (named || form.kind == .Symbol) && kind != .Take && kind != .Drop {
+            callback.bound_transform = true
+        }
     }
     append(steps, Transform_Step{
         kind = kind,
@@ -581,6 +588,13 @@ parse_transform_steps_into :: proc(e: ^Emitter, form: CST_Form, steps: ^[dynamic
 }
 
 parse_transform_steps :: proc(e: ^Emitter, form: CST_Form) -> (steps: [dynamic]Transform_Step, err: Compile_Error, ok: bool) {
+    if form.kind == .Symbol {
+        name := map_name(form.text)
+        defer delete(name)
+        if _, shadowed := lookup_local_type(e, name); shadowed && !form.bound_transform {
+            return steps, {message = fmt.tprintf("local %s is not a transform", form.text), span = form.span}, false
+        }
+    }
     err_steps, ok_steps := parse_transform_steps_into(e, form, &steps)
     if !ok_steps {
         return steps, err_steps, false
@@ -616,7 +630,10 @@ transform_proc_literal_call :: proc(
 	for param in parsed.params {
 		append(&param_names, param.name)
 	}
-	captures := collect_proc_literal_captures(e, parsed.body[:], param_names[:])
+    captures: [dynamic]Param
+    if !callback.bound_transform {
+        captures = collect_proc_literal_captures(e, parsed.body[:], param_names[:])
+    }
 	defer delete(captures)
 
     proc_params: [dynamic]Param
@@ -648,7 +665,7 @@ transform_proc_literal_call :: proc(
 }
 
 transform_fn_capture_params :: proc(e: ^Emitter, callback: CST_Form) -> (captures: [dynamic]Param, err: Compile_Error, ok: bool) {
-	if callback.kind != .List || len(callback.items) == 0 || !is_symbol(callback.items[0], "fn") {
+	if callback.bound_transform || callback.kind != .List || len(callback.items) == 0 || !is_symbol(callback.items[0], "fn") {
 		return captures, {}, true
 	}
 	parsed, err_parse, ok_parse := parse_proc_literal_form(callback)
@@ -686,6 +703,19 @@ transform_step_capture_params :: proc(e: ^Emitter, steps: []Transform_Step) -> (
 	return captures, {}, true
 }
 
+// Odin procedures see package names independently of their enclosing
+// procedure's locals. Only a collision needs this non-capturing wrapper.
+transform_callee :: proc(e: ^Emitter, callback: CST_Form, name: string, decl: ^Proc_Decl) -> string {
+    if !callback.bound_transform { return name }
+    if _, shadowed := lookup_local_type(e, name); !shadowed { return name }
+    params := [?]Param{{name = "kvist_a"}, {name = "kvist_b"}}
+    for param, i in decl.params { params[i].ty = param.ty }
+    signature := proc_type_with_capture_params_text(0, params[:len(decl.params)], decl.returns)
+    defer delete(signature)
+    args := "kvist_a" if len(decl.params) == 1 else "kvist_a, kvist_b"
+    return fmt.aprintf("(%s {{ return %s(%s) }})", signature, name, args)
+}
+
 proc_callback_call :: proc(
     e: ^Emitter, callback: CST_Form, input_text, input_ty: string, resolved: ^Proc_Decl = nil,
 ) -> (text, return_ty: string, err: Compile_Error, ok: bool) {
@@ -710,7 +740,7 @@ proc_callback_call :: proc(
         return "", "", Compile_Error{message = "transform callback currently expects a function symbol, field selector, or fn literal", span = callback.span}, false
     }
     proc_name := map_name(callback.text)
-    if _, shadowed := lookup_local_type(e, proc_name); shadowed {
+    if _, shadowed := lookup_local_type(e, proc_name); shadowed && !callback.bound_transform {
         return "", "", Compile_Error{
             message = fmt.tprintf("transform callback %s is a local binding. Use a typed fn literal to call it", callback.text),
             span = callback.span,
@@ -733,7 +763,7 @@ proc_callback_call :: proc(
         return "", "", err, false
     }
     if resolved != nil { resolved^ = proc_decl^ }
-    return emit_call_text(proc_name, []string{input_text}), proc_decl.returns.single_ty, {}, true
+    return emit_call_text(transform_callee(e, callback, proc_name, proc_decl), []string{input_text}), proc_decl.returns.single_ty, {}, true
 }
 
 indexed_callback_call :: proc(e: ^Emitter, callback: CST_Form, index_text, input_text, input_ty: string) -> (text, return_ty: string, err: Compile_Error, ok: bool) {
@@ -764,7 +794,7 @@ indexed_callback_call :: proc(e: ^Emitter, callback: CST_Form, index_text, input
     if err, valid := validate_callback_decl(e, proc_decl, callback.span); !valid {
         return "", "", err, false
     }
-    return emit_call_text(proc_name, []string{index_text, input_text}), proc_decl.returns.single_ty, {}, true
+    return emit_call_text(transform_callee(e, callback, proc_name, proc_decl), []string{index_text, input_text}), proc_decl.returns.single_ty, {}, true
 }
 
 keep_callback_call :: proc(
@@ -798,7 +828,7 @@ keep_callback_call :: proc(
             return "", "", failure, false
         }
         returns = decl.returns
-        text = emit_call_text(name, args[start:])
+        text = emit_call_text(transform_callee(e, callback, name, decl), args[start:])
     }
     if returns.kind != .Named || len(returns.named) != 2 || returns.named[1].ty != "bool" {
         return "", "", Compile_Error{message = fmt.tprintf("%s transform callback must return [value: T ok: bool]", op), span = callback.span}, false

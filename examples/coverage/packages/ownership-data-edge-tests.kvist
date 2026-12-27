@@ -133,3 +133,11 @@
     (t.is (owned? fixed[0]))
     (t.is (= item fixed[1]))
     (t.is (= item view[0]))))
+
+(t.deftest scalar-let-initializers-release-inner-data
+  (let [row 42
+        a: bool (let [row (make-value)] (owned? row))
+        b (let [row (make-value)] (owned? row))]
+    (t.is a)
+    (t.is b)
+    (t.is (= row 42))))

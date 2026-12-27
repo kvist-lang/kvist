@@ -80,6 +80,78 @@ We also checked the generated test packages and inspected the benchmark
 object headers for Linux amd64 and arm64, Windows amd64 and macOS amd64
 and arm64. Only macOS arm64 was executed.
 
+## Reusable transforms and library composition
+
+On 27 December 2026 the [binding verifier](../experiments/transform-bindings/verify.py)
+compared the same slice reduction written inline, with `def` and with
+`deftransform`. All three produced byte-identical Odin. At `10f7f7d0`
+the ordinary definition had failed runtime type inference. The new
+[example](../examples/collections/reusable-transforms.kvist) uses one
+billing rule for revenue (195) and a payment history (100 and 45).
+
+The [tracked tests](../experiments/transform-bindings/main.kvist) count
+one quota call for two uses of a local binding and two calls for the
+existing per-use declaration. Rebinding a scalar or managed value leaves
+the captured value intact. A copied pointer observes later changes to its
+target. The scalar pipeline binds once and runs twice without allocating.
+The [push tests](../experiments/transform-bindings/push/main.kvist) check
+demand and early termination on a source implementing only `Reducible`.
+
+[Compiler tests](../tests/compiler_transform_bindings_test.odin) cover
+forward aliases, names in editor queries and replacement in the REPL.
+A package can export a transform and keep its helpers private. Changing
+an imported limit without changing file size or modification time,
+hiding the export and restoring it all agree with a fresh build.
+The static extension suite exposed a missing index initialization when
+a package emitted a field access as its first expression. The emitter
+now initializes the index on lookup.
+
+A [Kvist composer](../experiments/library-transducers/xf/compose.kvist)
+now generates the calls between library steps. The [comparison](../experiments/library-transducers/auto.kvist)
+covers 2,250 configurations with one buffer and 450 with two, on both
+native slices and a reduction-only source. It also checks lifecycle
+events, failures and zero demand. Two integer buffers require two allocations
+and leave zero bytes live. Groups borrow their storage until the sink returns.
+
+[Managed groups](../experiments/library-transducers/managed.kvist) retain
+individual Data items across two buffers and release them after delivery
+or failure. A separate [scratch source](../experiments/library-transducers/scratch.kvist)
+invalidates its view after every call. An explicit copy preserves the
+original rows, including the partial final group.
+
+The first managed run leaked 456 bytes in three subtotals. A smaller
+case, `(let [result: int (let [row (wrap n)] (read-row row))] result)`,
+leaked 152 bytes. The emitter flattened the inner bindings and skipped
+cleanup of `row`. [Scoped emission](../src/odin/kvist/emit_ownership.odin)
+now lets plain results leave by value while destroying local owners.
+The [regression](../examples/coverage/packages/ownership-data-edge-tests.kvist)
+covers inferred and explicit result types with an outer name in scope.
+
+The [four-way scalar comparison](../experiments/library-transducers/README.md)
+on an M1 Pro with Odin dev-2026-09 and `-o:speed` gave median times of
+3.159 ms for a loop, 3.166 ms for the built-in transform, 3.158 ms for
+the handwritten library fold and 3.167 ms for the generated composition.
+The spread between runs exceeded the differences between medians.
+The result applies to this scalar workload. The generated declaration
+still fixes its input and sink and needs a typed wrapper for export.
+
+### Verification of reusable transforms
+
+Both the standard compiler and a build with all five experiments enabled
+passed 1,301 compiler tests and 33 CLI tests apiece. The native matrix
+ran 467 tracked tests across 34 suites plus the nREPL and LLVM checks.
+A [handwritten loop](../experiments/transform-bindings/main.kvist)
+agreed with all four consumers on 3,360 combinations of source size,
+threshold, drop and take. The 17 binding tests, three push-only tests
+and 21 library tests also passed as optimized Odin test packages.
+
+In one live REPL session a two-item limit gave 6, replacing the limit
+with one gave 2 and refining the replacement with a second doubling
+gave 4. The package verifier checked warm edits and adapter replacement.
+All 101 example programs produced identical Odin and diagnostics with
+typed macros off and on. Focused Vev, Kimen and Ro Agent Ops tests
+passed with the same existing warnings as the previous run.
+
 ## Tail recurrence
 
 On 27 December 2026 the standard compiler gained

@@ -43,6 +43,14 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         return "", Compile_Error{message = "unsupported call head", span = head.span}, false
     }
 
+    ensure_emitter_indexes(e)
+    if len(e.transform_indices) > 0 {
+        name := map_name(head.text)
+        defer delete(name)
+        if name in e.transform_indices {
+            if _, local := lookup_local_type(e, name); !local { return "", transform_runtime_error(head), false }
+        }
+    }
     if head_ty, ok_head_ty := obvious_form_type(e, head);
        ok_head_ty && type_text_is_managed_value(e, head_ty) {
         if len(form.items) != 2 && len(form.items) != 3 {
@@ -924,6 +932,11 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
             return deref_expr_text(map_name(form.text[:len(form.text)-1])), {}, true
         }
         name := map_value_path(form.text)
+        if _, transform := find_transform_decl(e, name); transform {
+            if _, local := lookup_local_type(e, name); !local {
+                return "", transform_runtime_error(form), false
+            }
+        }
         if name_in_list(e.repl_var_names, name) {
             if _, local := lookup_local_type(e, name); !local {
                 return deref_expr_text(fmt.tprintf("%s()", name)), {}, true

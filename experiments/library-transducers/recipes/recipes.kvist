@@ -1,0 +1,38 @@
+(package recipes)
+(import coll "kvist:coll")
+(import xf "../xf")
+(import steps "../steps")
+(import batch "../batch")
+
+(defstruct Limits [width: int items: int groups: int])
+(defstruct Receipt [count: int total: int values: [4]int])
+
+(defn- accept [r: ^Receipt value: int] -> xf.Flow
+  (when (= r.count (len r.values)) (return .Failed))
+  (set! r.values[r.count] value)
+  (inc! r.count)
+  (mut! r.total += value)
+  .More)
+
+(defn- odd? [x: int] -> bool (= (% x 2) 1))
+
+(xf.pipeline generated-grouped Limits int [Receipt accept]
+  (steps.select odd?)
+  (steps.limit items)
+  (batch.groups width)
+  (steps.limit groups)
+  (batch.totals))
+
+(xf.pipeline generated-chained Limits int [Receipt accept]
+  (batch.groups width)
+  (batch.totals)
+  (steps.limit items)
+  (batch.groups width)
+  (steps.limit groups)
+  (batch.totals))
+
+(defn grouped [config: Limits sink: ^Receipt xs: (coll.Reducible $C $T)] -> bool
+  (generated-grouped config sink xs))
+
+(defn chained [config: Limits sink: ^Receipt xs: (coll.Reducible $C $T)] -> bool
+  (generated-chained config sink xs))

@@ -1,0 +1,10 @@
+(package billing)
+
+(defstruct Order [amount: int refunded: int paid: bool])
+
+(defn- paid? [order: Order] -> bool order.paid)
+(defn- net [order: Order] -> int (- order.amount order.refunded))
+
+(def- paid (filter paid?))
+(def paid-totals (comp paid (map net)))
+(def first-two (comp paid-totals (take 2)))

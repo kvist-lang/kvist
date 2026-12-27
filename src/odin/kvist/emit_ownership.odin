@@ -15,25 +15,24 @@ binding_value_is_let :: proc(binding: Binding) -> bool {
         binding.value.items[0].text == "let"
 }
 
-// Lower a Data-valued initializer as a real lexical scope. This keeps
-// mutation and early exits in the enclosing procedure. The final binding
-// borrows or takes ownership in the usual way before transferring its
-// reference out, even when the body returns a local from an outer scope.
-emit_data_let_initializer :: proc(e: ^Emitter, binding: Binding, returns: Return_Spec) -> (Compile_Error, bool) {
+// Keep inner owners in a real lexical scope. Plain results can leave by
+// value. A Data result first acquires its own reference through a typed
+// binding, even when the tail borrows a value from the outer scope.
+emit_scoped_let_initializer :: proc(e: ^Emitter, binding: Binding, returns: Return_Spec, ty: string) -> (Compile_Error, bool) {
     form := binding.value
     if len(form.items) < 3 {
         return Compile_Error{message = "let expects bindings and body", span = form.span}, false
     }
-    mark_data_type(e)
+    if ty == "Data" { mark_data_type(e) }
     dest := thread_temp_name(e)
     temp := thread_temp_name(e)
-    emit_line_mapped(e, fmt.tprintf("%s: Data", dest), form.span)
+    emit_line_mapped(e, fmt.tprintf("%s: %s", dest, ty), form.span)
     push_local_type_scope(e)
     defer pop_local_type_scope(e)
-    bind_local_type(e, dest, "Data", mutable = true)
+    bind_local_type(e, dest, ty, mutable = true)
     tail := form.items[len(form.items)-1]
     span := tail.span
-    local := make_vector_form({make_symbol_form(fmt.tprintf("%s:", temp), span), make_symbol_form("Data", span), tail}, span)
+    local := make_vector_form({make_symbol_form(fmt.tprintf("%s:", temp), span), make_symbol_form(ty, span), tail}, span)
     transfer := make_list_form({make_symbol_form("set!", span), make_symbol_form(dest, span), make_symbol_form(temp, span)}, span)
     block := make_list_form(form.items[:], form.span)
     block.items[len(block.items)-1] = make_list_form({make_symbol_form("let", span), local, transfer}, span)
@@ -42,7 +41,27 @@ emit_data_let_initializer :: proc(e: ^Emitter, binding: Binding, returns: Return
     return {}, true
 }
 
-emit_let_value_binding_assignment :: proc(e: ^Emitter, binding: Binding) -> (Compile_Error, bool) {
+// A simple scalar initializer can still be flattened. Inspect locals in
+// binding order so aliases, destructuring and shadowing see the right type.
+let_initializer_needs_scope :: proc(e: ^Emitter, bindings: []Binding) -> bool {
+    push_local_type_scope(e)
+    defer pop_local_type_scope(e)
+    for inner in bindings {
+        if inner.deferred_delete || inner.defer_with_cleanup || inner.err_deferred_delete ||
+           binding_value_is_let(inner) { return true }
+        before := len(e.local_types)
+        bind_obvious_binding_types(e, inner)
+        for param in e.local_types[before:] {
+            if ownership_type_has_destructor(e, param.ty) { return true }
+            for outer in e.local_types[:before] {
+                if param.name == outer.name { return true }
+            }
+        }
+    }
+    return false
+}
+
+emit_let_value_binding_assignment :: proc(e: ^Emitter, binding: Binding, returns: Return_Spec = {}) -> (Compile_Error, bool) {
     let_form := binding.value
     if len(let_form.items) < 3 {
         return Compile_Error{message = "let expects bindings and body", span = let_form.span}, false
@@ -50,6 +69,11 @@ emit_let_value_binding_assignment :: proc(e: ^Emitter, binding: Binding) -> (Com
     inner_bindings, err_bind, ok_bind := parse_let_bindings(let_form.items[1])
     if !ok_bind {
         return err_bind, false
+    }
+    defer delete(inner_bindings)
+    if ty, known := obvious_binding_type(e, binding); known && type_text_is_plain_value(e, ty) &&
+       let_initializer_needs_scope(e, inner_bindings[:]) {
+        return emit_scoped_let_initializer(e, binding, returns, ty)
     }
     err_tail, bad_tail := let_errdefer_tail_error(inner_bindings[:], false)
     if bad_tail {
@@ -73,7 +97,7 @@ emit_let_value_binding_assignment :: proc(e: ^Emitter, binding: Binding) -> (Com
                 return err_data, false
             }
         } else if binding_value_is_let(inner) {
-            err_inner, ok_inner := emit_let_value_binding_assignment(e, inner)
+            err_inner, ok_inner := emit_let_value_binding_assignment(e, inner, returns)
             if !ok_inner {
                 return err_inner, false
             }

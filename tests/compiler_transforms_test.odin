@@ -2452,7 +2452,7 @@ reject_transform_step_as_runtime_value :: proc(t: ^testing.T) {
 
 (defn bad []
   (let [xf (map inc)]
-    (return)))`
+    (return xf)))`
 
     _, err, ok := kvist.compile_source(source)
     testing.expect_value(t, ok, false)
@@ -2461,7 +2461,7 @@ reject_transform_step_as_runtime_value :: proc(t: ^testing.T) {
     }
     defer delete(err.message)
 
-    testing.expect_value(t, strings.contains(err.message, "map"), true)
+    testing.expect_value(t, strings.contains(err.message, "cannot be used as a runtime value"), true)
 }
 
 @(test)

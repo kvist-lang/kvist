@@ -316,6 +316,20 @@ repl_filter_runtime_value_names :: proc(
     }
 }
 
+// Transform bindings are classified after package linking and lowering.
+// Retain their source across generations without allocating runtime slots.
+repl_without_transforms :: proc(names: []string, decls: []IR_Decl) -> []string {
+    n := 0
+    names_loop: for name in names {
+        for &decl in decls {
+            if decl.kind == .Transform && decl.transform_decl.name == name { continue names_loop }
+        }
+        names[n] = name
+        n += 1
+    }
+    return names[:n]
+}
+
 Repl_Batch :: struct {
     eval_form:   CST_Form,
     definitions: [dynamic]CST_Form,

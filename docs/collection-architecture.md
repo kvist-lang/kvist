@@ -24,23 +24,18 @@ include generated code, ownership checks and a callback forwarding issue.
 |---|---|---|
 | A. Static foundation | Built-in operations select explicitly installed implementations. Removing an adapter on a warm build removes that capability. | Public declarations remain experimental. Check new capabilities separately. |
 | B. Reduction | A single reduction can feed all three terminal consumers. Quotas work before, between and after nested expansions. | Share more validation and cleanup facts with direct loops. Ordinary `for` still needs an iterator. |
-| C. Library steps | [Two Kvist packages](../experiments/library-transducers/README.md) implement selection, stopping and grouping. Two buffers finish in order. | Automate composition. Specify what buffered values may borrow and how to retain managed elements. |
+| C. Library steps | [Kvist macros](../experiments/library-transducers/README.md#compose-once-and-reuse) compose independent steps. Two buffers finish in order. | Check arbitrary borrows and remove package wrappers before reviewing a public interface. |
 | D. Common library | [22 core operations](packages.md#core-collections), including three positional queries. | Evaluate eager selection and grouping with explicit result ownership. |
 | E and F | Direct callbacks preserve identity across wrappers. Managed named results and generic collection returns have new lifetime regressions. | Escaping closures and shared compiler queries remain separate work. |
 
-The next stage is [reusable transforms](#next-stage--reusable-transforms).
-The proposed binding syntax needs review. The [transform guide](transforms.md)
-shows what works today.
+## Reusable transforms
 
-## Next stage — reusable transforms
-
-**Proposal for discussion.** Give a pipeline an ordinary name, compose it
-with other steps and use it with several consumers. Keep the source and
-the choice of result outside the definition. A name should describe a
-domain operation that makes sense in more than one place.
+The [binding trial](../experiments/transform-bindings/README.md) now
+runs on the standard compiler. Prefer a name when it expresses one
+domain rule that several consumers share. Keep a one-off composition
+inline. The [transform guide](transforms.md#name-a-rule-once) covers both.
 
 ```clojure
-;; Proposed syntax
 (def paid-totals (comp (filter paid?) (map order-total)))
 (def first-three (comp paid-totals (take 3)))
 
@@ -48,62 +43,57 @@ domain operation that makes sense in more than one place.
 (into [dynamic]int first-three orders)
 ```
 
-Today `deftransform` already supports both uses and composition by name.
-At `10f7f7d0` the inline pipeline, a multi-step declaration, a declaration
-with explicit `comp` and a second declaration adding `take` produced
-byte-identical Odin for the same arithmetic on the native slice
-`[1, 2, 3]`.
-An ordinary `def` reported that the compiler could not infer the type of a
-runtime-initialized definition. A `let` binding rejected the filter as a
-runtime value.
-
 ### Binding and execution
 
-Separate the configuration captured at binding time from the mutable
-state needed to process one source. For example, a proposed local binding
-`(let [top (comp paid-totals (take (quota)))] ...)` would evaluate
-`quota` once on entering the binding. Each use of `top` would start with
-that same limit and its own counter. A later local with the same name
-must not change a captured binding.
+An untyped `def` or `def-` can name a static composition, a single
+step or another transform. A simple `let` can use runtime configuration.
+In `(let [top (comp paid-totals (take (quota)))] ...)` the call to
+`quota` runs once when execution reaches the binding. Each use starts
+from that value with a fresh counter. A typed callback captures the
+values it sees there, including pointer values and managed Data.
+Source traversal starts only when a consumer runs.
 
-This affects migration. With today's `(deftransform top (take (quota)))`,
-a probe counted zero calls before use and two after two reductions.
-Preserve that behavior for existing declarations. Start the `def` trial
-with statically known configurations. Decide how effectful global
-initializers fit the existing `def` rules before admitting them.
-Local `let` can exercise evaluation order and lifetimes independently.
-Keep escaping captures and heterogeneous runtime containers out of the
-first trial.
+Existing `(deftransform top (take (quota)))` still evaluates the call
+at each use. Preserve that contract. Global `def` limits currently
+require numeric literals or named numeric constants. Do not silently
+move an effect into a loop or repeat it at every consumer.
 
-### Implementation order and acceptance tests
+[Global resolution](../src/odin/kvist/transform_bindings.odin) runs
+after package linking. [Lexical lowering](../src/odin/kvist/local_transforms.odin)
+makes captures ordinary bindings before flow and lifetime analysis.
+Consumers share the existing typed step checks and generate their own
+state. A name cannot escape as a runtime value. No lazy sequence or
+runtime protocol table is involved.
 
-1. **Share one checked representation.** Resolve inline steps, named
-   pipelines and compositions of both to the same typed description.
-   Check cycles, shadowing, private names, imports and source locations.
-   Preserve user definitions of `comp` and eager calls such as `(map f xs)`.
-   Keep transform order left to right and leave room for function composition.
-2. **Try ordinary bindings.** Exercise `def`, `def-` and lexical `let`
-   against that description. Preserve `deftransform` and `deftransform-`.
-   Compare generated code, captured arguments and evaluation counts.
-   Test two uses of a stateful transform, an empty input, zero demand,
-   changed package exports, editor lookup and a live REPL redefinition.
-3. **Compose library steps.** Derive the wiring for the existing
-   [filter, take and partition-all experiment](../experiments/library-transducers/README.md).
-   The compiler should be able to consume one more step from another
-   package without knowing its name. Test the same pipeline on a native
-   slice and a source implementing only Reducible.
-4. **Make completion and cleanup predictable.** Stop pulling immediately.
-   Finish pending groups from upstream to downstream, skipping sinks
-   that already stopped. Unwind resources in reverse order on every
-   exit. Repeat the [two-buffer tests](../experiments/library-transducers/completion.kvist).
-   Specify retention or reject borrowed elements whose lifetime ends
-   before a flush. Compare allocations, pulls and optimized code with
-   the [scalar control](../experiments/library-transducers/measure/main.kvist).
-5. **Review the public API and examples.** Prefer a named domain pipeline
-   in a guide that shows several consumers. Keep a short one-off operation
-   inline and show a final local refinement such as `(comp paid-totals (take 3))`.
-   Decide whether ordinary bindings can become the preferred spelling
-   once the tests above pass. Any deprecation needs a separate decision.
+## Elements retained across a step
+
+The [composition experiment](../experiments/library-transducers/README.md)
+can wire independent steps, complete two buffers and unwind on failure.
+An integer is copied by value. A [managed buffer](../experiments/library-transducers/batch/managed.kvist)
+retains each Data item until delivery or cleanup. A sink saving the item
+past delivery needs its own reference. A [scratch source](../experiments/library-transducers/scratch.kvist)
+overwrites every record when its callback returns. The example copies
+the fields into an owned row while the borrowed slice remains valid.
+These are explicit library choices. The compiler cannot yet infer a safe
+retention policy for every borrowed element.
+
+## Next stage — library steps across package boundaries
+
+1. **Make exports reliable.** Today the composer uses private step
+   descriptions and ordinary typed wrappers for exported procedures.
+   Teach package discovery to see the final declarations of nested
+   expansions. Check privacy, warm edits, source locations and REPL
+   replacement. Preserve private generated helpers.
+2. **Separate the rule from its sink.** Lower one named library rule
+   for a scalar reduction and for collection on both a slice and a
+   reduction-only source. Compare generated code, pulls and cleanup
+   with the built-in path. Keep the step description private while
+   the declaration still fixes its sink and input type.
+3. **Protect borrowed input.** Reject saving the scratch view past the
+   callback, point at the field that would escape and demonstrate the
+   explicit copy in the diagnostic. Preserve the direct, allocation-free
+   scalar path. Repeat the two-buffer stop and failure tests after every
+   change to ownership or expansion.
 
 ## The test that drives this work
 
@@ -177,10 +167,9 @@ input, completion and resource cleanup. Completion may emit a final
 partial group. Cleanup must also run after failure. A downstream stop
 must prevent further emissions. State belongs to one use of a pipeline.
 
-Prototype three steps in Kvist. Filter exercises selection, take exercises
+The first three steps live in Kvist. Filter exercises selection, take exercises
 state and stopping, and partition-all exercises buffering and completion.
-Prove that a separate package can add a step without adding its name to
-the Odin emitter. Keep today's direct code generation as a comparison.
+A separate package adds a step without registering it in the Odin emitter. Keep today's direct code generation as a comparison.
 Review syntax and the lifetime of buffered values before adoption.
 
 ## D. Grow the common library

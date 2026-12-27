@@ -257,7 +257,7 @@ emit_if_branch_stmt :: proc(
             discard_result,
         )
     }
-    return emit_stmt(e, branch, last_in_proc, returns, discard_result)
+    return emit_stmt(e, branch, last_in_proc, returns, discard_result, fresh_block = true)
 }
 
 // An else-if test must not emit setup statements before the `else` token.
@@ -629,6 +629,7 @@ emit_stmt :: proc(
     last_in_proc: bool,
     returns: Return_Spec,
     discard_result := false,
+    fresh_block := false,
 ) -> (Compile_Error, bool) {
     if form.kind != .List {
         expr: string
@@ -815,6 +816,23 @@ emit_stmt :: proc(
         push_local_type_scope(e)
         defer pop_local_type_scope(e)
         scoped := !last_in_proc
+        // A tail let can share its enclosing Odin block only while its
+        // declarations are fresh. Nested bindings may hide outer locals.
+        if !scoped && !fresh_block && len(e.local_types) > 0 {
+            for b in bindings {
+                if b.name != "" {
+                    if _, exists := lookup_local_type(e, b.name); exists { scoped = true; break }
+                } else {
+                    names: [dynamic]string
+                    binding_declared_names_append(b, &names)
+                    defer delete(names)
+                    for name in names {
+                        if _, exists := lookup_local_type(e, name); exists { scoped = true; break }
+                    }
+                    if scoped { break }
+                }
+            }
+        }
         if scoped {
             emit_line(e, "{")
             e.indent += 1
@@ -873,9 +891,9 @@ emit_stmt :: proc(
                 }
             } else if binding_value_is_let(binding) {
                 if ty, known := obvious_binding_type(e, binding); known && type_text_is_managed_value(e, ty) {
-                    if err, ok := emit_data_let_initializer(e, binding, returns); !ok { return err, false }
+                    if err, ok := emit_scoped_let_initializer(e, binding, returns, "Data"); !ok { return err, false }
                     managed_ty, managed = ty, true
-                } else if err, ok := emit_let_value_binding_assignment(e, binding); !ok {
+                } else if err, ok := emit_let_value_binding_assignment(e, binding, returns); !ok {
                     return err, false
                 }
             } else {

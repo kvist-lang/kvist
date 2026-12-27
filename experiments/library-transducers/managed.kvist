@@ -1,0 +1,82 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import xf "xf")
+(import steps "steps")
+(import batch "batch")
+(import interval "../static-extensions/reduction-only/interval")
+
+(defstruct- Settings [width: int outer: int items: int fail-at: int])
+(defstruct- Archive [rows: [dynamic]Data offers: int reply: xf.Flow])
+
+(defn- save-rows [sink: ^Archive group: []Data] -> xf.Flow
+  (inc! sink.offers)
+  (for [row group] (data.append-retained! (addr sink.rows) row))
+  sink.reply)
+
+;; Each local row is released when its call returns, before the next pull.
+(defmacro- fresh-row [k slot emit]
+  `(~@(slice k 0) [Data _ _ _
+     (if (= x s.config.fail-at)
+       .Failed
+       (let [row: Data [x]] (~emit s row)))
+     _ _]))
+
+(defn- subtotal-row [group: []Data] -> Data
+  (let [total 0]
+    (for [row group] (mut! total += (int (data.int (data.nth row 0)))))
+    [total]))
+
+(defmacro- subtotals [k slot emit]
+  `(~@(slice k 0) [Data _ _ _
+     (let [row (subtotal-row x)] (~emit s row))
+     _ _]))
+
+(xf.pipeline archive-groups Settings int [Archive save-rows]
+  (steps.limit items)
+  (fresh-row)
+  (batch.row-groups width)
+  (subtotals)
+  (batch.row-groups outer))
+
+(t.deftest retained-items-outlive-two-buffers
+  (let [sink (zero Archive)
+        pulls 0
+        config (Settings 2 2 5 0)]
+    (defer (data.delete-owned-array! sink.rows))
+    (t.is (archive-groups config (addr sink) (interval.Interval 1 20 (addr pulls))))
+    (t.is (= pulls 5))
+    (t.is (= sink.offers 2))
+    (t.is (= (len sink.rows) 3))
+    (t.is (data.equal? sink.rows[0] '[3]))
+    (t.is (data.equal? sink.rows[1] '[7]))
+    (t.is (data.equal? sink.rows[2] '[5]))))
+
+(defn- check-run [config: Settings reply: xf.Flow ok?: bool expected-pulls: int saved: int] -> bool
+  (let [sink (Archive :reply reply)
+        pulls 0
+        result (archive-groups config (addr sink) (interval.Interval 1 20 (addr pulls)))]
+    (defer (data.delete-owned-array! sink.rows))
+    (and (= result ok?) (= pulls expected-pulls) (= (len sink.rows) saved))))
+
+(t.deftest managed-groups-stop-and-failure
+  ;; A full offer and one that arrives only at completion.
+  (t.is (check-run (Settings 2 2 9 0) .Stop true 4 2))
+  (t.is (check-run (Settings 2 2 9 0) .Failed false 4 2))
+  (t.is (check-run (Settings 2 2 3 0) .Stop true 3 2))
+  (t.is (check-run (Settings 2 2 3 0) .Failed false 3 2))
+  ;; Leave a row in each buffer. Failure must skip both pending offers.
+  (t.is (check-run (Settings 2 2 9 4) .More false 4 0))
+  (t.is (check-run (Settings 2 0 9 0) .More false 0 0))
+  (t.is (check-run (Settings 0 2 9 0) .More false 0 0))
+  (t.is (check-run (Settings 2 2 0 0) .More true 0 0)))
+
+(t.deftest managed-groups-native-source
+  (let [sink (zero Archive)
+        xs ([]int [1 2 3 4 5 6])]
+    (defer (data.delete-owned-array! sink.rows))
+    (t.is (archive-groups (Settings 3 4 6 0) (addr sink) xs))
+    (t.is (= sink.offers 1))
+    (t.is (= (len sink.rows) 2))
+    (t.is (data.equal? sink.rows[0] '[6]))
+    (t.is (data.equal? sink.rows[1] '[15]))))

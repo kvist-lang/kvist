@@ -1,0 +1,55 @@
+(package tests)
+(import "kvist:protocols" :refer [extend-type])
+(import coll "kvist:coll")
+(import t "kvist:test")
+(import data "kvist:data")
+(import steps "steps")
+(import xf "xf")
+(import batch "batch")
+
+;; Every callback borrows exactly the same pair. Invalidate the contents
+;; after each return, including the one that asks the source to stop.
+(defstruct Scratch [offers: int pulls: ^int])
+
+(defn reduce-scratch
+  [step: (fn [acc: $A x: []int] -> [next: A done?: bool])
+   init: A xs: Scratch] -> A
+  (let [acc init
+        cell (zero [2]int)]
+    (dotimes [i xs.offers]
+      (inc! xs.pulls^)
+      (set! cell[0] i)
+      (set! cell[1] (+ 10 i))
+      (let [[next done?] (step acc (slice cell 0))]
+        (set! cell[0] -1)
+        (set! cell[1] -1)
+        (set! acc next)
+        (when done? (break))))
+    acc))
+
+(extend-type Scratch
+  coll.Reducible (reduce-step reduce-scratch))
+
+;; Copy the current pair into an owned Data row before buffering.
+(defmacro- snapshot [k slot emit]
+  `(~@(slice k 0) [Data _ _ _
+     (let [row: Data [x[0] x[1]]] (~emit s row))
+     _ _]))
+
+(xf.pipeline collect-pairs Settings (slice int) [Archive save-rows]
+  (steps.limit items)
+  (snapshot)
+  (batch.row-groups width))
+
+(t.deftest scratch-rows-survive-reuse-and-end-of-source
+  (let [sink (zero Archive)
+        pulls 0
+        source (Scratch 10 (addr pulls))]
+    (defer (data.delete-owned-array! sink.rows))
+    (t.is (collect-pairs (Settings 2 0 3 0) (addr sink) source))
+    (t.is (= pulls 3))
+    (t.is (= sink.offers 2))
+    (t.is (= (len sink.rows) 3))
+    (t.is (data.equal? sink.rows[0] '[0 10]))
+    (t.is (data.equal? sink.rows[1] '[1 11]))
+    (t.is (data.equal? sink.rows[2] '[2 12]))))

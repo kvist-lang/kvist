@@ -1,0 +1,26 @@
+(package main)
+
+(defstruct Order [amount: int refunded: int paid: bool])
+
+(defn paid? [order: Order] -> bool order.paid)
+(defn order-total [order: Order] -> int (- order.amount order.refunded))
+
+;; Share the billing rule between a summary and a short payment history.
+(def paid-totals
+  (comp (filter paid?) (map order-total)))
+
+(defn revenue [orders: []Order] -> int
+  (transduce paid-totals + 0 orders))
+
+(defn recent-payments [orders: []Order limit: int] -> [dynamic]int
+  (let [recent (comp paid-totals (take limit))]
+    (into [dynamic]int recent orders)))
+
+(defn main []
+  (let [newest-first ([]Order [(Order 120 20 true)
+                               (Order 80 0 false)
+                               (Order 45 0 true)
+                               (Order 60 10 true)])
+        recent (recent-payments newest-first 2)]
+    (println "Revenue" (revenue newest-first))
+    (println "Latest payments" recent)))
