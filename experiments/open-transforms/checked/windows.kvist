@@ -1,0 +1,27 @@
+(package checked)
+
+;; A completed window borrows this run's storage for the projection only.
+(defstruct- Window [items: [dynamic]int used: int])
+
+(defn- open-window [width: int] -> Window
+  (assert (> width 0))
+  (Window (make [dynamic]int width) 0))
+
+(defn- finish-window [s: ^Window] -> [view: []int emit?: bool err: Batch-Error]
+  (when (= s.used 0) (return nil false nil))
+  (when (< s.used (len s.items)) (return nil false .Incomplete))
+  (set! s.used 0)
+  (return s.items[:] true nil))
+
+(defn- feed-window [s: ^Window x: int] -> [view: []int emit?: bool err: Batch-Error]
+  (when (< x 0) (return nil false .Negative))
+  (set! s.items[s.used] x)
+  (inc! s.used)
+  (if (= s.used (len s.items))
+    (finish-window s)
+    (return nil false nil)))
+
+(defn- close-window [s: ^Window] (delete s.items))
+
+(defmacro strict-windows [width]
+  `(experimental-step [open-window feed-window finish-window close-window ~width]))

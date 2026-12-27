@@ -2481,7 +2481,7 @@ reject_functional_transform_unknown_step :: proc(t: ^testing.T) {
     }
     defer delete(err.message)
 
-    testing.expect_value(t, err.message, "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, keep-indexed, take, take-while, drop, drop-while, distinct, and distinct-by")
+    testing.expect_value(t, err.message, "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, keep-indexed, take, take-nth, take-while, drop, drop-while, distinct, and distinct-by")
 }
 
 @(test)
@@ -2516,7 +2516,7 @@ reject_named_functional_transform_unknown_step_when_used :: proc(t: ^testing.T) 
     }
     defer delete(err.message)
 
-    testing.expect_value(t, err.message, "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, keep-indexed, take, take-while, drop, drop-while, distinct, and distinct-by")
+    testing.expect_value(t, err.message, "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, keep-indexed, take, take-nth, take-while, drop, drop-while, distinct, and distinct-by")
 }
 
 @(test)
@@ -2539,7 +2539,7 @@ reject_generated_shaped_functional_transform_step :: proc(t: ^testing.T) {
     }
     defer delete(err.message)
 
-    testing.expect_value(t, err.message, "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, keep-indexed, take, take-while, drop, drop-while, distinct, and distinct-by")
+    testing.expect_value(t, err.message, "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, keep-indexed, take, take-nth, take-while, drop, drop-while, distinct, and distinct-by")
 }
 
 @(test)
@@ -3142,4 +3142,32 @@ transform_callback_shorthand_points_to_a_typed_function :: proc(t: ^testing.T) {
     defer delete(output)
     defer kvist.compile_error_delete(&err)
     testing.expect(t, !ok && err.message == "transform steps expect one argument", err.message)
+}
+
+@(test)
+take_nth_checks_stride_at_the_binding_or_use_site :: proc(t: ^testing.T) {
+    for sample in ([]struct{body, diagnostic: string}{
+        {`(defn sum [xs: []int] -> int (transduce (take-nth true) + 0 xs))`, "int stride"},
+        {`(defn sum [xs: []int] -> int (transduce (take-nth 1.5) + 0 xs))`, "int stride"},
+        {`(defn size [] -> int 2)
+          (def sampling (take-nth (size)))`, "static limit"},
+        {`(import k "kvist:core")
+          (def sampling (k.take-nth 2))
+          (defn sum [xs: []int] -> int (transduce sampling + 0 xs))`, ""},
+        {`(defn sum [xs: []int n: int] -> int
+            (let [rule (take-nth n)] (transduce rule + 0 xs)))`, ""},
+    }) {
+        source := strings.concatenate({"(package main)\n", sample.body})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        if !testing.expectf(t, ok == (sample.diagnostic == ""), "%s: %s", sample.body, err.message) { continue }
+        if !ok {
+            testing.expect(t, strings.contains(err.message, sample.diagnostic), err.message)
+        } else {
+            testing.expect_value(t, strings.count(output, "[2]int{"), 1)
+            testing.expect(t, !strings.contains(output, "[dynamic]"))
+        }
+    }
 }

@@ -53,6 +53,23 @@
     (assert (= result.err .None))
     result.value))
 
+(defn sampled [xs: interval.Interval] -> int
+  (transduce (comp (take-nth 2) (take 32)) + 0 xs))
+
+(defn checked-windows [xs: interval.Interval] -> int
+  (let [rule (comp prefix (checked.strict-windows 4) (map sum-view) (take 8))
+        result (checked.sum rule xs)]
+    (assert (= result.err .None))
+    result.value))
+
+(defn record [value: int] -> [2]int ([2]int [1 value]))
+
+(defn decoded [xs: interval.Interval] -> int
+  (let [rule (comp prefix (mapcat record) (checked.unpack 1) (take 32))
+        result (checked.sum rule xs)]
+    (assert (= result.err .None))
+    result.value))
+
 (defn measure [label: string f: (fn [xs: interval.Interval] -> int)]
   (let [original context.allocator
         track (zero mem.Tracking-Allocator)
@@ -79,4 +96,7 @@
   (measure "windows" windows)
   (measure "interpose" separated)
   (measure "reverse" reversed)
-  (measure "checked" validated))
+  (measure "checked" validated)
+  (measure "sampled" sampled)
+  (measure "checked-windows" checked-windows)
+  (measure "decoded" decoded))

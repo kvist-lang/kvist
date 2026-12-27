@@ -14,6 +14,14 @@ transform_reduction_member :: proc(e: ^Emitter, ty: string) -> ^Operation_Member
     return nil
 }
 
+// A native input or push adapter takes one typed value. A cursor
+// instead opens from its own list of typed arguments inside the run.
+Reduction_Source :: struct {
+    item: string,
+    ty, text, adapter: string,
+    iterator: Reduction_Iterator,
+}
+
 Reduction_Consumer :: struct {
     kind: enum {Fold, Collect, Append},
     reducer: CST_Form,
@@ -27,6 +35,7 @@ reduction_state_type :: proc(e: ^Emitter, step: Transform_Step) -> string {
     #partial switch step.kind {
     case .Distinct, .Distinct_By: return "[dynamic]Data"
     case .Drop_While: return "bool"
+    case .Take_Nth: return "[2]int"
     case .Take, .Drop:
         if ty, known := obvious_form_type(e, step.callback); known { return ty }
     }
@@ -45,12 +54,12 @@ emit_reduction_transform :: proc(
     if !valid { return "", steps_err, false }
     defer delete(steps)
     if err := scratch_transform_error(e, member, steps[:], sink, transform); err.message != "" { return "", err, false }
-    return emit_prepared_reduction(e, member.receiver, member.item, source_text, member.name, transform, sink, steps[:])
+    input := Reduction_Source{item = member.item, ty = member.receiver, text = source_text, adapter = member.name}
+    return emit_prepared_reduction(e, input, transform, sink, steps[:])
 }
 
 emit_prepared_reduction :: proc(
-    e: ^Emitter, source_ty, item_ty, source_text, adapter: string, transform: CST_Form,
-    consumer: Reduction_Consumer, steps: []Transform_Step,
+    e: ^Emitter, src: Reduction_Source, transform: CST_Form, consumer: Reduction_Consumer, steps: []Transform_Step,
 ) -> (string, Compile_Error, bool) {
     sink := consumer
     // A checked reducer supplies a separate error conversion. Ordinary
@@ -109,8 +118,13 @@ emit_prepared_reduction :: proc(
         append(&fields, fmt.tprintf("capture_%d: %s", i, c.ty))
         append(&values, c.name)
     }
-    append(&params, fmt.tprintf("%s: %s", source_name, source_ty))
-    append(&args, source_text)
+    open_call := ""
+    if src.iterator.source != nil {
+        open_call = reduction_iterator_call(e, src.iterator, src.item, body, &params, &args)
+    } else {
+        append(&params, fmt.tprintf("%s: %s", source_name, src.ty))
+        append(&args, src.text)
+    }
     switch sink.kind {
     case .Fold:
         append(&params, fmt.tprintf("%s: %s", init_name, result_ty))
@@ -123,6 +137,11 @@ emit_prepared_reduction :: proc(
     }
     returns := "" if sink.kind == .Append else fmt.tprintf(" -> %s", result_ty)
     fmt.sbprintf(&b, "(proc(%s)%s {{\n", strings.join(params[:], ", "), returns)
+    // Open before the demand guard. Stage defers registered below run
+    // first, so the cursor is still alive through finish and close.
+    if source := src.iterator.source; source != nil {
+        emit_reduction_iterator_open(&b, source, source_name, open_call)
+    }
     if err, ready := emit_transform_state_prelude(e, &b, steps[:], 1); !ready { return "", err, false }
     if sink.kind == .Fold {
         fmt.sbprintf(&b, "    %s := %s\n", out, init_name)
@@ -174,7 +193,7 @@ emit_prepared_reduction :: proc(
     // incomplete signature when checking nested procedures in parallel.
     for index := len(stages); index >= 0; index -= 1 {
         first, last := 0, len(steps)
-        input, name := item_ty, callback
+        input, name := src.item, callback
         if index > 0 {
             prev := stages[index-1]
             first, input, name = prev.position+1, prev.output, prev.next
@@ -198,12 +217,17 @@ emit_prepared_reduction :: proc(
         fmt.sbprintf(&b, "    %s = %s(%s)\n    defer %s(&%s)\n", slot, stage.start,
                      steps[stage.position].state_name, stage.close, slot)
     }
-    if adapter == "" {
-        fmt.sbprintf(&b, "    for %s in %s {{\n", item, source_name)
+    if src.adapter == "" {
+        if source := src.iterator.source; source != nil {
+            ok := transform_item_name(e, nil, body, "source_ok")
+            emit_iterator_pull_loop(&b, source, source_name, item, ok)
+        } else {
+            fmt.sbprintf(&b, "    for %s in %s {{\n", item, source_name)
+        }
         done := transform_temp_name(e)
         fmt.sbprintf(&b, "        _, %s := %s(&%s, %s)\n        if %s {{ break }}\n    }}\n", done, callback, state, item, done)
     } else {
-        fmt.sbprintf(&b, "    _ = %s(%s, &%s, %s)\n", adapter, callback, state, source_name)
+        fmt.sbprintf(&b, "    _ = %s(%s, &%s, %s)\n", src.adapter, callback, state, source_name)
     }
     // A stop in segment k cancels offers from earlier stages. Stages at
     // and after k can still hold partial results. Their final offers may
@@ -211,7 +235,17 @@ emit_prepared_reduction :: proc(
     for stage, index in stages {
         fmt.sbprintf(&b, "    if %s.stopped <= %d {{\n", state, index+1)
         if stage.emit != "" {
-            fmt.sbprintf(&b, "        %s(&%s.stage_%d, &%s, %s)\n", stage.finish, state, stage.position, state, stage.emit)
+            status := ""
+            if stage.fail != "" { status = transform_temp_name(e) }
+            strings.write_string(&b, "        ")
+            if status != "" { fmt.sbprintf(&b, "%s := ", status) }
+            fmt.sbprintf(&b, "%s(&%s.stage_%d, &%s, %s)\n", stage.finish, state, stage.position, state, stage.emit)
+            if status != "" {
+                append_indent(&b, 2)
+                guard := fmt.tprintf("%s.stopped <= %d && ", state, index+1)
+                emit_library_failure(&b, stage, state, status, guard, 2, true)
+                strings.write_byte(&b, '\n')
+            }
         } else {
             call := fmt.tprintf("%s(&%s.stage_%d)", stage.finish, state, stage.position)
             emit_library_offer(e, &b, stage, call, state, 2, true)
@@ -257,10 +291,21 @@ emit_reduction_segment :: proc(
             // later downstream stop if the final offer also stopped.
             sealed := transform_temp_name(e)
             append_indent(b, 2+close)
-            fmt.sbprintf(b, "%s := %s(&%s.stage_%d, %s, %s, %s)\n", sealed, boundary.feed, ctx, boundary.position, value, ctx, boundary.emit)
+            status := ""
+            strings.write_string(b, sealed)
+            if boundary.fail != "" {
+                status = transform_temp_name(e)
+                fmt.sbprintf(b, ", %s", status)
+            }
+            fmt.sbprintf(b, " := %s(&%s.stage_%d, %s, %s, %s)\n", boundary.feed, ctx, boundary.position, value, ctx, boundary.emit)
             append_indent(b, 2+close)
             fmt.sbprintf(b, "if %s.stopped > %d {{ return %s, true }}\n", ctx, level, ctx)
             append_indent(b, 2+close)
+            if status != "" {
+                emit_library_failure(b, boundary^, ctx, status, "", 2+close, false)
+                strings.write_byte(b, '\n')
+                append_indent(b, 2+close)
+            }
             fmt.sbprintf(b, "if %s {{ %s.stopped = %d; return %s, true }}\n", sealed, ctx, level+1, ctx)
         } else {
             call := fmt.tprintf("%s(&%s.stage_%d, %s)", boundary.feed, ctx, boundary.position, value)

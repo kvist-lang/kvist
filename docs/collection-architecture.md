@@ -24,8 +24,8 @@ include generated code, ownership checks and a callback forwarding issue.
 |---|---|---|
 | A. Static foundation | Built-in operations select explicitly installed implementations. Removing an adapter on a warm build removes that capability. | Public declarations remain experimental. Check new capabilities separately. |
 | B. Reduction | A single reduction can feed all three terminal consumers. Quotas work before, between and after nested expansions. | Share more validation and cleanup facts with direct loops. Ordinary `for` still needs an iterator. |
-| C. Library steps | [Named library rules](../experiments/open-transforms/README.md) can reuse a buffer, emit several values and report typed errors through separate private contracts. | Unify completion, failure and result ownership across consumers before reviewing a public interface. |
-| D. Common library | [26 core operations](packages.md#core-collections), including eager prefix and suffix selection. | Compare grouping and stateful selection on native and reduction-only sources. |
+| C. Library steps | [Named library rules](../experiments/open-transforms/README.md) accept typed configuration and support checked completion on arrays, reduction-only sources and iterators. | Test failure in the destination itself and ownership across package boundaries. |
+| D. Common library | [29 core operations](packages.md#core-collections), including sampling and adjacent values. | Establish cleanup for nested results before promoting [owned grouping](../experiments/owned-groups/README.md). |
 | E and F | Direct callbacks preserve identity across wrappers. Managed named results and generic collection returns have new lifetime regressions. | Escaping closures and shared compiler queries remain separate work. |
 
 ## Reusable transforms
@@ -97,7 +97,8 @@ point of use. The library chooses how to buffer and emit each group.
 
 The [billing package](../experiments/open-transforms/billing/billing.kvist)
 imports the grouping step from another package. Only this step needs the
-experimental bridge. Configuration currently accepts one integer. The
+experimental bridge. [Configuration](../experiments/open-transforms/config.md) can be a
+plain value such as a pair of thresholds. Each use gets fresh state. The
 step description and the checked consumer interface remain private.
 
 ## Groups and completion
@@ -126,27 +127,39 @@ unchecked consumers of fallible steps.
 **The source argument chooses execution.** In the standard compiler,
 `(take n xs)` produces an owned result immediately. `(take n)` describes
 a step. [The same distinction](packages.md#prefixes-and-suffixes) applies
-to `drop`, `take-while` and `drop-while`. Keep `arr` views available for
+to `drop`, `take-nth`, `take-while` and `drop-while`. Keep `arr` views available for
 borrowed results. A named rule carries no traversal or shared mutable state.
 
-## Next stage — a shared contract for consumers
+## A shared contract for consumers
 
-1. **Test one failure model across consumers.** Let an emitting step
-   report an error before and after its first successful offer. Exercise
-   a failing producer during completion. Distinguish an owned collection
-   that can be discarded from an existing destination with committed writes.
-   Require a checked consumer to handle every possible error.
-2. **Generalize the library contract.** Try a second item type and a
-   configuration containing more than an integer. Keep direct calls
-   and test the same named rule on a slice, a reduction-only source and
-   an iterator with disposal. Compare generated code with the current
-   built-in loops. Avoid committing to public syntax until the contracts
-   agree on demand, cleanup and failure.
-3. **Grow core through reusable algorithms.** Start with positional
-   selection such as `take-nth` and a grouping operation with well-defined
-   retention. Compare partial groups, empty inputs, ordering, borrowed
-   fields and Data lifetimes. Keep representation-specific operations
-   qualified when the caller needs to choose a storage policy.
+The same [sampling rule](../experiments/open-transforms/combined.kvist)
+runs on a slice, a push-only interval and an iterator with disposal.
+It decodes runs, samples ticks and projects borrowed pairs. The first
+downstream stop or error decides which offers survive. An ordinary stop
+can leave later stages to finish. An error cancels all remaining offers.
+Each opened stage closes once, then the iterator releases its storage.
+
+The [checked library](../experiments/open-transforms/checked/collect.kvist)
+chooses what survives failure. A new result can discard its partially
+filled buffer. An existing destination keeps its committed prefix.
+These consumers currently work with concrete item and error types.
+A [separate grouping trial](../experiments/owned-groups/README.md)
+uses nested native arrays to keep groups after the source is gone.
+
+## Next stage — ownership across library boundaries
+
+1. **A destination that can fail.** Give a capacity-limited writer the
+   same error path as a producer. Test a rejected Data item during a
+   burst and a final flush. Check exactly which writes were committed,
+   how many times the source was read and who releases each item.
+2. **A group that can escape safely.** Carry the destructor through a
+   returned generic array of arrays, including `try` and early returns.
+   Check a producer that reuses scratch memory. Allow an owned intermediate
+   such as `(map row xs)` when the compiler can prove its last use.
+3. **Decide what belongs in core.** Compare checked grouping with
+   `arr.partition-all` views and Data vectors. Use one application with
+   a real writer to decide whether a public contract can cover these
+   policies without a new form or implicit storage choices.
 
 ## The test that drives this work
 
@@ -230,7 +243,7 @@ Review syntax and the lifetime of buffered values before adoption.
 Keep the automatically available API in `kvist:core`. Implement algorithms
 in [Kvist](../src/kvist/coll/algorithms.kvist) and retain qualified helpers
 that specify representation, borrowing or mutation. The current library has
-[26 automatic collection operations](packages.md#core-collections).
+[29 automatic collection operations](packages.md#core-collections).
 Aim for 50–70 coherent operations if their contracts justify them.
 Count useful algorithms per abstraction and test extension by another
 package. A list of exported names alone cannot establish generality.
@@ -238,8 +251,8 @@ package. A list of exported names alone cannot establish generality.
 | Family | Candidates and decisions |
 |---|---|
 | Queries | first, second and last return a value and a presence flag. Decide how peek, some, min-key and max-key report absence. |
-| Selection | take, drop, take-while and drop-while collect results. Extend the same distinction to take-nth. |
-| Composition | mapcat, flatten, distinct-by, dedupe, concat, interleave and interpose need element lifetime and ordering rules. |
+| Selection | take, take-nth, drop, take-while and drop-while work as eager calls or steps. |
+| Composition | dedupe and interpose work eagerly. Evaluate mapcat, flatten, distinct-by, concat and interleave next. |
 | Grouping | partition, partition-all, partition-by, split-at and split-with need rules for partial groups and sharing. |
 | Reduction and ordering | reduce-kv, reductions, sort, sort-by and reverse should expose one-pass and storage requirements. |
 | Lookup and updates | zipmap, get-in, assoc-in, update-in, select-keys, merge and merge-with need clear mutation and ownership semantics. |

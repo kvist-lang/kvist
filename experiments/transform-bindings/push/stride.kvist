@@ -1,0 +1,23 @@
+(package tests)
+(import t "kvist:test")
+(import interval "../../static-extensions/reduction-only/interval")
+
+(defn- stride-agrees? [size: int stride: int quota: int] -> bool
+  (let [pulls 0 source (interval.Interval 1 (+ 1 size) (addr pulls))
+        rule (comp (take-nth stride) (take quota))
+        out (into [dynamic]int rule source)
+        n (if (or (<= stride 0) (<= quota 0)) 0
+            (min quota (/ (+ size (- stride 1)) stride)))
+        reads (if (or (<= stride 0) (<= quota 0)) 0
+                (min size (+ 1 (* (- quota 1) stride))))]
+    (when (or (!= (len out) n) (!= pulls reads)) (return false))
+    (dotimes [i n] (when (!= out[i] (+ 1 (* i stride))) (return false)))
+    (set! pulls 0)
+    (let [total (transduce rule + 0 source)]
+      (and (= pulls reads) (= total (+ n (/ (* stride (* n (- n 1))) 2)))))))
+
+(t.deftest stride-spends-demand-only-on-selected-items
+  (dotimes [size 20]
+    (dotimes [stride 12]
+      (dotimes [quota 15]
+        (t.is (stride-agrees? size (- stride 1) (- quota 1)))))))

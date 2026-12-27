@@ -273,6 +273,52 @@ and focused Vev, Kimen and Ro Agent Ops checks passed with the existing
 application warnings. One [intermittent linker failure](odin-compatibility.md#checking-generated-test-procedures)
 did not recur in ten additional builds.
 
+### Sampling, checked delivery and independent groups
+
+On 27 December 2026 P36 brought [core](packages.md#sampling-and-adjacent-items)
+to 29 automatic collection operations. The new eager algorithms are
+[written in Kvist](../src/kvist/coll/algorithms.kvist). `dedupe` compares
+adjacent items and `interpose` retains the separator each time it saves a
+Data item. Escape checks trace both the separator and the source.
+`take-nth` also works inside a reusable transform. The [push test](../experiments/transform-bindings/push/stride.kvist)
+checks its results and source reads in 3,600 cases. For positive quota
+`q` and stride `n`, a long enough input needs exactly `1 + (q - 1) * n`
+items. Either argument at or below zero prevents the first read.
+
+P37 and P38 separate [typed configuration](../experiments/open-transforms/config.md)
+from run state and allow [iterators](../experiments/open-transforms/iterator.md)
+to feed the same rule as native arrays and reduction-only sources.
+Built-in steps still use direct iterator loops. Each iterator opens once
+and disposes after stage cleanup, including when no item is requested.
+
+P39 uses one error path for single offers, borrowed windows and multiple
+emissions. A downstream stop wins over a late error from the producer.
+The [combined trial](../experiments/open-transforms/combined.kvist)
+expands readings, decodes them, samples every third tick and projects
+complete pairs. Across 624 cases the sum, fresh array and append operation
+agreed on the first error, the results and how far to read. The append
+operation kept its committed prefix when the fresh array was discarded.
+
+In the [eleven-way measurement](../experiments/open-transforms/README.md#choosing-a-group-representation)
+every plan returned 1,024 after 63 reads with no live bytes at return.
+Sampling and checked decoding both allocated zero times. A checked
+window allocated once for its reusable buffer.
+
+P40 tests [owned groups](../experiments/owned-groups/README.md) in a
+Kvist package with no additional compiler support. The trial checks 462
+combinations of width and size, including a discarded group of retained
+Data. The native result still needs explicit nested cleanup, and an
+owned intermediate must be bound before grouping. These constraints
+keep the operation out of core for now.
+
+The standard and five-flag builds each passed 1,325 compiler tests and
+33 CLI tests. The matrix passed 534 tracked tests in 36 suites, nREPL and LLVM
+checks. The 48 open transform tests also passed ten consecutive cold
+builds after [limiting Odin compiler threads on Darwin arm64](odin-compatibility.md#checking-generated-test-procedures).
+The example check covered 125 files. All 102 comparison programs gave
+identical generated code and diagnostics. The static extension verifier
+and focused Vev, Kimen and Ro Agent Ops tests passed with existing warnings.
+
 ## Tail recurrence
 
 On 27 December 2026 the standard compiler gained

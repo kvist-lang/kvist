@@ -1,0 +1,48 @@
+(package tests)
+(import t "kvist:test")
+(import alarms "alarms")
+(import interval "../static-extensions/reduction-only/interval")
+
+(def trigger-level 8)
+(def alert-band (alarms.Band :reset 3 :trigger trigger-level))
+(def crossings (alarms.crossings alert-band))
+
+(defn- tick [x: alarms.Sample] -> int x.tick)
+(defn- ramp [x: int] -> alarms.Sample (alarms.Sample x x))
+(def alert-times (comp crossings (map tick)))
+
+(t.deftest static-band-on-native-and-reducible-sources
+  (let [trigger-level 99
+        alert-band (alarms.Band 30 trigger-level)
+        xs ([]alarms.Sample [(alarms.Sample 1 8) (alarms.Sample 2 12)
+                             (alarms.Sample 3 4) (alarms.Sample 4 9)
+                             (alarms.Sample 5 3) (alarms.Sample 6 11)])
+        alerts (into [dynamic]alarms.Sample crossings xs)
+        pulls 0
+        src (interval.Interval 1 100 (addr pulls))]
+    (t.is (= alert-band.trigger 99))
+    (t.is (= (len alerts) 2))
+    (t.is (= alerts[0].tick 1))
+    (t.is (= alerts[1].tick 6))
+    (t.is (= (transduce alert-times + 0 xs) 7))
+    (t.is (= (transduce (comp (map ramp) alert-times (take 1)) + 0 src) 8))
+    (t.is (= pulls 8))))
+
+(defn- read-band [calls: ^int] -> alarms.Band
+  (inc! calls^)
+  (alarms.Band 3 8))
+
+(t.deftest runtime-band-snapshot-and-independent-state
+  (let [calls 0
+        settings (alarms.Band 3 8)
+        snapshot (alarms.crossings settings)
+        local (alarms.crossings (read-band (addr calls)))
+        ticks (comp local (map tick))
+        xs ([]alarms.Sample [(alarms.Sample 1 10) (alarms.Sample 2 11)])]
+    (set! settings.trigger 20)
+    (t.is (= calls 1))
+    (t.is (= (transduce (comp snapshot (map tick)) + 0 xs) 1))
+    (t.is (= (transduce ticks + 0 xs) 1))
+    (t.is (= (transduce ticks + 0 xs) 1))
+    (t.is (= (transduce (comp ticks (take 0)) + 0 xs) 0))
+    (t.is (= calls 1))))

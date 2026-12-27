@@ -10,7 +10,7 @@ library_view_result :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
     if frame.key.parameters == 0 { return false }
     state := frame.key.decl.params[0]
     if _, shadowed := result_path_lookup(frame, state.name); shadowed { return false }
-    if count == 2 && frame.key.decl != frame.proof.library_finish {
+    if count == len(frame.proof.library_finish.returns.named) && frame.key.decl != frame.proof.library_finish {
         target, found := result_path_call(frame, form)
         return found && target == frame.proof.library_finish && result_symbol_maps_to_name(form.items[1], state.name)
     }

@@ -464,3 +464,17 @@ undefined local procedure symbols including `__proclit$anon-1.kvist_step-2`
 during `kvist test`. The same compiler and source passed the full verifier
 on retry and all ten additional tracked test builds. The cause is unresolved.
 Keep this observation separate from the checker diagnostic above.
+
+On 27 December 2026 a subsequent build of the expanded suite terminated
+without diagnostics. The macOS report recorded SIGSEGV inside
+`llvm::Value::getName` during `lb_llvm_function_pass_per_module`.
+Another run reported an undefined `__proclit$anon-178` at link time.
+Both occurred with the threaded checker already disabled.
+
+On Darwin arm64, `kvist test` now also passes `-thread-count:1` to Odin.
+The optimized verifier uses the same limit. A failed test command is
+never retried automatically because the tests may already have run.
+A silent Odin failure now prints the exit or signal code. Ten builds
+of the same generated suite passed for each of one thread, eight threads
+and a single module. This is a precaution on the affected host. Recheck
+both symptoms under concurrent load before removing the limit.

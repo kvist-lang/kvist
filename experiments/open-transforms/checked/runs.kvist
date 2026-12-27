@@ -1,0 +1,27 @@
+(package checked)
+
+;; Decode alternating counts and readings. Each run must fit the
+;; caller's limit. A dangling count at EOF is a truncated record.
+(defstruct- Run [limit: int pending: int])
+(defn- decoder [limit: int] -> Run (Run limit -1))
+
+(defn- decode [s: ^Run x: int ctx: (ptr $C)
+               $emit: (fn [ctx: (ptr C) value: int] -> bool)] -> [stop?: bool err: Batch-Error]
+  (when (< x 0) (return false .Negative))
+  (when (< s.pending 0)
+    (when (> x s.limit) (return false .InvalidWidth))
+    (set! s.pending x)
+    (return false nil))
+  (dotimes [_ s.pending]
+    (when (emit ctx x) (return true nil)))
+  (set! s.pending -1)
+  (return false nil))
+
+(defn- end-run [s: ^Run ctx: (ptr $C)
+                $emit: (fn [ctx: (ptr C) value: int] -> bool)] -> Batch-Error
+  (if (< s.pending 0) .None .Incomplete))
+
+(defn- close-run [s: ^Run] (discard s))
+
+(defmacro unpack [limit]
+  `(experimental-step [decoder decode end-run close-run ~limit]))

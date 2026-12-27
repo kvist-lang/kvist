@@ -1,0 +1,41 @@
+(package tests)
+(import t "kvist:test")
+(import arr "kvist:arr")
+(import data "kvist:data")
+
+(def thirds (take-nth 3))
+(def ninths (comp thirds thirds))
+(defn- repeat-two [x: int] -> [2]int ([2]int [x x]))
+(defn- read-stride [calls: ^int] -> int (inc! calls^) 2)
+
+(t.deftest restart-stride-for-every-consumer
+  (let [calls 0
+        xs ([]int [1 2 3 4 5 6 7 8 9 10])
+        odds (take-nth (read-stride (addr calls)))
+        after (comp odds (drop 1) (take 2))
+        saved (into [dynamic]int odds xs)
+        out ([dynamic]int [0])
+        total 0]
+    (arr.into! out after xs)
+    (for [x xs :transform odds] (mut! total += x))
+    (t.is (= total 25))
+    (t.is (= (transduce odds + 0 xs) 25))
+    (t.is (= (len saved) 5))
+    (t.is (= saved[4] 9))
+    (t.is (= (len out) 3))
+    (t.is (= out[1] 3))
+    (t.is (= out[2] 5))
+    (t.is (= (transduce ninths + 0 xs) 11))
+    (t.is (= (transduce (comp (mapcat repeat-two) thirds (take 4)) + 0 xs) 12))
+    (t.is (= (transduce (comp thirds (mapcat repeat-two) (take 3)) + 0 xs) 6))
+    (t.is (= calls 1))))
+
+(t.deftest empty-and-wide-strides
+  (let [xs ([]int [1 2 3])
+        empty (into [dynamic]int (take-nth 0) xs)
+        wide (into [dynamic]int (take-nth 1000000) xs)]
+    (t.is (= (len empty) 0))
+    (t.is (= (len wide) 1))
+    (t.is (= wide[0] 1))
+    (t.is (= (transduce (take-nth -2) + 7 xs) 7))
+    (t.is (data.equal? (into Data thirds '[1 2 3 4 5]) '[1 4]))))

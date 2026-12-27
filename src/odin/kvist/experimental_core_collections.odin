@@ -8,8 +8,8 @@ import "core:strings"
 // adapter helpers stay qualified. count and empty? already have core macros.
 CORE_COLLECTION_ALIAS :: "__kvist_core_collections"
 core_collection_names :: []string{
-    "map", "filter", "remove", "keep", "keep-indexed", "map-indexed", "reduce", "into", "nth", "distinct",
-    "first", "second", "last", "take", "drop", "take-while", "drop-while",
+    "map", "filter", "remove", "keep", "keep-indexed", "map-indexed", "reduce", "into", "nth", "distinct", "dedupe",
+    "first", "second", "last", "take", "drop", "take-while", "drop-while", "take-nth", "interpose",
     "frequencies", "group-by", "count-if", "every?", "not-every?", "not-any?", "find",
 }
 
@@ -99,9 +99,10 @@ core_collection_call :: proc(
     if qualified_collection_name(head, core_aliases, eval) { return true }
     if contains_text(available, head) {
         switch head {
-        case "map", "filter", "remove", "keep", "keep-indexed", "map-indexed", "into", "take", "drop", "take-while", "drop-while":
+        case "map", "filter", "remove", "keep", "keep-indexed", "map-indexed", "into",
+             "take", "drop", "take-while", "drop-while", "take-nth", "interpose":
             if n == 2 { return true }
-        case "distinct":
+        case "distinct", "dedupe":
             if n == 1 { return true }
         case:
             return true

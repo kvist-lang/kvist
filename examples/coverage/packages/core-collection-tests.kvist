@@ -2,6 +2,7 @@
 (import t "kvist:test")
 (import data "kvist:data")
 (import k "kvist:core")
+(import bit "kvist:bit")
 (import "kvist:arr" :refer [nth])
 
 (defstruct Invoice [amount: int, paid: bool])
@@ -209,3 +210,44 @@
     (t.is (data.equal? (k.take-while small? xs) '[1 2]))
     (t.is (data.equal? (k.drop-while small? xs) '[3 1]))
     (t.is (data.equal? (drop 0 empty) '[]))))
+
+(t.deftest strides-runs-and-separators
+  (let [xs ([6]int [4 4 5 5 4 4])
+        runs (dedupe xs)
+        sampled (k.take-nth 2 xs[:])
+        joined (interpose 0 runs)
+        empty ([]int [])]
+    (t.is (= 3 (len runs)))
+    (t.is (= 3 (len sampled)))
+    (t.is (= 5 (len joined)))
+    (dotimes [i 3]
+      (t.is (= runs[i] sampled[i]))
+      (t.is (= runs[i] joined[(* i 2)])))
+    (t.is (= joined[1] 0))
+    (t.is (= joined[3] 0))
+    (t.is (= 1 (count (interpose 0 (take 1 runs)))))
+    (t.is (= 0 (count (interpose 0 empty))))
+    (t.is (= 0 (count (dedupe empty))))
+    (t.is (= 0 (count (take-nth 0 xs))))
+    (t.is (= 0 (count (take-nth -1 xs))))
+    (t.is (= 6 (count (take-nth 1 xs))))
+    (t.is (= 1 (count (take-nth 100 xs))))))
+
+(defn- separated-rows [] -> [dynamic]Data
+  (->> ([]int [5 5 6 6 5 5]) (map row) dedupe (take-nth 2) (interpose (row 0))))
+
+(t.deftest strides-runs-and-separators-retain-data
+  (let [xs '[nil nil [1] [1] nil nil]
+        largest-step (int (bit.shift-right (bit.not (uint 0)) 1))
+        rows (separated-rows)]
+    (t.is (= 3 (len rows)))
+    (t.is (data.equal? rows[0] '[5]))
+    (t.is (data.equal? rows[1] '[0]))
+    (t.is (data.equal? rows[2] '[5]))
+    (t.is (data.equal? (k.dedupe xs) '[nil [1] nil]))
+    (t.is (data.equal? (take-nth 2 xs) '[nil [1] nil]))
+    (t.is (data.equal? (take-nth 0 xs) '[]))
+    (t.is (data.equal? (take-nth largest-step xs) '[nil]))
+    (t.is (data.equal? (data.dedupe xs) '[nil [1] nil]))
+    (t.is (data.equal? (k.interpose '[0] (dedupe xs)) '[nil [0] [1] [0] nil]))
+    (t.is (data.equal? (interpose 'nil 'nil) '[]))))

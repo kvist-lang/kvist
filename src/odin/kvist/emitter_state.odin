@@ -54,6 +54,7 @@ Transform_Step_Kind :: enum {
     Keep,
     Keep_Indexed,
     Take,
+    Take_Nth,
     Take_While,
     Drop,
     Drop_While,

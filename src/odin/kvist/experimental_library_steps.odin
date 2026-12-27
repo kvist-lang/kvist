@@ -21,7 +21,7 @@ has_library_stage :: proc(steps: []Transform_Step) -> bool {
 }
 
 unsupported_library_source :: proc(span: Span) -> Compile_Error {
-    return {message = "library steps require transduce, into or arr.into! over an array, slice or Reducible source", span = span}
+    return {message = "library steps require transduce, into or arr.into! over an array, slice, iterator or Reducible source", span = span}
 }
 
 emit_native_library_reduction :: proc(
@@ -31,7 +31,7 @@ emit_native_library_reduction :: proc(
     if loop_source || !(type_text_is_slice_or_fixed_array(source_ty) || type_text_is_dynamic_array(source_ty)) {
         return "", unsupported_library_source(transform.span), false
     }
-    return emit_prepared_reduction(e, source_ty, item_ty, source_text, "", transform, sink, steps)
+    return emit_prepared_reduction(e, {item = item_ty, ty = source_ty, text = source_text}, transform, sink, steps)
 }
 
 library_stage_shape :: proc(form: CST_Form) -> (Compile_Error, bool) {
@@ -44,25 +44,53 @@ library_stage_shape :: proc(form: CST_Form) -> (Compile_Error, bool) {
     return {}, true
 }
 
+library_stage_function :: proc(e: ^Emitter, symbol: CST_Form) -> (^Proc_Decl, Compile_Error) {
+    if symbol.kind != .Symbol {
+        return nil, {message = "library step expects a named function", span = symbol.span}
+    }
+    name := map_name(symbol.text)
+    defer delete(name)
+    fn, ok := find_proc_decl(e, name)
+    if !ok {
+        return nil, {message = fmt.tprintf("unknown library step function: %s", symbol.text), span = symbol.span}
+    }
+    if issue, valid := validate_callback_decl(e, fn, symbol.span); !valid { return nil, issue }
+    return fn, {}
+}
+
+// The argument is copied into each fresh state. Keep the same plain-value
+// boundary as buffered input, including through nested struct fields.
+library_stage_config_type :: proc(e: ^Emitter, descriptor: CST_Form) -> (string, Compile_Error) {
+    symbol, arg := descriptor.items[0], descriptor.items[4]
+    start, err := library_stage_function(e, symbol)
+    if err.message != "" { return "", err }
+    if len(start.params) != 1 || !type_text_is_plain_value(e, start.params[0].ty) {
+        return "", {message = "library step start must take one plain configuration value", span = symbol.span}
+    }
+    ty := start.params[0].ty
+    actual, known := obvious_form_type(e, arg)
+    if !known {
+        return "", {message = fmt.tprintf("cannot infer library step argument type. Supply a value of type %s", ty), span = arg.span}
+    }
+    numeric_literal := arg.kind == .Number && (ty == "f32" || (actual == "int" && is_numeric_scalar_type(ty)))
+    if actual != ty && !numeric_literal {
+        return "", {message = fmt.tprintf("library step argument must be %s, got %s", ty, actual), span = arg.span}
+    }
+    return ty, {}
+}
+
 library_stage_decl :: proc(e: ^Emitter, step: Transform_Step, suffix: []Transform_Step, site: Span) -> (stage: Library_Stage, err: Compile_Error) {
     procs: [4]^Proc_Decl
     for symbol, i in step.callback.items[:4] {
-        if symbol.kind != .Symbol {
-            return {}, {message = "library step expects a named function", span = symbol.span}
-        }
-        name := map_name(symbol.text)
-        fn, ok := find_proc_decl(e, name)
-        if !ok {
-            return {}, {message = fmt.tprintf("unknown library step function: %s", symbol.text), span = symbol.span}
-        }
-        if issue, valid := validate_callback_decl(e, fn, symbol.span); !valid { return {}, issue }
+        fn, issue := library_stage_function(e, symbol)
+        if issue.message != "" { return {}, issue }
         procs[i] = fn
     }
     start, feed, finish, close := procs[0], procs[1], procs[2], procs[3]
     _, struct_state := find_struct_decl(e, start.returns.single_ty)
-    if len(start.params) != 1 || start.params[0].ty != "int" || start.returns.kind != .Single ||
+    if start.returns.kind != .Single ||
        (!struct_state && !type_text_is_plain_value(e, start.returns.single_ty)) {
-        return {}, {message = "library step start must take int and return a state value", span = step.callback.items[0].span}
+        return {}, {message = "library step start must return a state value", span = step.callback.items[0].span}
     }
     state := start.returns.single_ty
     ptr := fmt.tprintf("^%s", state)
@@ -70,23 +98,31 @@ library_stage_decl :: proc(e: ^Emitter, step: Transform_Step, suffix: []Transfor
         return {}, {message = fmt.tprintf("library step close expects [%s] with no result", ptr), span = step.callback.items[3].span}
     }
     if len(feed.params) == 4 {
+        checked := feed.returns.kind == .Named && len(feed.returns.named) == 2 && feed.returns.named[0].ty == "bool"
         if feed.params[0].ty != ptr || !type_text_is_plain_value(e, feed.params[1].ty) ||
-           feed.returns.kind != .Single || feed.returns.single_ty != "bool" {
+           (!checked && (feed.returns.kind != .Single || feed.returns.single_ty != "bool")) {
             return {}, {message = "emitting feed needs a state pointer, plain input, context, $emit and a bool stop result", span = step.callback.items[1].span}
         }
         output, ok := library_emission_type(feed.params[2:])
         if !ok || !(type_text_is_plain_value(e, output) || output == "Data") {
             return {}, {message = "feed expects a generic context pointer and a static $emit taking context and a plain value or Data, returning bool", span = step.callback.items[1].span}
         }
-        if len(finish.params) != 3 || finish.params[0].ty != ptr || finish.returns.kind != .None {
+        if len(finish.params) != 3 || finish.params[0].ty != ptr || (!checked && finish.returns.kind != .None) {
             return {}, {message = "emitting finish expects a state pointer, context and $emit with no result", span = step.callback.items[2].span}
+        }
+        error_ty := ""
+        if checked {
+            error_ty = feed.returns.named[1].ty
+            if finish.returns.kind != .Single || !library_error_matches(e, error_ty, finish.returns.single_ty) {
+                return {}, {message = "checked emitting feed and finish require the same error enum accepted by try", span = step.span}
+            }
         }
         final, valid := library_emission_type(finish.params[1:])
         if !valid || final != output {
             return {}, {message = "finish must emit the same element type as feed", span = step.callback.items[2].span}
         }
         return {start = start.name, feed = feed.name, finish = finish.name, close = close.name,
-                input = feed.params[1].ty, output = output, state = state, emit = transform_temp_name(e)}, {}
+                input = feed.params[1].ty, output = output, state = state, emit = transform_temp_name(e), error_ty = error_ty}, {}
     }
     if len(feed.params) != 2 || feed.params[0].ty != ptr || feed.returns.kind != .Named ||
        (len(feed.returns.named) != 2 && len(feed.returns.named) != 3) || feed.returns.named[1].ty != "bool" {
@@ -104,9 +140,8 @@ library_stage_decl :: proc(e: ^Emitter, step: Transform_Step, suffix: []Transfor
     error_ty := ""
     if len(feed.returns.named) == 3 {
         error_ty = feed.returns.named[2].ty
-        _, known := find_enum_decl(e, error_ty)
-        if view || !known || !try_error_type(e, error_ty) || finish.returns.named[2].ty != error_ty {
-            return {}, {message = "checked feed and finish require plain or Data output and the same error enum accepted by try", span = step.span}
+        if !library_error_matches(e, error_ty, finish.returns.named[2].ty) {
+            return {}, {message = "checked feed and finish require the same error enum accepted by try", span = step.span}
         }
     }
     if view {
@@ -115,6 +150,11 @@ library_stage_decl :: proc(e: ^Emitter, step: Transform_Step, suffix: []Transfor
     }
     return {start = start.name, feed = feed.name, finish = finish.name, close = close.name,
             input = input, output = output, state = state, error_ty = error_ty}, {}
+}
+
+library_error_matches :: proc(e: ^Emitter, feed, finish: string) -> bool {
+    _, known := find_enum_decl(e, feed)
+    return known && feed == finish && try_error_type(e, feed)
 }
 
 // The context fixes the generic type before Odin specializes $emit.
@@ -141,6 +181,22 @@ emit_library_continuation :: proc(b: ^strings.Builder, stage: Library_Stage, lev
     fmt.sbprintf(b, "        _, done := %s(ctx, value)\n        return done\n    }}\n", stage.next)
 }
 
+// The first terminal event wins. An emitting callback may report an
+// error after its continuation already stopped or failed downstream.
+emit_library_failure :: proc(b: ^strings.Builder, stage: Library_Stage, ctx, status, guard: string, depth: int, finishing: bool) {
+    fmt.sbprintf(b, "if %s%s != nil {{\n", guard, status)
+    append_indent(b, depth+1)
+    fmt.sbprintf(b, "%s.result^ = %s(%s)\n", ctx, stage.fail, status)
+    append_indent(b, depth+1)
+    fmt.sbprintf(b, "%s.stopped = %d\n", ctx, stage.terminal)
+    if !finishing {
+        append_indent(b, depth+1)
+        fmt.sbprintf(b, "return %s, true\n", ctx)
+    }
+    append_indent(b, depth)
+    strings.write_string(b, "}")
+}
+
 // Feed and finish own the same kind of result, including when emit? is
 // false. The callback consumes a borrow and must retain any saved Data.
 emit_library_offer :: proc(e: ^Emitter, b: ^strings.Builder, stage: Library_Stage, call, ctx: string, depth: int, finishing: bool) {
@@ -160,19 +216,8 @@ emit_library_offer :: proc(e: ^Emitter, b: ^strings.Builder, stage: Library_Stag
     }
     append_indent(b, depth)
     if status != "" {
-        // Failure bypasses filtering and every pending finish. The caller
-        // still owns all deferred cleanup, including an unused Data offer.
-        fmt.sbprintf(b, "if %s != nil {{\n", status)
-        append_indent(b, depth+1)
-        fmt.sbprintf(b, "%s.result^ = %s(%s)\n", ctx, stage.fail, status)
-        append_indent(b, depth+1)
-        fmt.sbprintf(b, "%s.stopped = %d\n", ctx, stage.terminal)
-        if !finishing {
-            append_indent(b, depth+1)
-            fmt.sbprintf(b, "return %s, true\n", ctx)
-        }
-        append_indent(b, depth)
-        strings.write_string(b, "} else ")
+        emit_library_failure(b, stage, ctx, status, "", depth, finishing)
+        strings.write_string(b, " else ")
     }
     fmt.sbprintf(b, "if %s {{\n", ready)
     append_indent(b, depth+1)

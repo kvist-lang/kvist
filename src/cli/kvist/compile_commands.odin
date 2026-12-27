@@ -274,6 +274,12 @@ test_command :: proc(input, generated_path, test_names: string, track_memory: bo
     // programs. A test command must be deterministic; compilation speed is
     // secondary to running the requested suite reliably.
     append(&extra_args, "-no-threaded-checker")
+    // The arm64 Darwin backend can also crash during LLVM passes or
+    // lose local procedure symbols after checking. Never retry a test
+    // command, which may already have executed user code.
+    when ODIN_OS == .Darwin && ODIN_ARCH == .arm64 {
+        append(&extra_args, "-thread-count:1")
+    }
     append(&extra_args, "-define:ODIN_TEST_THREADS=1")
     append(&extra_args, fmt.tprintf("-define:ODIN_TEST_TRACK_MEMORY=%s", "true" if track_memory else "false"))
     append(&extra_args, fmt.tprintf("-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=%s", "true" if track_memory else "false"))

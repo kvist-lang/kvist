@@ -60,10 +60,10 @@ same object. Normal borrowing and ownership rules apply.
 
 A single step also works. `(def amounts (map order-total))` names a
 transform. `(map order-total orders)` performs an eager map. Likewise,
-`take`, `drop`, `take-while` and `drop-while` accept a source to [run
+`take`, `take-nth`, `drop`, `take-while` and `drop-while` accept a source to [run
 immediately](packages.md#prefixes-and-suffixes). A user
 function named `comp` keeps its ordinary meaning in an initializer.
-Global `take` and `drop` limits in a `def` currently accept numeric
+Global `take`, `take-nth` and `drop` arguments in a `def` currently accept numeric
 literals and named numeric constants. Use `let` for a computed limit.
 
 Transform names are available in `comp` and the consumers below.
@@ -136,11 +136,22 @@ Supported steps are:
 (keep f)
 (keep-indexed f)
 (take n)
+(take-nth n)
 (take-while pred)
 (drop n)
 (drop-while pred)
 (distinct)
 (distinct-by f)
+```
+
+`take-nth` keeps the first item that reaches it, then every nth item.
+The counter belongs to the run. With a nonpositive stride the consumer
+requests no items. A later `take` counts only the items that pass.
+
+```clojure
+(def samples (comp (take-nth 3) (take 2)))
+(transduce samples + 0 ([]int [1 2 3 4 5 6]))  ;; 5, after reading 4 items
+(into [dynamic]int samples ([]int [9 8 7 6]))  ;; [9, 6]
 ```
 
 `distinct` and `distinct-by` are available for `Data` pipelines. Native
@@ -259,14 +270,17 @@ The [billing example](../experiments/open-transforms/README.md) uses a
 Kvist library to supply `partition-all` inside a named composition. One
 application collects the subtotals, sums them and requests just the first
 one. The library step requires the extensions flag and a native array,
-slice or reduction-only source. Its implementation interface is private.
+slice, [iterator](../experiments/open-transforms/iterator.md) or
+reduction-only source. Its implementation interface is private.
 `partition-all` is available only through the example package.
 
 Library steps can also [offer multiple items](../experiments/open-transforms/stream/stream.kvist),
 [lend a group for immediate use](../experiments/open-transforms/views.md)
 or [report a typed error](../experiments/open-transforms/failure.md#separate-errors-from-items).
-These are separate private contracts. They share the same consumer-side
-composition syntax.
+Both single and multiple offers support checked failure. Ordinary
+`transduce`, `into` and `arr.into!` require infallible steps. The
+[checked consumers](../experiments/open-transforms/checked/collect.kvist)
+demonstrate separate policies for fresh and caller-owned storage.
 
 ## Outputs
 

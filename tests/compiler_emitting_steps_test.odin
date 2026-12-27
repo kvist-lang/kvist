@@ -91,3 +91,35 @@ fallible_library_steps_require_a_matching_error_handler :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+checked_emitting_steps_share_the_error_contract :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    valid :: open_step_fixture + `
+(defenum Read-Error [None Invalid])
+(defenum Write-Error [None Full])
+(defn send [s: ^State x: int ctx: (ptr $C) $emit: (fn [c: (ptr C) x: int] -> bool)] -> [stop?: bool err: Read-Error]
+  (return (emit ctx x) nil))
+(defn flush [s: ^State ctx: (ptr $D) $emit: (fn [c: (ptr D) x: int] -> bool)] -> Read-Error .None)
+(defn failed [err: Read-Error] -> int -1)
+(def rule (experimental-step [start send flush close 2]))
+(defn total [xs: []int] -> int (transduce rule (experimental-checked-reducer + failed) 0 xs))`
+    for sample in ([]struct{from, to, diagnostic: string}{
+        {"send flush", "send flush", ""},
+        {"-> Read-Error .None", "-> Write-Error .None", "same error enum"},
+        {"-> Read-Error .None", "(discard s)", "same error enum"},
+        {"stop?: bool", "stop?: int", "bool stop result"},
+        {"(experimental-checked-reducer + failed)", "+", "checked transduce reducer"},
+    }) {
+        source, _ := strings.replace_all(valid, sample.from, sample.to, context.temp_allocator)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        if !testing.expectf(t, ok == (sample.diagnostic == ""), "%s: %s", sample.to, err.message) { continue }
+        if ok {
+            testing.expect_value(t, strings.count(output, " = failed("), 2)
+        } else {
+            testing.expect(t, strings.contains(err.message, sample.diagnostic), err.message)
+        }
+    }
+}

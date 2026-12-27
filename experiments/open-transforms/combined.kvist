@@ -1,0 +1,52 @@
+(package tests)
+(import t "kvist:test")
+(import checked "checked")
+(import cursor "../static-extensions/access/stream")
+(import interval "../static-extensions/reduction-only/interval")
+
+;; Each reading represents two ticks. Sample every third tick and
+;; report totals for complete pairs of samples.
+(defn- encode [x: int] -> [2]int ([2]int [2 x]))
+(def samples (comp (mapcat encode) (checked.unpack 2) (take-nth 3) strict-views))
+
+(defn- report-agrees? [xs: []int bad: int limit: int] -> bool
+  (let [size (len xs)
+        pushes 0
+        stream (zero cursor.Stats)
+        rule (comp (map (fn [x: int] -> int (if (= bad x) -1 x))) samples (take limit))
+        a (checked.sum rule xs)
+        b (checked.collect rule (interval.Interval 1 (+ size 1) (addr pushes)))
+        out ([dynamic]int [42])
+        err (checked.append! (addr out) rule (cursor.Stream size (addr stream)))
+        ;; Pair i needs readings 3i+1 and 3i+2. The final item of
+        ;; each triplet never contributes, but can still be invalid.
+        demand (max 0 (- (* 3 limit) 1))
+        failed (and (> bad 0) (<= bad (min demand size)))
+        read (if failed bad (min demand size))
+        available (if failed (- read 1) read)
+        n (/ (+ available 1) 3)
+        eof (and (not failed) (< size demand))
+        incomplete (and eof (= (% size 3) 1))]
+    (defer (delete b.items))
+    (when (or (!= stream.opens 1) (!= stream.closes 1)) (return false))
+    (when (!= pushes read) (return false))
+    (when (!= stream.pulls (+ read (if eof 1 0))) (return false))
+    (when (or (!= a.err err) (!= b.err err)) (return false))
+    (when (!= (len out) (+ 1 n)) (return false))
+    (when (!= out[0] 42) (return false))
+    (dotimes [i n]
+      (when (!= out[(+ i 1)] (+ 3 (* 6 i))) (return false)))
+    (when (or failed incomplete)
+      (return (and (if failed (= err .Negative) (= err .Incomplete))
+                   (= a.value 0) (= (cap b.items) 0))))
+    (when (or (!= err .None) (!= (len b.items) n)) (return false))
+    (dotimes [i n]
+      (when (!= b.items[i] out[(+ 1 i)]) (return false)))
+    (= a.value (* 3 (* n n)))))
+
+(t.deftest shared-rule-across-three-sources-and-consumers
+  (let [xs ([]int [1 2 3 4 5 6 7 8 9 10 11 12])]
+    (dotimes [size 13]
+      (dotimes [bad (+ size 2)]
+        (dotimes [limit 6]
+          (t.is (report-agrees? xs[:size] bad limit)))))))

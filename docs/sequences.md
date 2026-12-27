@@ -27,6 +27,17 @@ Each eager step runs to completion. For one traversal, use
 `(transduce (comp (filter odd?) (map square)) + 0 xs)`.
 See [transforms](transforms.md) for early termination and `mapcat`.
 
+To sample the input at a regular interval, use `(take-nth 3 xs)`.
+To sample only accepted items, put the filter first in a composition.
+
+```clojure
+(def every-third-odd (comp (filter odd?) (take-nth 3)))
+(into [dynamic]int every-third-odd ([]int [1 2 3 4 5 6 7 8]))  ;; [1, 7]
+```
+
+Use [`dedupe`](packages.md#sampling-and-adjacent-items) for consecutive
+duplicates and `interpose` to insert a separator between adjacent items.
+
 ## Arrays And Slices
 
 Constructors:

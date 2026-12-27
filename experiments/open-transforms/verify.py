@@ -21,7 +21,7 @@ def verify(work, compiler, stock):
         result = subprocess.run(args, text=True, capture_output=True, cwd=ROOT, timeout=180,
                                 env=dict(env, KVIST_NO_COMPILE_CACHE="1") if cold else env)
         if error is None and result.returncode:
-            raise RuntimeError(result.stdout + result.stderr)
+            raise RuntimeError(f"{args[0]} exited with {result.returncode}\n{result.stdout}{result.stderr}")
         if error and (not result.returncode or error not in result.stderr):
             raise RuntimeError(f"expected {error!r}, got {result.stdout}{result.stderr}")
         return result.stdout.strip()
@@ -36,7 +36,7 @@ def verify(work, compiler, stock):
     # Match kvist test. Odin's parallel checker can report spurious
     # declaration cycles between local procedures in the same package.
     run("odin", "test", suite, "-file", "-warnings-as-errors", "-o:speed",
-        "-no-threaded-checker", "-define:ODIN_TEST_THREADS=1",
+        "-no-threaded-checker", "-thread-count:1", "-define:ODIN_TEST_THREADS=1",
         "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
         "-out:" + str(work / "tests"))
     for folder in ("batch", "billing", "example"):
@@ -82,15 +82,17 @@ def verify(work, compiler, stock):
     measure = work / "measure.odin"
     run(compiler, "compile", HERE / "measure/main.kvist", "--packages", "-o", measure)
     text = measure.read_text()
-    if text.count("interval__reduce_interval(") != 8 or "experimental-" in text:
+    plans = ("direct", "subtotals", "blocks", "groups", "windows", "interpose", "reverse",
+             "checked", "sampled", "checked-windows", "decoded")
+    if text.count("interval__reduce_interval(") != len(plans) or "experimental-" in text:
         raise RuntimeError("expected a single direct reduction per implementation")
     rows = run("odin", "run", measure, "-file", "-warnings-as-errors", "-o:speed")
     print(rows)
     counts = {name: tuple(map(int, numbers))
               for name, *numbers in (line.split() for line in rows.splitlines()[1:])}
-    for name in ("direct", "subtotals", "blocks", "groups", "windows", "interpose", "reverse", "checked"):
+    for name in plans:
         total, pulls, allocations, live = counts[name]
-        expected = 1 if name in ("windows", "reverse") else 0
+        expected = 1 if name in ("windows", "reverse", "checked-windows") else 0
         if (total, pulls, live) != (1024, 63, 0) or (name != "groups" and allocations != expected):
             raise RuntimeError(f"unexpected result for {name}: {counts[name]}")
 

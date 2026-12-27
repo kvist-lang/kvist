@@ -1,0 +1,40 @@
+(package checked)
+(import data "kvist:data")
+
+(defn- propagate [err: Batch-Error] -> Batch-Error err)
+
+;; Caller-owned output keeps the accepted prefix on failure.
+(defmacro append! [dst rule xs]
+  (let [out (gensym "out")]
+    `(let [~out ~dst]
+       (transduce ~rule
+         (experimental-checked-reducer
+           (fn [status: Batch-Error value: int] -> Batch-Error
+             (append ~out value)
+             status)
+           propagate)
+         (zero Batch-Error) ~xs))))
+
+;; Fresh output transfers to the caller only after successful completion.
+(defstruct Collected [items: [dynamic]int err: Batch-Error])
+
+(defmacro collect [rule xs]
+  (let [out (gensym "out")
+        err (gensym "err")]
+    `(let [~out (make [dynamic]int)
+           ~err (append! (addr ~out) ~rule ~xs)]
+       (if (= ~err .None)
+         (Collected ~out .None)
+         (do (delete ~out) (Collected :err ~err))))))
+
+;; A saved Data item must survive the producer's release.
+(defmacro append-pages! [dst rule xs]
+  (let [out (gensym "out")]
+    `(let [~out ~dst]
+       (transduce ~rule
+         (experimental-checked-reducer
+           (fn [status: Batch-Error page: Data] -> Batch-Error
+             (data.append-retained! ~out page)
+             status)
+           propagate)
+         (zero Batch-Error) ~xs))))

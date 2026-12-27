@@ -137,21 +137,9 @@
   (ops.drop n collection))
 
 (defn take-nth
-  "Return an owned vector containing indexes `0`, `n`, `2n`, and so on."
+  "Collect items at indexes `0`, `n`, `2n`, and so on. A nonpositive step yields an empty vector."
   [n: int, collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.take-nth expects nil, list, vector, or set Data"))
-  (let [capacity 0]
-    (if (> n 0)
-      (set! capacity (/ (+ (core.count collection) (- n 1)) n)))
-    (let [out (make [dynamic]Data 0 capacity)]
-      (defer (delete-owned-array! out))
-      (if (> n 0)
-        (let [index 0]
-          (while (< index (core.count collection))
-            (append-retained! (addr out) (item-at collection index))
-            (set! index (+ index n)))))
-      (freeze-items! .Vector (addr out)))))
+  (ops.take-nth n collection))
 
 (defn peek
   "Return the borrowed stack item from list or vector Data, or nil."
@@ -403,18 +391,7 @@
 (defn interpose
   "Return an owned vector with `separator` between sequential items."
   [separator: Data, collection: Data] -> Data
-  (if (not (sequential? collection))
-    (panic "data.interpose expects nil, list, vector, or set Data"))
-  (let [capacity 0]
-    (if (> (core.count collection) 0)
-      (set! capacity (- (* (core.count collection) 2) 1)))
-    (let [out (make [dynamic]Data 0 capacity)]
-      (defer (delete-owned-array! out))
-      (dotimes [index (core.count collection)]
-        (if (> index 0)
-          (append-retained! (addr out) separator))
-        (append-retained! (addr out) (item-at collection index)))
-      (freeze-items! .Vector (addr out)))))
+  (ops.interpose separator collection))
 
 (defn includes?
   "Return true when sequential Data contains a structurally equal item."
@@ -425,6 +402,11 @@
     (if (= (item-at collection index) value)
       (return true)))
   false)
+
+(defn dedupe
+  "Return an owned vector with each run of equal values reduced to its first item."
+  [collection: Data] -> Data
+  (ops.dedupe collection))
 
 (defn distinct
   "Return structurally distinct sequential items in first-seen order."
