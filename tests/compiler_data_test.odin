@@ -1010,7 +1010,7 @@ compile_data_decode_direct_dynamic_arrays :: proc(t: ^testing.T) {
         ),
         true,
     )
-    testing.expect_value(t, strings.contains(result.output, "defer delete(ids)"), true)
+    testing.expect_value(t, strings.contains(result.output, "if kvist_owner^ { delete(kvist_place^) } })(&ids, &kvist_owner_"), true)
     testing.expect_value(
         t,
         strings.contains(
@@ -2502,7 +2502,7 @@ strict_decode_checks_nested_keys_without_changing_default_policy :: proc(t: ^tes
     testing.expect_value(t, ok, true)
     if !ok { defer delete(err.message); testing.expect_value(t, err.message, ""); return }
     testing.expect_value(t, strings.contains(output, "data__decode_unknown_key_error("), true)
-    testing.expect_value(t, strings.contains(output, "defer kvist_managed_destroy_Message(message)"), true)
+    testing.expect_value(t, strings.contains(output, "if kvist_owner^ { kvist_managed_destroy_Message(kvist_place^) } })(&message, &kvist_owner_"), true)
     testing.expect_value(t, strings.contains(output, "kvist_unknown_path_"), true)
 }
 
