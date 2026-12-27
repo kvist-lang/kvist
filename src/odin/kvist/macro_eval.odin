@@ -221,8 +221,8 @@ find_user_macro :: proc(macros: []User_Macro, name: string) -> (User_Macro, bool
 
 macro_error_with_expansion_context :: proc(macro_decl: User_Macro, err: Compile_Error) -> Compile_Error {
     name := macro_decl.name
-    if macro_decl.package_qualified && (EXPERIMENTAL_TYPED_MACROS ||
-       (EXPERIMENTAL_DERIVATION && active_derivation != nil)) {
+    if macro_decl.package_qualified && ((EXPERIMENTAL_DERIVATION && active_derivation != nil) ||
+       (EXPERIMENTAL_TYPED_MACROS && (active_typed_macro || macro_has_typed_params(macro_decl.params)))) {
         name = display_head_name(name)
     }
     return Compile_Error{

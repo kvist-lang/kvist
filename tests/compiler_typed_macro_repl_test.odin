@@ -102,3 +102,26 @@ typed_macro_repl_rejects_silent_retargeting_of_retained_calls :: proc(t: ^testin
         testing.expect_value(t, err.span.start, 10)
     }
 }
+
+@(test)
+typed_macro_repl_disposes_helper_plans_across_errors_and_edits :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    for sample in ([][2]string{{"2", "return 42"}, {"0", ""}, {"3", "return 28"}}) {
+        session := strings.concatenate({"(defn rate [n: int] -> int (/ n ", sample[0],
+            "))\n(defmacro scaled [n: int] (rate n))"})
+        defer delete(session)
+        result, err, ok := kvist.compile_eval_path_with_map(
+            "examples/collections/higher-order.kvist", "(defn answer [] -> int (scaled 84))",
+            repl_generation = true, repl_session_source = session, repl_context_cache_key = "typed-helper-edits",
+        )
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        defer kvist.compile_error_delete(&err)
+        if sample[1] == "" {
+            testing.expect(t, !ok && strings.contains(err.message, "division by zero"), err.message)
+        } else {
+            testing.expect(t, ok && strings.contains(result.output, sample[1]), err.message)
+        }
+    }
+}
