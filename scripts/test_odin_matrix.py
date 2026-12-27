@@ -25,9 +25,11 @@ FOCUSED = (
     "exhaustive_case_never_proves_a_local_type_from_the_package",
     "local_slice_fields_follow_struct_copies_and_replacements",
     "set_vector_uses_the_destination_array_type",
+    "try_validates_status_and_payload_before_odin", "try_rejects_ambiguous_partial_ownership",
 )
 EXAMPLES = {
     "language/hello": "hello from kvist",
+    "language/try": "2 Invalid",
     "collections/package-tour": "18",
     "packages/soa": "1\n46",
     "collections/orders-report": "922\n922\n922\n922",
@@ -248,6 +250,10 @@ def verify(source, lane, compiler, options):
         {"op": "eval", "source": "(foo 10)"},
         {"op": "eval", "source": "(defn foo [x: int] -> int (+ x 100))"},
         {"op": "eval", "source": "(foo 10)"},
+        {"op": "eval", "source": "(defn checked [p: bool] -> [n: int ok: bool] (return 3 p))"},
+        {"op": "eval", "source": "(defn good [p: bool] -> bool (let [n (try (checked p))] (= n 3)))"},
+        {"op": "eval", "source": "(good false)"},
+        {"op": "eval", "source": "(good true)"},
         {"op": "close"},
     ]
     data = "".join(json.dumps(dict(r, id=str(i))) + "\n" for i, r in enumerate(requests))
@@ -255,9 +261,9 @@ def verify(source, lane, compiler, options):
                    "--protocol", "jsonl", stdin=data)
     events = [json.loads(line) for line in response.splitlines()]
     outputs = [e.get("text") for e in events if e.get("kind") == "output"]
-    if outputs != ["11\n", "110\n"] or any(e.get("success") is False for e in events):
+    if outputs != ["11\n", "110\n", "false\n", "true\n"] or any(e.get("success") is False for e in events):
         raise ValueError(f"native REPL redefinition failed\n{response}")
-    print("  REPL redefinition verified", flush=True)
+    print("  REPL redefinition and try propagation verified", flush=True)
     check_native_generations(run, lane)
     check_test_context(run, lane, options.experimental)
     check_cache(run, source.parent)
@@ -282,7 +288,8 @@ def verify(source, lane, compiler, options):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"examples/coverage/packages/{suite}-tests.kvist",
             "--track-memory", "--ownership-audit")
-    for suite in ("exhaustive-case", "native-match"):
+    for suite in ("exhaustive-case", "native-match", "try/imports", "try/cleanup", "try/ordering",
+                  "try/scopes", "try/retries", "try/files", "try/partials"):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"experiments/{suite}/main.kvist",
             "--track-memory", "--ownership-audit")

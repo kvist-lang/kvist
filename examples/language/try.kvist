@@ -1,0 +1,18 @@
+(package main)
+
+(defenum Import-Error [None Invalid])
+
+(defn check-id [id: int] -> Import-Error
+  (if (> id 0) .None .Invalid))
+
+(defn import-ids [ids: []int] -> [imported: int err: Import-Error]
+  (for [id ids]
+    (try (check-id id))
+    (inc! imported))
+  (return imported nil))
+
+(defn main []
+  (let [[n err] (import-ids [7 9 -1 3])]
+    (assert (= n 2))
+    (assert (= err .Invalid))
+    (println n err)))

@@ -1172,6 +1172,7 @@ ownership_ir_lower_binding :: proc(
                     cleanup_skip_reason = cleanup_skip_reason,
                     diagnose_use_after_transfer = true,
                     cleanup_kind = .Call,
+                    cleanup_form = binding.value if binding.value.try_operand && !managed_result else CST_Form{},
                 )
                 delete(cleanup_head)
                 append(scope_places, place)
@@ -5175,7 +5176,7 @@ ownership_ir_per_exit_candidate :: proc(
 ) -> bool {
     placement, _ := ownership_ir_cleanup_plan_placement(plan, place.place)
     if !plan.valid ||
-       (!place.direct_imported_contract && place.projection.owner_group == 0) ||
+       (!place.direct_imported_contract && !place.cleanup_form.try_operand && place.projection.owner_group == 0) ||
        place.cleanup_kind == .None ||
        place.contract_cleanup != .None ||
        placement != .Per_Exit {

@@ -1493,12 +1493,42 @@ owned_array_nil_return_arity :: proc(returns: Return_Spec, kind: Owned_Alloc_Res
     return arity
 }
 
+// A propagated error leaves every other named result intact. Prove
+// the array is still zero only when the body never touches that slot,
+// including through an address or a named :or-return assignment.
+try_array_result_untouched :: proc(decl: ^Proc_Decl, slot: int) -> bool {
+    if decl.returns.kind != .Named || slot >= len(decl.returns.named)-1 { return false }
+    name := decl.returns.named[slot].name
+    if name == "" || name == "_" { return false }
+    address := fmt.tprintf("&%s", name)
+    for form in decl.body {
+        if result_dependency_name(form, []string{name, address}) { return false }
+    }
+    return true
+}
+
+body_has_try_exit :: proc(body: []CST_Form, bare_only := true) -> bool {
+    for form in body {
+        if form.kind != .List { continue }
+        switch decl_head_name(form) {
+        case "fn", "quote", "quasiquote": continue
+        case "return": if form.try_operand && (!bare_only || len(form.items) == 1) { return true }
+        }
+        if body_has_try_exit(form.items[:], bare_only) { return true }
+    }
+    return false
+}
+
 proc_decl_infers_owned_alloc_result_depth :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, kind: Owned_Alloc_Result_Kind, depth: int = 0) -> bool {
     if depth > 8 {
         return false
     }
     if !return_spec_matches_owned_alloc_kind(proc_decl.returns, kind) {
         return false
+    }
+    if e != nil && kind == .Container && proc_decl.returns.kind == .Named && len(proc_decl.returns.named) == 2 &&
+       type_text_is_dynamic_array(proc_decl.returns.named[0].ty) && body_has_try_exit(proc_decl.body[:]) {
+        return try_storage_slot(e, proc_decl, 0) == .Owned_Delete
     }
     bind_signature := CORE_COLLECTIONS && e != nil && kind == .Container
     if bind_signature {
@@ -1817,7 +1847,7 @@ owned_let_result_usage_error :: proc(
     if e != nil { push_local_type_scope(e) }
     defer if e != nil { pop_local_type_scope(e) }
     for binding, binding_idx in bindings {
-        binding_cleans_up := binding.deferred_delete ||
+        binding_cleans_up := binding.value.try_operand || binding.deferred_delete ||
                             binding.err_deferred_delete ||
                             binding.defer_with_cleanup
         if binding.name != "" &&

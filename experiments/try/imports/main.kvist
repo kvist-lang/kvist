@@ -1,0 +1,47 @@
+(package tests)
+(import t "kvist:test")
+
+(defvar load-error: int 1)
+(defvar save-error: int 2)
+(defvar loads: int 0)
+(defvar saves: int 0)
+
+;; The loader owns its result even on failure. A failed read can return
+;; the first few rows before reporting an error.
+(defn load-users [fail?: bool] -> [rows: [dynamic]int err: rawptr]
+  (inc! loads)
+  (let [out (make [dynamic]int)]
+    (dotimes [i (if fail? 3 50)]
+      (append &out (+ 1 i)))
+    (return out (if fail? (transmute rawptr (addr load-error)) nil))))
+
+(defn save-user [user: int fail-at: int] -> rawptr
+  (inc! saves)
+  (if (= user fail-at) (transmute rawptr (addr save-error)) nil))
+
+(defn import-users [fail-load?: bool fail-at: int] -> [imported: int err: rawptr]
+  (let [users (try (load-users fail-load?))]
+    (for [user users]
+      (try (save-user user fail-at))
+      (inc! imported))
+    (return imported nil)))
+
+(t.deftest import-stops-at-first-error
+  (set! loads 0)
+  (set! saves 0)
+  (let [[n error] (import-users true 0)]
+    (t.is (= n 0))
+    (t.is (= error (transmute rawptr (addr load-error))))
+    (t.is (= loads 1))
+    (t.is (= saves 0)))
+  (let [[n error] (import-users false 43)]
+    (t.is (= n 42))
+    (t.is (= error (transmute rawptr (addr save-error))))
+    (t.is (= loads 2))
+    (t.is (= saves 43)))
+  (set! saves 0)
+  (let [[n error] (import-users false 0)]
+    (t.is (= n 50))
+    (t.is (= error nil))
+    (t.is (= loads 3))
+    (t.is (= saves 50))))

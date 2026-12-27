@@ -1,0 +1,11 @@
+(package reader)
+
+(defenum Input-Error [None Missing])
+
+(defn decode [id: int] -> [value: int err: Input-Error]
+  (if (< id 1) (return 0 .Missing))
+  (return id nil))
+
+(defn twice [id: int] -> [value: int err: Input-Error]
+  (let [n (try (decode id))]
+    (return (* n 2) nil)))

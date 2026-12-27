@@ -178,6 +178,8 @@ See the [Odin interoperability guide](docs/odin.md) and
   matching.
 - Typed `Data` validation and decoding into native structs, enums, and arrays,
   with precise error paths.
+- [`try`](docs/language.md#propagating-failure-with-try) propagates an Odin
+  error or a failed boolean status while preserving progress in named results.
 - Explicit conditions and compiled restarts for programmatic or interactive
   recovery.
 - Parametric polymorphism, overload sets, multiple return values, pointers,

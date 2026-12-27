@@ -167,3 +167,35 @@ pilot. Have a reviewer explain the code, ownership and costs, then make
 a follow-up change without the agent transcript. Record the time and
 mistakes. Measure runtime, allocations and peak memory separately under
 comparable release settings. See the [implementation plan](../../docs/implementation-plan.md#measuring-agent-assisted-changes).
+
+## Retry propagation on 27 December 2026
+
+We replayed three hand-written candidates with the same `retries.kvist`
+checks, fresh caches and the standard compiler. Each passed the bounds,
+order, failure and tracked-memory checks without ownership warnings.
+Counts use `o200k_base` and tiktoken 0.8.0 on the whole submission including
+the final newline. These are source counts. No agent sessions were scored.
+
+| Candidate | Tokens | SHA-256 prefix |
+| --- | ---: | --- |
+| [Inline validation](retries/solution.kvist) | 85 | `f548e1521592` |
+| Shared validator and explicit failure branch | 136 | `10099b3d36a4` |
+| Shared validator and [`try`](../../experiments/try/retries/main.kvist) | 111 | `7cead5d2491d` |
+
+To reproduce the last candidate, take the two definitions from the
+linked fixture, from `(defn delay-ms` through `(return out true)))`.
+For the middle candidate, replace the whole `append` line with this block
+at the same indentation.
+
+```clojure
+      (let [[ms ok] (delay-ms n)]
+        (when (not ok)
+          (delete out)
+          (return nil false))
+        (append &out ms)))
+```
+
+Pass each file to `verify.py --case retries.kvist --candidate FILE --tokenizer o200k_base`.
+When the validator already exists, `try` saves 25 tokens at the call
+site. Extracting this one range check into a new function still costs
+26 tokens overall. Use the shared validator when it serves a real API.

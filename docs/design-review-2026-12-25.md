@@ -463,8 +463,11 @@ early returns, nested targets, invalid tail positions and large iteration counts
 
 ### 22. Propagate ordinary errors with try
 
-**Preferred direction, pending specification.** Make `(try expression)` a
-typed control-flow expression over ordinary Odin results. Evaluate the
+**Implemented in the standard compiler, 27 December 2026.** The
+[language reference](language.md#propagating-failure-with-try) specifies
+`(try call)` over ordinary Odin results. The
+[executable cases](../experiments/try/README.md) cover propagation,
+partial ownership, ordering and the source return boundary. Evaluate the
 operand once. On success expose the values preceding the final status.
 On failure return early from the enclosing source function, even when
 the emitter introduces a helper procedure. Local names are independent
@@ -482,7 +485,7 @@ Here `read-file` represents an application runtime function. Preserve
 evaluation order and short-circuiting. Skip later arguments and bindings
 on failure. No exception machinery or allocated result wrapper is needed.
 
-Proposed first version:
+Supported call shapes
 
 | Operand results | Success | Failure |
 |---|---|---|

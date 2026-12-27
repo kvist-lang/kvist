@@ -801,6 +801,27 @@ emit_proc_literal_text :: proc(e: ^Emitter, params: []Param, returns: Return_Spe
         bind_local_type(&sub, param.name, param.ty)
     }
 
+    // A source fn owns its own failure exits. An outer plan cannot see
+    // resources acquired by its callback, which may run zero or many times.
+    shadow: Ownership_IR_Shadow_Proc
+    plan: Ownership_IR_Cleanup_Plan
+    defer if sub.current_ownership_plan != nil {
+        ownership_ir_cleanup_plan_delete(&plan)
+        ownership_ir_shadow_proc_delete(&shadow)
+    }
+    if body_has_try_exit(body, bare_only = false) {
+        literal := Proc_Decl{returns = returns}
+        append(&literal.params, ..params)
+        append(&literal.body, ..body)
+        issue: Compile_Error
+        ok: bool
+        shadow, plan, issue, ok = ownership_ir_plan_proc(&sub, &literal)
+        sub.current_ownership_shadow = &shadow
+        sub.current_ownership_plan = &plan
+        if !ok { return "", issue, false }
+        emit_ownership_plan_diagnostics(&sub, plan)
+    }
+
     strings.write_string(&sub.builder, "proc(")
     for param, idx in params {
         if idx > 0 {

@@ -57,9 +57,11 @@ CST_Form_Kind :: enum u8 {
 
 CST_Form :: struct {
     kind:        CST_Form_Kind,
-    local_call:  bool, // A callback binding shadows an explicitly referred name and any core macro.
-    // A splice may turn an apparent package access into a local field.
-    pending_template_member: bool,
+    using flags: bit_field u8 {
+        local_call: bool | 1, // A callback shadows a core macro or referred name.
+        try_operand: bool | 1, // Lowered call or its failure return, after macro expansion.
+    },
+    pending_template_member: bool, // A splice can turn package access into a field.
     // Only inspected syntax can identify an offending member. Byte offsets
     // alone can collide across files. The one-based declaration index is
     // scoped to a typed macro expansion and occupies existing padding.

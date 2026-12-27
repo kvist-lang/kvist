@@ -1,0 +1,147 @@
+(package tests)
+(import t "kvist:test")
+
+;; The second slot owns an allocation even when the status is false.
+(defn unpack [pass?: bool] -> [version: int entries: [dynamic]int ok: bool]
+  (return 5 ([dynamic]int [3 4 5]) pass?))
+
+(defn batch-size [pass?: bool] -> [n: int valid?: bool]
+  (set! n 9)
+  (set! valid? true)
+  (let [[version rows] (try (unpack pass?))]
+    (return (+ version (count rows)) true)))
+
+(t.deftest drop-owned-second-slot-and-overwrite-a-previous-success
+  (let [[size ok] (batch-size false)]
+    (t.is (not ok))
+    (t.is (= size 9)))
+  (let [[size ok] (batch-size true)]
+    (t.is ok)
+    (t.is (= size 8))))
+
+(defn buffers [pass?: bool] -> [left: [dynamic]int right: [dynamic]int ok: bool]
+  (return ([dynamic]int [1 2]) ([dynamic]int [3 4]) pass?))
+
+(defn first-items [pass?: bool] -> [sum: int ok: bool]
+  (let [[a b] (try (buffers pass?))]
+    (return (+ a[0] b[0]) true)))
+
+(t.deftest both-outputs-need-cleanup-on-either-path
+  (let [[sum ok] (first-items true)]
+    (t.is ok)
+    (t.is (= sum 4)))
+  (let [[sum ok] (first-items false)]
+    (t.is (not ok))
+    (t.is (= sum 0))))
+
+(defn keep-right [pass?: bool] -> [selected: [dynamic]int ok: bool]
+  (let [[left right] (try (buffers pass?))]
+    (assert (= left[0] 1))
+    (return right true)))
+
+(t.deftest transfer-one-output-and-drop-the-other
+  (let [[selected ok] (keep-right true) :defer]
+    (t.is ok)
+    (t.is (= (count selected) 2))
+    (t.is (= selected[1] 4)))
+  (let [[selected ok] (keep-right false) :defer]
+    (t.is (not ok))
+    (t.is (= (count selected) 0))))
+
+(defn views [input: []int pass?: bool] -> [rows: []int scratch: [dynamic]int ok: bool]
+  (return input ([dynamic]int [11 12]) pass?))
+
+(defn combine-views [input: []int pass?: bool] -> [sum: int ok: bool]
+  (let [[borrowed own] (try (views input pass?))]
+    (return (+ borrowed[1] own[0]) true)))
+
+(t.deftest borrowed-output-stays-with-the-caller
+  (let [items ([2]int [3 8])
+        [sum ok] (combine-views items[:] true)
+        [failed-value failed-status] (combine-views items[:] false)]
+    (t.is ok)
+    (t.is (= sum 19))
+    (t.is (not failed-status))
+    (t.is (= failed-value 0))
+    (t.is (= items[1] 8))))
+
+(defvar reads: int 0)
+
+(defn fetch [pass?: bool] -> [items: [dynamic]int ok: bool]
+  (inc! reads)
+  (return ([dynamic]int [2 3 4]) pass?))
+
+(defn optional-size [skip?: bool pass?: bool] -> [size: int ok: bool]
+  (let [n: int (if skip? 7 (count (try (fetch pass?))))]
+    (return n true)))
+
+(t.deftest unselected-branch-makes-no-acquisition
+  (set! reads 0)
+  (let [[n ok] (optional-size true false)]
+    (t.is ok)
+    (t.is (= n 7))
+    (t.is (= reads 0)))
+  (let [[n ok] (optional-size false false)]
+    (t.is (not ok))
+    (t.is (= n 0))
+    (t.is (= reads 1)))
+  (let [[n ok] (optional-size false true)]
+    (t.is ok)
+    (t.is (= n 3))
+    (t.is (= reads 2))))
+
+(defn drop-left [pass?: bool] -> [size: int ok: bool]
+  (let [[_ right] (try (buffers pass?))]
+    (return (count right) true)))
+
+(t.deftest discarded-slot-still-needs-cleanup
+  (let [[size ok] (drop-left true)
+        [zero bad] (drop-left false)]
+    (t.is ok)
+    (t.is (= size 2))
+    (t.is (not bad))
+    (t.is (= zero 0))))
+
+(defn check-buffer [pass?: bool] -> bool
+  (let [callback (fn [valid?: bool] -> bool
+                   (let [items (try (fetch valid?))]
+                     (> (count items) 0)))]
+    (callback pass?)))
+
+(t.deftest callbacks-release-their-own-buffers
+  (t.is (check-buffer true))
+  (t.is (not (check-buffer false))))
+
+(defn allocate-values [flag: bool] -> [items: []int ok: bool]
+  (return (make []int 5) flag))
+
+(defn make-label [flag: bool] -> [label: string ok: bool]
+  (return (str "row-" 12) flag))
+
+(defn measured-size [flag: bool] -> [n: int ok: bool]
+  (let [values (try (allocate-values flag))
+        label (try (make-label flag))]
+    (return (+ (count values) (count label)) true)))
+
+(t.deftest make-slice-and-owned-text
+  (let [[n ok] (measured-size true)
+        [m bad] (measured-size false)]
+    (t.is ok)
+    (t.is (= n 11))
+    (t.is (not bad))
+    (t.is (= m 0))))
+
+(defn read-data [flag: bool] -> [rows: Data ok: bool]
+  (return [1 2 3] flag))
+
+(defn row-count [flag: bool] -> [n: int ok: bool]
+  (let [rows (try (read-data flag))]
+    (return (count rows) true)))
+
+(t.deftest managed-data-on-success-and-failure
+  (let [[n ok] (row-count true)
+        [m bad] (row-count false)]
+    (t.is ok)
+    (t.is (= n 3))
+    (t.is (not bad))
+    (t.is (= m 0))))

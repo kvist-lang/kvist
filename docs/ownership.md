@@ -278,6 +278,28 @@ the new string. Kvist recognizes an immediate delete and fresh clone
 into the same field, including one forwarding call. A pointer alias,
 intervening exit or uncertain write prevents this proof.
 
+### Cleanup on a `try` exit
+
+A failed call may return a partially filled buffer. With
+`(let [rows (try (load-users path))] …)`, the status goes to the caller
+and the local `rows` stays behind. Kvist checks each result separately,
+including a value discarded with `_`. The failure path releases owned
+partials and earlier local acquisitions. A borrowed slice remains with
+its owner. On success the usual transfer rules apply.
+
+A named output already assigned before the failure still belongs to the
+caller. For example, a counter keeps its progress and a buffer stored
+in an output survives the return. A preceding `:errdefer` observes the
+propagated error. Use `:or-return` to forward the failed call's own
+partial output.
+
+For native buffers, an allocation on one path and a borrowed input on
+another can require different cleanup. If Kvist cannot prove a safe
+rule, it reports the result position at the call. Bind all results
+explicitly and branch on the status. The
+[tracked cases](../experiments/try/README.md) exercise both exits,
+including a callback with its own local allocation.
+
 ## Manual Control
 
 Automatic cleanup is optional in the practical sense: writing `delete`,
