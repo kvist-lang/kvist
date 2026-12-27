@@ -66,8 +66,9 @@ The native matrix runs the [exhaustive enum case suite](../experiments/exhaustiv
 and [native pattern reference](../experiments/native-match/README.md)
 with memory tracking and ownership checks. It also tests the v9 REPL
 plan and v3 program codecs independently of the REPL worker. Repeat the command with
-`--experimental` to enable derivation, build-call, static extensions and
-macro hygiene together. The target checks then also build the record
+`--experimental` to enable typed macros, derivation, build-call, static
+extensions and macro hygiene together. The native matrix also checks
+the [typed macro package](../experiments/typed-macros/README.md). The target checks then also build the record
 and enum example and the generated integer functions. For native tests
 use the same option with the normal matrix command.
 
