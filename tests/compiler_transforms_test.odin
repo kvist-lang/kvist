@@ -3016,3 +3016,61 @@ compile_keep_indexed_validates_both_inputs_and_result :: proc(t: ^testing.T) {
         testing.expect(t, strings.contains(err.message, "keep-indexed") && strings.contains(err.message, test.expected), err.message)
     }
 }
+
+@(test)
+compile_mapcat_releases_only_fresh_buffers :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import text "core:strings")
+(defstruct Row [cells: []string])
+(defn identity [xs: []string] -> []string (let [alias xs] alias))
+(defn words [s: string] -> []string
+  (return (if (= s "") nil (identity (text.split s ",")))))
+(defn parts [s: string] -> []string (let [xs (words s) alias xs] alias))
+(defn from-pool [s: string] -> []string (text.split s "," context.temp_allocator))
+(defn fresh [xs: []string] -> [dynamic]string (into [dynamic]string (mapcat parts) xs))
+(defn scratch [xs: []string] -> [dynamic]string (into [dynamic]string (mapcat from-pool) xs))
+(defn borrowed [xs: [][]string] -> [dynamic]string (into [dynamic]string (mapcat identity) xs))
+(defn field [xs: []Row] -> [dynamic]string (into [dynamic]string (mapcat .cells) xs))
+(defn views [xs: [][]int] -> int
+  (transduce (mapcat (fn [row: []int] -> []int (slice row 1))) + 0 xs))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer delete(err.message)
+    testing.expectf(t, ok, "%s", err.message)
+    if !ok { return }
+    testing.expect_value(t, strings.count(output, "defer delete(kvist_xform_"), 1)
+    callback := strings.index(output, "parts(kvist_item)")
+    release := strings.index(output, "defer delete(kvist_xform_")
+    testing.expect(t, callback >= 0 && release > callback && release < strings.index(output, "from_pool(kvist_item)"))
+}
+
+@(test)
+reject_mapcat_mixed_or_interior_buffers :: proc(t: ^testing.T) {
+    for body in ([]string{
+        `(when (= (count xs) 0) (return xs)) (make []int 2)`,
+        `(if (= (count xs) 0) (make []int 2) xs)`,
+        `(let [fresh (make []int 2)] (slice fresh 1))`,
+        `(let [fresh (make []int 2)] (set! fresh xs) fresh)`,
+        `(let [fresh (make []int 2) other fresh] (defer (delete other)) fresh)`,
+        `(let [fresh (make []int 2) out fresh other fresh] (defer (delete other)) out)`,
+    }) {
+        source := fmt.tprintf(`(package main)
+(defn parts [xs: []int] -> []int %s)
+(defn total [rows: [][]int] -> int (transduce (mapcat parts) + 0 rows))`, body)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer delete(err.message)
+        testing.expectf(t, !ok && strings.contains(err.message, "mapcat cannot clean up"), "%s: %s", body, err.message)
+    }
+}
+
+@(test)
+reject_mapcat_borrowed_dynamic_array :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn same [xs: [dynamic]int] -> [dynamic]int xs)
+(defn total [rows: [][dynamic]int] -> int (transduce (mapcat same) + 0 rows))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer delete(err.message)
+    testing.expectf(t, !ok && strings.contains(err.message, "mapcat requires a provably owned dynamic array"), "%s", err.message)
+}

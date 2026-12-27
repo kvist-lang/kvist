@@ -80,6 +80,34 @@ into a source buffer. Wrapping a selected item in a struct also preserves
 that dependency. Keep each owner alive until its last borrowed field is
 no longer needed.
 
+For example, `strings.split_n` allocates a temporary slice of descriptors.
+Each field still refers to its original line.
+
+```clojure
+(import strings "core:strings")
+
+(defn columns [line: string] -> []string
+  (strings.split_n line "," 2))
+
+(defn fields [lines: []string] -> [dynamic]string
+  (into [dynamic]string (mapcat columns) lines))
+```
+
+The caller owns the array returned by `fields` and must keep the line bytes
+alive. The transform deletes each temporary slice after traversing it,
+even on `reduced` or `break`. The audit can trace a borrowed field back to
+the iterator that supplied the line, including explicit `defiter` calls.
+
+Automatic cleanup covers ordinary positional `core:strings` split calls
+with the default allocator, plus `make` and dynamic array literals with
+plain value elements. Kvist follows simple helpers and local aliases.
+A callback may also return `nil`. Mixing a proven allocation with a
+borrowed result or returning a window into that allocation is rejected.
+Borrowed slices and fixed arrays require no cleanup. Dynamic arrays
+require proof of ownership. For custom allocators and opaque slice
+producers, keep cleanup explicit outside the transform. The separate
+`arr.mapcat` helper expects borrowed slices.
+
 ### Optional native strings
 
 For a named result with one string and scalar siblings, a procedure can
