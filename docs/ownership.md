@@ -94,6 +94,16 @@ descriptor. Keep the bytes alive and arrange cleanup after the final
 lookup. The [runtime examples](../examples/coverage/packages/ownership-transfer-tests.kvist)
 cover ordinary use, discards and a key that outlives its producer.
 
+### Returning a decoded record
+
+A native record from `data.decode-strict` can own strings and dynamic
+arrays. When a wrapper destructures the results and returns the whole
+record, its caller takes ownership. If the wrapper discards the record
+on another path, the wrapper still releases it there. Records containing
+Data use their existing managed copy and release rules. The
+[package tests](../examples/coverage/packages/package-edge-tests.kvist)
+exercise both paths through two wrappers.
+
 ## Cleanup Planning
 
 Each reachable procedure exit receives a cleanup need:

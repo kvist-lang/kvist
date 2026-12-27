@@ -786,6 +786,58 @@ selection tests. The temporary `keep` and `find` rewrite passed the same
 compares normal application behavior, including persisted SQLite results.
 The upstream applications still have conservative ownership warnings.
 
+### Ordinary Kvist functions in generators
+
+27 December 2026. The [Vev experiment](../experiments/static-extensions/applications/README.md#using-existing-vev-functions-during-compilation)
+uses the existing `tx-data-op-known?` and `tx-data-op-needs-attr?`
+from Vev revision `2dce405c` during expansion. Neither function needed a
+special declaration or a second implementation. For `:db/add` the
+generated code validates the runtime attribute name. For
+`:db/retractEntity` it only compares the operation. An unknown operation
+fails at the request. This covers one part of transaction validation.
+
+The [integer example](../experiments/buildtime/README.md#computing-integers-inside-a-generator)
+produced the same six results through a native worker, a standalone
+semantic analyzer and `build-call`. Another 169 input pairs agreed across
+generated constants and native execution with nested conditions and
+three potential zero divisors. Both arms are checked and charged to
+the expression limit. Only selected operations execute. A failed REPL
+edit left the previous result available. Word size remains host-dependent.
+
+The [record library](../experiments/derivation/records/README.md#choosing-an-encoder-for-each-field)
+now accepts explicit encoders for native child fields. It supports
+different projections of one imported type and avoids translating keys
+when all names match. Nine tracked tests covered both paths, including
+a changed package alias and an edit to a child encoder. The opt-in
+[macro resolver](macro-hygiene.md) also distinguishes a private helper
+from an identically named parameter through forwarding and nested quotes.
+
+Four fixes apply to the default compiler too.
+
+- Forwarding a decoded native record could free its strings before
+  return. The [wrapper test](../examples/coverage/packages/package-edge-tests.kvist)
+  transfers the result or cleans it up according to the selected path.
+- [Macro folds](../tests/compiler_macro_eval_test.odin) preserve an owned
+  accumulator or item returned by the reducing operation.
+- [Hexadecimal digits](../tests/compiler_numeric_literal_test.odin) in
+  `0xFE` and `-0x1e` now produce integers in Data.
+- The [REPL adapter](../tests/compiler_repl_test.odin) resolves functions
+  named `result`, `args`, `arg-count` or `value` outside its local scope.
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, both default and
+combined experimental builds passed all 1,190 compiler tests, 31 CLI
+tests and 57 tracked package edge tests. The mandatory LLVM run passed
+18 REPL tests. Some compiler tests return early when their feature is
+disabled. The Kimen and Vev CLI comparisons recorded 13 and 631 existing
+ownership warnings respectively in each mode. In the
+[Ro comparison](../experiments/static-extensions/ro/README.md), the
+unchanged client linked in both modes and produced identical Odin and
+diagnostics. Both ran 266 upstream tests and two tracked selection
+tests. The temporary `keep` and `find` variant passed the 15 targeted
+upstream cases and two selection checks. See the [toolchain
+results](odin-compatibility.md#results-on-27-december-2026) for the
+separate cross-compilation and Linux checks.
+
 ## Core collections by default
 
 26 December 2026. P21 makes the [core collection operations](packages.md#core-collections)

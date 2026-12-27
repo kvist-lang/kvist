@@ -428,7 +428,9 @@ checks every branch and executes only the selected path. It handles up to
 four scalar arguments, immutable locals, predicates, checked integer
 arithmetic and [cross-package calls](../experiments/buildtime/dependencies/README.md).
 The [field policy](../experiments/buildtime/README.md#sharing-a-field-name-function)
-and integer trials cover REPL edits and warm caches. Target queries remain
+and integer trials cover REPL edits and warm caches. The
+[Vev trial](../experiments/static-extensions/applications/README.md#using-existing-vev-functions-during-compilation)
+specializes an attribute check with two existing transaction predicates. Target queries remain
 unavailable. Before broadening the subset, establish whether the compiler
 can obtain the target integer width reliably and test differing word sizes.
 Keep native execution outside the compiler.
@@ -501,9 +503,11 @@ the language reference. Keep explicit signatures and mutable `let` bindings.
 
 ## Odin compatibility
 
-The [26 December comparison](odin-compatibility.md) covers four macOS
-distributions and two REPL fixes. Keep the August CI pin while checking
-LLVM availability and the other platforms.
+The [Odin comparison](odin-compatibility.md) covers four macOS
+distributions, two REPL fixes and five cross-compilation targets.
+Keep the August CI pin. The next checks need native Windows execution,
+Linux process handles and a compatible LLVM library in the candidate
+distribution. Object generation alone cannot verify these dependencies.
 
 Follow the [review's compatibility checklist](design-review-2026-12-25.md#odin-10-readiness).
 The versions below are the recorded baseline and proposed comparison.

@@ -94,6 +94,14 @@ memory-tracked Kvist tests passed. The ownership fixtures emitted their
 seven expected KVO008 warnings. The ordinary and mandatory LLVM runs
 each passed all 18 REPL tests. Only the CLI used `-o:speed`.
 
+With September Homebrew, Kvist `fa64da22` passed all five experimental
+target checks again after adding the integer example and separating
+generated package directories. A native experimental run of `9ca28b24`
+passed the eight examples, cache and REPL edits, nREPL, eight focused
+compiler tests, 31 CLI tests, 265 standard and 23 experimental tracked
+Kvist tests and both 18-test REPL runs. These follow-up runs used the
+debug CLI.
+
 ### Linux execution
 
 A separate smoke test used the December macOS compiler to generate
