@@ -68,6 +68,9 @@ macro_typed_parameters_reject_malformed_annotations_and_wrong_arguments :: proc(
         {"x: f64", "parameter type must be"},
         {"x: int #form", "cannot combine"},
         {"x: int & rest: Form", "rest parameters"},
+        {"x: int & rest:", "rest parameters"},
+        {"x:: int", "invalid typed macro parameter name"},
+        {"x #form #form", "#form follows"},
     }) {
         source := fmt.tprintf("(package main) (defmacro bad [%s] 1)", pair[0])
         _, err, ok := kvist.macroexpand_eval_source_with_map(source, "(bad)")
@@ -150,5 +153,22 @@ macro_typed_parameters_work_in_retained_repl_definitions :: proc(t: ^testing.T) 
             testing.expect(t, ok && plan.encoded != "", err.message)
             testing.expect_value(t, plan.result_abi, "value:int")
         }
+    }
+}
+
+@(test)
+macro_typed_parameters_bind_only_names_for_editor_references :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    form, _, parsed := kvist.read_single_eval_form("[x: int y : Form z #form & body]")
+    if !testing.expect(t, parsed) { return }
+    defer kvist.delete_borrowed_cst_form(&form)
+    file := kvist.Reference_File{path = "params.kvist"}
+    index := kvist.Reference_Index{file = &file}
+    defer delete(index.bindings)
+    defer delete(index.occurrences)
+    kvist.reference_walk_params(&index, form, true)
+    if !testing.expect_value(t, len(index.bindings), 4) { return }
+    for name, i in ([]string{"x", "y", "z", "body"}) {
+        testing.expect_value(t, index.bindings[i].name, name)
     }
 }

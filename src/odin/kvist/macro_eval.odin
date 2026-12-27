@@ -57,16 +57,28 @@ parse_macro_param_vector :: proc(form: CST_Form) -> (params: Macro_Param_Spec, e
             if params.has_rest || i+1 != len(form.items)-1 || form.items[i+1].kind != .Symbol {
                 return params, Compile_Error{message = "defmacro rest parameters must be written as '& name' at the end", span = item.span}, false
             }
+            rest := form.items[i+1]
+            when EXPERIMENTAL_TYPED_MACROS {
+                if rest.text == "&" || rest.text == "#form" || strings.has_suffix(rest.text, ":") {
+                    return params, {message = "defmacro rest parameters must be written as '& name' at the end", span = rest.span}, false
+                }
+            }
             params.has_rest = true
-            params.rest_name = form.items[i+1].text
+            params.rest_name = rest.text
             return params, Compile_Error{}, true
         }
         name := item.text
         kind := Macro_Param_Kind.Untyped
         when EXPERIMENTAL_TYPED_MACROS {
+            if item.text == "#form" {
+                return params, {message = "#form follows an untyped macro parameter", span = item.span}, false
+            }
             mapped, source, type_start, typed := typed_name_parts(form.items[:], i)
             if typed {
                 delete(mapped)
+                if source == "&" || source == "#form" || strings.has_suffix(source, ":") {
+                    return params, {message = "invalid typed macro parameter name", span = item.span}, false
+                }
                 if type_start >= len(form.items) {
                     return params, {message = "defmacro parameter is missing its type", span = item.span}, false
                 }
