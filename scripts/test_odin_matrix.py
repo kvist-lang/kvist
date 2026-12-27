@@ -41,13 +41,15 @@ EXPERIMENTAL_SUITES = (
 # Check the output format, object type and CPU, even when the host can
 # silently emit a usable object with the wrong target.
 OBJECT_HEADERS = {
-    # ELF64, little endian, ET_REL and e_machine
+    # ELF class, little endian, ET_REL and e_machine
+    "linux_i386": ((0, "7f454c460101"), (16, "01000300")),
     "linux_amd64": ((0, "7f454c460201"), (16, "01003e00")),
     "linux_arm64": ((0, "7f454c460201"), (16, "0100b700")),
     # Mach-O 64-bit, cputype and MH_OBJECT
     "darwin_amd64": ((0, "cffaedfe07000001"), (12, "01000000")),
     "darwin_arm64": ((0, "cffaedfe0c000001"), (12, "01000000")),
-    # COFF IMAGE_FILE_MACHINE_AMD64
+    # COFF IMAGE_FILE_MACHINE_I386 and IMAGE_FILE_MACHINE_AMD64
+    "windows_i386": ((0, "4c01"),),
     "windows_amd64": ((0, "6486"),),
 }
 SUITES = (
