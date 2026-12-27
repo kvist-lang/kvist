@@ -9810,3 +9810,26 @@ compile_repl_preserves_transitive_macro_prefix :: proc(t: ^testing.T) {
     testing.expect(t, !strings.contains(result.output, "add_one("))
     testing.expect(t, strings.contains(result.output, "return (x) + (1)"))
 }
+
+@(test)
+repl_scalar_adapter_resolves_functions_named_like_its_locals :: proc(t: ^testing.T) {
+    result, err, ok := kvist.compile_eval_path_with_map(
+        "examples/collections/higher-order.kvist",
+        `(defn result [] -> int 7)
+(defn args [] -> int 8)
+(defn arg-count [] -> int 9)
+(defn value [] -> int 10)
+(+ (result) (args) (arg-count) (value))`,
+        repl_generation = true,
+    )
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    for name in ([]string{"result", "args", "arg_count", "value"}) {
+        alias := fmt.tprintf("%s__kvist_repl_scalar_invoke__target", name)
+        testing.expect(t, strings.contains(result.output, fmt.tprintf("%s :: %s", alias, name)), name)
+        testing.expect(t, strings.contains(result.output, fmt.tprintf("value := %s()", alias)), name)
+    }
+}

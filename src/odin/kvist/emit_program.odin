@@ -1819,6 +1819,13 @@ emit_repl_scalar_invoke_adapter :: proc(
         e.indent -= 1
         emit_line(e, "}")
     }
+    // Resolve a target hidden by an adapter parameter at package scope.
+    target := proc_decl.name
+    switch target {
+    case "args", "arg_count", "result", "value":
+        target = fmt.tprintf("%s__target", adapter)
+        emit_line(e, fmt.tprintf("%s :: %s", target, proc_decl.name))
+    }
     emit_line(
         e,
         fmt.tprintf(
@@ -1896,7 +1903,7 @@ emit_repl_scalar_invoke_adapter :: proc(
         e,
         fmt.tprintf(
             "value := %s(%s)",
-            proc_decl.name,
+            target,
             strings.to_string(arguments),
         ),
     )
