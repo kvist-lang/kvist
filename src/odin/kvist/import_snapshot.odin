@@ -43,8 +43,8 @@ Import_Fingerprint :: struct {
 }
 
 // A package made up of ordinary procedures produces one contiguous
-// expansion. Other packages can observe its exports and canonical name,
-// but cannot depend on a private procedure body during macro expansion.
+// expansion. Exclude procedures used during prefix expansion before
+// publishing the snapshot. An edit to one can affect later packages.
 Import_Scope :: struct {
     path, source_path, prefix: string,
     aliases: [dynamic]Alias_Prefix,
@@ -133,6 +133,17 @@ prepare_import_edit :: proc(
         if bound != needed { return false }
     }
     index := index_rewrite_locals(locals[:])
+    when EXPERIMENTAL_TYPED_MACROS {
+        // Replace the saved helpers too. Leaving both copies in the
+        // declaration scope would depend on its shadowing order.
+        keep := 0
+        for top in loaded.decls {
+            if top.source_path == scope.source_path { continue }
+            loaded.decls[keep] = top
+            keep += 1
+        }
+        resize(&loaded.decls, keep)
+    }
     for top in forms {
         head := decl_head_name(top.form)
         if head == "package" || head == "import" { continue }
@@ -218,9 +229,9 @@ load_import_snapshot :: proc(state: ^Root_Imports, path: string, forms: []CST_To
     _ = os.change_times(file, now, now)
 }
 
-// Defmacro and defiter declarations are consulted in their original form
-// while expanding the entry package. The remaining imported declarations
-// only need their expansion. Registrations are filtered after this point.
+// Recreate the same pre-expansion view for the entry package on a hit.
+// In particular, accepting an already expanded defn as a scalar helper
+// would let a warm build evaluate code that a cold build rejects.
 publish_import_snapshot :: proc(state: ^Root_Imports, expanded: []CST_Top_Form) {
     if len(expanded) == 0 || len(state.loaded.decls) == 0 { return }
     start: time.Tick
@@ -231,9 +242,21 @@ publish_import_snapshot :: proc(state: ^Root_Imports, expanded: []CST_Top_Form) 
     }
     raw: [dynamic]CST_Top_Form
     for top in state.loaded.decls {
-        switch decl_head_name(top.form) {
-        case "defmacro", "defmacro-", "defiter", "defiter-":
+        head := decl_head_name(top.form)
+        if is_macro_decl_head(head) || head == "defiter" || head == "defiter-" ||
+           (EXPERIMENTAL_TYPED_MACROS && is_top_level_decl_head(head)) {
             append(&raw, top)
+        }
+    }
+    when EXPERIMENTAL_TYPED_MACROS {
+        // Plans include transitive callees. Their dependents in the
+        // expanded prefix would be stale after a private body edit.
+        if active_compile_helpers != nil {
+            for _, plan in active_compile_helpers.plans {
+                if i, ok := state.recording[plan.source.source_path]; ok {
+                    state.index.scopes[i].before = -1
+                }
+            }
         }
     }
     bytes, err := json.marshal(state.index)

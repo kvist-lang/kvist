@@ -362,8 +362,8 @@ repl_synthetic_batch_do :: proc(form: CST_Form) -> bool {
 repl_generator_target :: proc(form: CST_Form, destinations: map[string]int) -> (string, int) {
     when EXPERIMENTAL_TYPED_MACROS {
         index := destinations[eval_form_head(form)]
-        if index > 0 && index < len(form.items) && form.items[index].kind == .Symbol {
-            return form.items[index].text, index
+        if target, ok := typed_macro_generated_target(form, index); ok {
+            return target.text, index
         }
     }
     return "", 0
@@ -948,7 +948,9 @@ repl_form_decl_name :: proc(form: CST_Form, destinations: map[string]int = nil) 
 
 REPL_SESSION_PATH :: "<session>"
 
-repl_session_forms :: proc(source: string, destinations_out: ^map[string]int = nil) -> (forms: [dynamic]CST_Top_Form, err: Compile_Error, ok: bool) {
+repl_session_forms :: proc(
+    source: string, destinations_out: ^map[string]int = nil, committed: map[string]int = nil,
+) -> (forms: [dynamic]CST_Top_Form, err: Compile_Error, ok: bool) {
     if strings.trim_space(source) == "" {
         return forms, {}, true
     }
@@ -956,10 +958,16 @@ repl_session_forms :: proc(source: string, destinations_out: ^map[string]int = n
     if !ok_parsed {
         return forms, err_parsed, false
     }
-    destinations := typed_macro_destinations(parsed[:])
+    inherited := destinations_out^ if destinations_out != nil else nil
+    destinations := typed_macro_destinations(parsed[:], inherited)
     if destinations_out != nil { destinations_out^ = destinations }
     defer if destinations_out == nil { delete(destinations) }
     for top in parsed {
+        when EXPERIMENTAL_TYPED_MACROS {
+            if issue, valid := repl_check_retained_generator(top.form, committed, destinations); !valid {
+                return forms, issue, false
+            }
+        }
         name, is_defn := repl_form_decl_name(top.form, destinations)
         delete(name)
         if !is_defn {

@@ -22,8 +22,9 @@ record_generated_defns :: proc(
                 }
             }
         }
-        if slot < 1 || slot >= len(form.items) || form.items[slot].kind != .Symbol { continue }
-        name := form.items[slot].text
+        target, generated := typed_macro_generated_target(form, slot)
+        if !generated { continue }
+        name := target.text
         if !contains_text(locals[:], name) { append(locals, name) }
         append_unique_string_clone(exports, name)
         for &alias in aliases {

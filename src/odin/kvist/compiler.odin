@@ -1069,6 +1069,8 @@ compile_eval_path_with_map :: proc(
     repl_scalar_invokes: []Repl_Scalar_Invoke_Metadata = nil,
     repl_incremental_program: ^Repl_Incremental_Program = nil,
     read_macro_files: ^bool = nil,
+    repl_generators: ^Repl_Generator_Context = nil,
+    repl_committed_generators: map[string]int = nil,
 ) -> (result: Emit_Result, err: Compile_Error, ok: bool) {
     result_allocator := context.allocator
     old_allocator := result_allocator
@@ -1091,9 +1093,18 @@ compile_eval_path_with_map :: proc(
     repl_import_forms: [dynamic]CST_Top_Form
     err_eval: Compile_Error
     ok_eval: bool
+    generators: Repl_Generator_Context
     if repl_generation {
+        when EXPERIMENTAL_TYPED_MACROS {
+            if repl_generators != nil {
+                generators = repl_generators^
+            } else {
+                generators = repl_generator_context_borrow(path, repl_session_source, eval_source)
+            }
+            repl_destinations = generators.destinations
+        }
         retained_forms, err_session, ok_session :=
-            repl_session_forms(repl_session_source, &repl_destinations)
+            repl_session_forms(repl_session_source, &repl_destinations, repl_committed_generators)
         if !ok_session {
             context.allocator = old_allocator
             return result, clone_compile_error(err_session, result_allocator), false
@@ -1120,25 +1131,13 @@ compile_eval_path_with_map :: proc(
                 append(&all_import_forms, CST_Top_Form{form = definition})
             }
         }
-        retained_imports_reversed: [dynamic]CST_Top_Form
-        seen_import_aliases := make(map[string]bool)
-        for i := len(all_import_forms)-1; i >= 0; i -= 1 {
-            alias, ok_alias := repl_form_decl_name(all_import_forms[i].form)
-            if !ok_alias || seen_import_aliases[alias] {
-                continue
-            }
-            seen_import_aliases[alias] = true
-            append(&retained_imports_reversed, all_import_forms[i])
-        }
-        for i := len(retained_imports_reversed)-1; i >= 0; i -= 1 {
-            append(&repl_import_forms, retained_imports_reversed[i])
-        }
+        repl_import_forms = repl_active_imports(all_import_forms[:])
     }
     expanded_forms: [dynamic]CST_Top_Form
     macros: [dynamic]User_Macro
     aliases: []Alias_Prefix
     context_cache_key :=
-        repl_context_cache_key if repl_generation else ""
+        repl_context_cache_key if repl_generation && !generators.bypass_prompt_cache else ""
     eval_uses_collections := false
     when CORE_COLLECTIONS {
         eval_uses_collections = core_collection_call(eval_form) || uses_core_collections(repl_retained_forms[:]) ||
@@ -1253,7 +1252,11 @@ compile_eval_path_with_map :: proc(
     begin_compile_time_scope(&stage, stage_forms[:])
     defer end_compile_time_scope(&stage)
     previous_macro_anchor := macro_eval_set_anchor(path)
+    // Re-expansion can change a generated body without changing its ABI.
+    // A resident scalar adapter would still call the previous native body.
+    unavailable_adapters: [dynamic]string
     when EXPERIMENTAL_TYPED_MACROS {
+        append(&unavailable_adapters, ..repl_stale_proc_names)
         for &top in expanded_forms {
             if !top.deferred_generator { continue }
             proc_form, issue, valid := expand_interactive_form(top.form, macros[:], aliases)
@@ -1266,6 +1269,9 @@ compile_eval_path_with_map :: proc(
             // Replace only this submission's header. The nested tree
             // belongs to the shared context cache.
             top.form, top.deferred_generator = proc_form, false
+            if name, ok := decl_symbol_name(proc_form); ok {
+                append(&unavailable_adapters, map_name(name))
+            }
             rewrite_repl_stream_output_form(&top.form)
         }
     }
@@ -1293,6 +1299,9 @@ compile_eval_path_with_map :: proc(
         for top in repl_retained_forms {
             name, _ := repl_form_decl_name(top.form, repl_destinations)
             head := eval_form_head(top.form)
+            when EXPERIMENTAL_TYPED_MACROS {
+                if head in repl_destinations { append(&unavailable_adapters, name) }
+            }
             if !seen_prior[name] {
                 seen_prior[name] = true
                 if head == "defn" {
@@ -1452,6 +1461,7 @@ compile_eval_path_with_map :: proc(
             append(&all_repl_var_names, name)
         }
     }
+    stale_proc_names := unavailable_adapters[:] if EXPERIMENTAL_TYPED_MACROS else repl_stale_proc_names
     if repl_execution_plan != nil && repl_generation && len(reads) == 0 &&
        repl_batch.has_runtime && len(repl_batch.definitions) == 0 {
         semantic_plan, planned := repl_build_semantic_execution_plan(
@@ -1461,7 +1471,7 @@ compile_eval_path_with_map :: proc(
             all_repl_value_names[:],
             all_repl_var_names[:],
             repl_current_proc_names[:],
-            repl_stale_proc_names,
+            stale_proc_names,
             repl_scalar_invokes,
         )
         if planned {
@@ -1525,7 +1535,7 @@ compile_eval_path_with_map :: proc(
     incremental, built := repl_build_incremental_program(
         program,
         repl_current_proc_names[:],
-        repl_stale_proc_names,
+        stale_proc_names,
         repl_scalar_invokes,
     )
     if built {

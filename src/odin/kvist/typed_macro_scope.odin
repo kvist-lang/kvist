@@ -7,28 +7,25 @@ import "core:fmt"
 @(thread_local)
 active_compile_helpers: ^Build_Helpers
 @(thread_local)
-active_compile_declarations: []CST_Top_Form
+active_compile_scope: ^Compile_Time_Scope
 @(thread_local)
 active_typed_macro: bool
 
-typed_macro_declarations :: proc() -> []CST_Top_Form {
-    return active_compile_declarations
-}
-
 Compile_Time_Scope :: struct {
     helpers: Build_Helpers,
-    outer: ^Build_Helpers,
-    outer_declarations: []CST_Top_Form,
+    outer: ^Compile_Time_Scope,
+    declarations: []CST_Top_Form,
+    positions: map[string]u32,
     outer_typed: bool,
 }
 
 begin_compile_time_scope :: proc(scope: ^Compile_Time_Scope, forms: []CST_Top_Form) {
     when EXPERIMENTAL_TYPED_MACROS {
-        scope.outer = active_compile_helpers
-        scope.outer_declarations = active_compile_declarations
+        scope.outer = active_compile_scope
+        scope.declarations = forms
         scope.outer_typed = active_typed_macro
         active_typed_macro = false
-        active_compile_declarations = forms
+        active_compile_scope = scope
         active_compile_helpers = &scope.helpers
         scope.helpers.core_count, scope.helpers.core_slice = true, true
         for top in forms {
@@ -57,8 +54,9 @@ begin_compile_time_scope :: proc(scope: ^Compile_Time_Scope, forms: []CST_Top_Fo
 
 end_compile_time_scope :: proc(scope: ^Compile_Time_Scope) {
     when EXPERIMENTAL_TYPED_MACROS {
-        active_compile_helpers = scope.outer
-        active_compile_declarations = scope.outer_declarations
+        active_compile_scope = scope.outer
+        active_compile_helpers = &scope.outer.helpers if scope.outer != nil else nil
+        delete(scope.positions)
         active_typed_macro = scope.outer_typed
         build_helpers_delete(&scope.helpers)
     }
