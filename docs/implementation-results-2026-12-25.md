@@ -664,6 +664,46 @@ operation. Sorting and counting use indexed writes to pre-sized buffers.
 The [qualified operation](packages.md) now lets code in the same package
 choose native storage explicitly with `(core.append (addr out) x)`.
 
+## Typed macro parameters and ordinary function calls
+
+27 December 2026. The [standalone experiment](../experiments/typed-macros/README.md)
+uses `KVIST_EXPERIMENTAL_TYPED_MACROS` alone. The same normalization
+procedure yielded `"åpen"` from a constant, a macro and a runtime call.
+A separate runtime counter verified that the `Form` example performs
+one read. The scalar version rejected a runtime-dependent call at the
+argument. A procedure named `name` exercised three paths. The macro
+operation inspected a symbol, the quoted call remained syntax and
+`comptime` selected the ordinary procedure.
+
+The model library uses a private key function and templates for
+struct encoders and enum labels. A third package called both generated
+functions. The editor identified their source locations. Replacing a
+helper in the REPL changed the field key, then replacing the struct
+added the new field to the same encoder. A rejected generator edit
+preserved the previously installed function. The field verifier checked
+same-size edits with unchanged modification times, cache restoration,
+source maps, unsupported operations and evaluation limits.
+
+The [pinned application checks](../experiments/buildtime/applications/README.md)
+used temporary source copies. Kimen checked four settings. Ro checked
+normalization, phase and delta-field policies, including a warm edit to
+case conversion. Vev exercised a 13-field statistics encoder, an enum
+label and specialized transaction checks. Memory tracking passed for
+all three fixtures. The ownership audit still reported 13 upstream
+warnings for Kimen, 24 for Ro and 604 for Vev. None pointed to the
+added fixture files.
+
+On macOS arm64 with Homebrew Odin `dev-2026-09:a2fb372b7`, the
+[example comparison](../experiments/typed-macros/compare.py) found
+identical generated Odin and diagnostics for all 98 main programs,
+both between profiles and against Kvist `e98509d2`. The experimental
+Odin matrix on `a3360498` passed native runs, nREPL, mandatory LLVM discovery
+and object checks for Linux i386, Linux amd64 and Darwin arm64.
+Cross-target checks build and inspect objects without executing them.
+
+The [implementation plan](implementation-plan.md#m4--let-a-library-generate-code-from-declarations)
+records the remaining discovery and evaluation limits.
+
 ## Derivation and build-time helpers
 
 26 December 2026. Three opt-in experiments explore how much a library
