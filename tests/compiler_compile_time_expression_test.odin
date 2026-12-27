@@ -149,3 +149,57 @@ compile_time_macro_helpers_accept_values_and_never_execute_syntax_bindings :: pr
         testing.expect(t, !evaluated && strings.contains(failure.message, "wider than 32 bits") && !helpers.needs_wide_int, failure.message)
     }
 }
+
+@(test)
+compile_time_case_evaluates_the_subject_once_and_skips_later_branches :: proc(t: ^testing.T) {
+    scope := runtime.default_temp_allocator_temp_begin()
+    defer runtime.default_temp_allocator_temp_end(scope)
+    context.allocator = context.temp_allocator
+    helpers := compile_time_helpers(t, `
+(defn manual-phase [status: string] -> string
+  (case status "open" "ready" "in-progress" "active" "done" "closed" ""))
+(defn classify [n: int] -> string
+  (manual-phase (case (+ n 1) 1 "open" 2 "in-progress" 3 "done" "other")))`)
+    defer kvist.build_helpers_delete(&helpers)
+    for phase, i in ([]string{"ready", "active", "closed", ""}) {
+        signal := compile_time_form(t, fmt.tprintf("(classify %d)", i))
+        value, err, ok := kvist.evaluate_compile_time_expression(&helpers, signal, .String)
+        testing.expect(t, ok && value.kind == .String && value.string_value == phase, err.message)
+    }
+    for source in ([]string{
+        "(case 3 3 42 3 (/ 1 0) (% 4 0))",
+        "(case (if true 1 2) 2 (/ 1 0) 1 (case true true 42 0) 0)",
+        "(let [kvist_case 1 x 42] (case kvist_case 1 x 0))",
+        "(+ 1 (case 2 3 (/ 1 0) (let [y 41] y)))",
+    }) {
+        value, err, ok := kvist.evaluate_compile_time_expression(&helpers, compile_time_form(t, source), .Invalid)
+        testing.expect(t, ok && value.kind == .Int && value.int_value == 42, fmt.tprintf("%s: %s", source, err.message))
+    }
+    // A second conversion would exceed the shared 1 MiB budget.
+    helpers.string_imports["text"] = true
+    large := strings.repeat("Z", kvist.BUILD_MAX_CASE_BYTES/2+1)
+    single := compile_time_form(t, `(case (text.to_lower "") "a" 0 "b" 0 42)`)
+    single.items[1].items[1].text = fmt.tprintf(`"%s"`, large)
+    value, err, accepted := kvist.evaluate_compile_time_expression(&helpers, single, .Int)
+    testing.expect(t, accepted && value.int_value == 42, err.message)
+}
+
+@(test)
+compile_time_case_checks_all_arms_and_rejects_shadowing :: proc(t: ^testing.T) {
+    scope := runtime.default_temp_allocator_temp_begin()
+    defer runtime.default_temp_allocator_temp_end(scope)
+    context.allocator = context.temp_allocator
+    expect_compile_time_error(t, "(case 1 1 42)", "case expects subject, clause/body pairs, and default")
+    expect_compile_time_error(t, "(case 1 (int x) x 0)", "only scalar value clauses")
+    expect_compile_time_error(t, "(case 1 1 42 2 (read-file \"x\") 1)", "unsupported call to read-file")
+    expect_compile_time_error(t, "(case 1 1 42 2 3 true)", "ill-typed")
+    expect_compile_time_error(t, "(case 1 1 42 true 3 0)", "ill-typed")
+    expect_compile_time_error(t, "(case 1 1 (/ 1 0) 2 3 0)", "division by zero")
+    expect_compile_time_error(t, fmt.tprintf("(case 1 %s0)", strings.repeat("1 42 ", 64)), "excessive expression")
+    expect_compile_time_error(t, "(let [case 1] (case 1 1 42 0))", "ill-typed")
+    shadow := compile_time_helpers(t, "(defn case [x: int] -> int 42)")
+    defer kvist.build_helpers_delete(&shadow)
+    expect_compile_time_error(t, "(case 1 1 42 0)", "shadowed compile-time case", &shadow)
+    local := kvist.Build_Helpers{case_shadowed = true}
+    expect_compile_time_error(t, "(case 1 1 42 0)", "shadowed compile-time case", &local)
+}
