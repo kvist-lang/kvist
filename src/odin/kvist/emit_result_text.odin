@@ -23,6 +23,7 @@ Result_Path_Proof :: struct {
     optional: ^Optional_Text_Paths,
     buffer: ^Mapcat_Buffer_Paths,
     try_storage: ^Try_Storage_Paths,
+    library_finish: ^Proc_Decl,
 }
 
 Result_Path_Frame :: struct {
@@ -205,6 +206,9 @@ optional_text_value :: proc(frame: Result_Path_Frame, form: CST_Form) -> bool {
 
 result_path_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, index := 0, count := 1) -> bool {
     if frame.depth > 64 { return false }
+    if frame.proof.library_finish != nil {
+        return library_view_result(frame, form, ty, count)
+    }
     if frame.proof.try_storage != nil {
         return try_storage_value(frame, form, ty, index, count)
     }

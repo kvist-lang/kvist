@@ -127,6 +127,65 @@
 
 (def- append-copy! (overload data.append-retained! append-native!))
 
+;; Counted by position, including for a source with no length or cursor.
+;; A nonpositive take skips the reducer entirely. Clamp before doing
+;; arithmetic so dropping the smallest int never overflows.
+(defn- native-take [n: int, xs: (Reducible $C $T)] -> [dynamic]T
+  (let [out (make [dynamic]T 0 (min (max 0 n) (initial-capacity xs)))
+        dst (addr out)]
+    (when (> n 0)
+      (discard
+        (reduce (fn [left: int, x: T] -> int
+                  (append-copy! dst x)
+                  (if (= left 1) (reduced 0) (- left 1)))
+          n xs)))
+    out))
+
+;; Collect at most the first n items. A nonpositive limit reads no items.
+(def take (overload native-take data.take))
+
+(defn- native-drop [n: int, xs: (Reducible $C $T)] -> [dynamic]T
+  (let [skip (max 0 n)
+        out (make [dynamic]T 0 (max 0 (- (initial-capacity xs) skip)))
+        dst (addr out)]
+    (discard
+      (reduce (fn [left: int, x: T] -> int
+                (if (> left 0)
+                  (- left 1)
+                  (do (append-copy! dst x) 0)))
+        skip xs))
+    out))
+
+;; Skip the first n items and collect the rest. A nonpositive count skips nothing.
+(def drop (overload native-drop data.drop))
+
+(defn- native-take-while [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> [dynamic]T
+  (let [out (make [dynamic]T)]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic T)), x: T] -> (ptr (dynamic T))
+                (if (pred x)
+                  (do (append-copy! dst x) dst)
+                  (reduced dst)))
+        (addr out) xs))
+    out))
+
+;; Collect the initial run of items satisfying pred. Stop on the first miss.
+(def take-while (overload native-take-while data.take-while))
+
+(defn- native-drop-while [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> [dynamic]T
+  (let [out (make [dynamic]T)
+        dst (addr out)]
+    (discard
+      (reduce (fn [dropping: bool, x: T] -> bool
+                (if (and dropping (pred x))
+                  true
+                  (do (append-copy! dst x) false)))
+        true xs))
+    out))
+
+;; Skip the initial run satisfying pred. Collect the first miss and every later item.
+(def drop-while (overload native-drop-while data.drop-while))
+
 (defn- native-distinct [xs: (Reducible $C $T)] -> [dynamic]T
   (let [keys (make (map T bool)) :defer
         seen (addr keys)

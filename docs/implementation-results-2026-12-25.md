@@ -213,6 +213,66 @@ extension verifier passed, including REPL changes and adapter edits.
 All 101 examples agreed with typed macros off and on. Focused Vev,
 Kimen and Ro Agent Ops checks passed with existing application warnings.
 
+### Selection, runtime groups and checked reduction
+
+On 27 December 2026 [four eager operations](packages.md#prefixes-and-suffixes)
+brought the automatic collection API to 26. On a reduction-only source,
+`(->> xs (drop skip) (take size))` traverses the whole input to build
+the suffix. The composed rule stops after the requested page and reads
+nothing when its size is zero. Both approaches agreed on values and
+the [selection tests](../experiments/static-extensions/reduction-only/selection.kvist)
+confirmed the expected reads for 2,700 cases. The REPL retained a named
+transform when a later request brought in the eager overloads.
+
+The [window trial](../experiments/open-transforms/views.md) compared
+3,078 configurations of runtime widths and limits against retained Data.
+A local function with the same name as the checked projection exposed a
+binding bug. An inline transform selected the package function even
+though the local function returned 777. The compiler now recognizes
+the shadowing binding and diagnoses unsupported use as a named callback.
+A rule bound before the shadowing still uses its original projection.
+
+The [stream trial](../experiments/open-transforms/emissions.kvist)
+exercised 13,005 combinations of input length, reverse block size and
+two limits. A stage can stop after a separator or midway through the
+last partial block. The sink never observes a later offer after stopping.
+A producer that ends input leaves downstream buffers free to complete.
+
+The [checked trial](../experiments/open-transforms/failure.md) found a
+counterexample to using ordinary items for errors. On `[0 -5 1]`, dropping
+the first output swallowed the negative reading. A separate status now
+bypasses selection. A matching error conversion is required at the consumer.
+The original and checked versions each ran 5,616 configurations of two
+stages. The channel also handled a failure during the last burst, released
+unused Data and returned a typed error to `try`. An unbound `reduced` in a
+named function now gives a Kvist diagnostic pointing to the inline reducer
+form.
+
+In the [eight-way allocation comparison](../experiments/open-transforms/README.md#choosing-a-group-representation),
+all plans returned 1,024 after 63 reads. The direct, running sum, fixed
+block, interpose and checked reductions allocated nothing. Runtime windows
+and reversed blocks each allocated once. The Data version allocated 17
+times. All had zero live bytes at return. The optimized verifier uses
+the [same checker setting as kvist test](odin-compatibility.md#checking-generated-test-procedures).
+
+The first full run exposed two regressions. Loading eager operations
+inside `deftransform` let the eager `distinct` macro accept an argument
+that should have been rejected. The four new overloads also lacked help
+text in the REPL. Transform declarations now suppress automatic referrals
+while retaining the package prefix for explicit imports. The [regression
+cases](../tests/compiler_package_resolution_test.odin) cover nested
+compositions with and without eager calls elsewhere in the file.
+The overloads now document the returned range and stop condition.
+
+The final standard and five-flag builds each passed 1,317 compiler tests
+and 33 CLI tests. The native matrix passed 509 tracked tests in 35 suites,
+including 32 open transform tests, plus nREPL and LLVM checks. The example
+script checked 125 files. The typed macro comparison gave identical Odin
+and diagnostics for all 102 example programs. The static extension verifier
+and focused Vev, Kimen and Ro Agent Ops checks passed with the existing
+application warnings. One [intermittent linker failure](odin-compatibility.md#checking-generated-test-procedures)
+did not recur in ten additional builds.
+
 ## Tail recurrence
 
 On 27 December 2026 the standard compiler gained

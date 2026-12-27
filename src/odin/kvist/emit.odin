@@ -211,6 +211,16 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         return emit_source_materialized_expr(e, form, source)
     }
 
+    // A valid early return has already been lowered by reduce or
+    // transduce. Do not send an unbound marker to Odin as a function.
+    if head.text == "reduced" {
+        ensure_emitter_indexes(e)
+        if _, local := lookup_local_type(e, head.text); !local && head.text not_in e.decl_indices &&
+           !call_head_is_overload(e, head) {
+            return "", {message = "use (reduced value) as a result branch of an inline fn in reduce or transduce", span = head.span}, false
+        }
+    }
+
     if _, ok_step := transform_step_kind(head.text); ok_step && len(form.items) == 2 {
         // A callback or declared function can shadow a transform name.
         name := map_name(head.text)

@@ -10,7 +10,9 @@ Library_Stage :: struct {
     start, feed, finish, close: string,
     input, output, state: string,
     position: int,
-    next: string,
+    next, emit: string,
+    error_ty, fail: string,
+    terminal: int,
 }
 
 has_library_stage :: proc(steps: []Transform_Step) -> bool {
@@ -42,7 +44,7 @@ library_stage_shape :: proc(form: CST_Form) -> (Compile_Error, bool) {
     return {}, true
 }
 
-library_stage_decl :: proc(e: ^Emitter, step: Transform_Step) -> (stage: Library_Stage, err: Compile_Error) {
+library_stage_decl :: proc(e: ^Emitter, step: Transform_Step, suffix: []Transform_Step, site: Span) -> (stage: Library_Stage, err: Compile_Error) {
     procs: [4]^Proc_Decl
     for symbol, i in step.callback.items[:4] {
         if symbol.kind != .Symbol {
@@ -64,23 +66,79 @@ library_stage_decl :: proc(e: ^Emitter, step: Transform_Step) -> (stage: Library
     }
     state := start.returns.single_ty
     ptr := fmt.tprintf("^%s", state)
-    if len(feed.params) != 2 || feed.params[0].ty != ptr || feed.returns.kind != .Named ||
-       len(feed.returns.named) != 2 || feed.returns.named[1].ty != "bool" {
-        return {}, {message = fmt.tprintf("library step feed expects [%s input] -> [value: T emit?: bool]", ptr), span = step.callback.items[1].span}
-    }
-    input, output := feed.params[1].ty, feed.returns.named[0].ty
-    if !type_text_is_plain_value(e, input) || !(type_text_is_plain_value(e, output) || output == "Data") {
-        return {}, {message = "library step needs plain input and plain or owned Data output. Copy borrowed fields before buffering", span = step.span}
-    }
-    if len(finish.params) != 1 || finish.params[0].ty != ptr || finish.returns.kind != .Named ||
-       len(finish.returns.named) != 2 || finish.returns.named[0].ty != output || finish.returns.named[1].ty != "bool" {
-        return {}, {message = fmt.tprintf("library step finish expects [%s] -> [value: %s emit?: bool]", ptr, output), span = step.callback.items[2].span}
-    }
     if len(close.params) != 1 || close.params[0].ty != ptr || close.returns.kind != .None {
         return {}, {message = fmt.tprintf("library step close expects [%s] with no result", ptr), span = step.callback.items[3].span}
     }
+    if len(feed.params) == 4 {
+        if feed.params[0].ty != ptr || !type_text_is_plain_value(e, feed.params[1].ty) ||
+           feed.returns.kind != .Single || feed.returns.single_ty != "bool" {
+            return {}, {message = "emitting feed needs a state pointer, plain input, context, $emit and a bool stop result", span = step.callback.items[1].span}
+        }
+        output, ok := library_emission_type(feed.params[2:])
+        if !ok || !(type_text_is_plain_value(e, output) || output == "Data") {
+            return {}, {message = "feed expects a generic context pointer and a static $emit taking context and a plain value or Data, returning bool", span = step.callback.items[1].span}
+        }
+        if len(finish.params) != 3 || finish.params[0].ty != ptr || finish.returns.kind != .None {
+            return {}, {message = "emitting finish expects a state pointer, context and $emit with no result", span = step.callback.items[2].span}
+        }
+        final, valid := library_emission_type(finish.params[1:])
+        if !valid || final != output {
+            return {}, {message = "finish must emit the same element type as feed", span = step.callback.items[2].span}
+        }
+        return {start = start.name, feed = feed.name, finish = finish.name, close = close.name,
+                input = feed.params[1].ty, output = output, state = state, emit = transform_temp_name(e)}, {}
+    }
+    if len(feed.params) != 2 || feed.params[0].ty != ptr || feed.returns.kind != .Named ||
+       (len(feed.returns.named) != 2 && len(feed.returns.named) != 3) || feed.returns.named[1].ty != "bool" {
+        return {}, {message = fmt.tprintf("library step feed expects [%s input] -> [value: T emit?: bool]", ptr), span = step.callback.items[1].span}
+    }
+    input, output := feed.params[1].ty, feed.returns.named[0].ty
+    view := type_text_is_slice(output) && type_text_is_plain_value(e, output[2:])
+    if !type_text_is_plain_value(e, input) || !(view || type_text_is_plain_value(e, output) || output == "Data") {
+        return {}, {message = "library step needs plain input and a plain value, Data or a view of plain elements as output. Copy borrowed fields before buffering", span = step.span}
+    }
+    if len(finish.params) != 1 || finish.params[0].ty != ptr || finish.returns.kind != .Named ||
+       len(finish.returns.named) != len(feed.returns.named) || finish.returns.named[0].ty != output || finish.returns.named[1].ty != "bool" {
+        return {}, {message = fmt.tprintf("library step finish expects [%s] -> [value: %s emit?: bool]", ptr, output), span = step.callback.items[2].span}
+    }
+    error_ty := ""
+    if len(feed.returns.named) == 3 {
+        error_ty = feed.returns.named[2].ty
+        _, known := find_enum_decl(e, error_ty)
+        if view || !known || !try_error_type(e, error_ty) || finish.returns.named[2].ty != error_ty {
+            return {}, {message = "checked feed and finish require plain or Data output and the same error enum accepted by try", span = step.span}
+        }
+    }
+    if view {
+        if issue := check_library_view_storage(e, feed, finish, step); issue.message != "" { return {}, issue }
+        if issue := check_library_projection(e, output, suffix, site); issue.message != "" { return {}, issue }
+    }
     return {start = start.name, feed = feed.name, finish = finish.name, close = close.name,
-            input = input, output = output, state = state}, {}
+            input = input, output = output, state = state, error_ty = error_ty}, {}
+}
+
+// The context fixes the generic type before Odin specializes $emit.
+// Only that compile-time procedure can offer a value to the suffix.
+library_emission_type :: proc(params: []Param) -> (string, bool) {
+    ctx, emit := params[0], params[1]
+    if !strings.has_prefix(ctx.ty, "^$") || len(ctx.ty) <= 2 || !static_proc_param(emit) { return "", false }
+    inputs, parsed := proc_type_param_types(emit.ty)
+    defer delete(inputs)
+    output, ok := proc_type_single_return_type(emit.ty)
+    if !parsed || len(inputs) != 2 || !ok || output != "bool" ||
+       !strings.has_prefix(inputs[0], "^") || inputs[0][1:] != ctx.ty[2:] {
+        return "", false
+    }
+    return inputs[1], true
+}
+
+// The continuation returns true when the downstream segment is done.
+// Ignore further offers even if a library misses the stop signal. During
+// completion, earlier stops still allow the current stage to flush.
+emit_library_continuation :: proc(b: ^strings.Builder, stage: Library_Stage, level: int, state_ty: string) {
+    fmt.sbprintf(b, "    %s :: proc(ctx: ^%s, value: %s) -> bool {{\n", stage.emit, state_ty, stage.output)
+    fmt.sbprintf(b, "        if ctx.stopped > %d {{ return true }}\n", level)
+    fmt.sbprintf(b, "        _, done := %s(ctx, value)\n        return done\n    }}\n", stage.next)
 }
 
 // Feed and finish own the same kind of result, including when emit? is
@@ -88,13 +146,34 @@ library_stage_decl :: proc(e: ^Emitter, step: Transform_Step) -> (stage: Library
 emit_library_offer :: proc(e: ^Emitter, b: ^strings.Builder, stage: Library_Stage, call, ctx: string, depth: int, finishing: bool) {
     value, ready := transform_temp_name(e), transform_temp_name(e)
     append_indent(b, depth)
-    fmt.sbprintf(b, "%s, %s := %s\n", value, ready, call)
+    status := ""
+    if stage.fail != "" {
+        status = transform_temp_name(e)
+        fmt.sbprintf(b, "%s, %s, %s := %s\n", value, ready, status, call)
+    } else {
+        fmt.sbprintf(b, "%s, %s := %s\n", value, ready, call)
+    }
     if stage.output == "Data" {
         mark_data_type(e)
         append_indent(b, depth)
         fmt.sbprintf(b, "defer kvist_data_release(%s)\n", value)
     }
     append_indent(b, depth)
+    if status != "" {
+        // Failure bypasses filtering and every pending finish. The caller
+        // still owns all deferred cleanup, including an unused Data offer.
+        fmt.sbprintf(b, "if %s != nil {{\n", status)
+        append_indent(b, depth+1)
+        fmt.sbprintf(b, "%s.result^ = %s(%s)\n", ctx, stage.fail, status)
+        append_indent(b, depth+1)
+        fmt.sbprintf(b, "%s.stopped = %d\n", ctx, stage.terminal)
+        if !finishing {
+            append_indent(b, depth+1)
+            fmt.sbprintf(b, "return %s, true\n", ctx)
+        }
+        append_indent(b, depth)
+        strings.write_string(b, "} else ")
+    }
     fmt.sbprintf(b, "if %s {{\n", ready)
     append_indent(b, depth+1)
     if finishing {

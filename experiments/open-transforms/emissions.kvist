@@ -1,0 +1,91 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import stream "stream")
+(import batch "batch")
+(import interval "../static-extensions/reduction-only/interval")
+
+(def separated (stream.interpose 10))
+
+(t.deftest stop-on-separator
+  (let [pulls 0 source (interval.Interval 1 100 (addr pulls))
+        head (comp separated (take 4))
+        out (into [dynamic]int head source)]
+    (t.is (= pulls 3))
+    (t.is (= (len out) 4))
+    (t.is (= out[0] 1))
+    (t.is (= out[1] 10))
+    (t.is (= out[2] 2))
+    (t.is (= out[3] 10))
+    (t.is (= (transduce separated + 0 ([]int [1 2 3])) 26))
+    (t.is (= (transduce separated + 0 ([]int [])) 0))))
+
+(def reversed (stream.reverse-blocks 4))
+
+(t.deftest multiple-offers-during-completion
+  (let [xs ([]int [1 2 3 4 5 6 7])
+        partial (comp reversed (take 6) (batch.sums 3))
+        out (into [dynamic]int partial xs)]
+    ;; [4 3 2 1] [7 6 5] -> [4 3 2] [1 7 6]
+    (t.is (= (len out) 2))
+    (t.is (= out[0] 9))
+    (t.is (= out[1] 14))
+    (t.is (= (transduce partial + 0 xs) 23))
+    (t.is (= (transduce (comp (take 3) reversed (take 2)) + 0 xs) 5))
+    (t.is (= (transduce (comp reversed (take 5) (batch.sums 3)) + 0 xs) 17))
+    (t.is (= (transduce (comp reversed (stream.reverse-blocks 2) (take 5)) + 0 xs) 16))))
+
+;; Derive each result from its position in an alternating sequence.
+;; A reversed block cannot emit until its final input has arrived.
+(defn- agrees? [length: int width: int offered: int wanted: int] -> bool
+  (let [pulls 0 xs (interval.Interval 1 (+ 1 length) (addr pulls))
+        plan (comp separated (take offered) (stream.reverse-blocks width) (take wanted))
+        out (into [dynamic]int plan xs)
+        size (min offered (max 0 (- (* 2 length) 1)))
+        n (min size wanted)
+        consumed (min size (* width (/ (+ n (- width 1)) width)))
+        expected (if (= consumed 0) 0 (min length (+ 1 (/ consumed 2))))]
+    (when (or (!= (len out) n) (!= pulls expected)) (return false))
+    (dotimes [i n]
+      (let [offset (% i width)
+            base (- i offset)
+            j (- (- (min size (+ base width)) 1) offset)
+            value (if (= (% j 2) 0) (+ (/ j 2) 1) 10)]
+        (when (!= out[i] value) (return false))))
+    true))
+
+(t.deftest alternating-and-reversed-prefixes
+  (dotimes [n 9]
+    (dotimes [w 5]
+      (dotimes [offered 17]
+        (dotimes [wanted 17]
+          (t.is (agrees? n (+ 1 w) offered wanted)))))))
+
+;; An emitting library owns each row while emit borrows it. The sink may
+;; keep its own reference. Ignore the first stop deliberately to check
+;; that a redundant offer never reaches the consumer.
+(defn- open-rows [limit: int] -> int limit)
+(defn- send-rows [limit: ^int x: int ctx: (ptr $C)
+                  $emit: (fn [ctx: (ptr C) row: Data] -> bool)] -> bool
+  (let [left: Data [x 1] right: Data [x 2]]
+    (discard (emit ctx left))
+    (discard (emit ctx right)))
+  (= x limit^))
+(defn- tail-rows [limit: ^int ctx: (ptr $C)
+                  $emit: (fn [ctx: (ptr C) row: Data] -> bool)]
+  (let [row: Data [0 0]] (discard (emit ctx row))))
+(defn- close-rows [limit: ^int] (discard limit))
+(defmacro- rows-until [limit]
+  `(experimental-step [open-rows send-rows tail-rows close-rows ~limit]))
+
+(t.deftest managed-offers-and-producer-stop
+  (let [pulls 0 xs (interval.Interval 1 100 (addr pulls))
+        rule (rows-until 2)
+        saved (into Data rule xs)]
+    (t.is (= pulls 2))
+    (t.is (data.equal? saved '[[1 1] [1 2] [2 1] [2 2]]))
+    (set! pulls 0)
+    (t.is (data.equal? (into Data (comp rule (take 1)) xs) '[[1 1]]))
+    (t.is (= pulls 1))
+    (t.is (data.equal? (into Data rule ([]int [7])) '[[7 1] [7 2] [0 0]]))
+    (t.is (data.equal? saved '[[1 1] [1 2] [2 1] [2 2]]))))

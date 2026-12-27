@@ -1,0 +1,44 @@
+(package tests)
+(import data "kvist:data")
+(import t "kvist:test")
+(import batch "batch")
+(import interval "../static-extensions/reduction-only/interval")
+
+;; A sink owns accepted pages. A rejected page belongs to the pipeline.
+(defenum- Write-Error [None Full Incomplete])
+(defstruct- Receipt [pages: [dynamic]Data capacity: int err: Write-Error])
+
+(defn- save-page [out: ^Receipt page: Data] -> ^Receipt
+  (cond
+    (!= (count page) 2) (set! out.err .Incomplete)
+    (>= (len out.pages) out.capacity) (set! out.err .Full)
+    :else (data.append-retained! (addr out.pages) page))
+  out)
+
+(def pages (comp (batch.partition-all 2) (map sum) (batch.partition-all 2)))
+
+(defn- write-pages [out: ^Receipt src: interval.Interval] -> Write-Error
+  (let [done (transduce pages
+               (fn [s: ^Receipt row: Data] -> ^Receipt
+                 (let [next (save-page s row)]
+                   (if (= next.err .None) next (reduced next))))
+               out src)]
+    done.err))
+
+(t.deftest managed-sink-failure-after-committed-page
+  (let [out (Receipt :capacity 1)
+        pulls 0]
+    (defer (data.delete-owned-array! out.pages))
+    (t.is (= (write-pages (addr out) (interval.Interval 1 100 (addr pulls))) .Full))
+    (t.is (= pulls 8))
+    (t.is (= (len out.pages) 1))
+    (t.is (data.equal? out.pages[0] '[3 7]))))
+
+(t.deftest managed-sink-failure-during-completion
+  (let [out (Receipt :capacity 2)
+        pulls 0]
+    (defer (data.delete-owned-array! out.pages))
+    (t.is (= (write-pages (addr out) (interval.Interval 1 6 (addr pulls))) .Incomplete))
+    (t.is (= pulls 5))
+    (t.is (= (len out.pages) 1))
+    (t.is (data.equal? out.pages[0] '[3 7]))))

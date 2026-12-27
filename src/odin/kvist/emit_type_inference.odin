@@ -1583,5 +1583,12 @@ bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding) {
     }
     if ty, ok_ty := obvious_binding_type(e, binding); ok_ty {
         bind_local_type(e, binding.name, ty)
+    } else if decl_head_name(binding.value) == "fn" {
+        // A literal can shadow a package callback even when the binding
+        // lacks an annotation. Keep the two procedures distinct at lookup.
+        if _, shadows := find_proc_decl(e, binding.name); shadows {
+            literal, _, valid := parse_proc_literal_form(binding.value)
+            if valid { bind_local_type(e, binding.name, proc_literal_type_text(literal)) }
+        }
     }
 }

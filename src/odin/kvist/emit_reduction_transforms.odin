@@ -50,8 +50,27 @@ emit_reduction_transform :: proc(
 
 emit_prepared_reduction :: proc(
     e: ^Emitter, source_ty, item_ty, source_text, adapter: string, transform: CST_Form,
-    sink: Reduction_Consumer, steps: []Transform_Step,
+    consumer: Reduction_Consumer, steps: []Transform_Step,
 ) -> (string, Compile_Error, bool) {
+    sink := consumer
+    // A checked reducer supplies a separate error conversion. Ordinary
+    // reducers and collection sinks cannot silently discard stage errors.
+    failure: ^Proc_Decl
+    if EXPERIMENTAL_EXTENSIONS && sink.kind == .Fold && decl_head_name(sink.reducer) == "experimental-checked-reducer" {
+        marker := sink.reducer
+        if len(marker.items) != 3 || marker.items[2].kind != .Symbol {
+            return "", {message = "checked reducer expects a reducer and a named error handler", span = marker.span}, false
+        }
+        name := map_name(marker.items[2].text)
+        defer delete(name)
+        handler, known := find_proc_decl(e, name)
+        if !known || len(handler.params) != 1 || handler.returns.kind != .Single ||
+           handler.returns.single_ty != sink.result_ty || !type_text_is_plain_value(e, sink.result_ty) {
+            return "", {message = "error handler must accept one error and return the plain accumulator type", span = marker.items[2].span}, false
+        }
+        failure = handler
+        sink.reducer = marker.items[1]
+    }
     captures, capture_err, captured := transform_step_capture_params(e, steps[:])
     if !captured { return "", capture_err, false }
     defer delete(captures)
@@ -123,7 +142,7 @@ emit_prepared_reduction :: proc(
     defer delete(stages)
     for &step, i in steps {
         if step.kind == .Library {
-            stage, err := library_stage_decl(e, step)
+            stage, err := library_stage_decl(e, step, steps[i+1:], transform.span)
             if err.message != "" { return "", err, false }
             stage.position = i
             stage.next = transform_temp_name(e)
@@ -136,6 +155,13 @@ emit_prepared_reduction :: proc(
         append(&fields, fmt.tprintf("step_%d: ^%s", i, reduction_state_type(e, step)))
         append(&values, fmt.tprintf("&%s", step.state_name))
         step.state_name = fmt.tprintf("%s.step_%d^", ctx, i)
+    }
+    for &stage in stages {
+        if stage.error_ty == "" { continue }
+        if failure == nil || failure.params[0].ty != stage.error_ty {
+            return "", {message = fmt.tprintf("fallible library step needs a checked transduce reducer handling %s", stage.error_ty), span = transform.span}, false
+        }
+        stage.fail, stage.terminal = failure.name, len(stages)+1
     }
     if len(stages) > 0 {
         append(&fields, "stopped: int")
@@ -157,6 +183,7 @@ emit_prepared_reduction :: proc(
         if index < len(stages) {
             boundary = &stages[index]
             last = boundary.position
+            if boundary.emit != "" { emit_library_continuation(&b, boundary^, index+1, state_ty) }
         }
         level := index+1 if len(stages) > 0 else 0
         if problem := emit_reduction_segment(e, &b, steps[first:last], name, ctx, state_ty, item, input, captures[:],
@@ -183,8 +210,12 @@ emit_prepared_reduction :: proc(
     // move the stop downstream again. Deferred closes run in reverse.
     for stage, index in stages {
         fmt.sbprintf(&b, "    if %s.stopped <= %d {{\n", state, index+1)
-        call := fmt.tprintf("%s(&%s.stage_%d)", stage.finish, state, stage.position)
-        emit_library_offer(e, &b, stage, call, state, 2, true)
+        if stage.emit != "" {
+            fmt.sbprintf(&b, "        %s(&%s.stage_%d, &%s, %s)\n", stage.finish, state, stage.position, state, stage.emit)
+        } else {
+            call := fmt.tprintf("%s(&%s.stage_%d)", stage.finish, state, stage.position)
+            emit_library_offer(e, &b, stage, call, state, 2, true)
+        }
         strings.write_string(&b, "    }\n")
     }
     if guard != "" { strings.write_string(&b, "    }\n") }
@@ -221,8 +252,20 @@ emit_reduction_segment :: proc(
         if ty != boundary.input {
             return {message = fmt.tprintf("library step expects %s but pipeline produces %s", boundary.input, ty), span = transform.span}
         }
-        call := fmt.tprintf("%s(&%s.stage_%d, %s)", boundary.feed, ctx, boundary.position, value)
-        emit_library_offer(e, b, boundary^, call, ctx, 2+close, false)
+        if boundary.emit != "" {
+            // A stage that requests its own stop seals itself. Keep a
+            // later downstream stop if the final offer also stopped.
+            sealed := transform_temp_name(e)
+            append_indent(b, 2+close)
+            fmt.sbprintf(b, "%s := %s(&%s.stage_%d, %s, %s, %s)\n", sealed, boundary.feed, ctx, boundary.position, value, ctx, boundary.emit)
+            append_indent(b, 2+close)
+            fmt.sbprintf(b, "if %s.stopped > %d {{ return %s, true }}\n", ctx, level, ctx)
+            append_indent(b, 2+close)
+            fmt.sbprintf(b, "if %s {{ %s.stopped = %d; return %s, true }}\n", sealed, ctx, level+1, ctx)
+        } else {
+            call := fmt.tprintf("%s(&%s.stage_%d, %s)", boundary.feed, ctx, boundary.position, value)
+            emit_library_offer(e, b, boundary^, call, ctx, 2+close, false)
+        }
     } else if sink.kind == .Fold {
         // A reducer can unconditionally return reduced. With no enclosing
         // filter or inner loop, use one tail return even on that path.

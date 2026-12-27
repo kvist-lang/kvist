@@ -474,6 +474,14 @@ transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_
     when CORE_COLLECTIONS {
         if e != nil && strings.contains(head, "__") {
             short := extension_display_name(head)
+            if short == "take" || short == "drop" || short == "take-while" || short == "drop-while" {
+                // Eager selection and a one-argument transform can share
+                // the same import. Keep unrelated package names ordinary.
+                name := map_name(head)
+                defer delete(name)
+                ensure_emitter_indexes(e)
+                if reduction_collection_operation(e, name) != "" { return transform_step_kind(short) }
+            }
             if short == "map" || short == "filter" || short == "remove" || short == "keep" ||
                short == "keep-indexed" || short == "map-indexed" {
                 name := map_name(head)

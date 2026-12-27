@@ -70,6 +70,12 @@ def verify(compiler, work):
         "(def top (comp (map twice) (take 1)))",
         reduce_top,
         "(let [local (comp top (map twice))] (transduce local + 0 ([]int [1 2 3])))",
+        # Bring in the eager core overloads after resolving the one-argument
+        # steps. Existing rule bindings must survive loading the library.
+        "(let [page (->> ([]int [1 2 3 4]) (drop 1) (take 2))] (reduce + 0 page))",
+        reduce_top,
+        "(def page (comp (drop 1) (take 2)))",
+        "(transduce page + 0 ([]int [1 2 3 4]))",
     ]
     requests = "".join(json.dumps(dict(id=str(i), op="eval", source=expr)) + "\n"
                        for i, expr in enumerate(forms))
@@ -77,7 +83,7 @@ def verify(compiler, work):
     events = [json.loads(line) for line in reply.splitlines()]
     results = [event["text"].strip() for event in events if event["kind"] == "output"]
     done = [event["success"] for event in events if event["kind"] == "complete"]
-    if results != ["6", "2", "4"] or done != [True] * len(forms):
+    if results != ["6", "2", "4", "5", "2", "5"] or done != [True] * len(forms):
         raise RuntimeError(f"unexpected REPL results {results}, completions {done}")
     print("Live redefinition and local refinement agree across REPL generations.")
 

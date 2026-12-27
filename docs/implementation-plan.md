@@ -23,8 +23,9 @@ establish the traversal contract and test library-defined steps.
 P26 adds [reusable transforms](collection-architecture.md#reusable-transforms)
 and P27 composes independent library steps. P28 tests managed groups and scratch
 storage. P29–P31 [cross package boundaries](collection-architecture.md#library-steps-across-package-boundaries)
-and let the consumer choose the result of a named library rule. Next,
-[compare group lifetimes and completion](collection-architecture.md#next-stage--groups-and-completion)
+and let the consumer choose the result of a named library rule. P32–P35
+cover [selection, group lifetimes, completion and failure](collection-architecture.md#groups-and-completion).
+Next, [test a shared contract for consumers](collection-architecture.md#next-stage--a-shared-contract-for-consumers)
 before selecting a public library interface.
 
 ## A Kvist library across builds, editors and the REPL
@@ -486,6 +487,10 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P29 | [Generated functions](macros.md#exporting-generated-functions) keep their invoking package and visibility across nested expansions, sibling files, protocol registrations and warm edits. |
 | P30 | [Reusable recipes](../experiments/library-transducers/README.md#compose-once-and-reuse) choose different sinks for one rule. Reject [escaping scratch slices](ownership.md#scratch-storage-in-a-reduction) and preserve independent copies. |
 | P31 | [Open transforms](../experiments/open-transforms/README.md) test a library step inside ordinary compositions, fresh state per consumer, early stop and completion. Compare scalar, fixed-block and Data costs. |
+| P32 | [Eager selection](packages.md#prefixes-and-suffixes) adds take, drop, take-while and drop-while to core. Compare results and source reads with their one-argument transform forms. |
+| P33 | [Runtime windows](../experiments/open-transforms/views.md) reuse one buffer and check immediate consumption. Reject expired views and shadowed projections. |
+| P34 | [Emitting steps](../experiments/open-transforms/emissions.kvist) exercise zero or more outputs, partial final groups and both producer and consumer stops. |
+| P35 | [Checked consumers](../experiments/open-transforms/failure.md#separate-errors-from-items) keep typed errors out of value filters. Compare two accumulators, early exit and cleanup through two stages. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols

@@ -1,0 +1,72 @@
+(package tests)
+(import t "kvist:test")
+(import interval "interval")
+(import "kvist:core" :as core :refer [take drop-while])
+
+(defn- prefix [n: int, xs: $C] -> [dynamic]int (take n xs))
+
+(t.deftest selection-requests-only-needed-items
+  (let [pulls 0 xs (interval.Interval 1 7 (addr pulls))
+        no-items (take 0 xs)
+        negative (take -1 xs)]
+    (t.is (= pulls 0))
+    (t.is (= 0 (len no-items)))
+    (t.is (= 0 (len negative)))
+    (let [three (prefix 3 xs)]
+      (t.is (= 3 pulls))
+      (t.is (= 3 (len three)))
+      (t.is (= 3 three[2])))
+    (set! pulls 0)
+    (let [tail (drop 4 xs)]
+      (t.is (= 6 pulls))
+      (t.is (= 2 (len tail)))
+      (t.is (= 5 tail[0])))
+    (set! pulls 0)
+    (let [subset (->> xs (take 4) (drop 1))]
+      (t.is (= 4 pulls))
+      (t.is (= 3 (len subset)))
+      (t.is (= 2 subset[0])))))
+
+(t.deftest while-stops-testing-on-the-first-miss
+  (let [pulls 0 xs (interval.Interval 1 7 (addr pulls))
+        calls 0 seen (addr calls)
+        below 4
+        left (take-while (fn [x: int] -> bool (inc! seen^) (< x below)) xs)]
+    (t.is (= 4 pulls))
+    (t.is (= 4 calls))
+    (t.is (= 3 (len left)))
+    (set! calls 0)
+    (set! pulls 0)
+    (let [right (drop-while (fn [x: int] -> bool (inc! seen^) (< x below)) xs)]
+      (t.is (= 6 pulls))
+      (t.is (= 4 calls))
+      (t.is (= 3 (len right)))
+      (t.is (= 4 right[0])))
+    (set! pulls 0)
+    (let [xf (comp (core.drop 2) (take 2))]
+      (t.is (= (transduce xf + 0 xs) 7))
+      (t.is (= 4 pulls)))))
+
+;; The eager expression consumes the entire input at drop. Its fused
+;; counterpart needs just the requested prefix and no input at zero demand.
+(defn- page-agrees? [n: int skip: int size: int] -> bool
+  (let [pulls 0
+        xs (interval.Interval 0 n (addr pulls))
+        eager (->> xs (drop skip) (take size))
+        offset (min n (max 0 skip))
+        width (min (- n offset) (max 0 size))]
+    (when (or (!= pulls n) (!= (len eager) width)) (return false))
+    (set! pulls 0)
+    (let [page (comp (drop skip) (take size))
+          fused (into [dynamic]int page xs)
+          expected (if (> size 0) (+ offset width) 0)]
+      (when (or (!= pulls expected) (!= (len fused) width)) (return false))
+      (dotimes [i width]
+        (when (or (!= eager[i] (+ offset i)) (!= fused[i] eager[i])) (return false)))
+      true)))
+
+(t.deftest pages-preserve-bounds-and-demand
+  (dotimes [n 12]
+    (dotimes [skip 15]
+      (dotimes [size 15]
+        (t.is (page-agrees? n (- skip 2) (- size 2)))))))

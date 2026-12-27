@@ -41,6 +41,27 @@ Constructors:
 `arr.empty` and `arr.dynamic` return owned dynamic arrays. `arr.fixed` returns a
 fixed array value.
 
+### Selecting a range
+
+The [reading example](../examples/collections/reading-window.kvist)
+treats a negative reading as a gap. The first uninterrupted run in
+`[-1 -1 8 0 5 9 -1 99]` is `[8 0 5 9]`.
+
+```clojure
+(defn missing? [x: int] -> bool (< x 0))
+(defn valid? [x: int] -> bool (>= x 0))
+
+(->> xs (drop-while missing?) (take-while valid?))
+
+(def first-run (comp (drop-while missing?) (take-while valid?)))
+(transduce (comp first-run (take 3)) + 0 xs)  ; 13
+```
+
+Use the first form to keep the run. The last form reads just enough
+to sum the first three valid readings. The [core operations](packages.md#prefixes-and-suffixes)
+return owned results when given a source. The corresponding `arr`
+views borrow from their input.
+
 Accessors and views:
 
 ```clojure
@@ -54,9 +75,9 @@ Accessors and views:
 (arr.split-at 10 xs)
 ```
 
-`take`, `drop`, `rest`, `take-while`, `drop-while`, `butlast`, `drop-last`, and
-the chunks returned by partition helpers are borrowed slice views. Their input
-must outlive them.
+`arr.take`, `arr.drop`, `arr.rest`, `arr.take-while`, `arr.drop-while`,
+`arr.butlast`, `arr.drop-last` and the chunks returned by array partition
+helpers are borrowed slice views. Their input must outlive them.
 
 Eager builders:
 

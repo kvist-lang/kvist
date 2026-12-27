@@ -138,3 +138,74 @@
     (t.is (= (mixed-callbacks (addr x) read-two) 2122))
     (t.is (= (recursive-read (addr x) read-one 5) 6))
     (t.is (= (recursive-read (addr x) read-two 5) 7))))
+
+;; An eager call owns its storage. A one-argument call is still a reusable
+;; transform even in a package that imports all four eager operations.
+(defn under-three? [n: int] -> bool (< n 3))
+(def middle (comp (drop 1) (take 2)))
+(def suffix (comp (drop-while under-three?) (take-while accepts?)))
+
+(t.deftest eager-and-fused-selection
+  (let [xs ([5]int [1 2 3 1 2])
+        prefix (take 2 xs)
+        tail (k.drop 2 xs[:])
+        small (take-while under-three? xs)
+        rest (drop-while under-three? xs)
+        selected (->> xs (drop 1) (take 2))
+        combined (into [dynamic]int middle xs)
+        count-rest (transduce suffix + 0 xs)]
+    (t.is (= 2 (len prefix)))
+    (t.is (= 3 (len tail)))
+    (t.is (= 2 (len small)))
+    (t.is (= 3 (len rest)))
+    (t.is (= 6 count-rest))
+    (t.is (= 3 rest[0]))
+    (t.is (= 1 rest[1]))
+    (t.is (= 2 selected[0]))
+    (t.is (= 3 selected[1]))
+    (t.is (= selected[0] combined[0]))
+    (t.is (= selected[1] combined[1]))
+    (set! prefix[0] 99)
+    (set! tail[0] 88)
+    (t.is (= 1 xs[0]))
+    (t.is (= 3 xs[2]))))
+
+(t.deftest selection-bounds
+  (let [empty ([]int [])
+        xs ([dynamic]int [1 2 3])
+        no-items (take -1 xs)
+        all-items (drop -1 xs)
+        too-many (k.take 10 xs)
+        none-left (drop 10 xs)]
+    (t.is (= 0 (len no-items)))
+    (t.is (= 0 (cap no-items)))
+    (t.is (= 0 (len none-left)))
+    (t.is (= 0 (cap none-left)))
+    (t.is (= 3 (len all-items)))
+    (t.is (= 3 (len too-many)))
+    (t.is (= 0 (count (take 2 empty))))
+    (t.is (= 0 (count (drop 2 empty))))
+    (t.is (= 0 (count (take-while accepts? empty))))
+    (t.is (= 0 (count (drop-while rejects? empty))))))
+
+(defn selection-after-temporary [] -> [dynamic]Data
+  (->> ([]int [5 6 7 8]) (map row) (drop 1) (take 2)))
+
+(t.deftest selection-owns-data
+  (let [xs: Data [1 2 3 1]
+        empty: Data nil
+        rows (selection-after-temporary)
+        borrowed (map row ([]int [1 2 3 1]))
+        prefix (take-while (fn [r: Data] -> bool (small? (k.nth r 0))) borrowed)
+        tail (drop-while (fn [r: Data] -> bool (small? (k.nth r 0))) borrowed)]
+    (t.is (= 2 (len rows)))
+    (t.is (data.equal? rows[0] '[6]))
+    (t.is (data.equal? rows[1] '[7]))
+    (t.is (= 2 (len prefix)))
+    (t.is (= 2 (len tail)))
+    (t.is (data.equal? tail[0] '[3]))
+    (t.is (data.equal? (take 2 xs) '[1 2]))
+    (t.is (data.equal? (drop 2 xs) '[3 1]))
+    (t.is (data.equal? (k.take-while small? xs) '[1 2]))
+    (t.is (data.equal? (k.drop-while small? xs) '[3 1]))
+    (t.is (data.equal? (drop 0 empty) '[]))))
