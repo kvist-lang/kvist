@@ -1,0 +1,11 @@
+(package facade)
+(import lib "../support")
+(import "../support" :refer [invoke])
+
+(defn- helper [n: int] -> int (+ 1000 n))
+
+(defmacro via-alias [lib]
+  `(lib.invoke ~lib))
+
+(defmacro via-refer [invoke]
+  `(+ (invoke ~invoke) (helper ~invoke)))

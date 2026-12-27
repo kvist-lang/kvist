@@ -1,5 +1,6 @@
 package tests
 
+import "base:runtime"
 import "core:strings"
 import "core:testing"
 import kvist "../src/odin/kvist"
@@ -73,6 +74,30 @@ macro_hygiene_keeps_explicit_gensym_and_intentional_bindings :: proc(t: ^testing
 }
 
 @(test)
+macro_hygiene_separates_definition_and_evaluation_scopes :: proc(t: ^testing.T) {
+    scope := runtime.default_temp_allocator_temp_begin()
+    defer runtime.default_temp_allocator_temp_end(scope)
+    context.allocator = context.temp_allocator
+    forms, _, parsed := kvist.read_top_forms(`(defmacro invoke [helper lib]
+        (quasiquote [(helper (unquote helper)) (lib.twice (unquote lib))
+                     (quote helper) (zero (unquote helper))]))`)
+    testing.expect(t, parsed)
+    if !parsed do return
+
+    index := kvist.index_rewrite_locals({"helper", "invoke"})
+    aliases := []kvist.Alias_Prefix{{alias = "lib", prefix = "nested"}}
+    rewritten, _, ok := kvist.rewrite_package_top_form(forms[0], &index, nil, aliases, "pkg")
+    testing.expect(t, ok)
+    if !ok do return
+    actual := kvist.macro_form_text(rewritten.form.items[3].items[1])
+    when kvist.EXPERIMENTAL_HYGIENE {
+        testing.expect_value(t, actual, "[(pkg__helper (unquote helper)) (nested__twice (unquote lib)) (quote helper) (zero (unquote helper))]")
+    } else {
+        testing.expect_value(t, actual, "[(helper (unquote helper)) (lib.twice (unquote lib)) (quote helper) (zero (unquote helper))]")
+    }
+}
+
+@(test)
 macro_hygiene_resolves_library_and_caller_helpers_independently :: proc(t: ^testing.T) {
     when !kvist.EXPERIMENTAL_HYGIENE { return }
     path, ok_path := repo_temp_test_path("experiments/macro-hygiene/main.kvist")
@@ -89,6 +114,18 @@ macro_hygiene_resolves_library_and_caller_helpers_independently :: proc(t: ^test
     }
     testing.expect_value(t, strings.contains(first, "lib__helper(value)"), true)
     testing.expect_value(t, strings.contains(first, " + (helper(value))"), true)
+    for fragment in ([]string{
+        "lib__helper(helper(1))",
+        "(lib__helper(1)) + (facade__helper(1))",
+        "lib__count(3)",
+        "helper := lib__helper(1)",
+        "helper := lib__helper(2)",
+        "return (helper) + (5)",
+        "add_three :: proc(helper: int)",
+        "for helper in ([2]int{lib__helper(1), 1})",
+    }) {
+        testing.expect(t, strings.contains(first, fragment), fragment)
+    }
     testing.expect_value(t, strings.contains(first, "_row.amount"), true)
     testing.expect_value(t, strings.contains(first, "value#"), false)
     again, again_err, again_ok := kvist.compile_path(path)
