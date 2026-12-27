@@ -716,6 +716,14 @@ compile_eval_source_with_map :: proc(source, eval_source: string, no_print: bool
     if !ok_lower {
         return result, clone_compile_error(err_lower, result_allocator), false
     }
+    stage: Compile_Time_Scope
+    begin_compile_time_scope(&stage, normalized[:])
+    defer end_compile_time_scope(&stage)
+    when EXPERIMENTAL_TYPED_MACROS {
+        rewritten, issue, valid := rewrite_form_symbols(eval_form, nil, loaded.eval_aliases, "")
+        if !valid { return result, clone_compile_error(issue, result_allocator), false }
+        eval_form = rewritten
+    }
     previous_macro_anchor := macro_eval_set_anchor(".")
     expanded_eval_form, err_eval_expand, ok_eval_expand := expand_interactive_form(eval_form, macros[:], loaded.eval_aliases)
     macro_eval_restore_anchor(previous_macro_anchor)
@@ -1219,6 +1227,26 @@ compile_eval_path_with_map :: proc(
         return result, clone_compile_error(err_rewrite_eval, result_allocator), false
     }
     eval_form = eval_form_rewritten
+    stage: Compile_Time_Scope
+    stage_forms: [dynamic]CST_Top_Form
+    defer delete(stage_forms)
+    when EXPERIMENTAL_TYPED_MACROS {
+        append(&stage_forms, ..expanded_forms[:])
+        // Include both retained and submitted definitions before expanding
+        // the expression. Later declarations replace earlier bindings.
+        for i in 0..<len(repl_retained_forms)+len(repl_batch.definitions) {
+            retained := i < len(repl_retained_forms)
+            form := repl_retained_forms[i].form if retained else repl_batch.definitions[i-len(repl_retained_forms)]
+            switch decl_head_name(form) {
+            case "defn", "defn-", "defstruct", "defstruct-", "defenum", "defenum-":
+                rewritten, issue, valid := rewrite_form_symbols(form, nil, aliases, "")
+                if !valid { return result, clone_compile_error(issue, result_allocator), false }
+                append(&stage_forms, declaration_source({form = rewritten}, true, retained, repl_session_source, eval_source))
+            }
+        }
+    }
+    begin_compile_time_scope(&stage, stage_forms[:])
+    defer end_compile_time_scope(&stage)
     previous_macro_anchor := macro_eval_set_anchor(path)
     expanded_eval_form, err_eval_expand, ok_eval_expand := expand_interactive_form(eval_form, macros[:], aliases)
     macro_eval_restore_anchor(previous_macro_anchor)

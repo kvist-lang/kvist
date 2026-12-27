@@ -107,7 +107,7 @@ build_helper_label :: proc(name: string) -> string {
     return label
 }
 
-prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, imported: bool) -> (^Build_Plan, string) {
+prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, imported: bool, legacy := false) -> (^Build_Plan, string) {
     name := reference.text
     top, found := helpers.procedures[name]
     form := top.form
@@ -116,7 +116,7 @@ prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, importe
     // Calls from imported code must also have passed package resolution.
     // A missing library helper must never bind to an entry-file procedure.
     if !found || reference.local_call || unresolved_package_name(form, reference) || (imported && reference.source_text == "") {
-        if len(helpers.stack) == 0 {
+        if legacy && len(helpers.stack) == 0 {
             return nil, fmt.tprintf("build-call needs an ordinary defn available before derivation: %s", build_helper_label(name))
         }
         return nil, fmt.tprintf("unsupported call to %s", build_helper_label(name))
@@ -127,7 +127,8 @@ prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, importe
         defer delete(path)
         for entry in helpers.stack { append(&path, build_helper_label(entry)) }
         append(&path, build_helper_label(name))
-        return nil, fmt.tprintf("cyclic build-call: %s", strings.join(path[:], " -> ", context.temp_allocator))
+        label := "build-call" if legacy else "compile-time call"
+        return nil, fmt.tprintf("cyclic %s: %s", label, strings.join(path[:], " -> ", context.temp_allocator))
     }
     if len(helpers.stack) >= BUILD_MAX_FRAMES { return nil, "call depth exceeds 32 helpers" }
     append(&helpers.stack, name)
@@ -150,7 +151,7 @@ prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, importe
     plan.declaration = helper
     plan.source = top
     expected := semantic_value_kind_for_type(helper.returns.single_ty)
-    failure := plan_build_expression(helpers, plan, helper.body[0], expected, form.items[1].source_text != "")
+    failure := plan_build_expression(helpers, plan, helper.body[0], expected, form.items[1].source_text != "", legacy)
     if failure != "" {
         build_plan_delete(plan)
         free(plan)
@@ -163,7 +164,7 @@ prepare_build_plan :: proc(helpers: ^Build_Helpers, reference: CST_Form, importe
 // A root expression has no parameters or frame of its own. Only named
 // procedures are cached, so each caller keeps its own spans and expected type.
 plan_build_expression :: proc(
-    helpers: ^Build_Helpers, plan: ^Build_Plan, expr: CST_Form, expected: Semantic_Value_Kind, imported: bool,
+    helpers: ^Build_Helpers, plan: ^Build_Plan, expr: CST_Form, expected: Semantic_Value_Kind, imported: bool, legacy := false,
 ) -> string {
     helper := &plan.declaration
     is_helper := len(plan.source.form.items) != 0
@@ -183,7 +184,7 @@ plan_build_expression :: proc(
     defer delete(names)
     plan.frames, plan.steps = int(is_helper), 512 - remaining
     for call in calls {
-        child, failure := prepare_build_plan(helpers, call, imported)
+        child, failure := prepare_build_plan(helpers, call, imported, legacy)
         if child == nil { return failure }
         plan.steps += child.steps
         plan.frames = max(plan.frames, child.frames + int(is_helper))
@@ -258,13 +259,13 @@ build_control_flow :: proc(ir: ^Semantic_Expression_IR) -> []Build_Jump {
     return jumps
 }
 
-build_evaluation_error :: proc(plan: ^Build_Plan, expr: Semantic_Expr, reason: string) -> Compile_Error {
+build_evaluation_error :: proc(plan: ^Build_Plan, expr: Semantic_Expr, reason: string, legacy: bool) -> Compile_Error {
     if len(plan.source.form.items) == 0 {
         return {message = fmt.tprintf("compile-time expression: %s", reason), span = expr.span}
     }
     label := build_helper_label(plan.source.form.items[1].text)
     return Compile_Error{
-        message = fmt.tprintf("build-call: %s in %s", reason, label),
+        message = fmt.tprintf("%s: %s in %s", "build-call" if legacy else "compile-time call", reason, label),
         note = compile_note("string operation evaluated here" if expr.kind == .Build_String else "arithmetic expression evaluated here", plan.source, expr.span),
     }
 }
@@ -278,10 +279,10 @@ build_check_width :: proc(wide: ^bool, n: int) {
 // A callee uses the tail of its caller's scratch space. All local values
 // borrow from literals, arguments or shared storage for this evaluation.
 evaluate_build_plan :: proc(
-    plan: ^Build_Plan, args: []Build_Value, scratch: []Build_Value, wide: ^bool, storage: ^Build_String_Storage,
+    plan: ^Build_Plan, args: []Build_Value, scratch: []Build_Value, wide: ^bool, storage: ^Build_String_Storage, legacy := false,
 ) -> (Build_Value, Compile_Error, bool) {
     ir := &plan.ir
-    if len(ir.expressions) > len(scratch) { return {}, {message = "build-call expression budget exhausted"}, false }
+    if len(ir.expressions) > len(scratch) { return {}, {message = "compile-time expression budget exhausted"}, false }
     values := scratch[:len(ir.expressions)]
     for i := 0; i < len(ir.expressions); {
         expr := ir.expressions[i]
@@ -315,17 +316,17 @@ evaluate_build_plan :: proc(
             values[i].text = expr.string_value
         case .Build_String:
             result, failure := evaluate_build_string(Build_String_Op(expr.operand), values, children, storage)
-            if failure != "" { return {}, build_evaluation_error(plan, expr, failure), false }
+            if failure != "" { return {}, build_evaluation_error(plan, expr, failure, legacy), false }
             if expr.value.kind == .Int { build_check_width(wide, result.number) }
             values[i] = result
         case .Program_Call:
             child := plan.callees[expr.resolved_name]
             if child == nil || len(children) != len(child.declaration.params) {
-                return {}, {message = "unresolved build-call dependency"}, false
+                return {}, {message = "unresolved compile-time dependency"}, false
             }
             inputs: [BUILD_MAX_ARGS]Build_Value
             for index, j in children { inputs[j] = values[index] }
-            result, err, ok := evaluate_build_plan(child, inputs[:len(children)], scratch[len(values):], wide, storage)
+            result, err, ok := evaluate_build_plan(child, inputs[:len(children)], scratch[len(values):], wide, storage, legacy)
             if !ok { return {}, err, false }
             values[i] = result
         case .If:
@@ -338,7 +339,7 @@ evaluate_build_plan :: proc(
             case .String: equal = left.text == right.text
             case .Bool: equal = left.flag == right.flag
             case .Int: equal = left.number == right.number
-            case: return {}, {message = "unsupported build-call comparison"}, false
+            case: return {}, {message = "unsupported compile-time comparison"}, false
             }
             values[i].flag = equal if expr.kind == .Equal else !equal
         case .Less, .Less_Equal, .Greater, .Greater_Equal:
@@ -360,13 +361,13 @@ evaluate_build_plan :: proc(
                     reason := "integer overflow"
                     if b == 0 && expr.kind == .Divide { reason = "division by zero" }
                     if b == 0 && expr.kind == .Modulo { reason = "remainder by zero" }
-                    return {}, build_evaluation_error(plan, expr, reason), false
+                    return {}, build_evaluation_error(plan, expr, reason, legacy), false
                 }
                 build_check_width(wide, value)
                 acc = value
             }
             values[i].number = acc
-        case: return {}, {message = "unsupported build-call expression"}, false
+        case: return {}, {message = "unsupported compile-time expression"}, false
         }
         next := i + 1
         if plan.jumps != nil {
@@ -403,24 +404,45 @@ build_argument :: proc(value: ^Macro_Value, ty: string) -> (Build_Value, bool) {
 macro_build_call :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (Macro_Value, Compile_Error, bool) {
     err := Compile_Error{message = "build-call expects a helper and 1 to 4 scalar arguments inside derive", span = macro_generated_span(form.span)}
     if active_derivation == nil || len(form.items) < 3 || len(form.items) > BUILD_MAX_ARGS+2 || form.items[1].kind != .Symbol { return {}, err, false }
-    helpers := active_derivation.helpers
-    plan, reason := prepare_build_plan(helpers, form.items[1], helpers.imported_macro)
+    return invoke_macro_helper(active_derivation.helpers, form, macros, bindings, true)
+}
+
+macro_call_helper :: proc(
+    helpers: ^Build_Helpers, form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding,
+) -> (Macro_Value, Compile_Error, bool) {
+    if helpers == nil || form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
+        return {}, {message = "expected a compile-time function call", span = form.span}, false
+    }
+    return invoke_macro_helper(helpers, form, macros, bindings, false)
+}
+
+invoke_macro_helper :: proc(
+    helpers: ^Build_Helpers, form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding, legacy: bool,
+) -> (Macro_Value, Compile_Error, bool) {
+    label := "build-call" if legacy else "compile-time call"
+    reference := form.items[int(legacy)]
+    sources := form.items[int(legacy)+1:]
+    err := Compile_Error{span = macro_generated_span(form.span)}
+    plan, reason := prepare_build_plan(helpers, reference, helpers.imported_macro, legacy)
     if plan == nil {
-        err.message = fmt.tprintf("build-call requires a pure scalar helper: %s", reason)
+        err.message = fmt.tprintf("%s requires a pure scalar helper: %s", label, reason)
         return {}, err, false
     }
-    name := build_helper_label(form.items[1].text)
+    name := build_helper_label(reference.text)
     params := plan.declaration.params[:]
-    if len(params) != len(form.items)-2 {
-        err.message = fmt.tprintf("build-call: %s expects %d arguments, got %d", name, len(params), len(form.items)-2)
+    if len(params) != len(sources) {
+        err.message = fmt.tprintf("%s: %s expects %d arguments, got %d", label, name, len(params), len(sources))
         return {}, err, false
     }
+    wide := false
     inputs: [BUILD_MAX_ARGS]Build_Value
     args: [BUILD_MAX_ARGS]Macro_Value
     defer { for &arg in args { macro_value_delete_backing(&arg) } }
     for param, i in params {
-        source := form.items[i+2]
+        source := sources[i]
         // Preserve the token until the checked integer parser has seen it.
+        // A macro binding is evaluated once. A syntax result is never
+        // reinterpreted as code, even when the helper expects a scalar.
         if source.kind == .Number {
             args[i] = macro_form_value(source)
         } else {
@@ -430,10 +452,10 @@ macro_build_call :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro
         }
         input, valid := build_argument(&args[i], param.ty)
         if !valid {
-            err.message = fmt.tprintf("build-call: %s argument %d must be %s", name, i+1, param.ty)
+            err.message = fmt.tprintf("%s: %s argument %d must be %s", label, name, i+1, param.ty)
             return {}, err, false
         }
-        if param.ty == "int" { build_check_width(&helpers.needs_wide_int, input.number) }
+        if param.ty == "int" { build_check_width(&wide, input.number) }
         inputs[i] = input
     }
     // Nested macro arguments may have used this same buffer.
@@ -441,12 +463,15 @@ macro_build_call :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro
     storage: Build_String_Storage
     defer build_string_storage_delete(&storage)
     result, failure, evaluated := evaluate_build_plan(
-        plan, inputs[:len(params)], helpers.scratch[:plan.steps], &helpers.needs_wide_int, &storage,
+        plan, inputs[:len(params)], helpers.scratch[:plan.steps], &wide, &storage, legacy,
     )
-    if !evaluated { return {}, failure, false }
-    switch plan.declaration.returns.single_ty {
-    case "bool": return macro_bool_value(result.flag), {}, true
-    case "int": return macro_int_value(result.number), {}, true
+    if !evaluated {
+        if !legacy && failure.note != nil { failure.span = err.span }
+        return {}, failure, false
     }
-    return macro_owned_string_value(strings.clone(result.text)), {}, true
+    if wide {
+        if !legacy { return {}, {message = COMPILE_TIME_WIDTH_ERROR, span = err.span}, false }
+        helpers.needs_wide_int = true
+    }
+    return compile_time_result(result, semantic_value_kind_for_type(plan.declaration.returns.single_ty)), {}, true
 }
