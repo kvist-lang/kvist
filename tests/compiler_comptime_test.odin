@@ -1,0 +1,79 @@
+package tests
+
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+import kvist "../src/odin/kvist"
+
+@(test)
+comptime_and_macro_calls_share_scalar_helpers :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    source := `(package main)
+(import str "kvist:str")
+(defmacro tag [s: string] (normalize s))
+(defmacro double-value [x: int] (* x 2))
+(defmacro pick [test: bool a: Form b: Form] (if test a b))
+(def default-tag (comptime (normalize "  ÅPEN  ")))
+(defn normalize [s: string] -> string (str.lower (str.trim s)))
+(defn combined [s: string] -> string (normalize s))
+(defn answer [] -> int (double-value (+ 10 11)))
+`
+    code, err, ok := kvist.compile_source(source)
+    defer delete(code)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    for part in []string{`"åpen"`, "return normalize(s)", "return 42"} {
+        testing.expect(t, strings.contains(code, part), part)
+    }
+    for example in [][2]string{
+        {`(tag "  ÅPEN  ")`, `"åpen"`},
+        {`(comptime (normalize "  ÅPEN  "))`, `"åpen"`},
+        {`(pick (= 1 1) (double-value (+ 10 11)) (comptime (/ 1 0)))`, "42"},
+        {`(comptime (if false (/ 1 0) (+ 40 2)))`, "42"},
+        {`(quote (comptime (/ 1 0)))`, `(quote (comptime (/ 1 0)))`},
+    } {
+        result, failure, valid := kvist.macroexpand_eval_source_with_map(source, example[0])
+        defer kvist.compile_error_delete(&failure)
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        if testing.expect(t, valid, failure.message) {
+            testing.expect_value(t, strings.trim_space(result.output), example[1])
+        }
+    }
+}
+
+@(test)
+comptime_rejects_runtime_bindings_and_effects :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    for expr in []string{
+        "(comptime)", "(comptime 1 2)", "(comptime (read-file \"dummy\"))",
+        "(comptime x)", "(comptime (read-number))", "(double-value (read-number))",
+        "(comptime (let [helper 4] (helper 3)))", "(comptime (x 3))", "(double-value (x 3))",
+        "(comptime (if true 1 (read-number)))", "(comptime (/ 10 0))",
+    } {
+        source := fmt.aprintf(`(package main)
+(defmacro double-value [n: int] (* 2 n))
+(defn x [n: int] -> int (+ 1 n))
+(defn helper [n: int] -> int n)
+(defn read-number [] -> int (read-int-from-device))
+(defn broken [x: int] -> int %s)
+`, expr)
+        defer delete(source)
+        code, err, ok := kvist.compile_source(source)
+        defer delete(code)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok && (strings.contains(err.message, "compile-time") ||
+            strings.contains(err.message, "comptime")), fmt.tprintf("%s: %s", expr, err.message))
+    }
+}
+
+@(test)
+comptime_remains_an_ordinary_name_when_disabled :: proc(t: ^testing.T) {
+    when kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    code, err, ok := kvist.compile_source(`(package main)
+(defn comptime [n: int] -> int (+ 1 n))
+(defn call [] -> int (comptime 41))`)
+    defer delete(code)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, ok && strings.contains(code, "return comptime(41)"), err.message)
+}

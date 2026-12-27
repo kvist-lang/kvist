@@ -34,10 +34,10 @@ EXAMPLES = {
 }
 EXPERIMENTAL_FLAGS = tuple(
     f"-define:KVIST_EXPERIMENTAL_{name}=true"
-    for name in ("DERIVATION", "BUILD_CALL", "EXTENSIONS", "HYGIENE")
+    for name in ("DERIVATION", "BUILD_CALL", "EXTENSIONS", "HYGIENE", "TYPED_MACROS")
 )
 EXPERIMENTAL_SUITES = (
-    "static-extensions/stdlib", "derivation/records/tests",
+    "typed-macros/tests", "static-extensions/stdlib", "derivation/records/tests",
     "buildtime/dependencies/tests", "buildtime/strings", "macro-hygiene",
     "macro-hygiene/derivation", "static-extensions/constraints",
 )
@@ -231,6 +231,7 @@ def verify(source, lane, compiler, options):
     tests = ["odin", "test", "tests", *defines, "-define:ODIN_TEST_THREADS=1"]
     focused = list(FOCUSED)
     if options.experimental:
+        focused.append("comptime_and_macro_calls_share_scalar_helpers")
         focused.append("build_string_conversion_charges_utf8_size_across_nested_calls")
     if not options.full:
         tests.append("-define:ODIN_TEST_NAMES=" + ",".join("tests." + n for n in focused))
@@ -276,7 +277,7 @@ def main():
     parser.add_argument("--release", action="store_true", help="build the CLI with -o:speed")
     parser.add_argument("--nrepl", action="store_true", help="also exercise the nREPL adapter")
     parser.add_argument("--experimental", action="store_true",
-                        help="enable derivation, build-call, extensions and hygiene")
+                        help="enable derivation, build-call, extensions, hygiene and typed macros")
     parser.add_argument("--target", choices=OBJECT_HEADERS, action="append",
                         help="also check CLI and generated objects for this target (repeatable)")
     parser.add_argument("--cross-only", action="store_true",
