@@ -587,7 +587,6 @@ Repl_Binding_Version :: struct {
 }
 
 Repl_Session_Binding :: struct {
-    macro_destination: int `json:"-"`,
     name:         string,
     kind:         string,
     version:      int,
@@ -741,6 +740,9 @@ Repl_Debug_Frame :: struct {
 }
 
 Repl_Session :: struct {
+    // The original argument positions also let drop remove calls after a
+    // package edit, even when the macro is no longer available on disk.
+    committed_generators: map[string]int,
     definitions: [dynamic]string,
     bindings:    [dynamic]Repl_Session_Binding,
     results:     [3]Repl_Result,
@@ -1665,6 +1667,9 @@ repl_session_commit_generation :: proc(
 }
 
 repl_session_clear :: proc(session: ^Repl_Session) {
+    for head in session.committed_generators { delete(head) }
+    delete(session.committed_generators)
+    session.committed_generators = nil
     for definition in session.definitions {
         delete(definition)
     }
@@ -1710,24 +1715,19 @@ repl_session_clear :: proc(session: ^Repl_Session) {
     clear(&session.resident_scalar_invokes)
 }
 
-// Only committed definitions contribute generators to a later submission.
-// Keys borrow the stable names of the active bindings.
-repl_session_macro_destinations :: proc(session: ^Repl_Session) -> map[string]int {
-    result: map[string]int
-    when kvist.EXPERIMENTAL_TYPED_MACROS {
-        if session != nil {
-            for binding in session.bindings {
-                if binding.macro_destination > 0 { result[binding.name] = binding.macro_destination }
-            }
-        }
-    }
-    return result
+repl_session_generator_context :: proc(
+    session: ^Repl_Session, input, source: string,
+) -> kvist.Repl_Generator_Context {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return {} }
+    history := repl_session_source(session) if session != nil else ""
+    defer delete(history)
+    return kvist.repl_generator_context(input, history, source)
 }
 
-repl_session_persistent_definitions :: proc(session: ^Repl_Session, source: string) -> string {
-    destinations := repl_session_macro_destinations(session)
-    defer delete(destinations)
-    return kvist.repl_persistent_definitions_source(source, destinations)
+repl_session_persistent_definitions :: proc(session: ^Repl_Session, source: string, input := "") -> string {
+    generators := repl_session_generator_context(session, input, source)
+    defer kvist.repl_generator_context_delete(&generators)
+    return kvist.repl_persistent_definitions_source(source, generators.destinations)
 }
 
 repl_session_drop_binding :: proc(
@@ -1761,13 +1761,11 @@ repl_session_drop_binding :: proc(
         owner_from = binding.owner_id,
         reason = "binding explicitly dropped",
     )
-    destinations := repl_session_macro_destinations(session)
-    defer delete(destinations)
     for i := len(session.definitions)-1; i >= 0; i -= 1 {
         filtered := kvist.repl_without_definition_source(
             session.definitions[i],
             name,
-            destinations,
+            session.committed_generators,
         )
         delete(session.definitions[i])
         if strings.trim_space(filtered) == "" {
@@ -1821,8 +1819,9 @@ repl_source_is_unchanged_functions :: proc(
         return false
     }
     defer delete(normalized_source)
-    destinations := repl_session_macro_destinations(session)
-    defer delete(destinations)
+    generators := repl_session_generator_context(session, input, normalized_source)
+    defer kvist.repl_generator_context_delete(&generators)
+    destinations := generators.destinations
     definitions := kvist.repl_persistent_definitions_source(normalized_source, destinations)
     defer delete(definitions)
     if strings.trim_space(definitions) == "" ||
@@ -2442,10 +2441,15 @@ repl_session_commit :: proc(
     submitted_start_column := 1,
     preserve_existing_locations := false,
     direct_scalar_invoke := false,
+    generators: ^kvist.Repl_Generator_Context = nil,
 ) {
+    local: kvist.Repl_Generator_Context
+    defer kvist.repl_generator_context_delete(&local)
+    if generators == nil {
+        local = repl_session_generator_context(session, submitted_source_path, definitions)
+    }
+    destinations := generators.destinations if generators != nil else local.destinations
     append(&session.definitions, strings.clone(definitions))
-    destinations := repl_session_macro_destinations(session)
-    defer delete(destinations)
     infos := kvist.repl_definition_infos(definitions, destinations)
     defer kvist.repl_definition_info_slice_delete(infos[:])
     submitted_infos := kvist.repl_definition_infos(submitted_source, destinations)
@@ -2454,6 +2458,13 @@ repl_session_commit :: proc(
     defer delete(compiled_names)
 
     for info, info_index in infos {
+        if slot := destinations[info.kind]; slot > 0 {
+            if info.kind in session.committed_generators {
+                session.committed_generators[info.kind] = slot
+            } else {
+                session.committed_generators[strings.clone(info.kind)] = slot
+            }
+        }
         if !repl_info_is_latest(infos[:], info_index) {
             continue
         }
@@ -2575,9 +2586,6 @@ repl_session_commit :: proc(
         if committed {
             committed_binding :=
                 &session.bindings[committed_binding_index]
-            committed_binding.macro_destination = info.macro_destination
-            if info.macro_destination > 0 { destinations[committed_binding.name] = info.macro_destination }
-            else if committed_binding.name in destinations { delete_key(&destinations, committed_binding.name) }
             repl_session_record_ownership_event(
                 session,
                 committed_binding.allocation_id,
@@ -2891,9 +2899,12 @@ repl_inspect_source :: proc(
         no_print,
         repl_generation = true,
         repl_session_source = retained_source,
+        repl_committed_generators = session.committed_generators,
         repl_recent_result_types = recent_result_types[:],
     )
+    defer kvist.compile_error_delete(&compile_err)
     if !expanded {
+        if compile_err.source_path == kvist.REPL_SESSION_PATH { compile_err.source_file = retained_source }
         diagnostic := kvist.format_eval_compile_error(
             input,
             string(input_data),
@@ -5695,7 +5706,7 @@ repl_wait_for_debug_continue :: proc(
                 !control.trace
             parent_definitions :=
                 repl_session_persistent_definitions(
-                    session, parent_request.source,
+                    session, parent_request.source, input,
                 )
             parent_has_definitions := parent_definitions != ""
             delete(parent_definitions)
@@ -9142,13 +9153,17 @@ repl_compile_generation :: proc(
     allow_resident_scalar := true,
     require_resident_execution := false,
     allow_loaded_native_reuse := false,
+    generators: ^kvist.Repl_Generator_Context = nil,
 ) -> (library_path: string, emitted_source: string, diagnostic: string, ok: bool) {
     frontend_start := time.tick_now()
     if timings != nil {
         timings.execution_path = "native-compile"
     }
+    // The entry fingerprint excludes packages first imported at the
+    // prompt. Re-expand those requests before reusing generated native code.
+    prompt_imports := generators != nil && generators.bypass_prompt_cache
     resident_execution_eligible :=
-       (allow_execution_plan || allow_resident_scalar) &&
+       !prompt_imports && (allow_execution_plan || allow_resident_scalar) &&
        session != nil &&
        (len(session.generations) > 0 ||
         len(session.resident_scalar_invokes) > 0) &&
@@ -9170,7 +9185,7 @@ repl_compile_generation :: proc(
     }
     if resident_execution_eligible {
         direct, result_source, direct_ok := "", "", false
-        if allow_resident_scalar {
+        if allow_resident_scalar && (generators == nil || len(generators.destinations) == 0) {
             direct, result_source, direct_ok =
                 repl_resident_scalar_invocation(source, session)
         }
@@ -9185,14 +9200,14 @@ repl_compile_generation :: proc(
         }
     }
     loaded_native_reuse_eligible :=
-        allow_loaded_native_reuse && session != nil &&
+        !prompt_imports && allow_loaded_native_reuse && session != nil &&
         len(session.generations) > 0 && pause_id == "" &&
         !inspect_only && !native_debug_symbols && !capture_debug_values
     dependency_key, _ := cached_compile_cache_key(input, interactive = true)
     defer delete(dependency_key)
     request_hash, resident_request_hash, frontend_cacheable :=
         repl_frontend_request_hash(
-        dependency_key,
+        "" if prompt_imports else dependency_key,
         source,
         session_source,
         no_print,
@@ -9358,6 +9373,8 @@ repl_compile_generation :: proc(
         &timings.profile if timings != nil else nil,
         repl_generation = true,
         repl_session_source = session_source,
+        repl_generators = generators,
+        repl_committed_generators = session.committed_generators,
         repl_recent_result_types = recent_result_types,
         repl_inspect_only = inspect_only,
         repl_inspection_source_slot = inspection_source_slot,
@@ -10051,8 +10068,10 @@ repl_handle_eval :: proc(
         timings.preparation_ns =
             time.duration_nanoseconds(time.tick_since(preparation_start))
     }
+    generators := kvist.repl_generator_context(input, retained_source, compiled_source)
+    defer kvist.repl_generator_context_delete(&generators)
     persistent_definitions :=
-        repl_session_persistent_definitions(session, compiled_source)
+        kvist.repl_persistent_definitions_source(compiled_source, generators.destinations)
     defer delete(persistent_definitions)
     persistent_imports :=
         kvist.repl_persistent_imports_source(compiled_source)
@@ -10099,6 +10118,7 @@ repl_handle_eval :: proc(
         native_debug_symbols,
         capture_debug_values,
         defer_debug_values,
+        generators = &generators,
         allow_execution_plan = resident_plan_enabled,
         allow_resident_scalar = resident_adapter_enabled,
         require_resident_execution = require_resident_execution,
@@ -10189,6 +10209,7 @@ repl_handle_eval :: proc(
                 native_debug_symbols,
                 capture_debug_values,
                 defer_debug_values,
+                generators = &generators,
                 allow_execution_plan = false,
                 allow_resident_scalar = false,
                 require_resident_execution = false,
@@ -10305,6 +10326,7 @@ repl_handle_eval :: proc(
                 eval_start_column,
                 preserve_definition_locations,
                 defer_debug_values || incremental_invocation,
+                generators = &generators,
             )
         }
         if timings != nil {
@@ -11244,7 +11266,7 @@ repl_protocol_loop :: proc(
                 repl_delete_request(&request)
                 continue
             }
-            definitions := repl_session_persistent_definitions(session, request.source)
+            definitions := repl_session_persistent_definitions(session, request.source, input)
             has_definitions := definitions != ""
             delete(definitions)
             if has_definitions {
@@ -12461,8 +12483,10 @@ repl_attached_handle_eval :: proc(
         pause_id = strings.clone(fmt.tprintf("pause-%d", generation))
     }
     defer delete(pause_id)
+    generators := kvist.repl_generator_context(input, retained_source, compiled_source)
+    defer kvist.repl_generator_context_delete(&generators)
     persistent_definitions :=
-        repl_session_persistent_definitions(session, compiled_source)
+        kvist.repl_persistent_definitions_source(compiled_source, generators.destinations)
     defer delete(persistent_definitions)
     persistent_imports :=
         kvist.repl_persistent_imports_source(compiled_source)
@@ -12498,6 +12522,7 @@ repl_attached_handle_eval :: proc(
                 (!request.defer_debug_values &&
                  len(persistent_definitions) > 0),
             fast_native_build = request.defer_debug_values,
+            generators = &generators,
             allow_execution_plan = false,
             allow_resident_scalar = false,
         )
@@ -12906,6 +12931,7 @@ repl_attached_handle_eval :: proc(
             eval_line if has_eval_line else 1,
             eval_column if has_eval_column else 1,
             direct_scalar_invoke = request.defer_debug_values,
+            generators = &generators,
         )
     }
 
@@ -13732,7 +13758,7 @@ repl_attached_protocol_loop :: proc(
                 if inspect_only && valid_inspection {
                     definitions :=
                         repl_session_persistent_definitions(
-                            session, request.source,
+                            session, request.source, input,
                         )
                     if definitions != "" {
                         valid_inspection = false

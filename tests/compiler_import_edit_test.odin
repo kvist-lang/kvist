@@ -87,3 +87,60 @@ import_snapshot_rewrites_private_procedures_in_place :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+import_snapshot_keeps_typed_macro_inputs_and_invalidates_evaluated_helpers :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    dir, err := os.make_directory_temp("", "kvist-typed-snapshot-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    for name in ([]string{"policy", "lib", "cache"}) {
+        testing.expect(t, os.make_directory_all(fmt.tprintf("%s/%s", dir, name)) == nil)
+    }
+    main := fmt.tprintf("%s/main.kvist", dir)
+    policy := fmt.tprintf("%s/policy/policy.kvist", dir)
+    cache := fmt.tprintf("%s/cache", dir)
+    // An imported package has already used the policy. Rewriting just the
+    // private procedure would leave that package's generated constant stale.
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/lib/lib.kvist", dir), `(package lib)
+(import p "../policy")
+(defstruct Row [id: int])
+(def Alias Row)
+(def n (comptime (p.size 5)))
+(defn- plus-one [v: int] -> int (+ v 1))
+(defmacro describe [T: Type]
+  (plus-one (count (type.fields T))))`) == nil)
+    for edit, i in ([]struct{revision: int, reused: bool}{
+        {1, false}, {1, true}, {2, false}, {2, true},
+    }) {
+        helper := fmt.tprintf(`(package policy)
+(defn- adjust [x: int] -> int (+ x %d))
+(defn size [x: int] -> int (adjust x))`, edit.revision)
+        testing.expect(t, os.write_entire_file_from_string(policy, helper) == nil)
+        source := fmt.tprintf(`(package main)
+(import l "lib")
+(defn main [] (println l.n (l.describe l.Alias) %d))`, i)
+        testing.expect(t, os.write_entire_file_from_string(main, source) == nil)
+        profile: kvist.Compile_Profile
+        inputs := [?]kvist.Import_Fingerprint{{policy, u64(edit.revision)}}
+        cached, issue, ok := kvist.compile_path_with_package_artifacts(
+            main, &profile, cache, imports_key = "typed", import_inputs = inputs[:],
+        )
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, ok, issue.message) { return }
+        defer kvist.package_emit_result_delete(&cached)
+        testing.expectf(t, profile.imports_reused == edit.reused, "unexpected reuse on edit %d", i)
+        clean, failure, valid := kvist.compile_path_with_package_artifacts(main)
+        defer kvist.compile_error_delete(&failure)
+        if !testing.expect(t, valid, failure.message) { return }
+        defer kvist.package_emit_result_delete(&clean)
+        testing.expect_value(t, cached.root.output, clean.root.output)
+        expect_import_edit_maps(t, cached.root.source_map[:], clean.root.source_map[:])
+        if !testing.expect_value(t, len(cached.artifacts), len(clean.artifacts)) { return }
+        for artifact, j in cached.artifacts {
+            testing.expect_value(t, artifact.output, clean.artifacts[j].output)
+            expect_import_edit_maps(t, artifact.source_map[:], clean.artifacts[j].source_map[:])
+        }
+    }
+}

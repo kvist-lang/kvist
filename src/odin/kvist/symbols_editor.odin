@@ -365,22 +365,19 @@ editor_root_package_files :: proc(path, source: string) -> ([]Package_File, bool
     }
     defer os.file_info_slice_delete(entries, context.allocator)
 
-    has_anchor := false
+    // The current buffer may be a new file that is not on disk yet.
+    // Include it exactly once, even when its imports live in a sibling.
+    has_anchor := is_package_anchor_filename(dir, file_name)
     matched: [dynamic]Package_File
+    append(&matched, Package_File{path = path, source = source, package_name = package_name, forms = forms})
     for entry in entries {
         if entry.type != .Regular || !strings.has_suffix(entry.name, ".kvist") {
             continue
         }
+        if entry.name == file_name { continue }
         file_path, join_err := os.join_path({dir, entry.name}, context.allocator)
         if join_err != nil {
             return nil, false
-        }
-        if entry.name == file_name {
-            if is_package_anchor_filename(dir, entry.name) {
-                has_anchor = true
-            }
-            append(&matched, Package_File{path = file_path, path_owned = true, source = source, package_name = package_name, forms = forms})
-            continue
         }
         data, read_err := os.read_entire_file_from_path(file_path, context.allocator)
         if read_err != nil {
@@ -410,15 +407,7 @@ editor_root_package_files :: proc(path, source: string) -> ([]Package_File, bool
         append(&matched, Package_File{path = file_path, path_owned = true, source = file_source, package_name = file_package_name, forms = file_forms})
     }
 
-    if len(matched) == 0 {
-        delete_borrowed_cst_top_form_slice(&forms)
-        return nil, false
-    }
-    if !has_anchor {
-        files: [dynamic]Package_File
-        append(&files, Package_File{path = path, source = source, package_name = package_name, forms = forms})
-        return files[:], true
-    }
+    if !has_anchor { return matched[:1], true }
     return matched[:], true
 }
 

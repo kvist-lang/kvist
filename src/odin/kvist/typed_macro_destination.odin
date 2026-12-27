@@ -1,5 +1,8 @@
 package kvist
 
+import "core:os"
+import "core:strings"
+
 // Package rewriting and editor navigation need a destination before expansion.
 // Accept only a direct substitution of a Symbol parameter in a public defn.
 // Return its index in the call's items (including the head at position zero).
@@ -69,6 +72,103 @@ typed_macro_destinations :: proc(
                 destinations[name] = index
             } else if name in destinations {
                 delete_key(&destinations, name)
+            }
+        }
+    }
+    return destinations
+}
+
+// Keep the original argument, including its byte span, for declaration
+// sites. A missing or non-symbol argument cannot introduce a name.
+typed_macro_generated_target :: proc(form: CST_Form, slot: int) -> (CST_Form, bool) {
+    when EXPERIMENTAL_TYPED_MACROS {
+        if slot > 0 && slot < len(form.items) && form.items[slot].kind == .Symbol {
+            return form.items[slot], true
+        }
+    }
+    return {}, false
+}
+
+// Resolve only the imports a top-level call can use. The editor, references
+// and retained definitions can all operate on unfinished source. Never
+// expand or evaluate an imported macro here. The returned keys borrow from
+// forms or inherited, never from a package read during this pass.
+typed_macro_source_destinations :: proc(
+    forms: []CST_Top_Form, inherited: map[string]int = nil,
+    indexed: map[string][dynamic]CST_Top_Form = nil,
+) -> map[string]int {
+    destinations := typed_macro_destinations(forms, inherited)
+    when !EXPERIMENTAL_TYPED_MACROS { return destinations }
+    locals := collect_local_decl_names(forms)
+    defer delete(locals)
+    calls: map[string]bool
+    defer delete(calls)
+    for top in forms {
+        head := decl_head_name(top.form)
+        if head == "" || head == "package" || head == "import" || head == "@exports" ||
+           is_top_level_decl_head(head) || head in destinations || contains_text(locals[:], head) { continue }
+        calls[head] = false
+    }
+    if len(calls) == 0 { return destinations }
+    for top in forms {
+        if top.source_path == "" || decl_head_name(top.form) != "import" { continue }
+        alias, path, imported := source_import_alias_and_path(top.form, top.source_path)
+        if !imported { continue }
+        defer delete(alias)
+        defer delete(path)
+        referred := source_import_refer_names(top.form)
+        defer delete_string_slice(&referred)
+        candidates: map[string]string
+        defer delete(candidates)
+        for head in calls {
+            if contains_text(referred[:], head) {
+                candidates[head] = head
+            } else if dot := strings.index(head, "."); dot > 0 {
+                qualifier := map_source_name(head[:dot])
+                defer delete(qualifier)
+                if qualifier == alias { candidates[head] = head[dot+1:] }
+            }
+        }
+        if len(candidates) == 0 { continue }
+        resolved, _, found := resolve_source_import_path(top.source_path, path)
+        if !found { continue }
+        defer delete(resolved)
+        // Prefer the reference index, including its unsaved overlay. Imports
+        // outside the search root still participate in name resolution.
+        imported_forms: [dynamic]CST_Top_Form
+        if len(indexed) > 0 {
+            absolute, err := os.get_absolute_path(resolved, context.allocator)
+            if err == nil {
+                imported_forms = indexed[absolute]
+                delete(absolute)
+            }
+        }
+        files: []Package_File
+        if imported_forms == nil {
+            loaded, _, read := read_package_files(resolved)
+            if !read { continue }
+            files = loaded
+            imported_forms = flatten_package_forms(files)
+        }
+        defer if files != nil {
+            delete(imported_forms)
+            package_file_slice_delete(files)
+        }
+        for imported_top in imported_forms {
+            decl := imported_top.form
+            if !is_public_decl_head(decl_head_name(decl)) { continue }
+            member, named := decl_symbol_name(decl)
+            if !named { continue }
+            for head, name in candidates {
+                if name != member { continue }
+                // A second public candidate makes a bare referral ambiguous,
+                // even when only one of the packages exports a generator.
+                if calls[head] {
+                    if head == name && head in destinations { delete_key(&destinations, head) }
+                } else if index, ok := typed_macro_destination(decl); ok {
+                    destinations[head] = index
+                }
+                calls[head] = true
             }
         }
     }

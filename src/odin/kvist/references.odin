@@ -138,16 +138,12 @@ reference_decl_head :: proc(head: string) -> bool {
     return false
 }
 
-reference_prepare_file :: proc(index: ^Reference_Index, file: ^Reference_File) {
+reference_prepare_imports :: proc(file: ^Reference_File, imported_dirs: ^map[string]bool) {
     file.imports = make(map[string]string)
     file.referred = make(map[string]string)
     for top in file.forms {
         form := top.form
-        head := decl_head_name(form)
-        if reference_decl_head(head) && len(form.items) > 1 {
-            index.globals[reference_global_key(file.namespace, form.items[1].text)] = true
-        }
-        if head != "import" { continue }
+        if decl_head_name(form) != "import" { continue }
         alias, path := "", ""
         if len(form.items) == 2 && form.items[1].kind == .String {
             path = import_path_text(form.items[1])
@@ -159,14 +155,61 @@ reference_prepare_file :: proc(index: ^Reference_Index, file: ^Reference_File) {
         namespace := path // Odin and unresolved imports retain a stable identity.
         if resolved, _, ok := resolve_source_import_path(file.path, path); ok {
             namespace = reference_namespace(reference_absolute_path(resolved))
+            if os.is_dir(resolved) { imported_dirs^[namespace] = true }
         }
         file.imports[alias] = namespace
-        index.imports[reference_global_key(file.namespace, alias)] = namespace
         for name in source_import_refer_names(form) {
             file.referred[name] = reference_global_key(namespace, name)
-            index.referred[reference_global_key(file.namespace, name)] = file.referred[name]
         }
     }
+}
+
+reference_prepare_file :: proc(index: ^Reference_Index, file: ^Reference_File, imported_dirs: map[string]bool) {
+    // Importing a directory loads all of its files, even when it has no
+    // main.kvist or <directory>.kvist anchor. Keep unrelated standalone
+    // programs distinct when their directory was never imported.
+    if file.namespace == file.path {
+        dir, _ := os.split_path(file.path)
+        dir = strings.trim_right(dir, "/\\")
+        if imported_dirs[dir] { file.namespace = dir }
+    }
+    for alias, namespace in file.imports {
+        index.imports[reference_global_key(file.namespace, alias)] = namespace
+    }
+    for name, key in file.referred {
+        index.referred[reference_global_key(file.namespace, name)] = key
+    }
+    for top in file.forms {
+        form := top.form
+        if reference_decl_head(decl_head_name(form)) && len(form.items) > 1 {
+            index.globals[reference_global_key(file.namespace, form.items[1].text)] = true
+        }
+    }
+}
+
+// Imports, generators and calls can all live in different files of one
+// package. Register every generated global before resolving any use, so
+// declaration order and the spelling used by a caller do not affect identity.
+reference_prepare_generators :: proc(index: ^Reference_Index, files: []Reference_File) -> map[string]map[string]int {
+    when !EXPERIMENTAL_TYPED_MACROS { return nil }
+    packages: map[string][dynamic]CST_Top_Form
+    for file in files {
+        forms := packages[file.namespace]
+        append(&forms, ..file.forms[:])
+        packages[file.namespace] = forms
+    }
+    destinations: map[string]map[string]int
+    for namespace, forms in packages {
+        slots := typed_macro_source_destinations(forms[:], indexed = packages)
+        if len(slots) == 0 { continue }
+        destinations[namespace] = slots
+        for top in forms {
+            if target, ok := typed_macro_generated_target(top.form, slots[decl_head_name(top.form)]); ok {
+                index.globals[reference_global_key(namespace, target.text)] = true
+            }
+        }
+    }
+    return destinations
 }
 
 reference_resolve :: proc(index: ^Reference_Index, text: string) -> string {
@@ -338,6 +381,25 @@ reference_walk_unquotes :: proc(index: ^Reference_Index, form: CST_Form, depth :
     for item in form.items { reference_walk_unquotes(index, item, next_depth) }
 }
 
+// Only top-level requests can declare a function. The generator and
+// every other argument remain references at their original locations.
+reference_walk_top :: proc(index: ^Reference_Index, form: CST_Form, slots: map[string]int) {
+    when EXPERIMENTAL_TYPED_MACROS {
+        slot := slots[decl_head_name(form)]
+        if target, ok := typed_macro_generated_target(form, slot); ok {
+            for item, i in form.items {
+                if i == slot {
+                    reference_add(index, target, reference_global_key(index.file.namespace, target.text), true)
+                } else {
+                    reference_walk(index, item)
+                }
+            }
+            return
+        }
+    }
+    reference_walk(index, form)
+}
+
 reference_walk :: proc(index: ^Reference_Index, form: CST_Form) {
     if form.kind == .Symbol {
         reference_walk_symbol(index, form)
@@ -472,12 +534,16 @@ references_path :: proc(path, identifier: string, options := Reference_Options{}
         imports = make(map[string]string),
         referred = make(map[string]string),
     }
-    for &file in files { reference_prepare_file(&index, &file) }
+    imported_dirs: map[string]bool
+    for &file in files { reference_prepare_imports(&file, &imported_dirs) }
+    for &file in files { reference_prepare_file(&index, &file, imported_dirs) }
+    generators := reference_prepare_generators(&index, files[:])
     input_file: ^Reference_File
     for &file in files {
         index.file = &file
         if file.path == input { input_file = &file }
-        for top in file.forms { reference_walk(&index, top.form) }
+        slots := generators[file.namespace]
+        for top in file.forms { reference_walk_top(&index, top.form, slots) }
     }
     if input_file == nil { return "", Compile_Error{message = strings.clone("reference input was not indexed", result_allocator)}, false }
     index.file = input_file
