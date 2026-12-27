@@ -21,6 +21,7 @@ Build_Helpers :: struct {
     stack: [dynamic]string,
     scratch: [dynamic]Build_Value,
     imported_macro: bool,
+    case_shadowed: bool,
     needs_wide_int: bool,
     core_count, core_slice: bool,
 }
@@ -54,13 +55,20 @@ build_plan_delete :: proc(plan: ^Build_Plan) {
     delete(plan.callees)
 }
 
+Build_Expression_Check :: struct {
+    remaining: int,
+    calls: [dynamic]CST_Form,
+    raw: bool,
+    reason: string,
+}
+
 // Collect every call site, including duplicates and both branches, before
 // descending into other procedures. Never interleave the two recursion limits.
 check_build_expression :: proc(
-    helpers: ^Build_Helpers, form: CST_Form, remaining: ^int, calls: ^[dynamic]CST_Form, depth := 0,
+    helpers: ^Build_Helpers, form: CST_Form, check: ^Build_Expression_Check, depth := 0,
 ) -> bool {
-    if remaining^ <= 0 || depth > 64 { return false }
-    remaining^ -= 1
+    if check.remaining <= 0 || depth > 64 { return false }
+    check.remaining -= 1
     // Lexical visibility and types of locals are checked by the semantic
     // analyzer below. It has no recent results or global bindings.
     if form.kind == .String || form.kind == .Bool || form.kind == .Symbol { return true }
@@ -68,7 +76,9 @@ check_build_expression :: proc(
         _, valid := repl_plan_parse_int(form.text)
         return valid
     }
-    switch decl_head_name(form) {
+    head := decl_head_name(form)
+    if check.raw && head == "case" { return check_build_case(helpers, form, check, depth) }
+    switch head {
     case "let":
         if len(form.items) != 3 || form.items[1].kind != .Vector { return false }
         bindings, _, valid := parse_let_bindings(form.items[1])
@@ -78,9 +88,9 @@ check_build_expression :: proc(
             if b.name == "" || b.is_destructure || b.is_data_destructure || b.is_result_binding ||
                b.deferred_delete || b.err_deferred_delete || b.defer_with_cleanup || b.or_modifier != "" ||
                (b.is_typed && !build_scalar_type(b.ty)) { return false }
-            if !check_build_expression(helpers, b.value, remaining, calls, depth+1) { return false }
+            if !check_build_expression(helpers, b.value, check, depth+1) { return false }
         }
-        return check_build_expression(helpers, form.items[2], remaining, calls, depth+1)
+        return check_build_expression(helpers, form.items[2], check, depth+1)
     case "+", "*", "/", "%", "and", "or":
         if len(form.items) < 3 { return false }
     case "-":
@@ -95,10 +105,10 @@ check_build_expression :: proc(
         return false
     case:
         if len(form.items) > BUILD_MAX_ARGS+1 || form.items[0].local_call { return false }
-        if build_string_op(helpers, form) == .None { append(calls, form.items[0]) }
+        if build_string_op(helpers, form) == .None { append(&check.calls, form.items[0]) }
     }
     for item in form.items[1:] {
-        if !check_build_expression(helpers, item, remaining, calls, depth+1) { return false }
+        if !check_build_expression(helpers, item, check, depth+1) { return false }
     }
     return true
 }
@@ -170,10 +180,10 @@ plan_build_expression :: proc(
     helper := &plan.declaration
     is_helper := len(plan.source.form.items) != 0
     label := build_helper_label(plan.source.form.items[1].text) if is_helper else "compile-time expression"
-    calls: [dynamic]CST_Form
-    defer delete(calls)
-    remaining := 512
-    if !check_build_expression(helpers, expr, &remaining, &calls) {
+    check := Build_Expression_Check{remaining = 512, raw = !legacy}
+    defer delete(check.calls)
+    if !check_build_expression(helpers, expr, &check) {
+        if check.reason != "" { return fmt.tprintf("%s in %s", check.reason, label) }
         return fmt.tprintf("unsupported or excessive expression in %s", label)
     }
 
@@ -183,8 +193,8 @@ plan_build_expression :: proc(
     names: [dynamic]string
     defer delete(decls)
     defer delete(names)
-    plan.frames, plan.steps = int(is_helper), 512 - remaining
-    for call in calls {
+    plan.frames, plan.steps = int(is_helper), 512 - check.remaining
+    for call in check.calls {
         child, failure := prepare_build_plan(helpers, call, imported, legacy)
         if child == nil { return failure }
         plan.steps += child.steps
@@ -205,7 +215,7 @@ plan_build_expression :: proc(
     defer delete(emitter.local_types)
     analyzer := Repl_Semantic_Analyzer{
         emitter = &emitter, next_local = len(helper.params), program_proc_names = names[:],
-        build_helpers = helpers,
+        build_helpers = helpers, raw_build_case = check.raw,
     }
     for param, i in helper.params {
         kind := semantic_value_kind_for_type(param.ty)
