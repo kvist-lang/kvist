@@ -221,8 +221,8 @@ find_user_macro :: proc(macros: []User_Macro, name: string) -> (User_Macro, bool
 
 macro_error_with_expansion_context :: proc(macro_decl: User_Macro, err: Compile_Error) -> Compile_Error {
     name := macro_decl.name
-    if macro_decl.package_qualified && ((EXPERIMENTAL_DERIVATION && active_derivation != nil) ||
-       (EXPERIMENTAL_TYPED_MACROS && (active_typed_macro || macro_has_typed_params(macro_decl.params)))) {
+    if macro_decl.package_qualified && (EXPERIMENTAL_TYPED_MACROS ||
+       (EXPERIMENTAL_DERIVATION && active_derivation != nil)) {
         name = display_head_name(name)
     }
     return Compile_Error{
@@ -232,7 +232,21 @@ macro_error_with_expansion_context :: proc(macro_decl: User_Macro, err: Compile_
     }
 }
 
+typed_macro_visible :: proc(decl: User_Macro, head: CST_Form) -> bool {
+    if head.source_text != "" || (!active_typed_macro && !macro_has_typed_params(decl.params)) {
+        return true
+    }
+    // A package-qualified reference must have passed the source rewriter.
+    // Missing library helpers may not bind to macros in the caller instead.
+    return !decl.package_qualified && (active_compile_helpers == nil || !active_compile_helpers.imported_macro)
+}
+
 invoke_user_macro_value :: proc(macro_decl: User_Macro, call: CST_Form, macros: []User_Macro) -> (Macro_Value, Compile_Error, bool) {
+    when EXPERIMENTAL_TYPED_MACROS {
+        if len(call.items) > 0 && !typed_macro_visible(macro_decl, call.items[0]) {
+            return {}, {message = "macro is private or undefined", span = call.items[0].span}, false
+        }
+    }
     bindings, err_bindings, ok_bindings := macro_collect_call_bindings(macro_decl, call)
     if !ok_bindings {
         return Macro_Value{}, err_bindings, false
@@ -313,6 +327,9 @@ macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form,
         value, err_value, ok_value := macro_nested_argument(kind, args[idx], macros, bindings)
         if !ok_value {
             if kind != .Untyped && kind != .Raw_Form {
+                if active_compile_helpers != nil && active_compile_helpers.imported_macro {
+                    err_value.span = macro_generated_span(err_value.span)
+                }
                 err_value.message = fmt.tprintf("%s argument %s: %s", macro_name, name, err_value.message)
             }
             return nil, err_value, false
@@ -348,20 +365,26 @@ macro_eval_user_body :: proc(
     decl: User_Macro, macros: []User_Macro, bindings: []Macro_Binding,
 ) -> (Macro_Value, Compile_Error, bool) {
     when EXPERIMENTAL_TYPED_MACROS {
-        if active_typed_macro || macro_has_typed_params(decl.params) {
+        typed := active_typed_macro || macro_has_typed_params(decl.params)
+        // Track the defining package even across untyped forwarding macros.
+        // Only a typed expansion enables the new operations.
+        helpers := active_compile_helpers
+        if typed || (helpers != nil && active_derivation == nil) {
             previous := active_typed_macro
-            active_typed_macro = true
+            active_typed_macro = typed
             defer active_typed_macro = previous
-            if issue, valid := bind_typed_macro_types(decl, bindings); !valid {
-                return {}, issue, false
+            if typed {
+                if issue, valid := bind_typed_macro_types(decl, bindings); !valid {
+                    return {}, issue, false
+                }
             }
-            helpers := active_compile_helpers
             if helpers != nil {
                 was_imported := helpers.imported_macro
                 helpers.imported_macro = decl.package_qualified
                 defer helpers.imported_macro = was_imported
                 return macro_eval_sequence(decl.body[:], macros, bindings)
             }
+            return macro_eval_sequence(decl.body[:], macros, bindings)
         }
     }
     when EXPERIMENTAL_BUILD_CALL {
@@ -990,6 +1013,11 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
         }
         if head.kind == .Symbol {
             if user_macro, ok_user := find_user_macro(macros, head.text); ok_user {
+                when EXPERIMENTAL_TYPED_MACROS {
+                    if !typed_macro_visible(user_macro, head) {
+                        return {}, {message = "macro is private or undefined", span = macro_generated_span(head.span)}, false
+                    }
+                }
                 local_bindings, err_bindings, ok_bindings := macro_collect_eval_call_bindings(user_macro, form, macros, bindings)
                 if !ok_bindings {
                     return Macro_Value{}, err_bindings, false
