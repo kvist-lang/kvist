@@ -13,12 +13,12 @@ ROOT = HERE.parents[2]
 FLAGS = ("-define:KVIST_EXPERIMENTAL_DERIVATION=true", "-define:KVIST_EXPERIMENTAL_BUILD_CALL=true")
 
 
-def load_snapshot(name):
+def load_verifier(name):
     path = ROOT / "experiments/static-extensions" / name / "verify.py"
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
-    return module.snapshot
+    return module
 
 
 def check(args, work):
@@ -52,8 +52,18 @@ def check(args, work):
             raise RuntimeError("New ownership warning in " + path)
         print(f"{path} passed both tracked tests ({log.count('warning[KVO')} upstream warnings).")
 
-    if args.app != "ro":
-        folder = load_snapshot("applications")(args.repos, work, "kimen")
+    if args.typed and args.app in (None, "vev"):
+        verifier = load_verifier("applications")
+        folder = verifier.snapshot(args.repos, work, "vev")
+        path = "src/vev_tests/typed.kvist"
+        shutil.copytree(ROOT / "experiments/typed-macros/json", folder / "src/json")
+        shutil.copyfile(HERE / "vev-typed.kvist", folder / path)
+        tracked(folder, path)
+        verifier.check_transaction_expansions(compiler, folder / path, work, env, typed=True)
+        print("Vev transaction expansions and invalid operation and attribute checks passed.")
+
+    if args.app in (None, "kimen"):
+        folder = load_verifier("applications").snapshot(args.repos, work, "kimen")
         path = "src/derived_test.kvist"
         shutil.copyfile(HERE / f"kimen{suffix}.kvist", folder / path)
         tracked(folder, path)
@@ -64,10 +74,10 @@ def check(args, work):
             if expansion != f"(defn valid? [] -> bool {result})":
                 raise RuntimeError(expansion)
 
-    if args.app != "kimen":
+    if args.app in (None, "ro"):
         folder = work / "ro"
         folder.mkdir()
-        load_snapshot("ro")(args.repos / "ro/ro-agent-ops", args.repos / "temporal-sdk-odin", folder)
+        load_verifier("ro").snapshot(args.repos / "ro/ro-agent-ops", args.repos / "temporal-sdk-odin", folder)
         path = "tests/policy.kvist"
         shutil.copyfile(HERE / f"ro{suffix}.kvist", folder / path)
         helper = folder / "src/company.kvist"
@@ -106,9 +116,11 @@ def check(args, work):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repos", type=Path, required=True)
-    parser.add_argument("--app", choices=["ro", "kimen"])
+    parser.add_argument("--app", choices=["ro", "kimen", "vev"])
     parser.add_argument("--typed", action="store_true", help="Use typed macros and ordinary calls")
     parser.add_argument("--compiler", type=lambda p: Path(p).resolve())
     args = parser.parse_args()
+    if args.app == "vev" and not args.typed:
+        parser.error("the Vev snapshot in this verifier uses --typed")
     with tempfile.TemporaryDirectory(prefix="kvist-policies-") as temp:
         check(args, Path(temp).resolve())
