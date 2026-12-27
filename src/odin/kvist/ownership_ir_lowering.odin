@@ -124,6 +124,7 @@ Ownership_IR_Lowering :: struct {
     result:  Ownership_IR_Shadow_Proc,
     names:   [dynamic]Ownership_IR_Name_Binding,
     borrows: [dynamic]Ownership_IR_Name_Binding,
+    borrow_fields: map[int][dynamic]Ownership_IR_Name_Binding,
     active_owner_group_bindings: [dynamic]int,
     deferred_slice_scope: []Binding,
     current_scope_places: ^[dynamic]int,
@@ -207,6 +208,8 @@ ownership_ir_lowering_delete :: proc(lowering: ^Ownership_IR_Lowering) {
         delete(binding.name)
     }
     delete(lowering.borrows)
+    for _, fields in lowering.borrow_fields { delete(fields) }
+    delete(lowering.borrow_fields)
     delete(lowering.active_owner_group_bindings)
 }
 
@@ -228,12 +231,17 @@ ownership_ir_lookup_borrow_name :: proc(
     lowering: ^Ownership_IR_Lowering,
     raw_name: string,
 ) -> (int, bool) {
-    name := map_name(raw_name)
+    name := map_value_path(raw_name)
     defer delete(name)
+    root := name
+    dot := strings.index_byte(name, '.')
+    if dot > 0 { root = name[:dot] }
     for index := len(lowering.borrows)-1; index >= 0; index -= 1 {
-        if lowering.borrows[index].name == name {
-            return lowering.borrows[index].place, true
-        }
+        binding := lowering.borrows[index]
+        if binding.name != root { continue }
+        if dot <= 0 { return binding.place, true }
+        // Resolve the root first. An inner binding hides all outer fields.
+        return ownership_ir_borrow_field(lowering, binding.place, name[dot+1:])
     }
     return -1, false
 }
@@ -770,23 +778,27 @@ ownership_ir_lower_borrow_assignment :: proc(
     )
 }
 
-// set! reads the right-hand side before replacing the target. Mirror the
-// conditional binding paths for provenance, without lowering the reads twice.
-ownership_ir_lower_borrow_reassignment :: proc(
+// Mirror conditional binding paths for set! and individual constructor
+// arguments without lowering their reads twice.
+ownership_ir_lower_borrow_value :: proc(
     lowering: ^Ownership_IR_Lowering,
     target: int,
     value: CST_Form,
     block: int,
+    typed_slice := false,
 ) -> int {
     if value.kind != .List || len(value.items) != 4 || !is_symbol(value.items[0], "if") {
-        ownership_ir_lower_borrow_assignment(lowering, target, value, block)
+        if fields, ok := lowering.borrow_fields[target]; ok {
+            return ownership_ir_assign_borrow_fields(lowering, target, fields[:], value, block)
+        }
+        ownership_ir_lower_borrow_assignment(lowering, target, value, block, typed_slice)
         return block
     }
     join := ownership_ir_add_block(&lowering.result.graph)
     for arm in value.items[2:] {
         branch := ownership_ir_add_block(&lowering.result.graph)
         _ = ownership_ir_add_successor(&lowering.result.graph, block, branch)
-        last := ownership_ir_lower_borrow_reassignment(lowering, target, arm, branch)
+        last := ownership_ir_lower_borrow_value(lowering, target, arm, branch, typed_slice)
         if !ownership_ir_form_never_returns(lowering.emitter, arm) {
             _ = ownership_ir_add_successor(&lowering.result.graph, last, join)
         }
@@ -908,10 +920,17 @@ ownership_ir_lower_binding :: proc(
     // Keep the source spelling for diagnostics. Publish the mapped name
     // only after the initializer has resolved outer names.
     borrow_place := -1
+    binding_ty: string
+    has_binding_ty := false
+    defer { if has_binding_ty { delete(binding_ty) } }
     if !binding.is_destructure && !binding.is_result_binding && binding.name != "" {
         borrow_place = ownership_ir_add_borrow_place(
             lowering, strings.trim_suffix(binding.target.text, ":"), binding.target_span,
         )
+        binding_ty, has_binding_ty = obvious_binding_type(lowering.emitter, binding)
+        if has_binding_ty {
+            ownership_ir_add_borrow_fields(lowering, borrow_place, binding_ty)
+        }
     }
     current_block := ownership_ir_lower_binding_value(
         lowering,
@@ -1197,13 +1216,6 @@ ownership_ir_lower_binding :: proc(
             lowering.emitter,
             binding,
         )
-        binding_ty, has_binding_ty := obvious_binding_type(
-            lowering.emitter,
-            binding,
-        )
-        if has_binding_ty {
-            defer delete(binding_ty)
-        }
         if binding_value_produces_owned_value(binding, lowering.emitter) ||
            automatic_cleanup != .None || binding.deferred_delete ||
            binding.err_deferred_delete || binding.defer_with_cleanup {
@@ -1343,14 +1355,15 @@ ownership_ir_lower_binding_value :: proc(
     binding: Binding,
     scope_places: ^[dynamic]int,
     body: []CST_Form,
-    block: int,
+    entry: int,
     borrow_place: int,
 ) -> int {
+    block := entry
     // Assign provenance on each incoming branch. Assigning at the join
     // loses both the owner and the distinction between may and must.
     branch := value.kind == .List && len(value.items) >= 3 && is_symbol(value.items[0], "if")
     if borrow_place >= 0 && !branch {
-        ownership_ir_lower_borrow_assignment(
+        block = ownership_ir_lower_borrow_value(
             lowering, borrow_place, value, block,
             typed_slice = binding.is_typed && type_text_is_slice(binding.ty),
         )
@@ -1509,6 +1522,7 @@ ownership_ir_struct_field_for_call_arg :: proc(
         if !ok_name {
             return nil, false
         }
+        defer delete(field_name)
         return find_struct_field(struct_decl, field_name)
     }
     if arg_index >= len(struct_decl.fields) {
@@ -3357,18 +3371,13 @@ ownership_ir_wrap_scope_exits :: proc(
                 len(lowering.borrows),
             )
             for borrow_index in 0..<borrow_limit {
-                borrower := lowering.borrows[borrow_index].place
                 for owner in scope_places {
-                    _ = ownership_ir_add_event(
-                        &lowering.result.graph,
-                        boundary,
-                        {
-                            kind = .Borrow_Owner_Exit,
-                            place = borrower,
-                            target = owner,
-                            span = scope_span if exit.kind == .Fallthrough else exit.span,
-                        },
-                    )
+                    ownership_ir_add_borrow_boundary_event(lowering, boundary, {
+                        kind = .Borrow_Owner_Exit,
+                        place = lowering.borrows[borrow_index].place,
+                        target = owner,
+                        span = scope_span if exit.kind == .Fallthrough else exit.span,
+                    })
                 }
             }
         }
@@ -3650,16 +3659,9 @@ ownership_ir_lower_borrow_escapes :: proc(
             lowering,
             form.text,
         ); found {
-            _ = ownership_ir_add_event(
-                &lowering.result.graph,
-                block,
-                {
-                    kind = .Borrow_Escape,
-                    place = borrower,
-                    target = -1,
-                    span = form.span,
-                },
-            )
+            ownership_ir_add_borrow_boundary_event(lowering, block, {
+                kind = .Borrow_Escape, place = borrower, target = -1, span = form.span,
+            })
         }
         return
     }
@@ -4118,7 +4120,17 @@ ownership_ir_lower_form :: proc(
                 )
             }
             if found_borrow_target {
-                last := ownership_ir_lower_borrow_reassignment(lowering, borrow_target, form.items[2], block)
+                // Bare vectors inherit the destination type in set!, just
+                // as they do in a typed binding or a struct constructor.
+                typed_slice := strings.index_byte(form.items[1].text, '.') > 0
+                if !typed_slice && form.items[2].kind == .Vector {
+                    if ty, known := obvious_form_type(lowering.emitter, form.items[1]); known {
+                        typed_slice = type_text_is_slice(ty)
+                    }
+                }
+                last := ownership_ir_lower_borrow_value(
+                    lowering, borrow_target, form.items[2], block, typed_slice,
+                )
                 return ownership_ir_flow_single(last)
             }
         }
