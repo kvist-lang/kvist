@@ -63,7 +63,7 @@ execution and platform-specific library discovery need separate checks.
 
 Repeat the command with `--experimental` to enable derivation, build-call,
 static extensions and macro hygiene together. The target checks now also
-build the generated record and enum example. For native tests use the
+build the record and enum example and the generated integer functions. For native tests use the
 same option with the normal matrix command.
 
 ```sh
@@ -72,7 +72,7 @@ python3 scripts/test_odin_matrix.py --experimental --release --nrepl \
 ```
 
 The four defines apply to the CLI, its tests and the compiler tests.
-The native run checks the derived program's output and adds four tracked
+The native run checks both derived programs and adds four tracked
 Kvist suites for collection extensions, record conversion, build-time
 dependencies and macro hygiene. The default configuration keeps all
 experiments off.

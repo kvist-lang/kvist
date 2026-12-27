@@ -116,8 +116,11 @@ def check_targets(run, lane, targets, flags, defines):
     programs = {"orders": "examples/collections/orders-report.kvist"}
     if defines:
         programs["derived"] = "experiments/derivation/app/main.kvist"
+        programs["integers"] = "experiments/buildtime/integers/main.kvist"
     for name, path in programs.items():
-        run("./kvist", "compile", path, "--packages", "-o", lane / f"{name}.odin")
+        # Keep each consumer's generated dependencies with its own root.
+        (lane / name).mkdir()
+        run("./kvist", "compile", path, "--packages", "-o", lane / name / "main.odin")
     for target in targets:
         print(f"  {target} CLI, compiler tests and generated packages", flush=True)
         target_flags = [f"-target:{target}", "-warnings-as-errors"]
@@ -130,7 +133,7 @@ def check_targets(run, lane, targets, flags, defines):
             run("odin", "check", "tests", "-no-entry-point", *target_flags, *defines)
             for name in programs:
                 obj = Path(directory) / f"{name}.o"
-                run("odin", "build", lane / f"{name}.odin", "-file", *build, f"-out:{obj}")
+                run("odin", "build", lane / name / "main.odin", "-file", *build, f"-out:{obj}")
                 check_object(obj, target)
 
 
@@ -175,6 +178,8 @@ def verify(source, lane, compiler, options):
     if options.experimental:
         run("./kvist", "run", "experiments/derivation/app/main.kvist",
             expected='{:id 7 :name "Ada"}\nWrite')
+        run("./kvist", "run", "experiments/buildtime/integers/main.kvist",
+            expected="-32 4 7 10 49 133\n-32 4 7 10 49 133\n2 0 2 0")
     print("  example results and Odin subprocess verified", flush=True)
     requests = [
         {"op": "eval", "source": "(defn foo [x: int] -> int (+ x 1))"},
