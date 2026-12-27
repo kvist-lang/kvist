@@ -71,7 +71,7 @@ baseline as the other Vev fixtures.
 
 ## Using existing Vev functions during compilation
 
-The [transaction example](tx-attributes.kvist) uses two ordinary functions
+The [transaction example](tx-attributes.kvist) uses three ordinary functions
 from the pinned Vev package without editing them. The generator calls
 `vev.tx-data-op-known?` to reject unknown operations. It then calls
 `vev.tx-data-op-needs-attr?` to decide which checks to emit.
@@ -85,7 +85,17 @@ For addition the generated body is
 `(and (= item.op ":db/add") (vev.attr-name-valid? item.a))`. For entity
 retraction it is just `(= item.op ":db/retractEntity")`. Both keep the
 operation check because the actual transaction arrives at runtime.
-These predicates cover only the operation and its attribute requirement.
+When the attribute is known during expansion, the generator can also
+call the original `vev.attr-name-valid?` with its string argument.
+
+```clojure
+(derive fixed-attribute vev.Tx-Data add-name? ":db/add" ":user/name")
+```
+
+The generated body is `(and (= item.op ":db/add") (= item.a ":user/name"))`.
+An invalid attribute or an operation that takes no attribute fails at
+the derive request. These predicates cover only the operation and its
+attribute requirement.
 Vev remains responsible for validating the transaction as a whole.
 
 ```sh
@@ -94,7 +104,7 @@ python3 -B experiments/static-extensions/applications/verify.py --repos .. --app
 
 This option enables derivation and build calls for the experimental CLI.
 A prebuilt experimental CLI also needs static extensions. The verifier
-checks both expansions, the unknown operation diagnostic and two
+checks all three expansions, invalid operations and attributes and three
 memory-tracked tests against the equivalent runtime policy. It also
 checks that the tests introduce no new ownership diagnostics. The option
 can run together with `--derive`.

@@ -21,18 +21,22 @@ def check_target_width(work, run):
     # overflows signed 32-bit arithmetic, though the final result is bool.
     src = work / "width/main.kvist"
     src.parent.mkdir()
-    template = """(package main)
+    library = src.parent / "lib/width.kvist"
+    library.parent.mkdir()
+    template = """(package lib)
 (defstruct Row [id: int])
 (defn positive-square? [n: int] -> bool (> (* n n) 0))
 (defmacro emit [T f n]
   (let [v (build-call positive-square? n)]
     `(defn ~f [] -> bool ~v)))
 (derive emit Row positive? INPUT)
-(defn main [] (println (positive?)))
 """
+    src.write_text('(package main)\n(import w "./lib")\n(defn main [] (println (w.positive?)))\n', encoding="utf-8")
     diagnostic = "Kvist build-call requires a 64-bit int on this target"
+    # An imported derivation must retain the requirement across package
+    # snapshots and lose it again when the narrow input is restored.
     for n in (46340, 46341, 46340):
-        src.write_text(template.replace("INPUT", str(n)), encoding="utf-8")
+        library.write_text(template.replace("INPUT", str(n)), encoding="utf-8")
         for mode in ([], ["--packages"]):
             out = work / ("packages" if mode else "flat") / "main.odin"
             out.parent.mkdir(exist_ok=True)

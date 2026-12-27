@@ -189,8 +189,9 @@ calls to other eligible helpers. Integers support ordered comparisons,
 `+`, `-`, `*`, `/` and `%`. Signed division truncates toward zero.
 An attempted overflow or zero divisor fails expansion with locations for
 the request and operation. Integer range is the compiler host's `int`
-range. Tests cover 64-bit hosts. Target properties such as `size-of`
-are unavailable and equivalence across word sizes is unproven.
+range. Tests cover 64-bit hosts. The [width check](#target-integer-width)
+also accounts for narrower targets. Target properties such as `size-of`
+are unavailable.
 
 A helper can use private functions in its own package and public functions through
 imports. An unresolved library call cannot pick up a coincidentally
@@ -222,6 +223,54 @@ each call site. See the [boundary tests](../../tests/compiler_build_call_test.od
 No native worker runs in this mode. Ordinary source macros retain
 their existing compile-time capabilities, including dependency-tracked
 `read-file`. These restrictions apply to the helper's expanded body.
+
+## Working with strings
+
+The [string example](strings/main.kvist) imports `kvist:str` as `s`. The
+compiler can call the same function with a literal during derivation and
+with a runtime argument in an ordinary procedure.
+
+```clojure
+(defn topic [key: string] -> string
+  (if (and (s.starts-with? key "api-") (s.ends-with? key "!"))
+    (s.trim-suffix (s.trim-prefix key "api-") "!")
+    key))
+```
+
+`(build-call topic "api-Ås!")` returns a copy of `"Ås"`. Length, search
+and slicing use bytes. A single byte from `"Ås"` is only part of the
+first UTF-8 character. An out-of-bounds slice fails at expansion if
+execution reaches it. The tests also cover embedded zero bytes, empty
+needles and a skipped slice on an empty string.
+
+The evaluator recognizes the expanded length and slice forms used by
+`count`, `empty?` and `slice`. Five searches require a resolved, unshadowed
+import of `core:strings` — `has_prefix`, `has_suffix`, `contains`, `index`
+and `last_index`. The `kvist:str` wrappers are ordinary typed procedures.
+The [Vev example](../static-extensions/applications/README.md#using-existing-vev-functions-during-compilation)
+uses the same support to check a fixed attribute before generating code.
+
+```sh
+odin build src/cli/kvist -out:/tmp/kvist-build-call \
+  -define:KVIST_EXPERIMENTAL_DERIVATION=true -define:KVIST_EXPERIMENTAL_BUILD_CALL=true
+KVIST_ROOT="$PWD/src/kvist" /tmp/kvist-build-call test experiments/buildtime/strings/main.kvist --track-memory --ownership-audit
+```
+
+## Target integer width
+
+The final target can be selected after Kvist has emitted Odin. When an
+input, evaluated literal or intermediate result exceeds the signed
+32-bit range, Kvist attaches a `#assert(size_of(int) >= 8, ...)` to the
+generated procedure. The assertion covers nested calls and each step
+of a fold. Arithmetic in a skipped branch adds no requirement.
+
+The [integer verifier](integers/verify.py) squares 46340 and 46341 in
+an imported generator and compares each square with zero. Both results
+are `true` on a 64-bit host. Only the second square exceeds 2147483647.
+Odin accepts both on `linux_amd64` and rejects the second on `linux_i386`.
+Restoring the first input removes the assertion. The test checks flat
+and separate package output. This is a conservative limit. Expansion
+still uses the host's checked arithmetic and cannot emulate a wider target.
 
 ## Verification
 

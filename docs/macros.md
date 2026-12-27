@@ -318,6 +318,10 @@ constant from the number of fields. The compiler checks both branches
 against the [resource and effect limits](../experiments/buildtime/README.md#which-helpers-can-run).
 Only selected branches execute. A zero divisor or integer overflow on
 the executed path reports both the request and the arithmetic operation.
+[Ordinary string helpers](../experiments/buildtime/README.md#working-with-strings)
+use byte offsets. If an intermediate integer requires 64 bits, the generated
+[width check](../experiments/buildtime/README.md#target-integer-width) runs
+when Odin compiles the code for the selected target.
 
 The [record codec](../experiments/derivation/records/README.md) uses
 the same mapping in an encoder and a strict decoder. Both flags are
