@@ -2834,17 +2834,9 @@ repl_inspect_source :: proc(
     if macro_only {
         retained_source := repl_session_source(session)
         defer delete(retained_source)
-        combined := strings.builder_make()
-        defer strings.builder_destroy(&combined)
-        strings.write_string(&combined, string(input_data))
-        strings.write_byte(&combined, '\n')
-        strings.write_string(&combined, retained_source)
         result, compile_err, expanded :=
-            kvist.macroexpand_eval_source_with_map(
-                strings.to_string(combined),
-                source,
-                input,
-            )
+            kvist.macroexpand_eval_path_with_map(input, source, retained_source)
+        defer kvist.compile_error_delete(&compile_err)
         if !expanded {
             diagnostic := kvist.format_eval_compile_error(
                 input,
