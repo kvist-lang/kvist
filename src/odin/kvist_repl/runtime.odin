@@ -1684,11 +1684,10 @@ worker_execute_plan :: proc(
                 },
             })
         case .Push_F64:
-            bits := i64(instruction.operand)
             append(&stack, Worker_Plan_Value{
                 scalar = {
                     kind = .F64,
-                    float_value = transmute(f64)bits,
+                    float_value = transmute(f64)instruction.float_bits,
                 },
             })
         case .Push_String:

@@ -48,7 +48,7 @@ execution_plan_round_trips_versioned_instructions :: proc(t: ^testing.T) {
         &float_source.instructions,
         Instruction{
             opcode = .Push_F64,
-            operand = 4609434218613702656,
+            float_bits = 4609434218613702656,
         },
         Instruction{opcode = .Store_Local, operand = 0},
         Instruction{opcode = .Load_Local, operand = 0},
@@ -56,6 +56,7 @@ execution_plan_round_trips_versioned_instructions :: proc(t: ^testing.T) {
     defer execution_plan_delete(&float_source)
     float_encoded, float_encoded_ok := execution_plan_encode(float_source)
     testing.expect_value(t, float_encoded_ok, true)
+    testing.expect_value(t, float_encoded, "9|f|r|f:4609434218613702656|sl:0|ll:0")
     float_decoded, float_decoded_ok := execution_plan_decode(float_encoded)
     testing.expect_value(t, float_decoded_ok, true)
     if float_decoded_ok {
@@ -65,7 +66,7 @@ execution_plan_round_trips_versioned_instructions :: proc(t: ^testing.T) {
             float_decoded.instructions[0],
             Instruction{
                 opcode = .Push_F64,
-                operand = 4609434218613702656,
+                float_bits = 4609434218613702656,
             },
         )
         testing.expect_value(
@@ -213,6 +214,12 @@ execution_plan_rejects_unknown_and_out_of_range_encodings :: proc(
         "9|s|r|s:0",
         "9|s|r|s:zz",
         "9|i|r|i:",
+        "9|f|r|f:",
+        "9|f|r|f:9223372036854775808",
+        "9|f|r|f:-9223372036854775809",
+        "9|i|r|i:18446744073709551616",
+        "9|i|r|sl:18446744073709551616",
+        "18446744073709551625|i|r|i:1",
         "9|b|r|c2:",
         "9|b|r|c2:6e616d65",
         "9|b|r|c2:6e616d6500",
@@ -223,5 +230,39 @@ execution_plan_rejects_unknown_and_out_of_range_encodings :: proc(
         plan, ok := execution_plan_decode(encoded)
         testing.expect_value(t, ok, false)
         execution_plan_delete(&plan)
+    }
+}
+
+@(test)
+execution_plan_keeps_all_float_bits_and_checks_integer_width :: proc(t: ^testing.T) {
+    for item in ([]struct { encoded: string, bits: i64 }{
+        {"9|f|r|f:0", 0},
+        {"9|f|r|f:-9223372036854775808", min(i64)}, // negative zero
+        {"9|f|r|f:1", 1}, // smallest positive subnormal
+        {"9|f|r|f:4607182418800017409", 0x3ff0000000000001},
+        {"9|f|r|f:9221120237041090561", 0x7ff8000000000001}, // NaN payload
+        {"9|f|r|f:9223372036854775807", max(i64)},
+    }) {
+        plan, ok := execution_plan_decode(item.encoded)
+        defer execution_plan_delete(&plan)
+        testing.expect(t, ok && len(plan.instructions) == 1)
+        if !ok || len(plan.instructions) != 1 { continue }
+        testing.expect_value(t, plan.instructions[0].float_bits, item.bits)
+        encoded, encoded_ok := execution_plan_encode(plan)
+        defer delete(encoded)
+        testing.expect(t, encoded_ok && encoded == item.encoded)
+    }
+    // Cover narrow hosts even when this test executes on a 64-bit machine.
+    for number in ([]string{"2147483648", "-2147483649", "0x1_0000_0000"}) {
+        _, narrow := parse_signed(number, i32)
+        _, wide := parse_signed(number, i64)
+        testing.expect(t, !narrow && wide)
+    }
+    when size_of(int) == 4 {
+        for encoded in ([]string{"9|i|r|i:2147483648", "9|i|r|sl:4294967296", "4294967305|i|r|i:1"}) {
+            plan, ok := execution_plan_decode(encoded)
+            defer execution_plan_delete(&plan)
+            testing.expect(t, !ok)
+        }
     }
 }

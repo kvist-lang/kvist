@@ -1168,8 +1168,10 @@ repl_emit_semantic_expr :: proc(
     case .Int_Literal:
         repl_plan_append(builder, .Push_Int, expression.value.int_value)
     case .F64_Literal:
-        bits := transmute(i64)expression.value.float_value
-        repl_plan_append(builder, .Push_F64, int(bits))
+        append(&builder.plan.instructions, repl_plan.Instruction{
+            opcode = .Push_F64,
+            float_bits = transmute(i64)expression.value.float_value,
+        })
     case .String_Literal:
         repl_plan_append_text(builder, .Push_String, expression.string_value)
     case .Recent_Result:

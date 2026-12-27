@@ -430,6 +430,32 @@ compile_repl_incremental_program_models_structured_procedure_control :: proc(
 }
 
 @(test)
+compile_repl_f64_plan_retains_literal_bits_through_execution :: proc(t: ^testing.T) {
+    plan: kvist.Repl_Execution_Plan
+    defer kvist.repl_execution_plan_delete(&plan)
+    result, err, ok := kvist.compile_eval_path_with_map(
+        "examples/language/hello.kvist",
+        "0.1",
+        repl_generation = true,
+        repl_execution_plan = &plan,
+    )
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    if !ok {
+        testing.expect_value(t, err.message, "")
+        return
+    }
+    testing.expect_value(t, plan.encoded, "9|f|r|f:4591870180066957722")
+    worker: kvist_repl.Worker
+    defer kvist_repl.worker_delete(&worker)
+    message, executed := kvist_repl.worker_execute_plan(&worker, plan.encoded)
+    defer delete(message)
+    testing.expect(t, executed)
+    testing.expect_value(t, worker.direct_f64_results[0], f64(0.1))
+}
+
+@(test)
 compile_repl_semantic_plan_uses_expanded_and_typed_forms :: proc(
     t: ^testing.T,
 ) {
