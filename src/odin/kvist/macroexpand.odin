@@ -868,6 +868,9 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
                 }
                 clear(&pending)
             }
+            if top_idx == end {
+                if err, ok := finish_generated_members(expanded[:], prefix); !ok { return expanded, macros, err, false }
+            }
             if top_idx == end && !prefix.reused && len(macros) == macro_count &&
                (generated == nil || len(generated.missing) == 0) && macro_file_reads != nil {
                 // Save only reads made before the entry package. Its macros
@@ -901,6 +904,7 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
             err_expand.source_file = top.source_file
             return expanded, macros, err_expand, false
         }
+        discover_expanded_members(top, expanded_forms[:])
         for i in 0 ..< len(expanded_forms) {
             rewritten := &expanded_forms[i]
             if is_defmacro_form(rewritten^) {
@@ -951,6 +955,7 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
             return expanded, macros, err, false
         }
     }
+    if err, ok := finish_generated_members(expanded[:], prefix); !ok { return expanded, macros, err, false }
     if EXPERIMENTAL_DERIVATION && !retain_derivations {
         if err, ok := expand_derivation_requests(expanded[:], macros[:], generated); !ok {
             return expanded, macros, err, false

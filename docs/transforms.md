@@ -251,6 +251,15 @@ Map loops can keep the key while transforming the value:
   (println key total))
 ```
 
+### Experimental library steps
+
+The [billing example](../experiments/open-transforms/README.md) uses a
+Kvist library to supply `partition-all` inside a named composition. One
+application collects the subtotals, sums them and requests just the first
+one. The library step requires the extensions flag and a native array,
+slice or reduction-only source. Its implementation interface is private.
+`partition-all` is available only through the example package.
+
 ## Outputs
 
 `into` can create owned dynamic arrays, maps, sets, or vector `Data`.

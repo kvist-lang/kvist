@@ -32,7 +32,7 @@ bare_source_import_symbol_text :: proc(body: string, aliases: []Alias_Prefix, sp
         if !contains_text(alias_map.refer_names[:], body) {
             continue
         }
-        if !contains_text(alias_map.exports[:], body) {
+        if !contains_text(alias_map.exports[:], body) && !defer_member_lookup(alias_map, body, span) {
             continue
         }
         if matched {
@@ -125,6 +125,9 @@ rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Al
                         pending_member^ = true
                         return text, {}, true
                     }
+                }
+                if defer_member_lookup(alias_map, member, span) {
+                    return fmt.tprintf("%s%s%s__%s", quote_prefix, operator_prefix, alias_map.prefix, member), {}, true
                 }
                 return "", Compile_Error{message = fmt.tprintf("source package member is private or undefined: %s.%s", alias_map.alias, member), span = span}, false
             }
@@ -1364,6 +1367,7 @@ rewrite_top_form :: proc(top: CST_Top_Form, locals: []string, private_macros: []
 }
 
 rewrite_package_top_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, private_macros: []string, aliases: []Alias_Prefix, prefix: string) -> (CST_Top_Form, Compile_Error, bool) {
+    if discovering_members != nil { discovering_members.current_path = top.source_path }
     rewritten := top
     if prefix != "" &&
        top.form.kind == .List &&

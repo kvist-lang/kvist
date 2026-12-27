@@ -1,0 +1,149 @@
+(package tests)
+(import t "kvist:test")
+(import mem "core:mem")
+(import xf "xf")
+(import recipes "recipes")
+(import interval "../static-extensions/reduction-only/interval")
+
+(defn- sum-into [total: ^int x: int] -> xf.Flow
+  (mut! total^ += x)
+  .More)
+
+(defn- collect-into [out: ^[dynamic]int x: int] -> xf.Flow
+  (append out x)
+  .More)
+
+(xf.pipeline sum-totals recipes.Limits int [int sum-into]
+  (recipes.odd-totals))
+
+(xf.pipeline collect-totals recipes.Limits int [(dynamic int) collect-into]
+  (recipes.odd-totals))
+
+;; The original bounded receipt is checked against a handwritten driver.
+;; Compare two other callers, each supplying its own accumulator and seed.
+(defn- compare-sinks
+  [p: recipes.Limits values: []int expected: recipes.Receipt ok?: bool expected-pulls: int] -> bool
+  (let [pulls 0
+        source (interval.Interval 1 (+ 1 (len values)) (addr pulls))
+        left 7 right 7
+        a ([dynamic]int [-1])
+        b ([dynamic]int [-1])]
+    (when (!= (sum-totals p (addr left) values) ok?) (return false))
+    (when (!= (sum-totals p (addr right) source) ok?) (return false))
+    (when (or (!= left right) (!= left (+ 7 expected.total)) (!= pulls expected-pulls))
+      (return false))
+    (set! pulls 0)
+    (when (!= (collect-totals p (addr a) values) ok?) (return false))
+    (when (!= (collect-totals p (addr b) source) ok?) (return false))
+    (when (or (!= pulls expected-pulls) (!= (len a) (+ 1 expected.count))
+              (!= (len a) (len b)) (!= a[0] -1) (!= b[0] -1))
+      (return false))
+    (dotimes [i expected.count]
+      (let [j (+ i 1)]
+        (when (or (!= a[j] expected.values[i]) (!= b[j] a[j])) (return false))))
+    true))
+
+(defn- accept-first [value: ^int x: int] -> xf.Flow
+  (set! value^ x)
+  .Stop)
+
+(xf.pipeline first-total recipes.Limits int [int accept-first]
+  (recipes.odd-totals))
+
+(t.deftest stop-after-a-full-or-partial-group
+  (let [p (recipes.Limits 2 9 4)
+        first-value 0
+        pulls 0
+        xs (interval.Interval 1 100 (addr pulls))]
+    (t.is (first-total p (addr first-value) xs))
+    (t.is (= first-value 4))
+    (t.is (= pulls 3))
+    (set! pulls 0)
+    (set! p.items 1)
+    (t.is (first-total p (addr first-value) xs))
+    (t.is (= first-value 1))
+    (t.is (= pulls 1))))
+
+;; The unbuffered prefix can also be consumed independently.
+(xf.pipeline sum-odds recipes.Limits int [int sum-into]
+  (recipes.odds))
+
+(xf.pipeline collect-odd-items recipes.Limits int [(dynamic int) collect-into]
+  (recipes.odds))
+
+(defn- same-odds? [n: int limit: int] -> bool
+  (let [p (recipes.Limits :items limit)
+        control (comp (filter odd?) (take limit))
+        pulls 0
+        xs (interval.Interval 1 (+ n 1) (addr pulls))
+        expected (transduce control + 7 xs)
+        reads pulls
+        total 7
+        values ([dynamic]int [])]
+    (set! pulls 0)
+    (when (not (sum-odds p (addr total) xs)) (return false))
+    (when (or (!= expected total) (!= pulls reads)) (return false))
+    (set! pulls 0)
+    (when (not (collect-odd-items p (addr values) xs)) (return false))
+    (when (!= reads pulls) (return false))
+    (set! pulls 0)
+    (let [collected (into [dynamic]int control xs)]
+      (when (or (!= pulls reads) (!= (len values) (len collected))) (return false))
+      (dotimes [i (len values)]
+        (when (!= values[i] collected[i]) (return false))))
+    true))
+
+(t.deftest named-rule-agrees-with-fused-consumers
+  (dotimes [n 24]
+    (dotimes [limit 16]
+      (t.is (same-odds? n limit)))))
+
+(t.deftest allocation-cost-of-a-reused-rule
+  (let [total 0
+        pulls 0
+        xs (interval.Interval 1 100 (addr pulls))
+        values (make [dynamic]int 0 8) :defer
+        p (recipes.Limits 2 3 4)
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [idle (collect-totals (recipes.Limits 2 3 0) (addr values) xs)
+          before pulls
+          scalar (sum-odds p (addr total) xs)
+          collected (collect-odd-items p (addr values) xs)
+          plain track.total-allocation-count
+          grouped-sum (sum-totals p (addr total) xs)
+          grouped-collection (collect-totals p (addr values) xs)
+          grouped track.total-allocation-count
+          live track.current-memory-allocated]
+      (set! context.allocator allocator)
+      (t.is (and idle scalar collected grouped-sum grouped-collection))
+      (t.is (= before 0))
+      (t.is (= pulls 20))
+      (t.is (= total 18))
+      (t.is (= (len values) 5))
+      (t.is (= plain 0))
+      (t.is (= grouped 2))
+      (t.is (= live 0)))))
+
+;; A repeated rule needs distinct counters and independent buffers.
+(xf.pipeline regrouped recipes.Limits int [int sum-into]
+  (recipes.odd-totals)
+  (recipes.odd-totals))
+
+(t.deftest repeated-rule-has-independent-state
+  (let [total 0
+        pulls 0
+        xs (interval.Interval 1 100 (addr pulls))]
+    ;; The first rule offers 9, 27, 45. The second groups them as 81.
+    (t.is (regrouped (recipes.Limits 3 9 3) (addr total) xs))
+    (t.is (= total 81))
+    (t.is (= pulls 17))
+    (set! total 0)
+    (set! pulls 0)
+    ;; The first flush offers 16 after 9. Only 9 reaches the second flush.
+    (t.is (regrouped (recipes.Limits 3 5 3) (addr total) xs))
+    (t.is (= total 9))
+    (t.is (= pulls 9))))

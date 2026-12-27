@@ -161,6 +161,31 @@ The compiler can discover a new dependency during expansion and repeat
 resolution once. Prefer a template with the name spelled out when it is
 known in advance. That also lets readers see which operations it uses.
 
+### Exporting generated functions
+
+A top-level source macro can expand through other macros before it emits
+a `defn`. The public function belongs to the package that invoked the
+macro. Other files in that package can call it directly. A client can
+use a qualified name or `:refer`. A generated `defn-` helper stays private
+to the invoking package, so two packages can use the same helper name.
+
+For example, the [package test](../tests/compiler_generated_members_test.odin)
+invokes `(g.install rule 2)` in `left` and `(g.install rule 4)` in `right`.
+The macro computes the public name `apply-rule` and calls a private
+`adjust` in each generated function.
+
+```clojure
+(import "left" :as l :refer [apply-rule])
+(import r "right")
+
+(apply-rule 3)     ; 6
+(r.apply-rule 3)   ; 12
+```
+
+The compiler checks pending references against the actual expansion.
+It runs no extra discovery expansion. This support covers generated
+functions. It makes no promise about generated constants or types.
+
 ## Form Inspection
 
 The macro evaluator provides predicates for source shapes:

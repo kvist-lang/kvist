@@ -41,9 +41,13 @@
       (panic "unexpected reduction failure"))
     s.total))
 
+(defmacro- selected-items [k slot emit]
+  `(xf.compose ~k
+     (steps.select selected?)
+     (steps.limit left)))
+
 (xf.pipeline select-items Fold int [Fold add]
-  (steps.select selected?)
-  (steps.limit left))
+  (selected-items))
 
 (defn composed [xs: interval.Interval n: int] -> int
   (let [s (zero Fold)]

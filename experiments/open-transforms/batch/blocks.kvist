@@ -1,0 +1,26 @@
+(package batch)
+
+;; A bounded group can travel by value, even when the sink saves it.
+;; Only the first n slots contain items. Unused slots always start at zero.
+(defstruct Block [items: [4]int n: int])
+
+(defn- start-block [width: int] -> Block
+  (assert (= width 4))
+  (zero Block))
+
+(defn- finish-block [s: ^Block] -> [value: Block emit?: bool]
+  (let [group s^]
+    (set! s^ (zero Block))
+    (return group (> group.n 0))))
+
+(defn- add-item [s: ^Block x: int] -> [value: Block emit?: bool]
+  (set! s.items[s.n] x)
+  (inc! s.n)
+  (if (= s.n 4)
+    (finish-block s)
+    (return (zero Block) false)))
+
+(defn- close-block [s: ^Block] (discard s))
+
+(defmacro blocks-of-four []
+  `(experimental-step [start-block add-item finish-block close-block 4]))

@@ -115,6 +115,18 @@ check_transform_configuration :: proc(
         for step in form.items[1:] {
             if err, ok := check_transform_configuration(e, owner, step, checked); !ok { return err, false }
         }
+    } else if head == "experimental-step" {
+        if err, ok := library_stage_shape(form); !ok {
+            err.source_path, err.source_file = owner.source_path, owner.source_file
+            return err, false
+        }
+        limit := &form.items[1].items[4]
+        literal, ok := static_transform_quota(e, limit^)
+        if !ok {
+            return {message = "global library step requires a static argument. Use let for a runtime value", span = limit.span,
+                    source_path = owner.source_path, source_file = owner.source_file}, false
+        }
+        limit.kind, limit.text = .Number, literal
     } else if (head == "take" || head == "drop") && len(form.items) == 2 {
         value := &form.items[1]
         literal, ok := static_transform_quota(e, value^)

@@ -1,0 +1,99 @@
+"""Exercise library rules, their generated calls and edits across packages."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
+
+
+def verify(work, compiler, stock):
+    env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"),
+               KVIST_CACHE_DIR=str(work / "cache"), TMPDIR=str(work) + os.sep)
+    env.pop("KVIST_NO_COMPILE_CACHE", None)
+
+    def run(*args, cold=False, error=None):
+        result = subprocess.run(args, text=True, capture_output=True, cwd=ROOT, timeout=180,
+                                env=dict(env, KVIST_NO_COMPILE_CACHE="1") if cold else env)
+        if error is None and result.returncode:
+            raise RuntimeError(result.stdout + result.stderr)
+        if error and (not result.returncode or error not in result.stderr):
+            raise RuntimeError(f"expected {error!r}, got {result.stdout}{result.stderr}")
+        return result.stdout.strip()
+
+    if not compiler:
+        compiler = work / "kvist"
+        run("odin", "build", "src/cli/kvist", "-warnings-as-errors",
+            "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true", "-out:" + str(compiler))
+    suite = work / "tests.odin"
+    run(compiler, "test", HERE / "main.kvist", "--track-memory", "--ownership-audit",
+        "--generated", suite)
+    run("odin", "test", suite, "-file", "-warnings-as-errors", "-o:speed",
+        "-define:ODIN_TEST_THREADS=1", "-out:" + str(work / "tests"))
+    for folder in ("batch", "billing", "example"):
+        shutil.copytree(HERE / folder, work / folder)
+    main = work / "example/main.kvist"
+    output = work / "report.odin"
+    timings = work / "timings.json"
+    rule = work / "billing/billing.kvist"
+    original = rule.read_text()
+    if stock:
+        line = next(i for i, text in enumerate(original.splitlines(), 1) if "(partition-all 2)" in text)
+        run(stock, "compile", main, "--packages", "-o", output,
+            error=f"billing.kvist:{line}:9: library transform steps require -define:KVIST_EXPERIMENTAL_EXTENSIONS=true")
+    command = (compiler, "compile", main, "--packages", "-o", output, "--timings-json", timings)
+
+    def check(batches, first):
+        run(*command)
+        generated = output.read_bytes()
+        run(*command)
+        if json.loads(timings.read_text())["cache_status"] != "hit" or generated != output.read_bytes():
+            raise RuntimeError("unchanged rule was not reused")
+        text = run("odin", "run", output, "-file", "-warnings-as-errors")
+        expected = f"Batches {batches}\nRevenue 195\nFirst batch {first}"
+        if text != expected:
+            raise RuntimeError(f"expected {expected!r}, got {text!r}")
+        run(*command, cold=True)
+        if generated != output.read_bytes():
+            raise RuntimeError("warm and cold compiles disagree")
+
+    check("[145, 50]", 145)
+    stamp = rule.stat()
+    rule.write_text(original.replace("(partition-all 2)", "(partition-all 1)"))
+    os.utime(rule, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    check("[100, 45, 50]", 100)
+
+    # The author chooses the name after the compiler binary already exists.
+    package = work / "batch/batch.kvist"
+    package.write_text(package.read_text().replace("partition-all", "groups-of"))
+    rule.write_text(original.replace("partition-all", "groups-of"))
+    check("[145, 50]", 145)
+    print("Referred, edited and renamed library steps agree across cold and warm builds.")
+
+    measure = work / "measure.odin"
+    run(compiler, "compile", HERE / "measure/main.kvist", "--packages", "-o", measure)
+    text = measure.read_text()
+    if text.count("interval__reduce_interval(") != 4 or "experimental-step" in text:
+        raise RuntimeError("expected a single direct reduction per implementation")
+    rows = run("odin", "run", measure, "-file", "-warnings-as-errors", "-o:speed")
+    print(rows)
+    counts = {name: tuple(map(int, numbers))
+              for name, *numbers in (line.split() for line in rows.splitlines()[1:])}
+    for name in ("direct", "subtotals", "blocks", "groups"):
+        total, pulls, allocations, live = counts[name]
+        if (total, pulls, live) != (1024, 63, 0) or (allocations and name != "groups"):
+            raise RuntimeError(f"unexpected result for {name}: {counts[name]}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--compiler", type=lambda path: Path(path).resolve())
+    parser.add_argument("--stock", type=lambda path: Path(path).resolve())
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="kvist-open-") as temp:
+        verify(Path(temp).resolve(), args.compiler, args.stock)

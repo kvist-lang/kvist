@@ -153,6 +153,10 @@ load_path_expanded_forms :: proc(
     }
     direct_imports: [dynamic]string
     defer delete(direct_imports)
+    members: Generated_Members
+    previous_members := discovering_members
+    discovering_members = &members
+    defer discovering_members = previous_members
     generated := Generated_Collections{missing = required}
     counter := 0
     if program_gensym_counter != nil { counter = program_gensym_counter^ }
@@ -549,6 +553,10 @@ compile_source :: proc(source: string) -> (output: string, err: Compile_Error, o
 expand_root_source :: proc(
     forms: []CST_Top_Form, eval: ^CST_Form = nil, required: map[string]bool = nil, anchor_path := ".",
 ) -> (normalized: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, loaded: Loaded_Forms, err: Compile_Error, ok: bool) {
+    members: Generated_Members
+    previous_members := discovering_members
+    discovering_members = &members
+    defer discovering_members = previous_members
     generated := Generated_Collections{missing = required}
     loaded, err, ok = load_root_source_forms(forms, &generated, eval, anchor_path)
     if !ok { return }

@@ -108,8 +108,10 @@ emit_selected_decls_with_source_map :: proc(
         start_line := e.line
         err_decl, ok_decl := emit_decl(&e, decl)
         if !ok_decl {
-            err_decl.source_path = decl.source_path
-            err_decl.source_file = decl.source_file
+            if err_decl.source_path == "" {
+                err_decl.source_path = decl.source_path
+                err_decl.source_file = decl.source_file
+            }
             return result, err_decl, false
         }
         emitted_lines := e.line > start_line
@@ -480,8 +482,10 @@ emit_eval_decls_with_source_map :: proc(
             err_decl, ok_decl = emit_decl(&e, decl)
         }
         if !ok_decl {
-            err_decl.source_path = decl.source_path
-            err_decl.source_file = decl.source_file
+            if err_decl.source_path == "" {
+                err_decl.source_path = decl.source_path
+                err_decl.source_file = decl.source_file
+            }
             return result, err_decl, false
         }
         emitted_lines := e.line > start_line

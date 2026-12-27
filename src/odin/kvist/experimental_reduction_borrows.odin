@@ -335,6 +335,7 @@ transform_passes_borrow :: proc(e: ^Emitter, form: CST_Form) -> bool {
     if !valid { return false }
     for step in steps {
         switch step.kind {
+        case .Library: return false // Stage outputs must be plain values or owned Data.
         case .Map, .Keep, .Map_Indexed, .Keep_Indexed:
             indexed := step.kind == .Map_Indexed || step.kind == .Keep_Indexed
             keep := step.kind == .Keep || step.kind == .Keep_Indexed

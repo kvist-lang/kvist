@@ -1,0 +1,20 @@
+(package billing)
+(import data "kvist:data")
+(import "../batch" :refer [partition-all])
+
+(defstruct Order [amount: int refunded: int paid: bool])
+(defn- paid? [order: Order] -> bool order.paid)
+(defn- order-total [order: Order] -> int (- order.amount order.refunded))
+
+(defn- sum [group: Data] -> int
+  (let [total 0]
+    (for [amount group]
+      (mut! total += (int (data.int amount))))
+    total))
+
+;; Both the reducer and the output collection belong to the caller.
+(def report
+  (comp (filter paid?)
+        (map order-total)
+        (partition-all 2)
+        (map sum)))

@@ -487,6 +487,7 @@ transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_
             }
         }
     }
+    if head == "experimental-step" { return .Library, true }
     switch head {
     case "map":
         return .Map, true
@@ -566,15 +567,18 @@ parse_transform_steps_into :: proc(e: ^Emitter, form: CST_Form, steps: ^[dynamic
     if err, ok := validate_transform_step_arity(spec, kind == .Distinct); !ok {
         return err, false
     }
+    if kind == .Library {
+        if err, ok := library_stage_shape(spec); !ok { return err, false }
+    }
     state_name := ""
-    if kind == .Take || kind == .Drop || kind == .Drop_While || kind == .Map_Indexed ||
+    if kind == .Library || kind == .Take || kind == .Drop || kind == .Drop_While || kind == .Map_Indexed ||
        kind == .Keep_Indexed || kind == .Distinct || kind == .Distinct_By {
         state_name = transform_temp_name(e)
     }
     callback := CST_Form{}
     if len(spec.items) == 2 {
         callback = spec.items[1]
-        if (named || form.kind == .Symbol) && kind != .Take && kind != .Drop {
+        if (named || form.kind == .Symbol) && kind != .Take && kind != .Drop && kind != .Library {
             callback.bound_transform = true
         }
     }
@@ -687,8 +691,10 @@ transform_fn_capture_params :: proc(e: ^Emitter, callback: CST_Form) -> (capture
 
 transform_step_capture_params :: proc(e: ^Emitter, steps: []Transform_Step) -> (captures: [dynamic]Param, err: Compile_Error, ok: bool) {
 	for step in steps {
-		if step.kind == .Take || step.kind == .Drop {
-			collect_proc_literal_captures_from_form(e, step.callback, nil, &captures)
+		if step.kind == .Take || step.kind == .Drop || step.kind == .Library {
+            arg := step.callback
+            if step.kind == .Library { arg = arg.items[4] }
+            collect_proc_literal_captures_from_form(e, arg, nil, &captures)
 			continue
 		}
 		callback_captures, err_callback, ok_callback := transform_fn_capture_params(e, step.callback)
@@ -851,7 +857,7 @@ emit_transform_state_prelude :: proc(e: ^Emitter, builder: ^strings.Builder, ste
             )
             continue
         }
-        if step.kind != .Take && step.kind != .Drop && step.kind != .Drop_While && step.kind != .Map_Indexed && step.kind != .Keep_Indexed {
+        if step.kind != .Library && step.kind != .Take && step.kind != .Drop && step.kind != .Drop_While && step.kind != .Map_Indexed && step.kind != .Keep_Indexed {
             continue
         }
         if step.kind == .Drop_While {
@@ -861,7 +867,14 @@ emit_transform_state_prelude :: proc(e: ^Emitter, builder: ^strings.Builder, ste
             append_indent(builder, depth)
             fmt.sbprintf(builder, "%s := 0\n", step.state_name)
         } else {
-            limit_text, err_limit, ok_limit := emit_expr(e, step.callback)
+            arg := step.callback
+            if step.kind == .Library {
+                arg = arg.items[4]
+                if ty, known := obvious_form_type(e, arg); known && ty != "int" {
+                    return {message = fmt.tprintf("library step argument must be int, got %s", ty), span = arg.span}, false
+                }
+            }
+            limit_text, err_limit, ok_limit := emit_expr(e, arg)
             if !ok_limit {
                 return err_limit, false
             }
@@ -932,6 +945,8 @@ emit_transform_pipeline_body :: proc(
     skip := skip_input if skip_input != "" else "continue"
     for step, i in steps {
         switch step.kind {
+        case .Library:
+            return "", "", 0, unsupported_library_source(step.span), false
         case .Filter:
             pred_text, pred_ty, err_pred, ok_pred := proc_callback_call(e, step.callback, current_text, current_ty)
             if !ok_pred {
@@ -1517,7 +1532,12 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
     if !ok_steps {
         return "", err_steps, false
     }
-	captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
+    if EXPERIMENTAL_EXTENSIONS && has_library_stage(steps[:]) {
+        defer delete(steps)
+        return emit_native_library_reduction(e, source_ty, source_elem_ty, source_text, source_is_loop_source,
+                                             transform_form, {kind = .Collect, output = output_spec}, steps[:])
+    }
+    captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
 	if !ok_captures {
 		return "", err_captures, false
 	}
@@ -1712,7 +1732,12 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_steps {
         return "", err_steps, false
     }
-	captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
+    if EXPERIMENTAL_EXTENSIONS && has_library_stage(steps[:]) {
+        defer delete(steps)
+        return emit_native_library_reduction(e, source_ty, source_elem_ty, source_text, source_is_loop_source,
+                                             transform_form, {kind = .Append, target = target_text, result_ty = target_ty}, steps[:])
+    }
+    captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
 	if !ok_captures {
 		return "", err_captures, false
 	}
@@ -1909,7 +1934,12 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_steps {
         return "", err_steps, false
     }
-	captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
+    if EXPERIMENTAL_EXTENSIONS && has_library_stage(steps[:]) {
+        defer delete(steps)
+        return emit_native_library_reduction(e, source_ty, source_elem_ty, source_text, source_is_loop_source,
+                                             form.items[1], {kind = .Fold, reducer = reducer, init = init_text, result_ty = acc_ty}, steps[:])
+    }
+    captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
 	if !ok_captures {
 		return "", err_captures, false
 	}

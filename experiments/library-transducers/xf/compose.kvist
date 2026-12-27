@@ -79,7 +79,7 @@
         `(defn- ~close [s: (ptr ~run)]
            ~@(release (filter has-close? nodes))
            (discard s))
-        `(defn- ~fn-name [config: ~config sink: (ptr ~(first sink)) xs: (coll.Reducible $C $T)] -> bool
+        `(defn ~fn-name [config: ~config sink: (ptr ~(first sink)) xs: (coll.Reducible $C $T)] -> bool
            (let [state (~run :config config :sink sink)]
              (run ~start ~first-feed ~finish ~close (addr state) xs)))))))
 
@@ -96,8 +96,17 @@
       `(~(first stage) ~k ~(symbol (str "s." (name slot))) ~emit ~@(rest stage))
       (error "pipeline expects a stage call"))))
 
+(defmacro compose [k first-stage & stages]
+  `(~@(slice k 0) [:compose ~first-stage ~@stages]))
+
 (defmacro- compose-step [fn-name config input sink stages nodes first-feed feed slot emit step]
   (cond
+    ;; Splicing a recipe must preserve the next stage's identity. Only
+    ;; concrete steps get state, a stop position and a completion phase.
+    (and (vector? step) (> (count step) 1) (= (first step) :compose))
+    (ask fn-name config input sink `[~@(rest step) ~@(slice stages 0)]
+         nodes first-feed feed)
+
     (not (and (vector? step) (= (count step) 7)))
     (error "stage expects [output storage demand open feed finish close]")
 

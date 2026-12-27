@@ -1246,7 +1246,8 @@ def test_protocol_surface(compiler, work, app):
     main.write_text(client)
     assert run(compiler, "run", main, "--generated", output).stdout.strip() == "1 11"
     code = output.read_text()
-    assert re.search(r"\.protocol_method_\d+\(xs, 0\)", code) and "Access(" not in code
+    # The inline method belongs to the declaring model package.
+    assert re.search(r"\.model__protocol_method_\d+\(xs, 0\)", code) and "Access(" not in code
     main.write_text(reverse_imports(client))
     assert run(compiler, "run", main).stdout.strip() == "1 11"
     # The protocol is a type constructor in one position and an argument
@@ -1322,7 +1323,10 @@ def test_window(compiler, work, app):
         code = generated.read_text()
         for call in ("window__size(xs)", "window__at(xs, 0)", "window__items(", "window__pull(&"):
             assert call in code, call
-        assert re.search(r"reduce_iter_\d+__kvist_capture_", code)
+        # The registration and each captured call must name the same
+        # private procedure produced by reducible-from in the bridge.
+        reducer = re.search(r"\.(bridge__reduce_iter_\d+)\(", code)
+        assert reducer and reducer.group(1) + "__kvist_capture_" in code
         main.write_text(reverse_imports(client))
         check()
         main.write_text(client.replace('(import bridge "bridge")', ''))

@@ -1,0 +1,111 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import batch "batch")
+(import interval "../static-extensions/reduction-only/interval")
+(import mem "core:mem")
+
+(defn- small? [x: int] -> bool (< x 6))
+
+(t.deftest demand-is-local-to-a-stage
+  (let [pulls 0
+        src (interval.Interval 1 100 (addr pulls))
+        two-fours (comp pairs pairs)
+        top (comp pairs (take 3) pairs)
+        out (into [dynamic]int top src)]
+    ;; Three incoming pairs, including one pending subtotal at completion.
+    (t.is (= pulls 6))
+    (t.is (= (len out) 2))
+    (t.is (= out[0] 10))
+    (t.is (= out[1] 11))
+    (set! pulls 0)
+    (t.is (= (transduce (comp two-fours (take 1)) + 0 src) 10))
+    (t.is (= pulls 4))
+    (set! pulls 0)
+    (t.is (= (transduce (comp (take 5) two-fours) + 0 src) 15))
+    (t.is (= pulls 5))
+    (set! pulls 0)
+    (t.is (= (transduce (comp (take-while small?) two-fours) + 0 src) 15))
+    (t.is (= pulls 6))
+    (set! pulls 0)
+    (t.is (= (transduce (comp pairs (take-while small?) pairs) + 0 src) 3))
+    (t.is (= pulls 4))
+    (set! pulls 0)
+    (t.is (= (transduce (comp pairs (take 0) pairs) + 42 src) 42))
+    (t.is (= pulls 0))))
+
+(t.deftest early-stop-with-managed-output
+  (let [pulls 0 src (interval.Interval 1 100 (addr pulls))
+        first-only (comp chunks (take 1))
+        first-pair (into Data first-only src)]
+    (t.is (data.equal? first-pair '[[4 6]]))
+    (t.is (= pulls 3))
+    (set! pulls 0)
+    (t.is (= (transduce report
+                         (fn [acc: int x: int] -> int (reduced (+ acc x)))
+                         5 src) 15))
+    (t.is (= pulls 3))
+    (set! pulls 0)
+    (let [short (comp (take 2) report)
+          out (into [dynamic]int short src)]
+      (t.is (= (len out) 1))
+      (t.is (= out[0] 4))
+      (t.is (= pulls 2)))))
+
+(defn- width [calls: ^int] -> int
+  (inc! calls^)
+  3)
+
+(t.deftest configure-once-restart-each-run
+  (let [calls 0 xs ([]int [1 2 3 4])
+        offset 2
+        triplets (batch.sums (width (addr calls)))
+        report (comp triplets (map (fn [x: int] -> int (+ x offset))))
+        rows (into [dynamic]int report xs)]
+    (set! offset 50)
+    (t.is (= (len rows) 2))
+    (t.is (= rows[0] 8))
+    (t.is (= rows[1] 6))
+    (t.is (= (transduce report + 0 xs) 14))
+    (t.is (= (transduce report + 0 xs[:0]) 0))
+    (t.is (= calls 1))))
+
+(t.deftest zero-cost-scalar-state-and-zero-demand
+  (let [xs ([]int [1 2 3 4 5])
+        original context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) original original)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [a (transduce (comp pairs pairs) + 0 xs)
+          b (transduce (comp report (take 0)) + 9 xs)
+          n track.total-allocation-count]
+      (set! context.allocator original)
+      (t.is (= a 15))
+      (t.is (= b 9))
+      (t.is (= n 0)))))
+
+;; For a stream 1..n, a plan with limits before, between and after the
+;; grouping steps reads a prefix. The sum of that prefix is independent
+;; of how many partial groups must be completed.
+(defn- prefix-agrees? [values: []int before: int between: int after: int] -> bool
+  (let [pulls 0
+        source (interval.Interval 1 (+ 1 (len values)) (addr pulls))
+        plan (comp (take before) pairs (take between) (batch.sums 3) (take after))
+        expected (min (len values) (min before (min (* 2 between) (* 6 after))))
+        total (/ (* expected (+ expected 1)) 2)
+        result (transduce plan + 0 source)
+        rows (into [dynamic]int plan values)]
+    (when (or (!= expected pulls) (!= result total)
+              (!= (len rows) (/ (+ expected 5) 6))) (return false))
+    (let [actual 0]
+      (for [x rows] (mut! actual += x))
+      (= actual total))))
+
+(t.deftest demand-and-completion-at-each-boundary
+  (let [all ([]int [1 2 3 4 5 6 7 8 9 10 11 12 13])]
+    (dotimes [n 14]
+      (dotimes [inputs 15]
+        (dotimes [groups 9]
+          (dotimes [results 4]
+            (t.is (prefix-agrees? (slice all 0 n) inputs groups results))))))))

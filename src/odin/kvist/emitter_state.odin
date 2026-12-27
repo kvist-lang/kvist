@@ -61,6 +61,7 @@ Transform_Step_Kind :: enum {
     Mapcat,
     Distinct,
     Distinct_By,
+    Library, // Private, opt-in stage descriptor from a source macro.
 }
 
 Transform_Step :: struct {

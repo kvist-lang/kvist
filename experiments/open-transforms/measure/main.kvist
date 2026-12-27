@@ -1,0 +1,53 @@
+(package main)
+(import batch "../batch")
+(import data "kvist:data")
+(import mem "core:mem")
+(import interval "../../static-extensions/reduction-only/interval")
+
+(defn odd? [x: int] -> bool (= (% x 2) 1))
+
+(defn sum [group: Data] -> int
+  (let [n 0]
+    (for [x group] (mut! n += (int (data.int x))))
+    n))
+
+(defn sum-block [group: batch.Block] -> int
+  (let [total 0]
+    (dotimes [i group.n] (mut! total += group.items[i]))
+    total))
+
+;; Stopping at 8 complete groups must not request item 64.
+(def prefix (filter odd?))
+(def direct (comp prefix (take 32)))
+(def subtotals (comp prefix (batch.sums 4) (take 8)))
+(def bounded (comp prefix (batch.blocks-of-four) (take 8) (map sum-block)))
+(def materialized (comp prefix (batch.partition-all 4) (take 8) (map sum)))
+
+(defn built-in [xs: interval.Interval] -> int (transduce direct + 0 xs))
+(defn scalar [xs: interval.Interval] -> int (transduce subtotals + 0 xs))
+(defn blocks [xs: interval.Interval] -> int (transduce bounded + 0 xs))
+(defn groups [xs: interval.Interval] -> int (transduce materialized + 0 xs))
+
+(defn measure [label: string f: (fn [xs: interval.Interval] -> int)]
+  (let [original context.allocator
+        track (zero mem.Tracking-Allocator)
+        pulls 0
+        src (interval.Interval 1 100 (addr pulls))]
+    (mem.tracking-allocator-init (addr track) original original)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [total (f src)
+          allocations track.total-allocation-count
+          live track.current-memory-allocated]
+      (set! context.allocator original)
+      (assert (= total 1024))
+      (assert (= pulls 63))
+      (assert (= live 0))
+      (println label total pulls allocations live))))
+
+(defn main []
+  (println "plan sum pulls allocations live-bytes")
+  (measure "direct" built-in)
+  (measure "subtotals" scalar)
+  (measure "blocks" blocks)
+  (measure "groups" groups))

@@ -132,8 +132,8 @@ on an M1 Pro with Odin dev-2026-09 and `-o:speed` gave median times of
 3.159 ms for a loop, 3.166 ms for the built-in transform, 3.158 ms for
 the handwritten library fold and 3.167 ms for the generated composition.
 The spread between runs exceeded the differences between medians.
-The result applies to this scalar workload. The generated declaration
-still fixes its input and sink and needs a typed wrapper for export.
+The result applies to this scalar workload. At that revision the generated
+declaration fixed its input and sink and needed a typed wrapper for export.
 
 ### Verification of reusable transforms
 
@@ -151,6 +151,67 @@ gave 4. The package verifier checked warm edits and adapter replacement.
 All 101 example programs produced identical Odin and diagnostics with
 typed macros off and on. Focused Vev, Kimen and Ro Agent Ops tests
 passed with the same existing warnings as the previous run.
+
+### Library steps across packages
+
+On 27 December 2026 the compiler learned to resolve [generated functions](macros.md#exporting-generated-functions)
+in the invoking package after nested source macro expansion. The
+[export check](../experiments/library-transducers/verify_exports.py)
+uses two packages with the same private helper name. After an edit with
+the same file size and timestamp, a sibling transform returned 7 instead
+of 6. Making the function private invalidated warm and clean builds alike.
+Both qualified and referred calls work, including in live sessions.
+
+The first version qualified a generated private procedure but left
+`coll.reducible-from` pointing to the old name. The compiler now resolves
+the registration and its implementation together. The [adapter check](../experiments/static-extensions/verify.py)
+requires direct and captured calls to use the same package procedure.
+
+The [Kvist recipes](../experiments/library-transducers/README.md#compose-once-and-reuse)
+export their generated procedures directly. Another package chooses
+independent accumulation and collection sinks. Tests compare the
+unbuffered rule with built-in transforms for 384 combinations and repeat
+the 2,250 single-buffer and 450 two-buffer cases. The [borrow checks](ownership.md#scratch-storage-in-a-reduction)
+reject saving a recognized scratch slice in a field, an output collection
+or the result. Copying the elements before the source overwrites them
+preserves the original row. The analysis covers a limited set of sources
+and forwarding patterns.
+
+A [consumer-driven experiment](../experiments/open-transforms/README.md)
+lets a Kvist macro supply a step to an ordinary named composition.
+Collecting the billing rule yielded `[145, 50]`, folding yielded 195 and
+limiting it to one result yielded 145. Changing the grouping width to one
+gave `[100, 45, 50]`. Renaming the step after building the compiler needed
+no change in Odin. The flag remains necessary for the private descriptor.
+
+Tests vary limits before, between and after two buffers in 7,560 cases.
+They also cover zero demand, an empty source, a stop during completion,
+nested Data groups and stopping inside `mapcat`. One optimized Odin build
+reported a zero-argument signature for a later local procedure taking
+two arguments. Emitting the callees first passed twelve successive
+optimized builds of the lifecycle suite.
+
+The [allocation probe](../experiments/open-transforms/measure/main.kvist)
+read 63 values and returned 1,024 on all four paths. Direct reduction,
+scalar subtotals and groups of four stored by value allocated nothing.
+Eight owned Data groups used 17 allocations. All four returned with zero
+bytes live. This comparison measures allocations for a scalar result.
+Larger fixed blocks can cost more to copy. The experiment does not settle
+the representation for groups of arbitrary runtime width.
+
+The standard compiler and the build with all five experiments enabled
+each passed 1,309 compiler tests and 33 CLI tests. The private-access test
+freed only the message after a diagnostic gained an owned source path.
+The test now releases the whole error and checks the path. All nine
+focused tests passed again in both builds with no memory warnings.
+
+The native matrix passed 481 tracked tests across 35 suites, along with
+the nREPL and LLVM checks. An earlier attempt aborted inside LLVM while
+building a test CLI. Two subsequent runs passed. Both library experiments
+also passed optimized Odin tests and the ownership audit. The static
+extension verifier passed, including REPL changes and adapter edits.
+All 101 examples agreed with typed macros off and on. Focused Vev,
+Kimen and Ro Agent Ops checks passed with existing application warnings.
 
 ## Tail recurrence
 

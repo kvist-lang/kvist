@@ -18,7 +18,8 @@
         b (recipes.grouped p (addr native) values)]
     (and (= ok a) (= ok b) (= reads pulls)
          (= expected.groups actual.count) (= expected.sums actual.values)
-         (= actual native))))
+         (= actual native)
+         (compare-sinks p values actual ok reads))))
 
 (defn- compare-double [p: recipes.Limits values: []int] -> bool
   (let [expected (Cascade :sums-left p.items :groups-left p.groups)
