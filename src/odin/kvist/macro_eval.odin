@@ -209,7 +209,8 @@ find_user_macro :: proc(macros: []User_Macro, name: string) -> (User_Macro, bool
 
 macro_error_with_expansion_context :: proc(macro_decl: User_Macro, err: Compile_Error) -> Compile_Error {
     name := macro_decl.name
-    if EXPERIMENTAL_DERIVATION && active_derivation != nil && macro_decl.package_qualified {
+    if macro_decl.package_qualified && ((EXPERIMENTAL_DERIVATION && active_derivation != nil) ||
+       (EXPERIMENTAL_TYPED_MACROS && (active_typed_macro || macro_has_typed_params(macro_decl.params)))) {
         name = display_head_name(name)
     }
     return Compile_Error{
@@ -929,6 +930,12 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
                     }
                 }
                 if head.text == "struct-fields" || head.text == "enum-variants" {
+                    return macro_declaration_members(form, macros, bindings)
+                }
+            }
+            when EXPERIMENTAL_TYPED_MACROS {
+                if active_typed_macro && (head.text == "struct-fields" || head.text == "enum-variants" ||
+                                          head.text == "type.fields" || head.text == "type.variants") {
                     return macro_declaration_members(form, macros, bindings)
                 }
             }
