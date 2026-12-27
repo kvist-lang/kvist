@@ -840,13 +840,13 @@ form_contains_delete_of_name :: proc(form: CST_Form, name: string) -> bool {
     return false
 }
 
-form_direct_borrow_owner_name :: proc(form: CST_Form, e: ^Emitter = nil) -> (string, bool) {
+form_borrow_owner_arg :: proc(form: CST_Form, e: ^Emitter = nil) -> (CST_Form, bool) {
     if !form_is_borrowed_view_result(form, e) || form.kind != .List || len(form.items) < 2 {
-        return "", false
+        return {}, false
     }
     head, ok_head := form_head_symbol_text(form)
     if !ok_head {
-        return "", false
+        return {}, false
     }
     owner_idx := 1
     if proc_decl, ok_proc := proc_decl_borrowed_view_decl(e, head); ok_proc {
@@ -854,10 +854,14 @@ form_direct_borrow_owner_name :: proc(form: CST_Form, e: ^Emitter = nil) -> (str
             owner_idx = idx + 1
         }
     }
-    if owner_idx < len(form.items) && form.items[owner_idx].kind == .Symbol {
-        return map_name(form.items[owner_idx].text), true
-    }
-    return "", false
+    if owner_idx >= len(form.items) { return {}, false }
+    return form.items[owner_idx], true
+}
+
+form_direct_borrow_owner_name :: proc(form: CST_Form, e: ^Emitter = nil) -> (string, bool) {
+    owner, ok := form_borrow_owner_arg(form, e)
+    if !ok || owner.kind != .Symbol { return "", false }
+    return map_name(owner.text), true
 }
 
 // Only native append stores its trailing arguments and preserves
