@@ -621,11 +621,9 @@ semantic_analyze_expr :: proc(
        form.items[0].kind != .Symbol {
         return 0, false
     }
-    when EXPERIMENTAL_BUILD_CALL {
-        if analyzer.build_helpers != nil {
-            if op := build_string_op(analyzer.build_helpers, form); op != .None {
-                return analyze_build_string(analyzer, form, op)
-            }
+    if analyzer.build_helpers != nil {
+        if op := build_string_op(analyzer.build_helpers, form); op != .None {
+            return analyze_build_string(analyzer, form, op)
         }
     }
     operator, operator_ok :=
