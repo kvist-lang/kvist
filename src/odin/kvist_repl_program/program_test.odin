@@ -102,3 +102,28 @@ program_decode_rejects_malformed_references :: proc(t: ^testing.T) {
     defer program_delete(&decoded)
     testing.expect_value(t, ok, false)
 }
+
+@(test)
+program_decode_checks_numeric_field_widths_before_narrowing :: proc(t: ^testing.T) {
+    header :: "3|1|p:78:70726f6328292d3e696e74:i:0:::0:1:0:0|e:int:i:"
+    valid, ok := program_decode(header+"0:0:0:0:0:0:42:0:0:::")
+    defer program_delete(&valid)
+    testing.expect(t, ok)
+    for invalid in ([]string{
+        "0:0:0:0:0:0:18446744073709551617:0:0:::",
+        "0:0:0:0:0:0:42:9223372036854775808:0:::",
+        "0:9223372036854775807:1:0:0:0:42:0:0:::",
+        "0:0:0:9223372036854775807:1:0:42:0:0:::",
+        "0:2147483647:1:0:0:0:42:0:0:::",
+        "0:0:0:2147483647:1:0:42:0:0:::",
+    }) {
+        encoded := strings.concatenate({header, invalid})
+        defer delete(encoded)
+        decoded, accepted := program_decode(encoded)
+        defer program_delete(&decoded)
+        testing.expect(t, !accepted)
+    }
+    wide, accepted := program_decode(header+"0:0:0:0:0:0:2147483648:0:0:::")
+    defer program_delete(&wide)
+    testing.expect_value(t, accepted, size_of(int) >= 8)
+}
