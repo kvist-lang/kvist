@@ -31,12 +31,12 @@ EXAMPLES = {
 }
 EXPERIMENTAL_FLAGS = tuple(
     f"-define:KVIST_EXPERIMENTAL_{name}=true"
-    for name in ("DERIVATION", "BUILD_CALL", "EXTENSIONS", "HYGIENE", "EXHAUSTIVE_CASE")
+    for name in ("DERIVATION", "BUILD_CALL", "EXTENSIONS", "HYGIENE")
 )
 EXPERIMENTAL_SUITES = (
     "static-extensions/stdlib", "derivation/records/tests",
     "buildtime/dependencies/tests", "buildtime/strings", "macro-hygiene",
-    "macro-hygiene/derivation", "static-extensions/constraints", "exhaustive-case",
+    "macro-hygiene/derivation", "static-extensions/constraints",
 )
 # Check the output format, object type and CPU, even when the host can
 # silently emit a usable object with the wrong target.
@@ -238,6 +238,9 @@ def verify(source, lane, compiler, options):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"examples/coverage/packages/{suite}-tests.kvist",
             "--track-memory", "--ownership-audit")
+    print("  tracked suite exhaustive-case", flush=True)
+    run("./kvist", "test", "experiments/exhaustive-case/main.kvist",
+        "--track-memory", "--ownership-audit")
     if options.experimental:
         for suite in EXPERIMENTAL_SUITES:
             print(f"  tracked experiment {suite}", flush=True)
@@ -262,7 +265,7 @@ def main():
     parser.add_argument("--release", action="store_true", help="build the CLI with -o:speed")
     parser.add_argument("--nrepl", action="store_true", help="also exercise the nREPL adapter")
     parser.add_argument("--experimental", action="store_true",
-                        help="enable derivation, build-call, extensions, hygiene and exhaustive enum cases")
+                        help="enable derivation, build-call, extensions and hygiene")
     parser.add_argument("--target", choices=OBJECT_HEADERS, action="append",
                         help="also check CLI and generated objects for this target (repeatable)")
     parser.add_argument("--cross-only", action="store_true",

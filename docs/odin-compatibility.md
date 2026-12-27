@@ -62,22 +62,23 @@ each ELF, Mach-O or COFF header to catch a wrong output architecture.
 This exercises code generation without a target linker or SDK. Linking,
 execution and platform-specific library discovery need separate checks.
 
-Repeat the command with `--experimental` to enable derivation, build-call,
-static extensions, macro hygiene and exhaustive enum cases together. The target checks now also
-build the record and enum example and the generated integer functions. For native tests use the
-same option with the normal matrix command.
+The native matrix always runs the [exhaustive enum case suite](../experiments/exhaustive-case/main.kvist)
+with memory tracking and ownership checks. Repeat the command with
+`--experimental` to enable derivation, build-call, static extensions and
+macro hygiene together. The target checks then also build the record
+and enum example and the generated integer functions. For native tests
+use the same option with the normal matrix command.
 
 ```sh
 python3 scripts/test_odin_matrix.py --experimental --release --nrepl \
   /path/to/odin
 ```
 
-The five defines apply to the CLI, its tests and the compiler tests.
-The native run checks both derived programs and adds eight tracked
+The four defines apply to the CLI, its tests and the compiler tests.
+The native run checks both derived programs and adds seven tracked
 Kvist suites for collection extensions, protocol overloads, record
-conversion, build-time dependencies, string operations, macro hygiene,
-interpolated bindings and exhaustive cases. The default configuration keeps all
-experiments off.
+conversion, build-time dependencies, string operations, macro hygiene
+and interpolated bindings.
 
 ## Results on 27 December 2026
 
