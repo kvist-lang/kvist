@@ -1,5 +1,6 @@
 (package tests)
 (import t "kvist:test")
+(import strconv "core:strconv")
 
 (defn gcd [a: int b: int] -> int
   (if (= b 0)
@@ -118,3 +119,82 @@
   (t.is (= (second-loop 2) 10))
   (t.is (= (choose 2) 8))
   (t.is (= (no-state 4) 0)))
+
+(defn named-gcd [a: int b: int] -> int
+  (if (= b 0)
+    a
+    (named-gcd b (% a b))))
+
+(defn sum-odds [n: int] -> int
+  (if (= n 0)
+    0
+    (if (= (% n 2) 0)
+      (sum-odds (- n 1))
+      (+ n (sum-odds (- n 1))))))
+
+(t.deftest direct-and-non-tail-self-calls
+  (t.is (= (named-gcd 1071 462) (gcd 1071 462)))
+  (t.is (= (sum-odds 6) 9)))
+
+(defn walk [n: int] -> int
+  (case n
+    0 -1
+    1 (let [walk (fn [x: int] -> int (+ x 42))]
+        (walk 0))
+    (let [n (- n 1)]
+      (walk n))))
+
+(t.deftest local-callee-and-parameter-shadowing
+  (t.is (= (walk 5) 42)))
+
+(defenum Phase [Start End])
+
+(defn next-phase [n: int phase: Phase] -> Phase
+  (if (= n 0) phase (next-phase (- n 1) .End)))
+
+(defn next-explicit [n: int phase: Phase] -> Phase
+  (if (= n 0) phase (recur (- n 1) .End)))
+
+(defn sum-tail [xs: []int total: int] -> int
+  (if (> (count xs) 0)
+    (return (sum-tail xs[1:] (+ total xs[0]))))
+  total)
+
+(t.deftest contextual-arguments-and-early-returns
+  (t.is (= (next-phase 3 .Start) .End))
+  (t.is (= (next-explicit 3 .Start) .End))
+  (t.is (= (sum-tail [2 3 5] 7) 17)))
+
+(defn restart [n: int] -> [progress: int ok: bool]
+  (if (= n 0)
+    (return)
+    (do
+      (set! progress n)
+      (set! ok true)
+      (return (restart (- n 1))))))
+
+(t.deftest named-results-start-fresh-on-each-call
+  (let [[progress ok] (restart 3)]
+    (t.is (= progress 0))
+    (t.is (not ok))))
+
+;; The destructured n is local even when the foreign call's result types
+;; are unknown during flow lowering. A second visit detects a missed store.
+(defn parse-next [n: int visits: int] -> int
+  (if (= n 0)
+    visits
+    (if (> visits 0)
+      -1
+      (let [[n ok] (strconv.parse_int "0")]
+        (if ok (parse-next n (+ visits 1)) -2)))))
+
+(t.deftest foreign-results-can-shadow-parameters
+  (t.is (= (parse-next 2 0) 1)))
+
+(defn carry-pair [n: int pair: [2]int] -> int
+  (return (if (= n 0)
+            pair[0]
+            (carry-pair (- n 1) [n n]))))
+
+(t.deftest fixed-array-literals-keep-the-parameter-type
+  (t.is (= (carry-pair 3 [8 9]) 1)))

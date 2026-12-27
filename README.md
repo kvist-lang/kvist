@@ -179,7 +179,9 @@ See the [Odin interoperability guide](docs/odin.md) and
 - Typed `Data` validation and decoding into native structs, enums, and arrays,
   with precise error paths.
 - [`loop` and `recur`](docs/language.md#loop-and-recur) carry values between
-  iterations and compile to native loops with constant stack use.
+  iterations and compile to native loops with constant stack use. Kvist also
+  turns direct tail calls such as `(gcd b (% a b))` into loops when it can
+  safely reuse the current frame.
 - [`try`](docs/language.md#propagating-failure-with-try) propagates an Odin
   error or a failed boolean status while preserving progress in named results.
 - Explicit conditions and compiled restarts for programmatic or interactive

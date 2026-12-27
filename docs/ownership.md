@@ -307,6 +307,13 @@ lifetime. Keep externally owned resources and custom cleanup in an outer
 slot. Kvist rejects changes of ownership it cannot establish for native
 array bindings.
 
+For a [direct tail call](language.md#loop-and-recur), a view into a slice
+parameter can travel to the next iteration. A slice of a local buffer
+needs the caller's storage to stay alive, so Kvist keeps the call.
+Pending `defer` actions likewise need the original return edge. The
+[ordering tests](../experiments/recur/ordering/main.kvist) record the
+order in which deferred actions run as recursive calls return.
+
 ### Cleanup on a `try` exit
 
 A failed call may return a partially filled buffer. With

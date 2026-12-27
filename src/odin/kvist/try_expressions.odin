@@ -133,6 +133,7 @@ flow_value :: proc(s: ^Flow_Lowering, form: CST_Form, steps: ^[dynamic]Flow_Step
 
 flow_statement :: proc(s: ^Flow_Lowering, form: CST_Form) -> CST_Form {
     if !flow_present(s, form) || s.error.message != "" { return form }
+    if form.tail_self { return recur_jump(s, s.function_target, form) }
     steps: [dynamic]Flow_Step
     head := flow_head(form, s.masked)
     span := form.span
