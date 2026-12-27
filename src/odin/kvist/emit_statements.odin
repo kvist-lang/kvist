@@ -11,6 +11,11 @@ emit_body_forms :: proc(
     returns: Return_Spec,
     discard_result := false,
 ) -> (Compile_Error, bool) {
+    // Odin permits block-local type declarations after their first use.
+    // Keep the whole block visible while checking enum coverage.
+    scope := Enum_Case_Scope{outer = e.enum_case_scope, body = body, emitter = e}
+    e.enum_case_scope = &scope
+    defer e.enum_case_scope = scope.outer
     for form, idx in body {
         last := idx == len(body)-1
         start_line := e.line
@@ -700,7 +705,7 @@ emit_stmt :: proc(
         return emit_local_decl_stmt(e, form)
     }
 
-    when EXPERIMENTAL_EXHAUSTIVE_CASE {
+    when EXHAUSTIVE_CASE {
         if head.text == "kvist-intrinsic-enum-tail" {
             return emit_exhaustive_enum_tail(e, form)
         }

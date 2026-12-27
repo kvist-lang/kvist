@@ -43,8 +43,7 @@ def verify(work, compiler):
     env.pop("KVIST_NO_COMPILE_CACHE", None)
     if compiler is None:
         compiler = work / ("kvist.exe" if os.name == "nt" else "kvist")
-        subprocess.run(["odin", "build", ROOT / "src/cli/kvist", "-out:" + str(compiler),
-                        "-define:KVIST_EXPERIMENTAL_EXHAUSTIVE_CASE=true"],
+        subprocess.run(["odin", "build", ROOT / "src/cli/kvist", "-out:" + str(compiler)],
                        env=env, cwd=ROOT, check=True, timeout=180)
 
     def run(*args, stdin=None, failure=None):
@@ -70,7 +69,7 @@ def verify(work, compiler):
         p = run("test", src, "--explain-cache", "--track-memory", "--ownership-audit", failure=failure)
         if cache:
             log = p.stdout + p.stderr
-            if any(s not in log for s in ("cache: " + cache, "Finished 4 tests", "Memory tracking is enabled")):
+            if any(s not in log for s in ("cache: " + cache, "Finished 7 tests", "Memory tracking is enabled")):
                 raise RuntimeError(log)
             if "warning[KVO" in log:
                 raise RuntimeError(log)
@@ -83,7 +82,7 @@ def verify(work, compiler):
     test(failure="non-exhaustive case for model.Status, missing .Cancelled, .Held")
     replace("Done")
     test("hit")
-    print("Four tracked tests passed. Renamed and additional variants invalidated a warm build.")
+    print("Seven tracked tests passed. Renamed and additional variants invalidated a warm build.")
     check_repl(work, run)
     print("A rejected enum redefinition kept the old result. Editing both definitions succeeded.")
 

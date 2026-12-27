@@ -6,7 +6,7 @@ import "core:testing"
 import kvist "../src/odin/kvist"
 
 @(test)
-exhaustive_case_is_opt_in_and_evaluates_subject_once :: proc(t: ^testing.T) {
+exhaustive_case_respects_compiler_switch_and_evaluates_subject_once :: proc(t: ^testing.T) {
     source := `(package main)
 (defenum State [Idle In-Progress])
 (defn observe [state: State] -> State state)
@@ -15,9 +15,10 @@ exhaustive_case_is_opt_in_and_evaluates_subject_once :: proc(t: ^testing.T) {
     output, err, ok := kvist.compile_source(source)
     defer delete(output)
     defer kvist.compile_error_delete(&err)
-    when kvist.EXPERIMENTAL_EXHAUSTIVE_CASE {
+    when kvist.EXHAUSTIVE_CASE {
         if !testing.expect(t, ok, err.message) { return }
         testing.expect_value(t, strings.count(output, "observe(s)"), 1)
+        testing.expect(t, strings.contains(output, "#assert(len(type_of("))
         testing.expect(t, strings.contains(output, "!= .In_Progress"))
         testing.expect(t, strings.contains(output, "invalid enum value in exhaustive case"))
         testing.expect(t, !strings.contains(output, "return nil"))
@@ -29,14 +30,14 @@ exhaustive_case_is_opt_in_and_evaluates_subject_once :: proc(t: ^testing.T) {
 
 @(test)
 exhaustive_case_diagnostics_preserve_variant_spelling_and_origin :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXHAUSTIVE_CASE { return }
+    when !kvist.EXHAUSTIVE_CASE { return }
     for example in ([][4]string{
         {"State", ".Done 3", "non-exhaustive case for State, missing .Idle, .In-Progress", "(case "},
         {"State", ".Idle 1 .Done 3", "non-exhaustive case for State, missing .In-Progress", "(case "},
         {"State", ".Idle 1 .Idle 2 .Done 3", "duplicate case variant .Idle for State", ".Idle 2"},
         {"State", ".Other 1 .Done 3", "unknown case variant .Other for State", ".Other"},
         {"State", ".Idle 1 .In_Progress 2 .Done 3", "unknown case variant .In_Progress for State", ".In_Progress"},
-        {"State", ".Idle 1 :else 3", "case without a default expects .Variant labels", ":else"},
+        {"State", ".Idle 1 :else 3", "while expanding macro case: case without a default expects .Variant labels", ":else"},
         {"int", ".Idle 1 .Done 3", "case without a default requires a known Kvist enum", "(case "},
     }) {
         source := fmt.tprintf(`(package main)
@@ -54,7 +55,7 @@ exhaustive_case_diagnostics_preserve_variant_spelling_and_origin :: proc(t: ^tes
 
 @(test)
 exhaustive_case_handles_one_variant_and_nested_macro_cases :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXHAUSTIVE_CASE { return }
+    when !kvist.EXHAUSTIVE_CASE { return }
     source := `(package main)
 (defenum Single [Only])
 (defenum Code {:OK 200 :Not-Found 404})
@@ -80,6 +81,7 @@ exhaustive_case_preserves_ordinary_defaults_and_macro_shadowing :: proc(t: ^test
     defer kvist.compile_error_delete(&err)
     if !testing.expect(t, ok, err.message) { return }
     testing.expect(t, !strings.contains(output, "invalid enum value"))
+    testing.expect(t, !strings.contains(output, "case coverage changed"))
     testing.expect(t, strings.contains(output, `keyword(":else")`))
     shadowed, failure, valid := kvist.compile_source(`(package main)
 (defmacro case [value & clauses] 42)
@@ -91,7 +93,7 @@ exhaustive_case_preserves_ordinary_defaults_and_macro_shadowing :: proc(t: ^test
 
 @(test)
 exhaustive_case_requires_distinct_known_discriminants :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXHAUSTIVE_CASE { return }
+    when !kvist.EXHAUSTIVE_CASE { return }
     for example in ([][2]string{
         {"0x1", ".Ready and .Working share value 1"},
         {"(+ 1 1)", ".Working has no known integer literal value"},
@@ -110,4 +112,119 @@ exhaustive_case_requires_distinct_known_discriminants :: proc(t: ^testing.T) {
             }
         }
     }
+}
+
+@(test)
+exhaustive_case_checks_all_literal_labels_before_expansion :: proc(t: ^testing.T) {
+    when !kvist.EXHAUSTIVE_CASE { return }
+    for clauses in ([]string{".Idle 1 (middle) 2 .Done 3", ".Idle 1 .Done 3 (middle) 2"}) {
+        source := fmt.tprintf(`(package main)
+(defenum Stage [Idle Half Done])
+(defmacro middle [] (quote .Half))
+(defn value [s: Stage] -> int (case s %s))`, clauses)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok)
+        testing.expect(t, strings.contains(err.message, "case without a default expects .Variant labels"), err.message)
+        testing.expect_value(t, err.span.start, strings.index(source, "(middle)"))
+    }
+}
+
+@(test)
+exhaustive_case_resolves_alias_chains_globals_and_conversions :: proc(t: ^testing.T) {
+    when !kvist.EXHAUSTIVE_CASE { return }
+    source := `(package main)
+(defenum Phase [Clear Busy])
+(def Alias Phase)
+(def Mode (distinct Alias))
+(defvar current: Mode .Clear)
+(defn score [] -> int (case current .Clear 0 .Busy 1))
+(defn rank [id: int] -> int (case (Mode id) .Busy 1 .Clear 0))
+(defn retry [m: Alias] -> bool (case m .Busy true .Clear false))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect_value(t, strings.count(output, "invalid enum value in exhaustive case"), 3)
+    testing.expect_value(t, strings.count(output, "Mode(id)"), 1)
+    invalid, diagnostic, accepted := kvist.compile_source(`(package main)
+(defenum Phase [Clear Busy])
+(def Alias Phase)
+(defn score [s: Alias] -> int (case s .Clear 0))`)
+    defer delete(invalid)
+    defer kvist.compile_error_delete(&diagnostic)
+    testing.expect(t, !accepted)
+    testing.expect_value(t, diagnostic.message, "non-exhaustive case for Alias, missing .Busy")
+}
+
+@(test)
+exhaustive_case_respects_local_shadowing :: proc(t: ^testing.T) {
+    when !kvist.EXHAUSTIVE_CASE { return }
+    source := `(package main)
+(defenum State [A B])
+(defenum Other [C D])
+(defvar current: State .A)
+(defn local [current: Other] -> int (case current .C 3 .D 4))
+(defn callback [State: (fn [n: int] -> Other)] -> int
+  (case (State 1) .C 3 .D 4))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect_value(t, strings.count(output, "!= .D"), 2)
+    for ty in ([]string{"int", "^State"}) {
+        failure := fmt.tprintf(`(package main)
+(defenum State [A B])
+(defvar current: State .A)
+(defn wrong [current: %s] -> int (case current .A 1 .B 2))`, ty)
+        unexpected, diagnostic, accepted := kvist.compile_source(failure)
+        defer delete(unexpected)
+        defer kvist.compile_error_delete(&diagnostic)
+        testing.expect(t, !accepted)
+        testing.expect_value(t, diagnostic.message, "case without a default requires a known Kvist enum")
+    }
+}
+
+@(test)
+exhaustive_case_never_proves_a_local_type_from_the_package :: proc(t: ^testing.T) {
+    when !kvist.EXHAUSTIVE_CASE { return }
+    // Odin can resolve the local declaration anywhere in its block.
+    for body in ([]string{
+        "(defenum State [A B C]) (let [s: State .C] (case s .A 1 .B 2))",
+        "(def State Other) (let [s: State .C] (case s .A 1 .B 2))",
+        "(let [s: State .C] (case s .A 1 .B 2)) (defenum State [A B C]) 0",
+        "(defenum State [A B C]) (let [f (fn [s: State] -> int (case s .A 1 .B 2))] (f .C))",
+    }) {
+        source := fmt.tprintf(`(package main)
+(defenum State [A B])
+(defenum Other [A B C])
+(defn value [] -> int %s)`, body)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok, body)
+        testing.expect_value(t, err.message, "case needs a default because a local declaration shadows State")
+        testing.expect_value(t, err.span.start, strings.index(source, "(case "))
+    }
+    generic := `(package main)
+(defenum State [A B])
+(defenum Other [A B C])
+(defn choose [x: $State, y: State] -> int (case y .A 1 .B 2))
+(defn main [] (println (choose (zero Other) (Other 2))))`
+    output, err, ok := kvist.compile_source(generic)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, !ok)
+    testing.expect_value(t, err.message, "case needs a default because a local declaration shadows State")
+    safe, failure, valid := kvist.compile_source(`(package main)
+(defenum State [A B])
+(defn choose [x: State] -> int
+  (block
+    (defenum State [A B C])
+    (let [s: State .C] (println (case s .A 1 .B 2 3))))
+  (case x .A 1 .B 2))`)
+    defer delete(safe)
+    defer kvist.compile_error_delete(&failure)
+    testing.expect(t, valid, failure.message)
 }
