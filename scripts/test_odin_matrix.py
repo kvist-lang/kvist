@@ -20,6 +20,9 @@ FOCUSED = (
     "compile_soa_column_helpers", "compile_arr_sort_by_supports_captured_callbacks",
     "emitter_import_cache_owns_odin_root", "cli_reload_command_discovers_sibling_reload_adapter",
     "reject_imported_odin_callback_mismatches", "odin_proc_group_requires_shared_parameter_types",
+    "macroexpand_path_resolves_siblings_imports_and_retained_forms",
+    "mapcat_uses_the_emitted_callback_scope_for_cleanup",
+    "exhaustive_case_never_proves_a_local_type_from_the_package",
 )
 EXAMPLES = {
     "language/hello": "hello from kvist",
@@ -226,9 +229,12 @@ def verify(source, lane, compiler, options):
     check_native_generations(run, lane)
     check_cache(run, source.parent)
     tests = ["odin", "test", "tests", *defines, "-define:ODIN_TEST_THREADS=1"]
+    focused = list(FOCUSED)
+    if options.experimental:
+        focused.append("build_string_conversion_charges_utf8_size_across_nested_calls")
     if not options.full:
-        tests.append("-define:ODIN_TEST_NAMES=" + ",".join("tests." + n for n in FOCUSED))
-    print("  compiler tests", "full" if options.full else len(FOCUSED), flush=True)
+        tests.append("-define:ODIN_TEST_NAMES=" + ",".join("tests." + n for n in focused))
+    print("  compiler tests", "full" if options.full else len(focused), flush=True)
     run(*tests)
     print("  CLI tests", flush=True)
     # Odin's default test binary for this package would overwrite ./kvist.
@@ -238,9 +244,10 @@ def verify(source, lane, compiler, options):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"examples/coverage/packages/{suite}-tests.kvist",
             "--track-memory", "--ownership-audit")
-    print("  tracked suite exhaustive-case", flush=True)
-    run("./kvist", "test", "experiments/exhaustive-case/main.kvist",
-        "--track-memory", "--ownership-audit")
+    for suite in ("exhaustive-case", "native-match"):
+        print(f"  tracked suite {suite}", flush=True)
+        run("./kvist", "test", f"experiments/{suite}/main.kvist",
+            "--track-memory", "--ownership-audit")
     if options.experimental:
         for suite in EXPERIMENTAL_SUITES:
             print(f"  tracked experiment {suite}", flush=True)
@@ -249,6 +256,10 @@ def verify(source, lane, compiler, options):
     if options.nrepl:
         print("  nREPL adapter", flush=True)
         print(run(sys.executable, "scripts/test_nrepl.py"), flush=True)
+    for codec in ("plan", "program"):
+        print(f"  REPL {codec} tests", flush=True)
+        run("odin", "test", f"src/odin/kvist_repl_{codec}", "-define:ODIN_TEST_THREADS=1",
+            "-warnings-as-errors")
     repl = ["odin", "test", "src/odin/kvist_repl", "-define:ODIN_TEST_THREADS=1",
             "-warnings-as-errors"]
     print("  REPL tests", flush=True)
