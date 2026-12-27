@@ -100,10 +100,25 @@ build_string_conversion_charges_utf8_size_across_nested_calls :: proc(t: ^testin
     when !kvist.EXPERIMENTAL_BUILD_CALL { return }
     storage: kvist.Build_String_Storage
     defer kvist.build_string_storage_delete(&storage)
+    // Odin's Unicode tables differ by version. August and September
+    // widen ß, December widens ɑ. Dotless ı narrows on all three.
+    for input in ([]string{"ß", "ɑ", "ı"}) {
+        reference, err := strings.to_upper(input)
+        if !testing.expect(t, err == nil) { return }
+        defer delete(reference)
+        charge := max(len(input), len(reference))
+        trial := kvist.Build_String_Storage{bytes = kvist.BUILD_MAX_CASE_BYTES - charge + 1}
+        defer kvist.build_string_storage_delete(&trial)
+        before := trial.bytes
+        _, failure := kvist.build_convert_case(&trial, .Upper, input)
+        testing.expect(t, strings.contains(failure, "1 MiB") && len(trial.buffers) == 0)
+        testing.expect_value(t, trial.bytes, before)
+        trial.bytes -= 1
+        exact, issue := kvist.build_convert_case(&trial, .Upper, input)
+        testing.expect(t, issue == "" && exact.text == reference)
+        testing.expect_value(t, trial.bytes, kvist.BUILD_MAX_CASE_BYTES)
+    }
     storage.bytes = kvist.BUILD_MAX_CASE_BYTES - 2
-    // U+00DF occupies two bytes, its Odin uppercase form U+1E9E occupies three.
-    _, failure := kvist.build_convert_case(&storage, .Upper, "ß")
-    testing.expect(t, strings.contains(failure, "1 MiB") && len(storage.buffers) == 0)
     value, error := kvist.build_convert_case(&storage, .Upper, "ab")
     testing.expect(t, error == "" && value.text == "AB" && storage.bytes == kvist.BUILD_MAX_CASE_BYTES)
     _, again := kvist.build_convert_case(&storage, .Lower, "A")
