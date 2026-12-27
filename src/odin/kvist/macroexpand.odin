@@ -197,6 +197,9 @@ macroexpand_cst_form_with_macros :: proc(form: CST_Form, macros: []User_Macro, h
             if form.items[0].text == "quote" || derivation_request(form) {
                 return clone_cst_form(form), Compile_Error{}, true
             }
+            if EXPERIMENTAL_TYPED_MACROS && form.items[0].text == "comptime" {
+                return expand_comptime(form)
+            }
             switch form.items[0].text {
             case "def", "def-", "defvar", "defvar-":
                 return macroexpand_def_binding_form_preserving_types(form, macros)
@@ -438,6 +441,13 @@ write_macro_form_expanded :: proc(builder: ^strings.Builder, form: CST_Form, mac
             write_macro_form(builder, form)
             return Compile_Error{}, true
         }
+        if EXPERIMENTAL_TYPED_MACROS && form.items[0].text == "comptime" {
+            value, issue, ok := expand_comptime(form)
+            if !ok { return issue, false }
+            defer delete_cst_form(&value)
+            write_macro_form(builder, value)
+            return {}, true
+        }
         if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
             expanded, err_user, ok_user_expand := expand_user_macro_call(user_macro, form, macros)
             if !ok_user_expand {
@@ -542,7 +552,7 @@ write_macro_form_expanded :: proc(builder: ^strings.Builder, form: CST_Form, mac
         }
         strings.write_byte(builder, '}')
     case .Symbol, .Keyword, .String, .Regex, .Number, .Bool, .Nil:
-        strings.write_string(builder, form.text)
+        write_macro_form(builder, form, source_names = EXPERIMENTAL_TYPED_MACROS)
     }
     return Compile_Error{}, true
 }
@@ -793,6 +803,9 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
             append(&macros, macro_decl)
         }
     }
+    stage: Compile_Time_Scope
+    begin_compile_time_scope(&stage, forms)
+    defer end_compile_time_scope(&stage)
     lookup := Macro_Lookup_Index{macros = macros[:], positions = make(map[string]int)}
     when EXPERIMENTAL_EXTENSIONS { lookup.declarations = forms }
     for macro_decl, position in macros {
@@ -807,6 +820,14 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
     reserve(&expanded, len(forms))
     expanded_forms: [dynamic]CST_Form
     defer delete(expanded_forms)
+    // A REPL context caches the entry package's requests. Expand them
+    // against the current session on each submission. Imported packages
+    // remain ordinary, fully expanded snapshots shared with batch builds.
+    deferred: map[string]int
+    if EXPERIMENTAL_TYPED_MACROS && retain_derivations {
+        deferred = typed_macro_destinations(forms)
+    }
+    defer delete(deferred)
     prefix_start, macro_count := 0, len(macros)
     for top_idx in 0..=len(forms) {
         recording: ^Import_Scope
@@ -851,6 +872,12 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
         if top_idx == len(forms) { break }
         top := forms[top_idx]
         if is_defmacro_form(top.form) {
+            continue
+        }
+        if len(deferred) > 0 && (prefix == nil || top_idx >= prefix.start + len(prefix.loaded.decls)) &&
+           decl_head_name(top.form) in deferred {
+            top.deferred_generator = true
+            append(&expanded, top)
             continue
         }
         clear(&expanded_forms)
@@ -998,7 +1025,13 @@ macroexpand_eval_in_context :: proc(
         return result, clone_compile_error(err_eval, result_allocator), false
     }
     macros: [dynamic]User_Macro
+    declarations := forms[:]
     needs_declarations := from_path || derivation_request(eval_form)
+    when EXPERIMENTAL_TYPED_MACROS {
+        for top in forms {
+            if decl_head_name(top.form) == "import" { needs_declarations = true; break }
+        }
+    }
     when EXPERIMENTAL_DERIVATION {
         for top in forms {
             if derivation_request(top.form) { needs_declarations = true; break }
@@ -1021,7 +1054,8 @@ macroexpand_eval_in_context :: proc(
             })
             return result, {}, true
         }
-        if from_path && len(loaded.eval_aliases) > 0 {
+        declarations = expanded[:]
+        if (from_path || EXPERIMENTAL_TYPED_MACROS) && len(loaded.eval_aliases) > 0 {
             rewritten, issue, success := rewrite_form_symbols(eval_form, nil, loaded.eval_aliases, "")
             if !success { return result, clone_compile_error(issue, result_allocator), false }
             eval_form = rewritten
@@ -1032,6 +1066,9 @@ macroexpand_eval_in_context :: proc(
         if !valid { return result, clone_compile_error(failure, result_allocator), false }
         macros = local
     }
+    stage: Compile_Time_Scope
+    begin_compile_time_scope(&stage, declarations)
+    defer end_compile_time_scope(&stage)
     previous_anchor := macro_eval_set_anchor(anchor_path)
     temp_result, err_macro, ok_macro := macroexpand_form_with_macros(eval_form, macros[:])
     macro_eval_restore_anchor(previous_anchor)

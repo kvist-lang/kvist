@@ -319,6 +319,7 @@ repl_filter_runtime_value_names :: proc(
 Repl_Batch :: struct {
     eval_form:   CST_Form,
     definitions: [dynamic]CST_Form,
+    destinations: map[string]int,
     has_runtime: bool,
 }
 
@@ -355,7 +356,22 @@ repl_synthetic_batch_do :: proc(form: CST_Form) -> bool {
     return true
 }
 
-read_repl_batch :: proc(source: string) -> (batch: Repl_Batch, err: Compile_Error, ok: bool) {
+// A generator is a declaration only when its final template directly
+// substitutes a Symbol parameter as the name of a public function. Persist
+// the original call, so a new generation can expand against current types.
+repl_generator_target :: proc(form: CST_Form, destinations: map[string]int) -> (string, int) {
+    when EXPERIMENTAL_TYPED_MACROS {
+        index := destinations[eval_form_head(form)]
+        if index > 0 && index < len(form.items) && form.items[index].kind == .Symbol {
+            return form.items[index].text, index
+        }
+    }
+    return "", 0
+}
+
+read_repl_batch :: proc(
+    source: string, inherited: map[string]int = nil, retained: []CST_Top_Form = nil,
+) -> (batch: Repl_Batch, err: Compile_Error, ok: bool) {
     forms, err_forms, ok_forms := read_top_forms_with_origin(source, .Eval)
     if !ok_forms {
         return batch, err_forms, false
@@ -375,6 +391,29 @@ read_repl_batch :: proc(source: string) -> (batch: Repl_Batch, err: Compile_Erro
         return batch, err_slash, false
     }
 
+    batch.destinations = typed_macro_destinations(forms[:], inherited)
+    // The controller indexes a retained call by its generated name. Replaying
+    // it under a new template may change the body, but cannot silently move
+    // that binding to a different symbol or turn it into an expression.
+    when EXPERIMENTAL_TYPED_MACROS {
+        for top in forms {
+            if !is_defmacro_form(top.form) || len(top.form.items) < 2 { continue }
+            head := top.form.items[1]
+            if inherited[head.text] == batch.destinations[head.text] { continue }
+            for prior in retained {
+                if eval_form_head(prior.form) != head.text { continue }
+                name, target := repl_generator_target(prior.form, inherited)
+                if target == 0 { continue }
+                replacement, _ := repl_generator_target(prior.form, batch.destinations)
+                if name != replacement {
+                    return batch, {
+                        message = fmt.tprintf("redefining %s would change the destination of retained function %s", head.text, name),
+                        span = head.span,
+                    }, false
+                }
+            }
+        }
+    }
     runtime_forms: [dynamic]CST_Form
     batch_span := Span{
         start = forms[0].form.span.start,
@@ -412,7 +451,10 @@ read_repl_batch :: proc(source: string) -> (batch: Repl_Batch, err: Compile_Erro
         // position and should retain the ordinary Kvist escape semantics.
         // Keeping this decision at the REPL boundary lets clients submit the
         // explicit escape without accepting bare Odin source at the prompt.
-        if eval_head_is_decl(head) && head != "odin" {
+        _, target := repl_generator_target(top_form.form, batch.destinations)
+        if target > 0 {
+            append(&batch.definitions, top_form.form)
+        } else if eval_head_is_decl(head) && head != "odin" {
             if head != "defn" && head != "def" && head != "defvar" &&
                head != "defstruct" && head != "defenum" && head != "defunion" &&
                head != "deftransform" && head != "defiter" &&
@@ -554,7 +596,7 @@ repl_normalize_source_path :: proc(
     return normalized, Compile_Error{}, true
 }
 
-repl_persistent_definitions_source :: proc(source: string) -> string {
+repl_persistent_definitions_source :: proc(source: string, inherited: map[string]int = nil) -> string {
     forms, _, ok := read_top_forms_with_origin(source, .Eval)
     defer delete_borrowed_cst_top_form_slice(&forms)
     if !ok {
@@ -562,8 +604,10 @@ repl_persistent_definitions_source :: proc(source: string) -> string {
     }
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
+    destinations := typed_macro_destinations(forms[:], inherited)
+    defer delete(destinations)
     for top in forms {
-        name, is_defn := repl_form_decl_name(top.form)
+        name, is_defn := repl_form_decl_name(top.form, destinations)
         delete(name)
         if is_defn {
             if top.form.span.start < 0 ||
@@ -606,7 +650,7 @@ repl_persistent_imports_source :: proc(source: string) -> string {
     return strings.clone(strings.to_string(builder))
 }
 
-repl_without_definition_source :: proc(source, logical_name: string) -> string {
+repl_without_definition_source :: proc(source, logical_name: string, inherited: map[string]int = nil) -> string {
     forms, _, ok := read_top_forms_with_origin(source, .Eval)
     defer delete_borrowed_cst_top_form_slice(&forms)
     if !ok {
@@ -614,9 +658,12 @@ repl_without_definition_source :: proc(source, logical_name: string) -> string {
     }
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
+    destinations := typed_macro_destinations(forms[:], inherited)
+    defer delete(destinations)
     for top in forms {
         form := top.form
-        name, _ := decl_symbol_name(form)
+        name, target := repl_generator_target(form, destinations)
+        if target == 0 { name, _ = decl_symbol_name(form) }
         if name == logical_name {
             continue
         }
@@ -633,6 +680,7 @@ repl_without_definition_source :: proc(source, logical_name: string) -> string {
 
 Repl_Definition_Info :: struct {
     name: string,
+    macro_destination: int,
     kind: string,
     source: string,
     start: int,
@@ -648,16 +696,18 @@ repl_definition_info_slice_delete :: proc(infos: []Repl_Definition_Info) {
     delete(infos)
 }
 
-repl_definition_infos :: proc(source: string) -> [dynamic]Repl_Definition_Info {
+repl_definition_infos :: proc(source: string, inherited: map[string]int = nil) -> [dynamic]Repl_Definition_Info {
     infos: [dynamic]Repl_Definition_Info
     forms, _, ok := read_top_forms_with_origin(source, .Eval)
     defer delete_borrowed_cst_top_form_slice(&forms)
     if !ok {
         return infos
     }
+    destinations := typed_macro_destinations(forms[:], inherited)
+    defer delete(destinations)
     for top in forms {
         form := top.form
-        mapped_name, supported := repl_form_decl_name(form)
+        mapped_name, supported := repl_form_decl_name(form, destinations)
         delete(mapped_name)
         if !supported {
             continue
@@ -665,8 +715,10 @@ repl_definition_infos :: proc(source: string) -> [dynamic]Repl_Definition_Info {
         if eval_form_head(form) == "import" {
             continue
         }
-        name, _ := decl_symbol_name(form)
+        name, target := repl_generator_target(form, destinations)
+        if target == 0 { name, _ = decl_symbol_name(form) }
         append(&infos, Repl_Definition_Info{
+            macro_destination = destinations[name] if is_defmacro_form(form) else 0,
             name = strings.clone(name),
             kind = strings.clone(form.items[0].text),
             source = strings.clone(source[form.span.start:form.span.end]),
@@ -705,16 +757,24 @@ repl_collect_definition_dependencies :: proc(
     }
 }
 
-repl_definition_dependencies :: proc(source: string, candidates: []string) -> [dynamic]string {
+repl_definition_dependencies :: proc(source: string, candidates: []string, inherited: map[string]int = nil) -> [dynamic]string {
     dependencies: [dynamic]string
     forms, _, ok := read_top_forms_with_origin(source, .Eval)
     defer delete_borrowed_cst_top_form_slice(&forms)
     if !ok {
         return dependencies
     }
+    destinations := typed_macro_destinations(forms[:], inherited)
+    defer delete(destinations)
     for top in forms {
         form := top.form
         if form.kind != .List || len(form.items) < 2 {
+            continue
+        }
+        if _, target := repl_generator_target(form, destinations); target > 0 {
+            for item, i in form.items {
+                if i != target { repl_collect_definition_dependencies(item, candidates, &dependencies) }
+            }
             continue
         }
         if derivation_request(form) && derivation_shape(form) {
@@ -839,11 +899,14 @@ repl_result_type_from_abi :: proc(abi: string) -> string {
 
 // The returned name is owned by context.allocator. Compilation normally calls
 // this inside its temporary arena; standalone REPL source helpers delete it.
-repl_form_decl_name :: proc(form: CST_Form) -> (name: string, ok: bool) {
+repl_form_decl_name :: proc(form: CST_Form, destinations: map[string]int = nil) -> (name: string, ok: bool) {
     if form.kind != .List ||
        len(form.items) < 2 ||
        form.items[0].kind != .Symbol {
         return "", false
+    }
+    if name, target := repl_generator_target(form, destinations); target > 0 {
+        return map_name(name), true
     }
     if derivation_request(form) && derivation_shape(form) {
         return map_name(form.items[3].text), true
@@ -885,7 +948,7 @@ repl_form_decl_name :: proc(form: CST_Form) -> (name: string, ok: bool) {
 
 REPL_SESSION_PATH :: "<session>"
 
-repl_session_forms :: proc(source: string) -> (forms: [dynamic]CST_Top_Form, err: Compile_Error, ok: bool) {
+repl_session_forms :: proc(source: string, destinations_out: ^map[string]int = nil) -> (forms: [dynamic]CST_Top_Form, err: Compile_Error, ok: bool) {
     if strings.trim_space(source) == "" {
         return forms, {}, true
     }
@@ -893,8 +956,11 @@ repl_session_forms :: proc(source: string) -> (forms: [dynamic]CST_Top_Form, err
     if !ok_parsed {
         return forms, err_parsed, false
     }
+    destinations := typed_macro_destinations(parsed[:])
+    if destinations_out != nil { destinations_out^ = destinations }
+    defer if destinations_out == nil { delete(destinations) }
     for top in parsed {
-        name, is_defn := repl_form_decl_name(top.form)
+        name, is_defn := repl_form_decl_name(top.form, destinations)
         delete(name)
         if !is_defn {
             return forms, Compile_Error{

@@ -60,9 +60,11 @@ CST_Form :: struct {
     local_call:  bool, // A callback binding shadows an explicitly referred name and any core macro.
     // A splice may turn an apparent package access into a local field.
     pending_template_member: bool,
-    // Only syntax borrowed from the active derive target can identify
-    // an offending member. Byte offsets alone can collide across files.
+    // Only inspected syntax can identify an offending member. Byte offsets
+    // alone can collide across files. The one-based declaration index is
+    // scoped to a typed macro expansion and occupies existing padding.
     member_origin: enum u8 { None, Field, Variant },
+    typed_declaration: u32,
     text:        string,
     source_text: string,
     items:       [dynamic]CST_Form,
@@ -71,6 +73,7 @@ CST_Form :: struct {
 
 CST_Top_Form :: struct {
     build_needs_wide_int: bool,
+    deferred_generator: bool,
     form:        CST_Form,
     doc_lines:   [dynamic]string,
     source:      string,

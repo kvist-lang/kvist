@@ -223,8 +223,100 @@ Use `error` for macro validation failures:
 
 Errors raised while expanding macros include the macro expansion context.
 
+## Typed macro parameters and comptime
+
+This experiment requires `-define:KVIST_EXPERIMENTAL_TYPED_MACROS=true`.
+The [runnable example](../experiments/typed-macros/README.md) uses this
+flag alone. The default compiler still uses the untyped macro language.
+
+Choose the argument's meaning at the parameter. A macro can mix typed
+and untyped parameters.
+
+| Parameter | Meaning |
+| --- | --- |
+| `x` | Existing untyped macro binding |
+| `x: Form` | Unevaluated caller syntax |
+| `x: Symbol` | A symbol, for example the name of a new procedure |
+| `T: Type` | A type resolved in the caller's scope |
+| `x: int`, `x: bool`, `x: string` | A scalar computed during compilation |
+
+The existing `x #form` convention and trailing `& body` remain available.
+Rest parameters are untyped.
+
+```clojure
+(defmacro double-value [x: int]
+  (* x 2))
+
+(defmacro twice [x: Form]
+  (let [value (gensym "value")]
+    `(let [~value ~x] (+ ~value ~value))))
+```
+
+`(double-value (+ 10 11))` produces the literal `42`. Passing an operation
+that needs runtime input fails at the argument. In `(twice (read-number))`
+the macro receives syntax. The generated `let` calls `read-number` once
+at runtime and uses the result twice.
+
+### Sharing an ordinary procedure
+
+```clojure
+(import str "kvist:str")
+
+(defn normalize [s: string] -> string
+  (str.lower (str.trim s)))
+
+(defmacro tag [s: string]
+  (normalize s))
+
+(def default-tag (comptime (normalize "  ÅPEN  ")))
+```
+
+Both `(tag "  ÅPEN  ")` and `default-tag` produce `"åpen"`. Normal calls
+such as `(normalize input)` still run at runtime. Inside a typed macro,
+macro operations and macros take precedence over ordinary procedures.
+A quasiquoted call becomes output syntax unless explicitly unquoted.
+The compiler checks scalar arguments and `comptime` with the same
+bounded evaluator. It checks every branch and executes the selected
+branch. It never invokes a macro to obtain a scalar from caller syntax.
+
+Helpers can use up to four immutable scalar parameters and one scalar
+result. The supported expression subset includes `let`, `if`, scalar
+`case` with a default, checked arithmetic, comparisons, boolean operations,
+selected string operations and calls to other eligible procedures.
+Runtime locals, recursion, effects, loops and arbitrary Odin calls are
+outside this subset. An evaluated integer or intermediate result must
+fit a signed 32-bit target. See the [limits](../experiments/typed-macros/README.md#limits).
+
+### Generating a function
+
+```clojure
+;; In the json package
+(defmacro defencoder [f: Symbol T: Type]
+  (let [entries (map entry (type.fields T))]
+    `(defn ~f [row: ~T] -> Data {~@entries})))
+
+;; In the caller
+(json.defencoder encode-user User)
+```
+
+The library's [entry macro](../experiments/typed-macros/json/json.kvist)
+uses a private procedure for the external key. `type.fields` returns
+one vector per field in source order, for example `[user-id int]`.
+Defaults are omitted. `type.variants` returns enum symbols in declaration
+order. A bound type can be inserted into generated signatures, passed
+to a macro helper or used to locate a field in an error message.
+Constructing a symbol with the same spelling does not grant access
+to a declaration.
+
+Package imports and editor navigation can discover a public `defn`
+whose name is a direct unquote of a `Symbol` parameter in the final
+template. The template may be inside `let` or `do`. A macro that only
+inspects a symbol declares nothing. Computed names and conditional
+templates are outside this discovery rule.
+
 ## Deriving a function
 
+The earlier prototype remains available for comparison.
 Build with `-define:KVIST_EXPERIMENTAL_DERIVATION=true` to try this
 syntax. A derivation is a top-level request for one named function.
 The name is visible to imports, editor navigation and REPL replacement

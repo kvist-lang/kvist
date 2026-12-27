@@ -206,15 +206,18 @@ reference counting.
 
 ### M4 — Let a library generate code from declarations
 
-**Next interface.** Follow the [typed macro decision](design-review-2026-12-25.md#typed-macro-parameters).
-Use a library call such as `(json.defencoder encode-user User)` as the
-acceptance test. Resolve `User` in the caller's package and the encoder's
-private helpers in the library. Compare the generated function, ownership
-checks and error spans with the existing `derive` fixture. Test discovery
-of `encode-user` from a second package, editor navigation and replacement
-after a REPL type edit. A macro that merely inspects a `Symbol` must
-introduce no declaration. Keep the prototype available for comparison
-until these checks pass.
+**27 December 2026.** The [typed macro experiment](../experiments/typed-macros/README.md)
+supports `(json.defencoder encode-user User)`, private library helpers
+and caller-side type resolution. A direct substitution in a public
+`defn` template supplies the name for downstream imports, editor
+navigation and session-local REPL replacement. The REPL regenerates
+entry-file functions after an edit to a type or helper. A symbol
+inspection alone creates no declaration.
+
+**Next.** Align prompt discovery for imported generators with package
+loading. Check generated type dependencies, conditional declarations and
+aliases before extending the discovery rule. Preserve the comparison
+with explicit derivation while these boundaries remain open.
 
 **27 December 2026.** The [derivation experiment](../experiments/derivation/README.md)
 passes the encoder, enum, cache and REPL checks below. The
@@ -439,24 +442,19 @@ Automatic fusion remains optional and requires equivalent effects and lifetime.
 
 ### M7 — Execute ordinary Kvist at build time
 
-**Next implementation steps for [typed macros](design-review-2026-12-25.md#typed-macro-parameters).**
+**27 December 2026.** The [typed macro decision](design-review-2026-12-25.md#typed-macro-parameters)
+now has a standalone [implementation](../experiments/typed-macros/README.md).
+It preserves untyped parameters and adds `Form`, `Symbol`, `Type`,
+`int`, `bool` and `string`. Direct helper calls and `comptime` use
+the same checked scalar evaluator. Tests cover lookup precedence,
+runtime input, call counts, skipped branches, effect rejection,
+lexical shadowing, package visibility and dependency edits. The field
+and application fixtures now run with the typed flag alone.
 
-1. Preserve untyped macros and rest parameters. Distinguish `Form`,
-   `Symbol` and scalar arguments in the same declaration. Compare
-   `double-value` and `twice` on a constant expression and a runtime call.
-   Check the error location and count actual executions.
-2. Let a macro call an eligible ordinary `defn` directly. Reuse the
-   existing evaluator's type, effect and resource checks. Test a helper
-   whose name collides with an existing macro operation. Keep quoted
-   calls as syntax and preserve existing untyped macro expansions.
-3. Use the same checks for `(comptime expr)` in ordinary code. Compare
-   the macro expansion, constant and runtime value of `normalize`. Verify
-   that the constant needs no runtime helper call and survives an edit
-   to an imported dependency with warm caches.
-4. Connect `Type` parameters to M4's declaration index. Migrate the field
-   and application fixtures to direct calls before retiring `build-call`
-   from the public examples. Check batch compilation, `macroexpand` and
-   the REPL at each step.
+**Next.** Compare raw scalar planning with ordinary expansion on more
+core operations, especially user overrides. Decide how a known target
+can admit wider integer results. Keep the earlier paths for differential
+testing until import discovery and REPL behavior agree.
 
 **27 December 2026.** The [integer trial](../experiments/buildtime/README.md)
 now compares the same ordinary function in a separate analyzer, a native

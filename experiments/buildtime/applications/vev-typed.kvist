@@ -1,0 +1,54 @@
+(package vev-tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import vev "../vev")
+(import json "../json")
+
+(json.defencoder stats-to-data vev.Query-Stats)
+(json.deflabel vev.Value-Kind kind-label)
+
+(t.deftest generated-stats-and-labels
+  (let [stats (vev.Query-Stats :rule-calls 4 :output-rows 7)
+        report (stats-to-data stats)]
+    (t.is (= 13 (count report)))
+    (t.is (data.equal? (get report :rule-calls) '4))
+    (t.is (data.equal? (get report :output-rows) '7))
+    (t.is (= "Instant" (kind-label .Instant)))))
+
+;; The caller chooses the operation. The record type belongs to Vev.
+(defmacro attribute-check [f: Symbol op: string]
+  (let [check (cond
+                (not (vev.tx-data-op-known? op))
+                (error "unknown Vev transaction operation")
+                (vev.tx-data-op-needs-attr? op)
+                `(and (= item.op ~op) (vev.attr-name-valid? item.a))
+                :else `(= item.op ~op))]
+    `(defn ~f [item: vev.Tx-Data] -> bool ~check)))
+
+(defmacro fixed-attribute [f: Symbol op: string attr: string]
+  (cond
+    (not (vev.tx-data-op-known? op))
+    (error "unknown Vev transaction operation")
+    (not (vev.tx-data-op-needs-attr? op))
+    (error "Vev operation does not take an attribute")
+    (not (vev.attr-name-valid? attr))
+    (error "invalid Vev attribute name")
+    :else true)
+  `(defn ~f [item: vev.Tx-Data] -> bool (and (= item.op ~op) (= item.a ~attr))))
+
+(attribute-check add? ":db/add")
+(attribute-check remove? ":db/retractEntity")
+(fixed-attribute add-name? ":db/add" ":user/name")
+
+(t.deftest transaction-checks
+  (let [matching (vev.Tx-Data :op ":db/add" :a ":user/name")
+        invalid (vev.Tx-Data :op ":db/add" :a "name")
+        other (vev.Tx-Data :op ":db/add" :a ":user/code")
+        removal (vev.Tx-Data :op ":db/retractEntity")]
+    (t.is (add? matching))
+    (t.is (not (add? invalid)))
+    (t.is (remove? removal))
+    (t.is (not (remove? matching)))
+    (t.is (add-name? matching))
+    (t.is (not (add-name? other)))
+    (t.is (= (add? invalid) (vev.attr-name-valid? invalid.a)))))

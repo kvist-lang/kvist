@@ -717,7 +717,8 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
         macro_value_delete_backing(&value)
         return Macro_Value{}, Compile_Error{message = "text expects a scalar literal, symbol, or keyword", span = form.items[1].span}, false
     case "error":
-        with_member := EXPERIMENTAL_DERIVATION && active_derivation != nil && len(form.items) == 3
+        with_member := len(form.items) == 3 && ((EXPERIMENTAL_DERIVATION && active_derivation != nil) ||
+                                                 (EXPERIMENTAL_TYPED_MACROS && active_typed_macro))
         if len(form.items) != 2 && !with_member {
             return Macro_Value{}, Compile_Error{message = "error expects one argument", span = form.span}, false
         }
@@ -737,10 +738,17 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
             if !ok { return {}, failure, false }
             defer macro_value_delete_backing(&member)
             if member.kind != .Form || member.form.member_origin == .None {
-                return {}, {message = "error location must come from struct-fields or enum-variants", span = form.items[2].span}, false
+                return {}, {message = "error location must come from struct-fields or enum-variants", span = rejection.span}, false
             }
             label := "field declared here" if member.form.member_origin == .Field else "enum variant declared here"
-            rejection.note = compile_note(label, active_derivation.declaration, member.form.span)
+            declaration, found := typed_macro_origin(member.form)
+            if !found {
+                if active_derivation == nil {
+                    return {}, {message = "invalid member declaration", span = rejection.span}, false
+                }
+                declaration = active_derivation.declaration
+            }
+            rejection.note = compile_note(label, declaration, member.form.span)
         }
         return {}, rejection, false
     }

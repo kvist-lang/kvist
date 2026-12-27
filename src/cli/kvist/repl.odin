@@ -587,6 +587,7 @@ Repl_Binding_Version :: struct {
 }
 
 Repl_Session_Binding :: struct {
+    macro_destination: int `json:"-"`,
     name:         string,
     kind:         string,
     version:      int,
@@ -1709,6 +1710,26 @@ repl_session_clear :: proc(session: ^Repl_Session) {
     clear(&session.resident_scalar_invokes)
 }
 
+// Only committed definitions contribute generators to a later submission.
+// Keys borrow the stable names of the active bindings.
+repl_session_macro_destinations :: proc(session: ^Repl_Session) -> map[string]int {
+    result: map[string]int
+    when kvist.EXPERIMENTAL_TYPED_MACROS {
+        if session != nil {
+            for binding in session.bindings {
+                if binding.macro_destination > 0 { result[binding.name] = binding.macro_destination }
+            }
+        }
+    }
+    return result
+}
+
+repl_session_persistent_definitions :: proc(session: ^Repl_Session, source: string) -> string {
+    destinations := repl_session_macro_destinations(session)
+    defer delete(destinations)
+    return kvist.repl_persistent_definitions_source(source, destinations)
+}
+
 repl_session_drop_binding :: proc(
     session: ^Repl_Session,
     name: string,
@@ -1740,10 +1761,13 @@ repl_session_drop_binding :: proc(
         owner_from = binding.owner_id,
         reason = "binding explicitly dropped",
     )
+    destinations := repl_session_macro_destinations(session)
+    defer delete(destinations)
     for i := len(session.definitions)-1; i >= 0; i -= 1 {
         filtered := kvist.repl_without_definition_source(
             session.definitions[i],
             name,
+            destinations,
         )
         delete(session.definitions[i])
         if strings.trim_space(filtered) == "" {
@@ -1797,13 +1821,15 @@ repl_source_is_unchanged_functions :: proc(
         return false
     }
     defer delete(normalized_source)
-    definitions := kvist.repl_persistent_definitions_source(normalized_source)
+    destinations := repl_session_macro_destinations(session)
+    defer delete(destinations)
+    definitions := kvist.repl_persistent_definitions_source(normalized_source, destinations)
     defer delete(definitions)
     if strings.trim_space(definitions) == "" ||
        strings.trim_space(definitions) != strings.trim_space(normalized_source) {
         return false
     }
-    infos := kvist.repl_definition_infos(definitions)
+    infos := kvist.repl_definition_infos(definitions, destinations)
     defer kvist.repl_definition_info_slice_delete(infos[:])
     if len(infos) == 0 {
         return false
@@ -2418,9 +2444,11 @@ repl_session_commit :: proc(
     direct_scalar_invoke := false,
 ) {
     append(&session.definitions, strings.clone(definitions))
-    infos := kvist.repl_definition_infos(definitions)
+    destinations := repl_session_macro_destinations(session)
+    defer delete(destinations)
+    infos := kvist.repl_definition_infos(definitions, destinations)
     defer kvist.repl_definition_info_slice_delete(infos[:])
-    submitted_infos := kvist.repl_definition_infos(submitted_source)
+    submitted_infos := kvist.repl_definition_infos(submitted_source, destinations)
     defer kvist.repl_definition_info_slice_delete(submitted_infos[:])
     compiled_names: [dynamic]string
     defer delete(compiled_names)
@@ -2547,6 +2575,9 @@ repl_session_commit :: proc(
         if committed {
             committed_binding :=
                 &session.bindings[committed_binding_index]
+            committed_binding.macro_destination = info.macro_destination
+            if info.macro_destination > 0 { destinations[committed_binding.name] = info.macro_destination }
+            else if committed_binding.name in destinations { delete_key(&destinations, committed_binding.name) }
             repl_session_record_ownership_event(
                 session,
                 committed_binding.allocation_id,
@@ -2584,7 +2615,7 @@ repl_session_commit :: proc(
             continue
         }
         binding := &session.bindings[binding_index]
-        dependencies := kvist.repl_definition_dependencies(binding.source, candidate_names[:])
+        dependencies := kvist.repl_definition_dependencies(binding.source, candidate_names[:], destinations)
         for i := len(dependencies)-1; i >= 0; i -= 1 {
             if dependencies[i] == binding.name {
                 delete(dependencies[i])
@@ -5663,8 +5694,8 @@ repl_wait_for_debug_continue :: proc(
                 nesting_depth < 8 &&
                 !control.trace
             parent_definitions :=
-                kvist.repl_persistent_definitions_source(
-                    parent_request.source,
+                repl_session_persistent_definitions(
+                    session, parent_request.source,
                 )
             parent_has_definitions := parent_definitions != ""
             delete(parent_definitions)
@@ -10021,7 +10052,7 @@ repl_handle_eval :: proc(
             time.duration_nanoseconds(time.tick_since(preparation_start))
     }
     persistent_definitions :=
-        kvist.repl_persistent_definitions_source(compiled_source)
+        repl_session_persistent_definitions(session, compiled_source)
     defer delete(persistent_definitions)
     persistent_imports :=
         kvist.repl_persistent_imports_source(compiled_source)
@@ -10262,23 +10293,19 @@ repl_handle_eval :: proc(
             delete(result_ty)
         }
         delete(result_abi)
-        if !inspect_only {
-            definitions := kvist.repl_persistent_definitions_source(compiled_source)
-            if definitions != "" {
-                repl_session_commit(
-                    session,
-                    definitions,
-                    source,
-                    emitted_source,
-                    generation,
-                    eval_source_path if eval_source_path != "" else input,
-                    eval_start_line,
-                    eval_start_column,
-                    preserve_definition_locations,
-                    defer_debug_values || incremental_invocation,
-                )
-            }
-            delete(definitions)
+        if !inspect_only && persistent_definitions != "" {
+            repl_session_commit(
+                session,
+                persistent_definitions,
+                source,
+                emitted_source,
+                generation,
+                eval_source_path if eval_source_path != "" else input,
+                eval_start_line,
+                eval_start_column,
+                preserve_definition_locations,
+                defer_debug_values || incremental_invocation,
+            )
         }
         if timings != nil {
             timings.commit_ns =
@@ -11217,7 +11244,7 @@ repl_protocol_loop :: proc(
                 repl_delete_request(&request)
                 continue
             }
-            definitions := kvist.repl_persistent_definitions_source(request.source)
+            definitions := repl_session_persistent_definitions(session, request.source)
             has_definitions := definitions != ""
             delete(definitions)
             if has_definitions {
@@ -12435,7 +12462,7 @@ repl_attached_handle_eval :: proc(
     }
     defer delete(pause_id)
     persistent_definitions :=
-        kvist.repl_persistent_definitions_source(compiled_source)
+        repl_session_persistent_definitions(session, compiled_source)
     defer delete(persistent_definitions)
     persistent_imports :=
         kvist.repl_persistent_imports_source(compiled_source)
@@ -12868,23 +12895,18 @@ repl_attached_handle_eval :: proc(
         delete(result_ty)
     }
     delete(result_abi)
-    if !inspect_only {
-        definitions :=
-            kvist.repl_persistent_definitions_source(compiled_source)
-        if definitions != "" {
-            repl_session_commit(
-                session,
-                definitions,
-                request.source,
-                emitted_source,
-                loaded_generation,
-                request.source_path if request.source_path != "" else input,
-                eval_line if has_eval_line else 1,
-                eval_column if has_eval_column else 1,
-                direct_scalar_invoke = request.defer_debug_values,
-            )
-        }
-        delete(definitions)
+    if !inspect_only && persistent_definitions != "" {
+        repl_session_commit(
+            session,
+            persistent_definitions,
+            request.source,
+            emitted_source,
+            loaded_generation,
+            request.source_path if request.source_path != "" else input,
+            eval_line if has_eval_line else 1,
+            eval_column if has_eval_column else 1,
+            direct_scalar_invoke = request.defer_debug_values,
+        )
     }
 
     generation_index := len(session.generations)-1
@@ -13709,8 +13731,8 @@ repl_attached_protocol_loop :: proc(
                 }
                 if inspect_only && valid_inspection {
                     definitions :=
-                        kvist.repl_persistent_definitions_source(
-                            request.source,
+                        repl_session_persistent_definitions(
+                            session, request.source,
                         )
                     if definitions != "" {
                         valid_inspection = false

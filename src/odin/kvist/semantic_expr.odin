@@ -134,6 +134,7 @@ Repl_Semantic_Analyzer :: struct {
     // The build evaluator checks integer operations on the selected path.
     // Resident REPL plans must continue proving divisor safety up front.
     build_helpers: ^Build_Helpers,
+    raw_build_case: bool,
 }
 
 semantic_value_kind_for_type :: proc(type_text: string) -> Semantic_Value_Kind {
@@ -621,11 +622,12 @@ semantic_analyze_expr :: proc(
        form.items[0].kind != .Symbol {
         return 0, false
     }
-    when EXPERIMENTAL_BUILD_CALL {
-        if analyzer.build_helpers != nil {
-            if op := build_string_op(analyzer.build_helpers, form); op != .None {
-                return analyze_build_string(analyzer, form, op)
-            }
+    if analyzer.build_helpers != nil {
+        if analyzer.raw_build_case && form.items[0].text == "case" {
+            return analyze_build_case(analyzer, form, expected_kind)
+        }
+        if op := build_string_op(analyzer.build_helpers, form); op != .None {
+            return analyze_build_string(analyzer, form, op)
         }
     }
     operator, operator_ok :=

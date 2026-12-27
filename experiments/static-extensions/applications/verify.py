@@ -99,9 +99,12 @@ def try_serializer(src):
     path.write_text(source[:start] + cases + padding + source[end:] + "\n" + helper)
 
 
-def check_transaction_expansions(compiler, fixture, work, env):
+def check_transaction_expansions(compiler, fixture, work, env, typed=False):
+    def head(macro):
+        return macro if typed else f"derive {macro} vev.Tx-Data"
+
     def expand(op, status=0):
-        query = f'(derive attribute-check vev.Tx-Data inspect "{op}")'
+        query = f'({head("attribute-check")} inspect "{op}")'
         return run(compiler, "macroexpand", fixture, query, cwd=work, env=env, status=status)
 
     for op, expected in (
@@ -115,7 +118,7 @@ def check_transaction_expansions(compiler, fixture, work, env):
         raise RuntimeError("missing diagnostic for an unknown transaction operation")
 
     def fixed(op, attr, status=0):
-        query = f'(derive fixed-attribute vev.Tx-Data inspect "{op}" "{attr}")'
+        query = f'({head("fixed-attribute")} inspect "{op}" "{attr}")'
         return run(compiler, "macroexpand", fixture, query, cwd=work, env=env, status=status)
 
     form = fixed(":db/add", ":user/name").stdout.strip()

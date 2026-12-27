@@ -404,7 +404,10 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
-        if allow_bare_import && local_shadows_refer(scope, aliases, form.text) {
+        // A call in a compile-time argument must never reach a global helper
+        // through a runtime parameter or let binding of the same name.
+        if allow_bare_import && (local_shadows_refer(scope, aliases, form.text) ||
+           (EXPERIMENTAL_TYPED_MACROS && scope_contains_name(scope, form.text))) {
             rewritten.local_call = true
             return rewritten, {}, true
         }
@@ -1036,25 +1039,11 @@ macro_param_names_from_vector :: proc(form: CST_Form) -> (names: [dynamic]string
     if form.kind != .Vector {
         return names, Compile_Error{}, true
     }
-    i := 0
-    for i < len(form.items) {
-        item := form.items[i]
-        if item.kind != .Symbol {
-            return names, Compile_Error{message = "defmacro parameter must be a symbol", span = item.span}, false
-        }
-        if item.text == "&" {
-            if i+1 >= len(form.items) || form.items[i+1].kind != .Symbol {
-                return names, Compile_Error{message = "defmacro rest parameters must be written as '& name'", span = item.span}, false
-            }
-            append(&names, form.items[i+1].text)
-            return names, Compile_Error{}, true
-        }
-        append(&names, item.text)
-        i += 1
-        if i < len(form.items) && form.items[i].kind == .Symbol && form.items[i].text == "#form" {
-            i += 1
-        }
-    }
+    params, failure, parsed := parse_macro_param_vector(form)
+    if !parsed { return nil, failure, false }
+    defer delete(params.kinds)
+    names = params.names
+    if params.has_rest { append(&names, params.rest_name) }
     return names, Compile_Error{}, true
 }
 
@@ -1340,7 +1329,7 @@ rewrite_package_top_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, pri
     }
     // Both resolution passes must respect lexical bindings, including
     // when the post-expansion pass has only qualified package aliases.
-    scoped := prefix != "" || len(aliases) > 0
+    scoped := prefix != "" || len(aliases) > 0 || EXPERIMENTAL_TYPED_MACROS
     if scoped &&
        top.form.kind == .List &&
        len(top.form.items) >= 2 &&

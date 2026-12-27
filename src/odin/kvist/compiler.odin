@@ -225,7 +225,7 @@ load_path_expanded_forms :: proc(
     if declarations_only {
         declaration_forms: [dynamic]CST_Top_Form
         for form in expanded_forms {
-            if eval_head_is_decl(eval_form_head(form.form)) {
+            if form.deferred_generator || eval_head_is_decl(eval_form_head(form.form)) {
                 append(&declaration_forms, form)
             }
         }
@@ -716,6 +716,14 @@ compile_eval_source_with_map :: proc(source, eval_source: string, no_print: bool
     if !ok_lower {
         return result, clone_compile_error(err_lower, result_allocator), false
     }
+    stage: Compile_Time_Scope
+    begin_compile_time_scope(&stage, normalized[:])
+    defer end_compile_time_scope(&stage)
+    when EXPERIMENTAL_TYPED_MACROS {
+        rewritten, issue, valid := rewrite_form_symbols(eval_form, nil, loaded.eval_aliases, "")
+        if !valid { return result, clone_compile_error(issue, result_allocator), false }
+        eval_form = rewritten
+    }
     previous_macro_anchor := macro_eval_set_anchor(".")
     expanded_eval_form, err_eval_expand, ok_eval_expand := expand_interactive_form(eval_form, macros[:], loaded.eval_aliases)
     macro_eval_restore_anchor(previous_macro_anchor)
@@ -1078,12 +1086,20 @@ compile_eval_path_with_map :: proc(
 
     eval_form: CST_Form
     repl_batch: Repl_Batch
+    repl_destinations: map[string]int
     repl_retained_forms: [dynamic]CST_Top_Form
     repl_import_forms: [dynamic]CST_Top_Form
     err_eval: Compile_Error
     ok_eval: bool
     if repl_generation {
-        repl_batch, err_eval, ok_eval = read_repl_batch(eval_source)
+        retained_forms, err_session, ok_session :=
+            repl_session_forms(repl_session_source, &repl_destinations)
+        if !ok_session {
+            context.allocator = old_allocator
+            return result, clone_compile_error(err_session, result_allocator), false
+        }
+        repl_retained_forms = retained_forms
+        repl_batch, err_eval, ok_eval = read_repl_batch(eval_source, repl_destinations, repl_retained_forms[:])
         eval_form = repl_batch.eval_form
     } else {
         eval_form, err_eval, ok_eval = read_single_eval_form(eval_source)
@@ -1093,13 +1109,6 @@ compile_eval_path_with_map :: proc(
         return result, clone_compile_error(err_eval, result_allocator), false
     }
     if repl_generation {
-        retained_forms, err_session, ok_session :=
-            repl_session_forms(repl_session_source)
-        if !ok_session {
-            context.allocator = old_allocator
-            return result, clone_compile_error(err_session, result_allocator), false
-        }
-        repl_retained_forms = retained_forms
         all_import_forms: [dynamic]CST_Top_Form
         for top in repl_retained_forms {
             if eval_form_head(top.form) == "import" {
@@ -1171,6 +1180,7 @@ compile_eval_path_with_map :: proc(
     if !context_cache_hit {
         if repl_generation {
             for &top in expanded_forms {
+                if top.deferred_generator { continue }
                 rewrite_repl_stream_output_form(&top.form)
             }
         }
@@ -1219,7 +1229,46 @@ compile_eval_path_with_map :: proc(
         return result, clone_compile_error(err_rewrite_eval, result_allocator), false
     }
     eval_form = eval_form_rewritten
+    stage: Compile_Time_Scope
+    stage_forms: [dynamic]CST_Top_Form
+    defer delete(stage_forms)
+    when EXPERIMENTAL_TYPED_MACROS {
+        append(&stage_forms, ..expanded_forms[:])
+        // Include both retained and submitted definitions before expanding
+        // the expression. Later declarations replace earlier bindings.
+        for i in 0..<len(repl_retained_forms)+len(repl_batch.definitions) {
+            retained := i < len(repl_retained_forms)
+            form := repl_retained_forms[i].form if retained else repl_batch.definitions[i-len(repl_retained_forms)]
+            switch decl_head_name(form) {
+            case "defn", "defn-", "defstruct", "defstruct-", "defenum", "defenum-":
+                rewritten, issue, valid := rewrite_form_symbols(form, nil, aliases, "")
+                if !valid {
+                    context.allocator = old_allocator
+                    return result, clone_compile_error(issue, result_allocator), false
+                }
+                append(&stage_forms, declaration_source({form = rewritten}, true, retained, repl_session_source, eval_source))
+            }
+        }
+    }
+    begin_compile_time_scope(&stage, stage_forms[:])
+    defer end_compile_time_scope(&stage)
     previous_macro_anchor := macro_eval_set_anchor(path)
+    when EXPERIMENTAL_TYPED_MACROS {
+        for &top in expanded_forms {
+            if !top.deferred_generator { continue }
+            proc_form, issue, valid := expand_interactive_form(top.form, macros[:], aliases)
+            if !valid {
+                macro_eval_restore_anchor(previous_macro_anchor)
+                context.allocator = old_allocator
+                issue.source_path, issue.source_file = top.source_path, top.source_file
+                return result, clone_compile_error(issue, result_allocator), false
+            }
+            // Replace only this submission's header. The nested tree
+            // belongs to the shared context cache.
+            top.form, top.deferred_generator = proc_form, false
+            rewrite_repl_stream_output_form(&top.form)
+        }
+    }
     expanded_eval_form, err_eval_expand, ok_eval_expand := expand_interactive_form(eval_form, macros[:], aliases)
     macro_eval_restore_anchor(previous_macro_anchor)
     if !ok_eval_expand {
@@ -1242,7 +1291,7 @@ compile_eval_path_with_map :: proc(
     if repl_generation {
         seen_prior := make(map[string]bool)
         for top in repl_retained_forms {
-            name, _ := repl_form_decl_name(top.form)
+            name, _ := repl_form_decl_name(top.form, repl_destinations)
             head := eval_form_head(top.form)
             if !seen_prior[name] {
                 seen_prior[name] = true
@@ -1282,7 +1331,7 @@ compile_eval_path_with_map :: proc(
         submitted_start = len(expanded_forms)
         seen_current := make(map[string]bool)
         for definition in repl_batch.definitions {
-            current_name, _ := repl_form_decl_name(definition)
+            current_name, _ := repl_form_decl_name(definition, repl_batch.destinations)
             head := eval_form_head(definition)
             if !seen_current[current_name] {
                 seen_current[current_name] = true

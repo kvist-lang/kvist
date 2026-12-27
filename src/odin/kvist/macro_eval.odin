@@ -42,6 +42,11 @@ parse_macro_param_vector :: proc(form: CST_Form) -> (params: Macro_Param_Spec, e
     if form.kind != .Vector {
         return params, Compile_Error{message = "defmacro expects a parameter vector", span = form.span}, false
     }
+    defer if !ok {
+        delete(params.names)
+        delete(params.kinds)
+        params = {}
+    }
     i := 0
     for i < len(form.items) {
         item := form.items[i]
@@ -52,19 +57,55 @@ parse_macro_param_vector :: proc(form: CST_Form) -> (params: Macro_Param_Spec, e
             if params.has_rest || i+1 != len(form.items)-1 || form.items[i+1].kind != .Symbol {
                 return params, Compile_Error{message = "defmacro rest parameters must be written as '& name' at the end", span = item.span}, false
             }
+            rest := form.items[i+1]
+            when EXPERIMENTAL_TYPED_MACROS {
+                if rest.text == "&" || rest.text == "#form" || strings.has_suffix(rest.text, ":") {
+                    return params, {message = "defmacro rest parameters must be written as '& name' at the end", span = rest.span}, false
+                }
+            }
             params.has_rest = true
-            params.rest_name = form.items[i+1].text
+            params.rest_name = rest.text
             return params, Compile_Error{}, true
         }
-        form_param := false
-        if i+1 < len(form.items) &&
-           form.items[i+1].kind == .Symbol &&
-           form.items[i+1].text == "#form" {
-            form_param = true
+        name := item.text
+        kind := Macro_Param_Kind.Untyped
+        when EXPERIMENTAL_TYPED_MACROS {
+            if item.text == "#form" {
+                return params, {message = "#form follows an untyped macro parameter", span = item.span}, false
+            }
+            mapped, source, type_start, typed := typed_name_parts(form.items[:], i)
+            if typed {
+                delete(mapped)
+                if source == "&" || source == "#form" || strings.has_suffix(source, ":") {
+                    return params, {message = "invalid typed macro parameter name", span = item.span}, false
+                }
+                if type_start >= len(form.items) {
+                    return params, {message = "defmacro parameter is missing its type", span = item.span}, false
+                }
+                ty := form.items[type_start]
+                switch ty.text {
+                case "Form":   kind = .Form
+                case "Symbol": kind = .Symbol
+                case "Type":   kind = .Type
+                case "int":    kind = .Int
+                case "bool":   kind = .Bool
+                case "string": kind = .String
+                case:
+                    return params, {message = "defmacro parameter type must be Form, Symbol, Type, int, bool or string", span = ty.span}, false
+                }
+                name = source
+                i = type_start
+            }
+        }
+        if i+1 < len(form.items) && is_symbol(form.items[i+1], "#form") {
+            if kind != .Untyped {
+                return params, {message = "defmacro parameter cannot combine a type and #form", span = form.items[i+1].span}, false
+            }
+            kind = .Raw_Form
             i += 1
         }
-        append(&params.names, item.text)
-        append(&params.form_params, form_param)
+        append(&params.names, name)
+        append(&params.kinds, kind)
         i += 1
     }
     return params, Compile_Error{}, true
@@ -105,7 +146,7 @@ parse_user_macro_decl :: proc(top: CST_Top_Form) -> (macro_decl: User_Macro, err
         return macro_decl, err_params, false
     }
     defer delete(params.names)
-    defer delete(params.form_params)
+    defer delete(params.kinds)
     if params_index+1 >= len(form.items) {
         return macro_decl, Compile_Error{message = "defmacro body is empty", span = form.span}, false
     }
@@ -120,7 +161,7 @@ parse_user_macro_decl :: proc(top: CST_Top_Form) -> (macro_decl: User_Macro, err
         doc_lines = clone_string_slice(doc_lines[:]),
         params    = Macro_Param_Spec{
             names       = clone_string_slice(params.names[:]),
-            form_params = clone_bool_slice(params.form_params[:]),
+            kinds       = clone_macro_param_kinds(params.kinds[:]),
             has_rest    = params.has_rest,
             rest_name   = strings.clone(params.rest_name),
         },
@@ -180,7 +221,8 @@ find_user_macro :: proc(macros: []User_Macro, name: string) -> (User_Macro, bool
 
 macro_error_with_expansion_context :: proc(macro_decl: User_Macro, err: Compile_Error) -> Compile_Error {
     name := macro_decl.name
-    if EXPERIMENTAL_DERIVATION && active_derivation != nil && macro_decl.package_qualified {
+    if macro_decl.package_qualified && ((EXPERIMENTAL_DERIVATION && active_derivation != nil) ||
+       (EXPERIMENTAL_TYPED_MACROS && (active_typed_macro || macro_has_typed_params(macro_decl.params)))) {
         name = display_head_name(name)
     }
     return Compile_Error{
@@ -190,7 +232,21 @@ macro_error_with_expansion_context :: proc(macro_decl: User_Macro, err: Compile_
     }
 }
 
+typed_macro_visible :: proc(decl: User_Macro, head: CST_Form) -> bool {
+    if head.source_text != "" || (!active_typed_macro && !macro_has_typed_params(decl.params)) {
+        return true
+    }
+    // A package-qualified reference must have passed the source rewriter.
+    // Missing library helpers may not bind to macros in the caller instead.
+    return !decl.package_qualified && (active_compile_helpers == nil || !active_compile_helpers.imported_macro)
+}
+
 invoke_user_macro_value :: proc(macro_decl: User_Macro, call: CST_Form, macros: []User_Macro) -> (Macro_Value, Compile_Error, bool) {
+    when EXPERIMENTAL_TYPED_MACROS {
+        if len(call.items) > 0 && !typed_macro_visible(macro_decl, call.items[0]) {
+            return {}, {message = "macro is private or undefined", span = call.items[0].span}, false
+        }
+    }
     bindings, err_bindings, ok_bindings := macro_collect_call_bindings(macro_decl, call)
     if !ok_bindings {
         return Macro_Value{}, err_bindings, false
@@ -227,7 +283,19 @@ macro_collect_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form) -> (
 
     bindings: [dynamic]Macro_Binding
     for name, idx in macro_decl.params.names {
-        append(&bindings, Macro_Binding{name = name, value = macro_form_value(args[idx])})
+        value := macro_form_value(args[idx])
+        when EXPERIMENTAL_TYPED_MACROS {
+            err: Compile_Error
+            valid: bool
+            value, err, valid = macro_typed_argument(macro_decl.params.kinds[idx], value, args[idx].span)
+            if !valid {
+                partial := bindings[:]
+                macro_binding_slice_delete_backing(&partial)
+                err.message = fmt.tprintf("%s argument %s: %s", macro_name, name, err.message)
+                return nil, err, false
+            }
+        }
+        append(&bindings, Macro_Binding{name = name, value = value})
     }
     if macro_decl.params.has_rest {
         rest_args := args[len(macro_decl.params.names):]
@@ -236,7 +304,7 @@ macro_collect_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form) -> (
     return bindings[:], Compile_Error{}, true
 }
 
-macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> ([]Macro_Binding, Compile_Error, bool) {
+macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (result: []Macro_Binding, err: Compile_Error, ok: bool) {
     if call.kind != .List || len(call.items) == 0 {
         return nil, Compile_Error{message = "macro call must be a list", span = call.span}, false
     }
@@ -250,28 +318,27 @@ macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form,
     }
 
     out: [dynamic]Macro_Binding
+    defer if !ok {
+        partial := out[:]
+        macro_binding_slice_delete_backing(&partial)
+    }
     for name, idx in macro_decl.params.names {
-        if idx < len(macro_decl.params.form_params) && macro_decl.params.form_params[idx] {
-            if args[idx].kind == .Symbol {
-                if value, ok_binding := macro_lookup_binding(bindings, args[idx].text); ok_binding {
-                    if value.kind == .Form {
-                        append(&out, Macro_Binding{name = name, value = value})
-                        continue
-                    }
-                    macro_value_delete_backing(&value)
-                }
-            }
-            append(&out, Macro_Binding{name = name, value = macro_form_value(args[idx])})
-            continue
-        }
-        value, err_value, ok_value := macro_eval_expr(args[idx], macros, bindings)
+        kind := macro_decl.params.kinds[idx]
+        value, err_value, ok_value := macro_nested_argument(kind, args[idx], macros, bindings)
         if !ok_value {
+            if kind != .Untyped && kind != .Raw_Form {
+                if active_compile_helpers != nil && active_compile_helpers.imported_macro {
+                    err_value.span = macro_generated_span(err_value.span)
+                }
+                err_value.message = fmt.tprintf("%s argument %s: %s", macro_name, name, err_value.message)
+            }
             return nil, err_value, false
         }
         append(&out, Macro_Binding{name = name, value = value})
     }
     if macro_decl.params.has_rest {
         rest_out: [dynamic]CST_Form
+        defer if !ok { delete_cst_form_slice(&rest_out) }
         for arg in args[len(macro_decl.params.names):] {
             value, err_value, ok_value := macro_eval_expr(arg, macros, bindings)
             if !ok_value {
@@ -297,6 +364,29 @@ macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form,
 macro_eval_user_body :: proc(
     decl: User_Macro, macros: []User_Macro, bindings: []Macro_Binding,
 ) -> (Macro_Value, Compile_Error, bool) {
+    when EXPERIMENTAL_TYPED_MACROS {
+        typed := active_typed_macro || macro_has_typed_params(decl.params)
+        // Track the defining package even across untyped forwarding macros.
+        // Only a typed expansion enables the new operations.
+        helpers := active_compile_helpers
+        if typed || (helpers != nil && active_derivation == nil) {
+            previous := active_typed_macro
+            active_typed_macro = typed
+            defer active_typed_macro = previous
+            if typed {
+                if issue, valid := bind_typed_macro_types(decl, bindings); !valid {
+                    return {}, issue, false
+                }
+            }
+            if helpers != nil {
+                was_imported := helpers.imported_macro
+                helpers.imported_macro = decl.package_qualified
+                defer helpers.imported_macro = was_imported
+                return macro_eval_sequence(decl.body[:], macros, bindings)
+            }
+            return macro_eval_sequence(decl.body[:], macros, bindings)
+        }
+    }
     when EXPERIMENTAL_BUILD_CALL {
         if active_derivation != nil {
             helpers := active_derivation.helpers
@@ -815,6 +905,9 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
     case .Bool:
         return macro_bool_value(form.text == "true"), Compile_Error{}, true
     case .Number:
+        if EXPERIMENTAL_TYPED_MACROS && active_typed_macro {
+            return evaluate_compile_time_expression(active_compile_helpers, form, .Int)
+        }
         value: int
         parsed, ok_parsed := strconv.parse_int(form.text)
         if ok_parsed {
@@ -875,9 +968,21 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
                     return macro_declaration_members(form, macros, bindings)
                 }
             }
+            when EXPERIMENTAL_TYPED_MACROS {
+                if active_typed_macro && (head.text == "struct-fields" || head.text == "enum-variants" ||
+                                          head.text == "type.fields" || head.text == "type.variants") {
+                    return macro_declaration_members(form, macros, bindings)
+                }
+            }
             when EXPERIMENTAL_EXTENSIONS {
                 if head.text == "iterator-signature" {
                     return macro_iterator_signature(form, macros, bindings)
+                }
+            }
+            if EXPERIMENTAL_TYPED_MACROS && active_typed_macro {
+                switch head.text {
+                case "+", "-", "*", "/", "%":
+                    return typed_macro_arithmetic(form, macros, bindings)
                 }
             }
             // Keep recursive evaluator frames small even in unoptimized
@@ -908,6 +1013,11 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
         }
         if head.kind == .Symbol {
             if user_macro, ok_user := find_user_macro(macros, head.text); ok_user {
+                when EXPERIMENTAL_TYPED_MACROS {
+                    if !typed_macro_visible(user_macro, head) {
+                        return {}, {message = "macro is private or undefined", span = macro_generated_span(head.span)}, false
+                    }
+                }
                 local_bindings, err_bindings, ok_bindings := macro_collect_eval_call_bindings(user_macro, form, macros, bindings)
                 if !ok_bindings {
                     return Macro_Value{}, err_bindings, false
@@ -920,6 +1030,19 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
                 macro_binding_slice_delete_backing(&local_bindings)
                 return value, Compile_Error{}, true
             }
+        }
+        if EXPERIMENTAL_TYPED_MACROS && active_typed_macro && head.kind == .Symbol {
+            // Macro builtins and macros above retain their lookup priority.
+            // Only a statically identified procedure may be called directly.
+            for binding in bindings {
+                if binding.name == head.text {
+                    return {}, {message = "cannot call a macro value as an ordinary procedure", span = macro_generated_span(head.span)}, false
+                }
+            }
+            if active_compile_helpers != nil {
+                return macro_call_helper(active_compile_helpers, form, macros, bindings)
+            }
+            return {}, {message = "no ordinary procedure is visible during this expansion", span = macro_generated_span(head.span)}, false
         }
         return macro_form_value(form), Compile_Error{}, true
     }

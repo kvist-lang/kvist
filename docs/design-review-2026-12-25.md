@@ -618,9 +618,9 @@ or control over evaluation, binding and cleanup.
 
 **Design decision, 27 December 2026.** Keep `defmacro` and make parameter
 annotations optional. The parameter tells the compiler what the macro
-receives. The following examples describe the intended language. The
-[current experiment](macros.md#deriving-a-function) still uses `derive`
-and `build-call`.
+receives. The [typed macro experiment](macros.md#typed-macro-parameters-and-comptime)
+implements the examples below. The [earlier prototype](macros.md#deriving-a-function)
+remains available for comparison.
 
 | Parameter | What the macro receives |
 |---|---|
@@ -676,11 +676,12 @@ Use the same parameter model for library-defined declarations.
 (json.defencoder encode-user User)
 ```
 
-Here the library supplies `entry`. The spelling `type.fields` and the
-representation of field metadata are sketches. A `Symbol` argument alone
-does not say whether a macro declares a new name. The compiler still
-needs a way to discover generated declarations for imports, navigation
-and REPL replacement. Keep that problem separate from argument evaluation.
+Here the library supplies `entry`. The experiment uses `type.fields` and
+`type.variants` with the earlier prototype's field vectors and variant
+symbols. A `Symbol` parameter alone says nothing about declarations.
+[Discovery](../experiments/typed-macros/README.md#generated-names) recognizes
+a direct substitution in the final public function template. It runs
+separately from argument evaluation.
 
 #### Earlier derivation experiment
 

@@ -13,7 +13,7 @@ symbols_command :: proc(input: string) {
     data := read_source_or_exit(input)
     defer delete(transmute([]byte)data)
 
-    output, err, ok := kvist.symbols_source(data)
+    output, err, ok := kvist.symbols_source(data, input)
     if !ok {
         formatted := kvist.format_compile_error(input, data, err)
         fmt.eprint(formatted)

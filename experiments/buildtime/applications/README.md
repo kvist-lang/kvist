@@ -15,6 +15,23 @@ Add `--app kimen` or `--app ro` to select one. The default build enables
 only derivation and build calls. An existing compiler with those features
 can be supplied via `--compiler /path/to/kvist`.
 
+## Typed macros
+
+Add `--typed` to build with the typed macro flag alone and run the
+[Kimen](kimen-typed.kvist), [Ro](ro-typed.kvist) and [Vev](vev-typed.kvist)
+fixtures. This mode also requires a local Vev clone. Select one app with
+`--app kimen`, `--app ro` or `--app vev`.
+
+```sh
+python3 -B experiments/buildtime/applications/verify.py --typed --repos "$HOME/Projects"
+```
+
+Kimen and Ro use direct scalar calls and omit the unused type argument.
+Vev uses real type parameters for its statistics encoder and enum labels.
+The transaction checks call three of Vev's existing functions while
+building predicates. Both experiments check the same emitted predicate
+bodies and reject the same invalid operations and attributes.
+
 ## Ro
 
 [ro.kvist](ro.kvist) imports three existing procedures. The generator

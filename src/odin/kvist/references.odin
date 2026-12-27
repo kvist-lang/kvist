@@ -232,7 +232,18 @@ reference_bind :: proc(index: ^Reference_Index, form: CST_Form) {
 
 reference_walk_params :: proc(index: ^Reference_Index, form: CST_Form, macro_params: bool) {
     if macro_params {
-        reference_bind(index, form)
+        when EXPERIMENTAL_TYPED_MACROS {
+            // Annotation names (including Form and Symbol) are fixed syntax.
+            // Do not create extra local bindings for them or for #form.
+            for i := 0; i < len(form.items); i += 1 {
+                if is_symbol(form.items[i], "#form") { continue }
+                reference_bind(index, form.items[i])
+                mapped, _, type_start, typed := typed_name_parts(form.items[:], i)
+                if typed { delete(mapped); i = type_start }
+            }
+        } else {
+            reference_bind(index, form)
+        }
         return
     }
     i := 0
