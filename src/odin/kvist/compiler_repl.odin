@@ -369,7 +369,9 @@ repl_generator_target :: proc(form: CST_Form, destinations: map[string]int) -> (
     return "", 0
 }
 
-read_repl_batch :: proc(source: string, inherited: map[string]int = nil) -> (batch: Repl_Batch, err: Compile_Error, ok: bool) {
+read_repl_batch :: proc(
+    source: string, inherited: map[string]int = nil, retained: []CST_Top_Form = nil,
+) -> (batch: Repl_Batch, err: Compile_Error, ok: bool) {
     forms, err_forms, ok_forms := read_top_forms_with_origin(source, .Eval)
     if !ok_forms {
         return batch, err_forms, false
@@ -390,6 +392,28 @@ read_repl_batch :: proc(source: string, inherited: map[string]int = nil) -> (bat
     }
 
     batch.destinations = typed_macro_destinations(forms[:], inherited)
+    // The controller indexes a retained call by its generated name. Replaying
+    // it under a new template may change the body, but cannot silently move
+    // that binding to a different symbol or turn it into an expression.
+    when EXPERIMENTAL_TYPED_MACROS {
+        for top in forms {
+            if !is_defmacro_form(top.form) || len(top.form.items) < 2 { continue }
+            head := top.form.items[1]
+            if inherited[head.text] == batch.destinations[head.text] { continue }
+            for prior in retained {
+                if eval_form_head(prior.form) != head.text { continue }
+                name, target := repl_generator_target(prior.form, inherited)
+                if target == 0 { continue }
+                replacement, _ := repl_generator_target(prior.form, batch.destinations)
+                if name != replacement {
+                    return batch, {
+                        message = fmt.tprintf("redefining %s would change the destination of retained function %s", head.text, name),
+                        span = head.span,
+                    }, false
+                }
+            }
+        }
+    }
     runtime_forms: [dynamic]CST_Form
     batch_span := Span{
         start = forms[0].form.span.start,

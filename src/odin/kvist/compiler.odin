@@ -1099,7 +1099,7 @@ compile_eval_path_with_map :: proc(
             return result, clone_compile_error(err_session, result_allocator), false
         }
         repl_retained_forms = retained_forms
-        repl_batch, err_eval, ok_eval = read_repl_batch(eval_source, repl_destinations)
+        repl_batch, err_eval, ok_eval = read_repl_batch(eval_source, repl_destinations, repl_retained_forms[:])
         eval_form = repl_batch.eval_form
     } else {
         eval_form, err_eval, ok_eval = read_single_eval_form(eval_source)

@@ -80,3 +80,25 @@ typed_macro_repl_reexpands_a_retained_request_and_accepts_replacement :: proc(t:
         if item[2] == "return 42" { testing.expect(t, !strings.contains(result.output, "return 21"), item[1]) }
     }
 }
+
+@(test)
+typed_macro_repl_rejects_silent_retargeting_of_retained_calls :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_TYPED_MACROS { return }
+    retained :: `(defmacro gen [a: Symbol b: Symbol] (quasiquote (defn (unquote a) [] -> int 1)))
+(gen answer other)`
+    for replacement in ([]string{
+        "(defmacro gen [a: Symbol b: Symbol] (quasiquote (defn (unquote b) [] -> int 2)))",
+        "(defmacro gen [a: Symbol b: Symbol] 3)",
+    }) {
+        result, err, ok := kvist.compile_eval_path_with_map(
+            "examples/collections/higher-order.kvist", replacement,
+            repl_generation = true, repl_session_source = retained,
+        )
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok && strings.contains(err.message, "retained function answer"), err.message)
+        testing.expect_value(t, err.span.start, 10)
+    }
+}
