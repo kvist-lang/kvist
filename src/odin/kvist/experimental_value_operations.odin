@@ -66,18 +66,24 @@ parse_value_operation :: proc(
 }
 
 // Check the contract even when there are no visible implementations.
-// Direct calls and generic wrappers must agree on who cleans up each
-// result. Only independently copyable values need no such agreement.
+// Each Data slot in a tuple transfers a reference, including on failure.
+// A one-slot vector instead uses the scalar binding path, which lacks
+// that contract. Native views and fresh slices need distinct proofs.
 value_operation_results_error :: proc(e: ^Emitter, op: ^Operation_Contract) -> string {
     for field, i in op.named_results {
         ty := resolve_callback_type_aliases(e, field.ty)
         defer delete(ty)
         if !strings.contains(ty, "$") && ty != "Self" {
             if type_text_is_plain_value(e, ty) { continue }
+            if type_text_is_managed_value(e, field.ty) {
+                if len(op.named_results) > 1 { continue }
+                return fmt.tprintf("%s result 1 (%s) cannot be a lone named Data result. Return Data directly or add a status result",
+                                   op.source_name, field.name)
+            }
             // Imported type lookup normally also accepts pointers to enums.
             if !strings.has_prefix(ty, "^") && imported_odin_enum_type_exists(e, ty) { continue }
         }
-        return fmt.tprintf("%s result %d (%s) must be a concrete plain value, got %s",
+        return fmt.tprintf("%s result %d (%s) must be a concrete plain value or a Data slot in a tuple, got %s",
                             op.source_name, i+1, field.name, extension_display_name(field.ty))
     }
     return ""

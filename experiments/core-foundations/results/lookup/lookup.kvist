@@ -1,0 +1,7 @@
+(package lookup)
+
+(defprotocol Readable
+  (read [x: $Self] -> [item: Data revision: int history: Data ok: bool]))
+
+(defn forward [x: (Readable $T)] -> [v: Data n: int trail: Data found: bool]
+  (read x))

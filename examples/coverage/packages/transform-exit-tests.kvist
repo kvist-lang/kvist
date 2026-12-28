@@ -404,3 +404,16 @@
     (t.is (= (count out) 4))
     (t.is (= out[3] 6))
     (t.is (= values[0] 5))))
+
+(defn- copies-of-word [word: string] -> []string
+  (let [out (make []string 2)]
+    (set! out[0] word)
+    (set! out[1] word)
+    out))
+
+(t.deftest fresh-string-descriptors
+  (let [xs ([]string ["one" "two"])
+        words (into [dynamic]string (comp (mapcat copies-of-word) (take 3)) xs)]
+    (t.is (= (len words) 3))
+    (t.is (= words[0] "one"))
+    (t.is (= words[2] "two"))))

@@ -550,8 +550,8 @@ also compose two named transforms. The procedures and transforms can
 both be bare names, so the macro asks about declarations in scope.
 Local bindings and an explicit declaration in the package take priority.
 `mapcat` selects a transform with one argument and an eager operation
-with two. The procedure case of `comp` still requires a top-level
-`def` or `def-` and named unary inputs.
+with two. At P57, the procedure case required a top-level
+`def` or `def-`. [P63](#local-rules-and-result-ownership) adds lexical use.
 
 A cached macro expansion must remember which transform head it selected.
 Marking every bound call as a transform broke an ordinary call to
@@ -581,9 +581,9 @@ let a value protocol return `[written: int err: io.Error]`. The same
 printer also works with the P54 result record. Both preserve progress
 when a writer accepts bytes and reports failure in the same call.
 In a prototype, one direct Data result leaked 152 bytes and an owned
-slice leaked 24 bytes on both direct and generic paths. The compiler
-now rejects these signatures at the result slot. Extending this to
-owned or borrowed outputs needs lifetime information for each slot.
+slice leaked 24 bytes on both direct and generic paths. P60 rejected both
+signatures at the result slot. [P65](#local-rules-and-result-ownership)
+supplies the missing facts for Data in a multi-result contract.
 
 **P61.** The [executable examples](../experiments/core-foundations/README.md#p61-stream-a-release-manifest)
 read pages once, filter releases, normalize versions and keep the
@@ -620,6 +620,110 @@ ran with extensions alone and with all five flags. A change from
 timestamp. The client in a separate package changed its sum from 10
 to 0 on warm and uncached builds. The expansion, native key, ordering,
 printing and named result verifiers passed with the extensions flag.
+
+## Local rules and result ownership
+
+The third [core library trial](core-foundations.md#third-implementation-round)
+on 28 December 2026 uses an inbox to check how a local function, a
+generic callback and two managed return slots work together. All new
+names still come from explicit imports.
+
+**P63.** A [local rule](../experiments/core-foundations/local/README.md)
+can be passed to a static parameter and used directly. A first attempt
+made `(let [twice (comp twice add)] ...)` recursive in Odin. The compiler
+now gives each closed local procedure a fresh name. A saved transform
+retains that identity if a later binding has the same spelling.
+An equal-size edit to a dependency changed the sum from 18 to 27 and
+back. Interactive expressions see declarations that were imported
+or retained in a previous successful submission. A rejected edit left
+the last working rule available. The new local marker is stored in
+package snapshots, with artifact version 17.
+
+**P64.** The [function macros](../experiments/core-foundations/combinators/README.md)
+are written in Kvist. `juxt` evaluates its argument once, then each
+projection from left to right. The trace `1234` agreed with handwritten
+multiple returns of types `int`, `bool` and `f64`. `partial` fixes one
+or more leading literals and leaves one input. `constantly` evaluates
+its input once even when the body ignores it. Both reject computed
+bound values to avoid changing their evaluation time.
+
+**P65.** A direct protocol call looked up result ownership under the
+method name even though the emitted code called a particular adapter.
+[Independent Data slots](../experiments/core-foundations/results/README.md#p65-carry-a-reference-in-each-data-slot)
+now follow the chosen declaration through binding, cleanup and discard.
+Four guarded discards had leaked 608 bytes. They now release the ignored
+reference before control leaves the block. A same-size import edit from
+`Data` to `[]u8` fails at the slot and restoring `Data` restores the call.
+A lone named Data result leaked 152 bytes in the prototype. Native slices
+could leak 24 bytes per call. Both remain rejected in this protocol trial.
+Extension builds also reject `:or-return` on managed Data outputs because
+an explicit return could overwrite an already populated result slot.
+
+**P66.** [Eager expansion](../experiments/core-foundations/expansion/README.md)
+uses the existing `mapcat` step when the callback declares the result
+shape. A reduction-only source agreed with a reference prefix and pull
+count across 244 combinations. Two `make` calls returning `[]string`
+had leaked 16 and 32 bytes in the standard transform. It now releases
+the outer descriptor storage and leaves ownership of the bytes with
+the caller. Known fresh slices with unsupported element cleanup are
+rejected. The [cache test](../experiments/core-foundations/expansion/verify.py)
+also ran with `copy-input` from Ro Agent Ops. Replacing its body with a
+borrowed return removed two generated deletes. Restoring the allocating
+body restored both deletes, with unchanged timestamp and file size.
+
+**P67.** Before the change, `(map answer xs)` with `(def answer (constantly 42))`
+failed with `expected proc(x: int) -> int callback, got proc($T) -> int`.
+The [eager tests](../experiments/core-foundations/combinators/main.kvist)
+now share the unary signature rule with the transform. A concrete wrapper
+invokes the chosen procedure. Data inputs still require a Kvist
+specialization so that reference handling is visible to the compiler.
+For a three-integer slice, both `(fresh 3)` and `(identity (fresh 3))`
+leaked 24 bytes without caller cleanup. Explicit `:defer` on the forwarded
+result released it. Direct native ownership remains the caller's decision.
+
+**P68.** The [inbox](../experiments/core-foundations/inbox/inbox.kvist)
+collects current priorities for two projections and streams them for
+a bounded count. The [tests](../experiments/core-foundations/inbox-tests/main.kvist)
+verify empty, hidden and outdated envelopes, quotas and the original
+payload after both operations.
+
+### Application name check
+
+The [symbol check](../experiments/core-foundations/check_names.py) ran
+`kvist symbols` over tracked Kvist sources in three clean source sets.
+The ten candidates were `identity`, `comp`, `every-pred`, `some-fn`,
+`complement`, `juxt`, `partial`, `constantly`, `mapcat` and `distinct-by`.
+
+| Application | Local revision | Files | Matching symbols |
+|---|---|---:|---|
+| Vev | `2dce405c` | 120 | 0 |
+| Kimen | `c6d41d3` | 6 | 0 |
+| Ro Agent Ops | `d786250` | 188 | 2 imports named `identity` |
+
+In temporary copies of `native_client/meeting.kvist` and
+`native_client/meeting_transport.kvist` we added an explicit `identity`
+referral and a call. Odin checked both modules as libraries with
+`-no-entry-point` before and after the change. The qualified calls
+still selected the meeting identity package. A [portable check](../experiments/core-foundations/verify.py)
+returned `8 7 2` for a qualified call, a direct call and an eager callback
+in flat and packaged builds. Symbol counts alone cannot detect local
+bindings or establish the behavior of an automatic import.
+
+### Verification for P63–P68
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, the standard and
+five-flag builds each passed 1,377 compiler tests at `-o:speed` and 33 CLI
+tests. The experimental matrix passed 655 tracked tests in 54 suites,
+nREPL and LLVM discovery. All 125 examples passed. The typed macro
+comparison gave identical Odin and diagnostics for 102 programs.
+Focused Vev, Kimen and Ro Agent Ops checks passed with existing warnings.
+
+The [integration checks](../experiments/core-foundations/verify.py) and
+the local, combinator, expansion and protocol result checks passed with
+extensions alone and all five flags. They cover tracked debug and
+optimized execution, package edits, REPL recovery and name collisions.
+The separate expansion, native key, ordering, printing and transform
+binding checks also passed.
 
 ## Tail recurrence
 

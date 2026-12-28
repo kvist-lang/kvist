@@ -247,6 +247,15 @@ now exercises the three earlier gaps together.
    structural Data equality and snapshots of temporary windows. Borrowed
    native keys remain the eager caller's responsibility.
 
+**P63–P68.** The [inbox](core-foundations.md#third-implementation-round)
+uses a single expansion callback with both collectors. If the library
+knows the callback's collection result, it can construct an `into`
+expression with the appropriate destination. A local composition can
+also serve as a static callback. Generic functions with a known input
+and scalar or same-type result now work in eager and streaming uses.
+The [core name review](core-foundations.md#which-names-belong-in-core)
+keeps these experiments explicitly imported.
+
 Decide each operation separately. Keep a qualified spelling wherever
 the result would conceal a lifetime or representation choice. Revisit
 public library definitions after the comparison with ordinary functions.

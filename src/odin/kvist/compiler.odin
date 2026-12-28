@@ -735,7 +735,7 @@ compile_eval_source_with_map :: proc(source, eval_source: string, no_print: bool
         eval_form = rewritten
     }
     previous_macro_anchor := macro_eval_set_anchor(".")
-    expanded_eval_form, err_eval_expand, ok_eval_expand := expand_interactive_form(eval_form, macros[:], loaded.eval_aliases)
+    expanded_eval_form, err_eval_expand, ok_eval_expand := expand_interactive_form(eval_form, macros[:], loaded.eval_aliases, normalized[:])
     macro_eval_restore_anchor(previous_macro_anchor)
     if !ok_eval_expand {
         if err_eval_expand.span.source != .Eval {
@@ -1303,16 +1303,18 @@ compile_eval_path_with_map :: proc(
             rewrite_repl_stream_output_form(&top.form)
         }
     }
-    expanded_eval_form, err_eval_expand, ok_eval_expand := expand_interactive_form(eval_form, macros[:], aliases)
-    macro_eval_restore_anchor(previous_macro_anchor)
-    if !ok_eval_expand {
-        context.allocator = old_allocator
-        return result, clone_compile_error(err_eval_expand, result_allocator), false
+    expanded_eval_form: CST_Form
+    err_eval_expand: Compile_Error
+    ok_eval_expand := false
+    when !EXPERIMENTAL_EXTENSIONS {
+        expanded_eval_form, err_eval_expand, ok_eval_expand = expand_interactive_form(eval_form, macros[:], aliases)
     }
-    err_eval_slash, ok_eval_slash := validate_surface_package_slash_access_form(expanded_eval_form, alias_names[:])
-    if !ok_eval_slash {
-        context.allocator = old_allocator
-        return result, clone_compile_error(err_eval_slash, result_allocator), false
+    macro_eval_restore_anchor(previous_macro_anchor)
+    when !EXPERIMENTAL_EXTENSIONS {
+        if !ok_eval_expand {
+            context.allocator = old_allocator
+            return result, clone_compile_error(err_eval_expand, result_allocator), false
+        }
     }
 
     submitted_start := 0
@@ -1419,6 +1421,24 @@ compile_eval_path_with_map :: proc(
             }
             append(&expanded_forms, CST_Top_Form{form = expanded_definition})
         }
+    }
+
+    // A lexical function in an expression can refer to a procedure from
+    // this submission or an earlier one. Expand once their signatures
+    // are available, just as for the body of an interactive definition.
+    when EXPERIMENTAL_EXTENSIONS {
+        previous_eval_anchor := macro_eval_set_anchor(path)
+        expanded_eval_form, err_eval_expand, ok_eval_expand = expand_interactive_form(eval_form, macros[:], aliases, expanded_forms[:])
+        macro_eval_restore_anchor(previous_eval_anchor)
+        if !ok_eval_expand {
+            context.allocator = old_allocator
+            return result, clone_compile_error(err_eval_expand, result_allocator), false
+        }
+    }
+    err_eval_slash, ok_eval_slash := validate_surface_package_slash_access_form(expanded_eval_form, alias_names[:])
+    if !ok_eval_slash {
+        context.allocator = old_allocator
+        return result, clone_compile_error(err_eval_slash, result_allocator), false
     }
 
     if repl_generation {

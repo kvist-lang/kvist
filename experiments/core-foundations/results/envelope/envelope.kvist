@@ -1,0 +1,12 @@
+(package envelope)
+(import "kvist:protocols" :refer [extend-type])
+(import lookup "../lookup")
+
+(defstruct Envelope [value: Data revision: int visible: bool])
+
+;; Supply both a retained field and a fresh node, even on failure.
+(defn unpack [e: Envelope] -> [v: Data n: int entries: Data valid: bool]
+  (return e.value e.revision [e.value] e.visible))
+
+(extend-type Envelope
+  lookup.Readable (read unpack))

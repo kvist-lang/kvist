@@ -235,6 +235,15 @@ macroexpand_cst_form_with_macros :: proc(form: CST_Form, macros: []User_Macro, h
                 i = next_i
                 continue
             }
+            when EXPERIMENTAL_EXTENSIONS {
+                if i == 1 && is_symbol(form.items[0], "let") && item.kind == .Vector && active_macro_lookup_index != nil {
+                    vector, issue, valid := macroexpand_rule_bindings(item, macros)
+                    if !valid { delete_cst_form(&expanded); return {}, issue, false }
+                    append(&expanded.items, vector)
+                    i += 1
+                    continue
+                }
+            }
             if err_child, ok_child := macroexpand_append_forms(&expanded.items, item, macros); !ok_child {
                 delete_cst_form(&expanded)
                 return CST_Form{}, err_child, false

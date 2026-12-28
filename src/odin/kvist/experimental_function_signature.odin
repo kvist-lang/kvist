@@ -2,8 +2,7 @@ package kvist
 
 import "core:strings"
 
-// The declaration lookup does not know a caller's local bindings. Only
-// consult it at the outer call of a top-level unannotated def initializer.
+// An unannotated def can become a named procedure after expansion.
 function_initializer_span :: proc(form: CST_Form) -> Span {
     head := decl_head_name(form)
     if head != "def" && head != "def-" { return {} }
@@ -47,12 +46,27 @@ macro_declared_proc :: proc(form: CST_Form, macros: []User_Macro, bindings: []Ma
     return macro_bool_value(head == "defn" || head == "defn-" || literal), {}, true
 }
 
-macro_unary_signature :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (Macro_Value, Compile_Error, bool) {
+// Only the outer initializer may ask for declaration signatures. The
+// expansion records which local fn values need static procedure identity.
+function_signature_initializer_allowed :: proc() -> bool {
+    index := active_macro_lookup_index
+    if index == nil || !active_macro_call_span_set { return false }
+    if index.local_initializer != {} && index.local_initializer == active_macro_call_span {
+        index.used_signature = true
+        return true
+    }
+    return index.initializer != {} && active_macro_call_span == index.initializer
+}
+
+// Both library queries return [parameter types ..., result type]. The
+// scalar mode permits multiple parameters and excludes any result that
+// could transfer storage between a projection and its caller.
+macro_function_signature :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding, scalar := false) -> (Macro_Value, Compile_Error, bool) {
     err := Compile_Error{message = "expected a named unary function with an explicit concrete result", span = form.span}
+    if scalar { err.message = "expected a named function with explicit parameters and a single scalar result" }
     if len(form.items) != 2 || active_macro_lookup_index == nil { return {}, err, false }
-    if !active_macro_call_span_set || active_macro_lookup_index.initializer == {} ||
-       active_macro_call_span != active_macro_lookup_index.initializer {
-        return {}, {message = "function composition requires a top-level def initializer", span = active_macro_call_span}, false
+    if !function_signature_initializer_allowed() {
+        return {}, {message = "function composition requires a top-level def initializer or simple let binding", span = active_macro_call_span}, false
     }
     arg, failure, ok := macro_eval_expr(form.items[1], macros, bindings)
     if !ok { return {}, failure, false }
@@ -65,17 +79,24 @@ macro_unary_signature :: proc(form: CST_Form, macros: []User_Macro, bindings: []
     decl, issue, parsed := parse_decl(top)
     if !parsed { return {}, issue, false }
     fn := &decl.proc_decl
-    if decl.kind != .Proc || len(fn.params) != 1 || fn.returns.kind != .Single { return {}, err, false }
-    param := fn.params[0]
-    if param.has_default || param.ownership == .Owned || param.mutable ||
-       strings.has_prefix(param.name, "$") || strings.contains(param.ty, "$") ||
+    if decl.kind != .Proc || fn.returns.kind != .Single ||
        strings.contains(fn.returns.single_ty, "$") || len(fn.where_constraints) != 0 {
         return {}, err, false
     }
-    result := CST_Form{kind = .Vector, span = arg.form.span}
-    for ty in ([]string{param.ty, fn.returns.single_ty}) {
-        append(&result.items, CST_Form{kind = .Symbol, text = strings.clone(ty), span = arg.form.span})
+    if scalar {
+        if !type_text_is_plain_value_scalar(fn.returns.single_ty) { return {}, err, false }
+    } else if len(fn.params) != 1 { return {}, err, false }
+    for param in fn.params {
+        if param.has_default || param.ownership == .Owned || param.mutable ||
+           strings.has_prefix(param.name, "$") || strings.contains(param.ty, "$") {
+            return {}, err, false
+        }
     }
+    result := CST_Form{kind = .Vector, span = arg.form.span}
+    for param in fn.params {
+        append(&result.items, CST_Form{kind = .Symbol, text = strings.clone(param.ty), span = arg.form.span})
+    }
+    append(&result.items, CST_Form{kind = .Symbol, text = strings.clone(fn.returns.single_ty), span = arg.form.span})
     return macro_owned_form_value(result), {}, true
 }
 
@@ -89,4 +110,58 @@ macro_transform_head :: proc(form: CST_Form) -> (Macro_Value, Compile_Error, boo
         return {}, issue, false
     }
     return macro_owned_form_value({kind = .Symbol, text = strings.clone(name), span = issue.span, resolved_transform_head = true}), {}, true
+}
+
+// Use the binding parser's boundaries. A type, tuple, cleanup marker or
+// result pattern must never turn a neighbouring expression into a rule.
+macroexpand_rule_bindings :: proc(vector: CST_Form, macros: []User_Macro) -> (CST_Form, Compile_Error, bool) {
+    ends: [dynamic]int
+    defer delete(ends)
+    bindings, _, valid := parse_let_bindings(vector, &ends)
+    defer delete(bindings)
+    if !valid { return macroexpand_cst_form_with_macros(vector, macros) }
+    index := active_macro_lookup_index
+    previous, used := index.local_initializer, index.used_signature
+    defer { index.local_initializer, index.used_signature = previous, used }
+    expanded := macroexpand_container(vector)
+    start := 0
+    for binding, i in bindings {
+        end := ends[i]
+        for j := start; j < end; j += 1 {
+            item := vector.items[j]
+            index.local_initializer, index.used_signature = {}, false
+            if j == start+1 && end-start == 2 && binding.target.kind == .Symbol &&
+               !binding.is_typed && item.kind == .List {
+                index.local_initializer = item.span
+            }
+            child, issue, ok := macroexpand_cst_form_with_macros(item, macros)
+            if !ok { delete_cst_form(&expanded); return {}, issue, false }
+            child.local_rule = index.used_signature && decl_head_name(child) == "fn"
+            append(&expanded.items, child)
+        }
+        start = end
+    }
+    return expanded, {}, true
+}
+
+// An untyped literal has a value at construction with no evaluation or
+// lifetime to move into the generated callback. Preserve the source form.
+macro_scalar_literal_type :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (Macro_Value, Compile_Error, bool) {
+    err := Compile_Error{message = "expected a numeric or boolean literal. Bind a computed value once and capture it in a typed fn", span = macro_generated_span(form.span)}
+    if len(form.items) != 2 { return {}, err, false }
+    if !function_signature_initializer_allowed() {
+        return {}, {message = "function generation requires a top-level def initializer or simple let binding", span = active_macro_call_span}, false
+    }
+    arg, failure, ok := macro_eval_expr(form.items[1], macros, bindings)
+    if !ok { return {}, failure, false }
+    defer macro_value_delete_backing(&arg)
+    if arg.kind != .Form { return {}, err, false }
+    err.span = arg.form.span
+    ty := ""
+    #partial switch arg.form.kind {
+    case .Bool: ty = "bool"
+    case .Number: ty = number_literal_type(arg.form.text)
+    case: return {}, err, false
+    }
+    return macro_owned_form_value({kind = .Symbol, text = strings.clone(ty), span = arg.form.span}), {}, true
 }

@@ -1,0 +1,92 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import "../sequences" :refer [mapcat])
+(import interval "../../static-extensions/reduction-only/interval")
+
+(defvar visits: int 0)
+(defn- fresh [n: int] -> []int
+  (inc! visits)
+  (let [items (make []int n)]
+    (dotimes [i n] (set! items[i] n))
+    items))
+
+(t.deftest fresh-expansion
+  (set! visits 0)
+  (let [xs ([]int [2 0 3])
+        output (mapcat fresh xs)]
+    (t.is (= visits 3))
+    (t.is (= (len output) 5))
+    (t.is (= output[0] 2))
+    (t.is (= output[4] 3))
+    (t.is (= (transduce (comp (mapcat fresh) (take 3)) + 0 xs) 7))
+    (t.is (= visits 6))))
+
+(defstruct Row [values: []int])
+(defn- values [row: Row] -> []int row.values)
+(defn- pair [x: int] -> [2]int ([2]int [x (+ 1 x)]))
+(defn- dynamic-pair [x: int] -> [dynamic]int ([dynamic]int [x (+ 1 x)]))
+(defn- double-item [item: Data] -> Data [item item])
+
+(t.deftest borrow-or-select
+  (let [first ([]int [1 2])
+        rows ([]Row [(Row first) (Row nil) (Row ([]int [3]))])
+        out (mapcat values rows)
+        by-field (mapcat .values rows)
+        step (mapcat values)
+        reference (into [dynamic]int step rows)]
+    (set! first[0] 9)
+    (t.is (= out[0] 1))
+    (t.is (= (len out) 3))
+    (for [item i out]
+      (t.is (= item by-field[i]))
+      (t.is (= item reference[i])))))
+
+(t.deftest fixed-array-and-owned-array
+  (let [xs ([]int [2 4])
+        fixed (mapcat pair xs)
+        dynamic (mapcat dynamic-pair xs)
+        extra 9
+        captured (mapcat (fn [x: int] -> [2]int ([2]int [x extra])) xs)]
+    (t.is (= (len fixed) 4))
+    (t.is (= (len dynamic) 4))
+    (t.is (= dynamic[3] 5))
+    (t.is (= captured[3] 9))
+    (for [n i fixed] (t.is (= n dynamic[i])))))
+
+(t.deftest data-retention
+  (let [out (mapcat double-item '[1 nil 2])
+        direct (into Data (mapcat double-item) '[1 nil 2])]
+    (t.is (data.equal? out '[1 1 nil nil 2 2]))
+    (t.is (data.equal? out direct))))
+
+(t.deftest demand
+  (dotimes [n 12]
+    (let [pulls 0
+          xs (interval.Interval 0 n (addr pulls))
+          all (mapcat fresh xs)
+          expected (/ (* n (- n 1)) 2)]
+      (t.is (= pulls n))
+      (t.is (= (len all) expected))
+      (dotimes [limit (+ expected 2)]
+        (set! pulls 0)
+        (let [out (into [dynamic]int (comp (mapcat fresh) (take limit)) xs)
+              wanted 0]
+          (while (and (< wanted n) (< (/ (* wanted (- wanted 1)) 2) limit))
+            (inc! wanted))
+          (t.is (= pulls wanted))
+          (t.is (= (len out) (min limit expected)))
+          (for [v i out] (t.is (= v all[i]))))))))
+
+(defvar pool: [3]int ([3]int [10 11 12]))
+(defn- prefix [n: int] -> []int pool[:n])
+(def- parts (overload prefix values))
+
+(t.deftest retain-overload-dispatch
+  (let [rows ([]Row [(Row ([]int [1 2]))])
+        flat (mapcat parts rows)
+        nested (mapcat parts ([]int [1 2]))]
+    (t.is (= flat[0] 1))
+    (t.is (= flat[1] 2))
+    (t.is (= (len nested) 3))
+    (t.is (= nested[2] 11))))

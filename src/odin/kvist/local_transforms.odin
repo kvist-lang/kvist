@@ -15,6 +15,7 @@ Transform_Scope :: struct {
     e: ^Emitter,
     owner: string,
     transforms: [dynamic]Local_Transform,
+    rules: [dynamic]Local_Rule,
     names: Flow_Lowering,
     error: Compile_Error,
 }
@@ -29,6 +30,7 @@ transform_binding_candidate :: proc(e: ^Emitter, form: CST_Form, owner: string) 
     if decl_head_name(form) == "quote" { return false }
     if decl_head_name(form) == "let" && len(form.items) >= 3 && form.items[1].kind == .Vector {
         for child in form.items[1].items {
+            if child.local_rule { return true }
             if child.kind == .Symbol && len(e.transform_indices) > 0 {
                 name := map_name(child.text)
                 defer delete(name)
@@ -68,6 +70,21 @@ local_transform_spec :: proc(s: ^Transform_Scope, slot: int) -> (CST_Form, bool)
     return {}, false
 }
 
+// A static Odin procedure sees itself in its own body. A Kvist let
+// initializer instead sees the previous binding. Use a fresh name for
+// each lexical rule, including when a later scope shadows a saved step.
+Local_Rule :: struct {
+    slot: int,
+    name: string,
+}
+
+local_rule_reference :: proc(s: ^Transform_Scope, slot: int, source: CST_Form) -> (CST_Form, bool) {
+    for i := len(s.rules)-1; i >= 0; i -= 1 {
+        if s.rules[i].slot == slot { return make_symbol_form(s.rules[i].name, source.span), true }
+    }
+    return {}, false
+}
+
 transform_runtime_error :: proc(form: CST_Form) -> Compile_Error {
     return {message = fmt.tprintf("transform %s cannot be used as a runtime value. Use it with comp, into, transduce, arr.into! or for :transform", form.text), span = form.span}
 }
@@ -86,6 +103,7 @@ transform_local_symbol :: proc(s: ^Transform_Scope, form: CST_Form, captures: ^T
         global.bound_transform = true
         return global
     }
+    if rule, found := local_rule_reference(s, slot, form); found { return rule }
     if _, found := local_transform_spec(s, slot); found {
         s.error = transform_runtime_error(form)
         return form
@@ -136,7 +154,13 @@ resolve_bound_transform :: proc(s: ^Transform_Scope, form: CST_Form, config: ^Tr
         for &item in result.items[1:] { item = resolve_bound_transform(s, item, config) }
         return result
     }
-    if len(form.items) != 2 || config == nil { return form }
+    if len(form.items) != 2 { return form }
+    if config == nil {
+        if len(s.rules) == 0 { return form }
+        result := transform_copy_form(form)
+        result.items[1] = lower_transform_expr(s, form.items[1])
+        return result
+    }
     result := transform_copy_form(form)
     kind, step := transform_step_kind(decl_head_name(form), s.e)
     if !step { return form }
@@ -158,6 +182,10 @@ resolve_bound_transform :: proc(s: ^Transform_Scope, form: CST_Form, config: ^Tr
         name := map_name(arg.text)
         defer delete(name)
         if slot := transform_local_slot(s, name); slot >= 0 {
+            if rule, found := local_rule_reference(s, slot, arg); found {
+                result.items[1] = rule
+                return result
+            }
             // Keep the parameter lexical. Marking it as a package symbol
             // would bypass a later shadowing local at the use site.
             if s.e.local_types[slot].static_callback && unary_transform_callback(kind) { return result }
@@ -193,7 +221,22 @@ lower_transform_let :: proc(s: ^Transform_Scope, form: CST_Form, captures: ^Tran
     start := 0
     for b, i in bindings {
         end := ends[i]
-        if is_symbol(form.items[0], "let") && is_transform_initializer(s, b.value) {
+        if b.value.local_rule && !is_discard_binding_name(b.name) {
+            literal, err, valid := parse_proc_literal_form(b.value)
+            if !valid { s.error = err; return form }
+            params: [dynamic]string
+            defer delete(params)
+            for p in literal.params { append(&params, p.name) }
+            captures := collect_proc_literal_captures(s.e, literal.body[:], params[:])
+            defer delete(captures)
+            if len(captures) > 0 {
+                s.error = {message = fmt.tprintf("local rule cannot capture %s. Use a typed fn in the callback position", captures[0].name), span = b.value.span}
+                return form
+            }
+            sym := transform_binding_temp(s, b.value, &vector.items)
+            append(&s.rules, Local_Rule{slot = len(s.e.local_types), name = sym.text})
+            bind_local_type(s.e, b.name, "")
+        } else if is_symbol(form.items[0], "let") && is_transform_initializer(s, b.value) {
             if b.is_typed || b.is_destructure || b.is_result_binding || end-start != 2 {
                 s.error = {message = "a transform needs a simple untyped let binding without cleanup markers", span = b.target_span}
                 return form
@@ -231,6 +274,8 @@ lower_transform_expr :: proc(s: ^Transform_Scope, form: CST_Form, captures: ^Tra
     depth, saved := len(s.e.local_types), len(s.transforms)
     defer resize(&s.e.local_types, depth)
     defer resize(&s.transforms, saved)
+    saved_rules := len(s.rules)
+    defer resize(&s.rules, saved_rules)
     if (head == "let" || head == "loop") && len(form.items) >= 3 && form.items[1].kind == .Vector {
         return lower_transform_let(s, form, captures)
     }
@@ -291,6 +336,7 @@ lower_transform_body :: proc(e: ^Emitter, params: []Param, body: []CST_Form, own
         if !transform_binding_candidate(e, form, owner) { continue }
         s := Transform_Scope{e = e, owner = owner}
         defer delete(s.transforms)
+        defer delete(s.rules)
         defer delete(s.names.names)
         push_local_type_scope(e)
         defer pop_local_type_scope(e)

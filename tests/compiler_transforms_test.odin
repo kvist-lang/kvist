@@ -3193,3 +3193,15 @@ reduced_bindings_require_plain_results_even_when_discarded :: proc(t: ^testing.T
         testing.expectf(t, !ok && strings.contains(err.message, example.message), "%s: %s", example.body, err.message)
     }
 }
+
+@(test)
+mapcat_rejects_fresh_slices_with_unproven_element_cleanup :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn buffers [n: int] -> [][]int (make [][]int n))
+(defn total [xs: []int] -> int
+  (transduce (comp (mapcat buffers) (map (fn [x: []int] -> int (len x)))) + 0 xs))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expectf(t, !ok && strings.contains(err.message, "mapcat cannot release this fresh buffer safely"), "%s", err.message)
+}

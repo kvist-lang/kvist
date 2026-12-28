@@ -1,0 +1,52 @@
+(package tests)
+(import t "kvist:test")
+(import "../functions" :refer [comp every-pred complement])
+(import "../rules" :refer [add small?])
+(import rules "../rules")
+
+(defn- twice [x: int] -> int (* x 2))
+(defn- consume [$f: (fn [x: int] -> int) xs: []int] -> int
+  (transduce (map f) + 0 xs))
+
+(t.deftest local-calculation
+  (let [xs ([]int [1 2 3])
+        score (comp twice add)
+        handwritten (fn [n: int] -> int (twice (add n)))
+        ys (map score xs)]
+    (t.is (= (score 2) (handwritten 2)))
+    (t.is (= (score 2) 6))
+    (t.is (= ys[1] 6))
+    (t.is (= (consume score xs) 18))
+    (t.is (= (transduce (map score) + 0 xs) 18))))
+
+(t.deftest initializer-and-consumer-see-different-names
+  (let [twice (comp twice add)
+        saved (map twice)]
+    (t.is (= (twice 2) 6))
+    (let [twice (comp rules.add rules.twice)
+          xs ([]int [1 2 3])]
+      (t.is (= (twice 2) 5))
+      (t.is (= (transduce saved + 0 xs) 18))
+      (t.is (= (transduce (map twice) + 0 xs) 15)))))
+
+(t.deftest predicates-and-named-transforms
+  (let [visible? (every-pred rules.positive? small?)
+        keep? (complement small?)
+        score (comp twice add)
+        select (filter visible?)
+        values (comp select (map score))
+        xs ([]int [0 1 3 5])]
+    (t.is (keep? 5))
+    (t.is (not (keep? 1)))
+    (t.is (= (transduce values + 0 xs) 12))))
+
+(defvar calls: int 0)
+(defn- input [] -> int
+  (inc! calls)
+  2)
+
+(t.deftest evaluate-the-argument-once
+  (let [score (comp twice add)]
+    (set! calls 0)
+    (t.is (= (score (input)) 6))
+    (t.is (= calls 1))))

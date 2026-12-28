@@ -23,6 +23,8 @@ function composition, comparison, output and static callback forwarding.
 operations together in a [streaming report](implementation-results-2026-12-25.md#composition-and-callbacks).
 Standard positional calls now support several callbacks that capture
 local values. The other new library contracts remain explicit experiments.
+[P63–P68](core-foundations.md#third-implementation-round) use local
+rules, generic functions and managed protocol results in an inbox.
 The [protocol questions](core-foundations.md#what-the-protocol-mechanism-still-needs)
 also cover associated types, combined requirements, defaults, conditional
 implementations and inspection. Public names remain individual decisions.
@@ -542,6 +544,12 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P60 | [Compare named protocol results and records](../experiments/core-foundations/results/README.md). Retain failure progress and reject results with unproven lifetimes. |
 | P61 | [Write a version manifest](../experiments/core-foundations/README.md#p61-stream-a-release-manifest) through all four features. Test byte prefixes, newline accounting and map cleanup. |
 | P62 | [Infer a generic transform callback](../experiments/core-foundations/README.md#p62-use-a-generic-function-as-a-step) from its current input. Use the same `identity` for integers, versions and Data. Check managed specialization reuse. |
+| P63 | [Compose local rules](../experiments/core-foundations/local/README.md) in a lexical binding with stable procedure identity. |
+| P64 | [Combine projections and bind literals](../experiments/core-foundations/combinators/README.md) with `juxt`, `partial` and `constantly`. |
+| P65 | [Track Data results separately](../experiments/core-foundations/results/README.md#p65-carry-a-reference-in-each-data-slot) in direct calls, generic wrappers and guarded bindings. |
+| P66 | [Collect or stop inside a buffer](../experiments/core-foundations/expansion/README.md) with the same cleanup rules in both arities of `mapcat`. |
+| P67 | [Check eager and streaming calls](../experiments/core-foundations/combinators/main.kvist) with generic identity, numeric and boolean callbacks. |
+| P68 | [Review an inbox](../experiments/core-foundations/inbox/inbox.kvist) with both collecting and short-circuiting consumers. [Check the names](core-foundations.md#which-names-belong-in-core) against existing applications. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols

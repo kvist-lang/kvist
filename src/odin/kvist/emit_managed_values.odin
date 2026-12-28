@@ -230,7 +230,9 @@ emit_owned_aggregate_result_immediate_cleanup :: proc(
 }
 
 emit_binding_assignment :: proc(e: ^Emitter, binding: Binding, value: string) {
-    if binding.is_destructure {
+    // Guarded tuple bindings can also discard an owned result. Give
+    // it a temporary and release it before a break or continue.
+    if binding.is_destructure || binding.is_result_binding {
         output_names: [dynamic]string
         synthetic: [dynamic]bool
         cleanup_discard: [dynamic]bool
@@ -353,17 +355,6 @@ emit_binding_assignment :: proc(e: ^Emitter, binding: Binding, value: string) {
             }
             result_lifecycle_delete(&lifecycle)
         }
-    } else if binding.is_result_binding {
-        line_builder := strings.builder_make()
-        defer strings.builder_destroy(&line_builder)
-        for name, idx in binding.pattern {
-            if idx > 0 {
-                strings.write_string(&line_builder, ", ")
-            }
-            strings.write_string(&line_builder, binding_output_name(name))
-        }
-        fmt.sbprintf(&line_builder, " := %s", value)
-        emit_prefixed_expr_mapped(e, "", strings.clone(strings.to_string(line_builder)), binding.value.span)
     } else if binding.name == "" {
         lifecycle, known := infer_result_lifecycle(
             e,
@@ -428,7 +419,8 @@ emit_binding_assignment :: proc(e: ^Emitter, binding: Binding, value: string) {
     } else if binding.is_typed {
         emit_prefixed_expr_mapped(e, fmt.tprintf("%s: %s = ", binding.name, binding.ty), value, binding.value.span)
     } else {
-        emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", binding.name), value, binding.value.span)
+        assignment := "::" if binding.value.local_rule else ":="
+        emit_prefixed_expr_mapped(e, fmt.tprintf("%s %s ", binding.name, assignment), value, binding.value.span)
     }
 }
 
@@ -1820,8 +1812,8 @@ emit_managed_destructure_cleanup :: proc(
             if !type_text_has_data_lifecycle(e, ty) { ty = "" }
         }
     } else {
-        proc_decl, ok_proc := find_proc_decl(e, head_name)
-        if !ok_proc || proc_decl.returns.kind != .Named { return }
+        proc_decl, ok_proc := named_result_call_decl(e, binding.value)
+        if !ok_proc { return }
         // Mirror infer_result_lifecycle when a generic result is repacked
         // into a managed value and the scope plan defers to this fallback.
         if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, binding.value.items[1:]); specialized {

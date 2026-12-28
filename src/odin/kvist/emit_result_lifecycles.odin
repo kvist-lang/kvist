@@ -104,6 +104,23 @@ result_symbol_maps_to_name :: proc(form: CST_Form, name: string) -> bool {
     return mapped == name
 }
 
+// Resolve the adapter selected by the same receiver used for emission.
+// Ordinary overload candidates are not evidence for result ownership.
+named_result_call_decl :: proc(e: ^Emitter, form: CST_Form) -> (^Proc_Decl, bool) {
+    name, decl, found := resolve_proc_call_decl(e, form.items[0].text)
+    when EXPERIMENTAL_EXTENSIONS {
+        if !found {
+            contract := operation_contract(e, name)
+            if contract == nil || len(contract.named_results) == 0 { return nil, false }
+            // A shadowed implementation name changes the spelling of
+            // the call, but its receiver still selects the same member.
+            decl, _ = resolve_overload_member(e, name, form.items[1:])
+        }
+    }
+    if decl == nil || decl.returns.kind != .Named { return nil, false }
+    return decl, true
+}
+
 result_lifecycle_call_result_count :: proc(
     e: ^Emitter,
     form: CST_Form,
@@ -119,8 +136,7 @@ result_lifecycle_call_result_count :: proc(
         defer delete(types)
         return len(types), parsed
     }
-    if _, proc_decl, ok_proc := resolve_proc_call_decl(e, form.items[0].text);
-       ok_proc && proc_decl != nil && proc_decl.returns.kind == .Named {
+    if proc_decl, ok_proc := named_result_call_decl(e, form); ok_proc {
         return len(proc_decl.returns.named), true
     }
     return ownership_imported_call_result_count(e, form.items[0].text)
@@ -863,11 +879,8 @@ infer_result_lifecycle :: proc(
         )
     }
 
-    _, proc_decl, ok_proc := resolve_proc_call_decl(e, head)
-    if !ok_proc ||
-       proc_decl == nil ||
-       proc_decl.returns.kind != .Named ||
-       len(proc_decl.returns.named) != result_count {
+    proc_decl, ok_proc := named_result_call_decl(e, form)
+    if !ok_proc || len(proc_decl.returns.named) != result_count {
         return {}, false
     }
     if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:]); specialized {

@@ -1,0 +1,33 @@
+(package inbox)
+(import data "kvist:data")
+(import envelope "../results/envelope")
+(import lookup "../results/lookup")
+(import "../functions" :refer [comp partial constantly juxt])
+(import "../sequences" :refer [mapcat])
+
+;; Each visible envelope from revision 3 onwards carries a vector of
+;; integer priorities. Priorities of 8 and above require attention.
+(defn- at-least? [low: int n: int] -> bool (>= n low))
+(def- current? (partial at-least? 3))
+(def- urgent? (partial at-least? 8))
+(def- one (constantly 1))
+
+(defn- priorities [entry: envelope.Envelope] -> Data
+  (let [[items revision _ visible?] (lookup.read entry)]
+    (if (and visible? (current? revision)) items 'nil)))
+
+(defn- priority [value: Data] -> int (int (data.int value)))
+(defn- size [items: Data] -> int (count items))
+(defn- needs-review? [items: Data] -> bool
+  (let [urgent-item? (comp urgent? priority)]
+    (> (transduce (comp (filter urgent-item?) (take 1) (map one)) + 0 items) 0)))
+
+(defn summary [entries: []envelope.Envelope] -> [n: int urgent: bool]
+  (let [items (mapcat priorities entries)
+        inspect (juxt size needs-review?)]
+    (inspect items)))
+
+(defn urgent-count [entries: []envelope.Envelope limit: int] -> int
+  (let [urgent-item? (comp urgent? priority)
+        rule (comp (mapcat priorities) (filter urgent-item?) (take limit) (map one))]
+    (transduce rule + 0 entries)))

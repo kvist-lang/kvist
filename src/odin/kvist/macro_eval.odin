@@ -177,6 +177,8 @@ Macro_Lookup_Index :: struct {
     declarations: []CST_Top_Form,
     expanded: []CST_Top_Form,
     initializer: Span,
+    local_initializer: Span,
+    used_signature: bool,
     macros: []User_Macro,
     positions: map[string]int,
 }
@@ -978,14 +980,23 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
                 }
             }
             when EXPERIMENTAL_EXTENSIONS {
+                if head.text == "kvist-intrinsic-unary-collection-result" {
+                    return macro_unary_collection_result(form, macros, bindings)
+                }
                 if head.text == "kvist-intrinsic-transform-head" {
                     return macro_transform_head(form)
                 }
                 if head.text == "kvist-intrinsic-declared-proc?" {
                     return macro_declared_proc(form, macros, bindings)
                 }
+                if head.text == "kvist-intrinsic-scalar-signature" {
+                    return macro_function_signature(form, macros, bindings, scalar = true)
+                }
+                if head.text == "kvist-intrinsic-scalar-literal-type" {
+                    return macro_scalar_literal_type(form, macros, bindings)
+                }
                 if head.text == "kvist-intrinsic-unary-signature" {
-                    return macro_unary_signature(form, macros, bindings)
+                    return macro_function_signature(form, macros, bindings)
                 }
                 if head.text == "iterator-signature" {
                     return macro_iterator_signature(form, macros, bindings)
