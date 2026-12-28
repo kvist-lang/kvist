@@ -339,6 +339,26 @@ save the threshold and award once per call. The same transform can
 also be consumed twice with fresh state for `take`. The protocol,
 input representation and default `urgent-count` interface stay the same.
 
+### P70–P72. Pass results and functions between packages
+
+- The [reader](native-results/README.md) returns a native slice and a
+  status. Try the same generic function with a fresh allocation and a
+  borrowed input field.
+- The [automatic identity trial](automatic-identity/README.md) compares
+  lookup with and without the proposed automatic name. It stages its
+  own copy of the library and builds both compilers.
+- The [callback examples](callbacks/README.md) pass generic functions,
+  selectors and overloads through two library functions. The integration
+  verifier also edits the imported implementations without changing their
+  size or timestamp.
+
+### P73. Use two capabilities on the same value
+
+The [combined report](combined/README.md) prints the later of two
+versions or the preferred release. One generic function uses two
+independent adapters. Only the comparison requirement is visible
+in the signature.
+
 ## Verification
 
 ```sh
@@ -350,11 +370,13 @@ python3 experiments/core-foundations/expansion/verify.py
 python3 experiments/core-foundations/ordering/verify.py
 python3 experiments/core-foundations/printing/verify.py
 python3 experiments/core-foundations/results/verify.py
+python3 experiments/core-foundations/native-results/verify.py
+python3 experiments/core-foundations/automatic-identity/verify.py
 python3 experiments/native-keys/verify.py
 python3 experiments/core-expansion/verify.py
 ```
 
-Each verifier accepts `--compiler PATH` for an existing extension build.
+Each verifier except the two-compiler `automatic-identity` trial accepts `--compiler PATH` for an existing extension build.
 The [integration verifier](verify.py) runs tracked debug and optimized
 tests, compares flat and package output and checks concrete calls in
 generated Odin. It changes a rule's implementation and result type

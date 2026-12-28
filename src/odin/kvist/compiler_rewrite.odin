@@ -357,12 +357,13 @@ rewrite_loop_binder :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []
     return true
 }
 
-// A bare initializer can alias a named transform. Only explicit imports
-// participate here. Weak core referrals still apply only to operations.
+// A bare initializer can alias a named transform or function. The
+// identity trial also permits the weak referral in callback positions.
 referred_initializer :: proc(item: CST_Form, aliases: []Alias_Prefix) -> bool {
     if item.kind != .Symbol { return false }
     for alias in aliases {
-        if alias.allow_unqualified_exports && alias.alias != CORE_COLLECTION_ALIAS &&
+        if alias.allow_unqualified_exports &&
+           (alias.alias != CORE_COLLECTION_ALIAS || (EXPERIMENTAL_CORE_IDENTITY && item.text == "identity")) &&
            contains_text(alias.refer_names[:], item.text) { return true }
     }
     return false

@@ -1,0 +1,13 @@
+(package main)
+(import os "core:os")
+(import model "../../model")
+(import report "../report")
+(import versions "../../ordering/versions")
+(import vprint "../../printing/version")
+
+(defn main []
+  (let [a (model.Version 1 4 0)
+        b (model.Version 1 12 1)
+        result (report.forward a b (os.to-writer os.stdout))]
+    (when (!= result.err .None) (os.exit 1))
+    (when (!= result.written 6) (os.exit 2))))

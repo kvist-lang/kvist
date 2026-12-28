@@ -79,18 +79,14 @@ macro_function_signature :: proc(form: CST_Form, macros: []User_Macro, bindings:
     decl, issue, parsed := parse_decl(top)
     if !parsed { return {}, issue, false }
     fn := &decl.proc_decl
-    if decl.kind != .Proc || fn.returns.kind != .Single ||
-       strings.contains(fn.returns.single_ty, "$") || len(fn.where_constraints) != 0 {
+    if decl.kind != .Proc || !callback_signature_available(fn) || strings.contains(fn.returns.single_ty, "$") {
         return {}, err, false
     }
     if scalar {
         if !type_text_is_plain_value_scalar(fn.returns.single_ty) { return {}, err, false }
     } else if len(fn.params) != 1 { return {}, err, false }
     for param in fn.params {
-        if param.has_default || param.ownership == .Owned || param.mutable ||
-           strings.has_prefix(param.name, "$") || strings.contains(param.ty, "$") {
-            return {}, err, false
-        }
+        if strings.contains(param.ty, "$") { return {}, err, false }
     }
     result := CST_Form{kind = .Vector, span = arg.form.span}
     for param in fn.params {

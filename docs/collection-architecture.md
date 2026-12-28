@@ -257,8 +257,11 @@ In [P69](core-foundations.md#p69-save-a-scalar-in-a-local-function),
 a local `partial` or `constantly` evaluates its scalar arguments before
 any consumer runs. Each consumer receives the saved values through
 the same non-escaping callback path as a typed `fn`.
-The [core name review](core-foundations.md#which-names-belong-in-core)
-keeps these experiments explicitly imported.
+[P70–P72](core-foundations.md#p70p72-what-crosses-a-function-boundary)
+carry the selected adapter's slice lifetime through generic calls and
+use the item type to resolve a forwarded unary function. Both choices
+are static. The [core name review](core-foundations.md#which-names-belong-in-core)
+keeps `identity` explicitly imported outside a separate opt-in trial.
 
 Decide each operation separately. Keep a qualified spelling wherever
 the result would conceal a lifetime or representation choice. Revisit

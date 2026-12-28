@@ -1,0 +1,4 @@
+(package coll)
+
+;; Return the supplied value unchanged.
+(defn identity [value: $T] -> T value)

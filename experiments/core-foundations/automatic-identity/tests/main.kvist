@@ -1,0 +1,38 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import edn "kvist:edn")
+(import k "kvist:core")
+
+(def saved (comp (map identity) (distinct-by identity)))
+
+(t.deftest values-and-views
+  (let [xs ([]int [2 2 3])
+        view (identity xs)
+        copy (map identity xs)
+        values '[1 nil [2]]
+        same (map identity values)]
+    (set! xs[0] 1)
+    (t.is (= view[0] 1))
+    (t.is (= copy[0] 2))
+    (t.is (= (transduce saved + 0 xs) 6))
+    (t.is (= (transduce (map k.identity) + 0 xs) 6))
+    (t.is (data.equal? values same))
+    (t.is (data.equal? (identity values) values))))
+
+(defn- twice [x: int] -> int (* x 2))
+(defn- apply-local [$identity: (fn [x: int] -> int)] -> int
+  (identity 3))
+
+(t.deftest lexical-binding
+  (let [identity 7]
+    (t.is (= identity 7))
+    (t.is (= (k.identity 4) 4))
+    (t.is (= (transduce saved + 0 ([]int [2 2 3])) 5)))
+  (t.is (= (apply-local twice) 6))
+  (t.is (= (identity 3) 3)))
+
+(t.deftest quoted-query
+  (let [query '[:find identity :where (identity 3)]
+        rendered (edn.write query) :defer]
+    (t.is (= rendered "[:find identity :where (identity 3)]"))))

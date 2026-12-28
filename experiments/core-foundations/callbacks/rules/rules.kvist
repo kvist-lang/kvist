@@ -1,0 +1,7 @@
+(package rules)
+
+(defstruct Row [points: int])
+(defn twice [x: $N] -> N (+ x x))
+(defn- score [row: Row] -> int row.points)
+(defn- adjust [n: int] -> int (+ n 1))
+(def points (overload score adjust))

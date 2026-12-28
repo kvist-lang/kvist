@@ -110,6 +110,74 @@ def verify_manifest(work, compiler, run):
     print("The manifest streamed pages with a scoped key map and direct printer calls.")
 
 
+def verify_forwarding(work, compiler, run):
+    trial = work / "forwarding"
+    for name in ("app", "rules", "aggregation"):
+        shutil.copytree(HERE / "callbacks" / name, trial / name)
+    rules = trial / "rules/rules.kvist"
+    original = rules.read_text()
+    stat = rules.stat()
+    baseline = "12 9 7 7 297 12"
+    # A local procedure shares the generic function's name. Repeated
+    # calls to the same forwarder must distinguish all six operands.
+    for flags in ((), ("--packages",)):
+        for before, after, expected in (
+            ("", "", baseline),
+            ("(+ x x)", "(- x x)", "0 9 7 7 297 0"),
+            ("(+ n 1)", "(+ n 2)", "12 12 7 7 297 12"),
+            ("adjust [n: int", "adjust [n: f64", None),
+            ("", "", baseline),
+        ):
+            edited = original.replace(before, after) if before else original
+            assert len(edited) == len(original) and (not before or edited != original)
+            rules.write_text(edited)
+            os.utime(rules, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+            output = work / "forwarded.odin"
+            for cold in (False, True):
+                error = "accepts int" if expected is None else None
+                run(compiler, "compile", trial / "app/main.kvist", *flags, "--ownership-audit",
+                    "-o", output, error=error, cold=cold)
+                if expected is not None:
+                    actual = run("odin", "run", output, "-file", "-warnings-as-errors").strip()
+                    assert actual == expected, (flags, after, cold, expected, actual)
+    print("Forwarded functions and overloads followed independent edits, rejection and restoration.")
+
+
+def verify_combined(work, compiler, run):
+    trial = work / "requirements/core-foundations"
+    for name in ("combined", "model", "ordering/ops", "ordering/versions",
+                 "printing/output", "printing/version"):
+        shutil.copytree(HERE / name, trial / name)
+    shutil.copytree(HERE.parent / "framed-stream/sink", trial.parent / "framed-stream/sink")
+    other = trial / "printing/alternate"
+    shutil.copytree(trial / "printing/version", other)
+    adapter = other / "version.kvist"
+    adapter.write_text(adapter.read_text().replace("(package version)", "(package alternate)"))
+
+    app = trial / "combined/app/main.kvist"
+    original = app.read_text()
+    order = '(import versions "../../ordering/versions")'
+    printer = '(import vprint "../../printing/version")'
+    conflict = '(import alternate "../../printing/alternate")'
+    output = work / "requirements.odin"
+    for flags in ((), ("--packages",)):
+        for source, error in (
+            (original, None),
+            (original.replace(order, ""), "expected Comparable receiver, got Version"),
+            (original.replace(printer, ""), "no implementation of print-to for Version"),
+            (original.replace(printer, printer + "\n" + conflict), "duplicate adoption of Printable for Version"),
+            (original.replace(order + "\n" + printer, printer + "\n" + order), None),
+        ):
+            app.write_text(source)
+            for cold in (False, True):
+                run(compiler, "compile", app, *flags, "--ownership-audit", "-o", output, cold=cold, error=error)
+                if error is None:
+                    code = output.read_text()
+                    assert "versions__compare_versions(" in code and "vprint__print_version(" in code
+                    assert run("odin", "run", output, "-file", "-warnings-as-errors") == "1.12.1"
+    print("Comparison and printing stayed independent across missing, conflicting and reordered imports.")
+
+
 def verify(work, compiler):
     env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"),
                KVIST_CACHE_DIR=str(work / "cache"), TMPDIR=str(work) + os.sep)
@@ -130,7 +198,7 @@ def verify(work, compiler):
         run("odin", "build", ROOT / "src/cli/kvist", "-warnings-as-errors",
             "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true", "-out:" + str(compiler))
 
-    for suite in ("composition", "tests", "resolution", "identity", "manifest-tests",
+    for suite in ("native-results", "callbacks", "combined", "composition", "tests", "resolution", "identity", "manifest-tests",
                   "local", "combinators", "runtime", "expansion", "inbox-tests"):
         generated = work / (suite + ".odin")
         run(compiler, "test", HERE / suite / "main.kvist", "--track-memory",
@@ -145,6 +213,8 @@ def verify(work, compiler):
             assert " := twice(kvist_item)" in code
     print("Composition, generic identity and selection passed tracked debug and speed tests.")
 
+    verify_combined(work, compiler, run)
+    verify_forwarding(work, compiler, run)
     verify_resolution(work, compiler, run)
     verify_manifest(work, compiler, run)
     app = HERE / "app/main.kvist"

@@ -218,7 +218,14 @@ result_path_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, 
         return library_view_result(frame, form, ty, count)
     }
     if frame.proof.try_storage != nil {
-        return try_storage_value(frame, form, ty, index, count)
+        valid := try_storage_value(frame, form, ty, index, count)
+        if !valid && frame.proof.try_storage.mode == .Forwarded_Operation {
+            // Continue looking for an operation in later branches, even
+            // if an unrelated return already made this proof inconclusive.
+            frame.proof.try_storage.unknown = true
+            return true
+        }
+        return valid
     }
     if frame.proof.buffer != nil {
         return count == 1 && mapcat_buffer_value(frame, form, ty)
@@ -310,7 +317,7 @@ result_path_stable :: proc(frame: Result_Path_Frame, name, ty: string, forms: []
                 }
             } else if result_dependency_name(target, []string{name}) {
                 // Filling an allocated slot does not replace its buffer.
-                if frame.proof.buffer == nil || head != "set!" || len(target.items) != 3 ||
+                if (frame.proof.buffer == nil && frame.proof.try_storage == nil) || head != "set!" || len(target.items) != 3 ||
                    decl_head_name(target) != "__kvist_index" ||
                    !result_symbol_maps_to_name(target.items[1], name) { return false }
             }

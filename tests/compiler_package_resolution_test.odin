@@ -1264,3 +1264,19 @@ flattened_struct_fields_preserve_odin_qualifiers :: proc(t: ^testing.T) {
     testing.expect(t, strings.contains(output, "cause: io.Error"), output)
     testing.expect(t, strings.contains(output, "errors: []io.Error"), output)
 }
+
+@(test)
+interactive_declarations_shadow_weak_collection_referrals :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    result, issue, ok := kvist.compile_eval_path_with_map(
+        "examples/language/hello.kvist", "(first 41)",
+        repl_generation = true,
+        repl_session_source = `(defn first [n: int] -> int (+ n 1))`,
+    )
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect(t, strings.contains(result.output, "kvist_repl_result_value := first(41)"))
+}

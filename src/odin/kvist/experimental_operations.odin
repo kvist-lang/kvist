@@ -113,6 +113,16 @@ operation_member_error :: proc(e: ^Emitter, contract: ^Operation_Contract, impl:
             return fmt.tprintf("operation must return %d named values", len(contract.named_results))
         }
         for field, i in contract.named_results {
+            if type_text_is_slice(field.ty) {
+                if impl.returns.named[i].ty != field.ty {
+                    return fmt.tprintf("%s result %d (%s) must be %s", contract.source_name, i+1, field.name, field.ty)
+                }
+                kind := try_storage_slot(e, impl, i, .Adapter)
+                if kind == .Unknown {
+                    return fmt.tprintf("cannot prove slice ownership for result %d (%s). Return fresh default-allocator storage or a stable view of an input on every path", i+1, field.name)
+                }
+                impl.operation_slice = kind
+            }
             // Managed lowering recognizes the built-in spelling. A type
             // alias is not enough to prove transfer of a reference.
             if type_text_is_managed_value(e, field.ty) && impl.returns.named[i].ty != field.ty {

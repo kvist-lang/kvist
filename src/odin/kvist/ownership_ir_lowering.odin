@@ -537,6 +537,7 @@ ownership_ir_contract_cleanup_need :: proc(
            binding_index,
            body,
            binding.pattern[result_index],
+           lifecycle.operation_slice,
        ) ||
        !result_lifecycle_condition_is_stable(
            lifecycle,
@@ -1213,6 +1214,7 @@ ownership_ir_lower_binding :: proc(
                 conditional_acquire := lifecycle.condition != .Always
                 activation := lifecycle.condition
                 activation_index := lifecycle.condition_index
+                operation_slice := lifecycle.operation_slice
                 managed_result := lifecycle.kind == .Owned_Managed
                 cleanup_head := ownership_ir_cleanup_head_for_lifecycle(
                     lifecycle,
@@ -1234,6 +1236,7 @@ ownership_ir_lower_binding :: proc(
                     binding_index,
                     body,
                     name,
+                    operation_slice,
                 ) {
                     cleanup_skip_reason = automatic_result_cleanup_skip_reason(
                         lowering.emitter,

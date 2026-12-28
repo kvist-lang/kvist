@@ -1,0 +1,10 @@
+(package report)
+(import io "core:io")
+(import ops "../../ordering/ops")
+(import out "../../printing/output")
+
+(defn write-later [a: (ops.Comparable $T) b: T dst: io.Writer] -> out.Result
+  (out.print-to (ops.later a b) dst))
+
+(defn forward [a: (ops.Comparable $T) b: T dst: io.Writer] -> out.Result
+  (write-later a b dst))

@@ -586,7 +586,7 @@ overload_obvious_call_return_type :: proc(e: ^Emitter, overload_name: string, ar
     return selected, selected != ""
 }
 
-proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: []CST_Form) -> (names: [dynamic]string, types: [dynamic]string, ok: bool) {
+proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: []CST_Form, callback_issue: ^Compile_Error = nil) -> (names: [dynamic]string, types: [dynamic]string, ok: bool) {
     candidates := proc_decl_generic_candidates(proc_decl)
     defer delete(candidates)
     if len(candidates) == 0 {
@@ -710,6 +710,23 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                     }
                 }
             }
+            when EXPERIMENTAL_EXTENSIONS {
+                if pass == .Callbacks {
+                    mapping, issue := contextual_unary_callback(e, param, actuals[idx], names[:], types[:])
+                    if issue.message != "" {
+                        if callback_issue != nil { callback_issue^ = issue }
+                        delete(remaining)
+                        return names, types, false
+                    }
+                    if mapping.output != "" {
+                        result, _ := proc_type_single_return_type(param.ty)
+                        bound := bind_generic_candidate(&names, &types, remaining[:], result, mapping.output)
+                        delete(remaining)
+                        if !bound { return names, types, false }
+                        continue
+                    }
+                }
+            }
             if pass == .Callbacks && !bind_proc_callback_generic_candidates(e, &names, &types, remaining[:], param.ty, actuals[idx]) {
                 delete(remaining)
                 return names, types, false
@@ -795,13 +812,13 @@ specialize_return_spec :: proc(e: ^Emitter, returns: Return_Spec, names, types: 
     return specialized
 }
 
-proc_decl_specialized_signature_for_args :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: []CST_Form) -> (params: [dynamic]Param, returns: Return_Spec, ok: bool) {
-    names, types, ok_bindings := proc_decl_call_type_bindings(e, proc_decl, args)
+proc_decl_specialized_signature_for_args :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: []CST_Form, callback_issue: ^Compile_Error = nil) -> (params: [dynamic]Param, returns: Return_Spec, ok: bool) {
+    names, types, ok_bindings := proc_decl_call_type_bindings(e, proc_decl, args, callback_issue)
+    defer delete(names)
+    defer delete(types)
     if !ok_bindings {
         return params, returns, false
     }
-    defer delete(names)
-    defer delete(types)
     if len(names) == 0 {
         for param in proc_decl.params {
             append(&params, param)

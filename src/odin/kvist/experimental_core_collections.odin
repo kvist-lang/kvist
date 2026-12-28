@@ -7,11 +7,16 @@ import "core:strings"
 // Public core surface backed by kvist:coll. The protocol declarations and
 // adapter helpers stay qualified. count and empty? already have core macros.
 CORE_COLLECTION_ALIAS :: "__kvist_core_collections"
-core_collection_names :: []string{
+EXPERIMENTAL_CORE_IDENTITY :: EXPERIMENTAL_EXTENSIONS && #config(KVIST_EXPERIMENTAL_CORE_IDENTITY, false)
+// Only the trial installation supplies the final declaration.
+@(private="file")
+core_collection_candidates := [?]string{
     "map", "filter", "remove", "keep", "keep-indexed", "map-indexed", "reduce", "into", "nth", "distinct", "dedupe",
     "first", "second", "last", "take", "drop", "take-while", "drop-while", "take-nth", "interpose",
     "frequencies", "group-by", "count-if", "every?", "not-every?", "not-any?", "find",
+    "identity",
 }
+core_collection_names := core_collection_candidates[:len(core_collection_candidates)-int(!EXPERIMENTAL_CORE_IDENTITY)]
 
 // A map type, a distinct type and a transform can all look like a call.
 // Check the surrounding syntax before giving a call head a core binding.
@@ -78,7 +83,7 @@ collection_child_context :: proc(form: CST_Form, i: int, aliases: []Alias_Prefix
 // receives one more argument when its enclosing macro expands.
 core_collection_call :: proc(
     form: CST_Form, threaded := false, available: []string = core_collection_names,
-    core_aliases: []string = nil, eval := true, macro_time := false,
+    core_aliases: []string = nil, eval := true, macro_time := false, operands := true,
 ) -> bool {
     head := decl_head_name(form)
     // Calls in a macro body use the macro evaluator's own helpers.
@@ -88,7 +93,7 @@ core_collection_call :: proc(
     if macro_time || is_macro_decl_head(head) || head == "unquote" || head == "splice" {
         for item in form.items {
             if len(item.items) > 0 &&
-               core_collection_call(item, false, available, core_aliases, eval, head != "quasiquote") {
+               core_collection_call(item, false, available, core_aliases, eval, head != "quasiquote", operands) {
                 return true
             }
         }
@@ -109,10 +114,18 @@ core_collection_call :: proc(
         }
     }
     for item, i in form.items {
+        when EXPERIMENTAL_CORE_IDENTITY {
+            // A callback can be the only reference, even in a saved
+            // transform that never calls an eager operation.
+            if i > 0 && item.kind == .Symbol && head != "" && !eval_head_is_decl(head) {
+                if operands && item.text == "identity" && contains_text(available, item.text) { return true }
+                if strings.has_suffix(item.text, ".identity") && qualified_collection_name(item.text, core_aliases, eval) { return true }
+            }
+        }
         step := collection_thread_step(head, i)
         if step && item.kind == .Symbol &&
            (contains_text(available, item.text) || qualified_collection_name(item.text, core_aliases, eval)) { return true }
-        if len(item.items) > 0 && !core_collection_syntax(form, i) && core_collection_call(item, step, available, core_aliases, eval) {
+        if len(item.items) > 0 && !core_collection_syntax(form, i) && core_collection_call(item, step, available, core_aliases, eval, operands = operands) {
             return true
         }
     }
@@ -121,10 +134,10 @@ core_collection_call :: proc(
 
 uses_core_collections :: proc(
     forms: []CST_Top_Form, available: []string = core_collection_names,
-    core_aliases: []string = nil, eval := true,
+    core_aliases: []string = nil, eval := true, operands := true,
 ) -> bool {
     for top in forms {
-        if core_collection_call(top.form, false, available, core_aliases, eval) { return true }
+        if core_collection_call(top.form, false, available, core_aliases, eval, operands = operands) { return true }
     }
     return false
 }
@@ -201,7 +214,10 @@ core_collection_referrals :: proc(
         if !explicit { append(&names, name) }
     }
     append(&candidates, ..names[:])
-    needed = eval_uses_collections || uses_core_collections(forms, candidates[:], core_aliases[:], false)
+    // Only lexical rewriting can tell an ordinary callback reference
+    // from a shadowing value. Let generated-call discovery request a
+    // second pass for a bare operand that actually resolves to core.
+    needed = eval_uses_collections || uses_core_collections(forms, candidates[:], core_aliases[:], false, operands = false)
     return
 }
 

@@ -1,0 +1,18 @@
+(package reader)
+
+(defprotocol Readable
+  (read [x: $Self] -> [items: []int ok: bool]))
+
+(defn forward [x: (Readable $T)] -> [values: []int valid: bool]
+  (read x))
+
+(defn relay [x: (Readable $T)] -> [values: []int valid: bool]
+  (forward x))
+
+(defn checked [x: (Readable $T)] -> [n: int ok: bool]
+  (let [xs (try (read x))]
+    (return xs[0] true)))
+
+(defn take-result [x: (Readable $T)] -> [xs: []int ok: bool]
+  (let [items (try (read x))]
+    (return items true)))

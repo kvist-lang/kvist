@@ -1232,10 +1232,10 @@ compile_eval_path_with_map :: proc(
             append(&macros, macro_decl)
         }
     }
-    // Session declarations can shadow an explicitly referred macro. Derive
-    // the index anew after every edit, including failed redefinitions.
+    // Session declarations can shadow an explicitly referred macro or
+    // an automatic core operation. Recompute after every edit.
     session_locals, prior_locals: Rewrite_Locals
-    when EXPERIMENTAL_EXTENSIONS {
+    when CORE_COLLECTIONS {
         names := collect_local_decl_names(expanded_forms[:])
         defer delete(names)
         prior_locals = index_rewrite_locals(names[:])
@@ -1250,6 +1250,8 @@ compile_eval_path_with_map :: proc(
     }
     defer delete(session_locals.declarations)
     defer delete(prior_locals.declarations)
+    context_aliases := aliases
+    aliases = repl_collection_aliases(context_aliases, &session_locals)
     eval_form_rewritten, err_rewrite_eval, ok_rewrite_eval := rewrite_form_symbols(eval_form, &session_locals, aliases, "")
     if !ok_rewrite_eval {
         context.allocator = old_allocator
@@ -1287,7 +1289,7 @@ compile_eval_path_with_map :: proc(
         append(&unavailable_adapters, ..repl_stale_proc_names)
         for &top in expanded_forms {
             if !top.deferred_generator { continue }
-            proc_form, issue, valid := expand_interactive_form(top.form, macros[:], aliases)
+            proc_form, issue, valid := expand_interactive_form(top.form, macros[:], context_aliases)
             if !valid {
                 macro_eval_restore_anchor(previous_macro_anchor)
                 context.allocator = old_allocator
@@ -1347,17 +1349,18 @@ compile_eval_path_with_map :: proc(
             }
             // Replaying an older definition must not retroactively capture
             // a helper declared later under the name of a referred macro.
-            when EXPERIMENTAL_EXTENSIONS {
+            when CORE_COLLECTIONS {
                 if declared, known := decl_symbol_name(top.form); known { prior_locals.declarations[declared] = false }
             }
-            rewritten, err_rewritten, ok_rewritten := rewrite_form_symbols(top.form, &prior_locals, aliases, "")
+            prior_aliases := repl_collection_aliases(context_aliases, &prior_locals)
+            rewritten, err_rewritten, ok_rewritten := rewrite_form_symbols(top.form, &prior_locals, prior_aliases, "")
             if !ok_rewritten {
                 context.allocator = old_allocator
                 return result, clone_compile_error(err_rewritten, result_allocator), false
             }
             previous_session_anchor := macro_eval_set_anchor(path)
             expanded_session, err_expanded, ok_expanded :=
-                expand_interactive_form(rewritten, macros[:], aliases, expanded_forms[:])
+                expand_interactive_form(rewritten, macros[:], prior_aliases, expanded_forms[:])
             macro_eval_restore_anchor(previous_session_anchor)
             if !ok_expanded {
                 context.allocator = old_allocator

@@ -1438,6 +1438,23 @@ callback_symbol_escapes_form :: proc(e: ^Emitter, callback_name: string, form: C
                     return false
                 }
             }
+            when EXPERIMENTAL_EXTENSIONS {
+                // A derived eager operation may select a different member
+                // per input. Require every candidate to keep the callback local.
+                if group, known := find_overload_decl(e, head_name); known && group.derived_overload != nil &&
+                   len(group.overload_members) > 0 && lookup_local_binding(e, head_name) == nil {
+                    for arg, idx in form.items[1:] {
+                        if !callback_symbol_escapes_form(e, callback_name, arg, depth) { continue }
+                        for member in group.overload_members {
+                            decl, found := find_proc_decl(e, member)
+                            if !found || !worker_arg_callback_is_non_escaping(e, decl, form.items[1:], callback_name, idx, depth) {
+                                return true
+                            }
+                        }
+                    }
+                    return false
+                }
+            }
             if _, callee, ok_callee := resolve_proc_call_decl(e, head); ok_callee {
                 for item, idx in form.items[1:] {
                     if worker_arg_callback_is_non_escaping(e, callee, form.items[1:], callback_name, idx, depth) {
@@ -2324,7 +2341,15 @@ emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, pro
     defer for value in values { delete(value.captures) }
     for arg, idx in args {
         if idx >= len(proc_decl.params) || !type_text_is_proc(proc_decl.params[idx].ty) { continue }
-        expression, captures, field, specialized, issue, valid := captured_callback_arg_context(e, arg, proc_decl.params[idx].ty)
+        expected := proc_decl.params[idx].ty
+        when EXPERIMENTAL_EXTENSIONS {
+            if arg.captured_constant && strings.contains(expected, "$") {
+                concrete, _, known := proc_decl_specialized_signature_for_args(e, proc_decl, args)
+                defer delete(concrete)
+                if known { expected = concrete[idx].ty }
+            }
+        }
+        expression, captures, field, specialized, issue, valid := captured_callback_arg_context(e, arg, expected)
         if !valid { return "", true, issue, false }
         if !specialized { continue }
         append(&slots, Callback_Specialization{idx, len(captures), field})
@@ -2340,7 +2365,15 @@ emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, pro
         i := slot.param_index
         if !proc_callback_param_non_escaping(e, proc_decl, i) {
             kind := "field-selector" if slot.field_selector != "" else "captured"
-            return "", true, {message = fmt.tprintf("%s callback cannot be passed to %s because callback parameter %s may escape", kind, call_name, proc_decl.params[i].name), span = args[i].span}, false
+            display := call_name
+            when EXPERIMENTAL_EXTENSIONS {
+                if e.captured_proc_specializations != nil {
+                    for spec in e.captured_proc_specializations^ {
+                        if spec.managed_decl == proc_decl { display = spec.original_name; break }
+                    }
+                }
+            }
+            return "", true, {message = fmt.tprintf("%s callback cannot be passed to %s because callback parameter %s may escape", kind, display, proc_decl.params[i].name), span = args[i].span}, false
         }
         if slot.field_selector != "" {
             bindings, issue, valid := field_selector_typeid_bindings(e, proc_decl, args, i, slot.field_selector)

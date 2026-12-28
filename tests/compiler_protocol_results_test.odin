@@ -58,7 +58,7 @@ protocol_named_results_require_positional_types :: proc(t: ^testing.T) {
 protocol_named_results_reject_hidden_lifetimes :: proc(t: ^testing.T) {
     when !kvist.EXPERIMENTAL_EXTENSIONS { return }
     // Even an unused protocol must reject unsupported result storage.
-    for ty in ([]string{"Managed", "DataAlias", "string", "[]int", "^int", "[dynamic]int", "[2]string", "Borrow", "Nested",
+    for ty in ([]string{"Managed", "DataAlias", "string", "^int", "[dynamic]int", "[2]string", "Borrow", "Nested",
                          "Alias", "$T", "Self", "io.Writer", "^io.Error"}) {
         source := fmt.aprintf(`(package main)
 (import io "core:io")
@@ -83,6 +83,10 @@ protocol_result_diagnostics_reference_the_method :: proc(t: ^testing.T) {
     when !kvist.EXPERIMENTAL_EXTENSIONS { return }
     for sample in ([]struct{signature, message: string}{
         {"[x: $Self] -> [only: Data]", "cannot be a lone named Data result"},
+        {"[x: $Self] -> [only: []int]", "requires a slice of concrete plain elements in a tuple"},
+        {"[x: $Self] -> [v: []Data ok: bool]", "requires a slice of concrete plain elements in a tuple"},
+        {"[x: $Self] -> [v: []string ok: bool]", "requires a slice of concrete plain elements in a tuple"},
+        {"[x: $Self] -> [v: []int w: []int]", "supports only one native slice result"},
         {"[x: $Self] -> []", "read expects a concrete type or named results"},
         {"[x: $Self] -> [int bool]", "read expects a concrete type or named results"},
         {"[x: $Self] -> [value: int value: bool]", "duplicate result name value in read"},
@@ -108,12 +112,14 @@ protocol_result_storage_remains_checked_at_each_slot :: proc(t: ^testing.T) {
 (defn read-row [r: Row] -> [v: Data bytes: []int pass: bool]
   (return [1] %s true))
 (defprotocol Reader
-  (read [x: $Self] -> [item: Data payload: []int ok: bool] (overload read-row)))`, value)
+  (read [x: $Self] -> [item: Data payload: []int ok: bool] (overload read-row)))
+(defn run [r: Row] (let [[v items valid] (read r)] (println (len items) valid)))`, value)
         defer delete(source)
         output, issue, ok := kvist.compile_source(source)
         defer delete(output)
         defer kvist.compile_error_delete(&issue)
-        testing.expect(t, !ok && strings.contains(issue.message, "read result 2 (payload) must be a concrete plain value"), issue.message)
+        if !testing.expect(t, ok, issue.message) { continue }
+        testing.expect_value(t, strings.contains(output, "defer delete(items)"), value == "(make []int 3)")
     }
 }
 
@@ -133,5 +139,59 @@ protocol_managed_result_rejects_overwriting_an_output :: proc(t: ^testing.T) {
         defer delete(output)
         defer kvist.compile_error_delete(&issue)
         testing.expect(t, !ok && strings.contains(issue.message, ":or-return cannot forward a managed Data result safely"), issue.message)
+    }
+}
+
+@(test)
+protocol_slice_requires_a_stable_source :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for body in ([]string{
+        "(return (make []int 3 context.allocator) true)",
+        "(let [xs (make []int 2) :defer] (return xs true))",
+        "(if r.ok (return r.items true) (return (make []int 3) false))",
+        "(let [xs (make []int 2)] (set! xs r.items) (return xs true))",
+        "(let [storage ([2]int [1 2])] (return storage[:] true))",
+    }) {
+        source := fmt.aprintf(`(package main)
+(defstruct Row [items: []int ok: bool])
+(defn read-row [r: Row] -> [xs: []int valid: bool] %s)
+(defprotocol Reader (read [r: $Self] -> [items: []int ok: bool] (overload read-row)))`, body)
+        defer delete(source)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, !ok && strings.contains(issue.message, "cannot prove slice ownership"),
+                       fmt.tprintf("%s: %s", body, issue.message))
+    }
+}
+
+@(test)
+protocol_slice_boundaries_reject_invalid_cleanup_and_escape :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for sample in ([]struct{body, error: string}{
+        {"(let [[xs ok] (read r) :defer] (println ok))", "borrowed protocol slice"},
+        {"(let [[xs ok] (read r) ys xs :defer] (println ok))", "borrowed protocol slice"},
+        {"(let [[xs ok] (read r) ys xs] (delete ys))", "borrowed protocol slice"},
+        {"(let [xs (let [[ys ok] (read r)] ys) :defer] (println xs))", "borrowed protocol slice"},
+        {"(let [xs (let [[ys ok] (read r)] ys)] (delete xs))", "borrowed protocol slice"},
+        {"-> [xs: []int ok: bool] (let [[xs ok] (read x) :or-return] (return xs ok))", ":or-return cannot overwrite"},
+        {"-> [xs: []int ok: bool] (if r.ok (read r) (read x))", "cannot prove slice ownership"},
+        {"-> [xs: []int ok: bool] (when r.ok (return (read x))) (read r)", "cannot prove slice ownership"},
+        {"-> [xs: []int ok: bool] (let [a ([2]int [1 2]) v (Row a[:] true)] (read v))", "cannot prove slice ownership"},
+        {"-> [xs: []int ok: bool] (let [[ys valid] (read x)] (return ys[1:] valid))", "cannot prove slice ownership"},
+    }) {
+        source := fmt.aprintf(`(package main)
+(defstruct Row [items: []int ok: bool])
+(defstruct Source [n: int])
+(defn borrow [r: Row] -> [v: []int good: bool] (return r.items r.ok))
+(defn fresh [x: Source] -> [v: []int good: bool] (return (make []int x.n) true))
+(defprotocol Reader (read [x: $Self] -> [items: []int ok: bool] (overload borrow fresh)))
+(defn run [r: Row x: Source] %s)`, sample.body)
+        defer delete(source)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, !ok && strings.contains(issue.message, sample.error),
+                       fmt.tprintf("%s: %s", sample.body, issue.message))
     }
 }

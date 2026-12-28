@@ -1,0 +1,26 @@
+(package main)
+(import mem "core:mem")
+(import b "../buffers")
+(import r "../reader")
+
+(defn exercise [input: b.View]
+  (let [[a ok] (r.read input)
+        [c valid] (r.relay input)]
+    (assert ok)
+    (assert valid)
+    (set! a[0] 7)
+    (set! c[1] 8)))
+
+(defn main []
+  (let [storage ([3]int [3 4 5])
+        input (b.View storage[:] true)
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (exercise input)
+    (set! context.allocator allocator)
+    (println storage[0] storage[1]
+             track.total-allocation-count track.total-free-count
+             track.current-memory-allocated)))

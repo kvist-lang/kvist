@@ -90,6 +90,10 @@ generated_call_changed :: proc(before, after: CST_Form, pending := false) -> boo
        (!pending || strings.has_prefix(after.items[0].text, CORE_COLLECTION_ALIAS + "__")) { return true }
     if len(before.items) != len(after.items) { return false }
     for item, i in before.items {
+        when EXPERIMENTAL_CORE_IDENTITY {
+            if i > 0 && is_symbol(item, "identity") && after.items[i].text != item.text &&
+               (!pending || strings.has_prefix(after.items[i].text, CORE_COLLECTION_ALIAS + "__")) { return true }
+        }
         if len(item.items) > 0 && generated_call_changed(item, after.items[i], pending) { return true }
     }
     return false
@@ -140,6 +144,26 @@ has_imported_collection_macro :: proc(anchor: string, forms: []CST_Top_Form) -> 
         }
     }
     return false
+}
+
+// Re-expansion resolves generated calls a second time. Hide any
+// weak referrals shadowed by the session in both passes. Leave cached
+// aliases and the explicitly qualified package intact.
+repl_collection_aliases :: proc(aliases: []Alias_Prefix, locals: ^Rewrite_Locals) -> []Alias_Prefix {
+    if len(aliases) == 0 || aliases[len(aliases)-1].alias != CORE_COLLECTION_ALIAS { return aliases }
+    core := aliases[len(aliases)-1]
+    for name in core.refer_names {
+        if !rewrite_has_local(locals, name) { continue }
+        scoped := make([]Alias_Prefix, len(aliases), context.temp_allocator)
+        copy(scoped, aliases)
+        core.refer_names = nil
+        for candidate in aliases[len(aliases)-1].refer_names {
+            if !rewrite_has_local(locals, candidate) { append(&core.refer_names, candidate) }
+        }
+        scoped[len(scoped)-1] = core
+        return scoped
+    }
+    return aliases
 }
 
 expand_interactive_form :: proc(

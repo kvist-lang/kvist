@@ -1,0 +1,21 @@
+(package buffers)
+(import "kvist:protocols" :refer [extend-type])
+(import reader "../reader")
+
+(defstruct Fresh [n: int ok: bool])
+(defstruct View [items: []int ok: bool])
+
+;; Both adapters produce a populated slice even when the status is false.
+(defn allocate [x: Fresh] -> [out: []int valid: bool]
+  (let [xs (make []int 3)]
+    (set! xs[0] x.n)
+    (return xs x.ok)))
+
+(defn borrow [x: View] -> [out: []int valid: bool]
+  (return x.items x.ok))
+
+(extend-type Fresh
+  reader.Readable (read allocate))
+
+(extend-type View
+  reader.Readable (read borrow))

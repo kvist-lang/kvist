@@ -52,8 +52,8 @@ def test_packages(compiler, work, app):
     assert "same_by_p(external_id, a, b)" in output
     assert re.search(r"c := kvp_\w+\.batches__map_batch\(serial, batch\)", output)
     assert "delete(kvist_place^)" in output and "(&c, &kvist_owner_" in output
-    assert re.search(r"map_batch\(\(proc\(kvp_\w+\.billing__Invoice\) -> Document\)\(render\), batch\)", output)
-    assert re.search(r"ops__base__map_slice\(\(proc\(int\) -> string\)\(render\), numbers\)", output)
+    assert re.search(r"map_batch\(\(proc\(kvp_\w+\.billing__Invoice\) -> Document\)\(render_invoice\), batch\)", output)
+    assert re.search(r"ops__base__map_slice\(\(proc\(int\) -> string\)\(render_number\), numbers\)", output)
     assert re.search(r"\^\[dynamic\]Document, .*delete\(kvist_place\^\).*\(&documents,", output)
     assert re.search(r"kvist_data_release\(kvist_item\).*delete\(kvist_values\).*\(&rows,", output)
     assert "incremented := (proc(" in output and "transformed := (proc(" in output
