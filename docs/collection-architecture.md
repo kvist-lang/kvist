@@ -225,12 +225,17 @@ use `Reducible` alone on an interval without indexing, counting or
 iteration. Eager expansion uses the existing transform. Native key
 selection uses a Kvist reduction and an Odin map.
 
-**Next steps.** Keep these operations qualified while closing three gaps.
+**P55.** A [typed static parameter](transforms.md#forward-a-function-into-a-step)
+can enter a unary transform directly. The wrapper now uses `(mapcat f)`.
+Follow borrowed results through forwarded parameters and reject known
+allocations at the caller. The direct allocating step still owns and
+cleans up its buffer. Keep these operations qualified while closing
+three gaps.
 
-1. **Forward a statically known function.** The expansion wrapper needs
-   a typed literal around its function parameter. Resolve a direct
-   parameter against the same signature and lexical binding. Keep the
-   checks against local substitutions and expired captures.
+1. **Multiple captures.** Specialization currently accepts one callback
+   with captured state per call. Check distinct and shared environments,
+   capture order, aliasing, naming, cleanup and lifetime diagnostics before
+   supporting two. The local transform already handles both expressions.
 2. **Separate arity from identity.** A package function called `mapcat`
    currently hides the transform in its own body. Check explicit
    qualification, imports, local names and application collisions before
@@ -343,6 +348,9 @@ package. A list of exported names alone cannot establish generality.
 | Functions and sources | identity, constantly, complement, partial, comp, juxt, fnil, predicates, range, repeat, repeatedly and iterate need explicit capture and demand rules. |
 
 ## E. Function composition
+
+The [core foundations plan](core-foundations.md#functions) connects this
+work with values, output, resources and general protocol requirements.
 
 Preserve allocation-free local callbacks. Test a returned scalar capture,
 then an owned buffer, and reject an expired borrow. Compare generated code

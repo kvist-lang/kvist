@@ -1,0 +1,31 @@
+(package releases)
+(import io "core:io")
+(import model "../model")
+(import fun "../functions")
+(import ops "../ordering/ops")
+(import out "../printing/output")
+
+(defstruct Candidate [version: model.Version published: bool withdrawn: bool])
+(defstruct Choice [found: bool version: model.Version])
+
+(defn- published? [c: Candidate] -> bool c.published)
+(defn- withdrawn? [c: Candidate] -> bool c.withdrawn)
+(defn- version [c: Candidate] -> model.Version c.version)
+(defn- supported? [v: model.Version] -> bool (= v.major 1))
+
+(def- available? (fun.complement withdrawn?))
+(def- compatible? (fun.comp supported? version))
+(def eligible? (fun.every-pred published? available? compatible?))
+(def- candidates (comp (filter eligible?) (map version)))
+
+(defn- prefer [best: Choice v: model.Version] -> Choice
+  (Choice true (if best.found (ops.later best.version v) v)))
+
+(defn latest [xs: []Candidate] -> Choice
+  (transduce candidates prefer (zero Choice) xs))
+
+(defn report [xs: []Candidate dst: io.Writer] -> [found: bool status: out.Result]
+  (let [best (latest xs)]
+    (if best.found
+      (return true (out.print-to best.version dst))
+      (return false (zero out.Result)))))

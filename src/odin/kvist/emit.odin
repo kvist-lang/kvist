@@ -699,6 +699,9 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             }
             call_args := call.items[1:]
             resolution := keyword_args_call_resolution(e, proc_decl, call_args)
+            if err := validate_static_transform_buffers(e, proc_decl, call_args, resolution); err.message != "" {
+                return "", err, false
+            }
             when CORE_COLLECTIONS {
                 if len(proc_decl.extension_requirements) > 0 {
                     if _, shadowed := lookup_local_type(e, head_name); !shadowed {
@@ -745,6 +748,11 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             when CORE_COLLECTIONS {
                 if op := operation_contract(e, head_name); op != nil && len(call_args) == len(arg_texts_with_defaults) {
                     idx := op.receiver_index
+                    if len(op.inputs) == 0 {
+                        if err := repeated_receiver_error(e, call, op.params, idx); err.message != "" {
+                            return "", err, false
+                        }
+                    }
                     arg_texts_with_defaults[idx] = mapping_slice_argument(e, proc_decl, call_args[idx], arg_texts_with_defaults[idx], false, idx)
                 }
                 if mapping.output != "" && !mapping.field {

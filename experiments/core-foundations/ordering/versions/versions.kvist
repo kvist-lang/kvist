@@ -1,0 +1,18 @@
+(package versions)
+(import model "../../model")
+(import ops "../ops")
+(import "kvist:protocols" :refer [extend-type])
+
+(defn- compare-versions [a: model.Version b: model.Version] -> int
+  (cond
+    (< a.major b.major) -1
+    (> a.major b.major) 1
+    (< a.minor b.minor) -1
+    (> a.minor b.minor) 1
+    (< a.patch b.patch) -1
+    (> a.patch b.patch) 1
+    :else 0))
+
+(extend-type model.Version
+  ops.Comparable
+  (compare compare-versions))

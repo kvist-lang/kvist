@@ -36,3 +36,28 @@
     (t.is (data.equal? eager '[1 2 nil 3]))
     (t.is (data.equal? fused eager))
     (t.is (data.equal? first-two '[1 2]))))
+
+(defn- selected-sum [$keep?: (fn [x: int] -> bool) $project: (fn [x: int] -> int) xs: []int] -> int
+  (let [selected (comp (filter keep?) (map project))]
+    (transduce selected + 0 xs)))
+
+(defn- positive? [n: int] -> bool (> n 0))
+(defn- twice [n: int] -> int (* 2 n))
+
+(t.deftest forward-to-named-steps
+  (let [xs ([]int [-1 0 1 2 3]) threshold 1 bias 10]
+    (t.is (= (selected-sum positive? twice xs) 12))
+    (t.is (= (selected-sum (fn [x: int] -> bool (> x threshold)) twice xs) 10))
+    (t.is (= (selected-sum positive? (fn [x: int] -> int (+ x bias)) xs) 36))
+    (let [rule (comp (filter (fn [x: int] -> bool (> x threshold)))
+                     (map (fn [x: int] -> int (+ x bias))))]
+      (t.is (= (transduce rule + 0 xs) 25)))))
+
+(defn- fresh [n: int] -> []int
+  (let [items (make []int n)]
+    (dotimes [i n] (set! items[i] n))
+    items))
+
+(t.deftest direct-expansion-owns-the-fresh-slice
+  (let [xs ([]int [2 3 4])]
+    (t.is (= (transduce (comp (mapcat fresh) (take 3)) + 0 xs) 7))))

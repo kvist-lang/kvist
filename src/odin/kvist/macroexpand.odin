@@ -897,6 +897,10 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
                 continue
             }
         }
+        when EXPERIMENTAL_EXTENSIONS {
+            lookup.expanded = expanded[:]
+            lookup.initializer = function_initializer_span(top.form)
+        }
         clear(&expanded_forms)
         if err_expand, ok_expand := macroexpand_append_forms(&expanded_forms, top.form, macros[:]); !ok_expand {
             delete_cst_form_slice(&expanded_forms)

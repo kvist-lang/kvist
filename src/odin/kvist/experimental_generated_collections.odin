@@ -143,8 +143,16 @@ has_imported_collection_macro :: proc(anchor: string, forms: []CST_Top_Form) -> 
 }
 
 expand_interactive_form :: proc(
-    form: CST_Form, macros: []User_Macro, aliases: []Alias_Prefix,
+    form: CST_Form, macros: []User_Macro, aliases: []Alias_Prefix, declarations: []CST_Top_Form = nil,
 ) -> (CST_Form, Compile_Error, bool) {
+    // Interactive definitions see the expanded package and this generation's
+    // preceding definitions. Do not retain their forms across submissions.
+    when EXPERIMENTAL_EXTENSIONS {
+        lookup := Macro_Lookup_Index{expanded = declarations, initializer = function_initializer_span(form)}
+        previous := active_macro_lookup_index
+        active_macro_lookup_index = &lookup
+        defer active_macro_lookup_index = previous
+    }
     expanded, err, ok := macroexpand_cst_form_with_macros(form, macros)
     when CORE_COLLECTIONS {
         if ok && len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS && core_collection_call(expanded) {

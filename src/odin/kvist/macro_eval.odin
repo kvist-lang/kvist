@@ -175,6 +175,8 @@ parse_user_macro_decl :: proc(top: CST_Top_Form) -> (macro_decl: User_Macro, err
 // across compilations/REPL generations. A nested expansion restores its parent.
 Macro_Lookup_Index :: struct {
     declarations: []CST_Top_Form,
+    expanded: []CST_Top_Form,
+    initializer: Span,
     macros: []User_Macro,
     positions: map[string]int,
 }
@@ -976,6 +978,9 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
                 }
             }
             when EXPERIMENTAL_EXTENSIONS {
+                if head.text == "kvist-intrinsic-unary-signature" {
+                    return macro_unary_signature(form, macros, bindings)
+                }
                 if head.text == "iterator-signature" {
                     return macro_iterator_signature(form, macros, bindings)
                 }

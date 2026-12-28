@@ -468,6 +468,11 @@ validate_source_protocol :: proc(e: ^Emitter, source: ^Source_Decl, state_ty: st
     return {}, true
 }
 
+unary_transform_callback :: proc(kind: Transform_Step_Kind) -> bool {
+    return kind == .Map || kind == .Mapcat || kind == .Filter || kind == .Remove ||
+           kind == .Take_While || kind == .Drop_While || kind == .Distinct_By
+}
+
 transform_count_step :: proc(kind: Transform_Step_Kind) -> bool {
     return kind == .Take || kind == .Drop || kind == .Take_Nth
 }
@@ -711,6 +716,21 @@ transform_step_capture_params :: proc(e: ^Emitter, steps: []Transform_Step) -> (
             collect_proc_literal_captures_from_form(e, &arg, nil, &captures)
 			continue
 		}
+        // Static procedures are visible inside the generated loops.
+        // Only their captured values need runtime storage.
+        if step.callback.kind == .Symbol && !step.callback.bound_transform {
+            name := map_name(step.callback.text)
+            defer delete(name)
+            if local := lookup_local_binding(e, name); local != nil && local.static_callback {
+                if ctx, known := lookup_callback_context(e, name); known {
+                    for value in ctx.capture_names {
+                        ty, _ := lookup_local_type(e, value)
+                        append_capture_param_unique(&captures, proc_literal_capture_param(value, ty))
+                    }
+                }
+                continue
+            }
+        }
 		callback_captures, err_callback, ok_callback := transform_fn_capture_params(e, step.callback)
 		if !ok_callback {
 			return captures, err_callback, false
@@ -734,6 +754,38 @@ transform_callee :: proc(e: ^Emitter, callback: CST_Form, name: string, decl: ^P
     defer delete(signature)
     args := "kvist_a" if len(decl.params) == 1 else "kvist_a, kvist_b"
     return fmt.aprintf("(%s {{ return %s(%s) }})", signature, name, args)
+}
+
+// Check the source signature even when a selector or a captured
+// environment changes the physical signature of the specialization.
+static_transform_call :: proc(
+    e: ^Emitter, callback: CST_Form, name, ty, input_text, input_ty: string,
+) -> (string, string, Compile_Error, bool) {
+    inputs, parsed := proc_type_param_types(ty)
+    defer delete(inputs)
+    defer for input in inputs { delete(input) }
+    if !parsed || len(inputs) != 1 {
+        return "", "", {message = "transform callback currently expects a one-argument function", span = callback.span}, false
+    }
+    if !generic_type_text_matches(inputs[0], input_ty) {
+        return "", "", {message = fmt.tprintf("transform callback expects %s but pipeline has %s", inputs[0], input_ty), span = callback.span}, false
+    }
+    outputs, valid := proc_type_return_types(ty)
+    defer delete(outputs)
+    if !valid || len(outputs) != 1 {
+        return "", "", {message = "transform callback currently expects a single return value", span = callback.span}, false
+    }
+    output, _ := strings.replace_all(outputs[0], "$", "", context.temp_allocator)
+    if type_text_is_managed_value(e, output) || type_text_is_owned_result(output) {
+        return "", "", {message = "static transform callback needs a result with known ownership. Use a typed fn literal or named function", span = callback.span}, false
+    }
+    args := make([dynamic]string, context.temp_allocator)
+    if ctx, known := lookup_callback_context(e, name); known {
+        if ctx.field_selector != "" { return fmt.tprintf("%s.%s", input_text, ctx.field_selector), output, {}, true }
+        append(&args, ..ctx.capture_names[:])
+    }
+    append(&args, input_text)
+    return emit_call_text(name, args[:]), output, {}, true
 }
 
 proc_callback_call :: proc(
@@ -760,7 +812,10 @@ proc_callback_call :: proc(
         return "", "", Compile_Error{message = "transform callback currently expects a function symbol, field selector, or fn literal", span = callback.span}, false
     }
     proc_name := map_name(callback.text)
-    if _, shadowed := lookup_local_type(e, proc_name); shadowed && !callback.bound_transform {
+    if local := lookup_local_binding(e, proc_name); local != nil && !callback.bound_transform {
+        if local.static_callback {
+            return static_transform_call(e, callback, proc_name, local.ty, input_text, input_ty)
+        }
         return "", "", Compile_Error{
             message = fmt.tprintf("transform callback %s is a local binding. Use a typed fn literal to call it", callback.text),
             span = callback.span,

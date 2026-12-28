@@ -1,0 +1,22 @@
+(package main)
+(import io "core:io")
+(import os "core:os")
+(import model "../model")
+(import out "output")
+(import vprint "version")
+(import sink "../../framed-stream/sink")
+
+;; Keep the previous version in a bounded field. Send the new one
+;; straight to the caller’s stream.
+(defn report [previous: model.Version current: model.Version dst: io.Writer] -> int
+  (let [field (zero [16]byte)
+        old (out.render previous field[:12])]
+    (when (!= old.err .None) (return 1))
+    (let [n (+ old.written (copy field[old.written:] " -> "))
+          [written err] (sink.write! dst field[:n] 0)]
+      (when (or (!= err .None) (!= written n)) (return 2))
+      (let [next (out.print-to current dst)]
+        (if (= next.err .None) 0 3)))))
+
+(defn main []
+  (os.exit (report (model.Version 1 2 3) (model.Version 4 5 6) (os.to-writer os.stdout))))

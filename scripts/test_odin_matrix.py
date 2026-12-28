@@ -49,6 +49,8 @@ EXPERIMENTAL_FLAGS = tuple(
 EXPERIMENTAL_SUITES = (
     "typed-macros/tests", "static-extensions/stdlib", "static-extensions/reduction-only",
     "framed-stream/decoder-tests", "framed-stream/delivery-tests", "core-expansion/push",
+    "core-foundations/composition", "core-foundations/ordering/tests",
+    "core-foundations/printing/tests", "core-foundations/tests",
     "library-transducers", "open-transforms", "owned-groups", "transform-bindings/push", "derivation/records/tests",
     "derivation/records/typed-tests", "buildtime/dependencies/tests", "buildtime/strings", "macro-hygiene",
     "macro-hygiene/derivation", "static-extensions/constraints",
