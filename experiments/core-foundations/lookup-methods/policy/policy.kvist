@@ -1,0 +1,7 @@
+(package policy)
+
+;; The result type and key are shared by the method and this call.
+(defn get-or [$read: (fn [xs: $C key: $K] -> [item: $V found: bool])
+              xs: C key: K fallback: V] -> V
+  (let [[item found] (read xs key)]
+    (if found item fallback)))

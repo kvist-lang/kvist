@@ -21,40 +21,67 @@ operation_slice_binding :: proc(e: ^Emitter, b: Binding) -> (int, Result_Lifecyc
     return -1, .Unknown
 }
 
-borrowed_slice_cleanup :: proc(e: ^Emitter, remaining: []Binding, body: []CST_Form, name: string) -> (Span, bool) {
-    if is_discard_binding_name(name) { return {}, false }
-    for b, i in remaining {
-        if result_symbol_maps_to_name(b.value, name) {
-            if b.deferred_delete || b.err_deferred_delete || b.defer_with_cleanup { return b.value.span, true }
-            if site, found := borrowed_slice_cleanup(e, remaining[i+1:], body, b.name); found { return site, true }
+// Follow the value of a let or branch as well as explicit cleanup inside
+// it. An expression that only reads the slice, e.g. (make []byte (len xs)),
+// creates no alias. A single borrowed alternative forbids cleanup.
+borrowed_slice_cleanup :: proc(
+    e: ^Emitter, remaining: []Binding, body: []CST_Form, borrowed: []string,
+) -> (site: Span, cleanup, aliases: bool) {
+    names: [dynamic]string
+    defer delete(names)
+    append(&names, ..borrowed)
+    for b in remaining {
+        location, found, view := borrowed_slice_form_cleanup(e, b.value, names[:])
+        if found { return location, true, false }
+        if view && (b.deferred_delete || b.err_deferred_delete || b.defer_with_cleanup) {
+            return b.value.span, true, false
         }
-        if site, found := borrowed_slice_form_cleanup(e, b.value, name); found { return site, true }
-        if binding_declares_mapped_name(b, name) { return {}, false }
+        declared: [dynamic]string
+        defer delete(declared)
+        binding_declared_names_append(b, &declared)
+        for name in declared { binding_names_remove(&names, name) }
+        if view && !is_discard_binding_name(b.name) { binding_names_append_unique(&names, b.name) }
+        if len(names) == 0 { return }
     }
     for item in body {
-        if site, found := borrowed_slice_form_cleanup(e, item, name); found { return site, true }
+        site, cleanup, aliases = borrowed_slice_form_cleanup(e, item, names[:])
+        if cleanup { return }
     }
-    return {}, false
+    return
 }
 
-borrowed_slice_form_cleanup :: proc(e: ^Emitter, form: CST_Form, name: string) -> (Span, bool) {
-    if len(form.items) == 0 { return {}, false }
-    switch decl_head_name(form) {
-    case "quote", "quasiquote", "fn": return {}, false
+borrowed_slice_form_cleanup :: proc(
+    e: ^Emitter, form: CST_Form, names: []string,
+) -> (site: Span, cleanup, aliases: bool) {
+    if form.kind == .Symbol { return {}, false, borrowed_name_tracked(form, names) }
+    if len(form.items) == 0 { return }
+    head := decl_head_name(form)
+    switch head {
+    case "quote", "quasiquote", "fn": return
     case "let":
-        if len(form.items) < 3 { return {}, false }
+        if len(form.items) < 3 { return }
         bindings, _, ok := parse_let_bindings(form.items[1])
         defer delete(bindings)
-        if ok { return borrowed_slice_cleanup(e, bindings[:], form.items[2:], name) }
+        if ok { return borrowed_slice_cleanup(e, bindings[:], form.items[2:], names) }
     }
-    if form_is_delete_of_name(form, name) { return form.span, true }
+    for name in names {
+        if form_is_delete_of_name(form, name) { return form.span, true, false }
+    }
     for arg, i in form.items {
-        if i > 0 && result_symbol_maps_to_name(arg, name) && call_arg_targets_owned_param(e, form, i) {
-            return arg.span, true
+        location, found, view := borrowed_slice_form_cleanup(e, arg, names)
+        if found { return location, true, false }
+        if i == 0 || !view { continue }
+        if head == "delete" || call_arg_targets_owned_param(e, form, i) { return arg.span, true, false }
+        switch head {
+        case "__kvist_slice", "odin-slice": aliases = aliases || i == 1
+        case "if": aliases = aliases || i >= 2
+        case "do", "block": aliases = aliases || i == len(form.items)-1
+        case "case", "type-case", "match":
+            aliases = aliases || (i >= 3 && (i%2 == 1 || i == len(form.items)-1))
+        case "cond": aliases = aliases || i%2 == 0
         }
-        if site, found := borrowed_slice_form_cleanup(e, arg, name); found { return site, true }
     }
-    return {}, false
+    return
 }
 
 validate_slice_binding :: proc(e: ^Emitter, b: Binding, later: []Binding, body: []CST_Form) -> (Compile_Error, bool) {
@@ -70,7 +97,9 @@ validate_slice_binding :: proc(e: ^Emitter, b: Binding, later: []Binding, body: 
     if kind == .Borrowed {
         site := b.value.span
         cleanup := binding_has_explicit_cleanup_for_name(b, name)
-        if !cleanup { site, cleanup = borrowed_slice_cleanup(e, later, body, name) }
+        if !cleanup && !is_discard_binding_name(name) {
+            site, cleanup, _ = borrowed_slice_cleanup(e, later, body, []string{name})
+        }
         if cleanup {
             return {message = "cannot attach cleanup to a borrowed protocol slice. Keep the input owner alive", span = site}, false
         }

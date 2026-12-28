@@ -29,6 +29,16 @@ files. Other files are read from disk. It works without a REPL; see the
 [source reference scope and limitations](../docs/tooling.md#symbols).
 `C-c g u` uses the symbol directly; `C-u C-c g u` prompts with symbol completion.
 `M-?` follows the usual `xref-prompt-for-identifier` preference.
+
+`C-c g r` (`M-x kvist-show-requirements`) lists declared and inferred protocol
+requirements for the enclosing declaration. Use `C-u C-c g r` or invoke the
+command between forms to inspect the whole file. Each xref row names the
+declaration, type variable and protocol. Press `RET` to visit the evidence
+for a requirement or `g` to refresh the results after editing. The command
+runs `kvist requirements` on demand with the unsaved buffer, including when
+the view is narrowed. Use a compiler built with `KVIST_EXPERIMENTAL_EXTENSIONS`
+when inspecting code that uses experimental protocols.
+
 Completion includes Kvist forms, current-file declarations, imported package
 members, and compiler-provided package members. When point is inside a
 qualified package prefix such as `map.` or `fmt.`, completion is limited to
@@ -208,6 +218,7 @@ hiding the active pause.
 
 - `M-.`: go to definition
 - `M-?` or `C-c g u`: find usages of symbol at point
+- `C-c g r` shows protocol requirements at point, `C-u C-c g r` covers the file
 - `C-c C-.`: show docs for symbol at point
 - `C-c d`: show docs for symbol at point
 - `C-c C-e`: eval form at point inline

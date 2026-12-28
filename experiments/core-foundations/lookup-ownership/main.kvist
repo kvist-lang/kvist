@@ -1,0 +1,121 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import mem "core:mem")
+(import c "./cache")
+(import q "./query")
+
+(t.deftest hit-returns-typed-revision-and-current-entry
+  (let [storage ([3]byte [1 2 3])
+        x (c.View 7 [11] storage[:])
+        y (c.Snapshot (c.Revision 7) [12] storage[:])
+        [rev meta bytes ok] (q.lookup x 7)
+        [v attrs buf valid] (q.forward y 7)]
+    (t.is (and ok valid))
+    (t.is (= rev 7))
+    (t.is (= v.number 7))
+    (t.is (data.equal? meta '[11]))
+    (t.is (data.equal? attrs '[12]))
+    (set! bytes[0] 9)
+    (t.is (= storage[0] 9))
+    (t.is (= buf[0] 1))))
+
+(t.deftest stale-entry-remains-readable
+  (let [storage ([3]byte [5 6 7])
+        x (c.View 7 [11] storage[:])
+        y (c.Snapshot (c.Revision 7) [12] storage[:])
+        [rev meta bytes ok] (q.forward x 4)
+        [v attrs buf valid] (q.lookup y 4)]
+    (t.is (and (not ok) (not valid)))
+    (t.is (= rev 7))
+    (t.is (= v.number 7))
+    (t.is (data.equal? meta '[11]))
+    (t.is (data.equal? attrs '[12]))
+    (set! bytes[0] 8)
+    (t.is (= storage[0] 8))
+    (t.is (= buf[0] 5))
+    (discard (q.lookup x 4))
+    (discard (q.forward y 4))
+    (t.is (data.equal? x.headers meta))
+    (t.is (data.equal? y.headers attrs))))
+
+(defn- headers-for [key: int] -> [headers: Data ok: bool]
+  (let [storage ([2]byte [8 9])
+        source (c.Snapshot (c.Revision 7) [22] storage[:])]
+    (q.metadata source key)))
+
+(t.deftest metadata-outlives-the-cache
+  (let [[attrs ok] (headers-for 7)
+        [empty missing] (headers-for 4)]
+    (t.is ok)
+    (t.is (data.equal? attrs '[22]))
+    (t.is (not missing))
+    (t.is (data.equal? empty 'nil))))
+
+(t.deftest transfer-byte-slot
+  (let [storage ([3]byte [4 5 6])
+        x (c.View 7 [11] storage[:])
+        y (c.Snapshot (c.Revision 7) [12] storage[:])
+        [bytes ok] (q.download x 7)
+        [buf valid] (q.download y 7)
+        [a failed] (q.download x 4)
+        [b missing] (q.download y 4)]
+    (t.is (and ok valid (not failed) (not missing)))
+    (t.is (= (len a) 0))
+    (t.is (= (len b) 0))
+    (set! bytes[0] 9)
+    (t.is (= storage[0] 9))
+    (t.is (= buf[0] 4))))
+
+(t.deftest reordering-preserves-each-owner
+  (let [storage ([3]byte [4 5 6])
+        x (c.View 7 [11] storage[:])
+        y (c.Snapshot (c.Revision 7) [12] storage[:])
+        [bytes hx ok] (q.frame x 7)
+        [buf hy valid] (q.frame y 7)]
+    (t.is (and valid ok))
+    (t.is (data.equal? hx x.headers))
+    (t.is (data.equal? hy y.headers))
+    (set! bytes[0] 0)
+    (let [[a h no] (q.frame x 7)
+          [b j missing] (q.frame y 7)]
+      (t.is (and (not no) (not missing)))
+      (t.is (= (len a) 0))
+      (t.is (= (len b) 0))
+      (t.is (data.equal? h 'nil))
+      (t.is (data.equal? j 'nil))
+      (t.is (= buf[0] 4))))
+  (let [[_ _ view-ok] (q.frame (zero c.View) 0)
+        [_ _ snapshot-ok] (q.frame (zero c.Snapshot) 0)]
+    (t.is (and (not view-ok) (not snapshot-ok)))))
+
+(defn- consume [x: c.View y: c.Snapshot key: int] -> int
+  (let [[a _ ok] (q.frame x key)
+        [b _ valid] (q.frame y key)]
+    (if (and ok valid) (+ (int a[0]) (int b[0])) 0)))
+
+(t.deftest count-allocations-on-every-exit
+  (let [storage ([2]byte [4 5])
+        x (c.View 7 [11] storage[:])
+        y (c.Snapshot (c.Revision 7) [12] storage[:])
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [hit (consume x y 7)
+          stale (consume x y 4)]
+      (set! storage[0] 0)
+      (let [invalid (consume x y 7)
+            allocated track.total-allocation-count
+            freed track.total-free-count
+            live track.current-memory-allocated]
+        (set! context.allocator allocator)
+        (t.is (= hit 8))
+        (t.is (= stale 0))
+        (t.is (= invalid 0))
+        (t.is (= allocated 3))
+        (t.is (= freed 3))
+        (t.is (= live 0))
+        (t.is (data.equal? x.headers '[11]))
+        (t.is (data.equal? y.headers '[12]))))))

@@ -1,0 +1,22 @@
+(package tests)
+(import t "kvist:test")
+(import s "./store")
+(import "./policy" :refer [get-or])
+
+(defn special-price [xs: s.Prices key: s.SKU] -> [n: int hit: bool]
+  (return 80 false))
+
+(t.deftest independent-operations
+  (let [products ([]s.Product [(s.Product (s.SKU 17) 0)])
+        top (get-or s.at (s.Ranking products) 0 (zero s.Product))
+        prices (s.Prices products)]
+    (t.is (= top.sku.code 17))
+    (t.is (= (get-or s.by-sku prices top.sku -1) 0))
+    (t.is (= (get-or s.by-sku prices (s.SKU 0) -1) -1))
+    (t.is (= (get-or special-price prices top.sku -1) -1))))
+
+(t.deftest empty-tables
+  (let [fallback (s.Product (s.SKU 19) 8)
+        item (get-or s.at (zero s.Ranking) 0 fallback)]
+    (t.is (= item fallback))
+    (t.is (= (get-or s.by-sku (zero s.Prices) item.sku -1) -1))))

@@ -1,0 +1,26 @@
+(package store)
+(import "kvist:protocols" :refer [extend-type])
+
+(defstruct SKU [code: int])
+(defstruct Product [sku: SKU price: int])
+(defstruct Ranking [products: []Product])
+(defstruct Prices [products: []Product])
+
+(defprotocol Positional
+  (at [xs: $Self index: int] -> [item: (result Self) ok: bool]))
+
+(defprotocol Catalog
+  (by-sku [xs: $Self key: SKU] -> [item: (result Self) ok: bool]))
+
+(defn- ranked [xs: Ranking index: int] -> [product: Product ok: bool]
+  (if (and (>= index 0) (< index (len xs.products)))
+    (return xs.products[index] true)
+    (return (zero Product) false)))
+
+(defn- price [xs: Prices key: SKU] -> [amount: int ok: bool]
+  (for [product xs.products]
+    (when (= product.sku key) (return product.price true)))
+  (return 0 false))
+
+(extend-type Ranking Positional (at ranked))
+(extend-type Prices Catalog (by-sku price))

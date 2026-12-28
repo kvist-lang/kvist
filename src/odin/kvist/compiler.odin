@@ -146,6 +146,7 @@ load_path_expanded_forms :: proc(
     required: map[string]bool = nil,
     indirect: ^[dynamic]CST_Top_Form = nil,
     import_inputs: []Import_Fingerprint = nil,
+    root_source: ^string = nil,
 ) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
     load_start: time.Tick
     if profile != nil {
@@ -162,7 +163,7 @@ load_path_expanded_forms :: proc(
     if program_gensym_counter != nil { counter = program_gensym_counter^ }
     imports := Root_Imports{dir = imports_dir, key = imports_key, profile = profile, inputs = import_inputs}
     loaded, err_load, ok_load := load_root_file_forms(
-        path, extra_imports, &direct_imports if EXPERIMENTAL_EXTENSIONS else nil, eval_aliases, eval_uses_collections, &imports, &generated,
+        path, extra_imports, &direct_imports if EXPERIMENTAL_EXTENSIONS else nil, eval_aliases, eval_uses_collections, &imports, &generated, root_source,
     )
     if profile != nil {
         profile.imports_reused = imports.reused
@@ -199,7 +200,7 @@ load_path_expanded_forms :: proc(
     if imports.retry {
         program_gensym_counter^ = counter
         return load_path_expanded_forms(path, profile, extra_imports, declarations_only, eval_aliases,
-                                        eval_uses_collections, indirect = indirect)
+                                        eval_uses_collections, indirect = indirect, root_source = root_source)
     }
     if !ok_expand {
         return expanded, macros, err_expand, false
@@ -211,7 +212,7 @@ load_path_expanded_forms :: proc(
         if required == nil && len(generated.missing) > 0 {
             if program_gensym_counter != nil { program_gensym_counter^ = counter }
             return load_path_expanded_forms(path, profile, extra_imports, declarations_only, eval_aliases,
-                                            eval_uses_collections, required = generated.missing, indirect = indirect)
+                                            eval_uses_collections, required = generated.missing, indirect = indirect, root_source = root_source)
         }
     }
     when EXPERIMENTAL_EXTENSIONS {
@@ -284,6 +285,7 @@ load_path_program :: proc(
     profile: ^Compile_Profile = nil,
     expanded_out: ^[]CST_Top_Form = nil,
     imports_dir := "", imports_key := "", import_inputs: []Import_Fingerprint = nil,
+    root_source: ^string = nil,
 ) -> (AST_Program, Compile_Error, bool) {
     // A complete file program has its own expansion scope. Rebuilds must
     // produce identical names for hashing without resetting the REPL's sequence.
@@ -295,7 +297,7 @@ load_path_program :: proc(
     indirect: [dynamic]CST_Top_Form
     defer delete(indirect)
     expanded, _, err_expand, ok_expand := load_path_expanded_forms(
-        path, profile, imports_dir = imports_dir, imports_key = imports_key, indirect = &indirect, import_inputs = import_inputs,
+        path, profile, imports_dir = imports_dir, imports_key = imports_key, indirect = &indirect, import_inputs = import_inputs, root_source = root_source,
     )
     if !ok_expand {
         return AST_Program{}, err_expand, false

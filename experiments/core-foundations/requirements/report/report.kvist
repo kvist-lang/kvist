@@ -1,0 +1,11 @@
+(package report)
+(import q "../../lookup-keys/query")
+(import out "../../printing/output")
+
+;; The caller selects the key and method. Only the value needs a printer.
+(defn render-by [$read: (fn [xs: C key: K] -> [item: V found: bool])
+                 xs: (q.Lookup $C $V) key: $K storage: []byte] -> [found: bool status: out.Result]
+  (let [[item ok] (read xs key)]
+    (if ok
+      (return true (out.render item storage))
+      (return false (zero out.Result)))))

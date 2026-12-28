@@ -144,7 +144,7 @@ def verify_forwarding(work, compiler, run):
 
 
 def verify_combined(work, compiler, run):
-    trial = work / "requirements/core-foundations"
+    trial = work / "combined-trial/core-foundations"
     for name in ("combined", "model", "ordering/ops", "ordering/versions",
                  "printing/output", "printing/version"):
         shutil.copytree(HERE / name, trial / name)
@@ -211,7 +211,7 @@ def verify_combined(work, compiler, run):
 
 def verify_lookup_output(work, compiler, run):
     # Reuse the real printer and the bounded writer from the combined trial.
-    trial = work / "requirements/core-foundations"
+    trial = work / "combined-trial/core-foundations"
     for name in ("lookup-output", "lookup/query", "lookup/catalog"):
         shutil.copytree(HERE / name, trial / name)
     app = trial / "lookup-output/app/main.kvist"
@@ -245,6 +245,32 @@ def verify_lookup_output(work, compiler, run):
     assert list(by_line.values()) == [{"by-major", "print-version"}, {"by-sku", "product"},
                                       {"by-sku", "product"}], by_line
     print("Lookup selected the output adapter for each concrete value through edits and a missing printer.")
+
+
+def verify_lookup_methods(work, compiler, run):
+    trial = work / "independent"
+    shutil.copytree(HERE / "lookup-methods", trial)
+    policy = trial / "policy/policy.kvist"
+    assert len(run(compiler, "requirements", policy).splitlines()) == 1
+    app = trial / "app/main.kvist"
+    calls = csv.DictReader(run(compiler, "lifetimes", app, "--calls").splitlines(), delimiter="\t")
+    selected = [(r["call"], r["declaration"]) for r in calls if r["kind"] == "selected"]
+    assert selected == [("s.at", "ranked"), ("s.by-sku", "price"), ("s.by-sku", "price")], selected
+    output = work / "independent.odin"
+    source = app.read_text()
+    for flags in ((), ("--packages",)):
+        for before, after, error in (
+            ("s.at", "s.by-sku", "no implementation of by-sku for Ranking"),
+            ("top.sku -1", "19 -1", "expected SKU, got int"),
+            ("top.sku -1", "top.sku true", "expected bool, got int"),
+            ("", "", None),
+        ):
+            app.write_text(source.replace(before, after))
+            run(compiler, "compile", app, *flags, "--ownership-audit", "-o", output, error=error)
+        code = output.read_text()
+        assert "s__ranked," in code and "s__price," in code
+        assert run("odin", "run", output, "-file", "-warnings-as-errors").strip() == "17 0 -1"
+    print("Independent protocols and a plain function shared one static lookup policy.")
 
 
 def verify_membership(work, compiler, run):
@@ -301,6 +327,7 @@ def verify(work, compiler):
             "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true", "-out:" + str(compiler))
 
     for suite in ("native-results", "callbacks", "combined", "lookup", "reader-consumer", "lookup-output", "membership",
+                  "lookup-keys", "lookup-ownership", "requirements", "lookup-methods",
                   "composition", "tests", "resolution", "identity", "manifest-tests",
                   "local", "combinators", "runtime", "expansion", "inbox-tests"):
         generated = work / (suite + ".odin")
@@ -319,6 +346,7 @@ def verify(work, compiler):
     verify_combined(work, compiler, run)
     verify_lookup_output(work, compiler, run)
     verify_membership(work, compiler, run)
+    verify_lookup_methods(work, compiler, run)
     verify_forwarding(work, compiler, run)
     verify_resolution(work, compiler, run)
     verify_manifest(work, compiler, run)

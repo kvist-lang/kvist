@@ -1,0 +1,23 @@
+(package cache)
+(import "kvist:protocols" :refer [extend-type])
+(import q "../query")
+
+;; Each cache holds one revision. A stale request can still inspect the
+;; current entry and decide whether to retry.
+(defstruct View [revision: int headers: Data payload: []byte])
+(defstruct Revision [number: int])
+(defstruct Snapshot [revision: Revision headers: Data payload: []byte])
+
+(defn- borrowed [x: View key: int] -> [rev: int head: Data body: []byte valid: bool]
+  (return x.revision x.headers x.payload (= x.revision key)))
+
+(defn- owned [x: Snapshot key: int] -> [rev: Revision head: Data body: []byte valid: bool]
+  (let [bytes (make []byte (len x.payload))]
+    (discard (copy bytes x.payload))
+    (return x.revision x.headers bytes (= x.revision.number key))))
+
+(extend-type View
+  q.Lookup (lookup borrowed))
+
+(extend-type Snapshot
+  q.Lookup (lookup owned))

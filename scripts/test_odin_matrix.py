@@ -52,6 +52,8 @@ EXPERIMENTAL_SUITES = (
     "core-foundations/composition", "core-foundations/ordering/tests",
     "core-foundations/printing/tests", "core-foundations/tests", "core-foundations/resolution",
     "core-foundations/membership", "core-foundations/lookup", "core-foundations/reader-consumer", "core-foundations/lookup-output",
+    "core-foundations/lookup-keys", "core-foundations/lookup-ownership", "core-foundations/requirements",
+    "core-foundations/lookup-methods",
     "core-foundations/native-results", "core-foundations/callbacks", "core-foundations/combined",
     "core-foundations/results/tests", "native-keys", "core-foundations/manifest-tests",
     "core-foundations/identity", "core-foundations/local", "core-foundations/combinators",
@@ -291,8 +293,18 @@ def verify(source, lane, compiler, options):
     check_cache(run, source.parent)
     tests = ["odin", "test", "tests", *defines, "-define:ODIN_TEST_THREADS=1"]
     focused = list(FOCUSED)
+    focused.append("requirements_use_the_supplied_buffer_even_when_empty")
     if options.experimental:
         focused.append("import_snapshot_keeps_typed_macro_inputs_and_invalidates_evaluated_helpers")
+        focused.extend((
+            "requirements_follow_associated_values_and_static_callbacks",
+            "requirements_ignore_shadowed_calls_and_terminate_on_cycles",
+            "protocol_slice_alias_cleanup_follows_the_result_expression",
+            "protocol_lookup_keys_report_the_bad_argument",
+            "protocol_lookup_keys_select_the_operation_callback",
+            "protocol_lookup_keys_preserve_callback_contracts",
+            "protocol_lookup_methods_need_only_a_static_function_signature",
+        ))
         focused.append("comptime_and_macro_calls_share_scalar_helpers")
         focused.append("import_snapshot_retains_unexpanded_calls_in_scalar_helpers")
         focused.append("typed_generators_accept_local_types_from_ordinary_expansion_in_either_order")

@@ -1015,6 +1015,112 @@ produced identical Odin and diagnostics for 102 programs. The
 static extension verifier and focused checks in Vev, Kimen and
 Ro Agent Ops passed with existing application warnings.
 
+## P79–P82. Keys, ownership and generic interfaces
+
+### P79. Check the key independently
+
+The [stock example](../experiments/core-foundations/lookup-keys/README.md)
+pairs an integer index with a `SKU` record. Both methods return a product
+from stock. A second adapter returns an integer. The receiver fixes the
+value type even when there are no entries. The key is a separate argument.
+
+Two failures motivated compiler changes. Passing `0` to `by-sku` reached
+Odin despite the `SKU` parameter. Passing the method as `$read` in a
+generic function emitted an unresolved name. The compiler now checks
+known scalar and record arguments, resolves the operation from the
+specialized function signature and verifies every result slot. Expressions
+with unknown types still rely on Odin. The same parameter can be used
+inside `(try (read xs key))`. The flow analysis binds its source name
+without the declaration's `$`.
+
+The verifier exercises six wrong keys in flat and package builds with
+and without caching. Each error points to the bad argument. Restoring
+the caller produces `0 false 0 false -1 3 8 true 8 true`. The inspected
+adapters match the procedure constants in generated Odin.
+
+### P80. Account for live results on failure
+
+The [cache example](../experiments/core-foundations/lookup-ownership/README.md)
+returns a plain revision, retained headers, a byte slice and a status.
+A stale revision can still return live headers and bytes. A direct caller
+can inspect both. The generic `frame` wrapper uses `try` to discard them
+on a miss. It can also reject an invalid frame after a successful read.
+The same wrapper serves an adapter that borrows the original bytes and
+one that copies them.
+
+The measured region covers a hit, a stale revision and a rejected tag
+for each adapter. It starts after creating the cache and headers. Three
+allocations, three releases and zero live bytes account for the three
+snapshots. The views require no allocation in this region. The tests
+also cover empty frames and separate transfers of headers and payload.
+
+A nested `(let [p body] p)` previously hid the borrowed origin of `body`,
+allowing `delete` on the caller's buffer. Cleanup checks now follow
+local aliases, branches and subslices, including transfer to an owning
+parameter. A fresh allocation whose length depends on the view is still
+independent. Inferring managed or borrowed results from `(result Self)`
+alone remains outside the trial.
+
+### P81. Locate requirements before specialization
+
+The [interface experiment](../experiments/core-foundations/requirements/README.md)
+runs `kvist requirements` on generic libraries with no concrete adapters.
+For `forward`, `T` needs both `Comparable` and `Printable`. Following
+`write-later` reaches the call to `print-to`. For `render-entry` and
+`render-by`, `C` needs `Lookup` and the associated `V` needs `Printable`.
+The latter path uses the first named result of a static callback.
+
+The command reads lowered signatures and propagates known subjects
+through a finite set of call edges. It retains one source location for
+each variable and protocol per function. A declared requirement takes
+precedence. Mutual recursion, local shadowing, two protocols with the
+same short name and an unsaved buffer containing multibyte text have
+regression tests. The report is conservative and does not change which
+programs compile. [Tooling](tooling.md#protocol-requirements) lists the
+limits and how to visit the evidence from Emacs.
+
+The application test selects products with 21 and 34 units by index
+0 and SKU 0. The two method arguments select different implementations
+while both printing calls select `print-units`. Four calls also cover
+a miss and a short write.
+
+### P82. Avoid an unnecessary joint requirement
+
+A [separate policy package](../experiments/core-foundations/lookup-methods/README.md)
+takes a static procedure whose signature introduces `$C`, `$K` and `$V`.
+The remaining arguments supply the receiver, key and fallback. This
+allows the compiler to choose a concrete method even when the generic
+function has no protocol parameters. An ordinary procedure fits the
+same signature. The method argument must be positional and static.
+All result slots must be plain values.
+
+A ranking implements just `Positional` and returns a product. A price
+list implements just `Catalog` and returns an integer. The program
+prints `17 0 -1`. It finds SKU 17, reads a zero price, then uses the
+fallback on a miss. The policy has no protocol requirement. Call
+inspection identifies `ranked` and `price` in the application. The
+[verifier](../experiments/core-foundations/verify.py) removes a required
+capability by switching the method, supplies a wrong key and changes
+the fallback type. Both output modes reject the three edits and run
+the restored caller.
+
+### Verification for P79–P82
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, the standard and
+five-flag experimental builds each passed 1,404 optimized compiler
+tests, 33 CLI tests, 17 reference tests and eight Emacs tests.
+The experimental matrix passed 731 memory-tracked tests in 66 suites
+and the nREPL checks. The standard tooling integration script and
+all 125 examples passed.
+
+The core integration verifier and the dedicated P79, P80 and P81
+verifiers passed with extensions alone and with all five flags.
+The P82 checks run in the core integration verifier. The macro
+comparison matched generated Odin and diagnostics for 102 programs.
+The static extension checks and focused tests on isolated source
+snapshots of Vev, Kimen and Ro Agent Ops passed with existing
+application warnings.
+
 ## Tail recurrence
 
 On 27 December 2026 the standard compiler gained

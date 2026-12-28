@@ -1,0 +1,19 @@
+(package catalog)
+(import "kvist:protocols" :refer [extend-type])
+(import q "../query")
+
+(defstruct Product [sku: q.SKU units: int])
+(defstruct Stock [items: []Product])
+
+(defn- at-index [xs: Stock i: int] -> [p: Product ok: bool]
+  (if (and (>= i 0) (< i (len xs.items)))
+    (return xs.items[i] true)
+    (return (zero Product) false)))
+
+(defn- find-sku [xs: Stock key: q.SKU] -> [p: Product ok: bool]
+  (for [p xs.items]
+    (when (= p.sku key) (return p true)))
+  (return (zero Product) false))
+
+(extend-type Stock
+  q.Lookup (at at-index) (by-sku find-sku))

@@ -238,3 +238,36 @@ ordinary_slice_pair_remains_available :: proc(t: ^testing.T) {
     if !testing.expect(t, ok, issue.message) { return }
     testing.expect(t, !strings.contains(output, "delete(a)") && !strings.contains(output, "delete(b)"), output)
 }
+
+@(test)
+protocol_slice_alias_cleanup_follows_the_result_expression :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for sample in ([]struct{body: string, allowed: bool}{
+        {"(delete body[:])", false},
+        {"(let [bytes body[:1] :defer] (println bytes))", false},
+        {"(let [bytes (let [alias body] alias)] (delete bytes))", false},
+        {"(let [bytes (if (> k 0) body (zero []byte))] (delete bytes))", false},
+        {"(let [bytes (case k 0 (zero []byte) body)] (delete bytes))", false},
+        {"(let [bytes (make []byte (len body)) :defer] (discard (copy bytes body)))", true},
+        {"(let [bytes (let [body (make []byte 2)] body)] (delete bytes))", true},
+    }) {
+        source := fmt.aprintf(`(package main)
+(defstruct Row [bytes: []byte])
+(defn borrow [r: Row k: int] -> [rev: int attrs: Data bytes: []byte ok: bool]
+  (return 1 [k] r.bytes true))
+(defprotocol Lookup
+  (lookup [r: $Self k: int] -> [rev: (result Self) attrs: Data bytes: []byte ok: bool] (overload borrow)))
+(defn forward [r: (Lookup $C $V) k: int] -> [rev: V attrs: Data bytes: []byte ok: bool]
+  (lookup r k))
+(defn run [r: Row k: int] -> [n: int valid: bool]
+  (let [[_ _ body] (try (forward r k))]
+    %s
+    (return (len body) true)))`, sample.body)
+        defer delete(source)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, ok == sample.allowed && (ok || strings.contains(issue.message, "borrowed protocol slice")),
+                       fmt.tprintf("%s: %s", sample.body, issue.message))
+    }
+}

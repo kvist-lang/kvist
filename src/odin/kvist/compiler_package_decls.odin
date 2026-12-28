@@ -540,12 +540,17 @@ source_package_name_hint :: proc(source: string) -> (name: string, ok: bool) {
     return "", false
 }
 
-read_root_package_files :: proc(path: string, cache: ^Core_Exports_Cache = nil) -> ([]Package_File, Compile_Error, bool) {
-    data, read_err := os.read_entire_file_from_path(path, context.allocator)
-    if read_err != nil {
-        return nil, Compile_Error{message = fmt.tprintf("could not read file: %s", path)}, false
+read_root_package_files :: proc(path: string, cache: ^Core_Exports_Cache = nil, root_source: ^string = nil) -> ([]Package_File, Compile_Error, bool) {
+    source := ""
+    if root_source != nil {
+        source = root_source^
+    } else {
+        data, read_err := os.read_entire_file_from_path(path, context.allocator)
+        if read_err != nil {
+            return nil, Compile_Error{message = fmt.tprintf("could not read file: %s", path)}, false
+        }
+        source = string(data)
     }
-    source := string(data)
     forms, err_forms, ok_forms := read_kvist_top_forms(source, path)
     if !ok_forms {
         return nil, err_forms, false
@@ -581,7 +586,15 @@ read_root_package_files :: proc(path: string, cache: ^Core_Exports_Cache = nil) 
 
     has_anchor := false
     matched: [dynamic]Package_File
+    // A buffer replaces just the requested file, including in anchored
+    // packages. Imports and siblings still resolve relative to its real path.
+    _, input_name := os.split_path(path)
+    if root_source != nil {
+        has_anchor = is_package_anchor_filename(dir, input_name)
+        append(&matched, Package_File{path = path, source = source, package_name = package_name, forms = forms})
+    }
     for entry in entries {
+        if root_source != nil && entry.name == input_name { continue }
         if entry.type != .Regular || !strings.has_suffix(entry.name, ".kvist") {
             continue
         }
