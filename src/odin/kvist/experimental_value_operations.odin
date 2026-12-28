@@ -40,6 +40,15 @@ parse_value_operation :: proc(
             return {}, err, false
         }
         for field, i in fields {
+            if strings.has_prefix(field.ty, "result(") {
+                if field.ty != "result(Self)" || len(fields) < 2 {
+                    return {}, Compile_Error{message = "associated result requires (result Self) in a tuple", span = ret.span}, false
+                }
+                if contract.item_slot != 0 {
+                    return {}, Compile_Error{message = "only one named result can supply the associated item", span = ret.span}, false
+                }
+                contract.item_slot = i+1
+            }
             for prior in fields[:i] {
                 if prior.name == field.name {
                     return {}, Compile_Error{message = fmt.tprintf("duplicate result name %s in %s", field.name, contract.source_name), span = ret.span}, false
@@ -74,6 +83,7 @@ value_operation_results_error :: proc(e: ^Emitter, op: ^Operation_Contract) -> s
     // into the same allocation. Each Data slot already owns its reference.
     has_slice := false
     for field, i in op.named_results {
+        if i+1 == op.item_slot { continue } // Check the concrete slot on each adapter.
         if type_text_is_slice(field.ty) {
             if has_slice { return fmt.tprintf("%s supports only one native slice result", op.source_name) }
             has_slice = true
@@ -116,6 +126,7 @@ value_member_error :: proc(e: ^Emitter, op: ^Operation_Contract, impl: ^Proc_Dec
     }
     result := impl.returns.single_ty
     if type_text_is_slice(receiver) || type_text_is_fixed_array(receiver) {
+        if op.item_slot != 0 { return "named associated results require a concrete receiver" }
         element, ok := collection_element_type(receiver)
         if !ok || !strings.has_prefix(element, "$") { return "array receiver requires a generic element type" }
         member.receiver = "[]"

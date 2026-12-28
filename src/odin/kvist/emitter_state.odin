@@ -22,6 +22,7 @@ Thread_Detach_Spec :: struct {
 }
 
 Captured_Proc_Specialization :: struct {
+    trace:                 ^Mapping_Trace,
     forwarded_decl:        ^Proc_Decl,
     forwarded_params:      []int,
     managed_decl:          ^Proc_Decl,
@@ -272,6 +273,7 @@ Emitter :: struct {
     current_source_file: string,
     warning_source_files: map[string]string,
     call_inspection: ^Call_Inspection,
+    mapping_trace: ^Mapping_Trace,
     using indexes: ^Emitter_Indexes,
     import_cache: ^Emitter_Import_Cache,
     repl_value_names: []string,

@@ -46,7 +46,7 @@ def verify(work, compiler):
     output = work / "probe.odin"
     run(compiler, "compile", app, "--ownership-audit", "-o", output)
     report = run(compiler, "lifetimes", app, "--calls")
-    calls = {r["call"]: r for r in csv.DictReader(report.splitlines(), delimiter="\t")}
+    calls = {r["call"]: r for r in csv.DictReader(report.splitlines(), delimiter="\t") if r["kind"] in ("direct", "selected")}
     selected, relay = calls["r.read"], calls["r.relay"]
     assert selected["kind"] == "selected" and selected["declaration"] == "borrow", selected
     assert Path(selected["target_file"]).resolve() == adapter, selected

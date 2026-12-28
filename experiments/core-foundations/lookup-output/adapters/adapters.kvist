@@ -1,0 +1,31 @@
+(package adapters)
+(import io "core:io")
+(import strings "core:strings")
+(import "kvist:protocols" :refer [extend-type])
+(import c "../../lookup/catalog")
+(import model "../../model")
+(import q "../../lookup/query")
+(import out "../../printing/output")
+(import sink "../../../framed-stream/sink")
+
+(defstruct Releases [items: []model.Version])
+
+(defn- by-major [xs: Releases key: int] -> [v: model.Version found: bool]
+  (for [v xs.items]
+    (when (= v.major key) (return v true)))
+  (return (zero model.Version) false))
+
+(extend-type Releases
+  q.Lookup (lookup by-major))
+
+(defn- product [p: c.Product dst: io.Writer] -> out.Result
+  (let [storage (zero [41]byte)
+        text (strings.builder-from-bytes storage[:])]
+    (strings.write-int (addr text) p.sku)
+    (strings.write-string (addr text) "/")
+    (strings.write-int (addr text) p.units)
+    (let [[written err] (sink.write! dst text.buf[:] 0)]
+      (out.Result written err))))
+
+(extend-type c.Product
+  out.Printable (print-to product))

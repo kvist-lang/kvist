@@ -1,0 +1,46 @@
+(package tests)
+(import t "kvist:test")
+(import io "core:io")
+(import model "../model")
+(import vprint "../printing/version")
+(import c "../lookup/catalog")
+(import a "./adapters")
+(import report "./report")
+
+(t.deftest choose-printer-from-the-associated-value
+  (let [versions (a.Releases ([]model.Version [(model.Version 1 2 3)]))
+        stock (c.Stock ([]c.Product [(c.Product 42 17)]))
+        bytes (zero [10]byte)
+        [first version] (report.render-entry versions 1 bytes[:])
+        [second product] (report.render-entry stock 42 bytes[version.written:])]
+    (t.is (and first second))
+    (t.is (= version.err .None))
+    (t.is (= product.err .None))
+    (t.is (= version.written 5))
+    (t.is (= product.written 5))
+    (t.is (= (string bytes[:]) "1.2.342/17"))))
+
+(t.deftest a-miss-leaves-the-bytes-alone
+  (let [bytes ([3]byte [65 66 67])
+        stock (c.Stock ([]c.Product [(c.Product 0 0)]))
+        [first version] (report.render-entry (zero a.Releases) 0 bytes[:])
+        [second product] (report.render-entry stock 1 bytes[:])]
+    (t.is (not (or first second)))
+    (t.is (= version.written 0))
+    (t.is (= product.written 0))
+    (t.is (= version.err .None))
+    (t.is (= product.err .None))
+    (t.is (= (string bytes[:]) "ABC"))))
+
+(t.deftest a-hit-can-still-have-a-short-write
+  (let [stock (c.Stock ([]c.Product [(c.Product 0 0)]))
+        bytes (zero [5]byte)]
+    (dotimes [width 5]
+      (let [[hit status] (report.render-entry stock 0 bytes[:width])
+            n (min width 3)
+            expected: io.Error (if (< width 3) .Short-Buffer .None)
+            want "0/0"]
+        (t.is hit)
+        (t.is (= status.written n))
+        (t.is (= status.err expected))
+        (t.is (= (string bytes[:n]) want[:n]))))))

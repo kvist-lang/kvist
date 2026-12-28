@@ -71,7 +71,7 @@ def verify(work, compiler):
 
     compile_app()
     report = run(compiler, "lifetimes", app, "--calls")
-    calls = {r["call"]: r for r in csv.DictReader(report.splitlines(), delimiter="\t")}
+    calls = {r["call"]: r for r in csv.DictReader(report.splitlines(), delimiter="\t") if r["kind"] in ("direct", "selected")}
     pair = calls["pair.print-to"]
     struct = calls["out.print-to"]
     wrapper = calls["pair.report"]

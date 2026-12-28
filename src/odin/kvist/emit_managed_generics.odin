@@ -7,7 +7,7 @@ import "core:strings"
 // Give Data-bearing instantiations a concrete Kvist body so binding, argument,
 // assignment and return lowering all use the ordinary managed rules.
 managed_proc_specialization_for_args :: proc(
-    e: ^Emitter, original: ^Proc_Decl, args: []CST_Form, for_emission := false,
+    e: ^Emitter, original: ^Proc_Decl, args: []CST_Form, emitted_head: ^CST_Form = nil,
 ) -> (^Proc_Decl, bool) {
     if e.captured_proc_specializations == nil {
         return nil, false
@@ -21,13 +21,13 @@ managed_proc_specialization_for_args :: proc(
     if !known || len(names) == 0 {
         return nil, false
     }
-    return managed_proc_specialization_for_bindings(e, original, names[:], types[:], for_emission)
+    return managed_proc_specialization_for_bindings(e, original, names[:], types[:], emitted_head != nil, emitted_head)
 }
 
 // Transform stages already know the item type even when their input is
 // an emitted temporary rather than a source expression.
 managed_proc_specialization_for_bindings :: proc(
-    e: ^Emitter, original: ^Proc_Decl, names, types: []string, for_emission: bool,
+    e: ^Emitter, original: ^Proc_Decl, names, types: []string, for_emission: bool, emitted_head: ^CST_Form = nil,
 ) -> (^Proc_Decl, bool) {
     if e.captured_proc_specializations == nil { return nil, false }
     managed := false
@@ -70,6 +70,9 @@ managed_proc_specialization_for_bindings :: proc(
     for &spec in e.captured_proc_specializations^ {
         if spec.managed_decl != nil && spec.managed_key == key {
             decl := spec.managed_decl
+            when EXPERIMENTAL_EXTENSIONS {
+                if mapping && emitted_head != nil { record_mapping_call(e, emitted_head^, &spec) }
+            }
             // The emission loop may already have skipped this entry.
             // Move it to the end when a real call first requests its body.
             if spec.analysis_only && for_emission {
@@ -104,12 +107,16 @@ managed_proc_specialization_for_bindings :: proc(
     }
     // Register before inspecting calls in the body: recursive specializations
     // must resolve to this stable declaration rather than instantiate again.
-    append(e.captured_proc_specializations, Captured_Proc_Specialization{
+    pending := Captured_Proc_Specialization{
         original_name = original.name,
         managed_decl = concrete,
         managed_key = strings.clone(key),
         analysis_only = (mapping || forwarding) && !for_emission,
-    })
+    }
+    when EXPERIMENTAL_EXTENSIONS {
+        if mapping && emitted_head != nil { record_mapping_call(e, emitted_head^, &pending) }
+    }
+    append(e.captured_proc_specializations, pending)
     for &param in concrete.params {
         if type_text_has_data_lifecycle(e, param.ty) &&
            body_consumes_data_parameter(e, concrete.body[:], param.name) {

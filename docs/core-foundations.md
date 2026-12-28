@@ -263,7 +263,7 @@ the traversal ends.
 | P57. Names | [Composition](../experiments/core-foundations/README.md#p57-one-spelling-for-composition) accepts named procedures or transform steps under an explicit `:refer [comp]`. The same package can call `mapcat` with one or two arguments. | Experimental. P57 supported `def` and `def-`. P63 adds simple local bindings. |
 | P58. Multiple callbacks | A [predicate and projection](transforms.md#forward-a-function-into-a-step) can each capture locals in one call. Distinct functions with the same signature keep their identity through forwarding. | Standard. Supply all positional arguments. Captures cannot escape. The worker launch contract is separate. |
 | P59. Key lifetime | [Native distinct-by](../experiments/native-keys/README.md) keeps the first item per key using fresh state for each traversal. | Experimental. Plain keys are copied, Data keys are retained. Borrowed strings, pointers and slices are rejected. Eager callers still own the key lifetime decision. |
-| P60. Protocol results | The [same printer](../experiments/core-foundations/results/README.md) is available with a result record or named outputs, including the accepted byte count on failure. | Experimental value protocols with plain results and checked imported enums. P65 adds Data slots and P70 adds one plain-element slice. Callback operations retain one result. |
+| P60. Protocol results | The [same printer](../experiments/core-foundations/results/README.md) is available with a result record or named outputs, including the accepted byte count on failure. | Experimental value protocols with plain results and checked imported enums. P65 adds Data slots and P70 adds one plain-element slice. P75 derives a plain value from the adapter. Callback operations retain one result. |
 | P61. Integration | [Stream a release manifest](../experiments/core-foundations/README.md#p61-stream-a-release-manifest) applies display policy before key selection, observes the output quota and counts complete lines alongside bytes and errors. | One native map lives for the traversal. The destination and page storage remain caller-owned. |
 | P62. Generic callbacks | A [single identity function](../experiments/core-foundations/README.md#p62-use-a-generic-function-as-a-step) replaces the domain-specific key helper. Direct calls and transform steps share one managed specialization. | Experimental inference from a concrete item for unconstrained `$T -> T` on plain values or Data. Ordinary function composition still needs concrete signatures. |
 
@@ -363,9 +363,60 @@ The [combined example](../experiments/core-foundations/combined/README.md)
 asks `Comparable` to select a value and `Printable` to write it.
 A single generic function works for versions and releases with different
 ordering policies. The signature states the comparison requirement.
-The printing requirement only surfaces when the compiler specializes
-the body. Omitting the writer adapter points into that body, even
-when the application calls a second generic wrapper.
+The printing requirement surfaces when the compiler specializes
+the body. P74 makes this requirement visible to the application
+author through diagnostics and call inspection.
+
+### P74–P78. Follow the types through a call
+
+**P74. Where did the requirement come from?** The [call inspector](tooling.md#inspect-individual-calls)
+shows the concrete methods reached from a generic call. Missing value
+operations can now identify both the application call and the library
+expression. This works when a requirement follows a parameter directly
+and when it only appears after a helper's result is known.
+
+**P75. What type does an empty table contain?** The [lookup trial](../experiments/core-foundations/lookup/README.md)
+lets an adapter supply one plain value type in a named result tuple.
+
+```clojure
+(defprotocol Lookup
+  (lookup [xs: $Self key: int] -> [value: (result Self) ok: bool]))
+
+(defn get-or [xs: (Lookup $C $V) key: int fallback: V] -> V
+  (let [[v ok] (lookup xs key)]
+    (if ok v fallback)))
+```
+
+A dense counter returns an `int`. Inventory returns a `Product`. A
+fallback, a callback and a forwarded `try` must all agree with the
+selected value type, including for empty input. Bind `$V` when the
+signature mentions `V`. Bare names can also refer to Odin types, so
+an unbound name may otherwise reach Odin's type checker.
+
+**P76. How long can a reader keep its buffer?** The [line reader](../experiments/core-foundations/reader-consumer/README.md)
+consumes each prefix before the next pull. It needs one slice and
+the number of valid bytes. An adapter can fill caller storage or
+allocate per read. Returning the same allocation in two result
+positions could cause two releases. Keep the single-slice rule for
+protocol results and procedures that forward one.
+
+**P77. Which type needs which capability?** The [entry report](../experiments/core-foundations/lookup-output/README.md)
+uses `Lookup` on the source and `Printable` on its associated value.
+A missing key leaves the output buffer untouched. A successful lookup
+can still produce a short write. The same source can serve consumers
+that never need a printer.
+
+**P78. Can a library supply the default?** The [membership trial](../experiments/core-foundations/membership/README.md)
+implements `contains?` in ordinary Kvist using the status from `lookup`.
+A known dense receiver uses a bounds check instead. The library groups
+the two with `overload`. An independent third receiver automatically
+gets the generic behavior by implementing `Lookup`. This covers a
+library choosing its own special cases. Letting an external adapter
+override the library's choice remains a separate design question.
+
+These trials require `KVIST_EXPERIMENTAL_EXTENSIONS`. See the
+[implementation evidence](implementation-results-2026-12-25.md#p74p78-from-lookup-to-a-concrete-consumer)
+for concrete call paths, edit tests and allocation counts.
 
 ### Which names belong in core?
 
@@ -388,17 +439,19 @@ The standard set of 29 automatic collection operations is unchanged.
 
 ### Next evidence to collect
 
-1. **Explain combined requirements.** Show the path from the P73
-   application through its generic wrapper to the missing implementation.
-   Compare what a caller and a library author can see before deciding
-   how to express both requirements in a signature.
-2. **Infer an associated type.** Use a lookup that can fail on an empty
-   input. Derive the value type from the selected declaration, check a
-   conflicting consumer and compare a second implementation.
-3. **Exercise the lifetime boundary.** Follow a reader through a real
-   consumer that processes a view before the next read. Check whether
-   separate allocations are actually needed before admitting two native
-   results. Prove that one buffer cannot be released via both slots.
+1. **Independent keys.** Compare a numeric index and a domain key
+   with the same value type. Keep the item variable unambiguous and
+   check the key at the call even for an empty table. First try two
+   ordinary operations with concrete key parameters.
+2. **Ownership of an associated result.** Compare a retained Data value,
+   a borrowed field and an owned buffer under explicit contracts. Keep
+   implicit associated results limited to plain values until a caller
+   can determine cleanup for each success and failure path.
+3. **Requirements in an interface.** Compare the P73 case of two
+   capabilities on one input with the P77 case of a capability on a
+   result. Test whether the editor can explain both from a declaration
+   before introducing syntax. Use the P78 library pattern for defaults
+   until a real consumer needs an independent override.
 
 New automatic names, escaping environments and changes to native equality
 each require a separate decision.

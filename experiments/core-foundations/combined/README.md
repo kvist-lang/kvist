@@ -31,7 +31,7 @@ the cache enabled and disabled.
 |---|---|
 | Import both adapters, in either order | Direct calls to the comparison and printing implementations write `1.12.1` |
 | Omit the comparison adapter | The call to `forward` reports `expected Comparable receiver, got Version` |
-| Omit the printing adapter | The call inside `write-later` reports `no implementation of print-to for Version` |
+| Omit the printing adapter | The application call reports `no implementation of print-to for Version`. A note points to `print-to` inside `write-later`. |
 | Import a second printing adapter | Duplicate adoption of `Printable` with both locations |
 
 `Comparable` is visible in the signature. The need for `Printable`
@@ -42,5 +42,26 @@ introduce a variable. Neither spelling is a supported conjunction.
 
 This example needs both capabilities on one type. Making every comparable
 type printable would impose a stronger requirement on unrelated consumers.
-A useful next test is whether tooling can show both requirements at the
-call, including the path from `forward` to `print-to`.
+
+## P74. Inspect both requirements
+
+With an extension build, run
+
+```sh
+kvist lifetimes experiments/core-foundations/combined/app/main.kvist --calls
+```
+
+The call to `report.forward` has a direct row and two implementation
+rows. Each path ends at a concrete adapter.
+
+| Detail | Declaration |
+|---|---|
+| `report.forward -> write-later -> ops.later -> Comparable.compare` | `compare-versions` |
+| `report.forward -> write-later -> Printable.print-to` | `print-version` |
+
+Removing the printer produces the second path in a diagnostic note.
+The application and the library author can each navigate to the
+relevant call. The [verifier](../verify.py) checks both file locations
+with and without the compilation cache. It also submits the same call
+from a selected region in an editor, checks the two JSON diagnostics
+and evaluates another expression in the same REPL session.

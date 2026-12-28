@@ -1,0 +1,23 @@
+(package query)
+
+(defprotocol Lookup
+  (lookup [xs: $Self key: int] -> [value: (result Self) ok: bool]))
+
+(defn forward [xs: (Lookup $C $V) key: int] -> [item: V found: bool]
+  (lookup xs key))
+
+(defn checked [xs: (Lookup $C $V) key: int] -> [item: V found: bool]
+  (let [v (try (lookup xs key))]
+    (return v true)))
+
+(defn relay [xs: (Lookup $Source $Value) key: int] -> [value: Value found: bool]
+  (let [v (try (forward xs key))]
+    (return v true)))
+
+(defn get-or [xs: (Lookup $C $V) key: int fallback: V] -> V
+  (let [[v ok] (lookup xs key)]
+    (if ok v fallback)))
+
+(defn score [$f: (fn [value: V] -> int) xs: (Lookup $C $V) key: int] -> int
+  (let [[v ok] (lookup xs key)]
+    (if ok (f v) 0)))

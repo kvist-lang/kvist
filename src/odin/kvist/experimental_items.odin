@@ -88,9 +88,15 @@ link_protocol_items :: proc(e: ^Emitter, protocols: []AST_Decl) -> (Compile_Erro
                 for member in form.items[start:] {
                     candidate := map_name(member.text)
                     contract := operation_contract(e, candidate)
-                    if contract != nil && (len(contract.inputs) > 0 || contract.associated) {
+                    if contract == nil { continue }
+                    // Prefer an associated slot when present. Its item also
+                    // constrains fallback values and a forwarded try.
+                    if contract.item_slot != 0 {
                         operation, item_name = candidate, args[1][1:]
                         break
+                    }
+                    if item_name == "" && (len(contract.inputs) > 0 || contract.associated) {
+                        operation, item_name = candidate, args[1][1:]
                     }
                 }
                 if item_name == "" {

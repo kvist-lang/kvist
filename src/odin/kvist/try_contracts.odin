@@ -70,7 +70,23 @@ try_foreign_results :: proc(e: ^Emitter, call: CST_Form) -> (types: [dynamic]str
     return
 }
 
-try_call_result_types :: proc(e: ^Emitter, call: CST_Form) -> (types: [dynamic]string) {
+// While lowering a constrained procedure, the receiver may still be a
+// type variable. Use the enclosing declaration's item name in that scope.
+// The selected adapter supplies its concrete type at specialization.
+try_symbolic_item :: proc(e: ^Emitter, owner: ^Proc_Decl, op: ^Operation_Contract, receiver: CST_Form) -> string {
+    if owner == nil || len(owner.protocol_items) == 0 { return "" }
+    ty, known := obvious_form_type(e, receiver)
+    if !known { return "" }
+    for item in owner.protocol_items {
+        if owner.params[item.index].ty != ty { continue }
+        for protocol in op.protocols {
+            if protocol.name == item.protocol { return item.name }
+        }
+    }
+    return ""
+}
+
+try_call_result_types :: proc(e: ^Emitter, call: CST_Form, owner: ^Proc_Decl = nil) -> (types: [dynamic]string) {
     if e == nil || call.kind != .List || len(call.items) == 0 || call.items[0].kind != .Symbol {
         return
     }
@@ -99,7 +115,13 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form) -> (types: [dynamic]s
             when EXPERIMENTAL_EXTENSIONS {
                 if op := operation_contract(e, name); op != nil && len(op.named_results) > 1 &&
                    len(args) == len(op.params) {
-                    for field in op.named_results { append(&types, field.ty) }
+                    for field, i in op.named_results {
+                        ty := field.ty
+                        if i+1 == op.item_slot {
+                            if item := try_symbolic_item(e, owner, op, args[op.receiver_index]); item != "" { ty = item }
+                        }
+                        append(&types, ty)
+                    }
                     return
                 }
             }
@@ -110,7 +132,22 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form) -> (types: [dynamic]s
     names, actual, known := proc_decl_call_type_bindings(e, decl, args)
     defer delete(names)
     defer delete(actual)
-    if !known { return }
+    if !known {
+        when EXPERIMENTAL_EXTENSIONS {
+            if owner != nil && len(decl.protocol_items) == 1 && len(args) == len(decl.params) &&
+               len(decl.returns.named) > 1 {
+                item := decl.protocol_items[0]
+                op := operation_contract(e, item.operation)
+                if op == nil || op.item_slot == 0 || item.name == "" { return }
+                host := try_symbolic_item(e, owner, op, args[item.index])
+                if host == "" { return }
+                for field in decl.returns.named {
+                    append(&types, host if field.ty == item.name else field.ty)
+                }
+            }
+        }
+        return
+    }
     returns := decl.returns
     if len(names) > 0 { returns = specialize_return_spec(e, returns, names[:], actual[:]) }
     switch returns.kind {
@@ -123,7 +160,7 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form) -> (types: [dynamic]s
 }
 
 try_call_contract :: proc(
-    e: ^Emitter, call: CST_Form, enclosing: Return_Spec,
+    e: ^Emitter, call: CST_Form, enclosing: Return_Spec, owner: ^Proc_Decl,
 ) -> (Try_Contract, Compile_Error, bool) {
     dest := ""
     switch enclosing.kind {
@@ -135,7 +172,7 @@ try_call_contract :: proc(
     if e == nil || dest == "" {
         return {}, {message = "try requires an enclosing function returning a status", span = call.span}, false
     }
-    types := try_call_result_types(e, call)
+    types := try_call_result_types(e, call, owner)
     if len(types) == 0 {
         return {}, {message = "try expects a call with a known result signature", span = call.span}, false
     }

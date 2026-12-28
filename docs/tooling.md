@@ -236,6 +236,21 @@ One use can have several rows. For example, a `direct` row can have a
 includes this step, each use gets its own row. Library steps and nested
 result cleanup require `KVIST_EXPERIMENTAL_EXTENSIONS`.
 
+With `KVIST_EXPERIMENTAL_EXTENSIONS` a generic call can also report the
+value protocol methods reached through its specialized body. For example,
+the [combined report](../experiments/core-foundations/combined/README.md#p74-inspect-both-requirements)
+gives one `direct` row for `report.forward` and two `implementation` rows.
+The `detail` field of the printer row reads
+`report.forward -> write-later -> Printable.print-to`. Its target is
+the `print-version` declaration. This describes a compile-time choice.
+A branch can skip the call at runtime.
+
+Group rows by file, line and column. Keep every row at that position
+and use `kind` to distinguish the caller from the implementations.
+The compiler follows concrete specializations and stops on cycles.
+If a value method is missing, the diagnostic identifies the calling
+expression and a note shows the path to the library requirement.
+
 Only calls with a known Kvist target are reported. Local function parameters
 and raw Odin calls have no such declaration. Use [references](#symbols) to
 find source uses without compiling.

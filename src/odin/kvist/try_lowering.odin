@@ -8,6 +8,7 @@ import "core:strings"
 // outside expression helpers gives the lifetime pass the real exit edges.
 Flow_Lowering :: struct {
     e: ^Emitter,
+    procedure: ^Proc_Decl,
     masked: Flow_Features,
     returns: Return_Spec,
     names: map[string]bool,
@@ -112,7 +113,7 @@ try_bind_call :: proc(
     }
     call := flow_value(s, form.items[1], steps)
     if s.error.message != "" { return {} }
-    contract, issue, valid := try_call_contract(s.e, call, s.returns)
+    contract, issue, valid := try_call_contract(s.e, call, s.returns, s.procedure)
     if !valid { s.error = issue; return {} }
     defer delete(contract.types)
     n := len(contract.types)-1
@@ -252,11 +253,11 @@ flow_body :: proc(s: ^Flow_Lowering, body: []CST_Form, sink: ^Flow_Sink = nil, t
 }
 
 flow_procedure :: proc(
-    e: ^Emitter, params: []Param, returns: Return_Spec, body: []CST_Form, masked: Flow_Features,
+    e: ^Emitter, params: []Param, returns: Return_Spec, body: []CST_Form, masked: Flow_Features, procedure: ^Proc_Decl = nil,
 ) -> ([dynamic]CST_Form, Compile_Error) {
     push_local_type_scope(e)
     defer pop_local_type_scope(e)
-    s := Flow_Lowering{e = e, returns = returns, masked = masked}
+    s := Flow_Lowering{e = e, returns = returns, masked = masked, procedure = procedure}
     features: Flow_Features
     for form in body { features += flow_features(form, masked, true) }
     for param in params {
@@ -365,7 +366,7 @@ lower_flow_declarations :: proc(decls: []IR_Decl) -> (Compile_Error, bool) {
             for f in p.body { if flow_features(f, masked) != {} { found = true; break } }
         }
         if !found { continue }
-        result, issue := flow_procedure(&e, p.params[:], p.returns, p.body[:], masked)
+        result, issue := flow_procedure(&e, p.params[:], p.returns, p.body[:], masked, p)
         if issue.message != "" {
             issue.source_path, issue.source_file = decl.source_path, decl.source_file
             return issue, false

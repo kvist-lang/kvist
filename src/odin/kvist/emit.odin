@@ -691,7 +691,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                     if err.message != "" { return "", err, false }
                 }
             }
-            if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:], for_emission = true); specialized {
+            if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:], emitted_head = &head); specialized {
                 proc_decl = concrete
                 call_name = concrete.name
             }
@@ -775,7 +775,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             return emit_call_text(call_name, arg_texts_with_defaults[:]), {}, true
         }
         when CORE_COLLECTIONS {
-            if err, missing := unresolved_operation_call(e, head_name, form.items[1:], form.span); missing {
+            if err, missing := unresolved_operation_call(e, head_name, form); missing {
                 return "", err, false
             }
         }

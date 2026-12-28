@@ -67,7 +67,7 @@ def verify(work, compiler):
     run(compiler, "compile", app, "--ownership-audit", "-o", output)
     code = output.read_text()
     report = run(compiler, "lifetimes", app, "--calls")
-    calls = {row["call"]: row for row in csv.DictReader(report.splitlines(), delimiter="\t")}
+    calls = {row["call"]: row for row in csv.DictReader(report.splitlines(), delimiter="\t") if row["kind"] in ("direct", "selected")}
     selected = calls["ops.compare"]
     assert selected["kind"] == "selected" and selected["declaration"] == "compare-versions", selected
     assert selected["target_file"].endswith("versions/versions.kvist"), selected

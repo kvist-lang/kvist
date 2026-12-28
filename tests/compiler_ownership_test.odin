@@ -5263,3 +5263,35 @@ warn_when_direct_field_result_ownership_differs_by_branch :: proc(
         )
     }
 }
+
+@(test)
+owned_result_iteration_over_a_slice_checks_the_source_and_body :: proc(t: ^testing.T) {
+    for sample in ([]struct{loop: string, stored: bool}{
+        {`(for [b data[:]] (println b))`, false},
+        {`(for [b i data[:(len data)]] (println i b))`, false},
+        {`(for [b data[:]] (set! sink.data data))`, true},
+        {`(for [b data[:]] (set! sink.data data[1:]))`, true},
+        {`(for [b data[:(bound (Box data))]] (println b))`, true},
+    }) {
+        source := fmt.aprintf(`(package main)
+(import os "core:os")
+(defstruct Box [data: []byte])
+(defn bound [box: Box] -> int (len box.data))
+(defn scan [path: string sink: ^Box]
+  (let [[data err] (os.read_entire_file path context.allocator)]
+    %s))`, sample.loop)
+        defer delete(source)
+        result, err, ok := kvist.compile_source_with_map(source)
+        defer kvist.compile_error_delete(&err)
+        if !testing.expect(t, ok, err.message) { continue }
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        skipped := false
+        for warning in result.warnings {
+            if warning.code == .Ownership_Automatic_Cleanup_Skipped { skipped = true }
+        }
+        testing.expect(t, skipped == sample.stored, sample.loop)
+        testing.expect(t, strings.contains(result.output, "defer delete(data)") == !sample.stored, result.output)
+    }
+}

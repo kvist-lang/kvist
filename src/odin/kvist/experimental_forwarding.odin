@@ -128,7 +128,11 @@ collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics
                 if ty, known := obvious_form_type(e, args[op.receiver_index]); known {
                     callback: CST_Form
                     if len(op.inputs) > 0 { callback = args[0] }
-                    require_mapping(caller, generics, name, ty, callback)
+                    site: Mapping_Evidence
+                    when EXPERIMENTAL_EXTENSIONS {
+                        if len(op.inputs) == 0 { site = {owner = caller.name, span = form.items[0].span} }
+                    }
+                    require_mapping(caller, generics, name, ty, callback, site)
                 }
             }
             // A generic caller cannot choose the concrete overload yet.
@@ -154,7 +158,11 @@ collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics
                     if ty, known := extension_actual_type(e, callee, args, r.receiver); known {
                         callback: CST_Form
                         if r.callback_index >= 0 && r.callback_index < len(args) { callback = args[r.callback_index] }
-                        require_mapping(caller, generics, r.operation, ty, callback)
+                        site: Mapping_Evidence
+                        if r.evidence != nil {
+                            site = {owner = caller.name, label = mapping_call_label(form.items[0]), next = r.evidence}
+                        }
+                        require_mapping(caller, generics, r.operation, ty, callback, site)
                     }
                 }
                 for r in callee.extension_requirements {

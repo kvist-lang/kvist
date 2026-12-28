@@ -14,6 +14,8 @@ Call_Inspection :: struct {
     heads: map[int]Token,
     declarations: map[string]CST_Form,
     rows: [dynamic]Inspected_Call,
+    source_file: string,
+    mapping_calls: [dynamic]Inspected_Mapping,
 }
 
 Inspected_Call :: struct {
@@ -86,6 +88,7 @@ lifetimes_calls_path :: proc(path: string) -> (string, Compile_Error, bool) {
             file, err := os.get_absolute_path(top.source_path, context.allocator)
             if err == nil && file == canonical {
                 report.source_path = top.source_path
+                report.source_file = top.source_file
                 index_call_heads(&report, top.source_file)
             }
         }
@@ -118,7 +121,15 @@ lifetimes_calls_path :: proc(path: string) -> (string, Compile_Error, bool) {
 // When the generated call still names the group, identify that group.
 inspect_resolved_call :: proc(e: ^Emitter, form: CST_Form, source: string, origin: ^Proc_Decl, symbol: string) {
     head := form.items[0]
-    if head.local_call || e.current_source_path != e.call_inspection.source_path { return }
+    if head.local_call { return }
+    when EXPERIMENTAL_EXTENSIONS {
+        if trace := e.mapping_trace; trace != nil && source != symbol {
+            if op := operation_contract(e, source); op != nil && len(op.inputs) == 0 {
+                append(&trace.steps, Mapping_Step{label = mapping_method_label(op), target = origin.name, symbol = symbol})
+            }
+        }
+    }
+    if e.current_source_path != e.call_inspection.source_path { return }
     if _, group := find_overload_decl(e, source); group {
         if symbol == source {
             inspect_call_use(e, head.span, "group", source, "resolved by Odin")

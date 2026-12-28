@@ -13,6 +13,7 @@ Operation_Contract :: struct {
     inputs: []string,
     output, result: string,
     named_results: []Named_Return,
+    item_slot: int, // one-based (result Self) in named results, zero if absent
     associated, with_output: bool,
     members: [dynamic]Operation_Member,
     protocols: [dynamic]^Protocol_Contract,
@@ -113,6 +114,16 @@ operation_member_error :: proc(e: ^Emitter, contract: ^Operation_Contract, impl:
             return fmt.tprintf("operation must return %d named values", len(contract.named_results))
         }
         for field, i in contract.named_results {
+            if i+1 == contract.item_slot {
+                ty := impl.returns.named[i].ty
+                item := resolve_callback_type_aliases(e, ty)
+                if strings.contains(item, "$") || !type_text_is_plain_value(e, item) {
+                    return fmt.tprintf("associated result %d (%s) must be a concrete plain value, got %s",
+                                       i+1, field.name, extension_display_name(ty))
+                }
+                member.item = item
+                continue
+            }
             if type_text_is_slice(field.ty) {
                 if impl.returns.named[i].ty != field.ty {
                     return fmt.tprintf("%s result %d (%s) must be %s", contract.source_name, i+1, field.name, field.ty)

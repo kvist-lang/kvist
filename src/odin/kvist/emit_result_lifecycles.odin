@@ -1159,15 +1159,18 @@ form_contains_result_capture :: proc(form: CST_Form, name: string) -> bool {
 
 // A for header binds names and reads a collection. Treating the header
 // itself as a vector literal incorrectly transfers the iterated owner.
-// Inspect the source and the whole body for real escapes.
-result_loop_operands :: proc(form: CST_Form) -> []CST_Form {
+// Visit a slice expression separately so its bounds and the loop body
+// still participate in the ordinary storage and transfer checks.
+result_loop_operands :: proc(form: CST_Form) -> (source: ^CST_Form, operands: []CST_Form) {
     if decl_head_name(form) == "for" && len(form.items) >= 3 && form.items[1].kind == .Vector {
         header := form.items[1].items
         if len(header) == 2 || len(header) == 3 && header[1].kind == .Symbol {
-            if header[len(header)-1].kind == .Symbol { return form.items[2:] }
+            input := &header[len(header)-1]
+            if input.kind == .Symbol { return nil, form.items[2:] }
+            if decl_head_name(input^) == "__kvist_slice" { return input, form.items[2:] }
         }
     }
-    return form.items[:]
+    return nil, form.items[:]
 }
 
 form_contains_result_storage :: proc(e: ^Emitter, form: CST_Form, name: string) -> bool {
@@ -1218,7 +1221,10 @@ form_contains_result_storage :: proc(e: ^Emitter, form: CST_Form, name: string) 
             if !known || !type_text_is_plain_value_scalar(ty) { return true }
         }
         replacement := form.items[2]
+        // A saved view can outlive the iteration reading its owner.
         if result_symbol_maps_to_name(replacement, name) ||
+           (decl_head_name(replacement) == "__kvist_slice" &&
+            form_is_inferred_borrowed_view_of_tracked_name(e, replacement, []string{name})) ||
            composite_value_transfers_owned_name(e, replacement, name) {
             return true
         }
@@ -1229,7 +1235,9 @@ form_contains_result_storage :: proc(e: ^Emitter, form: CST_Form, name: string) 
        form.kind != .Set {
         return false
     }
-    for item in result_loop_operands(form) {
+    source, operands := result_loop_operands(form)
+    if source != nil && form_contains_result_storage(e, source^, name) { return true }
+    for item in operands {
         if form_contains_result_storage(e, item, name) {
             return true
         }
@@ -1370,7 +1378,9 @@ form_contains_potential_owned_transfer :: proc(
        form.kind != .Set {
         return false
     }
-    for item in result_loop_operands(form) {
+    source, operands := result_loop_operands(form)
+    if source != nil && form_contains_potential_owned_transfer(e, source^, name) { return true }
+    for item in operands {
         if form_contains_potential_owned_transfer(e, item, name) {
             return true
         }

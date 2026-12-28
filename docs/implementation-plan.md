@@ -32,6 +32,10 @@ track native protocol results, test automatic `identity` in isolation
 and forward unary functions through another library procedure.
 [P73](core-foundations.md#p73-two-capabilities-on-one-type) tests two
 independent requirements on the same generic type.
+[P74–P78](core-foundations.md#p74p78-follow-the-types-through-a-call)
+trace those calls, derive a lookup value from its adapter, process
+borrowed and owned reader buffers, select a printer for an associated
+value and compare a generic library default with a concrete overload.
 The [protocol questions](core-foundations.md#what-the-protocol-mechanism-still-needs)
 also cover associated types, combined requirements, defaults, conditional
 implementations and inspection. Public names remain individual decisions.
@@ -562,6 +566,11 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P71 | [Try automatic identity](../experiments/core-foundations/automatic-identity/README.md) under a separate flag. Compare editor lookup, REPL sessions, package aliases and unchanged applications. |
 | P72 | [Forward unary functions](../experiments/core-foundations/callbacks/README.md) across a package boundary. Check generics, selectors, overloads and local captures with shared declaration checks. |
 | P73 | [Combine comparison and printing](../experiments/core-foundations/combined/README.md) on one type. Compare two ordering policies, forwarding, missing adapters, duplicate adoption and import order. |
+| P74 | [Trace value methods](../experiments/core-foundations/combined/README.md#p74-inspect-both-requirements) to each application call. Report both caller and library locations in the editor and CLI. |
+| P75 | [Infer a lookup value](../experiments/core-foundations/lookup/README.md) from a named result. Check empty inputs, fallbacks, callbacks, `try` and adapter signature edits. |
+| P76 | [Copy the first N lines](../experiments/core-foundations/reader-consumer/README.md) through fresh and reused buffers. Preserve short writes, read errors and cleanup on early exit. |
+| P77 | [Print the associated value](../experiments/core-foundations/lookup-output/README.md) for versions and products. Keep missing keys separate from writer errors. |
+| P78 | [Derive membership in Kvist](../experiments/core-foundations/membership/README.md) with a generic implementation and a dense fast path. Check member order and removal. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols

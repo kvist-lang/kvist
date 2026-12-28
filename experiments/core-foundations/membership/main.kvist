@@ -1,0 +1,47 @@
+(package tests)
+(import t "kvist:test")
+(import "kvist:protocols" :refer [extend-type])
+(import q "../lookup/query")
+(import c "../lookup/catalog")
+(import m "./ops")
+
+(t.deftest zero-is-present
+  (let [counts (c.Counts ([]int [0 1]))
+        stock (c.Stock ([]c.Product [(c.Product 7 0)]))]
+    (t.is (m.contains? counts 0))
+    (t.is (not (m.contains? counts -1)))
+    (t.is (not (m.contains? counts 2)))
+    (t.is (m.contains? stock 7))
+    (t.is (not (m.contains? stock 0)))
+    (t.is (m.all-present? counts ([]int [0 1 1])))
+    (t.is (not (m.all-present? counts ([]int [0 2]))))
+    (t.is (m.all-present? stock ([]int [7])))
+    (t.is (not (m.all-present? stock ([]int [7 8]))))))
+
+(t.deftest empty-sources
+  (let [counts (zero c.Counts)
+        stock (zero c.Stock)]
+    (t.is (not (m.contains? counts 0)))
+    (t.is (not (m.contains? stock 0)))
+    (t.is (m.all-present? stock (zero []int)))
+    (t.is (m.all-present? counts (zero []int)))))
+
+;; The membership package has never seen this receiver.
+(defstruct Probe [calls: ^int])
+
+(defn- observe [xs: Probe key: int] -> [value: int found: bool]
+  (inc! xs.calls^)
+  (return 0 (>= key 0)))
+
+(extend-type Probe
+  q.Lookup (lookup observe))
+
+(t.deftest one-lookup-per-visited-key
+  (let [calls 0
+        xs (Probe (addr calls))]
+    (t.is (m.all-present? xs (zero []int)))
+    (t.is (= calls 0))
+    (t.is (not (m.all-present? xs ([]int [1 2 -1 3]))))
+    (t.is (= calls 3))
+    (t.is (m.contains? xs 0))
+    (t.is (= calls 4))))

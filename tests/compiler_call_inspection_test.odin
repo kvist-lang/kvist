@@ -84,3 +84,69 @@ call_inspection_agrees_with_emitted_core_implementations :: proc(t: ^testing.T) 
     }
     testing.expect_value(t, matches, 2)
 }
+
+@(test)
+call_inspection_follows_concrete_protocol_paths :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    dir, err := os.make_directory_temp("", "kvist-call-paths-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    source :: `(package main)
+(defstruct Score [n: int])
+(defstruct Rank [n: int])
+(defn score [x: Score] -> int x.n)
+(defn rank [x: Rank] -> int x.n)
+(defprotocol Measured (measure [x: $Self] -> int (overload score rank)))
+(defn evaluate [x: (Measured $T) n: int] -> int
+  (if (= n 0) (measure x) (evaluate x (- n 1))))
+(defn relay [x: (Measured $T)] -> int (evaluate x 1))
+(defn run [s: Score r: Rank] -> int
+  (+ (relay s) (relay r) (relay s)))`
+    main := fmt.tprintf("%s/main.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(main, source) == nil)
+    info, issue, ok := kvist.lifetimes_calls_path(main)
+    defer delete(info)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    // A recursive edge must terminate. Reusing the first specialization
+    // must preserve the third call without importing the second's adapter.
+    testing.expect_value(t, strings.count(info, "\trelay\timplementation\t"), 3)
+    for row in ([]string{"7\trelay\timplementation\tscore", "17\trelay\timplementation\trank", "27\trelay\timplementation\tscore"}) {
+        testing.expect(t, strings.contains(info, fmt.tprintf("\t11\t%s\t", row)), info)
+    }
+    testing.expect_value(t, strings.count(info, "relay -> evaluate -> Measured.measure"), 3)
+}
+
+@(test)
+missing_protocol_through_a_generic_call_keeps_both_sites :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    dir, err := os.make_directory_temp("", "kvist-call-missing-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    main := fmt.tprintf("%s/main.kvist", dir)
+    // Direct input requirements propagate while linking. The type of
+    // the nested result only becomes available during specialization.
+    for input in ([]string{"x", "(choose x)"}) {
+        source := fmt.tprintf(`(package main)
+(defstruct Score [n: int])
+(defn score [x: Score] -> int x.n)
+(defprotocol Measured (measure [x: $Self] -> int (overload score)))
+(defprotocol Rated (rate [x: $Self] -> int))
+(defn choose [x: (Measured $T)] -> T x)
+(defn evaluate [x: (Measured $T)] -> int (rate %s))
+(defn relay [x: (Measured $T)] -> int (evaluate x))
+(defn run [s: Score] -> int (relay s))`, input)
+        testing.expect(t, os.write_entire_file_from_string(main, source) == nil)
+        output, issue, ok := kvist.compile_path(main)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, !ok && issue.note != nil, issue.message) { continue }
+        testing.expect(t, strings.contains(issue.message, "no implementation of rate for Score"), issue.message)
+        testing.expect_value(t, issue.span.start, strings.index(source, "(relay s)") + 1)
+        testing.expect_value(t, issue.note.message, "relay -> evaluate -> Rated.rate")
+        testing.expect_value(t, issue.note.line, 7)
+        testing.expect_value(t, issue.note.column, 43)
+    }
+}

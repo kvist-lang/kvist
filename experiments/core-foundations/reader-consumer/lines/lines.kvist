@@ -1,0 +1,35 @@
+(package lines)
+(import io "core:io")
+(import sink "../../../framed-stream/sink")
+
+;; Only buffer[:used] contains input. It stays valid through this iteration.
+(defprotocol Chunked
+  (read-chunk [source: $Self] -> [buffer: []byte used: int err: io.Error]))
+
+;; Copy at most limit LF-terminated lines. Preserve an unterminated tail at EOF.
+(defn copy-first [source: (Chunked $T) dst: io.Writer limit: int] -> [written: int err: io.Error]
+  (when (< limit 0) (return 0 .Negative-Count))
+  (let [left limit
+        stalls 0]
+    (while (> left 0)
+      (let [[buffer used status] (read-chunk source)]
+        (when (< used 0) (return written .Negative-Read))
+        (when (> used (len buffer)) (return written .Short-Buffer))
+        (when (> used 0)
+          (set! stalls 0)
+          (let [end used]
+            (for [b i buffer[:used]]
+              (when (= b 10)
+                (dec! left)
+                (when (= left 0)
+                  (set! end (+ i 1))
+                  (break))))
+            (let [[n cause] (sink.write! dst buffer[:end] 2)]
+              (mut! written += n)
+              (when (!= cause .None) (return written cause)))))
+        (when (or (= left 0) (= status .EOF)) (return written .None))
+        (when (!= status .None) (return written status))
+        (when (= used 0)
+          (inc! stalls)
+          (when (>= stalls 128) (return written .No-Progress)))))
+    (return written .None)))
