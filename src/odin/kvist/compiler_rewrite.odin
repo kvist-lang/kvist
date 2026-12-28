@@ -660,13 +660,15 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals,
             return rewritten, {}, true
         }
         pending: ^bool
+        pending_member := bool(rewritten.pending_template_member)
         when EXPERIMENTAL_HYGIENE {
-            if evaluator.interpolated_scope { pending = &rewritten.pending_template_member }
+            if evaluator.interpolated_scope { pending = &pending_member }
         }
         text, err_text, ok_text := rewrite_symbol_text(form.text, locals, aliases, prefix, form.span, allow_bare_import, generated, pending)
         if !ok_text {
             return CST_Form{}, err_text, false
         }
+        when EXPERIMENTAL_HYGIENE { rewritten.pending_template_member = pending_member }
         return rewrite_symbol_form_text(rewritten, text), Compile_Error{}, true
     case .List, .Vector, .Brace, .Set:
         if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {

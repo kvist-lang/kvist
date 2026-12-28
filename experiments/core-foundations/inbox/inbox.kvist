@@ -27,7 +27,12 @@
         inspect (juxt size needs-review?)]
     (inspect items)))
 
-(defn urgent-count [entries: []envelope.Envelope limit: int] -> int
-  (let [urgent-item? (comp urgent? priority)
-        rule (comp (mapcat priorities) (filter urgent-item?) (take limit) (map one))]
+(defn review-score [entries: []envelope.Envelope threshold: int points: int limit: int] -> int
+  (let [qualifies? (partial at-least? threshold)
+        award (constantly points)
+        rule (comp (mapcat priorities) (map priority)
+                   (filter qualifies?) (take limit) (map award))]
     (transduce rule + 0 entries)))
+
+(defn urgent-count [entries: []envelope.Envelope limit: int] -> int
+  (review-score entries 8 1 limit))

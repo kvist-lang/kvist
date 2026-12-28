@@ -1507,6 +1507,29 @@ compile_repl_capture_uses_specialized_return_type_at_safe_points :: proc(t: ^tes
 }
 
 @(test)
+compile_repl_generation_isolates_transform_predicate_bodies :: proc(t: ^testing.T) {
+    source :: `(defn traced-total [xs: []int limit: int] -> int
+  (transduce
+    (comp (filter (fn [x: int] -> bool (< x limit)))
+          (remove (fn [x: int] -> bool (= x limit)))
+          (take-while (fn [x: int] -> bool (< x limit)))
+          (drop-while (fn [x: int] -> bool (> x limit))))
+    + 0 xs))`
+    result, err, ok := kvist.compile_eval_path_with_map(
+        "examples/collections/higher-order.kvist", source, repl_generation = true,
+    )
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+
+    // In an Odin if condition, a nested for-in from the trace code fails to parse.
+    testing.expect(t, strings.contains(result.output, "for value, i in kvist_trace_values_"))
+    testing.expect_value(t, strings.count(result.output, " := proc(limit: int, x: int) -> bool"), 4)
+}
+
+@(test)
 compile_repl_generation_emits_nested_debug_safe_point :: proc(t: ^testing.T) {
     result, err, ok := kvist.compile_eval_path_with_map(
         "examples/collections/higher-order.kvist",

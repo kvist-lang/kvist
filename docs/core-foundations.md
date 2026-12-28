@@ -9,7 +9,8 @@ are proposals until their individual trials have passed review.
 The [first executable round](../experiments/core-foundations/README.md)
 covers P52–P56. The [release manifest](../experiments/core-foundations/README.md#p61-stream-a-release-manifest)
 uses the second round, P57–P62. The [inbox](#third-implementation-round)
-uses P63–P68. The result tables distinguish standard behavior from
+uses P63–P68 and [runtime thresholds](#p69-save-a-scalar-in-a-local-function).
+The result tables distinguish standard behavior from
 features that still require `KVIST_EXPERIMENTAL_EXTENSIONS`.
 
 A user should be able to name a rule once, pass it to another package
@@ -282,12 +283,38 @@ the same protocol adapter and discard an independently owned history.
 
 | Trial | What works | Where to stop |
 |---|---|---|
-| P63. [Local composition](../experiments/core-foundations/local/README.md) | A simple `let` can name a closed composition for direct use, static parameters, eager calls and steps. The REPL sees retained definitions. | Operands are still named package procedures. Use a typed `fn` to capture a runtime value. |
-| P64. [Function helpers](../experiments/core-foundations/combinators/README.md) | `juxt` returns scalar slots in source order. `partial` fixes leading literals and leaves one input. `constantly` ignores one evaluated input. | The bound values are numeric or boolean literals. A computed expression must be evaluated once in a surrounding binding. |
+| P63. [Local composition](../experiments/core-foundations/local/README.md) | A simple `let` can name a closed composition for direct use, static parameters, eager calls and steps. The REPL sees retained definitions. | Operands are still named package procedures. Use a typed `fn` for general captures or P69 for scalar arguments. |
+| P64. [Function helpers](../experiments/core-foundations/combinators/README.md) | `juxt` returns scalar slots in source order. `partial` fixes leading literals and leaves one input. `constantly` ignores one evaluated input. | Package-level bindings require numeric or boolean literals. P69 extends local bindings. |
 | P65. [Protocol returns](../experiments/core-foundations/results/README.md#p65-carry-a-reference-in-each-data-slot) | Each Data slot in a multi-result value operation survives or is released independently. Tests cover success, discard, failed `try` and early exit. | Use `try` or explicit forwarding for managed results. A lone named Data result, native slices and managed aggregates still need separate lifetime proofs. |
 | P66. [Expansion](../experiments/core-foundations/expansion/README.md) | Known collection results let eager `mapcat` use the same step as a streaming consumer. Standard transforms now clean up temporary string descriptor slices made with the default allocator. | Selectors and overloads still use the borrowed wrapper. The owner of the string bytes must remain live. |
 | P67. [Generic callbacks](../experiments/core-foundations/combinators/main.kvist) | The same `identity` and constant functions work in eager calls and steps on plain or Data items. A concrete procedure signature follows from the item type. | Unconstrained unary inputs with the same type as the result or a fixed scalar result. No inference of ownership for native views. |
 | P68. [Inbox](../experiments/core-foundations/inbox-tests/main.kvist) | Visible revisions yield six priorities and two urgent items. Both outputs and the quota query are tested on an empty input. | Combining the rules adds no new public syntax or automatic name. |
+
+### P69. Save a scalar in a local function
+
+The [runtime trial](../experiments/core-foundations/runtime/README.md)
+adds one case to the existing experimental library. Create the rule
+where its configuration becomes available.
+
+```clojure
+(let [keep? (partial below? (next-limit))
+      points (constantly (* weight 2))
+      rule (comp (filter keep?) (map points))]
+  (println (transduce rule + 0 xs)
+           (transduce (comp rule (take 1)) + 0 xs)))
+```
+
+`next-limit` runs once, followed by the multiplication. This holds
+for two consumers, an empty input and an unused function. Both
+consumers use the saved values. A new iteration of an enclosing
+`loop` creates fresh bindings. A call to `points` evaluates its
+argument even though it always returns the same score.
+
+Use a simple untyped `let` binding and a known numeric or boolean
+value. The rule may be called directly or passed to a non-escaping
+callback. A saved transform can use that callback. Returning a captured
+function, storing it as a procedure value or saving a native view
+remains outside this trial. See the [measurements and diagnostics](implementation-results-2026-12-25.md#p69-local-scalar-captures).
 
 ### Which names belong in core?
 
@@ -303,24 +330,21 @@ Keep `comp` and `mapcat` available by explicit import for now. The
 two directions of composition and the two destination types of expansion
 are useful. Their behavior must also agree when the input is generic
 or comes from a local binding. Keep `juxt`, `partial` and `constantly`
-in the trial library until their treatment of runtime values is settled.
+in the trial library. Scalar capture is useful on its own. Adding a
+runtime function representation would require a separate decision.
 The standard set of 29 automatic collection operations is unchanged.
 
 ### Next evidence to collect
 
-1. **Capture at construction.** Try `(let [p (partial below? (limit))] ...)`.
-   Count evaluations when `p` is called twice, never used or sent to two
-   consumers. Compare with an explicit `let` and a typed function. Reject
-   an escape that would outlive the captured value.
-2. **Native result lifetimes.** Trace one fresh slice and one borrowed
+1. **Native result lifetimes.** Trace one fresh slice and one borrowed
    view through a selected adapter, a wrapper and `try`. Distinguish a
    transfer from a local cleanup, including discarded slots. Keep the
    current rejections until the tracked direct and generic paths agree.
-3. **Automatic name trial.** Compare ordinary, aliased and shadowing uses
+2. **Automatic name trial.** Compare ordinary, aliased and shadowing uses
    of `identity` in real consumers with and without an automatic referral.
    Include editor lookup, package invalidation, interactive redefinition
    and a quoted query whose symbols must stay untouched.
-4. **One callback contract.** Compare the type and lifetime checks used
+3. **One callback contract.** Compare the type and lifetime checks used
    by signature queries, eager operations and transform emission. Reuse
    the same facts when forwarding generic callbacks across an additional
    procedure. Include selectors, overloads and unsupported result shapes.

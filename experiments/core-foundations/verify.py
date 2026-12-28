@@ -131,7 +131,7 @@ def verify(work, compiler):
             "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true", "-out:" + str(compiler))
 
     for suite in ("composition", "tests", "resolution", "identity", "manifest-tests",
-                  "local", "combinators", "expansion", "inbox-tests"):
+                  "local", "combinators", "runtime", "expansion", "inbox-tests"):
         generated = work / (suite + ".odin")
         run(compiler, "test", HERE / suite / "main.kvist", "--track-memory",
             "--ownership-audit", "--generated", generated)

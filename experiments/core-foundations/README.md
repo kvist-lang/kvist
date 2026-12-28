@@ -89,7 +89,7 @@ a composed function in the REPL regenerates it from retained source.
 
 ### Limits of the trial
 
-- Keep a local calculation as a typed `fn` when it needs captures. A
+- Use a typed `fn` for general captures or [save a scalar](runtime/README.md). A
   declaration-only lookup could otherwise choose a global `twice`
   over a local `twice`. P63 supports local compositions of named
   package procedures. Capturing an operand requires a typed `fn`.
@@ -102,7 +102,8 @@ a composed function in the REPL regenerates it from retained source.
   fails the lifetime check. Write a function with an explicit local
   binding so the temporary has a cleanup point.
 - [Partial application](combinators/README.md#fix-leading-arguments)
-  currently binds literals. Heap closures, truthy payloads and
+  binds literals at package scope and computed scalars in a local `let`.
+  Heap closures, truthy payloads and
   zero-argument identities remain open. The [design](../../docs/core-foundations.md) lists those
   decisions separately.
 
@@ -314,18 +315,29 @@ instead expands each envelope just as far as needed.
         inspect (juxt size needs-review?)]
     (inspect items)))
 
-(defn urgent-count [entries: []envelope.Envelope limit: int] -> int
-  (let [urgent-item? (comp urgent? priority)
-        rule (comp (mapcat priorities) (filter urgent-item?) (take limit) (map one))]
+(defn review-score [entries: []envelope.Envelope threshold: int points: int limit: int] -> int
+  (let [qualifies? (partial at-least? threshold)
+        award (constantly points)
+        rule (comp (mapcat priorities) (map priority)
+                   (filter qualifies?) (take limit) (map award))]
     (transduce rule + 0 entries)))
+
+(defn urgent-count [entries: []envelope.Envelope limit: int] -> int
+  (review-score entries 8 1 limit))
 ```
 
 The [tests](inbox-tests/main.kvist) start with `[5 7 5]`, skip a hidden
 `[10]` and an old `[9]`, then accept `[8 1 9]`. The summary returns 6
 and true. A quota of one reports one urgent item. Raising it to eight
-reports both. The [local function](local/README.md) `urgent-item?`
-converts each Data value to an integer before testing its priority.
-An empty inbox gives zero and false.
+reports both. An empty inbox gives zero and false.
+
+### P69. Choose the threshold and points at runtime
+
+`(review-score entries 7 5 8)` accepts three priorities, 7, 8 and 9,
+for a total of 15. A limit of two gives 10. The [local bindings](runtime/README.md)
+save the threshold and award once per call. The same transform can
+also be consumed twice with fresh state for `take`. The protocol,
+input representation and default `urgent-count` interface stay the same.
 
 ## Verification
 
@@ -333,6 +345,7 @@ An empty inbox gives zero and false.
 python3 experiments/core-foundations/verify.py
 python3 experiments/core-foundations/local/verify.py
 python3 experiments/core-foundations/combinators/verify.py
+python3 experiments/core-foundations/runtime/verify.py
 python3 experiments/core-foundations/expansion/verify.py
 python3 experiments/core-foundations/ordering/verify.py
 python3 experiments/core-foundations/printing/verify.py

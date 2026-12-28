@@ -1,0 +1,170 @@
+(package tests)
+(import t "kvist:test")
+(import "../functions" :refer [partial constantly])
+
+(defn- below? [limit: int n: int] -> bool (< n limit))
+(defn- between? [lo: int hi: int n: int] -> bool (and (>= n lo) (< n hi)))
+
+(defn- mark [trace: ^int digit: int] -> int
+  (set! trace^ (+ (* 10 trace^) digit))
+  digit)
+
+(t.deftest construct-in-source-order
+  (let [trace 0
+        inside? (partial between? (mark (addr trace) 2) (mark (addr trace) 5))
+        points (constantly (mark (addr trace) 7))]
+    (t.is (= trace 257))
+    (t.is (inside? (mark (addr trace) 3)))
+    (t.is (not (inside? 5)))
+    (t.is (= (points (mark (addr trace) 4)) 7))
+    (t.is (= (points 9) 7))
+    (t.is (= trace 25734))))
+
+(t.deftest construct-even-when-unused
+  (let [trace 0
+        never-called? (partial below? (mark (addr trace) 3))
+        never-read (constantly (mark (addr trace) 4))]
+    (t.is (= trace 34))))
+
+(t.deftest snapshot-before-mutation
+  (let [limit 3
+        keep? (partial below? limit)
+        points (constantly limit)]
+    (set! limit 8)
+    (t.is (not (keep? 4)))
+    (t.is (= (points 4) 3))
+    (let [limit 1]
+      (t.is (= limit 1))
+      (t.is (keep? 2))
+      (t.is (= (points 0) 3)))
+    (t.is (= limit 8))))
+
+(defn- allowed? [active: bool limit: int n: int] -> bool
+  (and active (< n limit)))
+
+(t.deftest mixed-scalars
+  (let [active (> 3 2)
+        rate (* 0.5 5.0)
+        accept? (partial allowed? active 3)
+        cost (constantly rate)]
+    (set! active false)
+    (set! rate 0.0)
+    (t.is (accept? 2))
+    (t.is (not (accept? 3)))
+    (t.is (= (cost true) 2.5))
+    (t.is (= (cost 4) 2.5))))
+
+(t.deftest eager-and-inline
+  (let [xs ([]int [1 2 3 4])
+        trace 0
+        keep? (partial below? (mark (addr trace) 3))
+        points (constantly (mark (addr trace) 5))
+        accepted (filter keep? xs)
+        scores (map points accepted)]
+    (t.is (= (len accepted) 2))
+    (t.is (= accepted[1] 2))
+    (t.is (= (len scores) 2))
+    (t.is (= (+ scores[0] scores[1]) 10))
+    (t.is (= (transduce (comp (filter keep?) (map points)) + 0 xs) 10))
+    (t.is (= trace 35))))
+
+(t.deftest local-literal-and-runtime-constants
+  (let [xs ([]int [1 2 3])
+        keep? (partial below? 3)
+        points (constantly 6)
+        literal (comp (filter keep?) (map points))
+        weight 6
+        dynamic-points (constantly weight)
+        computed (comp (filter keep?) (map dynamic-points))]
+    (t.is (= (transduce literal + 0 xs) 12))
+    (t.is (= (transduce computed + 0 xs) 12))))
+
+(t.deftest reuse-after-shadowing
+  (let [xs ([]int [1 2 3 4])
+        trace 0
+        keep? (partial below? (mark (addr trace) 3))
+        points (constantly (mark (addr trace) 5))
+        rule (comp (filter keep?) (map points))]
+    (let [keep? (partial below? (mark (addr trace) 2))
+          points (constantly (mark (addr trace) 7))]
+      (t.is (= (transduce rule + 0 xs) 10))
+      (t.is (= (transduce (comp rule (take 1)) + 0 xs) 5))
+      (t.is (= (transduce (comp (filter keep?) (map points)) + 0 xs) 7))
+      (t.is (= trace 3527)))))
+
+(defn- score [$accept?: (fn [x: int] -> bool)
+              $points: (fn [x: int] -> int)
+              xs: []int] -> int
+  (transduce (comp (filter accept?) (map points)) + 0 xs))
+
+(t.deftest compare-with-typed-callbacks
+  (let [xs ([]int [1 2 3 4])
+        limit 3
+        weight 5
+        accept? (partial below? limit)
+        points (constantly weight)
+        reference (score (fn [x: int] -> bool (< x limit))
+                         (fn [x: int] -> int weight) xs)]
+    (t.is (= reference 10))
+    (t.is (= (score accept? points xs) reference))))
+
+(defn- repeat-rules [trace: ^int] -> int
+  (loop [i 1 total 0]
+    (if (> i 3)
+      total
+      (let [points (constantly (mark trace i))]
+        (recur (+ i 1) (+ total (+ (points 0) (points 1))))))))
+
+(t.deftest construct-once-per-iteration
+  (let [trace 0]
+    (t.is (= (repeat-rules (addr trace)) 12))
+    (t.is (= trace 123))))
+
+(t.deftest resolve-callee-before-shadowing
+  (let [limit 3
+        keep? (partial below? limit)
+        rule (filter keep?)]
+    (let [below? 42
+          kvist-bound-1 8]
+      (t.is (= below? 42))
+      (t.is (= kvist-bound-1 8))
+      (t.is (keep? 2))
+      (t.is (= (transduce rule + 0 ([]int [1 2 3])) 3)))))
+
+(t.deftest discard-and-nest
+  (let [trace 0
+        _ (partial below? (mark (addr trace) 1))
+        _ (constantly (mark (addr trace) 2))
+        first-score (constantly (mark (addr trace) 3))
+        saved (constantly (first-score (mark (addr trace) 4)))]
+    (t.is (= trace 1234))
+    (t.is (= (saved false) 3))
+    (t.is (= trace 1234))))
+
+(defn- sample-data [n: int] -> Data [n])
+
+(t.deftest borrow-and-ignore-managed-inputs
+  (let [n 4
+        points (constantly n)
+        active (> n 0)
+        accept? (constantly active)
+        input ([]Data ['[1] '[2]])
+        scores (map points input)
+        step (comp (filter accept?) (map points))]
+    (t.is (= (points (sample-data n)) 4))
+    (t.is (= scores[1] 4))
+    (t.is (= (transduce step + 0 input) 8))
+    (t.is (= (transduce step + 0 '[nil 2 3]) 12))
+    (t.is (= (transduce step + 0 ([]bool [true])) 4))))
+
+(t.deftest build-one-rule-from-another
+  (let [limit 3
+        keep? (partial below? limit)
+        yes (constantly (keep? 2))
+        no (constantly (keep? 3))
+        score (constantly (+ limit 1))
+        step (map (fn [x: int] -> int (if (keep? x) (score x) 0)))]
+    (set! limit 5)
+    (t.is (yes 0))
+    (t.is (not (no 0)))
+    (t.is (= (transduce step + 0 ([]int [1 2 3])) 8))))

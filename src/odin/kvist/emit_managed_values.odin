@@ -412,7 +412,9 @@ emit_binding_assignment :: proc(e: ^Emitter, binding: Binding, value: string) {
                     )
                 }
             }
-        } else {
+        } else if !emit_owned_discard_cleanup(e, binding.value, value, .Managed) {
+            // A single Data result may own a reference even when it has
+            // no explicit result lifecycle. A borrowed local stays live.
             emit_prefixed_expr_mapped(e, "_ = ", value, binding.value.span)
         }
         result_lifecycle_delete(&lifecycle)

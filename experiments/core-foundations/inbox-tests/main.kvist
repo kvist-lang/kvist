@@ -19,10 +19,15 @@
     (t.is (= (inbox.urgent-count entries 0) 0))
     (t.is (= (inbox.urgent-count entries 1) 1))
     (t.is (= (inbox.urgent-count entries 8) 2))
+    (t.is (= (inbox.review-score entries 7 5 8) 15))
+    (t.is (= (inbox.review-score entries 7 5 2) 10))
+    (t.is (= (inbox.review-score entries 9 4 8) 4))
+    (t.is (= (inbox.review-score entries 10 4 8) 0))
     (t.is (data.equal? b.value '[8 1 9]))))
 
 (t.deftest empty
   (let [[n urgent] (inbox.summary nil)]
     (t.is (= n 0))
     (t.is (not urgent))
+    (t.is (= (inbox.review-score nil 7 5 2) 0))
     (t.is (= (inbox.urgent-count nil 2) 0))))

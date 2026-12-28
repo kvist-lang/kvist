@@ -141,3 +141,13 @@
     (t.is a)
     (t.is b)
     (t.is (= row 42))))
+
+(t.deftest discard-single-managed-binding
+  (let [owner (make-value)
+        _ owner
+        _ (make-value)
+        n (let [_ (identity-value owner)] 1)]
+    (t.is (owned? owner))
+    (t.is (= n 1))
+    (t.is (= (let [_ (make-value)] 2) 2))
+    (t.is (owned? owner))))

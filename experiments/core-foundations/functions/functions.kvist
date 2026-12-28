@@ -76,22 +76,38 @@
     (unary x input (nth state 2)
       (list 'let (nth state 3) (list 'return (slice (nth state 4) 0))))))
 
-(defmacro- bound-arguments [types args]
+;; Keep literals in the call. Bind each runtime argument once in source
+;; order, using its declared parameter type to check the capture.
+(defmacro- bound-arguments [types args bindings call]
   (if (= (count args) 0)
-    true
-    (let [actual (kvist-intrinsic-scalar-literal-type (first args))]
-      (if (= actual (first types))
-        (bound-arguments (rest types) (rest args))
-        (error (str "partial expects " (text (first types)) " but received " (text actual)))))))
+    (let [x (gensym "arg")
+          f (unary x (first types) (nth types 1) (list (slice call 0) x))]
+      (if (= (count bindings) 0) f (list 'let bindings f)))
+    (let [arg (first args)
+          expected (first types)
+          actual (kvist-intrinsic-scalar-literal-type arg)]
+      (cond
+        (not actual)
+        (let [value (gensym "kvist_capture")
+              name (symbol (str (name value) ":"))]
+          (bound-arguments (rest types) (rest args)
+                           (vector (slice bindings 0) name expected arg)
+                           (vector (slice call 0) value)))
+        (= actual expected)
+        (bound-arguments (rest types) (rest args) bindings (vector (slice call 0) arg))
+        :else (error (str "partial expects " (text expected) " but received " (text actual)))))))
 
 (defmacro partial [f arg & args]
   (let [sig (kvist-intrinsic-scalar-signature f)
-        bound (list arg args)
-        x (gensym "arg")]
-    (if (and (= (count sig) (+ (count bound) 2))
-             (bound-arguments sig bound))
-      (unary x (nth sig (count bound)) (nth sig (+ (count bound) 1)) (list f (slice bound 0) x))
+        bound (list arg args)]
+    (if (= (count sig) (+ (count bound) 2))
+      (bound-arguments sig bound [] (vector f))
       (error "partial must leave exactly one argument"))))
 
 (defmacro constantly [value]
-  (unary (gensym "ignored") '$T (kvist-intrinsic-scalar-literal-type value) value))
+  (let [ty (kvist-intrinsic-scalar-literal-type value)
+        x (gensym "ignored")]
+    (if ty
+      (unary x '$T ty value)
+      (let [saved (gensym "kvist_capture")]
+        (list 'let (vector saved value) (unary x '$T 'KVIST_CAPTURE_TYPE saved))))))

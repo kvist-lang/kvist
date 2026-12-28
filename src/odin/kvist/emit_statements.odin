@@ -843,6 +843,7 @@ emit_stmt :: proc(
             ownership_per_exit_mark,
         )
         for binding, binding_index in bindings {
+            if err, ok := validate_rule_capture(e, binding); !ok { return err, false }
             if binding.value.try_operand {
                 if err, ok := validate_try_cleanup(e, binding.value); !ok { return err, false }
             }
@@ -2210,6 +2211,7 @@ emit_eval_print_stmt :: proc(e: ^Emitter, form: CST_Form) -> (Compile_Error, boo
         push_local_type_scope(e)
         defer pop_local_type_scope(e)
         for binding in bindings {
+            if err, ok := validate_rule_capture(e, binding); !ok { return err, false }
             if binding_is_native_sequence_destructure(e, binding) {
                 err_native, ok_native := emit_native_sequence_let_binding(e, binding)
                 if !ok_native {

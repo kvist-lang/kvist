@@ -45,22 +45,20 @@ separate decision about the output and its lifetime.
 ```
 
 `partial` binds at least one leading argument, leaving exactly one
-input. Each bound argument must be an `int`, `f64` or `bool` literal
-matching the declared parameter type. The underlying named procedure
-must have one scalar result. The generated procedure calls it directly.
-The same `middle?` works with eager `filter`.
+input. Each bound argument must match the declared parameter type.
+The named procedure must have one scalar result. The same `middle?`
+works with eager `filter`.
 
-A computed bound argument needs a storage location. Substituting
-`(next-limit)` into the procedure body would run it for each item.
-The macro rejects that expression at its source. Evaluate it once in
-the caller and use a nonescaping callback for a runtime threshold.
+Use numeric or boolean literals at package scope. A [local binding](../runtime/README.md)
+can also save a computed scalar. Here `next-limit` runs once before the first input,
+even when `xs` is empty.
 
 ```clojure
-(let [limit (next-limit)]
-  (transduce (filter (fn [x: int] -> bool (< x limit))) + 0 xs))
+(let [middle? (partial between? 2 (next-limit))]
+  (transduce (filter middle?) + 0 xs))
 ```
 
-## Return a literal
+## Return a constant
 
 ```clojure
 (def points (constantly 3))
@@ -69,7 +67,7 @@ the caller and use a nonescaping callback for a runtime threshold.
 (transduce (comp (filter accept?) (map points)) + 0 ([]int [4 8]))  ;; 6
 ```
 
-`constantly` accepts the same three kinds of literal. Its procedure
+At package scope `constantly` accepts `int`, `f64` and `bool` literals. It
 evaluates and ignores one argument. The tests exercise numeric, boolean,
 record and managed inputs. Named generic transform callbacks can now
 bind `$T` from a plain item or Data and return a fixed scalar. When
@@ -82,8 +80,9 @@ keeps every item. The [tests](main.kvist) also use `identity` on Data
 and on a native array of Data. When the expected callback type is
 concrete the compiler emits a typed procedure that invokes the chosen
 specialization. No procedure environment needs to be allocated.
-A binding that must retain an arbitrary runtime expression or transfer
-owned storage is outside this trial.
+Local constants can also save a numeric or boolean expression. Each
+call evaluates its input and releases any owned temporary. A stored
+result that would transfer ownership on every call is outside the trial.
 
 ## Verification
 

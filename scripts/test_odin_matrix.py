@@ -53,7 +53,7 @@ EXPERIMENTAL_SUITES = (
     "core-foundations/printing/tests", "core-foundations/tests", "core-foundations/resolution",
     "core-foundations/results/tests", "native-keys", "core-foundations/manifest-tests",
     "core-foundations/identity", "core-foundations/local", "core-foundations/combinators",
-    "core-foundations/expansion", "core-foundations/inbox-tests",
+    "core-foundations/runtime", "core-foundations/expansion", "core-foundations/inbox-tests",
     "library-transducers", "open-transforms", "owned-groups", "transform-bindings/push", "derivation/records/tests",
     "derivation/records/typed-tests", "buildtime/dependencies/tests", "buildtime/strings", "macro-hygiene",
     "macro-hygiene/derivation", "static-extensions/constraints",

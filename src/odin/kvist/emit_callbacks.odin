@@ -626,14 +626,22 @@ is_plain_identifier_text :: proc(text: string) -> bool {
     return true
 }
 
-emit_proc_literal_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
+emit_proc_literal_expr :: proc(e: ^Emitter, form: CST_Form, expected := "") -> (string, Compile_Error, bool) {
     if len(form.items) < 2 || !is_symbol(form.items[0], "fn") || form.items[1].kind != .Vector {
         return "", Compile_Error{message = "invalid function literal", span = form.span}, false
     }
 
-    parsed, err_parse, ok_parse := parse_proc_literal_form(form)
+    if form.runtime_capture {
+        return "", {message = "a captured local rule cannot escape. Call it directly or pass it to a non-escaping callback", span = form.span}, false
+    }
+    parsed, err_parse, ok_parse := parse_callback_literal_for_param(e, form, expected)
     if !ok_parse {
         return "", err_parse, false
+    }
+    when EXPERIMENTAL_EXTENSIONS {
+        if proc_literal_uses_rule_capture(e, parsed) {
+            return "", {message = "a captured local rule cannot escape inside a stored fn. Pass the fn directly to a non-escaping callback", span = form.span}, false
+        }
     }
     // An inferred local or a generic parameter may have no expected
     // procedure type. The literal still borrows all its ordinary inputs.
@@ -647,6 +655,48 @@ Proc_Literal :: struct {
     params:  [dynamic]Param,
     returns: Return_Spec,
     body:    [dynamic]CST_Form,
+}
+
+// A local constant is evaluated when bound. Its generated callback
+// borrows the item and returns the scalar saved in the enclosing scope.
+parse_callback_literal :: proc(e: ^Emitter, form: CST_Form, input := "") -> (Proc_Literal, Compile_Error, bool) {
+    parsed, err, ok := parse_proc_literal_form(form)
+    when EXPERIMENTAL_EXTENSIONS {
+        if ok && form.captured_constant {
+            if len(parsed.params) != 1 || len(parsed.body) != 1 || parsed.returns.kind != .Single {
+                return {}, {message = "invalid captured constant callback", span = form.span}, false
+            }
+            if input != "" { parsed.params[0].ty = input }
+            // A literal already has a scalar result type from expansion.
+            if parsed.body[0].kind == .Number || parsed.body[0].kind == .Bool { return parsed, {}, true }
+            if parsed.body[0].kind != .Symbol {
+                return {}, {message = "expected a scalar literal or a captured binding", span = form.span}, false
+            }
+            name := map_name(parsed.body[0].text)
+            defer delete(name)
+            ty, found := lookup_local_type(e, name)
+            if !found || !type_text_is_plain_value_scalar(ty) {
+                return {}, {message = "captured constant requires a known scalar value", span = form.span}, false
+            }
+            parsed.returns.single_ty = ty
+        }
+    }
+    return parsed, err, ok
+}
+
+parse_callback_literal_for_param :: proc(e: ^Emitter, callback: CST_Form, expected: string) -> (Proc_Literal, Compile_Error, bool) {
+    input := ""
+    when EXPERIMENTAL_EXTENSIONS {
+        if callback.captured_constant {
+            params, valid := proc_type_param_types(expected)
+            defer delete(params)
+            if !valid || len(params) != 1 || strings.contains(params[0], "$") {
+                return {}, {message = fmt.tprintf("captured constant needs a concrete unary input, got %s", expected), span = callback.span}, false
+            }
+            input = params[0]
+        }
+    }
+    return parse_callback_literal(e, callback, input)
 }
 
 parse_proc_literal_form :: proc(form: CST_Form) -> (Proc_Literal, Compile_Error, bool) {
@@ -1225,11 +1275,11 @@ proc_type_insert_capture_params_text :: proc(proc_ty: string, capture_count: int
     return strings.clone(strings.to_string(builder)), true
 }
 
-captured_proc_literal_for_param :: proc(e: ^Emitter, callback: CST_Form) -> (proc_text: string, capture_names: [dynamic]string, parsed: Proc_Literal, captured: bool, err: Compile_Error, ok: bool) {
+captured_proc_literal_for_param :: proc(e: ^Emitter, callback: CST_Form, expected: string) -> (proc_text: string, capture_names: [dynamic]string, parsed: Proc_Literal, captured: bool, err: Compile_Error, ok: bool) {
     if callback.kind != .List || len(callback.items) == 0 || !is_symbol(callback.items[0], "fn") {
         return "", capture_names, parsed, false, Compile_Error{}, true
     }
-    parsed_value, err_parse, ok_parse := parse_proc_literal_form(callback)
+    parsed_value, err_parse, ok_parse := parse_callback_literal_for_param(e, callback, expected)
     if !ok_parse {
         return "", capture_names, parsed, false, err_parse, false
     }
@@ -2140,7 +2190,7 @@ is_call_directive_symbol :: proc(form: CST_Form) -> bool {
            !strings.has_prefix(form.text, "#simd[")
 }
 
-captured_callback_arg_context :: proc(e: ^Emitter, arg: CST_Form) -> (proc_text: string, capture_names: [dynamic]string, field_selector: string, specialized: bool, err: Compile_Error, ok: bool) {
+captured_callback_arg_context :: proc(e: ^Emitter, arg: CST_Form, expected: string) -> (proc_text: string, capture_names: [dynamic]string, field_selector: string, specialized: bool, err: Compile_Error, ok: bool) {
     if field, ok_field := field_from_selector(arg); ok_field {
         return "", capture_names, field, true, Compile_Error{}, true
     }
@@ -2159,7 +2209,7 @@ captured_callback_arg_context :: proc(e: ^Emitter, arg: CST_Form) -> (proc_text:
         return "", capture_names, "", false, Compile_Error{}, true
     }
 
-    proc_text_value, capture_names_value, _, captured_value, err_value, ok_value := captured_proc_literal_for_param(e, arg)
+    proc_text_value, capture_names_value, _, captured_value, err_value, ok_value := captured_proc_literal_for_param(e, arg, expected)
     return proc_text_value, capture_names_value, "", captured_value, err_value, ok_value
 }
 
@@ -2274,7 +2324,7 @@ emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, pro
     defer for value in values { delete(value.captures) }
     for arg, idx in args {
         if idx >= len(proc_decl.params) || !type_text_is_proc(proc_decl.params[idx].ty) { continue }
-        expression, captures, field, specialized, issue, valid := captured_callback_arg_context(e, arg)
+        expression, captures, field, specialized, issue, valid := captured_callback_arg_context(e, arg, proc_decl.params[idx].ty)
         if !valid { return "", true, issue, false }
         if !specialized { continue }
         append(&slots, Callback_Specialization{idx, len(captures), field})

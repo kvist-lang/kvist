@@ -345,6 +345,18 @@ resolve_mapping_callback :: proc(
     named := strings.has_prefix(output, "(")
     fixed := !named && !strings.has_prefix(output, "$")
     when EXPERIMENTAL_EXTENSIONS {
+        if callback.captured_constant {
+            if len(inputs) != 1 || named {
+                return {}, {message = "captured constant needs a unary callback with a single result", span = callback.span}
+            }
+            fn, err, ok := parse_callback_literal(e, callback, inputs[0])
+            if !ok { return {}, err }
+            actual := fn.returns.single_ty
+            if fixed && !mapping_result_matches(e, output, actual) {
+                return {}, {message = fmt.tprintf("callback must return %s, got %s", output, actual), span = callback.span}
+            }
+            return {inputs = inputs[0], output = actual}, {}
+        }
         if callback.kind == .Symbol && !bound && !field && !overloaded && len(inputs) == 1 && !named {
             if fn, found := find_proc_decl(e, name); found {
                 if _, actual, generic := transform_unary_signature(fn, inputs[0]); generic &&
