@@ -1,0 +1,274 @@
+# A small core for native Kvist
+
+**Direction agreed 28 December 2026.** This plan extends the
+[collection architecture](collection-architecture.md) to ordinary values,
+functions and resources. The [language reference](language.md) and
+[package guide](packages.md) describe what ships. The interfaces below
+are proposals until their individual trials have passed review.
+
+The [first executable round](../experiments/core-foundations/README.md)
+now covers P52–P56. See [what the trials established](#what-the-trials-established)
+for the boundary between standard and experimental behavior.
+
+A user should be able to name a rule once, pass it to another package
+and find the selected implementation at the call site. A library author
+should be able to teach an existing operation about a type defined in a
+different package. Neither author should have to install a global method
+table or pay for a boxed value at every call.
+
+## Starting point
+
+At `e14c1d6a`, [core](../src/kvist/core/core.kvist) supplies macros for
+threading, updates, control flow, printing and inspection. The standard
+compiler also exposes [29 collection operations](packages.md#core-collections).
+The implementation can live in another Kvist package. A public name in
+core is a commitment to an operation's meaning across types.
+
+- [Counted, Indexed and Reducible](../src/kvist/coll/coll.kvist) describe
+  independent requirements. Traversal requires neither size nor indexing.
+  User declarations and adapters remain behind
+  `KVIST_EXPERIMENTAL_EXTENSIONS`. An application explicitly imports its
+  adapters. The compiler resolves each operation using static types.
+- [Named transforms](transforms.md#name-a-rule-once) describe work that a
+  consumer will run. A typed procedure still has an explicit signature.
+  An ordinary function called `comp` can already exist in user code.
+- Native values follow Odin copying and aliasing rules. [Data](data.md)
+  has a managed lifetime. The [ownership audit](ownership.md) follows
+  known borrow and cleanup contracts. It cannot prove arbitrary native
+  code safe. A convenience function must preserve this distinction.
+- `println` and `str` currently use Odin formatting. `str` creates an owned
+  string. `tap>` prints and returns its input. `try`, `if-ok`, `defer` and
+  cleanup bindings already support fallible operations and resource scopes.
+
+## Five foundations
+
+| Area | Questions a caller should be able to answer | First evidence |
+|---|---|---|
+| Functions | What is captured, when is it evaluated and can the function escape? | One named rule in a direct call, a collection operation and a transform |
+| Values | What makes two values equal, ordered or independent? | A domain type with a separately imported comparison, including ties |
+| Collections | Which capabilities does the algorithm actually use? | The same code over a slice and a source that can only reduce |
+| Resources | Who owns an input or output, what happens on partial progress and when does cleanup run? | A bounded writer and a failed write after a committed prefix |
+| Representation | Can the same value render into a caller's buffer and a stream? | One external implementation, two consumers and explicit errors |
+
+Put algorithms and policy in ordinary Kvist first. Use source macros for
+binding, evaluation order and generation. Give the compiler responsibility
+for lexical identity, type checking, specialization, lifetime checks and
+source locations. Keep native I/O, allocator and calling conventions
+available. No implicit lazy sequences, deep copies, protocol registry or
+mandatory heap-allocated function environment.
+
+## Functions
+
+The following is the desired application vocabulary. These are design
+examples. Each spelling needs a separate check against existing bindings.
+
+```clojure
+(def eligible? (every-pred active? verified? adult?))
+(def display-name (comp str.trim full-name))
+(def summarize (juxt user-id display-name eligible?))
+(def expensive? (partial < 1000))
+```
+
+| Candidate | Intended behavior | Decisions and evidence needed |
+|---|---|---|
+| `identity` | Return the input once with the same value semantics. | Preserve a native borrow, a managed node and an owned return without inventing a clone. |
+| `constantly` | Capture the result at construction. | Evaluate the captured expression once. A repeated call must not hand out the same unique owner twice. |
+| `complement` | Negate a boolean predicate. | Check the result type and preserve short-circuit behavior inside the predicate. |
+| `comp` | On values, run the rightmost function first. | Infer intermediate types from known signatures. Preserve transform order, user-defined `comp` and explicit qualification. |
+| `partial` | Bind leading arguments in source order. | Evaluate each binding once, distinguish invocation from construction and reject invalid escaping captures. |
+| `juxt` | Run projections on the same input in source order. | Decide between multiple return slots and a materialized value. Observe lifetimes independently. |
+| `every-pred`, `some-fn` | Compose predicates with early exit. | Start with unary boolean predicates. Decide separately whether `some-fn` should return a successful payload and presence flag. |
+| `fnil` | Substitute defaults for missing arguments. | Specify absence per type. Never infer absence from zero, false or a valid nil Data item. |
+
+**Order is observable.** For `(comp f g)` on a value, evaluate `g` then
+`f`. A transform `(comp (filter keep?) (map f))` filters each input before
+mapping it. A failed function call must point to the offending argument or
+intermediate type. A name bound in a library continues to denote that
+library's function when a caller defines a function with the same spelling.
+
+Start with known signatures and nonescaping use. Test scalar captures,
+then borrowed storage and managed Data. Compare the generated code with
+handwritten Kvist before choosing a representation for escaping closures.
+An explicit type annotation is preferable to guessing a signature. A
+proposal for stored environments must account for copying, destruction,
+allocator choice and foreign procedure pointers.
+
+## Values and open operations
+
+A protocol should describe one capability that independent algorithms
+can consume. Keep explicit adoption. A method with a matching name alone
+cannot establish an ordering law or an ownership guarantee.
+
+| Candidate | Contract to test | Main risk |
+|---|---|---|
+| `Comparable` | `compare` returns a negative, zero or positive result for two values of the same type. | Comparing by subtraction can overflow. Check sign symmetry, transitivity, tie policy and incomparable inputs. |
+| `Equatable` | `equal?` defines an explicit equivalence relation for the chosen abstraction. | Native pointer identity, structural Data equality and domain equality can differ. |
+| `Hashable` | Equivalent keys produce equal hashes. | Review together with equality, key stability and storage lifetime. An Odin map still uses its native key rules. |
+| `Cloneable` | `clone` creates an explicitly independent result under a stated allocator and cleanup contract. | A shallow native copy can retain references. Decide recursive copying and failure cleanup per type. |
+
+The first ordering trial should use a version or another multi-field value.
+Keep the model package free of protocol imports. Define the comparison in
+an adapter and use it for at least two operations, such as ordering a pair
+and choosing a maximum. Compare lexicographically and test integer limits,
+equal keys and a second type. Reject mixed operands. No automatic changes
+to `=`, native comparison operators or Odin map semantics.
+
+## Collections
+
+Use the [P51 comparison](../experiments/core-expansion/README.md) as a
+test of ordinary function forwarding. At the planning baseline, the
+wrapper needed a typed literal around a known parameter. A local alias must never acquire a
+different declaration's lifetime proof. Preserve the source of truth for
+calls across specialization, imported wrappers and warm builds.
+
+| Candidate | Operations to investigate | Required distinction |
+|---|---|---|
+| `Lookup` | `get`, `contains?` | A missing key differs from a key whose value is zero, false or nil. Specify key and value types separately. |
+| `Associative` | `assoc`, `dissoc`, then updates | Immutable Data, copied structs and mutable native maps have different sharing and allocation behavior. Keep mutation visible. |
+| `Emptyable` | `empty` | Constructing an empty result must specify representation, retained capacity and allocator. `empty?` is already a query. |
+| `Buildable` | Initialize, add, finish and abandon a result | New destinations can discard partial output. Existing destinations can retain a committed prefix. Verify both with `into`. |
+
+Do not require a cursor from a reduction-only source. Keep grouping
+qualified while a caller has to choose between a borrowed slice, a reused
+window, retained Data or an independent native row. Native `distinct-by`
+needs a key lifetime that reaches the last lookup. Test interruption and
+cleanup before making it a common step.
+
+## Resources and representation
+
+| Candidate | Start with | Check before adoption |
+|---|---|---|
+| `Printable` | Write a value to an explicit destination with `print-to`. | Share one implementation across destinations. Propagate errors and byte counts, including a successful prefix on a failed call. |
+| `Writable` | Write a borrowed byte slice synchronously. | Specify partial progress, bounded retries and whether buffering needs a later flush. Reuse Odin writers when sufficient. |
+| `Readable` | Fill caller-owned storage. | Handle data and EOF together, short reads, invalid counts and the lifetime of borrowed input. |
+| `Closeable` | Close a caller-owned resource explicitly with `close!`. | Decide whether failure is recoverable and which error survives if body and close both fail. |
+
+Use a domain type with an external printer, one fixed buffer and one
+stream. Keep the protocol independent of presentation policy. A writer
+may borrow bytes during a call and must copy them to retain them. A
+successful write does not promise durable storage. A writer owned by the
+caller stays open. Compare exact output, counts, allocation and error
+paths with a direct implementation. The [record writer](../experiments/framed-stream/sink.md)
+already supplies a baseline for partial progress.
+
+Potential consumers are `println`, `str` and `tap>`. Rendering directly
+to a writer should permit a caller to avoid an intermediate string.
+Building a string still creates owned storage. Keep display text separate
+from EDN serialization and round-trip decoding. Decide the fallback for
+unadapted native values and how an existing infallible convenience call
+handles a write failure before changing those names.
+
+A possible `(with-open [file (try (open path))] ...)` macro must acquire
+once, close successfully acquired resources in reverse order and handle
+early return, failed acquisition and failed close. Compare with today's
+`defer` and `try` before adding syntax. Never close a borrowed handle
+automatically just because its type implements a protocol.
+
+## Control flow, numbers and errors
+
+These are independent library investigations. They do not require a
+protocol for each convenience function.
+
+- Try `when-not`, `if-not` and `cond->>` as source macros. Preserve a
+  single evaluation of the test or initial value, lexical hygiene,
+  unselected branch behavior and tail position where supported. Check
+  them beside `when`, `cond->`, `as->`, `when-let` and `if-ok`.
+- Specify `some->`, `some->>`, `when-some` and `if-some` only after
+  distinguishing nullable values, presence flags and typed errors.
+  Stopping on failure and skipping an absent optional field are different
+  decisions. Existing `try` must continue to propagate the declared error.
+- Audit `zero?`, `pos?`, `neg?`, `even?`, `odd?`, `inc`, `dec`, `abs`
+  and `clamp` against Odin and existing names. Preserve type and signedness.
+  Check zero, unsigned limits, minimum signed integers and floating-point
+  edge cases where relevant. Keep pure helpers distinct from `inc!` and
+  `dec!`. Specify checked conversion, overflow and parsing separately.
+- Try `error?`, `error-message` and `error-kind` with concrete errors.
+  Determine which operation allocates and who frees rendered text.
+  Contextual propagation such as `(try (load-config path) "loading config")`
+  is a design question. Define the result type, retention of the original
+  cause and cleanup of partial values before adding syntax. Avoid a
+  universal boxed error representation.
+
+## What the protocol mechanism still needs
+
+1. **Associated types.** Preserve the existing collection item inference.
+   Try key, value and error types independently. Infer from declarations
+   even for empty sources. Reject conflicting constraints at the call.
+2. **Combined requirements.** Require only the operations an algorithm
+   uses. Check multiple parameters and multiple capabilities of one
+   parameter. Distinguish explicit adoption of a composite protocol from
+   separate promises about its parts.
+3. **Default implementations.** Let one method be expressed through
+   simpler methods in Kvist. Specify override precedence and reject
+   recursive defaults without a concrete base.
+4. **Conditional implementations.** Investigate a wrapper that supports
+   comparison or printing when its element does. Require deterministic
+   selection and diagnostics for ambiguous and cyclic dependencies.
+5. **Static inspection.** A possible compile-time `(satisfies? Printable User)`
+   must use the same imports and resolution as a real call. Distinguish
+   absent, ambiguous and inaccessible implementations. Today use
+   [call inspection](tooling.md#inspect-individual-calls) for resolved calls.
+6. **Generic forwarding.** Follow a callback or method through multiple
+   packages, specializations and lexical scopes. Check edits to the
+   implementation body even if the signature stays fixed. A failed REPL
+   redefinition must leave the previous working binding usable.
+
+## First implementation round
+
+| Trial | Evidence sought |
+|---|---|
+| P52. Function composition | Reusable unary composition and predicates in ordinary Kvist. Demonstrate order, single evaluation and direct use by existing consumers. |
+| P53. Comparable | An independent adapter, two generic algorithms and negative cases for missing, conflicting or incompatible implementations. |
+| P54. Printable | A domain printer consumed by two destinations. Verify partial writes, failures, caller ownership and generated calls. |
+| P55. Static callback forwarding | Remove the redundant wrapper in the P51 expansion trial when safe. Preserve shadowing, concrete signatures and sensible errors for unsupported values. |
+| P56. Integration and review | Use the capabilities together in one application, compare generated calls and behavior across builds, then decide which contracts are ready for broader use. |
+
+Keep the trials opt-in where they depend on experimental declarations.
+Use ordinary Kvist for application logic. Before promoting a name, check
+existing applications for collisions, qualified access, cold and warm
+packages, generated Odin, memory-tracked execution, source inspection
+and the REPL. Record unsupported cases and costs in the
+[implementation results](implementation-results-2026-12-25.md). Require
+a design review for new public syntax, hidden allocation, changes to
+ownership or changes to native equality and dispatch.
+
+## What the trials established
+
+**28 December 2026.** The first round justifies a small shared vocabulary.
+It leaves the automatic set of collection functions unchanged. Use the
+[release example](../experiments/core-foundations/releases/releases.kvist)
+to check a proposed feature against a complete consumer.
+
+| Trial | Evidence | Decision for this round |
+|---|---|---|
+| P52 | [Named functions](../experiments/core-foundations/README.md#p52-give-a-calculation-a-name) work directly, in eager calls and transforms, across imports and after valid and invalid REPL edits. | Keep `fun.comp`, `fun.every-pred`, `fun.some-fn` and `fun.complement` in an experimental package. Use explicit unary signatures and a top-level `def`. |
+| P53 | [Comparable](../experiments/core-foundations/ordering/README.md) supports independent adoption, tied keys, generic consumers and two inputs of the same type. | Keep repeated `Self` experimental. One argument selects the adapter. Native operators keep their meaning. |
+| P54 | [Printable](../experiments/core-foundations/printing/README.md) shares a printer between a fixed buffer and a stream. A failed write can consume bytes. | Keep the result and writer explicit. Existing `str` and `println` retain their current behavior. |
+| P55 | [Static callback forwarding](transforms.md#forward-a-function-into-a-step) works with direct and captured unary functions and checks known fresh slices through helper calls. | Use the direct callback in standard transforms. Keep `collect.expand` qualified. |
+| P56 | [Release selection](../experiments/core-foundations/README.md#p53p56-select-and-print-one-result) uses two explicit adapters for one domain type. The tracked report on an existing slice needs no context allocation. | Keep application rules and algorithms in Kvist. Retain explicit destination, progress and error information. |
+
+### Next evidence to collect
+
+1. **Resolve names before selecting a meaning.** Make a local function,
+   a qualified library operation and a transform distinct, including
+   when a user has a function named `comp` or `mapcat`. Prove this across
+   packages, earlier definitions and REPL replacement. Keep the two
+   composition orders visible in examples.
+2. **Follow two captured callbacks in one call.** Begin with a predicate
+   and a projection in [selected-sum](../experiments/core-expansion/main.kvist).
+   Compare a local transform with the equivalent higher-order call.
+   Check two values, one shared value, borrowed storage, a managed capture,
+   shadowing and early termination. Reject an escape before code generation.
+3. **Check native key lifetimes.** Test `distinct-by` with stable keys,
+   temporary views, early termination and two independent consumers.
+   An implementation that needs to copy a key must expose that cost.
+4. **Check protocol results and errors.** A protocol with multiple named
+   returns currently reports an unrelated metadata error. Provide a
+   source-level diagnostic and compare a typed result with explicit
+   multiple returns before extending the protocol model. Keep allocation,
+   cleanup and failure visible.
+
+New automatic names, escaping function environments and changes to
+native equality each require a separate decision. The
+[verification record](implementation-results-2026-12-25.md#core-foundations)
+describes the evidence and its limits.

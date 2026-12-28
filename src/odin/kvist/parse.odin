@@ -1576,6 +1576,21 @@ parse_decl :: proc(top_form: CST_Top_Form) -> (decl: AST_Decl, err: Compile_Erro
         if !ok_binding {
             return decl, err_binding, false
         }
+        when EXPERIMENTAL_EXTENSIONS {
+            // A closed, immutable function literal has a declaration identity.
+            // Share defn's signature, lifetime analysis and callback resolution.
+            if !has_ty && decl_head_name(value) == "fn" {
+                literal, issue, parsed := parse_proc_literal_form(value)
+                if !parsed { return decl, issue, false }
+                return AST_Decl{
+                    kind = .Proc, span = form.span, doc_lines = doc_lines,
+                    proc_decl = {
+                        name = name, params = literal.params, returns = literal.returns,
+                        body = literal.body, build_needs_wide_int = top_form.build_needs_wide_int,
+                    },
+                }, {}, true
+            }
+        }
         when CORE_COLLECTIONS {
             if decl_head_name(value) == "experimental-operation" {
                 if has_ty { return decl, Compile_Error{message = "experimental-operation has its own signature", span = value.span}, false }

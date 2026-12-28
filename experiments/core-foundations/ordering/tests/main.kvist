@@ -1,0 +1,55 @@
+(package tests)
+(import bits "core:math/bits")
+(import t "kvist:test")
+(import model "../../model")
+(import ops "../ops")
+(import versions "../versions")
+(import "kvist:protocols" :refer [extend-type])
+
+(t.deftest lexicographic-order-at-integer-limits
+  (let [low bits.INT_MIN
+        high bits.INT_MAX
+        xs ([]model.Version [(model.Version low high high)
+                             (model.Version 0 low high)
+                             (model.Version 0 high low)
+                             (model.Version 0 high high)
+                             (model.Version high low low)])]
+    (for [a i xs]
+      (for [b j xs]
+        (let [ab (ops.compare a b)
+              ba (ops.compare b a)
+              [lo hi] (ops.ordered-pair a b)]
+          (t.is (= (< ab 0) (< i j)))
+          (t.is (= (= ab 0) (= i j)))
+          (t.is (= (> ab 0) (< ba 0)))
+          (t.is (= (ops.ordered? a b) (<= i j)))
+          (t.is (= lo xs[(min i j)]))
+          (t.is (= hi xs[(max i j)]))
+          (t.is (= (ops.later a b) hi))
+          (for [c xs]
+            (when (and (<= ab 0) (ops.ordered? b c))
+              (t.is (ops.ordered? a c)))))))))
+
+;; A tied comparison says nothing about equality of the full record.
+(defstruct Job [priority: int serial: int])
+(extend-type Job
+  ops.Comparable
+  (compare [a: Job b: Job] -> int
+    (cond (< a.priority b.priority) -7
+          (> a.priority b.priority) 42
+          :else 0)))
+
+(t.deftest stable-ties-and-sign-only
+  (let [a (Job 1 5)
+        b (Job 1 3)
+        c (Job 2 0)
+        [lo hi] (ops.ordered-pair a b)]
+    (t.is (not (= a b)))
+    (t.is (= (ops.compare a b) 0))
+    (t.is (= lo a))
+    (t.is (= hi b))
+    (t.is (= (ops.later a b) a))
+    (t.is (= (ops.later b a) b))
+    (t.is (= (ops.later a c) c))
+    (t.is (ops.ordered? a c))
+    (t.is (not (ops.ordered? c a)))))

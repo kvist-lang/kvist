@@ -1,0 +1,2 @@
+(package model)
+(defstruct Version [major: int minor: int patch: int])

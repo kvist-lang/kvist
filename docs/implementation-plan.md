@@ -13,7 +13,20 @@ record the experiments. The original planning baseline was `0142e82e`.
 [Odin](#odin-compatibility) · [Verification](#verification-and-release) ·
 [Coverage](#coverage-of-the-design-review)
 
-## Next stage — collection abstractions
+## Core beyond collections
+
+The [core foundations plan](core-foundations.md) records the agreed
+direction for functions, values, collections, resources and representation.
+[P52–P56](core-foundations.md#first-implementation-round) test general
+function composition, comparison, output and static callback forwarding.
+The [protocol questions](core-foundations.md#what-the-protocol-mechanism-still-needs)
+also cover associated types, combined requirements, defaults, conditional
+implementations and inspection. Public names remain individual decisions.
+The [first results](implementation-results-2026-12-25.md#core-foundations)
+and [next work](core-foundations.md#next-evidence-to-collect) separate the
+standard callback change from the experimental library contracts.
+
+## Collection abstractions
 
 The [collection architecture plan](collection-architecture.md) connects
 the original M6/P5 reduction-only source test with the common transform
@@ -31,8 +44,8 @@ with fallible writers and independent groups. P46–P50 [review the library
 contract](collection-architecture.md#review-the-library-contract) against
 a second binary stream, direct folds and call-site inspection. P51
 [compares eager operations with transforms](collection-architecture.md#grow-the-common-library).
-Next, address callback forwarding, name resolution and the lifetime of
-native keys before proposing automatic names.
+P55 removes the callback wrapper for supported unary signatures. Resolve
+names and the lifetime of native keys before proposing automatic names.
 
 ## A Kvist library across builds, editors and the REPL
 
@@ -513,6 +526,11 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P49 | [Follow borrowed storage](ownership.md#which-input-backs-a-view) through helper calls, named arguments and separate results. Recheck imported implementations when the signature stays the same. |
 | P50 | [Compare eager rows and temporary windows](../experiments/owned-groups/README.md#when-can-one-buffer-replace-all-the-rows). Keep grouping qualified and the experimental machinery private. |
 | P51 | [Expansion and distinct keys](../experiments/core-expansion/README.md) compare native and Data operations with transforms. Test generic slice results, a reduction-only input and warm edits to both callbacks. |
+| P52 | [Named unary functions](../experiments/core-foundations/README.md#p52-give-a-calculation-a-name) share explicit signatures across direct calls, eager collections, transforms, imported packages and the REPL. |
+| P53 | [Comparable](../experiments/core-foundations/ordering/README.md) selects one ordering adapter for a pair of the same type. Check ties, integer limits and missing, ambiguous and incompatible adapters. |
+| P54 | [Printable](../experiments/core-foundations/printing/README.md) writes into caller-owned buffers and streams. Preserve partial progress, explicit errors and ownership. |
+| P55 | [Forward static functions](transforms.md#forward-a-function-into-a-step) into unary steps. Check lexical identity, captures and slice ownership through helper chains. |
+| P56 | [Select and print a release](../experiments/core-foundations/README.md#p53p56-select-and-print-one-result) using both adapters, a named predicate and a fused transform. Verify results, allocation, generated calls and live edits. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols

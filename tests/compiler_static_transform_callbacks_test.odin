@@ -1,0 +1,94 @@
+package tests
+
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+import kvist "../src/odin/kvist"
+
+@(test)
+static_transform_callbacks_use_source_signatures :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn project [x: string] -> int 0)
+(defn sum [$project: (fn [x: int] -> int) $good?: (fn [x: int] -> bool) xs: []int] -> int
+  (let [xf (comp (filter good?) (map project))]
+    (transduce xf + 0 xs)))
+(defn selected [$good?: (fn [x: int] -> bool) xs: []int] -> int
+  (let [n 0]
+    (for [x xs :transform (filter good?)] (inc! n))
+    n))
+(defn counted [n: int xs: []int] -> int
+  (selected (fn [x: int] -> bool (> x n)) xs))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    for part in ([]string{"if good_p(kvist_item)", ":= project(kvist_item)", "good_p(kvist_capture_1, kvist_item)"}) {
+        testing.expect(t, strings.contains(output, part), output)
+    }
+}
+
+@(test)
+static_transform_callbacks_preserve_local_and_ownership_checks :: proc(t: ^testing.T) {
+    for sample in ([]struct{source, message: string}{
+        {`(defn bad [f: (fn [x: int] -> int) xs: []int] -> int (transduce (map f) + 0 xs))`, "is a local binding"},
+        {`(defn bad [$f: (fn [x: int] -> int) xs: []int] -> int (let [f 0] (transduce (map f) + 0 xs)))`, "is a local binding"},
+        {`(defn bad [$f: (fn [x: int] -> int) xs: []int] -> int (let [xf (map f) f 0] (transduce xf + 0 xs)))`, "is a local binding"},
+        {`(defn bad [$f: (fn [x: int y: int] -> int) xs: []int] -> int (transduce (map f) + 0 xs))`, "one-argument function"},
+        {`(defn bad [$f: (fn [x: string] -> int) xs: []int] -> int (transduce (map f) + 0 xs))`, "expects string but pipeline has int"},
+        {`(defn bad [$f: (fn [x: int] -> int) xs: []int] -> int (transduce (filter f) + 0 xs))`, "expects bool callback result"},
+        {`(defn bad [$f: (fn [x: int] -> [dynamic]int) xs: []int] -> int (transduce (mapcat f) + 0 xs))`, "known ownership"},
+        {`(defn bad [$f: (fn [x: int] -> Data) xs: []int] -> Data (into Data (map f) xs))`, "known ownership"},
+        {`(defn expand [$f: (fn [x: int] -> []int) xs: []int] -> int (transduce (mapcat f) + 0 xs))
+          (defn fresh [x: int] -> []int (make []int x))
+          (defn bad [xs: []int] -> int (expand fresh xs))`, "must return a borrowed slice"},
+        {`(defn expand [$f: (fn [x: int] -> []int) xs: []int] -> int (transduce (mapcat f) + 0 xs))
+          (defn fresh [x: int] -> []int (make []int x))
+          (defn bad [xs: []int] -> int (expand fresh :xs xs))`, "must return a borrowed slice"},
+        {`(defn expand [$f: (fn [x: int] -> []int) xs: []int] -> int (transduce (mapcat f) + 0 xs))
+          (defn via [$g: (fn [x: int] -> []int) xs: []int] -> int (expand g xs))
+          (defn fresh [x: int] -> []int (make []int x))
+          (defn bad [xs: []int] -> int (via fresh xs))`, "must return a borrowed slice"},
+        {`(defn expand [$f: (fn [x: int] -> []int) xs: []int] -> int (transduce (mapcat f) + 0 xs))
+          (defn bad [xs: []int] -> int (expand (fn [x: int] -> []int (make []int x)) xs))`, "must return a borrowed slice"},
+    }) {
+        source := strings.concatenate({"(package main)\n", sample.source})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok, source)
+        testing.expect(t, strings.contains(err.message, sample.message), err.message)
+    }
+}
+
+@(test)
+static_transform_borrow_follows_each_forwarded_parameter :: proc(t: ^testing.T) {
+    // A fixed search depth could silently turn an allocating callback
+    // into a borrowed one. A cycle must still allow visiting the other edge.
+    for wrapper in ([]string{
+        `(defn branch [$g: (fn [x: int] -> []int) xs: []int] -> int
+           (if (= (len xs) 0) (branch g xs) (expand g xs)))`,
+        `(defn branch [$g: (fn [x: int] -> []int) xs: []int] -> int
+           (let [expand 0] (delegate g xs)))
+         (defn delegate [$g: (fn [x: int] -> []int) xs: []int] -> int (expand g :xs xs))`,
+    }) {
+        source: strings.Builder
+        defer strings.builder_destroy(&source)
+        strings.write_string(&source, `(package main)
+(defn expand [$f: (fn [x: int] -> []int) xs: []int] -> int
+  (let [xf (mapcat f)] (transduce xf + 0 xs)))
+(defn fresh [n: int] -> []int (make []int n))
+`)
+        strings.write_string(&source, wrapper)
+        previous := "branch"
+        for name in ([]string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j"}) {
+            strings.write_string(&source, fmt.tprintf("\n(defn %s [$fnc: (fn [x: int] -> []int) xs: []int] -> int (%s fnc xs))", name, previous))
+            previous = name
+        }
+        strings.write_string(&source, "\n(defn bad [xs: []int] -> int (j fresh xs))")
+        output, err, ok := kvist.compile_source(strings.to_string(source))
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok && strings.contains(err.message, "must return a borrowed slice"), err.message)
+    }
+}

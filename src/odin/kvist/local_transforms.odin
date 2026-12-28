@@ -157,7 +157,10 @@ resolve_bound_transform :: proc(s: ^Transform_Scope, form: CST_Form, config: ^Tr
     } else if arg.kind == .Symbol {
         name := map_name(arg.text)
         defer delete(name)
-        if transform_local_slot(s, name) >= 0 {
+        if slot := transform_local_slot(s, name); slot >= 0 {
+            // Keep the parameter lexical. Marking it as a package symbol
+            // would bypass a later shadowing local at the use site.
+            if s.e.local_types[slot].static_callback && unary_transform_callback(kind) { return result }
             s.error = {message = fmt.tprintf("transform callback %s is a local binding. Use a typed fn literal to call it", arg.text), span = arg.span}
         }
         result.items[1].bound_transform = true
@@ -293,7 +296,7 @@ lower_transform_body :: proc(e: ^Emitter, params: []Param, body: []CST_Form, own
         defer pop_local_type_scope(e)
         for param in params {
             name := extension_type_name(param.name)
-            bind_local_type(e, name, param.ty)
+            bind_local_type(e, name, param.ty, static_callback = static_proc_param(param))
             s.names.names[name] = true
         }
         for item in body { flow_collect_names(&s.names, item) }

@@ -5,7 +5,7 @@
 ;; Reuse the existing transform for a borrowed expansion.
 ;; The borrowed expansion is consumed before the next callback.
 (defn expand [$f: (fn [x: T] -> []$U) xs: (coll.Reducible $C $T)] -> [dynamic]U
-  (into [dynamic]U (mapcat (fn [x: T] -> []U (f x))) xs))
+  (into [dynamic]U (mapcat f) xs))
 
 (defn- append-native! [dst: (ptr (dynamic $T)) x: T] (append dst x))
 (def- append-copy! (overload data.append-retained! append-native!))

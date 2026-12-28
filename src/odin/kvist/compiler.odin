@@ -1332,7 +1332,7 @@ compile_eval_path_with_map :: proc(
             }
             previous_session_anchor := macro_eval_set_anchor(path)
             expanded_session, err_expanded, ok_expanded :=
-                expand_interactive_form(rewritten, macros[:], aliases)
+                expand_interactive_form(rewritten, macros[:], aliases, expanded_forms[:])
             macro_eval_restore_anchor(previous_session_anchor)
             if !ok_expanded {
                 context.allocator = old_allocator
@@ -1388,7 +1388,7 @@ compile_eval_path_with_map :: proc(
             }
             previous_definition_anchor := macro_eval_set_anchor(path)
             expanded_definition, err_expanded_definition, ok_expanded_definition :=
-                expand_interactive_form(rewritten_definition, macros[:], aliases)
+                expand_interactive_form(rewritten_definition, macros[:], aliases, expanded_forms[:])
             macro_eval_restore_anchor(previous_definition_anchor)
             if !ok_expanded_definition {
                 context.allocator = old_allocator

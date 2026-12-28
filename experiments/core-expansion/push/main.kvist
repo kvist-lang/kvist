@@ -2,6 +2,7 @@
 (import t "kvist:test")
 (import arr "kvist:arr")
 (import data "kvist:data")
+(import coll "kvist:coll")
 (import collect "../collect")
 (import interval "../../static-extensions/reduction-only/interval")
 
@@ -83,3 +84,22 @@
     (t.is (= field[0] 3))
     (t.is (= named[2] 7))
     (t.is (= more[1] 2))))
+
+(defn- selected-sum [$keep?: (fn [x: T] -> bool) $project: (fn [x: T] -> int)
+                    xs: (coll.Reducible $C $T)] -> int
+  (transduce (comp (filter keep?) (map project)) + 0 xs))
+
+(defn- positive? [x: int] -> bool (> x 0))
+(defn- twice [x: int] -> int (* x 2))
+(defn- thrice [x: int] -> int (* x 3))
+
+(t.deftest static-transform-callbacks
+  (let [pulls 0
+        xs (interval.Interval 0 4 (addr pulls))
+        bias 10
+        cutoff 1]
+    (t.is (= (selected-sum positive? twice xs) 12))
+    (t.is (= (selected-sum positive? thrice xs) 18))
+    (t.is (= (selected-sum positive? (fn [x: int] -> int (+ bias x)) xs) 36))
+    (t.is (= (selected-sum (fn [x: int] -> bool (> x cutoff)) twice xs) 10))
+    (t.is (= pulls 16))))

@@ -143,6 +143,9 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
             }
             return {}, Compile_Error{message = message, span = args[item.index].span}
         }
+        if err := repeated_receiver_error(e, form, callee.params[:], item.index); err.message != "" {
+            return {}, err
+        }
         if item.name != "" {
             append(&item_names, item.name)
             append(&item_types, element)

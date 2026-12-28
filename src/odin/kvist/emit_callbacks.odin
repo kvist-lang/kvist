@@ -1298,7 +1298,17 @@ thread_launch_callback_arg_is_non_escaping :: proc(e: ^Emitter, form: CST_Form, 
     return worker_arg_callback_is_non_escaping(e, worker_decl, form.items[args_start:], callback_name, arg_idx, depth)
 }
 
-callback_symbol_escapes_form :: proc(e: ^Emitter, callback_name: string, form: CST_Form, depth: int) -> bool {
+transform_argument_index :: proc(form: CST_Form) -> int {
+    head := decl_head_name(form)
+    if head == "transduce" && len(form.items) == 5 { return 1 }
+    if (head == "into" || head == "transform-into!") && len(form.items) >= 4 { return len(form.items)-2 }
+    if form.kind == .Vector && len(form.items) >= 4 && form.items[len(form.items)-2].text == ":transform" {
+        return len(form.items)-1
+    }
+    return -1
+}
+
+callback_symbol_escapes_form :: proc(e: ^Emitter, callback_name: string, form: CST_Form, depth: int, transform := false) -> bool {
     #partial switch form.kind {
     case .Symbol:
         return map_name(form.text) == callback_name
@@ -1309,6 +1319,31 @@ callback_symbol_escapes_form :: proc(e: ^Emitter, callback_name: string, form: C
         if form.items[0].kind == .Symbol {
             head := form.items[0].text
             head_name := map_name(head)
+            // A real transform step invokes the callback synchronously.
+            // Do not grant the same escape rule to arbitrary calls with
+            // names such as map or filter outside a transform argument.
+            if transform && len(form.items) == 2 && form.items[1].kind == .Symbol {
+                if kind, step := transform_step_kind(head, e); step && unary_transform_callback(kind) { return false }
+            }
+            xf := transform_argument_index(form)
+            if xf >= 0 || (transform && head == "comp") {
+                for item, i in form.items[1:] {
+                    if callback_symbol_escapes_form(e, callback_name, item, depth, transform || i+1 == xf) { return true }
+                }
+                return false
+            }
+            if head == "for" && len(form.items) >= 3 && form.items[1].kind == .Vector {
+                binding := form.items[1].items
+                if len(binding) >= 4 && binding[len(binding)-2].text == ":transform" {
+                    for item, i in binding {
+                        if callback_symbol_escapes_form(e, callback_name, item, depth, i == len(binding)-1) { return true }
+                    }
+                    for item in form.items[2:] {
+                        if callback_symbol_escapes_form(e, callback_name, item, depth) { return true }
+                    }
+                    return false
+                }
+            }
             if head_name == callback_name {
                 for arg in form.items[1:] {
                     if callback_symbol_escapes_form(e, callback_name, arg, depth) {

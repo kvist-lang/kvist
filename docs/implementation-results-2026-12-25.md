@@ -451,6 +451,88 @@ warnings remain. The [stream](../experiments/framed-stream/verify.py) and
 [collection](../experiments/core-expansion/verify.py) verifiers passed
 with tracked debug and optimized builds.
 
+## Core foundations
+
+**28 December 2026.** The [plan](core-foundations.md) connects five
+areas of a small native core. The [executable round](../experiments/core-foundations/README.md)
+keeps function and protocol experiments opt-in. Standard transforms
+gain direct forwarding of statically typed unary parameters.
+
+**P52.** The [functions package](../experiments/core-foundations/functions/functions.kvist)
+implements `fun.comp`, `fun.every-pred`, `fun.some-fn` and `fun.complement`.
+A private query looks up a concrete unary signature during expansion.
+An immutable top-level function literal now has a procedure declaration
+in extension builds. For `(def together (fun.comp twice add))`,
+`(together 2)` gives 6. A named rule works as a direct call, an eager
+callback, a transform callback and an input to another rule. The
+predicate tests logged `123` for argument evaluation and the first two
+checks of a failed conjunction. The equivalent successful disjunction
+logged `12`. Neither reached the third predicate.
+
+A local `twice` multiplying by ten exposed an unsafe lookup in the first
+prototype. A global function of the same name was selected and the call
+gave 6 where 30 was expected. The trial now rejects a query outside a
+top-level function initializer. The signature query uses original and
+already expanded declarations from this generation only. In the REPL
+a replacement changed 6 to 5, a rejected edit left 5 usable, and the
+retained function transformed three inputs to a sum of 15. Imported
+rules followed equal-size body and signature edits with restored
+timestamps. A temporary owned string between functions still requires
+a binding and cleanup. No runtime environment is inferred.
+
+**P53.** [Comparable](../experiments/core-foundations/ordering/README.md)
+binds `$Self` once. A later `Self` parameter checks the same receiver
+type. The external adapter compares each field without subtracting.
+`ordered?`, `ordered-pair` and `later` share the operation. Tests cover
+integer extremes, transitivity, ties between distinct records, missing
+and competing adapters and wrong argument types. Odin performs the
+final check when Kvist cannot establish an expression's type. The
+compiler cannot prove the algebraic laws of an adapter.
+
+**P54.** [Printable](../experiments/core-foundations/printing/README.md)
+uses the same adapter for a stream and a fixed destination. A 100-case
+matrix compared the accepted prefix and error with the direct writer.
+The implementation returns a struct with `written` and `err`. A named
+multi-result protocol signature currently produces `invalid defstruct
+field type metadata`. This limitation is specific to protocol declarations.
+The caller still owns the writer, including flush and close decisions.
+
+**P55.** [Static forwarding](transforms.md#forward-a-function-into-a-step)
+removes the literal around `f` in `(mapcat f)`. The source signature
+determines which types are valid even when a specialization also passes
+captured values. A generic wrapper expects a borrowed slice. Forwarding
+a known allocation through ten helpers leaked two slices totaling 24
+bytes when the search stopped after eight calls. The check now visits
+each forwarded parameter, including branches through recursive calls.
+The [regression tests](../tests/compiler_static_transform_callbacks_test.odin)
+require an error at the caller. A direct allocating `mapcat` still
+releases its temporary when `take` stops in the middle of a slice.
+Foreign ownership remains the caller's responsibility. To use captures
+in both the filter and projection today, build a local transform.
+
+**P56.** The [report](../experiments/core-foundations/releases/releases.kvist)
+chooses the largest eligible version and writes it to the supplied
+destination. The flat and package builds both wrote `1.3.5`. The emitted
+Odin contains a direct nested call for compatibility, one reduction and
+concrete calls to both adapters. The native writer remains a procedure
+pointer. Reporting on an existing slice into caller-backed storage used
+zero allocations through the measured context allocator. The optional
+page flattening step allocates its output. Empty selection, a closed
+stream after three bytes and successful output are tested separately.
+
+**Verification for P52–P56.** On macOS arm64 with Odin
+`dev-2026-09:a2fb372b7`, the standard and five-flag builds each passed
+1,360 compiler tests at `-o:speed` and 33 CLI tests. The experimental
+matrix passed 604 tracked tests across 45 suites, nREPL and LLVM
+discovery. All 125 examples passed. The comparison of 102 programs
+with and without typed macros produced identical Odin and diagnostics.
+Focused Vev, Kimen and Ro Agent Ops checks passed with existing warnings.
+The [integration verifier](../experiments/core-foundations/verify.py)
+passed with the extension flag alone and with all five flags. It checks
+the declaration selected for an imported function, both composition
+orders, package invalidation and REPL recovery. The ordering, printing
+and expansion verifiers also passed in tracked debug and optimized builds.
+
 ## Tail recurrence
 
 On 27 December 2026 the standard compiler gained

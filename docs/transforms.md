@@ -70,6 +70,38 @@ Transform names are available in `comp` and the consumers below.
 They can be aliased, imported and combined. They cannot be returned
 from a function or stored in a runtime collection.
 
+### Forward a function into a step
+
+A statically known callback parameter can be used directly in a unary
+step. Give the parameter a `$` name and an explicit function signature.
+The body uses the ordinary name without `$`.
+
+```clojure
+(defn selected-sum [$keep?: (fn [x: int] -> bool)
+                    $project: (fn [x: int] -> int)
+                    xs: []int] -> int
+  (let [selected (comp (filter keep?) (map project))]
+    (transduce selected + 0 xs)))
+```
+
+A caller can pass two named functions or capture a local value in one
+of them. When both callbacks need locals, build the transform where
+the values are in scope. For `xs` equal to `[-1 0 1 2 3]`, a threshold
+of 1 and a bias of 10, this adds 12 and 13.
+
+```clojure
+(let [rule (comp (filter (fn [x: int] -> bool (> x threshold)))
+                 (map (fn [x: int] -> int (+ x bias))))]
+  (transduce rule + 0 xs))
+```
+
+Forwarding requires one input and a single result with clear ownership.
+A slice returned through this path must be borrowed. Use `(mapcat fresh)`
+directly for a known allocating function so the step can release its
+temporary slice, including on early exit. A runtime function value needs
+an explicit typed `fn` around the call. See the
+[tracked examples](../experiments/core-expansion/main.kvist).
+
 ## Using A Transform
 
 Collect results with `into`:

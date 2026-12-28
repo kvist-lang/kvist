@@ -161,3 +161,111 @@ mapcat_buffer_cleanup :: proc(
     }
     return false, {}, true
 }
+
+// Unlike a direct mapcat step, a generic wrapper can be instantiated
+// with several callbacks of the same type. Its one body cannot decide
+// which individual slice results to delete. Preserve the borrowed-slice
+// contract and diagnose known allocations where the callback is passed.
+static_transform_borrows_slice :: proc(
+    e: ^Emitter, name: string, form: CST_Form, seen: ^map[^Param]bool, transform := false,
+) -> bool {
+    if len(form.items) == 0 { return false }
+    head := decl_head_name(form)
+    if head == "quote" || head == "quasiquote" { return false }
+    if transform && len(form.items) == 2 {
+        if kind, step := transform_step_kind(head, e); step && (kind == .Mapcat || kind == .Map) {
+            arg := form.items[1]
+            return !arg.bound_transform && result_symbol_maps_to_name(arg, name)
+        }
+    }
+    xf := transform_argument_index(form)
+    for item, i in form.items {
+        if static_transform_borrows_slice(e, name, item, seen, i == xf || (transform && head == "comp")) { return true }
+    }
+    if head == "" || transform || xf >= 0 { return false }
+    args := form.items[1:]
+    for arg in args {
+        if !result_symbol_maps_to_name(arg, name) { continue }
+        // This is a call in the wrapper's body. A local at the outer call
+        // site must not mask the wrapper's callee.
+        callee_name := map_name(head)
+        defer delete(callee_name)
+        callee, known := find_proc_decl(e, callee_name)
+        if !known || form.items[0].local_call { return false }
+        resolution := keyword_args_call_resolution(e, callee, args)
+        if resolution.mode == .Ambiguous { return false }
+        positional := resolution.split if resolution.mode == .Named else len(args)
+        for &param, i in callee.params {
+            if !static_proc_param(param) || &param in seen^ { continue }
+            value := static_transform_argument(args, positional, i, &param)
+            if !result_symbol_maps_to_name(value, name) { continue }
+            // A recursive path can revisit a procedure through another
+            // parameter. Only skip the exact parameter already traversed.
+            seen^[&param] = true
+            for body in callee.body {
+                if static_transform_borrows_slice(e, param.name[1:], body, seen) { return true }
+            }
+        }
+        break
+    }
+    return false
+}
+
+static_transform_argument :: proc(args: []CST_Form, positional, index: int, param: ^Param) -> CST_Form {
+    if index < positional { return args[index] }
+    for idx := positional; idx+1 < len(args); idx += 2 {
+        if key, known := brace_key_name(args[idx]); known && key == param.name {
+            return args[idx+1]
+        }
+    }
+    return param.default_value
+}
+
+validate_static_transform_buffers :: proc(
+    e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, resolution: Keyword_Args_Call_Resolution,
+) -> Compile_Error {
+    if resolution.mode == .Ambiguous { return {} }
+    positional := resolution.split if resolution.mode == .Named else len(args)
+    params: for &param, i in callee.params {
+        if !static_proc_param(param) { continue }
+        output, ok := proc_type_single_return_type(param.ty)
+        if !ok || !type_text_is_slice(output) { continue }
+        seen := make(map[^Param]bool)
+        defer delete(seen)
+        seen[&param] = true
+        borrowed := false
+        for form in callee.body {
+            if static_transform_borrows_slice(e, param.name[1:], form, &seen) { borrowed = true; break }
+        }
+        if !borrowed { continue }
+        arg := static_transform_argument(args, positional, i, &param)
+        candidate: Proc_Decl
+        if arg.kind == .Symbol {
+            name, decl, known := resolve_proc_call_decl(e, arg.text)
+            defer delete(name)
+            if _, local := lookup_local_type(e, name); local { continue }
+            if !known {
+                inputs, parsed := proc_type_param_types(param.ty)
+                defer delete(inputs)
+                defer for input in inputs { delete(input) }
+                if !parsed { continue params }
+                decl = callback_member_for_inputs(e, name, inputs[:])
+                if decl == nil { continue params }
+            }
+            candidate = decl^
+        } else if decl_head_name(arg) == "fn" {
+            fn, _, parsed := parse_proc_literal_form(arg)
+            if !parsed { continue }
+            candidate = {params = fn.params, returns = fn.returns, body = fn.body}
+        } else {
+            continue
+        }
+        if candidate.returns.kind != .Single || !type_text_is_slice(candidate.returns.single_ty) { continue }
+        cleanup, err, valid := mapcat_buffer_cleanup(e, &candidate, arg.span, candidate.returns.single_ty)
+        if !valid { return err }
+        if cleanup {
+            return {message = "static transform callback must return a borrowed slice. Use the allocating callback directly in mapcat for automatic cleanup", span = arg.span}
+        }
+    }
+    return {}
+}

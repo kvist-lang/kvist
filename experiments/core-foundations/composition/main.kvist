@@ -1,0 +1,76 @@
+(package tests)
+(import t "kvist:test")
+(import fun "../functions")
+
+(defn- add [x: int] -> int (+ x 1))
+(defn- twice [x: int] -> int (* 2 x))
+(defn- above? [x: int] -> bool (> x 1))
+(defn- below? [x: int] -> bool (< x 4))
+
+(def together (fun.comp twice add))
+(def inside? (fun.every-pred above? below?))
+(def small? (fun.complement above?))
+(def either? (fun.some-fn above? below?))
+
+(t.deftest composes
+  (let [xs ([]int [1 2 3 4]) ys (map together xs)]
+    (t.is (= (together 2) 6))
+    (t.is (= ys[1] 6))
+    (t.is (inside? 2))
+    (t.is (small? 1))
+    (t.is (either? 8))
+    (t.is (= (transduce (comp (filter inside?) (map together)) + 0 xs) 14))))
+
+(def outside? (fun.complement inside?))
+(def test-number? (fun.comp outside? together add))
+
+(t.deftest stacked
+  (t.is (test-number? 0))
+  (t.is (not (test-number? -1))))
+
+(defvar trace: int 0)
+
+(defn- argument [] -> int
+  (set! trace (+ (* trace 10) 1))
+  7)
+
+(defn- positive? [x: int] -> bool
+  (set! trace (+ (* trace 10) 2))
+  (> x 0))
+
+(defn- even? [x: int] -> bool
+  (set! trace (+ (* trace 10) 3))
+  (= (% x 2) 0))
+
+(defn- under-ten? [x: int] -> bool
+  (set! trace (+ (* trace 10) 4))
+  (< x 10))
+
+(def all? (fun.every-pred positive? even? under-ten?))
+(def any? (fun.some-fn positive? even? under-ten?))
+
+(t.deftest effects
+  (set! trace 0)
+  (t.is (not (all? (argument))))
+  (t.is (= trace 123))
+  (set! trace 0)
+  (t.is (any? (argument)))
+  (t.is (= trace 12))
+  (set! trace 0)
+  (t.is (any? -3))
+  (t.is (= trace 234))
+  (set! trace 0)
+  (t.is (all? 6))
+  (t.is (= trace 234)))
+
+(def direct (fn [x: int] -> int (+ x 42)))
+(def- predicate "Forward references are resolved from signatures." (fun.comp valid? direct))
+(defn- valid? [x: int] -> bool (= 42 x))
+(def one (fun.comp direct))
+
+(t.deftest known-literals
+  (let [xs ([]int [0 1 2])]
+    (t.is (= (one 1) 43))
+    (t.is (= (transduce (map direct) + 0 xs) 129))
+    (t.is (predicate 0))
+    (t.is (not (predicate 1)))))

@@ -1314,6 +1314,7 @@ bind_local_type :: proc(
     ownership := Ownership_Mode.Default,
     mutable := false,
     caller_backed_data := false,
+    static_callback := false,
 ) {
     append(&e.local_types, Param{
         name = name,
@@ -1321,6 +1322,7 @@ bind_local_type :: proc(
         ownership = ownership,
         mutable = mutable,
         caller_backed_data = caller_backed_data,
+        static_callback = static_callback,
     })
 }
 
@@ -1345,12 +1347,15 @@ lookup_managed_local_owner :: proc(e: ^Emitter, name: string) -> (string, bool) 
     return "", false
 }
 
-lookup_local_type :: proc(e: ^Emitter, name: string) -> (string, bool) {
+lookup_local_binding :: proc(e: ^Emitter, name: string) -> ^Param {
     for i := len(e.local_types) - 1; i >= 0; i -= 1 {
-        if e.local_types[i].name == name {
-            return e.local_types[i].ty, true
-        }
+        if e.local_types[i].name == name { return &e.local_types[i] }
     }
+    return nil
+}
+
+lookup_local_type :: proc(e: ^Emitter, name: string) -> (string, bool) {
+    if local := lookup_local_binding(e, name); local != nil { return local.ty, true }
     return "", false
 }
 

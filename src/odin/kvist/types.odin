@@ -99,6 +99,7 @@ Param :: struct {
     ownership:     Ownership_Mode,
     owner_flag:    string,
     caller_backed_data: bool,
+    static_callback: bool,
     mutable:       bool,
     debug_unavailable: bool,
     has_default:   bool,

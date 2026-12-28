@@ -1,0 +1,135 @@
+(package tests)
+(import bits "core:math/bits")
+(import io "core:io")
+(import mem "core:mem")
+(import strings "core:strings")
+(import t "kvist:test")
+(import "kvist:protocols" :refer [extend-type])
+(import model "../../model")
+(import out "../output")
+(import vprint "../version")
+(import sink "../../../framed-stream/sink")
+
+(t.deftest bounded-prefix
+  (let [want "12.0.-45"
+        storage (zero [12]byte)]
+    (dotimes [limit 11]
+      (dotimes [i (len storage)] (set! storage[i] 42))
+      (let [result (out.render (model.Version 12 0 -45) storage[1:(+ limit 1)])
+            n (min limit (len want))
+            expected: io.Error (if (< limit (len want)) .Short-Buffer .None)]
+        (t.is (= result.written n))
+        (t.is (= result.err expected))
+        (t.is (= (string storage[1:(+ n 1)]) want[:n]))
+        (t.is (= storage[0] 42))
+        (t.is (= storage[(+ n 1)] 42))))))
+
+(t.deftest longest-signed-fields
+  (let [storage (zero [62]byte)
+        lo (int bits.INT-MIN)
+        result (out.render (model.Version lo lo lo) storage[:])
+        want (if (= (size-of int) 8)
+               "-9223372036854775808.-9223372036854775808.-9223372036854775808"
+               "-2147483648.-2147483648.-2147483648")]
+    (t.is (= result.err .None))
+    (t.is (= result.written (len want)))
+    (t.is (= (string storage[:result.written]) want))))
+
+(t.deftest caller-reuses-stream
+  (let [storage (zero [64]byte)
+        output (strings.builder-from-bytes storage[:])
+        dst (strings.to-writer (addr output))
+        v (model.Version 1 2 3)
+        first (out.print-to v dst)
+        gap (strings.write-string (addr output) "/")
+        second (vprint.print-version v dst)]
+    (t.is (= first.written 5))
+    (t.is (= first.err .None))
+    (t.is (= gap 1))
+    (t.is (= second first))
+    (t.is (= (strings.to-string output) "1.2.3/1.2.3"))))
+
+;; Accept up to width bytes each time. A terminal error can arrive with
+;; the last accepted byte, even after the entire value reached the writer.
+(defstruct- Stream [bytes: []byte width: int stop: int failure: io.Error used: int calls: int])
+
+(defn- accept [state: rawptr mode: io.Stream-Mode bytes: []byte offset: i64 whence: io.Seek-From] -> [n: i64 err: io.Error]
+  (let [s (transmute ^Stream state)]
+    (inc! s.calls)
+    (when (!= mode .Write) (return 0 .Unsupported))
+    (let [limit (min s.width (- s.stop s.used))
+          amount (copy s.bytes[s.used:] bytes[:(min (len bytes) limit)])]
+      (mut! s.used += amount)
+      (when (= s.used s.stop) (return (i64 amount) s.failure))
+      (return (i64 amount) (if (< amount (len bytes)) .Short-Write .None)))))
+
+(t.deftest partial-stream-and-direct-call-agree
+  (let [v (model.Version 10 20 30)
+        want "10.20.30"]
+    (dotimes [width 10]
+      (dotimes [stop 10]
+        (let [a (zero [10]byte)
+              b (zero [10]byte)
+              s (Stream :bytes a[:] :width width :stop stop :failure .Closed)
+              reference (Stream :bytes b[:] :width width :stop stop :failure .Closed)
+              result (out.print-to v (io.Writer :procedure accept :data (addr s)))
+              direct (vprint.print-version v (io.Writer :procedure accept :data (addr reference)))
+              n (if (= width 0) 0 (min stop (len want)))
+              expected: io.Error (cond (= stop n) .Closed (= width 0) .No-Progress :else .None)
+              calls (if (= n 0) 1 (/ (+ n (- width 1)) width))]
+          (t.is (= result direct))
+          (t.is (= s.calls calls))
+          (t.is (= reference.calls calls))
+          (t.is (= result.written n))
+          (t.is (= result.err expected))
+          (t.is (= (string a[:s.used]) want[:n]))
+          (t.is (= (string b[:reference.used]) want[:n])))))))
+
+(t.deftest no-allocation-for-printing
+  (let [v (model.Version 1 22 333)
+        storage (zero [16]byte)
+        stream (Stream :bytes storage[:] :width 2 :stop 12 :failure .Closed)
+        dst (io.Writer :procedure accept :data (addr stream))
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [first (out.print-to v dst)
+          second (vprint.print-version v dst)
+          full (out.render v storage[:])
+          prefix (out.render v storage[:3])
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= first.written 8))
+      (t.is (= first.err .None))
+      (t.is (= second.written 4))
+      (t.is (= second.err .Closed))
+      (t.is (= full first))
+      (t.is (= prefix.written 3))
+      (t.is (= prefix.err .Short-Buffer))
+      (t.is (= allocations 0)))))
+
+;; A printer can compose writes without retaining the destination.
+(defstruct- Tagged [value: model.Version])
+
+(extend-type Tagged
+  out.Printable
+  (print-to [x: Tagged dst: io.Writer] -> out.Result
+    (let [prefix ([1]byte [118])
+          [n err] (sink.write! dst prefix[:] 0)]
+      (when (!= err .None) (return (out.Result n err)))
+      (let [tail (out.print-to x.value dst)]
+        (out.Result (+ n tail.written) tail.err)))))
+
+(t.deftest bounded-multiple-writes
+  (let [v (Tagged (model.Version 1 2 3))
+        storage (zero [6]byte)
+        prefix (out.render v storage[:3])]
+    (t.is (= prefix.written 3))
+    (t.is (= prefix.err .Short-Buffer))
+    (t.is (= (string storage[:3]) "v1."))
+    (let [full (out.render v storage[:])]
+      (t.is (= full.written 6))
+      (t.is (= full.err .None))
+      (t.is (= (string storage[:]) "v1.2.3")))))

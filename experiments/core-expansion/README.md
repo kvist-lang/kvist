@@ -44,7 +44,7 @@ A callback can borrow its input slice while a consumer copies the items.
 
 ```clojure
 (defn expand [$f: (fn [x: T] -> []$U) xs: (coll.Reducible $C $T)] -> [dynamic]U
-  (into [dynamic]U (mapcat (fn [x: T] -> []U (f x))) xs))
+  (into [dynamic]U (mapcat f) xs))
 ```
 
 The compiler checks that the callback returns a slice. It infers `U` from
@@ -52,11 +52,39 @@ the element type. The tests use a named function, a field selector and
 one overload group with two receiver types. For the reduction-only
 interval the generated Odin calls the registered reducer directly.
 
-The spelling above exposes two limitations. Calling the wrapper `mapcat`
-shadows the transform inside the package. Passing the local parameter
-as `(mapcat f)` is rejected. The explicit typed function forwards the
-call without introducing new syntax. The trial keeps `collect.expand`
-as a local name until qualified access and callback forwarding agree.
+The static parameter `$f` is visible inside the generated loop. A named
+callback becomes `f(kvist_item)` and a selector becomes a direct field
+read. An inline function that closes over a value passes that value
+through the reduction state. The push suite checks a composed predicate
+and projection with two different functions of the same signature and
+with captures in either position.
+
+The callback must return a borrowed slice. A known fresh buffer is
+rejected at the call to `collect.expand`. Use `(mapcat fresh)` directly
+when the transform needs to delete each new buffer. The compiler cannot
+prove the ownership of arbitrary foreign slices. Static forwarding here
+is limited to unary, single-result callbacks. Ordinary runtime locals
+still need a typed function literal. Calling the wrapper `mapcat` still
+shadows the transform inside the package, so the trial keeps the name
+`collect.expand`.
+
+### Capturing two local values
+
+The [standard suite](main.kvist) exercises both parameter positions.
+A single call with two separate environments still fails. For example,
+when `threshold` and `bias` are locals, this gives `callback specialization
+currently supports one captured callback argument per call`.
+
+```clojure
+(selected-sum (fn [x: int] -> bool (> x threshold))
+              (fn [x: int] -> int (+ x bias)) xs)
+```
+
+Build a [local transform](../../docs/transforms.md#forward-a-function-into-a-step)
+to use both values today. The two formulations should eventually agree
+on the output, captures and early exit. This is a compiler limit.
+
+### Key lifetime
 
 The native `collect.distinct-by` uses a Kvist `reduce` with a temporary
 Odin map and keeps the first value for each key. Its keys must be valid

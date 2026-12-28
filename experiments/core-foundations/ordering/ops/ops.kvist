@@ -1,0 +1,13 @@
+(package ops)
+
+(defprotocol Comparable
+  (compare [a: $Self b: Self] -> int))
+
+(defn ordered? [a: (Comparable $T) b: T] -> bool
+  (<= (compare a b) 0))
+
+(defn later [a: (Comparable $T) b: T] -> T
+  (if (< (compare a b) 0) b a))
+
+(defn ordered-pair [a: (Comparable $T) b: T] -> [lo: T hi: T]
+  (if (ordered? a b) (return a b) (return b a)))

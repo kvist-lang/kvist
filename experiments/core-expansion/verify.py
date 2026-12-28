@@ -34,6 +34,11 @@ def verify(work, compiler):
     for name, source in (("standard", HERE / "main.kvist"), ("push", HERE / "push/main.kvist")):
         generated = work / (name + ".odin")
         run(compiler, "test", source, "--track-memory", "--ownership-audit", "--generated", generated)
+        if name == "push":
+            code = generated.read_text()
+            for call in (" := f(kvist_item)", " := kvist_item.values", "project(kvist_capture_1, kvist_item)",
+                         "keep_p(kvist_capture_1, kvist_item)"):
+                assert call in code, call
         run("odin", "test", generated, "-file", "-o:speed", "-warnings-as-errors",
             "-no-threaded-checker", "-thread-count:1", "-define:ODIN_TEST_THREADS=1",
             "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
@@ -82,6 +87,13 @@ def verify(work, compiler):
     rows.write_text(body.replace("[]int row.a", "int (len row.a)"))
     for cold in (False, True):
         run(compiler, "compile", app, "--packages", "-o", output, cold=cold, error="must return []$U")
+    app.write_text("""(package main)
+(defn selected [$keep?: (fn [x: int] -> bool) $project: (fn [x: int] -> int) xs: []int] -> int
+  (transduce (comp (filter keep?) (map project)) + 0 xs))
+(defn sum [xs: []int threshold: int bias: int] -> int
+  (selected (fn [x: int] -> bool (> x threshold)) (fn [x: int] -> int (+ x bias)) xs))
+""")
+    run(compiler, "compile", app, "-o", output, error="one captured callback argument per call")
     print("A scalar callback failed at the Kvist call in both modes.")
 
 

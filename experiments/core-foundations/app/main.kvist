@@ -1,0 +1,16 @@
+(package main)
+(import os "core:os")
+(import model "../model")
+(import releases "../releases")
+(import versions "../ordering/versions")
+(import vprint "../printing/version")
+
+(defn main []
+  (let [available ([]releases.Candidate
+                    [(releases.Candidate (model.Version 1 2 3) true false)
+                     (releases.Candidate (model.Version 1 4 0) true true)
+                     (releases.Candidate (model.Version 2 0 0) true false)
+                     (releases.Candidate (model.Version 1 3 5) true false)])
+        [found result] (releases.report available (os.to-writer os.stdout))]
+    (when (not found) (os.exit 1))
+    (when (!= result.err .None) (os.exit 2))))

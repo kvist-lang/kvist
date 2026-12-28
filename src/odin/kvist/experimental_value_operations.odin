@@ -4,7 +4,8 @@ import "core:fmt"
 import "core:strings"
 
 // Without a callback there is no implicit last collection argument.
-// $Self selects the receiver. (result Self) denotes its associated item.
+// $Self selects the receiver. Later uses of Self refer to that same type.
+// (result Self) denotes its associated item.
 parse_value_operation :: proc(
     name, source_name: string, form: CST_Form, params: []Param, members: [dynamic]string,
 ) -> (Const_Decl, Compile_Error, bool) {
@@ -15,6 +16,10 @@ parse_value_operation :: proc(
         }
         if p.ty == "$Self" && index < 0 {
             index = i
+        } else if EXPERIMENTAL_EXTENSIONS && p.ty == "Self" {
+            if index < 0 {
+                return {}, Compile_Error{message = "introduce $Self before using Self", span = form.items[1].span}, false
+            }
         } else if strings.contains(p.ty, "$") || type_text_is_proc(p.ty) || p.ty == "Self" {
             return {}, Compile_Error{message = "value operation requires one $Self and concrete value arguments", span = form.items[1].span}, false
         }
@@ -42,12 +47,17 @@ parse_value_operation :: proc(
 }
 
 value_member_error :: proc(e: ^Emitter, op: ^Operation_Contract, impl: ^Proc_Decl, member: ^Operation_Member) -> string {
+    receiver := impl.params[op.receiver_index].ty
     for p, i in op.params {
-        if i != op.receiver_index && !callback_type_texts_equivalent(e, p.ty, impl.params[i].ty) {
-            return fmt.tprintf("argument %d must be %s", i+1, p.ty)
+        if i == op.receiver_index { continue }
+        expected := p.ty
+        if expected == "Self" {
+            expected, _ = strings.replace_all(receiver, "$", "", context.temp_allocator)
+        }
+        if !callback_type_texts_equivalent(e, expected, impl.params[i].ty) {
+            return fmt.tprintf("argument %d must be %s", i+1, extension_display_name(expected))
         }
     }
-    receiver := impl.params[op.receiver_index].ty
     result := impl.returns.single_ty
     if type_text_is_slice(receiver) || type_text_is_fixed_array(receiver) {
         element, ok := collection_element_type(receiver)
@@ -73,4 +83,27 @@ value_member_error :: proc(e: ^Emitter, op: ^Operation_Contract, impl: ^Proc_Dec
         return fmt.tprintf("operation must return %s", op.result)
     }
     return ""
+}
+
+// A repeated type is a constraint on the caller, never a second dispatch
+// slot. Check it both on an operation and on its constrained wrappers.
+repeated_receiver_error :: proc(
+    e: ^Emitter, form: CST_Form, params: []Param, receiver: int,
+) -> Compile_Error {
+    when !EXPERIMENTAL_EXTENSIONS { return {} }
+    args := form.items[1:]
+    variable := extension_type_name(params[receiver].ty)
+    for p, i in params {
+        if p.ty != variable { continue }
+        expected, known := obvious_form_type(e, args[receiver])
+        if !known { return {} }
+        actual, inferred := obvious_form_type(e, args[i])
+        if inferred && !callback_type_texts_equivalent(e, expected, actual) {
+            return {message = fmt.tprintf("%s argument %d must match argument %d, expected %s, got %s",
+                extension_display_name(form.items[0].text), i+1, receiver+1,
+                extension_display_name(expected), extension_display_name(actual)),
+                span = args[i].span}
+        }
+    }
+    return {}
 }

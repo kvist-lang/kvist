@@ -329,15 +329,13 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl, forwarded: []int = nil) -> (Compil
         push_local_type_scope(e)
         defer pop_local_type_scope(e)
         for param in decl.proc_decl.params {
-            name := param.name
-            when CORE_COLLECTIONS {
-                if type_text_is_proc(param.ty) { name = extension_type_name(name) }
-            }
+            name := extension_type_name(param.name) if static_proc_param(param) else param.name
             // A non-consuming Data argument keeps its payload alive in the caller.
             caller_backed := param.ownership != .Owned &&
                              type_text_is_managed_value(e, param.ty) &&
                              !body_may_mutate_name(decl.proc_decl.body[:], name)
-            bind_local_type(e, name, param.ty, param.ownership, caller_backed_data = caller_backed)
+            bind_local_type(e, name, param.ty, param.ownership, caller_backed_data = caller_backed,
+                            static_callback = static_proc_param(param))
         }
         emit_indent(e)
         fmt.sbprintf(&e.builder, "%s :: ", decl.proc_decl.name)
@@ -703,32 +701,22 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
     push_local_type_scope(e)
     for param, idx in proc_decl.params {
         if has_field_callbacks {
-            if _, ok_field := field_callback_for_param(spec.field_callbacks[:], idx); ok_field {
-                continue
-            }
-            when CORE_COLLECTIONS {
-                bind_local_type(e, param.name, param.ty)
-            }
+            if _, ok_field := field_callback_for_param(spec.field_callbacks[:], idx); ok_field { continue }
         } else if param.name == callback_param.name && spec.field_selector != "" {
             continue
-        } else if param.name == callback_param.name {
-            // Inference sees the source signature. Hidden parameters only
-            // belong to the generated procedure and its nested captures.
-            bind_local_type(e, strings.trim_prefix(param.name, "$"), param.ty)
-        } else {
-            bind_local_type(e, param.name, param.ty)
         }
+        // Inference sees the source signature. Hidden parameters only
+        // belong to the generated procedure and its nested captures.
+        name := extension_type_name(param.name) if static_proc_param(param) else param.name
+        bind_local_type(e, name, param.ty, static_callback = static_proc_param(param))
     }
     if has_field_callbacks {
         for field_callback in spec.field_callbacks {
             param := proc_decl.params[field_callback.callback_param_index]
-            name := param.name
-            when CORE_COLLECTIONS {
-                // A second generic function can forward this selector.
-                // Keep its concrete callback signature available for inference.
-                name = extension_type_name(name)
-                bind_local_type(e, name, param.ty)
-            }
+            // A second generic function can forward this selector.
+            // Keep its concrete callback signature available for inference.
+            name := extension_type_name(param.name)
+            bind_local_type(e, name, param.ty, static_callback = static_proc_param(param))
             bind_field_callback_context(e, name, field_callback.field_selector)
         }
     } else if spec.field_selector != "" {

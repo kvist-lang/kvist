@@ -1,0 +1,24 @@
+(package output)
+(import io "core:io")
+
+(defstruct Result [written: int err: io.Error])
+
+;; Implementations borrow dst synchronously. Report every accepted byte,
+;; including any prefix accepted on the call that failed.
+(defprotocol Printable
+  (print-to [x: $Self dst: io.Writer] -> Result))
+
+(defstruct- Buffer [storage: []byte used: int])
+
+(defn- append-prefix [state: rawptr mode: io.Stream-Mode bytes: []byte offset: i64 whence: io.Seek-From] -> [n: i64 err: io.Error]
+  (when (!= mode .Write) (return 0 .Unsupported))
+  (let [b (transmute ^Buffer state)
+        accepted (copy b.storage[b.used:] bytes)]
+    (mut! b.used += accepted)
+    (return (i64 accepted) (if (< accepted (len bytes)) .Short-Buffer .None))))
+
+;; Buffer and dst must stay inside this call. Only the caller’s bytes survive.
+(defn render [x: (Printable $V) storage: []byte] -> Result
+  (let [b (Buffer storage 0)
+        dst (io.Writer :procedure append-prefix :data (addr b))]
+    (print-to x dst)))
