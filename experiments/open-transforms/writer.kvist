@@ -1,0 +1,136 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import bytes "core:bytes")
+(import strings "core:strings")
+(import writer "writer")
+(import checked "checked")
+(import batch "batch")
+(import interval "../static-extensions/reduction-only/interval")
+(import cursor "../static-extensions/access/stream")
+
+(t.deftest write-bytes-to-an-odin-stream
+  (let [buffer (zero bytes.Buffer)
+        out (writer.Destination :stream (bytes.buffer-to-stream (addr buffer)))
+        rule (checked.unpack 8)
+        err (writer.bytes! (addr out) rule ([]int [2 65 1 66 1 256 1 67]))]
+    (defer (bytes.buffer-destroy (addr buffer)))
+    (t.is (= err .OutOfRange))
+    (t.is (= out.written 3))
+    (t.is (= (bytes.buffer-to-string (addr buffer)) "AAB"))))
+
+(t.deftest stream-rejection-cancels-the-rest-of-the-record
+  (let [dst (zero writer.Destination)
+        stats (zero cursor.Stats)
+        input (cursor.Stream 100 (addr stats))
+        rule (checked.unpack 8)
+        err (writer.bytes! (addr dst) rule input)]
+    ;; A stream with no write procedure reports io.Error.Unsupported.
+    (t.is (= err .IO))
+    (t.is (= dst.err .Unsupported))
+    (t.is (= dst.written 0))
+    (t.is (= stats.pulls 2))
+    (t.is (= stats.closes 1))))
+
+(t.deftest source-errors-and-sink-errors-have-one-result
+  (let [buffer (zero bytes.Buffer)
+        dst (writer.Destination :stream (bytes.buffer-to-stream (addr buffer)))
+        rule (checked.unpack 8)
+        ok (writer.bytes! (addr dst) rule ([]int [1 65]))
+        negative (writer.bytes! (addr dst) rule ([]int [1 66 1 -4 1 255]))
+        truncated (writer.bytes! (addr dst) rule ([]int [1 67 2]))
+        wide (writer.bytes! (addr dst) rule ([]int [9 255]))]
+    (defer (bytes.buffer-destroy (addr buffer)))
+    (t.is (= ok .None))
+    (t.is (= negative .Negative))
+    (t.is (= truncated .Incomplete))
+    (t.is (= wide .InvalidWidth))
+    (t.is (= dst.written 3))
+    (t.is (= (bytes.buffer-to-string (addr buffer)) "ABC"))))
+
+(t.deftest sink-rejection-wins-against-a-late-producer-error
+  (let [dst (zero writer.Destination)
+        feed (writer.bytes! (addr dst) (late-error 1) ([]int [1]))
+        finish (writer.bytes! (addr dst) (late-error 0) ([]int [1]))]
+    ;; The producer ignores the stop and even offers another item.
+    (t.is (= feed .IO))
+    (t.is (= finish .OutOfRange))))
+
+(def checked-pages (comp (checked.unpack 10) (batch.partition-all 2)))
+
+(t.deftest reject-a-data-page-during-a-burst
+  (let [dst (writer.Pages :capacity 1)
+        pulls 0
+        xs (interval.Interval 1 100 (addr pulls))
+        err (writer.pages! (addr dst) checked-pages xs)]
+    (defer (data.delete-owned-array! dst.items))
+    ;; Records [1 2] and [3 4] produce pages [2 4] and [4 4].
+    (t.is (= err .Full))
+    (t.is (= pulls 4))
+    (t.is (= (len dst.items) 1))
+    (t.is (data.equal? dst.items[0] '[2 4]))))
+
+(t.deftest reject-the-final-partial-page
+  (let [dst (writer.Pages :capacity 1)
+        err (writer.pages! (addr dst) checked-pages ([]int [3 4]))]
+    (defer (data.delete-owned-array! dst.items))
+    (t.is (= err .Full))
+    (t.is (= (len dst.items) 1))
+    (t.is (data.equal? dst.items[0] '[4 4]))))
+
+;; Encode each source item as a run of two bytes. The first record
+;; outside the buffer can itself be invalid, before either write.
+(defn- bounded-write-agrees? [size: int bad: int capacity: int] -> bool
+  (let [storage (zero [26]byte)
+        buffer (strings.builder-from-bytes storage[:capacity])
+        dst (writer.Destination :stream (strings.to-writer (addr buffer)))
+        stats (zero cursor.Stats)
+        input (cursor.Stream size (addr stats))
+        rule (comp (map (fn [x: int] -> int (if (= x bad) -1 x)))
+                   (mapcat encode) (checked.unpack 2))
+        err (writer.bytes! (addr dst) rule input)
+        overflow (+ 1 (/ capacity 2))
+        invalid? (and (> bad 0) (<= bad overflow))
+        full? (and (not invalid?) (<= overflow size))
+        written (if invalid? (* 2 (- bad 1)) (min capacity (* 2 size)))
+        reads (if invalid? bad (min overflow (+ size 1)))]
+    (when (!= dst.written written) (return false))
+    (when (!= (len (strings.to-string buffer)) written) (return false))
+    (when (or (!= stats.opens 1) (!= stats.closes 1) (!= stats.pulls reads))
+      (return false))
+    (dotimes [i written]
+      (when (!= storage[i] (byte (+ 1 (/ i 2)))) (return false)))
+    (if full?
+      (and (= err .IO) (= dst.err .EOF))
+      (and (= dst.err .None) (if invalid? (= err .Negative) (= err .None))))))
+
+(t.deftest bounded-stream-preserves-exact-prefix
+  (dotimes [size 13]
+    (dotimes [bad (+ size 1)]
+      (dotimes [capacity 26]
+        (t.is (bounded-write-agrees? size bad capacity))))))
+
+;; Send the line terminator only after the decoder and writer agree
+;; that the entire line went through.
+(defn- send-record [dst: ^writer.Destination xs: []int] -> writer.Write-Error
+  (try (writer.bytes! dst unpacked xs))
+  (writer.write! dst 10))
+
+(t.deftest write-the-terminator-only-after-a-complete-record
+  (let [buffer (zero bytes.Buffer)
+        dst (writer.Destination :stream (bytes.buffer-to-stream (addr buffer)))
+        complete (send-record (addr dst) ([]int [1 65]))
+        partial (send-record (addr dst) ([]int [1 66 1]))]
+    (defer (bytes.buffer-destroy (addr buffer)))
+    (t.is (= complete .None))
+    (t.is (= partial .Incomplete))
+    (t.is (= (bytes.buffer-to-string (addr buffer)) "A\nB"))))
+
+(t.deftest writer-accepts-infallible-transform
+  (let [buffer (zero bytes.Buffer)
+        dst (writer.Destination :stream (bytes.buffer-to-stream (addr buffer)))
+        err (writer.bytes! (addr dst) (take-nth 2) ([]int [65 99 66 99]))]
+    (defer (bytes.buffer-destroy (addr buffer)))
+    (t.is (= err .None))
+    (t.is (= dst.written 2))
+    (t.is (= (bytes.buffer-to-string (addr buffer)) "AB"))))

@@ -582,13 +582,12 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                                     constructor_head_name[0] <= 'Z') ||
                                    dotted_head_member_starts_upper(constructor_head_name))
         if imported_type_candidate {
-            if len(constructor_args) == 1 && constructor_args[0].kind == .Vector &&
-               imported_odin_type_is_vector_alias(e, constructor_head_name) {
-                return emit_type_application_expr(e, head, constructor_args, form.span)
-            }
-            imported_fields, ok_imported_type := imported_odin_type_fields(e, constructor_head_name)
+            imported_fields, vector, ok_imported_type := imported_odin_type_fields(e, constructor_head_name)
             if ok_imported_type {
                 defer delete_struct_field_slice(&imported_fields)
+                if vector && len(constructor_args) == 1 && constructor_args[0].kind == .Vector {
+                    return emit_type_application_expr(e, head, constructor_args, form.span)
+                }
                 if imported_struct_args_use_named_fields(constructor_args) {
                     return emit_imported_struct_named_literal(e, constructor_head_name, imported_fields[:], constructor_args, form.span)
                 }

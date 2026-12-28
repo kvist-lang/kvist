@@ -708,7 +708,7 @@ transform_step_capture_params :: proc(e: ^Emitter, steps: []Transform_Step) -> (
 		if transform_count_step(step.kind) || step.kind == .Library {
             arg := step.callback
             if step.kind == .Library { arg = arg.items[4] }
-            collect_proc_literal_captures_from_form(e, arg, nil, &captures)
+            collect_proc_literal_captures_from_form(e, &arg, nil, &captures)
 			continue
 		}
 		callback_captures, err_callback, ok_callback := transform_fn_capture_params(e, step.callback)
@@ -1647,7 +1647,6 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if len(form.items) != 5 {
         return "", Compile_Error{message = "transduce expects transform, reducer, init, and source", span = form.span}, false
     }
-    reducer := form.items[2]
     acc_ty, ok_acc_ty := obvious_form_type(e, form.items[3])
     if !ok_acc_ty {
         return "", Compile_Error{message = "transduce expects an init value with an obvious accumulator type; bind or annotate it first", span = form.items[3].span}, false
@@ -1656,9 +1655,11 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_init {
         return "", err_init, false
     }
+    sink, issue := checked_reduction_consumer(e, form.items[2], acc_ty, init_text)
+    if issue.message != "" { return "", issue, false }
+    reducer := sink.reducer
     if source_form, source, ok_source_call := iteration_source(e, form.items[4]); ok_source_call {
-        return emit_transform_source_expr(e, form, form.items[1], source_form, source,
-                                          {kind = .Fold, reducer = reducer, init = init_text, result_ty = acc_ty})
+        return emit_transform_source_expr(e, form, form.items[1], source_form, source, sink)
     }
     source_ty := ""
     source_elem_ty := ""
@@ -1684,7 +1685,7 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         source_elem_ty, ok_source_elem_ty = transform_source_value_type(source_ty)
         if !ok_source_elem_ty {
             if member := transform_reduction_member(e, source_ty); member != nil {
-                return emit_reduction_transform(e, member, form.items[4], form.items[1], {kind = .Fold, reducer = reducer, init = init_text, result_ty = acc_ty})
+                return emit_reduction_transform(e, member, form.items[4], form.items[1], sink)
             }
             return "", Compile_Error{message = fmt.tprintf("transduce expects slice, array, or map source, got %s", source_ty), span = form.items[4].span}, false
         }
@@ -1702,7 +1703,7 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if EXPERIMENTAL_EXTENSIONS && has_library_stage(steps[:]) {
         defer delete(steps)
         return emit_native_library_reduction(e, source_ty, source_elem_ty, source_text, source_is_loop_source,
-                                             form.items[1], {kind = .Fold, reducer = reducer, init = init_text, result_ty = acc_ty}, steps[:])
+                                             form.items[1], sink, steps[:])
     }
     captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
 	if !ok_captures {

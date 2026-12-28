@@ -90,8 +90,11 @@ also sit downstream of an emitting stage. If it fails during a burst,
 the remaining values are skipped. The same rule applies when an upstream
 buffer flushes after input ends.
 
-This interface is private and requires the extensions flag. Feed and
-finish must agree on a single error enum. The accumulator must be a
+This interface is private and requires the extensions flag. Each stage's feed and
+finish must agree on an error enum. Different stages may use independent
+enums. The [telemetry consumer](telemetry.md) supplies one handler per
+type using an ordinary overload. A handler can receive either the error
+alone or the current accumulator and the error. The accumulator must be a
 plain value. A bare `transduce`, `into` or `arr.into!` with no matching
 error handler is rejected. A checked [decoder](checked/runs.kvist) can emit several readings
 from one record. Feed returns a stop flag and an error. Finish returns

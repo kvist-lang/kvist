@@ -3731,3 +3731,49 @@ single :: proc(data: $T/[]$E) {}
         }
     }
 }
+
+@(test)
+imported_odin_aliases_share_constructor_and_field_resolution :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-odin-aliases-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    support := fmt.tprintf("%s/input", dir)
+    testing.expect(t, os.make_directory_all(support) == nil)
+    aliases :: `package input
+Reader :: Handle
+Handle :: Stream // ordinary package alias
+Point :: Vec
+Circular :: First
+First :: Second
+Second :: First
+Callback :: read
+`
+    definitions :: `package input
+Stream :: struct { id: int, point: Point }
+Vec :: [2]f32
+read :: proc() {}
+`
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/aliases.odin", support), aliases) == nil)
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/types.odin", support), definitions) == nil)
+    for name in ([]string{"Circular", "Callback", "Missing"}) {
+        fields, vector, found := kvist.odin_import_type_fields_from_dir("input", support, name)
+        defer kvist.delete_struct_field_slice(&fields)
+        testing.expect(t, !found && !vector && len(fields) == 0, name)
+    }
+    source :: `(package main)
+(import input "input")
+(defn open [] -> input.Reader
+  (input.Reader :id 7 :point (input.Point [1 2])))
+(defn another [] -> input.Reader
+  (input.Reader 8 (input.Point [3 4])))`
+    main := fmt.tprintf("%s/main.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(main, source) == nil)
+    output, issue, ok := kvist.compile_path(main)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect_value(t, strings.count(output, "input.Reader{"), 2)
+    testing.expect_value(t, strings.count(output, "input.Point{"), 2)
+    testing.expect(t, strings.contains(output, "id = 7"), output)
+}

@@ -49,7 +49,7 @@ struct_field_type_for_update :: proc(e: ^Emitter, target_ty, field: string) -> (
             return struct_field.ty, true
         }
     }
-    if fields, ok_imported := imported_odin_type_fields(e, field_target_ty); ok_imported {
+    if fields, _, ok_imported := imported_odin_type_fields(e, field_target_ty); ok_imported {
         defer delete_struct_field_slice(&fields)
         if struct_field, ok_field := find_field_in_slice(fields[:], field); ok_field {
             return struct_field.ty, true

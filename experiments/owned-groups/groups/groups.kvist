@@ -14,6 +14,7 @@
 ;; Grow the current group on demand, even if n is much larger than
 ;; the source. Never keep a pointer into the outer array across append.
 (defn- collect [n: int keep-last?: bool xs: (coll.Reducible $C $T)] -> (dynamic (dynamic T))
+  (experimental-result-cleanup delete!)
   (let [out (make (dynamic (dynamic T)))
         dst (addr out)]
     (when (> n 0)

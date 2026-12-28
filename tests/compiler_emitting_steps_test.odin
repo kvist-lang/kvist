@@ -123,3 +123,39 @@ checked_emitting_steps_share_the_error_contract :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+checked_reducers_select_one_handler_per_error_domain :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    prefix :: open_step_fixture + `
+(defenum Read-Error [None Invalid])
+(defenum Write-Error [None Full])
+(defn read [s: ^State x: int] -> [v: int emit?: bool err: Read-Error] (return x true nil))
+(defn done [s: ^State] -> [v: int emit?: bool err: Read-Error] (return 0 false nil))
+(defn keep-prefix [n: int err: Read-Error] -> int n)
+(defn reset-prefix [err: Read-Error] -> int -1)
+(defn write-failed [err: Write-Error] -> int 0)
+(defn wrong-acc [x: bool err: Read-Error] -> int 0)
+(def rule (experimental-step [start read done close 2]))
+`
+    for example in ([][2]string{
+        {"(overload keep-prefix write-failed)", ""},
+        {"(overload write-failed keep-prefix)", ""},
+        {"(overload keep-prefix reset-prefix)", "ambiguous checked reducer handlers"},
+        {"(overload wrong-acc write-failed)", "plain accumulator type"},
+    }) {
+        source := strings.concatenate({prefix, "(def failed ", example[0],
+            ")\n(defn run [xs: []int] -> int (transduce rule (experimental-checked-reducer + failed) 0 xs))"})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        if !testing.expectf(t, ok == (example[1] == ""), "%s: %s", example[0], err.message) { continue }
+        if ok {
+            testing.expect_value(t, strings.count(output, " = keep_prefix("), 2)
+            testing.expect(t, !strings.contains(output, " = write_failed("))
+        } else {
+            testing.expect(t, strings.contains(err.message, example[1]), err.message)
+        }
+    }
+}

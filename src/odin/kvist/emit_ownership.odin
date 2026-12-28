@@ -219,7 +219,7 @@ form_is_literal_constructor_call :: proc(form: CST_Form, e: ^Emitter = nil) -> b
         return true
     }
     if symbol_tail_starts_upper(form.items[0].text) {
-        imported_fields, ok_imported := imported_odin_type_fields(e, head_name)
+        imported_fields, _, ok_imported := imported_odin_type_fields(e, head_name)
         if ok_imported {
             delete_struct_field_slice(&imported_fields)
             return true

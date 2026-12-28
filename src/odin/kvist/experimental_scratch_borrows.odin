@@ -223,12 +223,36 @@ scratch_callback :: proc(e: ^Emitter, arg: CST_Form, check_result := false, redu
     return {}
 }
 
+// Owning the arrays does not extend the life of a slice inside a group.
+// Check the associated item of each receiver before specialization erases
+// which argument supplied it. A cursor may reuse its storage on every pull.
+scratch_group_result :: proc(e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form) -> Compile_Error {
+    if callee.returns.kind != .Single { return {} }
+    group, nested := dynamic_array_element_type(callee.returns.single_ty)
+    if !nested { return {} }
+    element, array := dynamic_array_element_type(group)
+    if !array { return {} }
+    for item in callee.protocol_items {
+        if item.operation != e.core_reducible.name || item.index >= len(args) { continue }
+        receiver := args[item.index]
+        ty, known := obvious_form_type(e, receiver)
+        if !known { continue }
+        member := transform_reduction_member(e, ty)
+        if member == nil || !type_text_is_slice(member.item) { continue }
+        if element != member.item && (item.name == "" || element != item.name) { continue }
+        _, cursor := e.protocol_source_indices[ty]
+        if cursor || scratch_reduction(e, member) { return scratch_escape(receiver) }
+    }
+    return {}
+}
+
 // A wrapper may pass an item to an argument such as the feed procedure
 // of a generated pipeline. Check that actual callback, not every function
 // accepting a slice in the package.
 scratch_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) -> Compile_Error {
     if e.core_reducible == nil { return {} }
     args := form.items[1:]
+    if issue := scratch_group_result(e, callee, args); issue.message != "" { return issue }
     for req in callee.mapping_requirements {
         if req.operation != e.core_reducible.name { continue }
         ty, known := extension_actual_type(e, callee, args, req.receiver)

@@ -1,0 +1,41 @@
+(package tests)
+(import t "kvist:test")
+
+(defenum- Record-Error [None Invalid])
+(defstruct- Log [seen: int committed: int])
+(defn- start-log [log: ^Log] -> ^Log
+  (inc! log.seen)
+  log)
+
+(defn- store-one [log: ^Log x: int] -> Record-Error
+  (when (< x 0) (return .Invalid))
+  (inc! log.committed)
+  .None)
+
+;; A macro can evaluate its destination once. The result type of the
+;; expanded let comes from the transduce accumulator.
+(defmacro- record! [target xs]
+  (let [dst (gensym "dst")]
+    `(let [~dst ~target]
+       (transduce (take 4)
+         (fn [err: Record-Error x: int] -> Record-Error
+           (let [status (store-one ~dst x)]
+             (if (= status .None) err (reduced status))))
+         (zero Record-Error) ~xs))))
+
+(defn- store [log: ^Log xs: []int] -> [done?: bool err: Record-Error]
+  (try (record! (start-log log) xs))
+  (return true nil))
+
+(t.deftest checked-macro-expansion-keeps-the-outer-return
+  (let [log (zero Log)
+        [done err] (store (addr log) ([]int [1 2 -1 4]))]
+    (t.is (not done))
+    (t.is (= err .Invalid))
+    (t.is (= log.seen 1))
+    (t.is (= log.committed 2))
+    (let [[ok status] (store (addr log) ([]int [1 2 3 4 -1]))]
+      (t.is ok)
+      (t.is (= status .None))
+      (t.is (= log.seen 2))
+      (t.is (= log.committed 6)))))

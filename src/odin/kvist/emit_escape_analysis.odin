@@ -1180,7 +1180,7 @@ let_errdefer_tail_error :: proc(bindings: []Binding, last_in_proc: bool) -> (Com
 // as a scalar. A native view of it cannot outlive the array's cleanup.
 // Check explicit exits inside loops separately from the tail of a let.
 temporary_item_escape :: proc(
-    e: ^Emitter, forms: []CST_Form, names: []string, tail := false,
+    e: ^Emitter, forms: []CST_Form, names: []string, tail := false, owner := "",
 ) -> (Compile_Error, bool) {
     for form, i in forms {
         head := decl_head_name(form)
@@ -1194,10 +1194,14 @@ temporary_item_escape :: proc(
                 defer delete(inner)
                 append(&inner, ..names)
                 for binding in bindings {
-                    if err, bad := temporary_item_escape(e, []CST_Form{binding.value}, inner[:]); bad { return err, true }
-                    track_temporary_item_binding(e, binding, &inner)
+                    if err, bad := temporary_item_escape(e, []CST_Form{binding.value}, inner[:], owner = owner); bad { return err, true }
+                    if owner != "" && (binding.deferred_delete || binding.defer_with_cleanup || binding.err_deferred_delete) &&
+                       temporary_item_dependency(binding.value, inner[:]) {
+                        return {message = "cannot separately clean up storage borrowed from an owned group", span = binding.target_span}, true
+                    }
+                    track_temporary_item_binding(e, binding, &inner, owner != "")
                 }
-                if err, bad := temporary_item_escape(e, form.items[2:], inner[:], at_tail); bad { return err, true }
+                if err, bad := temporary_item_escape(e, form.items[2:], inner[:], at_tail, owner); bad { return err, true }
                 continue
             }
         }
@@ -1217,8 +1221,16 @@ temporary_item_escape :: proc(
                     break
                 }
             }
-            if err, bad := temporary_item_escape(e, form.items[2:], inner[:]); bad { return err, true }
+            if err, bad := temporary_item_escape(e, form.items[2:], inner[:], owner = owner); bad { return err, true }
             continue
+        }
+        if EXPERIMENTAL_EXTENSIONS && head == "delete" && len(form.items) == 2 &&
+           (form.items[1].kind == .Symbol || decl_head_name(form.items[1]) == "__kvist_index") &&
+           temporary_item_dependency(form.items[1], names) {
+            return {message = "cannot delete storage borrowed from a temporary or owned group", span = form.items[1].span}, true
+        }
+        if owner != "" && nested_storage_mutation(e, form, head, names) {
+            return {message = "cannot replace or resize storage managed by a nested result destructor", span = form.span}, true
         }
         returned := head == "return" || at_tail
         stores := head == "set!" || form_is_native_append(e, form)
@@ -1246,9 +1258,16 @@ temporary_item_escape :: proc(
                 } else if idx < len(e.current_proc_returns.named) {
                     ty = e.current_proc_returns.named[idx].ty
                 }
+                // A loop or let can shadow the owner's name with a row.
+                // Only a whole nested result can transfer its destructor.
+                if returned && owner != "" && nested_array_type(ty) && result_symbol_maps_to_name(value, owner) { continue }
+                if returned && owner != "" && nested_independent_array(e, value) { continue }
                 if type_text_is_plain_value(e, ty) ||
                    (!stores && type_text_is_managed_value(e, ty)) ||
                    (type_text_is_string(ty) && form_returns_independent_call_result(e, value)) { continue }
+                if owner != "" {
+                    return {message = "value may borrow from an owned group. Copy the item or return the complete result", span = value.span}, true
+                }
                 return Compile_Error{
                     message = "value may borrow from a temporary array element. Copy the value or bind the array and keep it alive",
                     span = value.span,
@@ -1256,7 +1275,7 @@ temporary_item_escape :: proc(
             }
         }
         if len(form.items) > 0 {
-            if err, bad := temporary_item_escape(e, form.items[:], names); bad { return err, true }
+            if err, bad := temporary_item_escape(e, form.items[:], names, owner = owner); bad { return err, true }
         }
     }
     return {}, false
@@ -1277,8 +1296,9 @@ temporary_item_dependency :: proc(form: CST_Form, names: []string) -> bool {
     return false
 }
 
-track_temporary_item_binding :: proc(e: ^Emitter, binding: Binding, names: ^[dynamic]string) {
+track_temporary_item_binding :: proc(e: ^Emitter, binding: Binding, names: ^[dynamic]string, nested := false) {
     derived := temporary_item_dependency(binding.value, names[:])
+    if nested && derived && nested_independent_array(e, binding.value) { derived = false }
     if derived && form_returns_independent_call_result(e, binding.value) {
         if ty, known := obvious_form_type(e, binding.value); known && type_text_is_string(ty) {
             derived = false

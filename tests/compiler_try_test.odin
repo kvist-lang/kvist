@@ -105,3 +105,27 @@ try_does_not_capture_existing_procedures_or_quoted_calls :: proc(t: ^testing.T) 
     defer kvist.compile_error_delete(&err)
     testing.expect(t, valid, err.message)
 }
+
+@(test)
+try_status_from_a_block_obeys_the_enclosing_contract :: proc(t: ^testing.T) {
+    header :: `(package main)
+(defenum Send-Error [None Closed])
+(defenum File-Error [None Missing])
+(defn send [n: int] -> Send-Error .None)
+(defn pass [err: Send-Error item: int] -> Send-Error err)
+`
+    for example in ([][2]string{
+        {`(defn run [] -> Send-Error (try (let [n 3] (send n))) nil)`, ""},
+        {`(defn run [] -> File-Error (try (let [n 3] (send n))) nil)`, "cannot propagate"},
+        {`(defn run [xs: []int] -> Send-Error (try (transduce (take 3) pass (zero Send-Error) xs)) nil)`, ""},
+        {`(defn run [] -> Send-Error (let [n (try (do (send 1)))] nil))`, "produces no value"},
+        {`(defn run [] -> bool (try (let [ok true] ok)) true)`, "known result signature"},
+    }) {
+        source := strings.concatenate({header, example[0]})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, ok == (example[1] == "") && strings.contains(err.message, example[1]), "%s: %s", example[0], err.message)
+    }
+}

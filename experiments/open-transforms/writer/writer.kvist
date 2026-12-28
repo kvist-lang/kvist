@@ -1,0 +1,51 @@
+(package writer)
+(import io "core:io")
+(import data "kvist:data")
+(import checked "../checked")
+
+;; The consumer translates source failures into its own error domain.
+(defenum Write-Error [None Full OutOfRange IO InvalidWidth Negative Incomplete])
+(defn- failed [err: checked.Batch-Error] -> Write-Error
+  (case err
+    .None .None
+    .InvalidWidth .InvalidWidth
+    .Negative .Negative
+    .Incomplete .Incomplete))
+
+;; The caller owns the stream. Count accepted bytes even if a writer
+;; reports an error together with a successful write.
+(defstruct Destination [stream: io.Writer written: int err: io.Error])
+
+(defn write! [dst: ^Destination value: int] -> Write-Error
+  (when (or (< value 0) (> value 255)) (return .OutOfRange))
+  (let [buf ([1]byte [(byte value)])
+        [n err] (io.write dst.stream buf[:])]
+    (when (= n 1) (inc! dst.written))
+    (set! dst.err err)
+    (when (and (= err .None) (!= n 1))
+      (set! dst.err (if (= n 0) .Short-Write .Invalid-Write)))
+    (if (= dst.err .None) .None .IO)))
+
+(defstruct Pages [items: [dynamic]Data capacity: int])
+
+(defn- save! [dst: ^Pages page: Data] -> Write-Error
+  (when (>= (len dst.items) dst.capacity) (return .Full))
+  (data.append-retained! (addr dst.items) page)
+  .None)
+
+(defmacro- deliver! [item-type offer dst rule xs]
+  (let [out (gensym "out")]
+    `(let [~out ~dst]
+       (transduce ~rule
+         (experimental-checked-reducer
+           (fn [status: Write-Error value: ~item-type] -> Write-Error
+             (let [err (~offer ~out value)]
+               (if (= err .None) status (reduced err))))
+           failed)
+         (zero Write-Error) ~xs))))
+
+(defmacro bytes! [dst rule xs]
+  `(deliver! int write! ~dst ~rule ~xs))
+
+(defmacro pages! [dst rule xs]
+  `(deliver! Data save! ~dst ~rule ~xs))

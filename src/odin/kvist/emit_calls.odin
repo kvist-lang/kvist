@@ -376,90 +376,50 @@ odin_vector_alias_fields :: proc(alias, rhs: string) -> (fields: [dynamic]Struct
     return fields, true
 }
 
-odin_import_type_fields_from_dir :: proc(alias, dir, type_name: string) -> (fields: [dynamic]Struct_Field, ok: bool) {
-    if !os.exists(dir) {
-        return fields, false
-    }
+// A bare name such as Reader :: Stream can point at another declaration
+// in this package. Follow only simple aliases, retaining the spelling the
+// caller used. Struct and vector constructors need the same resolution.
+odin_import_type_fields_from_dir :: proc(alias, dir, type_name: string) -> (fields: [dynamic]Struct_Field, vector, ok: bool) {
     entries, err := os.read_directory_by_path(dir, -1, context.allocator)
-    if err != nil {
-        return fields, false
-    }
+    if err != nil { return }
     defer os.file_info_slice_delete(entries, context.allocator)
 
-    for entry in entries {
-        if entry.type != .Regular || !strings.has_suffix(entry.name, ".odin") {
-            continue
-        }
-        path, join_err := os.join_path({dir, entry.name}, context.allocator)
-        if join_err != nil {
-            continue
-        }
-        data, read_err := os.read_entire_file_from_path(path, context.allocator)
-        delete(path)
-        if read_err != nil {
-            continue
-        }
-        source := string(data)
-        for len(source) > 0 {
-            rest := source
-            line, _ := strings.split_lines_iterator(&source)
-            rhs, ok_decl := odin_decl_rhs_from_line(line, type_name)
-            if !ok_decl { continue }
-            if vector_fields, ok_vector := odin_vector_alias_fields(alias, rhs); ok_vector {
-                delete(data)
-                return vector_fields, true
+    targets: [dynamic]string
+    defer delete_string_slice(&targets)
+    name := type_name
+    lookup: for {
+        for entry in entries {
+            if entry.type != .Regular || !strings.has_suffix(entry.name, ".odin") { continue }
+            path, join_err := os.join_path({dir, entry.name}, context.allocator)
+            if join_err != nil { continue }
+            data, read_err := os.read_entire_file_from_path(path, context.allocator)
+            delete(path)
+            if read_err != nil { continue }
+            defer delete(data)
+            source := string(data)
+            for len(source) > 0 {
+                rest := source
+                line, _ := strings.split_lines_iterator(&source)
+                rhs, found := odin_decl_rhs_from_line(line, name)
+                if !found { continue }
+                if components, is_vector := odin_vector_alias_fields(alias, rhs); is_vector {
+                    return components, true, true
+                }
+                if strings.has_prefix(rhs, "struct") && strings.contains(rhs, "{") {
+                    start := strings.index_byte(line, '{') + 1
+                    return odin_struct_fields_from_body(alias, rest[start:]), false, true
+                }
+                if !is_plain_identifier_text(rhs) || rhs == type_name { break }
+                for seen in targets {
+                    if seen == rhs { return }
+                }
+                name = strings.clone(rhs)
+                append(&targets, name)
+                continue lookup
             }
-            if !strings.has_prefix(rhs, "struct") || !strings.contains(rhs, "{") { break }
-            start := strings.index_byte(line, '{') + 1
-            out_fields := odin_struct_fields_from_body(alias, rest[start:])
-            delete(data)
-            return out_fields, true
         }
-        delete(data)
+        return
     }
-    return fields, false
-}
-
-odin_import_type_is_vector_alias_from_dir :: proc(alias, dir, type_name: string) -> bool {
-    if !os.exists(dir) {
-        return false
-    }
-    entries, err := os.read_directory_by_path(dir, -1, context.allocator)
-    if err != nil {
-        return false
-    }
-    defer os.file_info_slice_delete(entries, context.allocator)
-
-    for entry in entries {
-        if entry.type != .Regular || !strings.has_suffix(entry.name, ".odin") {
-            continue
-        }
-        path, join_err := os.join_path({dir, entry.name}, context.allocator)
-        if join_err != nil {
-            continue
-        }
-        data, read_err := os.read_entire_file_from_path(path, context.allocator)
-        delete(path)
-        if read_err != nil {
-            continue
-        }
-        source := string(data)
-        lines := strings.split_lines(source, context.allocator)
-        for line in lines {
-            rhs, ok_decl := odin_decl_rhs_from_line(line, type_name)
-            if !ok_decl {
-                continue
-            }
-            vector_fields, ok_vector := odin_vector_alias_fields(alias, rhs)
-            delete_struct_field_slice(&vector_fields)
-            delete(lines)
-            delete(data)
-            return ok_vector
-        }
-        delete(lines)
-        delete(data)
-    }
-    return false
 }
 
 odin_import_enum_exists_from_dir :: proc(dir, type_name: string) -> bool {
@@ -831,65 +791,37 @@ imported_odin_proc_arg_type :: proc(
     return imported_odin_positional_type(e, qualified_types[:], arg_idx, args)
 }
 
-imported_odin_type_fields :: proc(e: ^Emitter, type_text: string) -> (fields: [dynamic]Struct_Field, ok: bool) {
+imported_odin_type_fields :: proc(e: ^Emitter, type_text: string) -> (fields: [dynamic]Struct_Field, vector, ok: bool) {
     alias, member, ok_parts := imported_odin_type_parts(type_text)
     if !ok_parts {
-        return fields, false
+        return fields, false, false
     }
     ensure_emitter_indexes(e)
     raw, found_import := e.odin_import_paths[alias]
     if !found_import {
-        return fields, false
+        return fields, false, false
     }
     cache_key := emitter_import_cache_key(e, type_text, raw, alias, member)
     if e.import_cache != nil && e.import_cache.type_fields_known[cache_key] {
         if cached, found := e.import_cache.type_fields[cache_key]; found {
-            return clone_struct_field_slice(cached[:]), true
+            return clone_struct_field_slice(cached[:]), e.import_cache.type_vector_alias[cache_key], true
         }
-        return fields, false
+        return fields, false, false
     }
     if e.import_cache != nil {
         e.import_cache.type_fields_known[cache_key] = true
     }
     dir, ok_dir := emitter_import_dir(e, raw)
     if !ok_dir {
-        return fields, false
+        return fields, false, false
     }
     defer delete(dir)
-    fields, ok = odin_import_type_fields_from_dir(alias, dir, member)
+    fields, vector, ok = odin_import_type_fields_from_dir(alias, dir, member)
     if ok && e.import_cache != nil {
+        e.import_cache.type_vector_alias[cache_key] = vector
         e.import_cache.type_fields[cache_key] = clone_struct_field_slice(fields[:])
     }
-    return fields, ok
-}
-
-imported_odin_type_is_vector_alias :: proc(e: ^Emitter, type_text: string) -> bool {
-    alias, member, ok_parts := imported_odin_type_parts(type_text)
-    if !ok_parts {
-        return false
-    }
-    ensure_emitter_indexes(e)
-    raw, found_import := e.odin_import_paths[alias]
-    if !found_import {
-        return false
-    }
-    cache_key := emitter_import_cache_key(e, type_text, raw, alias, member)
-    if e.import_cache != nil && e.import_cache.type_vector_alias_known[cache_key] {
-        return e.import_cache.type_vector_alias[cache_key]
-    }
-    if e.import_cache != nil {
-        e.import_cache.type_vector_alias_known[cache_key] = true
-    }
-    dir, ok_dir := emitter_import_dir(e, raw)
-    if !ok_dir {
-        return false
-    }
-    defer delete(dir)
-    is_vector_alias := odin_import_type_is_vector_alias_from_dir(alias, dir, member)
-    if e.import_cache != nil {
-        e.import_cache.type_vector_alias[cache_key] = is_vector_alias
-    }
-    return is_vector_alias
+    return fields, vector, ok
 }
 
 imported_odin_enum_type_exists :: proc(e: ^Emitter, type_text: string) -> bool {

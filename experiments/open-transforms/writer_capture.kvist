@@ -1,0 +1,15 @@
+(package tests)
+(import writer "writer")
+(import data "kvist:data")
+(import t "kvist:test")
+
+(defn- full? [status: writer.Write-Error] -> bool (= status .Full))
+
+;; The macro expands to a let inside an argument. The generated block
+;; must pass the original destination to the reducer, including on error.
+(t.deftest nested-page-write-updates-the-caller
+  (let [dst (writer.Pages :capacity 1)]
+    (defer (data.delete-owned-array! dst.items))
+    (t.is (full? (writer.pages! (addr dst) checked-pages ([]int [3 4]))))
+    (t.is (= (len dst.items) 1))
+    (t.is (data.equal? dst.items[0] '[4 4]))))

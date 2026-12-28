@@ -1,0 +1,101 @@
+(package tests)
+(import t "kvist:test")
+(import g "groups")
+(import data "kvist:data")
+
+(defn- nested-rows [xs: []int] -> (dynamic (dynamic Data))
+  (g.partition-all 2 (map row xs)))
+
+(t.deftest groups-outlive-temporary-rows
+  (let [xs ([]int [1 2 3])
+        rows (nested-rows xs)]
+    (t.is (= (len rows) 2))
+    (t.is (data.equal? rows[1][0] '[3]))))
+
+(defn- measured-width [counter: ^int] -> int
+  (inc! counter^)
+  2)
+
+(defn- measured-input [counter: ^int xs: []int] -> []int
+  (assert (= counter^ 1))
+  (inc! counter^)
+  xs)
+
+(defn- group-count [counter: ^int xs: []int] -> int
+  (count (g.partition-all (measured-width counter) (map row (measured-input counter xs)))))
+
+(defn- first-size [xs: []int] -> int
+  (for [group (g.partition-all 2 (map row xs))]
+    (return (len group)))
+  0)
+
+(defn- final-size [xs: []int] -> int
+  (let [[a b] (g.partition-all 2 (map row xs))]
+    (len b)))
+
+(t.deftest temporary-groups-clean-up-after-their-consumer
+  (let [xs ([]int [1 2 3])
+        counter 0
+        count-groups (group-count (addr counter) xs)]
+    (t.is (= count-groups 2))
+    (t.is (= counter 2))
+    (t.is (= (first-size xs) 2))
+    (t.is (= (first-size xs[:0]) 0))
+    (t.is (= (final-size xs) 1))))
+
+(defn- group-size [group: [dynamic]Data] -> int (len group))
+(defn- sizes [xs: []int] -> [dynamic]int
+  (map group-size (g.partition-all 2 (map row xs))))
+
+(t.deftest mapped-sizes-survive-both-intermediates
+  (let [xs ([]int [1 2 3 4 5])
+        sizes (sizes xs)]
+    (t.is (= (len sizes) 3))
+    (t.is (= sizes[0] 2))
+    (t.is (= sizes[2] 1))))
+
+;; Only the selected width runs, and the result keeps that producer's
+;; destructor even when the other branch has no groups.
+(defn- counted-groups [counter: ^int xs: []int] -> (dynamic (dynamic Data))
+  (inc! counter^)
+  (nested-rows xs))
+
+(defn- first-member [group: [dynamic]Data] -> Data group[0])
+
+(defn- sample-rows [flag: bool xs: []int] -> [dynamic]Data
+  (map first-member (if flag (nested-rows xs) (g.partition 2 (map row xs)))))
+
+(t.deftest conditional-owners-run-only-one-branch
+  (let [xs ([]int [1 2 3])
+        counter 0]
+    (dotimes [i 2]
+      (let [flag (= i 0)
+            both (if flag (counted-groups (addr counter) xs) (counted-groups (addr counter) xs))
+            yes (if flag (counted-groups (addr counter) xs) nil)
+            no (if flag nil (counted-groups (addr counter) xs))
+            sampled (sample-rows flag xs)]
+        (t.is (= (len both) 2))
+        (t.is (= (len yes) (if flag 2 0)))
+        (t.is (= (len no) (if flag 0 2)))
+        (t.is (= (len sampled) (if flag 2 1)))
+        (t.is (data.equal? sampled[0] '[1]))))
+    (t.is (= counter 4))))
+
+(defn- named-sizes [xs: []int] -> [dynamic]int
+  (let [groups (nested-rows xs)]
+    (map group-size groups)))
+
+(defn- named-members [xs: []int] -> [dynamic]Data
+  (let [groups (nested-rows xs)
+        out (map first-member groups)]
+    out))
+
+(t.deftest named-and-inline-inputs-give-independent-results
+  (let [xs ([]int [1 2 3 4 5])
+        widths (named-sizes xs)
+        samples (named-members xs)]
+    (t.is (= (len widths) 3))
+    (t.is (= widths[0] 2))
+    (t.is (= widths[2] 1))
+    (t.is (= (len samples) 3))
+    (t.is (data.equal? samples[2] '[5]))))

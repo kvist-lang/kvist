@@ -79,7 +79,7 @@ package_artifact_hash_param :: proc(hash: u64, param: Param) -> u64 {
     return next
 }
 
-package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
+package_decls_interface_hash :: proc(decls: []IR_Decl, program: ^Emitter = nil) -> u64 {
     hash: u64 = 14695981039346656037
     for decl in decls {
         hash = package_artifact_hash_text(hash, fmt.tprintf("%d", decl.kind))
@@ -208,6 +208,18 @@ package_decls_interface_hash :: proc(decls: []IR_Decl) -> u64 {
             }
             for constraint in proc_decl.where_constraints {
                 hash = package_artifact_hash_cst(hash, constraint)
+            }
+            // A consumer emits this call itself. Hash the resolved
+            // destructor even for a wrapper in another package, whose
+            // own source and return type can remain unchanged.
+            when EXPERIMENTAL_EXTENSIONS {
+                if program != nil {
+                    for index in 0..<result_dependency_count(&proc_decl) {
+                        if !nested_array_type(result_dependency_type(&proc_decl, index)) { continue }
+                        cleanup, mixed := nested_result_slot_cleanup(program, &proc_decl, index)
+                        hash = package_artifact_hash_text(hash, fmt.tprintf("cleanup:%d:%t:%s", index, mixed, cleanup))
+                    }
+                }
             }
             procedure_ownership_contract_delete(&ownership_contract)
         case .Source:
@@ -860,8 +872,15 @@ prepare_package_cache_hashes :: proc(
     // i386 Odin dev-2026-09 can lose the context when growing a nil map.
     interfaces^ = make(map[string]u64, len(groups))
     procedure_sources^ = make(map[string]u64)
+    features: Emitter_Features
+    contracts := Emitter{decls = program.decls[:], features = &features}
+    defer delete(contracts.local_types)
+    defer delete(contracts.local_type_scope_marks)
+    defer delete(contracts.local_struct_scope_marks)
+    defer delete(contracts.local_union_scope_marks)
+    defer delete(contracts.callback_context_scope_marks)
     for group in groups {
-        interfaces[group.id] = package_decls_interface_hash(group.decls[:])
+        interfaces[group.id] = package_decls_interface_hash(group.decls[:], &contracts)
     }
     // Selection happens at the caller. A new candidate can change a call
     // even when the previous generation had no edge to that adapter.

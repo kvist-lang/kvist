@@ -75,6 +75,37 @@ lifetime_type_is_relevant :: proc(ty: string) -> bool {
            strings.has_prefix(text, "^")
 }
 
+// Use the same per-result proof as emission and package invalidation.
+// The generated name identifies the exact call even for a private helper.
+lifetimes_nested_cleanup :: proc(e: ^Emitter, decl: ^Proc_Decl) -> string {
+    if !EXPERIMENTAL_EXTENSIONS || e == nil { return "" }
+    builder: strings.Builder
+    defer strings.builder_destroy(&builder)
+    for index in 0..<result_dependency_count(decl) {
+        if !nested_array_type(result_dependency_type(decl, index)) { continue }
+        cleanup, mixed := nested_result_slot_cleanup(e, decl, index)
+        if cleanup == "" && !mixed { continue }
+        strings.write_string(&builder, "  result")
+        if decl.returns.kind == .Named {
+            fmt.sbprintf(&builder, " %s", unescape_odin_keyword(decl.returns.named[index].name))
+        }
+        if mixed {
+            strings.write_string(&builder, " cleanup: inconsistent across return paths\n")
+            continue
+        }
+        fmt.sbprintf(&builder, " cleanup: %s", cleanup)
+        if idx, ok := e.proc_indices[cleanup]; ok {
+            target := &e.decls[idx]
+            if target.source_path != "" && target.source_file != "" {
+                line, col, _, _ := source_position(target.source_file, target.span.start)
+                fmt.sbprintf(&builder, " (%s:%d:%d)", target.source_path, line, col)
+            }
+        }
+        strings.write_byte(&builder, '\n')
+    }
+    return strings.clone(strings.to_string(builder), context.temp_allocator)
+}
+
 lifetimes_write_proc :: proc(
     builder: ^strings.Builder,
     name: string,
@@ -83,7 +114,8 @@ lifetimes_write_proc :: proc(
 ) {
     contract := procedure_ownership_contract(decl, e)
     defer procedure_ownership_contract_delete(&contract)
-    relevant := procedure_ownership_contract_has_facts(&contract)
+    cleanup := lifetimes_nested_cleanup(e, decl)
+    relevant := cleanup != "" || procedure_ownership_contract_has_facts(&contract)
     if !relevant {
         for param in decl.params {
             if lifetime_type_is_relevant(param.ty) {
@@ -125,6 +157,7 @@ lifetimes_write_proc :: proc(
         }
     }
 
+    strings.write_string(builder, cleanup)
     if len(contract.owned_result_leaf_fields) > 0 {
         for leaf in contract.owned_result_leaf_fields {
             fmt.sbprintf(

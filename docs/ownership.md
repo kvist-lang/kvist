@@ -209,6 +209,41 @@ and reject escapes through fields, appends, direct results and collection
 operations. A slice supplied by the caller can have a longer lifetime.
 Arbitrary aliasing and opaque helper calls remain the author's responsibility.
 
+### Nested group results in the extension trial
+
+The [owned groups experiment](../experiments/owned-groups/README.md)
+uses ordinary dynamic arrays for both the collection and each row.
+A producer declares a private destructor for its result. The compiler
+checks the outer ownership proof, destructor signature and forwarding
+paths. The library must ensure that it owns every row and that its
+destructor releases all retained items.
+
+```clojure
+(defn row [n: int] -> Data [n])
+(defn width [group: [dynamic]Data] -> int (len group))
+
+(defn sizes [xs: []int] -> [dynamic]int
+  (map width (g.partition-all 2 (map row xs))))
+```
+
+Here `g` names the experimental package. The temporary rows stay alive
+until the grouping step has retained them. After the outer map has
+copied each length, both levels of grouping storage are released.
+The resulting array of integers belongs to the caller.
+
+Returning the entire group collection transfers the cleanup obligation.
+Returning `groups[0]` by itself would leave a row pointing into storage
+the destructor frees. Kvist rejects that escape and separate cleanup of
+an inner row. The same checks apply to recognized borrowed slices from
+a reduction's scratch storage. A new outer buffer cannot keep those
+slices alive.
+
+For a checked function returning groups and a status, `try` releases
+partially filled groups on failure. An empty `nil` alternative can share
+the result's cleanup contract. Two distinct destructors require separate
+paths. See the [executable tests](../experiments/owned-groups/main.kvist)
+and [rejected cases](../tests/compiler_nested_cleanup_test.odin).
+
 ### Optional dynamic arrays
 
 A function returning a dynamic array of plain scalars can use an early

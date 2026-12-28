@@ -282,6 +282,14 @@ Both single and multiple offers support checked failure. Ordinary
 [checked consumers](../experiments/open-transforms/checked/collect.kvist)
 demonstrate separate policies for fresh and caller-owned storage.
 
+The [stream decoder](../experiments/open-transforms/telemetry.md)
+uses one named rule on a slice and an input stream. Two stages report
+different error types. Ordinary overloads select the conversion for
+each stage at compile time. The [writer](../experiments/open-transforms/writer.md)
+uses `reduced` on the first failed write. The application returns a
+receipt with the number of bytes accepted. A checked consumer can also take a rule composed
+entirely of built-in steps.
+
 ## Outputs
 
 `into` can create owned dynamic arrays, maps, sets, or vector `Data`.

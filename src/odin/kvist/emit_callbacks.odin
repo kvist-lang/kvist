@@ -132,18 +132,28 @@ emit_for_in_loop_body :: proc(e: ^Emitter, coll_form: CST_Form, coll_text, first
     return {}, true
 }
 
+// Inner arrays borrowed from an owned group expire with the group,
+// just like an unretained Data element in a temporary native array.
+temporary_items_expire :: proc(e: ^Emitter, source: CST_Form, elem: string) -> bool {
+    return type_text_has_managed_lifecycle(e, elem) ||
+           (type_text_is_dynamic_array(elem) && nested_result_cleanup(e, source) != "")
+}
+
 emit_owned_loop_source :: proc(
     e: ^Emitter, source: CST_Form, ty: string, names: []string, body: []CST_Form,
 ) -> (string, Compile_Error, bool) {
-    if elem, is_dynamic := dynamic_array_element_type(ty); is_dynamic && type_text_has_managed_lifecycle(e, elem) {
+    if elem, is_dynamic := dynamic_array_element_type(ty); is_dynamic && temporary_items_expire(e, source, elem) {
         if err, bad := temporary_item_escape(e, body, names); bad { return "", err, false }
     }
-    if form_has_nested_owned_value(source, e) {
-        if err, bad := owned_result_usage_error(source, true, e, materialize_receivers = true); bad {
-            return "", err, false
-        }
-        return emit_expr_with_owned_nested_temps(e, source, ty)
+    return emit_owned_collection_expr(e, source, ty)
+}
+
+emit_owned_collection_expr :: proc(e: ^Emitter, source: CST_Form, ty: string) -> (string, Compile_Error, bool) {
+    nested := form_has_nested_owned_value(source, e)
+    if err, bad := owned_result_usage_error(source, true, e, materialize_receivers = nested); bad {
+        return "", err, false
     }
+    if nested { return emit_expr_with_owned_nested_temps(e, source, ty) }
     return emit_expr_for_expected_type(e, source, ty)
 }
 
@@ -177,7 +187,7 @@ emit_for_in_loop :: proc(e: ^Emitter, coll_form: CST_Form, first_name, second_na
     coll, err_coll, ok_coll := emit_owned_loop_source(e, coll_form, coll_ty, []string{first_name}, body)
     if !ok_coll { return err_coll, false }
     emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", temp), coll, coll_form.span)
-    emit_native_temp_cleanup(e, coll_ty, temp)
+    emit_native_temp_cleanup(e, coll_form, coll_ty, temp)
     err_loop, ok_loop := emit_for_in_loop_body(e, coll_form, temp, first_name, second_name, body)
     if !ok_loop {
         return err_loop, false
@@ -283,7 +293,7 @@ emit_for_data_pattern_loop :: proc(e: ^Emitter, pattern, coll_form: CST_Form, bo
         if !ok_value { return err_value, false }
         emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", collection), value, coll_form.span)
         if owned {
-            emit_native_temp_cleanup(e, coll_ty, collection)
+            emit_native_temp_cleanup(e, coll_form, coll_ty, collection)
         }
     }
     item_name := thread_temp_name(e)
@@ -524,7 +534,7 @@ emit_transform_for_collection_loop :: proc(e: ^Emitter, coll_form: CST_Form, ind
     coll, err_coll, ok_coll := emit_owned_loop_source(e, coll_form, coll_ty, []string{value_name}, body)
     if !ok_coll { return err_coll, false }
     emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", temp), coll, coll_form.span)
-    emit_native_temp_cleanup(e, coll_ty, temp)
+    emit_native_temp_cleanup(e, coll_form, coll_ty, temp)
     err_loop, ok_loop := emit_transform_for_collection_loop_body(e, coll_form, temp, coll_ty, index_name, value_name, transform_form, body)
     if !ok_loop {
         return err_loop, false
@@ -894,9 +904,17 @@ proc_literal_capture_root :: proc(name: string) -> string {
     return root
 }
 
-collect_proc_literal_captures :: proc(e: ^Emitter, body: []CST_Form, param_names: []string) -> (captures: [dynamic]Param) {
-    for form in body {
-        collect_proc_literal_captures_from_form(e, form, param_names, &captures)
+// For a generated immediate call we can record the precise free uses
+// during the existing lexical walk. A normal callback never rewrites them.
+Expression_Capture_Use :: struct {
+    root: string,
+    site: ^CST_Form,
+    address: bool,
+}
+
+collect_proc_literal_captures :: proc(e: ^Emitter, body: []CST_Form, param_names: []string, uses: ^[dynamic]Expression_Capture_Use = nil) -> (captures: [dynamic]Param) {
+    for &form in body {
+        collect_proc_literal_captures_from_form(e, &form, param_names, &captures, uses)
     }
     // Capturing a specialized callback also captures its environment.
     // The nested Odin procedure needs the complete physical signature.
@@ -914,10 +932,19 @@ collect_proc_literal_captures :: proc(e: ^Emitter, body: []CST_Form, param_names
     return captures
 }
 
-collect_proc_literal_captures_from_form :: proc(e: ^Emitter, form: CST_Form, bound_names: []string, captures: ^[dynamic]Param) {
+collect_proc_literal_captures_from_form :: proc(
+    e: ^Emitter, form: ^CST_Form, bound_names: []string, captures: ^[dynamic]Param,
+    uses: ^[dynamic]Expression_Capture_Use = nil, address := false,
+) {
     #partial switch form.kind {
     case .Symbol:
         if form.bound_transform { return }
+        if uses != nil && len(form.text) > 1 && form.text[0] == '&' {
+            target := make_symbol_form(form.text[1:], form.span)
+            form^ = make_list_form({make_symbol_form("addr", form.span), target}, form.span)
+            collect_proc_literal_captures_from_form(e, form, bound_names, captures, uses)
+            return
+        }
         name := map_name(form.text)
         if name_in_list(bound_names, name) {
             return
@@ -926,6 +953,7 @@ collect_proc_literal_captures_from_form :: proc(e: ^Emitter, form: CST_Form, bou
             if ctx, known := lookup_callback_context(e, name); known && ctx.field_selector != "" { return }
         }
         if ty, ok := lookup_local_type(e, name); ok {
+            if uses != nil { append(uses, Expression_Capture_Use{name, form, address}) }
             append_capture_param_unique(
                 captures,
                 proc_literal_capture_param(name, ty),
@@ -939,6 +967,7 @@ collect_proc_literal_captures_from_form :: proc(e: ^Emitter, form: CST_Form, bou
         root := proc_literal_capture_root(name)
         if root != name && !name_in_list(bound_names, root) {
             if ty, ok := lookup_local_type(e, root); ok {
+                if uses != nil { append(uses, Expression_Capture_Use{root, form, address}) }
                 append_capture_param_unique(
                     captures,
                     proc_literal_capture_param(root, ty),
@@ -946,7 +975,12 @@ collect_proc_literal_captures_from_form :: proc(e: ^Emitter, form: CST_Form, bou
             }
         }
     case .List:
-        if len(form.items) > 0 && is_symbol(form.items[0], "fn") {
+        if uses != nil && len(form.items) == 2 && is_symbol(form.items[0], "addr") &&
+           form.items[1].kind == .Symbol && !strings.contains(form.items[1].text, "^") {
+            collect_proc_literal_captures_from_form(e, &form.items[1], bound_names, captures, uses, true)
+            return
+        }
+        if len(form.items) > 0 && (is_symbol(form.items[0], "fn") || is_symbol(form.items[0], "quote")) {
             return
         }
         if len(form.items) >= 3 &&
@@ -979,16 +1013,16 @@ collect_proc_literal_captures_from_form :: proc(e: ^Emitter, form: CST_Form, bou
             if collection_index >= 0 {
                 collect_proc_literal_captures_from_form(
                     e,
-                    binding.items[collection_index],
+                    &binding.items[collection_index],
                     bound_names,
-                    captures,
+                    captures, uses,
                 )
                 if transform_index >= 0 {
                     collect_proc_literal_captures_from_form(
                         e,
-                        binding.items[transform_index],
+                        &binding.items[transform_index],
                         bound_names,
-                        captures,
+                        captures, uses,
                     )
                 }
                 loop_bound: [dynamic]string
@@ -1006,15 +1040,15 @@ collect_proc_literal_captures_from_form :: proc(e: ^Emitter, form: CST_Form, bou
                         delete(pattern_names)
                     }
                 }
-                for item in form.items[2:] {
-                    collect_proc_literal_captures_from_form(e, item, loop_bound[:], captures)
+                for &item in form.items[2:] {
+                    collect_proc_literal_captures_from_form(e, &item, loop_bound[:], captures, uses)
                 }
                 delete(loop_bound)
                 return
             }
         }
         if len(form.items) >= 4 && is_symbol(form.items[0], "match") {
-            collect_proc_literal_captures_from_form(e, form.items[1], bound_names, captures)
+            collect_proc_literal_captures_from_form(e, &form.items[1], bound_names, captures, uses)
             for i := 2; i+1 < len(form.items); i += 2 {
                 names: [dynamic]string
                 if _, ok_pattern := validate_match_pattern(form.items[i], &names); !ok_pattern {
@@ -1028,43 +1062,41 @@ collect_proc_literal_captures_from_form :: proc(e: ^Emitter, form: CST_Form, bou
                 for name in names {
                     append(&arm_bound, name)
                 }
-                collect_proc_literal_captures_from_form(e, form.items[i+1], arm_bound[:], captures)
+                collect_proc_literal_captures_from_form(e, &form.items[i+1], arm_bound[:], captures, uses)
                 delete(arm_bound)
                 delete(names)
             }
             return
         }
         if len(form.items) > 1 && is_symbol(form.items[0], "let") {
-            bindings, _, ok_bindings := parse_let_bindings(form.items[1])
+            ends: [dynamic]int
+            defer delete(ends)
+            bindings, _, _ := parse_let_bindings(form.items[1], &ends)
+            defer delete(bindings)
             names: [dynamic]string
             for name in bound_names {
                 append(&names, name)
             }
-            for binding in bindings {
-                collect_proc_literal_captures_from_form(e, binding.value, names[:], captures)
-                if binding.name != "" {
-                    append(&names, binding.name)
-                } else if binding.target.kind == .Vector || binding.target.kind == .Brace {
-                    pattern_names: [dynamic]string
-                    if _, ok_pattern := validate_data_pattern_names(binding.target, &pattern_names, true); ok_pattern {
-                        for pattern_name in pattern_names {
-                            append(&names, pattern_name)
-                        }
-                    }
-                    delete(pattern_names)
-                }
+            for binding, i in bindings {
+                at := ends[i]-1
+                if binding.deferred_delete || binding.err_deferred_delete { at -= 1 }
+                if binding.is_result_binding { at -= 1 }
+                if binding.defer_with_cleanup { at -= 2 }
+                collect_proc_literal_captures_from_form(e, &form.items[1].items[at], names[:], captures, uses)
+                binding_declared_names_append(binding, &names)
             }
-            for item in form.items[2:] {
-                collect_proc_literal_captures_from_form(e, item, names[:], captures)
+            for &item in form.items[2:] {
+                collect_proc_literal_captures_from_form(e, &item, names[:], captures, uses)
             }
+            delete(names)
             return
         }
-        for item in form.items {
-            collect_proc_literal_captures_from_form(e, item, bound_names, captures)
+        for &item in form.items {
+            collect_proc_literal_captures_from_form(e, &item, bound_names, captures, uses)
         }
     case .Vector, .Brace, .Set:
-        for item in form.items {
-            collect_proc_literal_captures_from_form(e, item, bound_names, captures)
+        for &item in form.items {
+            collect_proc_literal_captures_from_form(e, &item, bound_names, captures, uses)
         }
     case:
     }

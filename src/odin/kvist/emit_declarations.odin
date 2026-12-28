@@ -117,6 +117,12 @@ qualify_flattened_decl_type :: proc(e: ^Emitter, owner, text: string) -> string 
             i += 1
         }
         token := text[start:i]
+        // Both sides of io.Error are already resolved. A flattened
+        // package can also declare its own Error or even a type named io.
+        if (start > 0 && text[start-1] == '.') || (i < len(text) && text[i] == '.') {
+            strings.write_string(&builder, token)
+            continue
+        }
         if qualified, ok_qualified := known_decl_type_with_suffix(e, owner, token); ok_qualified {
             strings.write_string(&builder, qualified)
             delete(qualified)
@@ -293,6 +299,19 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl, forwarded: []int = nil) -> (Compil
         e.indent -= 1
         emit_line(e, "}")
     case .Proc:
+        when EXPERIMENTAL_EXTENSIONS {
+            producer := decl.proc_decl
+            if nested_cleanup_marker(producer) {
+                if _, issue := nested_decl_cleanup(e, &producer); issue.message != "" { return issue, false }
+            } else {
+                for index in 0..<result_dependency_count(&producer) {
+                    if !nested_array_type(result_dependency_type(&producer, index)) { continue }
+                    if _, mixed := nested_result_slot_cleanup(e, &producer, index); mixed {
+                        return {message = "nested array returns must have the same cleanup on every path", span = decl.span}, false
+                    }
+                }
+            }
+        }
         when CORE_COLLECTIONS {
             // The body needs concrete result lifetimes. Emit it in the
             // calling package alongside the other concrete specializations.
@@ -438,6 +457,7 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl, forwarded: []int = nil) -> (Compil
             if !origin.inherited { emit_line(e, fmt.tprintf("%s :: struct{{}}", origin.tag)) }
         }
         body := decl.proc_decl.body[:]
+        if nested_cleanup_marker(decl.proc_decl) { body = body[1:] }
         rewritten_body: [dynamic]CST_Form
         if name_in_list(
             e.repl_current_proc_names,

@@ -206,6 +206,10 @@ mapping_receiver_temporary :: proc(e: ^Emitter, form: CST_Form, index: int) -> b
     if !receiver { return false }
     result, inferred := obvious_form_type(e, form)
     if !inferred { return false }
+    // An owned outer buffer can still hold borrowed inner arrays. Require
+    // the producer's cleanup contract before releasing either level.
+    nested_source := EXPERIMENTAL_EXTENSIONS && type_text_is_dynamic_array(elem)
+    if nested_source && nested_result_cleanup(e, item) == "" { return false }
     if is_numeric_scalar_type(result) || result == "bool" { return true }
     out, is_array := dynamic_array_element_type(result)
     if !is_array || !form_is_owned_result(form, e) { return false }
@@ -213,8 +217,12 @@ mapping_receiver_temporary :: proc(e: ^Emitter, form: CST_Form, index: int) -> b
     // of its elements, e.g. strings borrowed from a temporary Data array.
     // An owned array of built-in Data carries one reference per item.
     // Its cleanup releases those references as well as the buffer.
-    return !type_text_has_managed_lifecycle(e, elem) || type_text_is_plain_value(e, out) ||
-           type_text_is_managed_value(e, out)
+    if leaf, nested := dynamic_array_element_type(out); EXPERIMENTAL_EXTENSIONS && nested {
+        return (type_text_is_plain_value(e, leaf) || type_text_is_managed_value(e, leaf)) &&
+               nested_result_cleanup(e, form) != ""
+    }
+    return (!nested_source && !type_text_has_managed_lifecycle(e, elem)) ||
+           type_text_is_plain_value(e, out) || type_text_is_managed_value(e, out)
 }
 
 Mapping_Ownership_Query :: struct {

@@ -25,6 +25,7 @@ Reduction_Source :: struct {
 Reduction_Consumer :: struct {
     kind: enum {Fold, Collect, Append},
     reducer: CST_Form,
+    failures: []^Proc_Decl,
     init, target, result_ty: string,
     output: Transform_Into_Output,
 }
@@ -62,24 +63,6 @@ emit_prepared_reduction :: proc(
     e: ^Emitter, src: Reduction_Source, transform: CST_Form, consumer: Reduction_Consumer, steps: []Transform_Step,
 ) -> (string, Compile_Error, bool) {
     sink := consumer
-    // A checked reducer supplies a separate error conversion. Ordinary
-    // reducers and collection sinks cannot silently discard stage errors.
-    failure: ^Proc_Decl
-    if EXPERIMENTAL_EXTENSIONS && sink.kind == .Fold && decl_head_name(sink.reducer) == "experimental-checked-reducer" {
-        marker := sink.reducer
-        if len(marker.items) != 3 || marker.items[2].kind != .Symbol {
-            return "", {message = "checked reducer expects a reducer and a named error handler", span = marker.span}, false
-        }
-        name := map_name(marker.items[2].text)
-        defer delete(name)
-        handler, known := find_proc_decl(e, name)
-        if !known || len(handler.params) != 1 || handler.returns.kind != .Single ||
-           handler.returns.single_ty != sink.result_ty || !type_text_is_plain_value(e, sink.result_ty) {
-            return "", {message = "error handler must accept one error and return the plain accumulator type", span = marker.items[2].span}, false
-        }
-        failure = handler
-        sink.reducer = marker.items[1]
-    }
     captures, capture_err, captured := transform_step_capture_params(e, steps[:])
     if !captured { return "", capture_err, false }
     defer delete(captures)
@@ -177,10 +160,9 @@ emit_prepared_reduction :: proc(
     }
     for &stage in stages {
         if stage.error_ty == "" { continue }
-        if failure == nil || failure.params[0].ty != stage.error_ty {
-            return "", {message = fmt.tprintf("fallible library step needs a checked transduce reducer handling %s", stage.error_ty), span = transform.span}, false
+        if issue := resolve_library_failure(&stage, sink.failures, len(stages)+1, steps[stage.position].span); issue.message != "" {
+            return "", issue, false
         }
-        stage.fail, stage.terminal = failure.name, len(stages)+1
     }
     if len(stages) > 0 {
         append(&fields, "stopped: int")

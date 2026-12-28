@@ -187,6 +187,13 @@ kvist lifetimes file.kvist
 The report marks relevant parameters as borrowed or consumed and results as
 borrowed, owned, or unknown.
 
+With `KVIST_EXPERIMENTAL_EXTENSIONS` enabled, the [owned group
+trial](../experiments/owned-groups/README.md#inspect-the-cleanup) also shows
+which procedure releases a nested result. Look for the generated symbol
+and the location of its definition. A named result such as `rows` gets its
+own line. The compiler follows forwarding functions across imports and
+reports conflicting cleanup paths when it cannot select one destructor.
+
 Add `--ownership-audit` to compilation commands to include conservative
 ownership warnings that are hidden by default:
 

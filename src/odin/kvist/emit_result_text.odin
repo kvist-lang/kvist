@@ -24,6 +24,7 @@ Result_Path_Proof :: struct {
     buffer: ^Mapcat_Buffer_Paths,
     try_storage: ^Try_Storage_Paths,
     library_finish: ^Proc_Decl,
+    nested_cleanup: ^Nested_Cleanup_Paths,
 }
 
 Result_Path_Frame :: struct {
@@ -66,7 +67,7 @@ result_path_returns :: proc(frame: Result_Path_Frame, form: CST_Form, tail: bool
     case "quote", "quasiquote", "fn":
         return !tail
     case "return":
-        if frame.proof.try_storage != nil && form.try_operand && len(form.items) == 1 {
+        if (frame.proof.try_storage != nil || frame.proof.nested_cleanup != nil) && form.try_operand && len(form.items) == 1 {
             return try_array_result_untouched(decl, slot)
         }
         if len(form.items) == count+1 {
@@ -206,6 +207,12 @@ optional_text_value :: proc(frame: Result_Path_Frame, form: CST_Form) -> bool {
 
 result_path_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, index := 0, count := 1) -> bool {
     if frame.depth > 64 { return false }
+    if frame.proof.nested_cleanup != nil {
+        // Keep visiting other returns after an unknown branch so mixed
+        // cleanup contracts are detected in either source order.
+        if !nested_cleanup_value(frame, form, ty, index, count) { frame.proof.nested_cleanup.unknown = true }
+        return true
+    }
     if frame.proof.library_finish != nil {
         return library_view_result(frame, form, ty, count)
     }

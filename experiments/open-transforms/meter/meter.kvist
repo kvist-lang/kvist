@@ -1,0 +1,28 @@
+(package meter)
+(import checked "../checked")
+
+;; The meter and decoder have independent error domains. Neither
+;; library has to know about the other's validation rules.
+(defenum Error [None Overload])
+(defn- open [maximum: int] -> int maximum)
+(defn- feed [maximum: ^int value: int] -> [item: int ready?: bool err: Error]
+  (if (> value maximum^) (return 0 false .Overload) (return value true nil)))
+(defn- finish [maximum: ^int] -> [item: int ready?: bool err: Error]
+  (return 0 false nil))
+(defn- close [maximum: ^int] (discard maximum))
+(defmacro limit [maximum]
+  `(experimental-step [open feed finish close ~maximum]))
+
+;; Keep the committed prefix for reconciliation, even on failure.
+(defstruct Receipt [accepted: int total: int input: checked.Batch-Error meter: Error])
+
+(defn- received [r: Receipt n: int] -> Receipt
+  (Receipt (+ r.accepted 1) (+ r.total n) .None .None))
+(defn- invalid [r: Receipt err: checked.Batch-Error] -> Receipt
+  (Receipt r.accepted r.total err .None))
+(defn- overloaded [r: Receipt err: Error] -> Receipt
+  (Receipt r.accepted r.total .None err))
+(def- failed (overload invalid overloaded))
+
+(defmacro read [rule xs]
+  `(transduce ~rule (experimental-checked-reducer received failed) (zero Receipt) ~xs))

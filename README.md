@@ -189,6 +189,7 @@ See the [Odin interoperability guide](docs/odin.md) and
   safely reuse the current frame.
 - [`try`](docs/language.md#propagating-failure-with-try) propagates an Odin
   error or a failed boolean status while preserving progress in named results.
+  It also accepts a [macro that reduces to a single error status](experiments/try/imports/records.kvist).
 - Explicit conditions and compiled restarts for programmatic or interactive
   recovery.
 - Parametric polymorphism, overload sets, multiple return values, pointers,
