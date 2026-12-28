@@ -28,15 +28,16 @@ Captured_Proc_Specialization :: struct {
     managed_key:           string,
     analysis_only:         bool,
     original_name:         string,
-    callback_param_index:  int,
-    capture_count:         int,
-    field_selector:        string,
-    field_callbacks:       [dynamic]Field_Proc_Specialization,
+    callbacks:             []Callback_Specialization,
 }
 
-Field_Proc_Specialization :: struct {
-    callback_param_index: int,
-    field_selector:       string,
+// Stable declaration order is part of the specialization key. Two
+// callbacks can capture different numbers and types of values. Only
+// their shapes belong here, never the caller's expressions or names.
+Callback_Specialization :: struct {
+    param_index:    int,
+    capture_count:  int,
+    field_selector: string,
 }
 
 Callback_Context :: struct {
@@ -66,6 +67,7 @@ Transform_Step_Kind :: enum {
 }
 
 Transform_Step :: struct {
+    key_ty: string, // Nonempty only for a native distinct-by map.
     kind:     Transform_Step_Kind,
     callback: CST_Form,
     state_name: string,
@@ -644,19 +646,6 @@ parallel_params_match :: proc(a, b: []Param) -> bool {
     }
     for param, idx in a {
         if param.name != b[idx].name || param.ty != b[idx].ty {
-            return false
-        }
-    }
-    return true
-}
-
-field_proc_specializations_match :: proc(a, b: []Field_Proc_Specialization) -> bool {
-    if len(a) != len(b) {
-        return false
-    }
-    for field, idx in a {
-        if field.callback_param_index != b[idx].callback_param_index ||
-           field.field_selector != b[idx].field_selector {
             return false
         }
     }

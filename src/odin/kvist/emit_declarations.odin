@@ -567,6 +567,23 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl, forwarded: []int = nil) -> (Compil
     return {}, true
 }
 
+// Keep generated type variables and physical argument names disjoint
+// from the source signature, including an explicit $C1 or c1 parameter.
+callback_capture_offset :: proc(decl: ^Proc_Decl, offset, count: int) -> int {
+    start := offset
+    for n := offset+1; n <= start+count; n += 1 {
+        ty := fmt.tprintf("C%d", n)
+        arg := fmt.tprintf("c%d:", n)
+        for p in decl.params {
+            if strings.contains(p.ty, ty) || strings.contains(p.ty, arg) || extension_type_name(p.name) == ty {
+                start = n
+                break
+            }
+        }
+    }
+    return start
+}
+
 emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Specialization) -> (Compile_Error, bool) {
     // Specializations are emitted after the last source declaration.
     // Its path cannot identify uses in an imported callback's body.
@@ -611,125 +628,90 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
     if !ok_proc {
         return Compile_Error{message = fmt.tprintf("internal error: missing proc for callback specialization %s", spec.original_name)}, false
     }
-    has_field_callbacks := len(spec.field_callbacks) > 0
-    if spec.callback_param_index < 0 || spec.callback_param_index >= len(proc_decl.params) {
-        if !has_field_callbacks {
+    // Signature and body use the same ordered slots. The environment
+    // types of static callbacks must be bound before the procedure itself.
+    generic_params: [dynamic]string
+    defer delete(generic_params)
+    reserved: [dynamic]string
+    defer delete(reserved)
+    for param in proc_decl.params { append(&reserved, extension_type_name(param.name)) }
+    for ret in proc_decl.returns.named { append(&reserved, ret.name) }
+    for slot in spec.callbacks {
+        if slot.param_index < 0 || slot.param_index >= len(proc_decl.params) {
             return Compile_Error{message = "internal error: invalid callback specialization parameter index"}, false
         }
-    }
-
-    callback_param: Param
-    callback_ty := ""
-    if !has_field_callbacks {
-        callback_param = proc_decl.params[spec.callback_param_index]
-        callback_ty = callback_param.ty
-    }
-    // Odin needs the environment types before a compile-time procedure
-    // parameter, otherwise forwarding it leaves a partially polymorphic proc.
-    captures_first := strings.has_prefix(callback_param.name, "$")
-    defer if callback_ty != callback_param.ty { delete(callback_ty) }
-    if !has_field_callbacks && spec.field_selector == "" {
-        inserted_ty, ok_callback_ty := proc_type_insert_capture_params_text(callback_param.ty, spec.capture_count, captures_first)
-        if !ok_callback_ty {
-            return Compile_Error{message = fmt.tprintf("internal error: callback parameter %s is not a proc type", callback_param.name)}, false
-        }
-        callback_ty = inserted_ty
-    }
-
-    emit_indent(e)
-    fmt.sbprintf(&e.builder, "%s :: proc(", proc_specialization_name(spec))
-    first := true
-    if has_field_callbacks {
-        generic_params: [dynamic]string
-        for field_callback in spec.field_callbacks {
-            if field_callback.callback_param_index < 0 || field_callback.callback_param_index >= len(proc_decl.params) {
-                return Compile_Error{message = "internal error: invalid field callback specialization parameter index"}, false
-            }
-            for generic_param in generic_type_params_in_text(proc_decl.params[field_callback.callback_param_index].ty) {
+        if slot.field_selector != "" {
+            for generic_param in generic_type_params_in_text(proc_decl.params[slot.param_index].ty) {
                 append_unique_string(&generic_params, generic_param)
             }
         }
-        for generic_param in generic_params {
-            if !first {
-                strings.write_string(&e.builder, ", ")
-            }
-            first = false
-            fmt.sbprintf(&e.builder, "$%s: typeid", generic_param)
-        }
-    } else if spec.field_selector != "" {
-        generic_params := generic_type_params_in_text(callback_param.ty)
-        for generic_param in generic_params {
-            if !first {
-                strings.write_string(&e.builder, ", ")
-            }
-            first = false
-            fmt.sbprintf(&e.builder, "$%s: typeid", generic_param)
-        }
     }
+    emit_indent(e)
+    fmt.sbprintf(&e.builder, "%s :: proc(", proc_specialization_name(spec))
+    origins := callback_origins(e, proc_decl^, spec.forwarded_params)
+    for origin in origins {
+        if origin.inherited { fmt.sbprintf(&e.builder, "$%s: typeid, ", origin.tag) }
+    }
+    first := true
+    for generic_param in generic_params {
+        if !first { strings.write_string(&e.builder, ", ") }
+        first = false
+        fmt.sbprintf(&e.builder, "$%s: typeid", generic_param)
+    }
+
+    push_local_type_scope(e)
+    defer pop_local_type_scope(e)
+    inserted_types: [dynamic]string
+    defer delete(inserted_types)
+    defer for ty in inserted_types { delete(ty) }
+    offset, next := 0, 0
     for param, idx in proc_decl.params {
-        if has_field_callbacks {
-            if _, ok_field := field_callback_for_param(spec.field_callbacks[:], idx); ok_field {
+        // Source signatures remain available to inference even when a
+        // selector eliminates a parameter or a capture adds hidden ones.
+        static := static_proc_param(param)
+        name := extension_type_name(param.name) if static else param.name
+        bind_local_type(e, name, param.ty, static_callback = static)
+        slot: Callback_Specialization
+        if next < len(spec.callbacks) && spec.callbacks[next].param_index == idx {
+            slot = spec.callbacks[next]
+            next += 1
+            if slot.field_selector != "" {
+                bind_field_callback_context(e, name, slot.field_selector)
                 continue
             }
-        } else if spec.field_selector != "" && idx == spec.callback_param_index {
+        }
+        if !first { strings.write_string(&e.builder, ", ") }
+        first = false
+        if slot.capture_count == 0 {
+            fmt.sbprintf(&e.builder, "%s: %s", param.name, param.ty)
             continue
         }
-        if !first {
-            strings.write_string(&e.builder, ", ")
-        }
-        first = false
-        if idx == spec.callback_param_index && captures_first {
-            for capture_idx in 0..<spec.capture_count {
-                fmt.sbprintf(&e.builder, "kvist_capture_%d: $C%d, ", capture_idx+1, capture_idx+1)
+        offset = callback_capture_offset(proc_decl, offset, slot.capture_count)
+        ty, valid := proc_type_insert_capture_params_text(param.ty, slot.capture_count, static, offset)
+        if !valid { return {message = fmt.tprintf("internal error: callback parameter %s is not a proc type", param.name)}, false }
+        append(&inserted_types, ty)
+        if !static { fmt.sbprintf(&e.builder, "%s: %s", param.name, ty) }
+        capture_names: [dynamic]string
+        defer delete(capture_names)
+        for _ in 0..<slot.capture_count {
+            offset += 1
+            capture := transform_item_name(e, reserved[:], proc_decl.body[:], fmt.tprintf("capture_%d", offset))
+            append(&capture_names, capture)
+            bind_local_type(e, capture, fmt.tprintf("C%d", offset))
+            if static {
+                fmt.sbprintf(&e.builder, "%s: $C%d, ", capture, offset)
+            } else {
+                fmt.sbprintf(&e.builder, ", %s: C%d", capture, offset)
             }
-            fmt.sbprintf(&e.builder, "%s: %s", param.name, callback_ty)
-        } else if idx == spec.callback_param_index {
-            fmt.sbprintf(&e.builder, "%s: %s", param.name, callback_ty)
-            for capture_idx in 0..<spec.capture_count {
-                fmt.sbprintf(&e.builder, ", kvist_capture_%d: C%d", capture_idx+1, capture_idx+1)
-            }
-        } else {
-            fmt.sbprintf(&e.builder, "%s: %s", param.name, param.ty)
         }
+        if static { fmt.sbprintf(&e.builder, "%s: %s", param.name, ty) }
+        bind_callback_context(e, name, ty, capture_names[:])
     }
     strings.write_byte(&e.builder, ')')
     emit_return_spec(e, proc_decl.returns)
     strings.write_string(&e.builder, " {")
     emit_raw_newline(e)
-
     e.indent += 1
-    push_local_type_scope(e)
-    for param, idx in proc_decl.params {
-        if has_field_callbacks {
-            if _, ok_field := field_callback_for_param(spec.field_callbacks[:], idx); ok_field { continue }
-        } else if param.name == callback_param.name && spec.field_selector != "" {
-            continue
-        }
-        // Inference sees the source signature. Hidden parameters only
-        // belong to the generated procedure and its nested captures.
-        name := extension_type_name(param.name) if static_proc_param(param) else param.name
-        bind_local_type(e, name, param.ty, static_callback = static_proc_param(param))
-    }
-    if has_field_callbacks {
-        for field_callback in spec.field_callbacks {
-            param := proc_decl.params[field_callback.callback_param_index]
-            // A second generic function can forward this selector.
-            // Keep its concrete callback signature available for inference.
-            name := extension_type_name(param.name)
-            bind_local_type(e, name, param.ty, static_callback = static_proc_param(param))
-            bind_field_callback_context(e, name, field_callback.field_selector)
-        }
-    } else if spec.field_selector != "" {
-        bind_field_callback_context(e, callback_param.name, spec.field_selector)
-    } else {
-        capture_names: [dynamic]string
-        for capture_idx in 0..<spec.capture_count {
-            capture_name := fmt.tprintf("kvist_capture_%d", capture_idx+1)
-            append(&capture_names, capture_name)
-            bind_local_type(e, capture_name, fmt.tprintf("C%d", capture_idx+1))
-        }
-        bind_callback_context(e, strings.trim_prefix(callback_param.name, "$"), callback_ty, capture_names[:])
-    }
     // A captured specialization has its own return type. REPL abort
     // paths must return a zero of that type at every safe point.
     previous_returns := e.current_proc_returns
@@ -739,8 +721,13 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
     e.current_proc_returns = proc_decl.returns
     e.current_proc_zero_value = ""
     debug_emit_proc_frame_scope(e)
+    previous_origins := e.callback_origins
+    defer e.callback_origins = previous_origins
+    e.callback_origins = origins
+    for origin in origins {
+        if !origin.inherited { emit_line(e, fmt.tprintf("%s :: struct{{}}", origin.tag)) }
+    }
     err_body, ok_body := emit_body_forms(e, proc_decl.body[:], proc_decl.returns)
-    pop_local_type_scope(e)
     if !ok_body {
         return err_body, false
     }

@@ -1,0 +1,12 @@
+(package version)
+(import io "core:io")
+(import "kvist:protocols" :refer [extend-type])
+(import model "../../model")
+(import printer "../../printing/version")
+(import pair "../pair")
+
+(defn print-version [v: model.Version dst: io.Writer] -> [n: int failure: io.Error]
+  (printer.write-version v dst))
+
+(extend-type model.Version
+  pair.Printable (print-to print-version))

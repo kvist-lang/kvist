@@ -1232,7 +1232,25 @@ compile_eval_path_with_map :: proc(
             append(&macros, macro_decl)
         }
     }
-    eval_form_rewritten, err_rewrite_eval, ok_rewrite_eval := rewrite_form_symbols(eval_form, nil, aliases, "")
+    // Session declarations can shadow an explicitly referred macro. Derive
+    // the index anew after every edit, including failed redefinitions.
+    session_locals, prior_locals: Rewrite_Locals
+    when EXPERIMENTAL_EXTENSIONS {
+        names := collect_local_decl_names(expanded_forms[:])
+        defer delete(names)
+        prior_locals = index_rewrite_locals(names[:])
+        if prior_locals.declarations == nil { prior_locals.declarations = make(map[string]bool) }
+        for top in repl_retained_forms {
+            if name, known := decl_symbol_name(top.form); known { append(&names, name) }
+        }
+        for definition in repl_batch.definitions {
+            if name, known := decl_symbol_name(definition); known { append(&names, name) }
+        }
+        session_locals = index_rewrite_locals(names[:])
+    }
+    defer delete(session_locals.declarations)
+    defer delete(prior_locals.declarations)
+    eval_form_rewritten, err_rewrite_eval, ok_rewrite_eval := rewrite_form_symbols(eval_form, &session_locals, aliases, "")
     if !ok_rewrite_eval {
         context.allocator = old_allocator
         return result, clone_compile_error(err_rewrite_eval, result_allocator), false
@@ -1250,7 +1268,7 @@ compile_eval_path_with_map :: proc(
             form := repl_retained_forms[i].form if retained else repl_batch.definitions[i-len(repl_retained_forms)]
             switch decl_head_name(form) {
             case "defn", "defn-", "defstruct", "defstruct-", "defenum", "defenum-":
-                rewritten, issue, valid := rewrite_form_symbols(form, nil, aliases, "")
+                rewritten, issue, valid := rewrite_form_symbols(form, &session_locals, aliases, "")
                 if !valid {
                     context.allocator = old_allocator
                     return result, clone_compile_error(issue, result_allocator), false
@@ -1325,7 +1343,12 @@ compile_eval_path_with_map :: proc(
             if is_defmacro_form(top.form) || head == "import" {
                 continue
             }
-            rewritten, err_rewritten, ok_rewritten := rewrite_form_symbols(top.form, nil, aliases, "")
+            // Replaying an older definition must not retroactively capture
+            // a helper declared later under the name of a referred macro.
+            when EXPERIMENTAL_EXTENSIONS {
+                if declared, known := decl_symbol_name(top.form); known { prior_locals.declarations[declared] = false }
+            }
+            rewritten, err_rewritten, ok_rewritten := rewrite_form_symbols(top.form, &prior_locals, aliases, "")
             if !ok_rewritten {
                 context.allocator = old_allocator
                 return result, clone_compile_error(err_rewritten, result_allocator), false
@@ -1381,7 +1404,7 @@ compile_eval_path_with_map :: proc(
                 }
             }
             rewritten_definition, err_definition, ok_definition :=
-                rewrite_form_symbols(definition, nil, aliases, "")
+                rewrite_form_symbols(definition, &session_locals, aliases, "")
             if !ok_definition {
                 context.allocator = old_allocator
                 return result, clone_compile_error(err_definition, result_allocator), false

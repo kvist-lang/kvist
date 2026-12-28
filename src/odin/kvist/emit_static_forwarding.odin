@@ -58,16 +58,20 @@ callback_origins :: proc(e: ^Emitter, decl: Proc_Decl, forwarded: []int) -> []Ca
     return origins[:]
 }
 
-static_callback_forward :: proc(
-    e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, emitted: []string, emitted_name: ^string,
-) -> (string, bool) {
-    if len(e.callback_origins) == 0 || e.captured_proc_specializations == nil { return "", false }
-    tags := make([dynamic]string, context.temp_allocator)
-    slots := make([dynamic]int, context.temp_allocator)
+// Captured and plain calls must agree on parameter identity. Each
+// specialization forwards its inherited tags before its runtime values.
+static_callback_arguments :: proc(
+    e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form,
+) -> (tags: [dynamic]string, slots: [dynamic]int) {
+    if len(e.callback_origins) == 0 || e.captured_proc_specializations == nil { return }
+    tags = make([dynamic]string, context.temp_allocator)
+    slots = make([dynamic]int, context.temp_allocator)
     for param, i in callee.params {
         if !static_proc_param(param) || i >= len(args) || args[i].kind != .Symbol { continue }
         name := map_name(args[i].text)
         defer delete(name)
+        local := lookup_local_binding(e, name)
+        if local == nil || !local.static_callback { continue }
         for origin in e.callback_origins {
             if origin.name == name {
                 append(&tags, origin.tag)
@@ -76,12 +80,19 @@ static_callback_forward :: proc(
             }
         }
     }
+    return
+}
+
+static_callback_forward :: proc(
+    e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, emitted: []string, emitted_name: ^string,
+) -> (string, bool) {
+    tags, slots := static_callback_arguments(e, callee, args)
     if len(slots) == 0 { return "", false }
     // A call forwarding only the first procedure needs a different
     // signature from one forwarding both. Slot order is declaration order.
     spec := Captured_Proc_Specialization{
         original_name = callee.name, forwarded_decl = callee,
-        forwarded_params = slots[:], callback_param_index = -1,
+        forwarded_params = slots[:],
     }
     name := proc_specialization_name(spec)
     found := false

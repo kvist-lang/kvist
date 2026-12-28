@@ -27,6 +27,26 @@ unary_function_declaration :: proc(index: ^Macro_Lookup_Index, name: string) -> 
     return {}, false
 }
 
+// An optional query lets a library defer to the existing transform
+// grammar. A declaration alone never authorizes a local signature lookup.
+macro_declared_proc :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (Macro_Value, Compile_Error, bool) {
+    if len(form.items) != 2 {
+        return {}, {message = "expected one function name", span = form.span}, false
+    }
+    arg, failure, ok := macro_eval_expr(form.items[1], macros, bindings)
+    if !ok { return {}, failure, false }
+    defer macro_value_delete_backing(&arg)
+    if active_macro_lookup_index == nil || arg.kind != .Form || arg.form.kind != .Symbol || arg.form.local_call {
+        return macro_bool_value(false), {}, true
+    }
+    top, known := unary_function_declaration(active_macro_lookup_index, arg.form.text)
+    if !known { return macro_bool_value(false), {}, true }
+    head := decl_head_name(top.form)
+    items := top.form.items[:]
+    literal := function_initializer_span(top.form) != {} && decl_head_name(items[len(items)-1]) == "fn"
+    return macro_bool_value(head == "defn" || head == "defn-" || literal), {}, true
+}
+
 macro_unary_signature :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (Macro_Value, Compile_Error, bool) {
     err := Compile_Error{message = "expected a named unary function with an explicit concrete result", span = form.span}
     if len(form.items) != 2 || active_macro_lookup_index == nil { return {}, err, false }
@@ -57,4 +77,16 @@ macro_unary_signature :: proc(form: CST_Form, macros: []User_Macro, bindings: []
         append(&result.items, CST_Form{kind = .Symbol, text = strings.clone(ty), span = arg.form.span})
     }
     return macro_owned_form_value(result), {}, true
+}
+
+// Resolve only the head. Operands are still expanded, bound and type
+// checked where the library macro was called.
+macro_transform_head :: proc(form: CST_Form) -> (Macro_Value, Compile_Error, bool) {
+    issue := Compile_Error{message = "expected a built-in transform name", span = macro_generated_span(form.span)}
+    if len(form.items) != 2 || form.items[1].kind != .String { return {}, issue, false }
+    name := unquote_string(form.items[1].text)
+    if kind, step := transform_step_kind(name); name != "comp" && (!step || kind == .Library) {
+        return {}, issue, false
+    }
+    return macro_owned_form_value({kind = .Symbol, text = strings.clone(name), span = issue.span, resolved_transform_head = true}), {}, true
 }

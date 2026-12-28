@@ -2,6 +2,7 @@ package kvist
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:time"
 
@@ -453,7 +454,7 @@ emit_transform_for_collection_loop_body :: proc(e: ^Emitter, coll_form: CST_Form
     if !ok_steps {
         return err_steps, false
     }
-    err_prelude, ok_prelude := emit_transform_state_prelude(e, &e.builder, steps[:], e.indent)
+    err_prelude, ok_prelude := emit_transform_state_prelude(e, &e.builder, steps[:], e.indent, source_elem_ty)
     if !ok_prelude {
         return err_prelude, false
     }
@@ -486,7 +487,7 @@ emit_transform_for_collection_loop :: proc(e: ^Emitter, coll_form: CST_Form, ind
         if !ok_steps {
             return err_steps, false
         }
-        err_prelude, ok_prelude := emit_transform_state_prelude(e, &e.builder, steps[:], e.indent)
+        err_prelude, ok_prelude := emit_transform_state_prelude(e, &e.builder, steps[:], e.indent, spec.item_ty)
         if !ok_prelude {
             return err_prelude, false
         }
@@ -576,7 +577,7 @@ emit_transform_for_source_loop :: proc(e: ^Emitter, source_form: CST_Form, sourc
     if source.has_dispose {
         emit_line(e, fmt.tprintf("defer %s(&%s)", source.dispose_name, temp))
     }
-    err_prelude, ok_prelude := emit_transform_state_prelude(e, &e.builder, steps[:], e.indent)
+    err_prelude, ok_prelude := emit_transform_state_prelude(e, &e.builder, steps[:], e.indent, item_ty)
     if !ok_prelude {
         return err_prelude, false
     }
@@ -1203,7 +1204,7 @@ proc_type_with_capture_params_text :: proc(capture_count: int, params: []Param, 
     return strings.clone(strings.to_string(builder))
 }
 
-proc_type_insert_capture_params_text :: proc(proc_ty: string, capture_count: int, already_bound := false) -> (string, bool) {
+proc_type_insert_capture_params_text :: proc(proc_ty: string, capture_count: int, already_bound := false, offset := 0) -> (string, bool) {
     if !strings.has_prefix(proc_ty, "proc(") {
         return "", false
     }
@@ -1214,7 +1215,7 @@ proc_type_insert_capture_params_text :: proc(proc_ty: string, capture_count: int
         if idx > 0 {
             strings.write_string(&builder, ", ")
         }
-        fmt.sbprintf(&builder, "c%d: %sC%d", idx+1, "" if already_bound else "$", idx+1)
+        fmt.sbprintf(&builder, "c%d: %sC%d", offset+idx+1, "" if already_bound else "$", offset+idx+1)
     }
     rest := proc_ty[len("proc("):]
     if capture_count > 0 && len(rest) > 0 && rest[0] != ')' {
@@ -1444,88 +1445,36 @@ field_specialization_name :: proc(proc_name: string, callback_param_index: int, 
 }
 
 proc_specialization_name :: proc(spec: Captured_Proc_Specialization) -> string {
-    if spec.forwarded_decl != nil {
-        name := fmt.tprintf("%s__kvist_forward", spec.original_name)
+    name := spec.original_name
+    for slot in spec.callbacks {
+        if slot.field_selector != "" {
+            name = field_specialization_name(name, slot.param_index, slot.field_selector)
+        } else {
+            name = captured_specialization_name(name, slot.param_index, slot.capture_count)
+        }
+    }
+    if len(spec.forwarded_params) > 0 {
+        name = fmt.tprintf("%s__kvist_forward", name)
         for slot in spec.forwarded_params { name = fmt.tprintf("%s_%d", name, slot) }
-        return name
     }
-    if len(spec.field_callbacks) == 1 {
-        field := spec.field_callbacks[0]
-        return field_specialization_name(spec.original_name, field.callback_param_index, field.field_selector)
-    }
-    if len(spec.field_callbacks) > 1 {
-        builder := strings.builder_make()
-        defer strings.builder_destroy(&builder)
-        strings.write_string(&builder, spec.original_name)
-        for field in spec.field_callbacks {
-            fmt.sbprintf(&builder, "__kvist_field_%d_%s", field.callback_param_index, field.field_selector)
-        }
-        return strings.clone(strings.to_string(builder))
-    }
-    if spec.field_selector != "" {
-        return field_specialization_name(spec.original_name, spec.callback_param_index, spec.field_selector)
-    }
-    return captured_specialization_name(spec.original_name, spec.callback_param_index, spec.capture_count)
+    return name
 }
 
-mark_proc_specialization :: proc(e: ^Emitter, proc_name: string, callback_param_index, capture_count: int, field_selector: string) {
-    if e.captured_proc_specializations == nil {
-        return
-    }
+mark_callback_specialization :: proc(e: ^Emitter, proc_name: string, slots: []Callback_Specialization, forwarded: []int = nil) {
+    if e.captured_proc_specializations == nil { return }
     for spec in e.captured_proc_specializations^ {
-        if spec.original_name == proc_name &&
-           spec.callback_param_index == callback_param_index &&
-           spec.capture_count == capture_count &&
-           spec.field_selector == field_selector {
-            return
-        }
+        if spec.original_name == proc_name && slice.equal(spec.callbacks, slots) &&
+           slice.equal(spec.forwarded_params, forwarded) { return }
     }
+    owned := make([]Callback_Specialization, len(slots))
+    copy(owned, slots)
     append(e.captured_proc_specializations, Captured_Proc_Specialization{
-        original_name = proc_name,
-        callback_param_index = callback_param_index,
-        capture_count = capture_count,
-        field_selector = field_selector,
-    })
-}
-
-mark_field_proc_specializations :: proc(e: ^Emitter, proc_name: string, fields: []Field_Proc_Specialization) {
-    if e.captured_proc_specializations == nil {
-        return
-    }
-    for spec in e.captured_proc_specializations^ {
-        if spec.original_name == proc_name &&
-           spec.capture_count == 0 &&
-           spec.field_selector == "" &&
-           field_proc_specializations_match(spec.field_callbacks[:], fields) {
-            return
-        }
-    }
-
-    copied: [dynamic]Field_Proc_Specialization
-    for field in fields {
-        append(&copied, field)
-    }
-    append(e.captured_proc_specializations, Captured_Proc_Specialization{
-        original_name = proc_name,
-        field_callbacks = copied,
+        original_name = proc_name, callbacks = owned, forwarded_params = forwarded,
     })
 }
 
 mark_captured_proc_specialization :: proc(e: ^Emitter, proc_name: string, callback_param_index, capture_count: int) {
-    mark_proc_specialization(e, proc_name, callback_param_index, capture_count, "")
-}
-
-mark_field_proc_specialization :: proc(e: ^Emitter, proc_name: string, callback_param_index: int, field: string) {
-    mark_proc_specialization(e, proc_name, callback_param_index, 0, field)
-}
-
-field_callback_for_param :: proc(fields: []Field_Proc_Specialization, param_index: int) -> (Field_Proc_Specialization, bool) {
-    for field in fields {
-        if field.callback_param_index == param_index {
-            return field, true
-        }
-    }
-    return {}, false
+    mark_callback_specialization(e, proc_name, []Callback_Specialization{{callback_param_index, capture_count, ""}})
 }
 
 emit_odin_operator_arg_texts :: proc(e: ^Emitter, form: CST_Form, start: int) -> (arg_texts: [dynamic]string, err: Compile_Error, ok: bool) {
@@ -2317,97 +2266,59 @@ append_unique_typeid_binding :: proc(bindings: ^[dynamic]Param, binding: Param) 
 }
 
 emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, proc_decl: ^Proc_Decl, args: []CST_Form, span: Span, collection_call: bool, emitted_name: ^string) -> (text: string, handled: bool, err: Compile_Error, ok: bool) {
-    specialized_index := -1
-    proc_text := ""
-    capture_names: [dynamic]string
-    field_selector := ""
-    field_callbacks: [dynamic]Field_Proc_Specialization
-
+    slots: [dynamic]Callback_Specialization
+    Callback_Value :: struct { expression: string, captures: [dynamic]string }
+    values: [dynamic]Callback_Value
+    defer delete(slots)
+    defer delete(values)
+    defer for value in values { delete(value.captures) }
     for arg, idx in args {
-        if idx >= len(proc_decl.params) || !type_text_is_proc(proc_decl.params[idx].ty) {
-            continue
-        }
-        candidate_proc_text, candidate_capture_names, candidate_field, specialized, err_candidate, ok_candidate := captured_callback_arg_context(e, arg)
-        if !ok_candidate {
-            return "", true, err_candidate, false
-        }
-        if !specialized {
-            continue
-        }
-        if specialized_index >= 0 {
-            if field_selector == "" || candidate_field == "" {
-                return "", true, Compile_Error{message = "callback specialization currently supports one captured callback argument per call", span = arg.span}, false
-            }
-        }
-        if candidate_field != "" {
-            append(&field_callbacks, Field_Proc_Specialization{callback_param_index = idx, field_selector = candidate_field})
-        }
-        specialized_index = idx
-        proc_text = candidate_proc_text
-        capture_names = candidate_capture_names
-        field_selector = candidate_field
+        if idx >= len(proc_decl.params) || !type_text_is_proc(proc_decl.params[idx].ty) { continue }
+        expression, captures, field, specialized, issue, valid := captured_callback_arg_context(e, arg)
+        if !valid { return "", true, issue, false }
+        if !specialized { continue }
+        append(&slots, Callback_Specialization{idx, len(captures), field})
+        append(&values, Callback_Value{expression, captures})
     }
-
-    if specialized_index < 0 {
-        return "", false, Compile_Error{}, true
-    }
-
+    if len(slots) == 0 { return "", false, {}, true }
     if len(args) != len(proc_decl.params) {
         return "", true, Compile_Error{message = "callback specialization currently requires explicit positional arguments", span = span}, false
     }
-    if len(field_callbacks) > 0 {
-        for field_callback in field_callbacks {
-            if !proc_callback_param_non_escaping(e, proc_decl, field_callback.callback_param_index) {
-                return "", true, Compile_Error{message = fmt.tprintf("field-selector callback cannot be passed to %s because callback parameter %s may escape", call_name, proc_decl.params[field_callback.callback_param_index].name), span = args[field_callback.callback_param_index].span}, false
-            }
+    typeids: [dynamic]Param
+    defer delete(typeids)
+    for slot in slots {
+        i := slot.param_index
+        if !proc_callback_param_non_escaping(e, proc_decl, i) {
+            kind := "field-selector" if slot.field_selector != "" else "captured"
+            return "", true, {message = fmt.tprintf("%s callback cannot be passed to %s because callback parameter %s may escape", kind, call_name, proc_decl.params[i].name), span = args[i].span}, false
         }
-    } else if !proc_callback_param_non_escaping(e, proc_decl, specialized_index) {
-        return "", true, Compile_Error{message = fmt.tprintf("captured callback cannot be passed to %s because callback parameter %s may escape", call_name, proc_decl.params[specialized_index].name), span = args[specialized_index].span}, false
+        if slot.field_selector != "" {
+            bindings, issue, valid := field_selector_typeid_bindings(e, proc_decl, args, i, slot.field_selector)
+            defer delete(bindings)
+            if !valid { return "", true, issue, false }
+            for binding in bindings { append_unique_typeid_binding(&typeids, binding) }
+        }
     }
-
-    specialized_name := ""
-    if len(field_callbacks) > 0 {
-        mark_field_proc_specializations(e, proc_decl.name, field_callbacks[:])
-        specialized_name = proc_specialization_name(Captured_Proc_Specialization{original_name = proc_decl.name, field_callbacks = field_callbacks})
-    } else {
-        mark_captured_proc_specialization(e, proc_decl.name, specialized_index, len(capture_names))
-        specialized_name = captured_specialization_name(proc_decl.name, specialized_index, len(capture_names))
-    }
-
+    tags, forwarded := static_callback_arguments(e, proc_decl, args)
+    mark_callback_specialization(e, proc_decl.name, slots[:], forwarded[:])
+    specialized_name := proc_specialization_name({
+        original_name = proc_decl.name, callbacks = slots[:], forwarded_params = forwarded[:],
+    })
     arg_texts: [dynamic]string
     defer delete(arg_texts)
-    if len(field_callbacks) > 0 {
-        typeid_bindings: [dynamic]Param
-        for field_callback in field_callbacks {
-            bindings, err_typeid, ok_typeid := field_selector_typeid_bindings(e, proc_decl, args, field_callback.callback_param_index, field_callback.field_selector)
-            if !ok_typeid {
-                return "", true, err_typeid, false
-            }
-            for binding in bindings {
-                append_unique_typeid_binding(&typeid_bindings, binding)
-            }
-        }
-        for binding in typeid_bindings {
-            append(&arg_texts, binding.ty)
-        }
-    }
+    append(&arg_texts, ..tags[:])
+    for binding in typeids { append(&arg_texts, binding.ty) }
+    next := 0
     for arg, idx in args {
-        if len(field_callbacks) > 0 {
-            skip_field_callback := false
-            for field_callback in field_callbacks {
-                if idx == field_callback.callback_param_index {
-                    skip_field_callback = true
-                    break
-                }
-            }
-            if skip_field_callback {
-                continue
-            }
-        } else if idx == specialized_index {
-            captures_first := strings.has_prefix(proc_decl.params[idx].name, "$")
-            if !captures_first { append(&arg_texts, proc_text) }
-            append(&arg_texts, ..capture_names[:])
-            if captures_first { append(&arg_texts, proc_text) }
+        if next < len(slots) && slots[next].param_index == idx {
+            value := values[next]
+            slot := slots[next]
+            next += 1
+            if slot.field_selector != "" { continue }
+            captures_first := static_proc_param(proc_decl.params[idx])
+            if !captures_first { append(&arg_texts, value.expression) }
+            append(&arg_texts, ..value.captures[:])
+            if captures_first { append(&arg_texts, value.expression) }
             continue
         }
         arg_text, err_arg, ok_arg := emit_expr(e, arg)

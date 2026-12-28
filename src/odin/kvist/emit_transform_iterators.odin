@@ -125,7 +125,7 @@ emit_direct_iterator_transform :: proc(
     emit_reduction_iterator_open(&b, iterator.source, name, open_call)
     if sink.kind == .Fold { fmt.sbprintf(&b, "    %s := %s\n", out, init) }
     if sink.kind == .Collect { fmt.sbprintf(&b, "    %s := make(%s)\n", out, sink.output.output_ty) }
-    if err, ok := emit_transform_state_prelude(e, &b, steps, 1); !ok { return "", err, false }
+    if err, ok := emit_transform_state_prelude(e, &b, steps, 1, item_ty); !ok { return "", err, false }
     item := transform_item_name(e, nil, body)
     ok := transform_item_name(e, nil, body, "source_ok")
     emit_iterator_pull_loop(&b, iterator.source, name, item, ok, transform_pull_guard(steps))

@@ -144,7 +144,7 @@ write_macro_expanded_output :: proc(builder: ^strings.Builder, output: string) {
 }
 
 find_call_macro :: proc(macros: []User_Macro, head: CST_Form) -> (User_Macro, bool) {
-    if head.local_call { return {}, false }
+    if head.local_call || head.resolved_transform_head { return {}, false }
     return find_user_macro(macros, head.text)
 }
 

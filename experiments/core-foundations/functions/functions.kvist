@@ -19,10 +19,16 @@
   (let [param (symbol (str (name x) ":"))]
     `(fn [~param ~input] -> ~output ~body)))
 
+(defmacro- procedure? [f]
+  (and (symbol? f) (kvist-intrinsic-declared-proc? f)))
+
 (defmacro comp [f & fs]
-  (let [x (gensym "arg")
-        expr (compose (list f fs) x)]
-    (unary x (first expr) (nth expr 1) (nth expr 2))))
+  (let [parts (list f fs)]
+    (if (some? procedure? parts)
+      (let [x (gensym "arg")
+            expr (compose parts x)]
+        (unary x (first expr) (nth expr 1) (nth expr 2)))
+      (list (kvist-intrinsic-transform-head "comp") f fs))))
 
 (defmacro- combine [op input ps x]
   (let [p (first ps)
@@ -45,3 +51,5 @@
 (defmacro every-pred [p & ps] (predicate 'and (list p ps)))
 (defmacro some-fn [p & ps] (predicate 'or (list p ps)))
 (defmacro complement [p] (predicate 'not (list p)))
+
+(defn identity [value: $T] -> T value)

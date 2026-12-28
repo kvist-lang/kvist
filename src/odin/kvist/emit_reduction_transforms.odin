@@ -34,7 +34,9 @@ Reduction_Consumer :: struct {
 // distinct's deferred cleanup must see the final array after any growth.
 reduction_state_type :: proc(e: ^Emitter, step: Transform_Step) -> string {
     #partial switch step.kind {
-    case .Distinct, .Distinct_By: return "[dynamic]Data"
+    case .Distinct, .Distinct_By:
+        if step.key_ty != "" { return native_distinct_map_type(step.key_ty) }
+        return "[dynamic]Data"
     case .Drop_While: return "bool"
     case .Take_Nth: return "[2]int"
     case .Take, .Drop:
@@ -125,7 +127,7 @@ emit_prepared_reduction :: proc(
     if source := src.iterator.source; source != nil {
         emit_reduction_iterator_open(&b, source, source_name, open_call)
     }
-    if err, ready := emit_transform_state_prelude(e, &b, steps[:], 1); !ready { return "", err, false }
+    if err, ready := emit_transform_state_prelude(e, &b, steps[:], 1, src.item); !ready { return "", err, false }
     if sink.kind == .Fold {
         fmt.sbprintf(&b, "    %s := %s\n", out, init_name)
     } else if sink.kind == .Collect {

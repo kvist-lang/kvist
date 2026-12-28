@@ -51,7 +51,10 @@
     (t.is (= (selected-sum positive? (fn [x: int] -> int (+ x bias)) xs) 36))
     (let [rule (comp (filter (fn [x: int] -> bool (> x threshold)))
                      (map (fn [x: int] -> int (+ x bias))))]
-      (t.is (= (transduce rule + 0 xs) 25)))))
+      (t.is (= (transduce rule + 0 xs) 25))
+      (t.is (= (selected-sum (fn [x: int] -> bool (> x threshold))
+                             (fn [x: int] -> int (+ x bias)) xs)
+               (transduce rule + 0 xs))))))
 
 (defn- fresh [n: int] -> []int
   (let [items (make []int n)]
@@ -61,3 +64,48 @@
 (t.deftest direct-expansion-owns-the-fresh-slice
   (let [xs ([]int [2 3 4])]
     (t.is (= (transduce (comp (mapcat fresh) (take 3)) + 0 xs) 7))))
+
+(defn- selected-via [$p: (fn [x: int] -> bool) $f: (fn [x: int] -> int) xs: []int] -> int
+  (selected-sum p f xs))
+
+(t.deftest distinct-and-shared-environments
+  (let [xs ([]int [0 1 2 3])
+        threshold 1
+        scale 3
+        weights ([]int [2 3 5 7])
+        labels '[:a :b]]
+    (t.is (= (selected-via (fn [x: int] -> bool (> x threshold))
+                           (fn [x: int] -> int (+ x threshold)) xs) 7))
+    (t.is (= (selected-via (fn [x: int] -> bool (< x scale))
+                           (fn [x: int] -> int (* x scale)) xs) 9))
+    (t.is (= (selected-via (fn [x: int] -> bool (> x threshold))
+                           (fn [x: int] -> int (* scale weights[x])) xs) 36))
+    (t.is (= (selected-via (fn [x: int] -> bool (>= x (data.count labels)))
+                           (fn [x: int] -> int (+ weights[x] (data.count labels))) xs) 16))
+    (t.is (data.equal? labels '[:a :b]))))
+
+(defn- apply-both [f: (fn [x: int] -> int) x: int g: (fn [x: int] -> int)] -> int
+  (let [kvist-capture-1 10]
+    (+ (g (f x)) kvist-capture-1)))
+
+(t.deftest positional-callbacks-and-shadowing
+  (let [offset 3 factor 5]
+    (t.is (= (apply-both (fn [x: int] -> int (+ x offset)) 2
+                         (fn [x: int] -> int (* factor x))) 35))))
+
+(defstruct Entry [enabled: bool value: int])
+(defn- total [$keep?: (fn [e: Entry] -> bool) $value: (fn [e: Entry] -> int) xs: []Entry] -> int
+  (transduce (comp (filter keep?) (map value)) + 0 xs))
+
+(t.deftest selectors-and-captures
+  (let [entries ([]Entry [(Entry true 1) (Entry false 4)]) limit 5 bias 3]
+    (t.is (= (total .enabled (fn [e: Entry] -> int (+ e.value bias)) entries) 4))
+    (t.is (= (total (fn [e: Entry] -> bool (< e.value limit)) .value entries) 5))))
+
+(defn- chained [$f: (fn [c1: $C1] -> C1) $g: (fn [n: C1] -> C1) n: C1] -> C1
+  (g (f n)))
+
+(t.deftest source-type-parameter-preserved
+  (let [offset 3 factor 5]
+    (t.is (= (chained (fn [x: int] -> int (+ x offset))
+                      (fn [x: int] -> int (* x factor)) 2) 25))))

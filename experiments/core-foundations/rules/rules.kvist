@@ -1,0 +1,19 @@
+(package rules)
+(import "../functions" :refer [comp every-pred])
+(import "../sequences" :refer [mapcat])
+
+(defstruct Batch [items: []int])
+(defn items [xs: Batch] -> []int xs.items)
+(defn add [x: int] -> int (+ x 1))
+(defn twice [x: int] -> int (* x 2))
+(defn positive? [x: int] -> bool (> x 0))
+(defn small? [x: int] -> bool (< x 5))
+
+(def score (comp twice add))
+(def acceptable? (every-pred positive? small?))
+(def flat (mapcat items))
+(def scored (comp (filter acceptable?) (map score)))
+(def process (comp flat scored))
+
+(defn total [batches: []Batch] -> int
+  (transduce process + 0 batches))

@@ -12,6 +12,7 @@ Operation_Contract :: struct {
     receiver_index: int,
     inputs: []string,
     output, result: string,
+    named_results: []Named_Return,
     associated, with_output: bool,
     members: [dynamic]Operation_Member,
     protocols: [dynamic]^Protocol_Contract,
@@ -80,6 +81,12 @@ parse_operation_contract :: proc(name, source_name: string, form: CST_Form) -> (
     contract := new(Operation_Contract)
     contract^ = {syntax = form, source_name = extension_display_name(source_name), params = params[:], receiver_index = n-1, inputs = inputs[:], output = output}
     ret := items[3]
+    if vector_is_named_returns(ret) {
+        return {}, Compile_Error{
+            message = fmt.tprintf("%s is a callback operation and requires one result. Only value operations accept named results", contract.source_name),
+            span = ret.span,
+        }, false
+    }
     if decl_head_name(ret) == "result" {
         contract.associated = true
         contract.with_output = strings.has_prefix(output, "$")
@@ -100,7 +107,20 @@ parse_operation_contract :: proc(name, source_name: string, form: CST_Form) -> (
 // them or fix them to concrete types. Repeated uses must agree.
 operation_member_error :: proc(e: ^Emitter, contract: ^Operation_Contract, impl: ^Proc_Decl, member: ^Operation_Member) -> string {
     n := len(contract.params)
-    if len(impl.params) != n || impl.returns.kind != .Single { return "expected matching arity and a single result" }
+    if len(contract.named_results) > 0 {
+        if len(impl.params) != n { return "expected matching arity" }
+        if impl.returns.kind != .Named || len(impl.returns.named) != len(contract.named_results) {
+            return fmt.tprintf("operation must return %d named values", len(contract.named_results))
+        }
+        for field, i in contract.named_results {
+            if !callback_type_texts_equivalent(e, field.ty, impl.returns.named[i].ty) {
+                return fmt.tprintf("result %d (%s) must be %s, got %s", i+1, field.name,
+                                   extension_display_name(field.ty), extension_display_name(impl.returns.named[i].ty))
+            }
+        }
+    } else if len(impl.params) != n || impl.returns.kind != .Single {
+        return "expected matching arity and a single result"
+    }
     for p in impl.params { if p.has_default { return "expected fixed arity" } }
     if len(contract.inputs) == 0 { return value_member_error(e, contract, impl, member) }
     inputs, parsed := proc_type_param_types(impl.params[0].ty)
@@ -174,6 +194,16 @@ operation_member_error :: proc(e: ^Emitter, contract: ^Operation_Contract, impl:
 link_operation_contracts :: proc(decls: []IR_Decl, protocols, result_types: []AST_Decl) -> (Compile_Error, bool) {
     features: Emitter_Features
     e := Emitter{decls = decls, features = &features}
+    when EXPERIMENTAL_EXTENSIONS {
+        // Populate the aggregate indexes before inspecting named result
+        // storage, including types declared after their protocol.
+        defer delete(e.structs)
+        defer delete(e.unions)
+        for decl in decls {
+            if decl.kind == .Struct { append(&e.structs, decl.struct_decl) }
+            if decl.kind == .Union { append(&e.unions, decl.union_decl) }
+        }
+    }
     for &decl in decls {
         if decl.kind != .Const || decl.const_decl.operation == nil { continue }
         group := &decl.const_decl
@@ -182,6 +212,10 @@ link_operation_contracts :: proc(decls: []IR_Decl, protocols, result_types: []AS
         contract := new(Operation_Contract)
         contract^ = group.operation^
         group.operation = contract
+        if issue := value_operation_results_error(&e, contract); issue != "" {
+            return Compile_Error{message = issue, span = contract.syntax.items[3].span,
+                                 source_path = decl.source_path, source_file = decl.source_file}, false
+        }
         receivers := make(map[string]bool)
         defer delete(receivers)
         sets := [2][]string{group.overload_members[:], group.extension_members[:]}

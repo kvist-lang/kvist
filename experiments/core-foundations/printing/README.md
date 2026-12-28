@@ -78,9 +78,7 @@ stdout across cached and uncached package builds. Missing adapters and
 a mismatched writer type must fail in Kvist.
 
 This trial leaves `println`, `str` and EDN unchanged. An explicit
-`io.Writer` already covers both destinations. The extra result struct
-is a current language limitation. A protocol method returning
-`[written: int err: io.Error]` produces `invalid defstruct field type metadata`.
-An ordinary Kvist function such as `sink.write!` can return this pair
-directly. Before promoting this protocol, decide whether it should use
-the ordinary pair and how to surface failures in convenience functions.
+`io.Writer` already covers both destinations. P60 adds a
+[second protocol with named results](../results/README.md).
+Both use the same formatter. The record lets a caller store a result
+as one value. The pair lets a caller unpack progress and error directly.

@@ -46,3 +46,73 @@ function_def_rejects_unsupported_signature_or_scope :: proc(t: ^testing.T) {
         testing.expect(t, !ok && strings.contains(err.message, sample.message), err.message)
     }
 }
+
+@(test)
+resolved_transform_head_preserves_ordinary_callers :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    source :: `(package main)
+(defmacro stage [f] (list (kvist-intrinsic-transform-head "map") f))
+(defmacro steps [a b] (list (kvist-intrinsic-transform-head "comp") a b))
+(defn twice [x: int] -> int (* 2 x))
+(defn comp [a: int b: int] -> int (* a b))
+(defn map [n: int] -> int (+ 4 n))
+(def first-step (stage twice))
+(defn run [xs: []int] -> int
+  (let [both (steps first-step (stage twice))]
+    (+ (map 3) (comp 6 7) (transduce both + 0 xs))))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect_value(t, strings.count(output, "twice("), 2)
+    testing.expect(t, strings.contains(output, "comp(6, 7)"), output)
+}
+
+@(test)
+resolved_transform_head_rejects_invalid_or_runtime_use :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for sample in ([]struct{source, message: string}{
+        {`(defmacro bad [] (kvist-intrinsic-transform-head "println"))
+          (def y (bad))`, "expected a built-in transform name"},
+        {`(defmacro stage [f] (list (kvist-intrinsic-transform-head "mapcat") f))
+          (defn mapcat [x: int] -> int x)
+          (defn bad [] -> int (stage 1))`, "transform cannot be used as a runtime value"},
+    }) {
+        source := strings.concatenate({"(package main)\n", sample.source})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok && strings.contains(err.message, sample.message), err.message)
+    }
+}
+
+@(test)
+transform_binds_the_incoming_type_to_a_generic_parameter :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn twice [x: $Value] -> Value (+ x x))
+(defn total [xs: []int] -> int (transduce (map twice) + 0 xs))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        if !testing.expect(t, ok, err.message) { return }
+        testing.expect(t, strings.contains(output, " := twice("), output)
+    } else {
+        testing.expect(t, !ok && strings.contains(err.message, "transform callback expects $Value"), err.message)
+    }
+}
+
+@(test)
+generic_transform_does_not_infer_borrowed_outputs :: proc(t: ^testing.T) {
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        source :: `(package main)
+(defn unchanged [x: $T] -> T x)
+(defn total [xs: [][]int] -> int
+  (transduce (comp (map unchanged) (map (fn [ys: []int] -> int (len ys)))) + 0 xs))`
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok && strings.contains(err.message, "generic transform callback needs a plain value or Data, got []int"), err.message)
+    }
+}

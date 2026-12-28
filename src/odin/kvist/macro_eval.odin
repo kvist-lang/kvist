@@ -978,6 +978,12 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
                 }
             }
             when EXPERIMENTAL_EXTENSIONS {
+                if head.text == "kvist-intrinsic-transform-head" {
+                    return macro_transform_head(form)
+                }
+                if head.text == "kvist-intrinsic-declared-proc?" {
+                    return macro_declared_proc(form, macros, bindings)
+                }
                 if head.text == "kvist-intrinsic-unary-signature" {
                     return macro_unary_signature(form, macros, bindings)
                 }

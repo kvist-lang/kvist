@@ -21,6 +21,15 @@ managed_proc_specialization_for_args :: proc(
     if !known || len(names) == 0 {
         return nil, false
     }
+    return managed_proc_specialization_for_bindings(e, original, names[:], types[:], for_emission)
+}
+
+// Transform stages already know the item type even when their input is
+// an emitted temporary rather than a source expression.
+managed_proc_specialization_for_bindings :: proc(
+    e: ^Emitter, original: ^Proc_Decl, names, types: []string, for_emission: bool,
+) -> (^Proc_Decl, bool) {
+    if e.captured_proc_specializations == nil { return nil, false }
     managed := false
     for ty in types {
         if type_text_has_data_lifecycle(e, ty) {
@@ -91,7 +100,6 @@ managed_proc_specialization_for_args :: proc(
     // must resolve to this stable declaration rather than instantiate again.
     append(e.captured_proc_specializations, Captured_Proc_Specialization{
         original_name = original.name,
-        callback_param_index = -1,
         managed_decl = concrete,
         managed_key = strings.clone(key),
         analysis_only = mapping && !for_emission,
@@ -142,6 +150,7 @@ specialize_managed_generic_form_in_place :: proc(form: ^CST_Form, names, types: 
 
 delete_managed_proc_specializations :: proc(specs: ^[dynamic]Captured_Proc_Specialization) {
     for spec in specs^ {
+        delete(spec.callbacks)
         concrete := spec.managed_decl
         if concrete == nil { continue }
         delete(spec.managed_key)

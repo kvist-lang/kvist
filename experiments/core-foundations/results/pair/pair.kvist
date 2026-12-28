@@ -1,0 +1,8 @@
+(package pair)
+(import io "core:io")
+
+(defprotocol Printable
+  (print-to [x: $Self dst: io.Writer] -> [written: int err: io.Error]))
+
+(defn report [x: (Printable $V) dst: io.Writer] -> [n: int failure: io.Error]
+  (print-to x dst))

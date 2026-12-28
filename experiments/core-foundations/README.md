@@ -1,4 +1,4 @@
-# Core foundations in one application
+# Core foundations in Kvist
 
 Which release can this installation use? The [application](app/main.kvist)
 reads four candidates. `1.2.3` is eligible, `1.4.0` was withdrawn and
@@ -6,11 +6,14 @@ reads four candidates. `1.2.3` is eligible, `1.4.0` was withdrawn and
 with no trailing newline. The selection rules, ordering and presentation
 are all Kvist code.
 
-From the repository root, run the example with the experimental compiler.
+The [second application](#p61-stream-a-release-manifest) prints a list
+of distinct releases across multiple pages. Run both from the repository
+root with the experimental compiler.
 
 ```sh
 odin build src/cli/kvist -warnings-as-errors -define:KVIST_EXPERIMENTAL_EXTENSIONS=true -out:/tmp/kvist-foundations
 /tmp/kvist-foundations run experiments/core-foundations/app/main.kvist
+/tmp/kvist-foundations run experiments/core-foundations/manifest-app/main.kvist
 ```
 
 The application imports [ordering](ordering/versions/versions.kvist)
@@ -75,7 +78,7 @@ function passed to `fun.comp` still produces a typed wrapper. The
 [composition tests](composition/main.kvist) record evaluation order and
 verify short-circuiting with observable effects.
 
-The only new macro operation is a private signature query. It reads
+Function generation uses a private signature query. It reads
 declarations in this expansion. Earlier expanded functions and explicit
 `defn` signatures later in the file are available. It never runs another
 macro to discover a result type. The compiler recognizes a top-level
@@ -87,7 +90,8 @@ a composed function in the REPL regenerates it from retained source.
 
 - Keep a local calculation as a typed `fn` when it needs captures. A
   declaration-only lookup could otherwise choose a global `twice`
-  over a local `twice`. The compiler rejects a local `fun.comp`.
+  over a local `twice`. Ordinary function composition still requires
+  a top-level initializer. Local transform bindings remain available.
 - Generic and overloaded functions, default arguments, named multiple
   returns and runtime procedure values need separate rules. The macro
   compares type spellings after package qualification. Alias equivalence
@@ -96,7 +100,7 @@ a composed function in the REPL regenerates it from retained source.
   an owned string and `width` borrows it, `(fun.comp width format)`
   fails the lifetime check. Write a function with an explicit local
   binding so the temporary has a cleanup point.
-- Keep `fun.comp` qualified. The trial makes no promise about heap
+- The trial makes no promise about heap
   closures, partial application, truthy payloads or zero-argument
   identities. The [design](../../docs/core-foundations.md) lists those
   decisions separately.
@@ -145,7 +149,135 @@ rejected even through a chain of helpers. Use the function directly
 in `mapcat` when the step should clean up temporary storage. Native
 foreign functions with unknown ownership still require caller judgment.
 See the [standard examples](../../docs/transforms.md#forward-a-function-into-a-step)
-for the current capture limit.
+for the conditions on captured arguments.
+
+## P57. One spelling for composition
+
+Import `comp` explicitly to try both uses in the same file. The
+[rule library](rules/rules.kvist) and [resolution tests](resolution/main.kvist)
+show both named and inline steps. These are experimental packages.
+
+```clojure
+(import "../functions" :refer [comp every-pred])
+(import "../sequences" :refer [mapcat])
+
+(def score (comp twice add))
+(def acceptable? (every-pred positive? small?))
+(def flat (mapcat items))
+(def scored (comp (filter acceptable?) (map score)))
+(def process (comp flat scored))
+```
+
+`(score 2)` adds one and then doubles, giving 6. `process` first
+expands each batch, then filters and scores its items. `flat` and
+`scored` are both symbols, just like `twice` and `add`. The distinction
+comes from the declarations visible in the defining package.
+
+- If a named procedure is present, `comp` checks a chain of explicitly
+  typed unary procedures. All of them must be valid functions. Mixed
+  chains fail. There is no runtime dispatch on function values.
+- Otherwise `comp` hands the operands to the transform resolver. Local
+  transform names and imported rules are resolved in their lexical
+  scopes. Quotes remain data.
+- `(mapcat items)` is a step. `(mapcat items batches)` invokes the
+  [eager wrapper](../core-expansion/collect/collect.kvist) and allocates
+  a result. The latter requires a borrowed slice from each call.
+- If a local function or an entry package declaration shadows a referred
+  name, use `functions.comp` or `sequences.mapcat` to request the library
+  operation explicitly. A new REPL definition of `comp` can run as an
+  ordinary function without changing rules already defined in the session.
+
+The macro determines which operation it requests. The compiler resolves
+the actual operands. The package cache preserves this distinction when
+a consumer has unrelated functions or macros of the same name. Standard
+Kvist keeps its existing `comp` for transforms.
+
+## P61. Stream a release manifest
+
+The [manifest library](manifest/manifest.kvist) uses the standard
+[multiple callback support](../core-expansion/README.md#capturing-two-local-values)
+together with the experimental name resolution, [native key](../native-keys/README.md)
+and [named protocol results](results/README.md) trials.
+
+```clojure
+(def- active? (complement withdrawn?))
+(def- available? (every-pred published? active?))
+(def- series (comp major version))
+(def- visible (comp (mapcat entries) (filter available?)))
+```
+
+The caller selects the major version, decides whether to show patch
+numbers and supplies a limit and a writer. One predicate captures the
+requested major number. A separate projection captures the display
+option. The function accepts both in a single positional call.
+
+```clojure
+(let [rule (comp visible (filter include?) (map display)
+                 (distinct-by identity) (take limit))]
+  (for [v pages :transform rule]
+    ...))
+```
+
+For the [example input](manifest-app/main.kvist), hiding patches displays
+both `1.2.3` and `1.2.4` as `1.2.0`. Deduplication follows projection,
+so the second occurrence consumes no quota. Major version 2 and a
+withdrawn release are skipped. The exact output has two line feeds.
+
+```text
+1.2.0
+1.3.0
+```
+
+The generated loop borrows each page's entries and keeps a native map
+of the versions already displayed. This takes storage proportional to
+the number of distinct versions accepted. It releases that map on
+completion, quota exhaustion and writer failure. It never flattens the
+pages into an intermediate collection. The printer receives the
+caller's `io.Writer`, which remains the caller's responsibility.
+
+The three results are complete lines, accepted bytes and the error.
+A newline accepted on a failing call still counts. The
+[tracked tests](manifest-tests/main.kvist) compare 70 combinations of
+write width and failure point against the exact output prefix. They
+also check that no write follows the error and no tracked allocation
+remains live. These counts make no guarantee about durable storage.
+
+## P62. Use a generic function as a step
+
+The manifest originally declared `(defn- key [v: model.Version] -> model.Version v)`.
+The whole version is already the key. We can delete that helper and
+refer to `identity` from the [function library](functions/functions.kvist).
+
+```clojure
+(defn identity [value: $T] -> T value)
+```
+
+The procedure is ordinary Kvist. Calling it on a slice returns a view
+of the same storage. Calling it on a Data node preserves that node's
+lifetime. To pass it directly to a transform, the experiment binds the
+single type parameter from the item reaching that step.
+
+```clojure
+(import fun "../functions")
+
+(def unique (distinct-by fun.identity))
+
+(transduce unique + 0 ([]int [2 2 3 5]))  ;; 10
+(into Data (mapcat fun.identity) '[[2] [3]])  ;; [2 3]
+```
+
+The [tests](identity/main.kvist) run one saved transform with integers,
+records and Data. Another function with the same shape doubles its
+argument. Its call remains in generated Odin. Direct calls and the
+`map`, `distinct-by` and `mapcat` steps share one concrete specialization
+for Data. The standard compiler still needs a typed callback such as
+`(map (fn [x: int] -> int (identity x)))` for a locally declared
+generic procedure of this shape.
+
+Only unconstrained single-argument procedures of the form `$T -> T`
+are inferred here. The incoming item must be a plain value or Data.
+For views, use a typed callback and check who owns the backing store.
+Composition of ordinary functions still requires concrete signatures.
 
 ## Verification
 
@@ -153,6 +285,8 @@ for the current capture limit.
 python3 experiments/core-foundations/verify.py
 python3 experiments/core-foundations/ordering/verify.py
 python3 experiments/core-foundations/printing/verify.py
+python3 experiments/core-foundations/results/verify.py
+python3 experiments/native-keys/verify.py
 python3 experiments/core-expansion/verify.py
 ```
 
@@ -161,6 +295,8 @@ The [integration verifier](verify.py) runs tracked debug and optimized
 tests, compares flat and package output and checks concrete calls in
 generated Odin. It changes a rule's implementation and result type
 while preserving size and timestamp, checks warm and uncached compilation,
-then restores the rule. A failed REPL redefinition must leave the previous
-working rule usable. The adapter verifiers inspect the selected calls
+then restores the rule. A separate same-size edit changes a generic
+callback in an imported transform. The cached and cold consumers must
+both change their sum from 10 to 0. A failed REPL redefinition must
+leave the previous working rule usable. The adapter verifiers inspect the selected calls
 and exercise missing and incompatible implementations.

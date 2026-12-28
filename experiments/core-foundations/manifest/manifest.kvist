@@ -1,0 +1,49 @@
+(package manifest)
+(import io "core:io")
+(import model "../model")
+(import pair "../results/pair")
+(import sink "../../framed-stream/sink")
+(import "../functions" :refer [comp every-pred complement identity])
+(import "../sequences" :refer [mapcat])
+
+(defstruct Release [version: model.Version published: bool withdrawn: bool])
+(defstruct Page [entries: []Release])
+
+(defn- entries [page: Page] -> []Release page.entries)
+(defn- published? [r: Release] -> bool r.published)
+(defn- withdrawn? [r: Release] -> bool r.withdrawn)
+(defn- version [r: Release] -> model.Version r.version)
+(defn- major [v: model.Version] -> int v.major)
+
+(def- active? (complement withdrawn?))
+(def- available? (every-pred published? active?))
+(def- series (comp major version))
+(def- visible (comp (mapcat entries) (filter available?)))
+
+;; One complete line per distinct visible version, in encounter order.
+;; Count each accepted newline even if the same write reports an error.
+(defn- write-lines [$include?: (fn [r: Release] -> bool)
+                    $display: (fn [r: Release] -> model.Version)
+                    pages: []Page limit: int dst: io.Writer]
+                   -> [lines: int written: int err: io.Error]
+  (let [rule (comp visible (filter include?) (map display) (distinct-by identity) (take limit))
+        bytes 0
+        complete 0]
+    (for [v pages :transform rule]
+      (let [[n failure] (pair.print-to v dst)]
+        (mut! bytes += n)
+        (when (!= failure .None) (return complete bytes failure)))
+      (let [[n failure] (sink.write! dst ([]byte [10]) 0)]
+        (mut! bytes += n)
+        (mut! complete += n)
+        (when (!= failure .None) (return complete bytes failure))))
+    (return complete bytes .None)))
+
+(defn write! [pages: []Page major-number: int hide-patch?: bool limit: int dst: io.Writer]
+             -> [lines: int written: int err: io.Error]
+  (write-lines
+    (fn [r: Release] -> bool (= (series r) major-number))
+    (fn [r: Release] -> model.Version
+      (let [v r.version]
+        (if hide-patch? (model.Version v.major v.minor 0) v)))
+    pages limit dst))

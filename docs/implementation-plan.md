@@ -19,6 +19,10 @@ The [core foundations plan](core-foundations.md) records the agreed
 direction for functions, values, collections, resources and representation.
 [P52–P56](core-foundations.md#first-implementation-round) test general
 function composition, comparison, output and static callback forwarding.
+[P57–P62](core-foundations.md#second-implementation-round) put these
+operations together in a [streaming report](implementation-results-2026-12-25.md#composition-and-callbacks).
+Standard positional calls now support several callbacks that capture
+local values. The other new library contracts remain explicit experiments.
 The [protocol questions](core-foundations.md#what-the-protocol-mechanism-still-needs)
 also cover associated types, combined requirements, defaults, conditional
 implementations and inspection. Public names remain individual decisions.
@@ -44,8 +48,9 @@ with fallible writers and independent groups. P46–P50 [review the library
 contract](collection-architecture.md#review-the-library-contract) against
 a second binary stream, direct folds and call-site inspection. P51
 [compares eager operations with transforms](collection-architecture.md#grow-the-common-library).
-P55 removes the callback wrapper for supported unary signatures. Resolve
-names and the lifetime of native keys before proposing automatic names.
+P55 removes the callback wrapper for supported unary signatures. P57
+and P59 exercise name resolution and native key lifetimes. Review both
+against real consumers before proposing automatic names.
 
 ## A Kvist library across builds, editors and the REPL
 
@@ -531,6 +536,12 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P54 | [Printable](../experiments/core-foundations/printing/README.md) writes into caller-owned buffers and streams. Preserve partial progress, explicit errors and ownership. |
 | P55 | [Forward static functions](transforms.md#forward-a-function-into-a-step) into unary steps. Check lexical identity, captures and slice ownership through helper chains. |
 | P56 | [Select and print a release](../experiments/core-foundations/README.md#p53p56-select-and-print-one-result) using both adapters, a named predicate and a fused transform. Verify results, allocation, generated calls and live edits. |
+| P57 | [Resolve functions and transforms](../experiments/core-foundations/README.md#p57-one-spelling-for-composition) across explicit referrals, local and package shadowing, cached imports and the REPL. |
+| P58 | [Forward multiple captures](../experiments/core-expansion/README.md#capturing-two-local-values) through static calls. Distinguish separate bodies with the same signature. |
+| P59 | [Keep native keys](../experiments/native-keys/README.md) for one traversal, rejecting borrowed descriptors and cleaning up on early exit. |
+| P60 | [Compare named protocol results and records](../experiments/core-foundations/results/README.md). Retain failure progress and reject results with unproven lifetimes. |
+| P61 | [Write a version manifest](../experiments/core-foundations/README.md#p61-stream-a-release-manifest) through all four features. Test byte prefixes, newline accounting and map cleanup. |
+| P62 | [Infer a generic transform callback](../experiments/core-foundations/README.md#p62-use-a-generic-function-as-a-step) from its current input. Use the same `identity` for integers, versions and Data. Check managed specialization reuse. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols

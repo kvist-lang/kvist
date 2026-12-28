@@ -229,22 +229,23 @@ selection uses a Kvist reduction and an Odin map.
 can enter a unary transform directly. The wrapper now uses `(mapcat f)`.
 Follow borrowed results through forwarded parameters and reject known
 allocations at the caller. The direct allocating step still owns and
-cleans up its buffer. Keep these operations qualified while closing
-three gaps.
+cleans up its buffer.
 
-1. **Multiple captures.** Specialization currently accepts one callback
-   with captured state per call. Check distinct and shared environments,
-   capture order, aliasing, naming, cleanup and lifetime diagnostics before
-   supporting two. The local transform already handles both expressions.
-2. **Separate arity from identity.** A package function called `mapcat`
-   currently hides the transform in its own body. Check explicit
-   qualification, imports, local names and application collisions before
-   considering a common name. Preserve ordinary function calls.
-3. **Define the lifetime of keys.** Compare the native eager implementation
-   with a composable step using a native map. Verify early exit, fresh
-   state per consumer, first occurrence order and managed Data. Reject
-   ephemeral keys that could expire before the next lookup. Keep
-   structural equality for Data.
+**P57–P62.** The [library trial](core-foundations.md#second-implementation-round)
+now exercises the three earlier gaps together.
+
+1. [Static calls](transforms.md#forward-a-function-into-a-step) can take
+   several nonescaping callbacks with independent or shared captures.
+   A specialization carries their parameter positions and forwards
+   their compile-time identities even when signatures match.
+2. [Explicitly imported names](../experiments/core-foundations/README.md#p57-one-spelling-for-composition)
+   distinguish a unary `mapcat` step from the eager two-argument
+   wrapper. `comp` resolves named procedures and transform references.
+   An existing local function can keep its ordinary meaning.
+3. [Native distinct-by](../experiments/native-keys/README.md) tests
+   early termination, fresh state per consumer, first occurrence order,
+   structural Data equality and snapshots of temporary windows. Borrowed
+   native keys remain the eager caller's responsibility.
 
 Decide each operation separately. Keep a qualified spelling wherever
 the result would conceal a lifetime or representation choice. Revisit
@@ -341,7 +342,7 @@ package. A list of exported names alone cannot establish generality.
 |---|---|
 | Queries | first, second and last return a value and a presence flag. Decide how peek, some, min-key and max-key report absence. |
 | Selection | take, take-nth, drop, take-while and drop-while work as eager calls or steps. |
-| Composition | dedupe and interpose work eagerly. Evaluate mapcat, flatten, distinct-by, concat and interleave next. |
+| Composition | dedupe and interpose work eagerly. Review the mapcat and distinct-by trials before considering flatten, concat and interleave. |
 | Grouping | partition, partition-all, partition-by, split-at and split-with need rules for partial groups and sharing. |
 | Reduction and ordering | reduce-kv, reductions, sort, sort-by and reverse should expose one-pass and storage requirements. |
 | Lookup and updates | zipmap, get-in, assoc-in, update-in, select-keys, merge and merge-with need clear mutation and ownership semantics. |

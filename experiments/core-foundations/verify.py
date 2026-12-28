@@ -13,6 +13,89 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 
 
+def verify_resolution(work, compiler, run):
+    # Exercise the same imported expansion in packages with colliding names.
+    trial = work / "core-foundations"
+    for name in ("rules", "functions", "sequences"):
+        shutil.copytree(HERE / name, trial / name)
+    shutil.copytree(HERE.parent / "core-expansion/collect", work / "core-expansion/collect")
+    (trial / "app").mkdir()
+    source = trial / "app/main.kvist"
+    rules = trial / "rules/rules.kvist"
+    # Reuse a saved generic step from a second package. An equal-size
+    # body edit must invalidate its caller even with unchanged metadata.
+    original = rules.read_text() + """
+(defn- adjust [x: $T] -> T (+ x x))
+(def adjusted (comp (map adjust) (distinct-by functions.identity)))
+"""
+    stat = rules.stat()
+    source.write_text("""(package main)
+(import "../functions" :refer [comp])
+(import "../sequences" :refer [mapcat])
+(import "../rules" :refer [add twice flat scored items])
+(defn comp [a: int b: int] -> int (* a b))
+(defn mapcat [x: int] -> int (+ 5 x))
+(def pipeline (functions.comp flat scored))
+(def score (functions.comp twice add))
+(def rows (sequences.mapcat items))
+(defn main []
+  (let [xs ([]rules.Batch [(rules.Batch ([]int [1 2 3]))])]
+    (println (comp 6 7) (mapcat 6) (score 2)
+             (rules.total xs) (transduce pipeline + 0 xs) (transduce rows + 0 xs)
+             (transduce rules.adjusted + 0 ([]int [2 2 3])))))
+""")
+    output = work / "scope.odin"
+    for before, after, expected in (
+        ("(* x 2)", "(* x 2)", "42 11 6 18 18 6 10"),
+        ("(* x 2)", "(* x 3)", "42 11 9 27 27 6 10"),
+        ("(+ x x)", "(- x x)", "42 11 6 18 18 6 0"),
+    ):
+        rules.write_text(original.replace(before, after))
+        os.utime(rules, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        for cold in (False, False, True):
+            run(compiler, "compile", source, "--packages", "--ownership-audit", "-o", output, cold=cold)
+            actual = run("odin", "run", output, "-file", "-warnings-as-errors").strip()
+            assert actual == expected, (after, cold, actual)
+    print("Qualified steps, referred operands, local procedures and cached library rules agreed.")
+
+    source.write_text("""(package main)
+(import "../functions" :refer [comp])
+(defn add [n: int] -> int (+ n 1))
+(defn twice [n: int] -> int (* n 2))
+(defn main [] (println 0))
+""")
+    forms = ["(def rule (comp twice add))", "(rule 2)",
+             "(def xf (comp (map twice) (map add)))", "(transduce xf + 0 ([]int [1 2 3]))",
+             "(def rule (comp add twice))", "(rule 2)", "(def rule (comp add unknown))",
+             "(rule 2)", "(defn comp [a: int b: int] -> int (* a b))", "(comp 6 7)",
+             "(rule 2)", "(transduce xf + 0 ([]int [1 2 3]))"]
+    requests = "".join(json.dumps(dict(id=str(i), op="eval", source=f)) + "\n"
+                       for i, f in enumerate(forms))
+    lines = run(compiler, "repl", source, "--protocol", "jsonl", stdin=requests)
+    events = [json.loads(line) for line in lines.splitlines()]
+    values = [event["text"].strip() for event in events if event["kind"] == "output"]
+    ok = [event["success"] for event in events if event["kind"] == "complete"]
+    assert values == ["6", "15", "5", "5", "42", "5", "15"], (values, ok)
+    assert ok == [i != 6 for i in range(len(forms))], ok
+    print("An ordinary comp shadowed the import without rebinding either retained rule.")
+
+
+def verify_manifest(work, compiler, run):
+    output = work / "manifest.odin"
+    for flags in ((), ("--packages",)):
+        run(compiler, "compile", HERE / "manifest-app/main.kvist", "--ownership-audit",
+            *flags, "-o", output)
+        if not flags:
+            code = output.read_text()
+            assert "return manifest__major(manifest__version(" in code
+            assert "version__print_version(v, dst)" in code
+            assert re.search(r"(\w+) := make\(map\[model__Version\]bool\)\s+defer delete\(\1\)", code)
+            assert "collect__expand(" not in code
+        actual = run("odin", "run", output, "-file", "-warnings-as-errors")
+        assert actual == "1.2.0\n1.3.0\n", actual
+    print("The manifest streamed pages with a scoped key map and direct printer calls.")
+
+
 def verify(work, compiler):
     env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"),
                KVIST_CACHE_DIR=str(work / "cache"), TMPDIR=str(work) + os.sep)
@@ -33,15 +116,22 @@ def verify(work, compiler):
         run("odin", "build", ROOT / "src/cli/kvist", "-warnings-as-errors",
             "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true", "-out:" + str(compiler))
 
-    for suite in ("composition", "tests"):
+    for suite in ("composition", "tests", "resolution", "identity", "manifest-tests"):
         generated = work / (suite + ".odin")
         run(compiler, "test", HERE / suite / "main.kvist", "--track-memory",
             "--ownership-audit", "--generated", generated)
         run("odin", "test", generated, "-file", "-o:speed", "-warnings-as-errors",
             "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_TRACK_MEMORY=true",
             "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:" + str(work / suite))
-    print("Predicate order, composition and selection passed tracked debug and speed tests.")
+        if suite == "identity":
+            code = generated.read_text()
+            names = re.findall(r"\b(fun__identity__kvist_managed_\d+)", code)
+            assert len(set(names)) == 1 and len(names) >= 6, names
+            assert " := twice(kvist_item)" in code
+    print("Composition, generic identity and selection passed tracked debug and speed tests.")
 
+    verify_resolution(work, compiler, run)
+    verify_manifest(work, compiler, run)
     app = HERE / "app/main.kvist"
     output = work / "flat.odin"
     run(compiler, "compile", app, "--ownership-audit", "-o", output)

@@ -1,0 +1,70 @@
+(package tests)
+(import io "core:io")
+(import mem "core:mem")
+(import strings "core:strings")
+(import t "kvist:test")
+(import model "../model")
+(import m "../manifest")
+(import version "../results/version")
+
+(defn- version-row [major: int minor: int patch: int] -> m.Release
+  (m.Release (model.Version major minor patch) true false))
+
+(defn- check [pages: []m.Page major: int hide?: bool limit: int want: string count: int] -> bool
+  (let [storage (zero [64]byte)
+        text (strings.builder-from-bytes storage[:])
+        [n size err] (m.write! pages major hide? limit (strings.to-writer (addr text)))]
+    (and (= n count) (= size (len want)) (= err .None)
+         (= (strings.to-string text) want))))
+
+(t.deftest display-before-deduplication
+  (let [a ([]m.Release [(version-row 1 2 3) (version-row 1 2 4) (version-row 2 1 4)])
+        b ([]m.Release [(m.Release (model.Version 1 3 1) false false)
+                        (version-row 1 2 3) (m.Release (model.Version 1 3 2) true true)
+                        (version-row 1 3 5)])
+        pages ([]m.Page [(m.Page a) (m.Page nil) (m.Page b)])]
+    (t.is (check pages 1 true 10 "1.2.0\n1.3.0\n" 2))
+    (t.is (check pages 1 false 10 "1.2.3\n1.2.4\n1.3.5\n" 3))
+    (t.is (check pages 2 false 10 "2.1.4\n" 1))
+    (t.is (check pages 1 true 1 "1.2.0\n" 1))
+    (t.is (check pages 1 false 0 "" 0))
+    (t.is (check pages 3 false 10 "" 0))
+    (t.is (check nil 1 true 10 "" 0))))
+
+(defstruct- Stream [storage: []byte used: int limit: int width: int closed: bool])
+
+(defn- accept [state: rawptr mode: io.Stream-Mode bytes: []byte offset: i64 whence: io.Seek-From] -> [n: i64 err: io.Error]
+  (when (!= mode .Write) (return 0 .Unsupported))
+  (let [s (transmute ^Stream state)]
+    (when s.closed (panic "write after error"))
+    (let [amount (min s.width (min (len bytes) (- s.limit s.used)))
+          accepted (copy s.storage[s.used:] bytes[:amount])]
+      (mut! s.used += accepted)
+      (set! s.closed (= s.used s.limit))
+      (return (i64 accepted) (if s.closed .Closed .None)))))
+
+(t.deftest progress-and-cleanup
+  (let [rows ([]m.Release [(version-row 1 2 3) (version-row 1 2 4) (version-row 1 3 2)])
+        pages ([]m.Page [(m.Page rows)])
+        expected "1.2.0\n1.3.0\n"
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (dotimes [width 5]
+      (dotimes [cutoff (+ 2 (len expected))]
+        (let [storage (zero [16]byte)
+              s (Stream storage[:] 0 cutoff (+ width 1) false)
+              dst (io.Writer :procedure accept :data (addr s))
+              prefix (min cutoff (len expected))
+              failure: io.Error (if (<= cutoff (len expected)) .Closed .None)]
+          (set! context.allocator (mem.tracking-allocator (addr track)))
+          (let [[lines n err] (m.write! pages 1 true 10 dst)
+                live track.current-memory-allocated]
+            (set! context.allocator allocator)
+            (t.is (= n prefix))
+            (t.is (= lines (/ prefix 6)))
+            (t.is (= err failure))
+            (t.is (= s.used prefix))
+            (t.is (= (string storage[:prefix]) expected[:prefix]))
+            (t.is (= live 0))))))))

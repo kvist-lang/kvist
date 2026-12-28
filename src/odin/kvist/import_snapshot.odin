@@ -234,7 +234,7 @@ load_import_snapshot :: proc(state: ^Root_Imports, path: string, forms: []CST_To
 // spans. Matching names or generated Odin would lose macro boundaries.
 same_import_form :: proc(a, b: CST_Form, depth := 0) -> bool {
     if depth > 512 || a.kind != b.kind || a.local_call != b.local_call ||
-       a.pending_template_member != b.pending_template_member ||
+       a.pending_template_member != b.pending_template_member || a.resolved_transform_head != b.resolved_transform_head ||
        a.span != b.span || a.text != b.text || a.source_text != b.source_text ||
        len(a.items) != len(b.items) { return false }
     for item, i in a.items {
@@ -316,9 +316,10 @@ publish_import_snapshot :: proc(state: ^Root_Imports, expanded: []CST_Top_Form) 
 
 import_write_form :: proc(w: ^Cache_Writer, form: CST_Form, depth := 0) {
     if depth > 512 { w.failed = true; return }
-    // Preserve the existing 0/1 layout. Older readers reject a deferred
-    // member as a cache miss instead of losing its visibility check.
+    // A resolved transform head and a local or deferred name are mutually
+    // exclusive. Old readers treat a new tag as a miss.
     flags := byte(form.local_call) | (byte(form.pending_template_member) << 1)
+    if form.resolved_transform_head { flags = 4 }
     append(&w.data, byte(form.kind), flags, byte(form.span.source))
     cache_write_size(w, form.span.start)
     cache_write_size(w, form.span.end)
@@ -372,7 +373,10 @@ import_write_forms :: proc(w: ^Cache_Writer, forms: []CST_Top_Form, texts: ^map[
 
 import_read_form :: proc(r: ^Cache_Reader, form: ^CST_Form, depth := 0) -> bool {
     if depth > 512 || len(r.data) < 3 || r.data[0] > byte(CST_Form_Kind.Keyword) ||
-       r.data[1] > (2 if EXPERIMENTAL_HYGIENE else 1) || r.data[2] > byte(Source_Kind.Eval) { return false }
+       r.data[2] > byte(Source_Kind.Eval) { return false }
+    if r.data[1] > (2 if EXPERIMENTAL_HYGIENE else 1) &&
+       !(EXPERIMENTAL_EXTENSIONS && r.data[1] == 4 && r.data[0] == byte(CST_Form_Kind.Symbol)) { return false }
+    form.resolved_transform_head = r.data[1] == 4
     form.kind = CST_Form_Kind(r.data[0])
     form.local_call = r.data[1] == 1
     form.pending_template_member = r.data[1] == 2

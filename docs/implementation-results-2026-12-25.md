@@ -492,9 +492,9 @@ compiler cannot prove the algebraic laws of an adapter.
 **P54.** [Printable](../experiments/core-foundations/printing/README.md)
 uses the same adapter for a stream and a fixed destination. A 100-case
 matrix compared the accepted prefix and error with the direct writer.
-The implementation returns a struct with `written` and `err`. A named
-multi-result protocol signature currently produces `invalid defstruct
-field type metadata`. This limitation is specific to protocol declarations.
+The implementation returns a struct with `written` and `err`. At P54, a named
+multi-result protocol signature produced `invalid defstruct field type
+metadata`. [P60](#composition-and-callbacks) adds a checked alternative.
 The caller still owns the writer, including flush and close decisions.
 
 **P55.** [Static forwarding](transforms.md#forward-a-function-into-a-step)
@@ -507,8 +507,9 @@ each forwarded parameter, including branches through recursive calls.
 The [regression tests](../tests/compiler_static_transform_callbacks_test.odin)
 require an error at the caller. A direct allocating `mapcat` still
 releases its temporary when `take` stops in the middle of a slice.
-Foreign ownership remains the caller's responsibility. To use captures
-in both the filter and projection today, build a local transform.
+Foreign ownership remains the caller's responsibility. At P55, capturing
+in both the filter and projection required a local transform.
+[P58](#composition-and-callbacks) removes that restriction.
 
 **P56.** The [report](../experiments/core-foundations/releases/releases.kvist)
 chooses the largest eligible version and writes it to the supplied
@@ -532,6 +533,93 @@ passed with the extension flag alone and with all five flags. It checks
 the declaration selected for an imported function, both composition
 orders, package invalidation and REPL recovery. The ordering, printing
 and expansion verifiers also passed in tracked debug and optimized builds.
+
+## Composition and callbacks
+
+On 28 December 2026 we tested the next [core contracts](core-foundations.md#second-implementation-round)
+together. Multiple captured callbacks work in the standard build. The
+composition library, native transform keys and named protocol results
+still require the extensions build. No new name became automatic.
+
+**P57.** With `comp` explicitly referred from the
+[function library](../experiments/core-foundations/functions/functions.kvist),
+`(def score (comp twice add))` calls `add` first and gives 6 on input
+2. The transform `(comp (map twice) (map add))` doubles first and
+gives 5 for the same item. The [rules](../experiments/core-foundations/rules/rules.kvist)
+also compose two named transforms. The procedures and transforms can
+both be bare names, so the macro asks about declarations in scope.
+Local bindings and an explicit declaration in the package take priority.
+`mapcat` selects a transform with one argument and an eager operation
+with two. The procedure case of `comp` still requires a top-level
+`def` or `def-` and named unary inputs.
+
+A cached macro expansion must remember which transform head it selected.
+Marking every bound call as a transform broke an ordinary call to
+`record` inside an existing transform. The compiler now records that
+decision separately in import snapshots. A REPL test defines a local
+procedure named `comp` after saving a rule and a transform. The new
+call gives 42 while the saved rule gives 5 and the transform still sums
+to 15. A rejected redefinition preserves the last working rule.
+
+**P58.** [Two captured callbacks](../experiments/core-expansion/README.md#capturing-two-local-values)
+can share a value or capture different locals. Filtering 0 through 3
+above 1 and adding 10 to each survivor gives 25. Each callback keeps
+its own capture list and compile-time identity, including when the
+signatures match and both functions pass through another helper.
+This applies to fully supplied positional calls where the callbacks
+cannot escape. Thread launch still accepts one capturing worker.
+
+**P59.** [Native keys](../experiments/native-keys/README.md) use one
+map per traversal. The consumer copies a plain key, retains a Data
+key and rejects a borrowed string, slice or pointer, including inside
+a record. The eager library calls keep their existing lifetime contract.
+The tests check 5,775 combinations of demand and input, repeated uses
+of a named transform and snapshots of a reused window.
+
+**P60.** [Named results](../experiments/core-foundations/results/README.md)
+let a value protocol return `[written: int err: io.Error]`. The same
+printer also works with the P54 result record. Both preserve progress
+when a writer accepts bytes and reports failure in the same call.
+In a prototype, one direct Data result leaked 152 bytes and an owned
+slice leaked 24 bytes on both direct and generic paths. The compiler
+now rejects these signatures at the result slot. Extending this to
+owned or borrowed outputs needs lifetime information for each slot.
+
+**P61.** The [executable examples](../experiments/core-foundations/README.md#p61-stream-a-release-manifest)
+read pages once, filter releases, normalize versions and keep the
+first occurrence of each displayed version up to a quota. The example
+writes `1.2.0` and `1.3.0` on separate lines. A single map tracks
+versions without materializing the flattened pages. Across 70 write
+widths and cutoffs the caller sees the exact accepted prefix and the
+number of complete lines, including a newline accepted on a failing
+call. No subsequent write occurs and no tracked storage remains live.
+The adapter is statically selected. The underlying Odin writer still
+uses a procedure pointer.
+
+**P62.** The [identity trial](../experiments/core-foundations/README.md#p62-use-a-generic-function-as-a-step)
+started with a mismatch. A direct generic call worked, while
+`(map fun.identity)` on integers gave `transform callback expects $T
+but pipeline has int`. The extension compiler now binds an unconstrained
+`$T -> T` from the current plain or Data item. Odin specializes the
+plain call. Kvist uses the same concrete Data procedure for direct
+calls and all three transform uses in the test. A generic doubling
+function with the same signature still runs. The manifest uses
+`(distinct-by identity)` in place of its dedicated key procedure.
+
+**Verification for P57–P62.** On macOS arm64 with Odin
+`dev-2026-09:a2fb372b7`, both the standard and five-flag builds
+passed 1,372 compiler tests at `-o:speed` and 33 CLI tests. The
+experimental matrix passed 630 tracked tests in 50 suites, nREPL
+and LLVM discovery. All 125 examples passed. The typed macro comparison
+produced identical diagnostics and Odin for 102 programs. Focused Vev,
+Kimen and Ro Agent Ops checks passed with existing warnings.
+
+The [integration verifier](../experiments/core-foundations/verify.py)
+ran with extensions alone and with all five flags. A change from
+`(+ x x)` to `(- x x)` in a generic callback kept the file size and
+timestamp. The client in a separate package changed its sum from 10
+to 0 on warm and uncached builds. The expansion, native key, ordering,
+printing and named result verifiers passed with the extensions flag.
 
 ## Tail recurrence
 

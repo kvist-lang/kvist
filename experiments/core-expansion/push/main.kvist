@@ -103,3 +103,19 @@
     (t.is (= (selected-sum positive? (fn [x: int] -> int (+ bias x)) xs) 36))
     (t.is (= (selected-sum (fn [x: int] -> bool (> x cutoff)) twice xs) 10))
     (t.is (= pulls 16))))
+
+(defn- selected-first [$keep?: (fn [x: T] -> bool) $project: (fn [x: T] -> int)
+                      xs: (coll.Reducible $C $T)] -> int
+  (transduce (comp (filter keep?) (map project) (take 1)) + 0 xs))
+
+(t.deftest two-captures-stop-at-first-accepted-item
+  (let [pulls 0
+        xs (interval.Interval 0 8 (addr pulls))
+        cutoff 1
+        bias 10]
+    (t.is (= (selected-first (fn [x: int] -> bool (> x cutoff))
+                             (fn [x: int] -> int (+ x bias)) xs) 12))
+    (t.is (= pulls 3))
+    (t.is (= (selected-sum (fn [x: int] -> bool (> x cutoff))
+                           (fn [x: int] -> int (- bias x)) xs) 33))
+    (t.is (= pulls 11))))

@@ -221,13 +221,16 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         }
     }
 
+    if head.resolved_transform_head {
+        return "", {message = "a transform cannot be used as a runtime value", span = head.span}, false
+    }
     if _, ok_step := transform_step_kind(head.text); ok_step && len(form.items) == 2 {
         // A callback or declared function can shadow a transform name.
         name := map_name(head.text)
         defer delete(name)
         _, local := lookup_local_type(e, name)
         _, declared := find_proc_decl(e, name)
-        if !local && !declared && !call_head_is_overload(e, head) {
+        if !head.local_call && !local && !declared && !call_head_is_overload(e, head) {
             return "", Compile_Error{message = fmt.tprintf("transform step `%s` cannot be used as a runtime value; use it with into, transduce, or for :transform", display_head_name(head.text)), span = head.span}, false
         }
     }

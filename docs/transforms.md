@@ -84,10 +84,20 @@ The body uses the ordinary name without `$`.
     (transduce selected + 0 xs)))
 ```
 
-A caller can pass two named functions or capture a local value in one
-of them. When both callbacks need locals, build the transform where
-the values are in scope. For `xs` equal to `[-1 0 1 2 3]`, a threshold
-of 1 and a bias of 10, this adds 12 and 13.
+Each callback can capture its own local values. For `xs` equal to
+`[-1 0 1 2 3]`, a threshold of 1 and a bias of 10, the following call
+adds 12 and 13.
+
+```clojure
+(selected-sum (fn [x: int] -> bool (> x threshold))
+              (fn [x: int] -> int (+ x bias)) xs)
+```
+
+A callback can also use the same local as another callback. The
+compiler passes the captured values as ordinary arguments, checks
+each callback for escape and preserves its identity through forwarding.
+Use positional arguments and supply every parameter. To reuse a rule
+in several traversals, the corresponding local transform is
 
 ```clojure
 (let [rule (comp (filter (fn [x: int] -> bool (> x threshold)))
@@ -186,8 +196,10 @@ requests no items. A later `take` counts only the items that pass.
 (into [dynamic]int samples ([]int [9 8 7 6]))  ;; [9, 6]
 ```
 
-`distinct` and `distinct-by` are available for `Data` pipelines. Native
-pipelines should use `arr.distinct` or `arr.distinct-by`.
+`distinct` and `distinct-by` are available for `Data` pipelines. Standard
+native code can use `arr.distinct` or `arr.distinct-by`. The separate
+[experimental native step](../experiments/native-keys/README.md) checks
+the key lifetime and releases its map at the end of each traversal.
 
 Callbacks can be named functions, typed inline `fn` forms, or field selectors
 where supported:

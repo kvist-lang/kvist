@@ -7,7 +7,8 @@ functions and resources. The [language reference](language.md) and
 are proposals until their individual trials have passed review.
 
 The [first executable round](../experiments/core-foundations/README.md)
-now covers P52–P56. See [what the trials established](#what-the-trials-established)
+covers P52–P56. The [release manifest](../experiments/core-foundations/README.md#p61-stream-a-release-manifest)
+uses the second round, P57–P62. See [what the trials established](#what-the-trials-established)
 for the boundary between standard and experimental behavior.
 
 A user should be able to name a rule once, pass it to another package
@@ -247,28 +248,53 @@ to check a proposed feature against a complete consumer.
 | P55 | [Static callback forwarding](transforms.md#forward-a-function-into-a-step) works with direct and captured unary functions and checks known fresh slices through helper calls. | Use the direct callback in standard transforms. Keep `collect.expand` qualified. |
 | P56 | [Release selection](../experiments/core-foundations/README.md#p53p56-select-and-print-one-result) uses two explicit adapters for one domain type. The tracked report on an existing slice needs no context allocation. | Keep application rules and algorithms in Kvist. Retain explicit destination, progress and error information. |
 
+## Second implementation round
+
+The [release manifest](../experiments/core-foundations/manifest/manifest.kvist)
+needs all four changes in one path. Read it alongside the first release
+selector. The first selects a single version without an intermediate
+collection. The second must remember previously printed versions until
+the traversal ends.
+
+| Trial | Result | Boundary |
+|---|---|---|
+| P57. Names | [Composition](../experiments/core-foundations/README.md#p57-one-spelling-for-composition) accepts named procedures or transform steps under an explicit `:refer [comp]`. The same package can call `mapcat` with one or two arguments. | Experimental. Only a top-level unannotated `def` or `def-` can introduce a composed procedure. Local transform bindings work. |
+| P58. Multiple callbacks | A [predicate and projection](transforms.md#forward-a-function-into-a-step) can each capture locals in one call. Distinct functions with the same signature keep their identity through forwarding. | Standard. Supply all positional arguments. Captures cannot escape. The worker launch contract is separate. |
+| P59. Key lifetime | [Native distinct-by](../experiments/native-keys/README.md) keeps the first item per key using fresh state for each traversal. | Experimental. Plain keys are copied, Data keys are retained. Borrowed strings, pointers and slices are rejected. Eager callers still own the key lifetime decision. |
+| P60. Protocol results | The [same printer](../experiments/core-foundations/results/README.md) is available with a result record or named outputs, including the accepted byte count on failure. | Experimental value protocols with concrete plain results and checked imported enums. Operations taking generic callbacks retain a single result. |
+| P61. Integration | [Stream a release manifest](../experiments/core-foundations/README.md#p61-stream-a-release-manifest) applies display policy before key selection, observes the output quota and counts complete lines alongside bytes and errors. | One native map lives for the traversal. The destination and page storage remain caller-owned. |
+| P62. Generic callbacks | A [single identity function](../experiments/core-foundations/README.md#p62-use-a-generic-function-as-a-step) replaces the domain-specific key helper. Direct calls and transform steps share one managed specialization. | Experimental inference from a concrete item for unconstrained `$T -> T` on plain values or Data. Ordinary function composition still needs concrete signatures. |
+
+**Decision.** Keep `comp` available by explicit import for the trial.
+The common spelling makes a reusable rule shorter. A reader still needs
+to distinguish nested calls from step order. Keep examples of both next
+to each other, including a chain where every operand is a symbol.
+No new automatic core names or runtime dispatch are required.
+
 ### Next evidence to collect
 
-1. **Resolve names before selecting a meaning.** Make a local function,
-   a qualified library operation and a transform distinct, including
-   when a user has a function named `comp` or `mapcat`. Prove this across
-   packages, earlier definitions and REPL replacement. Keep the two
-   composition orders visible in examples.
-2. **Follow two captured callbacks in one call.** Begin with a predicate
-   and a projection in [selected-sum](../experiments/core-expansion/main.kvist).
-   Compare a local transform with the equivalent higher-order call.
-   Check two values, one shared value, borrowed storage, a managed capture,
-   shadowing and early termination. Reject an escape before code generation.
-3. **Check native key lifetimes.** Test `distinct-by` with stable keys,
-   temporary views, early termination and two independent consumers.
-   An implementation that needs to copy a key must expose that cost.
-4. **Check protocol results and errors.** A protocol with multiple named
-   returns currently reports an unrelated metadata error. Provide a
-   source-level diagnostic and compare a typed result with explicit
-   multiple returns before extending the protocol model. Keep allocation,
-   cleanup and failure visible.
+1. **Local function composition.** Compare a typed local `fn` with the
+   equivalent `(let [score (comp f g)] ...)`. Begin with two named
+   procedures, then a shadowing parameter and a captured local. Compile
+   the same rule as a direct call and a static argument. Require one
+   evaluation, stable names after an edit, and an error for any escaping
+   environment that the implementation cannot safely represent.
+2. **A small function library.** Check how `identity` handles a freshly owned
+   native result before widening the P62 callback contract. Use `partial` to replace a real one-off threshold predicate only after
+   capture time and lifetime are explicit. Check `juxt` with heterogeneous
+   plain results against handwritten multiple returns. Keep unknown
+   ownership out of inferred composition.
+3. **Per-result lifetime facts.** Follow a selected implementation through
+   the direct call and a constrained wrapper. Test retained Data, one fresh
+   slice, one borrowed view and a discarded result independently. Include
+   `try`, early return and failed reconstruction after an import edit.
+   Keep the P60 rejection until every path agrees under memory tracking.
+4. **Review the library boundary.** Compare the two-argument `mapcat`
+   wrapper with its transform for fresh and borrowed expansions. Check a
+   real application before making a common name automatic. A borrowed
+   key needs a stable owner or an explicit snapshot before use in a map.
 
 New automatic names, escaping function environments and changes to
 native equality each require a separate decision. The
-[verification record](implementation-results-2026-12-25.md#core-foundations)
+[verification record](implementation-results-2026-12-25.md#composition-and-callbacks)
 describes the evidence and its limits.

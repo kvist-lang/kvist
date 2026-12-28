@@ -179,6 +179,11 @@ rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Al
         return fmt.tprintf("%s%s%s__%s", quote_prefix, operator_prefix, prefix, body), Compile_Error{}, true
     }
     if allow_bare_import && quote_prefix == "" && operator_prefix == "" && !strings.contains_any(body, "./") {
+        // Entry package declarations have no qualification prefix. Give
+        // them the same precedence as declarations in a library package.
+        when EXPERIMENTAL_EXTENSIONS {
+            if prefix == "" && rewrite_has_local(locals, body) { return text, {}, true }
+        }
         bare_text, matched_bare, err_bare, ok_bare := bare_source_import_symbol_text(body, aliases, span)
         if !ok_bare {
             return "", err_bare, false
@@ -459,6 +464,14 @@ rewrite_let_symbols :: proc(
 transform_reference_position :: proc(form: CST_Form, head: string, i: int, aliases: []Alias_Prefix) -> bool {
     if i == 0 || form.items[i].kind != .Symbol { return false }
     if form.kind == .Vector { return form.items[i-1].text == ":transform" }
+    when EXPERIMENTAL_EXTENSIONS {
+        // An explicitly imported function can itself be a callback or a
+        // macro operand. Keep automatic core referrals and binding targets
+        // out of this rule. No library-specific operation names are needed.
+        if form.kind == .List && head != "" && !eval_head_is_decl(head) &&
+           head != "quote" && head != "quasiquote" && head != "var" &&
+           referred_initializer(form.items[i], aliases) { return true }
+    }
     switch head {
     case "comp": return true
     case "def", "def-": return i >= 2 && i == len(form.items)-1 && referred_initializer(form.items[i], aliases)
@@ -473,6 +486,7 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
+        if form.resolved_transform_head { return form, {}, true }
         // A call in a compile-time argument must never reach a global helper
         // through a runtime parameter or let binding of the same name.
         if allow_bare_import && (local_shadows_refer(scope, aliases, form.text) ||
@@ -607,6 +621,15 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
             child, err_child, ok_child := rewrite_form_symbols(item, locals, active, prefix, bare, scope = scope)
             if !ok_child {
                 return CST_Form{}, err_child, false
+            }
+            when EXPERIMENTAL_EXTENSIONS {
+                // Keep the rewritten spelling used by the binding target
+                // (including tuple targets in imported packages). The mark
+                // is for macro queries that must not see a global function.
+                if idx > 0 && form.kind == .List && item.kind == .Symbol &&
+                   scope_contains_name(scope, item.text) {
+                    child.local_call = true
+                }
             }
             rewritten.items[idx] = child
         }

@@ -1,0 +1,19 @@
+(package main)
+(import strings "core:strings")
+(import model "../../model")
+(import out "../../printing/output")
+(import printer "../../printing/version")
+(import pair "../pair")
+(import version "../version")
+
+(defn main []
+  (let [storage (zero [32]byte)
+        text (strings.builder-from-bytes storage[:])
+        dst (strings.to-writer (addr text))
+        v (model.Version 1 12 3)
+        record (out.print-to v dst)
+        _ (strings.write-string (addr text) " | ")
+        [n err] (pair.print-to v dst)
+        _ (strings.write-string (addr text) " | ")
+        [written failure] (pair.report v dst)]
+    (println (strings.to-string text) record.written n written record.err err failure)))

@@ -8,7 +8,7 @@
 
 ;; Three signed 64-bit decimal fields and two dots occupy at most 62 bytes.
 ;; The synchronous writer borrows this prefix only for the duration of the call.
-(defn print-version [v: model.Version dst: io.Writer] -> out.Result
+(defn write-version [v: model.Version dst: io.Writer] -> [written: int err: io.Error]
   (let [storage (zero [62]byte)
         text (strings.builder-from-bytes storage[:])]
     (strings.write-int (addr text) v.major)
@@ -16,8 +16,11 @@
     (strings.write-int (addr text) v.minor)
     (strings.write-string (addr text) ".")
     (strings.write-int (addr text) v.patch)
-    (let [[n err] (sink.write! dst text.buf[:] 0)]
-      (out.Result n err))))
+    (sink.write! dst text.buf[:] 0)))
+
+(defn print-version [v: model.Version dst: io.Writer] -> out.Result
+  (let [[n err] (write-version v dst)]
+    (out.Result n err)))
 
 (extend-type model.Version
   out.Printable (print-to print-version))
