@@ -26,8 +26,12 @@ local values. The other new library contracts remain explicit experiments.
 [P63–P68](core-foundations.md#third-implementation-round) use local
 rules, generic functions and managed protocol results in an inbox.
 [P69](core-foundations.md#p69-save-a-scalar-in-a-local-function) makes
-the threshold and score configurable at runtime. The [next evidence](core-foundations.md#next-evidence-to-collect)
-concerns owned slices and borrowed views returned by adapters.
+the threshold and score configurable at runtime.
+[P70–P72](core-foundations.md#p70p72-what-crosses-a-function-boundary)
+track native protocol results, test automatic `identity` in isolation
+and forward unary functions through another library procedure.
+[P73](core-foundations.md#p73-two-capabilities-on-one-type) tests two
+independent requirements on the same generic type.
 The [protocol questions](core-foundations.md#what-the-protocol-mechanism-still-needs)
 also cover associated types, combined requirements, defaults, conditional
 implementations and inspection. Public names remain individual decisions.
@@ -554,6 +558,10 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P67 | [Check eager and streaming calls](../experiments/core-foundations/combinators/main.kvist) with generic identity, numeric and boolean callbacks. |
 | P68 | [Review an inbox](../experiments/core-foundations/inbox/inbox.kvist) with both collecting and short-circuiting consumers. [Check the names](core-foundations.md#which-names-belong-in-core) against existing applications. |
 | P69 | [Bind computed scalars](../experiments/core-foundations/runtime/README.md) once for local `partial` and `constantly`. Check evaluation order, reuse, discarded Data, REPL edits and rejected escapes. |
+| P70 | [Prove ownership of a native slice](../experiments/core-foundations/native-results/README.md) in a named protocol result. Exercise partial outputs, `try`, aliases, generic forwarding and adapter edits. |
+| P71 | [Try automatic identity](../experiments/core-foundations/automatic-identity/README.md) under a separate flag. Compare editor lookup, REPL sessions, package aliases and unchanged applications. |
+| P72 | [Forward unary functions](../experiments/core-foundations/callbacks/README.md) across a package boundary. Check generics, selectors, overloads and local captures with shared declaration checks. |
+| P73 | [Combine comparison and printing](../experiments/core-foundations/combined/README.md) on one type. Compare two ordering policies, forwarding, missing adapters, duplicate adoption and import order. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols

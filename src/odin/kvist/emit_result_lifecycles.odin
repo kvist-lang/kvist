@@ -18,6 +18,7 @@ Result_Cleanup_Condition :: Ownership_Activation
 
 Result_Lifecycle :: struct {
     kind:            Result_Lifecycle_Kind,
+    operation_slice: bool,
     cleanup_head:    string,
     result_type:     string,
     condition:       Result_Cleanup_Condition,
@@ -624,7 +625,11 @@ infer_result_lifecycle_from_let_tail :: proc(
 // An ordinary destructure may have manual cleanup. A try binding also
 // discards partial results, so prove ownership for that slot on every path.
 // A successful sibling allocation says nothing about this result.
+Storage_Proof_Mode :: enum { Try, Adapter, Forwarded_Operation }
+
 Try_Storage_Paths :: struct {
+    mode: Storage_Proof_Mode,
+    operation, unknown: bool,
     root: ^Proc_Decl,
     allocated, borrowed: bool,
 }
@@ -640,6 +645,22 @@ try_storage_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, 
         if form.kind == .Symbol {
             name := map_name(form.text)
             defer delete(name)
+            if paths.mode == .Adapter && type_text_is_slice(ty) {
+                if dot := strings.index(name, "."); dot > 0 {
+                    root := name[:dot]
+                    if _, local := result_path_lookup(frame, root); local { return false }
+                    for param in frame.key.decl.params {
+                        if param.name != root || param.ownership == .Owned { continue }
+                        decl, known := find_struct_decl(frame.proof.e, param.ty)
+                        if !known { return false }
+                        field, ok := find_struct_field(decl, name[dot+1:])
+                        if !ok || field.ty != ty || !result_path_stable(frame, root, param.ty, frame.key.decl.body[:]) { return false }
+                        paths.borrowed = true
+                        return true
+                    }
+                    return false
+                }
+            }
             local, found := result_path_lookup(frame, name)
             if !result_path_stable(frame, name, ty, frame.key.decl.body[:]) { return false }
             if !found {
@@ -647,7 +668,7 @@ try_storage_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, 
                 // extend that proof to a helper borrowing from a temporary.
                 if paths.root != frame.key.decl || !(ty == "string" || type_text_is_slice(ty)) { return false }
                 for param in paths.root.params {
-                    if param.name == name && param.ty == ty {
+                    if param.name == name && param.ty == ty && (paths.mode == .Try || param.ownership != .Owned) {
                         paths.borrowed = true
                         return true
                     }
@@ -665,6 +686,14 @@ try_storage_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, 
             next.depth += 1
             return result_path_value(next, form.items[2], ty) && result_path_value(next, form.items[3], ty)
         }
+        if paths.mode == .Forwarded_Operation && decl_head_name(form) == "__kvist_slice" && len(form.items) == 4 {
+            // A subslice still refers to the original allocation. Discover
+            // its provenance, but never treat it as the owner of that buffer.
+            next := frame
+            next.depth += 1
+            _ = result_path_value(next, form.items[1], ty)
+            return false
+        }
         if type_text_is_slice(ty) && decl_head_name(form) == "make" && len(form.items) == 3 {
             made, _, parsed := parse_type_text(form.items[1])
             defer delete(made)
@@ -677,18 +706,58 @@ try_storage_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, 
             return true
         }
     }
+    paths := frame.proof.try_storage
     callee, found := result_path_call(frame, form)
+    if paths.mode == .Adapter { return false }
+    when EXPERIMENTAL_EXTENSIONS {
+        if count > 1 && type_text_is_slice(ty) {
+            callee, found = storage_forwarded_callee(frame, form, callee)
+            if found && callee.operation_slice != .Unknown && result_dependency_count(callee) == count &&
+               result_dependency_type(callee, index) == ty {
+                paths.operation = true
+                if callee.operation_slice == .Owned_Delete {
+                    paths.allocated = true
+                    return true
+                }
+                paths.borrowed = true
+                return slice_call_inputs_survive_return(frame, form, callee)
+            }
+        }
+    }
     if !found || result_dependency_count(callee) != count ||
        result_dependency_type(callee, index) != ty { return false }
     if callee.returns.kind == .Named {
         if callee.returns.named[index].ownership == .Borrowed { return false }
     } else if callee.borrows_result || callee.returns.single_ownership == .Borrowed { return false }
-    return result_path_proc(frame.proof, {decl = callee, result_index = index}, frame.depth+1)
+    if !result_path_proc(frame.proof, {decl = callee, result_index = index}, frame.depth+1) { return false }
+    return !paths.operation || !paths.borrowed || slice_call_inputs_survive_return(frame, form, callee)
 }
 
-try_storage_slot :: proc(e: ^Emitter, decl: ^Proc_Decl, slot: int) -> Result_Lifecycle_Kind {
+// Resolve in the forwarding procedure's lexical scope. Caller locals
+// with the same spelling must never select its adapter.
+storage_forwarded_callee :: proc(frame: Result_Path_Frame, form: CST_Form, direct: ^Proc_Decl) -> (^Proc_Decl, bool) {
+    if len(form.items) == 0 || form.items[0].kind != .Symbol || form.items[0].local_call { return nil, false }
+    e := frame.proof.e
+    outer := e.local_types
+    e.local_types = nil
+    defer { delete(e.local_types); e.local_types = outer }
+    for p in frame.key.decl.params { bind_local_type(e, p.name, p.ty) }
+    for local in frame.locals {
+        bind_obvious_binding_types(e, {name = local.name, value = local.value, is_typed = local.ty != "", ty = local.ty})
+    }
+    if direct == nil { return named_result_call_decl(e, form) }
+    if specialized, ok := managed_proc_specialization_for_args(e, direct, form.items[1:]); ok {
+        return specialized, true
+    }
+    return direct, true
+}
+
+try_storage_slot :: proc(e: ^Emitter, decl: ^Proc_Decl, slot: int, mode := Storage_Proof_Mode.Try, operation: ^bool = nil) -> Result_Lifecycle_Kind {
     if decl == nil || decl.returns.kind != .Named || slot < 0 || slot >= len(decl.returns.named) { return .Unknown }
     ret := decl.returns.named[slot]
+    if mode == .Adapter && ret.ownership != .Default { return .Unknown }
+    if mode != .Adapter && decl.operation_slice != .Unknown && type_text_is_slice(ret.ty) { return decl.operation_slice }
+    if mode == .Forwarded_Operation && ret.ownership != .Default { return .Unknown }
     if ret.ownership == .Borrowed { return .Borrowed }
     if ret.ty != "string" {
         if !(type_text_is_dynamic_array(ret.ty) || type_text_is_slice(ret.ty)) { return .Unknown }
@@ -696,10 +765,12 @@ try_storage_slot :: proc(e: ^Emitter, decl: ^Proc_Decl, slot: int) -> Result_Lif
         if !array || !type_text_is_plain_value(e, elem) { return .Unknown }
     }
     if ret.ownership == .Owned { return .Owned_Delete }
-    paths := Try_Storage_Paths{root = decl}
+    paths := Try_Storage_Paths{root = decl, mode = mode}
     proof := Result_Path_Proof{e = e, seen = make(map[Result_Dependency_Key]bool), try_storage = &paths}
     defer delete(proof.seen)
-    if !result_path_proc(&proof, {decl = decl, result_index = slot}) { return .Unknown }
+    valid := result_path_proc(&proof, {decl = decl, result_index = slot})
+    if operation != nil { operation^ = paths.operation }
+    if !valid || paths.unknown || (mode == .Forwarded_Operation && !paths.operation) { return .Unknown }
     if paths.borrowed && paths.allocated { return .Unknown }
     return .Owned_Delete if paths.allocated else .Borrowed
 }
@@ -897,6 +968,12 @@ infer_result_lifecycle :: proc(
                 condition = .Always,
                 condition_index = -1,
             }, true
+        }
+    }
+    if EXPERIMENTAL_EXTENSIONS && result_count > 1 && type_text_is_slice(result_type) {
+        kind := try_storage_slot(e, proc_decl, result_index, .Forwarded_Operation)
+        if kind != .Unknown {
+            return {kind = kind, operation_slice = true, result_type = strings.clone(result_type), condition = .Always, condition_index = -1}, true
         }
     }
     if form.try_operand && result_index < result_count-1 &&
@@ -1183,6 +1260,7 @@ form_contains_potential_owned_transfer :: proc(
     form: CST_Form,
     name: string,
     can_transfer_final: bool = false,
+    operation_slice := false,
 ) -> bool {
     if can_transfer_final && result_symbol_maps_to_name(form, name) {
         return true
@@ -1206,9 +1284,10 @@ form_contains_potential_owned_transfer :: proc(
     if has_head && head == "let" && len(form.items) >= 3 {
         if bindings, _, ok_bindings := parse_let_bindings(form.items[1]); ok_bindings {
             defer delete(bindings)
-            for binding in bindings {
+            for binding, i in bindings {
                 if result_symbol_maps_to_name(binding.value, name) {
-                    return true
+                    if !operation_slice || binding.deferred_delete || binding.err_deferred_delete || binding.defer_with_cleanup ||
+                       !destructured_result_cleanup_is_safe(e, bindings[:], i, form.items[2:], binding.name, true) { return true }
                 }
                 if form_contains_potential_owned_transfer(e, binding.value, name) {
                     return true
@@ -1223,7 +1302,7 @@ form_contains_potential_owned_transfer :: proc(
                 e,
                 item,
                 name,
-                can_transfer_final && idx == len(form.items[2:])-1,
+                can_transfer_final && idx == len(form.items[2:])-1, operation_slice,
             ) {
                 return true
             }
@@ -1236,7 +1315,7 @@ form_contains_potential_owned_transfer :: proc(
                 e,
                 item,
                 name,
-                can_transfer_final && idx == len(form.items[1:])-1,
+                can_transfer_final && idx == len(form.items[1:])-1, operation_slice,
             ) {
                 return true
             }
@@ -1252,7 +1331,7 @@ form_contains_potential_owned_transfer :: proc(
                 e,
                 item,
                 name,
-                can_transfer_final,
+                can_transfer_final, operation_slice,
             ) {
                 return true
             }
@@ -1303,13 +1382,14 @@ body_contains_potential_owned_transfer :: proc(
     e: ^Emitter,
     body: []CST_Form,
     name: string,
+    operation_slice := false,
 ) -> bool {
     for form, idx in body {
         if form_contains_potential_owned_transfer(
             e,
             form,
             name,
-            idx == len(body)-1,
+            idx == len(body)-1, operation_slice,
         ) {
             return true
         }
@@ -1399,13 +1479,25 @@ destructured_result_cleanup_is_safe :: proc(
     binding_index: int,
     body: []CST_Form,
     name: string,
+    operation_slice := false,
 ) -> bool {
-    return name != "" &&
-           !later_binding_aliases_name(bindings, binding_index, name) &&
-           !later_bindings_transfer_name(e, bindings, binding_index, name) &&
-           !body_assigns_name(body, name) &&
-           !body_deletes_or_returns_name(e, body, name, true) &&
-           !body_contains_potential_owned_transfer(e, body, name)
+    if name == "" || later_bindings_transfer_name(e, bindings, binding_index, name) ||
+       body_assigns_name(body, name) || body_deletes_or_returns_name(e, body, name, true) ||
+       body_contains_potential_owned_transfer(e, body, name, operation_slice) { return false }
+    if !operation_slice { return !later_binding_aliases_name(bindings, binding_index, name) }
+
+    // A plain alias copies the descriptor, not the allocation. Leave one
+    // cleanup on the original binding only while every alias stays local.
+    for later, i in bindings[binding_index+1:] {
+        if result_symbol_maps_to_name(later.value, name) && !is_discard_binding_name(later.name) {
+            if later.deferred_delete || later.err_deferred_delete || later.defer_with_cleanup ||
+               !destructured_result_cleanup_is_safe(e, bindings, binding_index+1+i, body, later.name, true) {
+                return false
+            }
+        }
+        if binding_declares_mapped_name(later, name) { break }
+    }
+    return true
 }
 
 result_lifecycle_condition_is_stable :: proc(

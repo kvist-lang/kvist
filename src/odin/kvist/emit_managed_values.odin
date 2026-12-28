@@ -1334,9 +1334,7 @@ emit_owned_discard_cleanup :: proc(
 
 emit_discarded_expr_value :: proc(e: ^Emitter, form: CST_Form, expr: string) {
     if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
-        if _, proc_decl, ok_proc := resolve_proc_call_decl(e, form.items[0].text);
-           ok_proc && proc_decl != nil &&
-           proc_decl.returns.kind == .Named && len(proc_decl.returns.named) > 1 {
+        if proc_decl, ok_proc := named_result_call_decl(e, form); ok_proc && len(proc_decl.returns.named) > 1 {
             temps: [dynamic]string
             line_builder := strings.builder_make()
             defer strings.builder_destroy(&line_builder)
@@ -1771,6 +1769,7 @@ emit_managed_destructure_cleanup :: proc(
             binding_index,
             body,
             name,
+            lifecycle.operation_slice,
         ) {
             result_lifecycle_delete(&lifecycle)
             continue
@@ -1794,6 +1793,13 @@ emit_managed_destructure_cleanup :: proc(
             lifecycle_cleanup_handled[idx] = true
             result_lifecycle_delete(&lifecycle)
             continue
+        }
+        // A nested initializer or expression procedure can lack a place
+        // in the outer plan. The proven adapter and local-use checks
+        // above still identify a single owner for this scope.
+        if lifecycle.operation_slice && lifecycle.kind == .Owned_Delete {
+            emit_result_lifecycle_cleanup(e, lifecycle, binding.pattern[:], idx)
+            lifecycle_cleanup_handled[idx] = true
         }
         result_lifecycle_delete(&lifecycle)
     }

@@ -409,6 +409,9 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl, forwarded: []int = nil) -> (Compil
         previous_ownership_shadow := e.current_ownership_shadow
         previous_ownership_plan := e.current_ownership_plan
         ownership_proc := decl.proc_decl
+        when EXPERIMENTAL_EXTENSIONS {
+            if err, ok := validate_forwarded_slices(e, &ownership_proc, decl.span); !ok { return err, false }
+        }
         ownership_shadow, ownership_plan, ownership_error, ownership_ok := ownership_ir_plan_proc(
             e,
             &ownership_proc,

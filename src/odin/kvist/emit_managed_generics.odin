@@ -37,7 +37,13 @@ managed_proc_specialization_for_bindings :: proc(
         }
     }
     mapping := CORE_COLLECTIONS && len(original.mapping_requirements) > 0
-    if !managed && !mapping {
+    forwarding := false
+    when EXPERIMENTAL_EXTENSIONS {
+        if !managed && !mapping {
+            forwarding = needs_concrete_unary_forwarding(e, original, types)
+        }
+    }
+    if !managed && !mapping && !forwarding {
         return nil, false
     }
     candidates := proc_decl_generic_candidates(original)
@@ -81,7 +87,7 @@ managed_proc_specialization_for_bindings :: proc(
     concrete^ = original^
     concrete.mapping_requirements = nil
     concrete.protocol_items = nil
-    kind := "mapping" if mapping else "managed"
+    kind := "mapping" if mapping else "callback" if forwarding else "managed"
     concrete.name = strings.clone(fmt.tprintf("%s__kvist_%s_%d", original.name, kind, len(e.captured_proc_specializations^)))
     concrete.params = specialize_params(original.params[:], names[:], types[:])
     concrete.returns = returns
@@ -102,7 +108,7 @@ managed_proc_specialization_for_bindings :: proc(
         original_name = original.name,
         managed_decl = concrete,
         managed_key = strings.clone(key),
-        analysis_only = mapping && !for_emission,
+        analysis_only = (mapping || forwarding) && !for_emission,
     })
     for &param in concrete.params {
         if type_text_has_data_lifecycle(e, param.ty) &&

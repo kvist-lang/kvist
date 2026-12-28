@@ -214,6 +214,7 @@ Proc_Decl :: struct {
     extension_requirements: [dynamic]Extension_Requirement,
     mapping_requirements: [dynamic]Mapping_Requirement,
     operation_member: bool,
+    operation_slice: Result_Lifecycle_Kind, // Proven on the linked IR implementation.
     build_needs_wide_int: bool,
     protocol_items: []Protocol_Item,
     calling_convention: string,

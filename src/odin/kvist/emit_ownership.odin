@@ -84,7 +84,8 @@ emit_let_value_binding_assignment :: proc(e: ^Emitter, binding: Binding, returns
         return Compile_Error{message = "let expects bindings and body", span = let_form.span}, false
     }
 
-    for inner in inner_bindings {
+    for inner, i in inner_bindings {
+        if err, ok := validate_slice_binding(e, inner, inner_bindings[i+1:], body); !ok { return err, false }
         if err, ok := validate_rule_capture(e, inner); !ok { return err, false }
         native_sequence := binding_is_native_sequence_destructure(e, inner)
         if native_sequence {
@@ -119,6 +120,13 @@ emit_let_value_binding_assignment :: proc(e: ^Emitter, binding: Binding, returns
                 return err_value, false
             }
             emit_binding_assignment(e, inner, value)
+            when EXPERIMENTAL_EXTENSIONS {
+                if index, _ := operation_slice_binding(e, inner); index >= 0 {
+                    owners: [dynamic]Destructured_Owner
+                    defer delete(owners)
+                    emit_managed_destructure_cleanup(e, inner, inner_bindings[:], i, body, &owners)
+                }
+            }
         }
 
         err_guard, ok_guard := emit_result_binding_guard(e, inner, Return_Spec{})

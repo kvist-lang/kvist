@@ -1,0 +1,92 @@
+(package tests)
+(import t "kvist:test")
+(import "./aggregation" :refer [sum-by])
+(import data "kvist:data")
+(import "../functions" :refer [identity constantly])
+
+(defstruct Row [points: int])
+(defn- row-points [item: Row] -> int item.points)
+(defn- plus-one [n: int] -> int (+ n 1))
+(def- points (overload row-points plus-one))
+(defn- twice [x: $Number] -> Number (+ x x))
+(def- one (constantly 1))
+
+(defn- project [$f: (fn [x: $Item] -> $Result) x: Item] -> Result (f x))
+(defn- via [$f: (fn [x: $T] -> $U) x: T] -> U (project f x))
+
+(defn- adapt [$f: (fn [x: $T] -> T) x: T] -> T (project f x))
+
+(defn- collect [$f: (fn [x: $Item] -> $Output) xs: []Item] -> [dynamic]Output
+  (map f xs))
+(defn- collect-by [$f: (fn [x: $T] -> $U) xs: []T] -> [dynamic]U
+  (collect f xs))
+
+(t.deftest generic-returns
+  (t.is (= (via twice 5) 10))
+  (t.is (= (adapt twice 3) 6))
+  (t.is (= (adapt points 3) 4))
+  (t.is (= (via identity 5) 5))
+  (t.is (= (via one true) 1))
+  (t.is (= (via plus-one 5) 6))
+  (t.is (= (via twice 0.25) 0.5)))
+
+(t.deftest eager-and-streaming
+  (let [xs ([]int [1 2 3])
+        doubled (collect-by twice xs)
+        copied (collect-by identity xs)
+        ones (collect-by one xs)]
+    (t.is (= doubled[1] 4))
+    (t.is (= copied[1] 2))
+    (t.is (= ones[1] 1))
+    (t.is (= (sum-by twice xs) 12))
+    (t.is (= (sum-by identity xs) 6))
+    (t.is (= (sum-by one xs) 3))
+    (t.is (= (sum-by twice xs) 12))))
+
+(t.deftest choose-by-input
+  (let [items ([]Row [(Row 2) (Row 5)])
+        xs ([]int [2 5])
+        selected (collect-by .points items)
+        scores (collect-by points items)
+        incs (collect-by points xs)]
+    (t.is (= (via .points items[1]) 5))
+    (t.is (= (via points items[1]) 5))
+    (t.is (= (via points 5) 6))
+    (t.is (= selected[1] 5))
+    (t.is (= scores[0] 2))
+    (t.is (= incs[0] 3))
+    (t.is (= (sum-by points xs) 9))
+    (t.is (= (sum-by points items) 7))
+    (t.is (= (sum-by .points items) 7))))
+
+(t.deftest managed-input
+  (let [source (data.from-string "hello")
+        result (via identity source)
+        xs ([]Data ['[1] '[2]])
+        copies (collect-by identity xs)]
+    (t.is (= (data.string result) "hello"))
+    (t.is (= (data.string source) "hello"))
+    (t.is (= (via one source) 1))
+    (t.is (data.equal? copies[1] '[2]))
+    (t.is (= (sum-by one xs) 2))))
+
+(t.deftest pass-local
+  (let [xs ([]int [1 2 3])
+        weight 5
+        award (constantly weight)
+        awards (collect-by award xs)]
+    (t.is (= awards[1] 5))
+    (t.is (= (sum-by (fn [n: int] -> int (+ n weight)) xs) 21))
+    (t.is (= (sum-by award xs) 15))
+    (t.is (= (via award true) 5))))
+
+(t.deftest direct-overloaded-step
+  (let [xs ([]int [1 2 2])
+        rows ([]Row [(Row 2) (Row 5) (Row 2)])
+        step (comp (distinct-by points) (map points))]
+    (t.is (= (transduce step + 0 rows) 7))
+    (t.is (= (transduce step + 0 xs) 5))
+    (let [row-points 22
+          points 31]
+      (t.is (= (+ row-points points) 53))
+      (t.is (= (transduce step + 0 rows) 7)))))

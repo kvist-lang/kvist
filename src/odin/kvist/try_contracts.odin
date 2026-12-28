@@ -92,7 +92,19 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form) -> (types: [dynamic]s
     name, decl, direct := resolve_proc_call_decl(e, head)
     if !direct {
         member, selected := resolve_overload_member(e, name, args)
-        if !selected || member == nil { return try_foreign_results(e, call) }
+        if !selected || member == nil {
+            // A constrained procedure is lowered before it is specialized.
+            // The operation fixes the tuple shape. Its selected adapter
+            // supplies the lifetime proof at emission.
+            when EXPERIMENTAL_EXTENSIONS {
+                if op := operation_contract(e, name); op != nil && len(op.named_results) > 1 &&
+                   len(args) == len(op.params) {
+                    for field in op.named_results { append(&types, field.ty) }
+                    return
+                }
+            }
+            return try_foreign_results(e, call)
+        }
         decl = member
     }
     names, actual, known := proc_decl_call_type_bindings(e, decl, args)

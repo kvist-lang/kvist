@@ -3,31 +3,50 @@ package kvist
 import "core:fmt"
 import "core:strings"
 
-// A single unconstrained type variable binds directly to the incoming
-// item. No callback body or library name is privileged by this rule.
-transform_unary_signature :: proc(fn: ^Proc_Decl, input_ty: string) -> (param_name, output_ty: string, ok: bool) {
-    if len(fn.params) != 1 || fn.returns.kind != .Single ||
-       len(fn.where_constraints) != 0 || len(fn.extension_requirements) != 0 ||
-       len(fn.mapping_requirements) != 0 || len(fn.protocol_items) != 0 {
-        return "", "", false
+// Signature queries and call-site inference inspect declarations without
+// evaluating their bodies. A mutable, consuming or optional input would
+// need a different contract from the borrowed arguments used here.
+callback_signature_available :: proc(fn: ^Proc_Decl) -> bool {
+    if fn.returns.kind != .Single || len(fn.where_constraints) != 0 ||
+       len(fn.extension_requirements) != 0 || len(fn.mapping_requirements) != 0 ||
+       len(fn.protocol_items) != 0 { return false }
+    for p in fn.params {
+        if p.has_default || p.mutable || p.ownership == .Owned ||
+           strings.has_prefix(p.name, "$") { return false }
     }
-    if fn.params[0].mutable || fn.params[0].ownership == .Owned ||
-       strings.has_prefix(fn.params[0].name, "$") { return "", "", false }
+    return true
+}
+
+// Bind the callback's variable to the caller's item. A variable belonging
+// to the callback must never become a type name in the caller.
+Unary_Callback :: struct {
+    variable, input, output: string,
+}
+
+generic_unary_signature :: proc(
+    e: ^Emitter, fn: ^Proc_Decl, input: string, span: Span,
+) -> (signature: Unary_Callback, err: Compile_Error, generic: bool) {
+    if len(fn.params) != 1 { return }
     param := fn.params[0].ty
-    if len(param) < 2 || !strings.has_prefix(param, "$") { return "", "", false }
+    if len(param) < 2 || param[0] != '$' || !valid_odin_decl_name(param[1:]) { return }
     result := fn.returns.single_ty
-    if result == param[1:] { return param[1:], input_ty, true }
-    // A fixed scalar result cannot borrow storage from the generic input.
-    if type_text_is_plain_value_scalar(result) { return param[1:], result, true }
-    return "", "", false
+    if !callback_signature_available(fn) || (result != param[1:] && !type_text_is_plain_value_scalar(result)) {
+        return {}, {message = "generic callback requires one borrowed input and the same type or a fixed scalar result. Use a typed fn for other signatures", span = span}, true
+    }
+    if result == param[1:] { result = input }
+    if input != "Data" && !type_text_is_plain_value(e, input) {
+        return {}, {message = fmt.tprintf("generic transform callback needs a plain value or Data, got %s. Use a typed fn with explicit ownership", input), span = span}, true
+    }
+    return {param[1:], input, result}, {}, true
 }
 
 generic_unary_transform_call :: proc(
-    e: ^Emitter, callback: CST_Form, fn: ^Proc_Decl, generic, input_text, input_ty, output_ty: string,
+    e: ^Emitter, callback: CST_Form, fn: ^Proc_Decl, sig: Unary_Callback, input_text: string,
 ) -> (string, string, Compile_Error, bool) {
+    input_ty, output_ty := sig.input, sig.output
     name := fn.name
     if input_ty == "Data" {
-        concrete, ok := managed_proc_specialization_for_bindings(e, fn, []string{generic}, []string{input_ty}, true)
+        concrete, ok := managed_proc_specialization_for_bindings(e, fn, []string{sig.variable}, []string{input_ty}, true)
         if !ok {
             return "", "", {message = "cannot specialize managed transform callback", span = callback.span}, false
         }
@@ -36,9 +55,6 @@ generic_unary_transform_call :: proc(
         }
         name = concrete.name
     } else {
-        if !type_text_is_plain_value(e, input_ty) {
-            return "", "", {message = fmt.tprintf("generic transform callback needs a plain value or Data, got %s. Use a typed fn with explicit ownership", input_ty), span = callback.span}, false
-        }
         // Odin specializes plain calls. Supply a concrete signature when
         // a consumer shadows the name bound in a saved transform.
         if !callback.bound_transform || lookup_local_binding(e, name) == nil {
@@ -54,6 +70,21 @@ generic_unary_transform_call :: proc(
     return emit_call_text(name, []string{input_text}), output_ty, {}, true
 }
 
+// Both types borrow from the signature. Named returns keep their own
+// ownership and arity rules, including in source [name: Type] notation.
+unary_callback_types :: proc(ty: string) -> (input, output: string, ok: bool) {
+    params, result, parsed := proc_type_parts(ty)
+    if !parsed || result == "" || strings.has_prefix(result, "(") ||
+       (strings.has_prefix(result, "[") && strings.has_suffix(result, "]") &&
+        top_level_colon_index(result[1:len(result)-1]) >= 0) { return }
+    parts := split_top_level_commas(params)
+    defer delete(parts)
+    if len(parts) != 1 { return }
+    colon := top_level_colon_index(parts[0])
+    input = strings.trim_space(parts[0][colon+1:])
+    return input, result, input != ""
+}
+
 // A collection supplies the same item type to an eager callback and to
 // a step. The eager call needs a concrete procedure value, including
 // for Odin's static procedure parameters. Emit a closed typed wrapper.
@@ -61,18 +92,74 @@ generic_unary_callback_value :: proc(
     e: ^Emitter, callback: CST_Form, expected: string,
 ) -> (text: string, err: Compile_Error, handled: bool) {
     if callback.kind != .Symbol || !type_text_is_proc(expected) || strings.contains(expected, "$") { return }
-    _, fn, found := resolve_proc_call_decl(e, callback.text)
-    if !found || len(fn.params) != 1 || !strings.has_prefix(fn.params[0].ty, "$") { return }
-    inputs, parsed := proc_type_param_types(expected)
-    defer delete(inputs)
-    if !parsed || len(inputs) != 1 { return }
-    input := inputs[0]
-    if input != "Data" && !type_text_is_plain_value(e, input) { return }
-    param, output, inferred := transform_unary_signature(fn, input)
-    result, single := proc_type_single_return_type(expected)
-    if !inferred || !single || !callback_type_texts_equivalent(e, result, output) { return }
+    name, fn, found := resolve_proc_call_decl(e, callback.text)
+    input, result, unary := unary_callback_types(expected)
+    if !unary { return }
+    if !found {
+        if _, local := lookup_local_type(e, name); local { return }
+        if _, group := find_overload_decl(e, name); !group { return }
+        selected, issue := resolve_mapping_callback(e, callback, "", []string{input}, result, true)
+        if issue.message != "" { return "", issue, true }
+        if member, ok := find_proc_decl(e, selected.member); ok {
+            if issue, valid := validate_callback_decl(e, member, callback.span); !valid { return "", issue, true }
+            if _, shadowed := lookup_local_type(e, selected.member); !shadowed { return selected.member, {}, true }
+        }
+        return
+    }
+    sig, failure, inferred := generic_unary_signature(e, fn, input, callback.span)
+    if !inferred { return }
+    if failure.message != "" { return "", failure, true }
+    if !callback_type_texts_equivalent(e, result, sig.output) { return }
     arg := "kvist_arg" if fn.name != "kvist_arg" else "kvist_value"
-    call, _, issue, ok := generic_unary_transform_call(e, callback, fn, param, arg, input, output)
+    call, _, issue, ok := generic_unary_transform_call(e, callback, fn, sig, arg)
     if !ok { return "", issue, true }
-    return fmt.aprintf("proc(%s: %s) -> %s {{ return %s }}", arg, input, output, call), {}, true
+    return fmt.aprintf("proc(%s: %s) -> %s {{ return %s }}", arg, input, sig.output, call), {}, true
+}
+
+// Overloads need the item type from preceding steps. A saved transform
+// retains the selected package member even when a consumer shadows it.
+transform_unary_member :: proc(
+    e: ^Emitter, callback: CST_Form, name, input: string,
+) -> (selected: ^Proc_Decl, err: Compile_Error) {
+    if fn, ok := find_proc_decl(e, name); ok { return fn, {} }
+    when !EXPERIMENTAL_EXTENSIONS { return }
+    if _, ok := find_overload_decl(e, name); !ok || input == "" { return }
+    member, issue := resolve_mapping_callback(e, callback, "", []string{input}, "", false)
+    if issue.message != "" { return nil, issue }
+    selected, _ = find_proc_decl(e, member.member)
+    return
+}
+
+// Inputs established by earlier value arguments are available to an
+// ordinary static callback even outside collection and protocol calls.
+contextual_unary_callback :: proc(
+    e: ^Emitter, param: Param, callback: CST_Form, names, types: []string,
+) -> (Mapping_Callback, Compile_Error) {
+    if !static_proc_param(param) || (callback.kind != .Symbol && !callback.captured_constant) { return {}, {} }
+    item, result, unary := unary_callback_types(param.ty)
+    if !unary { return {}, {} }
+    input := substitute_type_names(item, names, types)
+    if strings.contains(input, "$") { return {}, {} }
+    output := substitute_type_names(result, names, types)
+    defer delete(output)
+    return resolve_mapping_callback(e, callback, "", []string{input}, output, false)
+}
+
+// Odin cannot pass a partially polymorphic static procedure through a
+// second static parameter. Bind item and result types at the caller,
+// leaving captures and callback identity to normal forwarding.
+needs_concrete_unary_forwarding :: proc(
+    e: ^Emitter, original: ^Proc_Decl, types: []string,
+) -> bool {
+    for ty in types {
+        if !type_text_is_plain_value(e, ty) { return false }
+    }
+    for param in original.params {
+        if !static_proc_param(param) || !strings.contains(param.ty, "$") { continue }
+        if _, _, unary := unary_callback_types(param.ty); !unary { continue }
+        for form in original.body {
+            if callback_used_as_argument(param.name[1:], form) { return true }
+        }
+    }
+    return false
 }

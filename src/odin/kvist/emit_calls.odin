@@ -1190,7 +1190,9 @@ emit_positional_call_with_defaults :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, a
     if len(args) > len(proc_decl.params) {
         return arg_texts, Compile_Error{message = fmt.tprintf("%s expects at most %d arguments", proc_decl.name, len(proc_decl.params)), span = span}, false
     }
-    params, _, ok_signature := proc_decl_specialized_signature_for_args(e, proc_decl, args)
+    callback_issue: Compile_Error
+    params, _, ok_signature := proc_decl_specialized_signature_for_args(e, proc_decl, args, &callback_issue)
+    if callback_issue.message != "" { return arg_texts, callback_issue, false }
     if !ok_signature {
         for param in proc_decl.params {
             append(&params, param)

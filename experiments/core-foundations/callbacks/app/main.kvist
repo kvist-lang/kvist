@@ -1,0 +1,11 @@
+(package main)
+(import "../aggregation" :refer [sum-by])
+(import "../rules" :as r)
+
+(defn twice [n: int] -> int 99)
+(defn main []
+  (let [xs ([]int [1 2 3])
+        rows ([]r.Row [(r.Row 2) (r.Row 5)])]
+    (println (sum-by r.twice xs) (sum-by r.points xs)
+             (sum-by r.points rows) (sum-by .points rows)
+             (sum-by twice xs) (sum-by r.twice xs))))

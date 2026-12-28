@@ -1,0 +1,5 @@
+(package aggregation)
+
+(defn- total [$f: (fn [x: $Item] -> int) xs: []Item] -> int
+  (transduce (map f) + 0 xs))
+(defn sum-by [$f: (fn [x: $T] -> int) xs: []T] -> int (total f xs))

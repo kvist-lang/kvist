@@ -822,16 +822,20 @@ proc_callback_call :: proc(
             span = callback.span,
         }, false
     }
-    proc_decl, ok_proc := find_proc_decl(e, proc_name)
-    if !ok_proc {
+    proc_decl, issue := transform_unary_member(e, callback, proc_name, input_ty)
+    if issue.message != "" { return "", "", issue, false }
+    if proc_decl == nil {
         return "", "", Compile_Error{message = fmt.tprintf("transform callback must be a known one-argument function: %s", callback.text), span = callback.span}, false
     }
     if len(proc_decl.params) != 1 {
         return "", "", Compile_Error{message = "transform callback currently expects a one-argument function", span = callback.span}, false
     }
+    callee := callback
+    if proc_decl.name != proc_name { callee.bound_transform = true }
     when EXPERIMENTAL_EXTENSIONS {
-        if generic, output, inferred := transform_unary_signature(proc_decl, input_ty); inferred {
-            return generic_unary_transform_call(e, callback, proc_decl, generic, input_text, input_ty, output)
+        if sig, err, inferred := generic_unary_signature(e, proc_decl, input_ty, callback.span); inferred {
+            if err.message != "" { return "", "", err, false }
+            return generic_unary_transform_call(e, callee, proc_decl, sig, input_text)
         }
     }
     if proc_decl.params[0].ty != input_ty {
@@ -844,7 +848,7 @@ proc_callback_call :: proc(
         return "", "", err, false
     }
     if resolved != nil { resolved^ = proc_decl^ }
-    return emit_call_text(transform_callee(e, callback, proc_name, proc_decl), []string{input_text}), proc_decl.returns.single_ty, {}, true
+    return emit_call_text(transform_callee(e, callee, proc_decl.name, proc_decl), []string{input_text}), proc_decl.returns.single_ty, {}, true
 }
 
 indexed_callback_call :: proc(e: ^Emitter, callback: CST_Form, index_text, input_text, input_ty: string) -> (text, return_ty: string, err: Compile_Error, ok: bool) {

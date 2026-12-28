@@ -1,0 +1,52 @@
+(package tests)
+(import io "core:io")
+(import strings "core:strings")
+(import t "kvist:test")
+(import "kvist:protocols" :refer [extend-type])
+(import model "../model")
+(import ops "../ordering/ops")
+(import out "../printing/output")
+(import versions "../ordering/versions")
+(import vprint "../printing/version")
+(import report "./report")
+
+;; A stable release ranks above a preview, even if the preview is newer.
+(defstruct Release [version: model.Version stable: bool])
+
+(defn- rank [a: Release b: Release] -> int
+  (if (= a.stable b.stable)
+    (ops.compare a.version b.version)
+    (if a.stable 1 -1)))
+
+(defn- write-release [x: Release dst: io.Writer] -> out.Result
+  (out.print-to x.version dst))
+
+(extend-type Release
+  ops.Comparable (compare rank)
+  out.Printable (print-to write-release))
+
+(t.deftest choose-and-write
+  (let [storage (zero [12]byte)
+        builder (strings.builder-from-bytes storage[:])
+        dst (strings.to-writer (addr builder))
+        a (model.Version 1 4 0)
+        b (model.Version 1 12 1)
+        first (report.write-later a b dst)
+        second (report.forward b a dst)]
+    (t.is (= first.err .None))
+    (t.is (= first.written 6))
+    (t.is (= first second))
+    (t.is (= (strings.to-string builder) "1.12.11.12.1"))))
+
+(t.deftest select-by-release-policy
+  (let [storage (zero [10]byte)
+        builder (strings.builder-from-bytes storage[:])
+        dst (strings.to-writer (addr builder))
+        stable (Release (model.Version 1 4 0) true)
+        preview (Release (model.Version 2 0 0) false)
+        first (report.forward preview stable dst)
+        second (report.write-later stable preview dst)]
+    (t.is (= first.err .None))
+    (t.is (= first.written 5))
+    (t.is (= first second))
+    (t.is (= (strings.to-string builder) "1.4.01.4.0"))))

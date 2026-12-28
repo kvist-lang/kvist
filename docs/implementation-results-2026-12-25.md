@@ -655,7 +655,8 @@ Four guarded discards had leaked 608 bytes. They now release the ignored
 reference before control leaves the block. A same-size import edit from
 `Data` to `[]u8` fails at the slot and restoring `Data` restores the call.
 A lone named Data result leaked 152 bytes in the prototype. Native slices
-could leak 24 bytes per call. Both remain rejected in this protocol trial.
+could leak 24 bytes per call. P65 rejected both cases.
+[P70](#p70p72-function-boundaries) revisits the slice case.
 Extension builds also reject `:or-return` on managed Data outputs because
 an explicit return could overwrite an already populated result slot.
 
@@ -793,6 +794,98 @@ The wider checks during development covered 125 examples, identical
 generated Odin and diagnostics for 102 programs under both macro
 implementations, and focused tests in Vev, Kimen and Ro Agent Ops.
 The application checks reported existing warnings.
+
+## P70–P72. Function boundaries
+
+**P70.** The [native result trial](../experiments/core-foundations/native-results/README.md)
+extends the P65 experiments to one plain-element slice in a named tuple.
+A three-integer allocation leaked 24 bytes per call in the earlier
+prototype. The compiler now follows early returns, local aliases and
+the tail of the selected adapter. It uses that information when handling
+a partial result on failure, returning it to another procedure or
+releasing it at the last owning scope. A borrowed field stays with
+the input owner. Mutable elements do not imply an owned buffer.
+
+The [tracked tests](../experiments/core-foundations/native-results/main.kvist)
+cover ignored results, nested initializers, a slice between two Data
+slots and two levels of generic forwarding. The two-read test reports
+three allocations, three releases and zero live bytes over three calls.
+The [compiler tests](../tests/compiler_protocol_results_test.odin) also
+reject mixed ownership, returning a view of local array storage, returning
+a subslice of a fresh result and explicitly releasing a borrowed alias.
+
+An adapter edit initially left a cached packaged caller with two missing
+deletes and 48 live bytes. The result type had stayed `[]int`. Package
+artifact version 18 includes the adapter's ownership in its interface
+hash. The [verifier](../experiments/core-foundations/native-results/verify.py)
+checks five states in each build mode, twice with a cache and once
+without. Editing a borrowed return into an allocation changes the
+observed writes from `7 8` to `3 4` and the allocation and release
+counts from zero to two each. Mixed paths fail. Restoring the original
+body restores the original writes and counters. Each edit preserves
+the file size and timestamp.
+
+**P71.** The [automatic identity trial](../experiments/core-foundations/automatic-identity/README.md)
+uses a separate flag and a temporary Kvist library. Three tracked tests
+cover values, shadowing and quoted data. Execution and editor lookup
+agree on automatic, explicitly referred and local declarations. An
+operand-only dependency produced `6`, `9` and `6` over an edit and
+restoration. Two meeting modules in Ro Agent Ops revision `d786250`
+generated identical Odin in the control and trial. Adding a bare call
+beside the package alias also passed Odin's checker in both modules.
+
+An ordinary REPL session exposed a separate bug. After defining
+`(defn first [n: int] -> int (+ n 1))`, `(first 41)` selected the
+collection operation during re-expansion. Retained definitions now
+shadow automatic referrals in both passes. This correction applies to
+the standard compiler as well. Its automatic names are unchanged.
+
+**P72.** The [callback trial](../experiments/core-foundations/callbacks/README.md)
+checks the input and result contract once the item type is known. The
+same generic function, selector or unique overload can reach an eager
+consumer or a transform through a static parameter. Six tracked tests
+exercise plain and managed inputs, captures and alternating functions
+with the same signature. The static extension verifier also checks the
+concrete `render_invoice` and `render_number` arguments in emitted Odin.
+
+In the cross-package application the six baseline sums were
+`12 9 7 7 297 12`. Editing the generic body changed the outer two
+sums to zero. Editing just the integer overload changed the second
+sum to 12. Replacing that overload's parameter with `f64` rejected
+the integer call. Restoration recovered the six sums. The experiment
+keeps file size and timestamps fixed and checks cold and cached builds.
+
+## P73. Independent requirements on one type
+
+The [combined example](../experiments/core-foundations/combined/README.md)
+compares two values and prints the winner. The same function selects
+the newest version and the preferred release under two different
+ordering policies. Both the direct and forwarded calls preserve the
+writer's result. `Comparable` appears in the parameter type. The compiler
+discovers the second requirement, `Printable`, while specializing the
+body. Missing implementations therefore produce diagnostics at different
+locations. This is an open question for the public interface and editor.
+The trial introduces no syntax for combining constraints.
+
+### Verification for P70–P73
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, the standard build
+and the five-flag experimental build each passed 1,385 compiler tests
+at `-o:speed` and 33 CLI tests. The experimental matrix passed 699
+tracked tests in 58 suites, nREPL and LLVM discovery. The first matrix
+run caught a regression in `try/partials`. A parameter returned beside
+a dynamic array must retain the ordinary `try` treatment of a borrowed
+view. Restricting the additional input check to protocol proofs restored
+all nine tests in that suite.
+
+Both the extensions-only compiler and the five-flag compiler passed
+the [core verifier](../experiments/core-foundations/verify.py) and
+the native and managed result verifiers. The automatic name trial
+ran separately. All 125 examples passed. Both macro implementations
+produced identical Odin and diagnostics for 102 programs. Focused
+application checks in Vev, Kimen and Ro Agent Ops passed with existing
+warnings. The static extension checks covered adapter selection, package
+edits, missing implementations and REPL redefinition.
 
 ## Tail recurrence
 

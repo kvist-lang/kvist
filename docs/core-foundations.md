@@ -263,7 +263,7 @@ the traversal ends.
 | P57. Names | [Composition](../experiments/core-foundations/README.md#p57-one-spelling-for-composition) accepts named procedures or transform steps under an explicit `:refer [comp]`. The same package can call `mapcat` with one or two arguments. | Experimental. P57 supported `def` and `def-`. P63 adds simple local bindings. |
 | P58. Multiple callbacks | A [predicate and projection](transforms.md#forward-a-function-into-a-step) can each capture locals in one call. Distinct functions with the same signature keep their identity through forwarding. | Standard. Supply all positional arguments. Captures cannot escape. The worker launch contract is separate. |
 | P59. Key lifetime | [Native distinct-by](../experiments/native-keys/README.md) keeps the first item per key using fresh state for each traversal. | Experimental. Plain keys are copied, Data keys are retained. Borrowed strings, pointers and slices are rejected. Eager callers still own the key lifetime decision. |
-| P60. Protocol results | The [same printer](../experiments/core-foundations/results/README.md) is available with a result record or named outputs, including the accepted byte count on failure. | Experimental value protocols with plain results and checked imported enums. P65 adds Data slots. Callback operations retain one result. |
+| P60. Protocol results | The [same printer](../experiments/core-foundations/results/README.md) is available with a result record or named outputs, including the accepted byte count on failure. | Experimental value protocols with plain results and checked imported enums. P65 adds Data slots and P70 adds one plain-element slice. Callback operations retain one result. |
 | P61. Integration | [Stream a release manifest](../experiments/core-foundations/README.md#p61-stream-a-release-manifest) applies display policy before key selection, observes the output quota and counts complete lines alongside bytes and errors. | One native map lives for the traversal. The destination and page storage remain caller-owned. |
 | P62. Generic callbacks | A [single identity function](../experiments/core-foundations/README.md#p62-use-a-generic-function-as-a-step) replaces the domain-specific key helper. Direct calls and transform steps share one managed specialization. | Experimental inference from a concrete item for unconstrained `$T -> T` on plain values or Data. Ordinary function composition still needs concrete signatures. |
 
@@ -285,7 +285,7 @@ the same protocol adapter and discard an independently owned history.
 |---|---|---|
 | P63. [Local composition](../experiments/core-foundations/local/README.md) | A simple `let` can name a closed composition for direct use, static parameters, eager calls and steps. The REPL sees retained definitions. | Operands are still named package procedures. Use a typed `fn` for general captures or P69 for scalar arguments. |
 | P64. [Function helpers](../experiments/core-foundations/combinators/README.md) | `juxt` returns scalar slots in source order. `partial` fixes leading literals and leaves one input. `constantly` ignores one evaluated input. | Package-level bindings require numeric or boolean literals. P69 extends local bindings. |
-| P65. [Protocol returns](../experiments/core-foundations/results/README.md#p65-carry-a-reference-in-each-data-slot) | Each Data slot in a multi-result value operation survives or is released independently. Tests cover success, discard, failed `try` and early exit. | Use `try` or explicit forwarding for managed results. A lone named Data result, native slices and managed aggregates still need separate lifetime proofs. |
+| P65. [Protocol returns](../experiments/core-foundations/results/README.md#p65-carry-a-reference-in-each-data-slot) | Each Data slot in a multi-result value operation survives or is released independently. Tests cover success, discard, failed `try` and early exit. | Use `try` or explicit forwarding for managed results. A lone named Data result and managed aggregates still need separate lifetime proofs. See P70 for a native slice. |
 | P66. [Expansion](../experiments/core-foundations/expansion/README.md) | Known collection results let eager `mapcat` use the same step as a streaming consumer. Standard transforms now clean up temporary string descriptor slices made with the default allocator. | Selectors and overloads still use the borrowed wrapper. The owner of the string bytes must remain live. |
 | P67. [Generic callbacks](../experiments/core-foundations/combinators/main.kvist) | The same `identity` and constant functions work in eager calls and steps on plain or Data items. A concrete procedure signature follows from the item type. | Unconstrained unary inputs with the same type as the result or a fixed scalar result. No inference of ownership for native views. |
 | P68. [Inbox](../experiments/core-foundations/inbox-tests/main.kvist) | Visible revisions yield six priorities and two urgent items. Both outputs and the quota query are tested on an empty input. | Combining the rules adds no new public syntax or automatic name. |
@@ -316,6 +316,57 @@ callback. A saved transform can use that callback. Returning a captured
 function, storing it as a procedure value or saving a native view
 remains outside this trial. See the [measurements and diagnostics](implementation-results-2026-12-25.md#p69-local-scalar-captures).
 
+### P70–P72. What crosses a function boundary?
+
+**P70. Who owns the result?** An adapter can return one native slice
+in a tuple. The [reader](../experiments/core-foundations/native-results/README.md)
+has two implementations of this contract.
+
+```clojure
+(defprotocol Readable
+  (read [x: $Self] -> [items: []int ok: bool]))
+
+(defn take-result [x: (Readable $T)] -> [xs: []int ok: bool]
+  (let [items (try (read x))]
+    (return items true)))
+```
+
+When the reader allocates with `make`, the caller receives the buffer
+on success and `try` releases it on failure. When the reader returns a
+field borrowed from its input, the original owner keeps it alive on
+both paths. The receiver type selects the implementation at compile
+time. An implementation that can do either at runtime is rejected.
+Independent `Data` results in the same tuple keep their usual rules.
+
+**P71. Which declaration wins?** A [separate compiler flag and a temporary
+library](../experiments/core-foundations/automatic-identity/README.md)
+let us exercise automatic `identity`. An existing local function,
+explicit import or retained REPL definition takes precedence. In the
+same file, `(identity x)` can name a function while `(identity.reserve dir request)`
+uses a package alias. Two existing Ro Agent Ops modules emitted identical
+Odin with the trial enabled and disabled.
+
+**P72. What does the callback require?** The [aggregation example](../experiments/core-foundations/callbacks/README.md)
+passes a function through `sum-by` and `total` into a `map` step.
+A concrete item type lets the compiler specialize a generic function,
+resolve a selector or choose a unique overload. The same declaration
+checks apply to eager calls and transform steps. A signature query
+without an item still needs a concrete function. A local capture can
+cross these calls only if it stays within its original scope.
+
+See the [measurements](implementation-results-2026-12-25.md#p70p72-function-boundaries)
+for the memory, package and interactive checks.
+
+### P73. Two capabilities on one type
+
+The [combined example](../experiments/core-foundations/combined/README.md)
+asks `Comparable` to select a value and `Printable` to write it.
+A single generic function works for versions and releases with different
+ordering policies. The signature states the comparison requirement.
+The printing requirement only surfaces when the compiler specializes
+the body. Omitting the writer adapter points into that body, even
+when the application calls a second generic wrapper.
+
 ### Which names belong in core?
 
 `identity` is the strongest first candidate. Its entire implementation
@@ -323,8 +374,9 @@ is an ordinary generic Kvist function. A direct slice call preserves a
 view. A directly forwarded fresh native buffer still needs an owner.
 The [application check](implementation-results-2026-12-25.md#local-rules-and-result-ownership)
 found two uses of `identity` as an import alias. Both coexist with an
-explicitly referred function. This evidence supports testing automatic
-resolution in isolation before committing to the name.
+explicitly referred function. P71 also verifies automatic
+resolution in those modules. Keep the name behind its own flag pending
+a decision about the standard API.
 
 Keep `comp` and `mapcat` available by explicit import for now. The
 two directions of composition and the two destination types of expansion
@@ -336,18 +388,17 @@ The standard set of 29 automatic collection operations is unchanged.
 
 ### Next evidence to collect
 
-1. **Native result lifetimes.** Trace one fresh slice and one borrowed
-   view through a selected adapter, a wrapper and `try`. Distinguish a
-   transfer from a local cleanup, including discarded slots. Keep the
-   current rejections until the tracked direct and generic paths agree.
-2. **Automatic name trial.** Compare ordinary, aliased and shadowing uses
-   of `identity` in real consumers with and without an automatic referral.
-   Include editor lookup, package invalidation, interactive redefinition
-   and a quoted query whose symbols must stay untouched.
-3. **One callback contract.** Compare the type and lifetime checks used
-   by signature queries, eager operations and transform emission. Reuse
-   the same facts when forwarding generic callbacks across an additional
-   procedure. Include selectors, overloads and unsupported result shapes.
+1. **Explain combined requirements.** Show the path from the P73
+   application through its generic wrapper to the missing implementation.
+   Compare what a caller and a library author can see before deciding
+   how to express both requirements in a signature.
+2. **Infer an associated type.** Use a lookup that can fail on an empty
+   input. Derive the value type from the selected declaration, check a
+   conflicting consumer and compare a second implementation.
+3. **Exercise the lifetime boundary.** Follow a reader through a real
+   consumer that processes a view before the next read. Check whether
+   separate allocations are actually needed before admitting two native
+   results. Prove that one buffer cannot be released via both slots.
 
 New automatic names, escaping environments and changes to native equality
 each require a separate decision.

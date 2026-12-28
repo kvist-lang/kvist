@@ -70,7 +70,20 @@ parse_value_operation :: proc(
 // A one-slot vector instead uses the scalar binding path, which lacks
 // that contract. Native views and fresh slices need distinct proofs.
 value_operation_results_error :: proc(e: ^Emitter, op: ^Operation_Contract) -> string {
+    // A single native slot avoids assuming independence of two views
+    // into the same allocation. Each Data slot already owns its reference.
+    has_slice := false
     for field, i in op.named_results {
+        if type_text_is_slice(field.ty) {
+            if has_slice { return fmt.tprintf("%s supports only one native slice result", op.source_name) }
+            has_slice = true
+            elem, ok := collection_element_type(field.ty)
+            if !ok || len(op.named_results) < 2 || !type_text_is_plain_value(e, elem) ||
+               strings.contains(elem, "$") || elem == "Self" || field.ownership != .Default {
+                return fmt.tprintf("%s result %d (%s) requires a slice of concrete plain elements in a tuple", op.source_name, i+1, field.name)
+            }
+            continue
+        }
         ty := resolve_callback_type_aliases(e, field.ty)
         defer delete(ty)
         if !strings.contains(ty, "$") && ty != "Self" {

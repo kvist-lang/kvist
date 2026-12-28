@@ -20,7 +20,7 @@ IR_Package_Group :: struct {
     cache_hit:   bool,
 }
 
-PACKAGE_ARTIFACT_CACHE_VERSION :: 17
+PACKAGE_ARTIFACT_CACHE_VERSION :: 18
 
 Cached_IR_Package_Group :: struct {
     version:                  int,
@@ -213,6 +213,11 @@ package_decls_interface_hash :: proc(decls: []IR_Decl, program: ^Emitter = nil) 
             // destructor even for a wrapper in another package, whose
             // own source and return type can remain unchanged.
             when EXPERIMENTAL_EXTENSIONS {
+                // Callers emit cleanup for a selected adapter, even if
+                // only its body changes and the result type stays fixed.
+                if proc_decl.operation_slice != .Unknown {
+                    hash = package_artifact_hash_text(hash, fmt.tprintf("operation-slice:%d", proc_decl.operation_slice))
+                }
                 if program != nil {
                     for index in 0..<result_dependency_count(&proc_decl) {
                         if !nested_array_type(result_dependency_type(&proc_decl, index)) { continue }

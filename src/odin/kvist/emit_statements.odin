@@ -844,6 +844,7 @@ emit_stmt :: proc(
         )
         for binding, binding_index in bindings {
             if err, ok := validate_rule_capture(e, binding); !ok { return err, false }
+            if err, ok := validate_slice_binding(e, binding, bindings[binding_index+1:], body[:]); !ok { return err, false }
             if binding.value.try_operand {
                 if err, ok := validate_try_cleanup(e, binding.value); !ok { return err, false }
             }
@@ -895,8 +896,18 @@ emit_stmt :: proc(
                 if ty, known := obvious_binding_type(e, binding); known && type_text_is_managed_value(e, ty) {
                     if err, ok := emit_scoped_let_initializer(e, binding, returns, "Data"); !ok { return err, false }
                     managed_ty, managed = ty, true
-                } else if err, ok := emit_let_value_binding_assignment(e, binding, returns); !ok {
-                    return err, false
+                } else {
+                    if err, ok := emit_let_value_binding_assignment(e, binding, returns); !ok { return err, false }
+                    when EXPERIMENTAL_EXTENSIONS {
+                        if !binding_has_explicit_cleanup_for_name(binding, binding.name) {
+                            lifecycle, known := infer_result_lifecycle(e, binding.value, 0, 1)
+                            defer result_lifecycle_delete(&lifecycle)
+                            if known && lifecycle.operation_slice && lifecycle.kind == .Owned_Delete &&
+                               destructured_result_cleanup_is_safe(e, bindings[:], binding_index, body[:], binding.name, true) {
+                                emit_result_lifecycle_cleanup(e, lifecycle, {binding.name}, 0)
+                            }
+                        }
+                    }
                 }
             } else {
                 value: string
@@ -2210,7 +2221,8 @@ emit_eval_print_stmt :: proc(e: ^Emitter, form: CST_Form) -> (Compile_Error, boo
         e.indent += 1
         push_local_type_scope(e)
         defer pop_local_type_scope(e)
-        for binding in bindings {
+        for binding, i in bindings {
+            if err, ok := validate_slice_binding(e, binding, bindings[i+1:], form.items[2:]); !ok { return err, false }
             if err, ok := validate_rule_capture(e, binding); !ok { return err, false }
             if binding_is_native_sequence_destructure(e, binding) {
                 err_native, ok_native := emit_native_sequence_let_binding(e, binding)

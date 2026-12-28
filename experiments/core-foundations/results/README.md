@@ -103,18 +103,20 @@ Only the selected implementation appears in a concrete call. An
 Operations that accept a generic callback continue to require a
 single result.
 
-An unsupported slot fails before code generation even without an
-adapter. For example,
+P70 also accepts one direct slice of plain elements in a tuple.
+For example, the [native reader](../native-results/README.md) can
+combine a slice with independently managed results.
 
 ```clojure
 (defprotocol Reader
   (read [x: $Self] -> [value: Data bytes: []int present: bool]))
 ```
 
-reports `read result 2 (bytes) must be a concrete plain value or a Data
-slot in a tuple, got []int`. Strings, pointers, dynamic arrays and records
-containing borrowed or managed fields also require a separate lifetime
-proof. Use an ordinary typed function with an explicit cleanup or
+The selected adapter must consistently allocate the slice with the
+default allocator or borrow it from an input. An unsupported slot such
+as `[]Data` fails even without an adapter. Strings, pointers, dynamic
+arrays and records containing borrowed or managed fields still require
+a separate lifetime proof. Use an ordinary typed function with an explicit cleanup or
 transfer point for these cases.
 
 ### Evidence behind the boundary
@@ -126,9 +128,9 @@ direct call emitted the chosen procedure but ownership analysis looked
 up the protocol method's name. The compiler now uses the receiver to
 select the adapter for result count, binding types, cleanup and discard.
 The same four-case probe still leaked 24 bytes per call for freshly
-allocated three-integer slices on both paths. Both fresh and borrowed
-slices remain rejected. Treating all slices as fresh could free storage
-owned by the caller.
+allocated three-integer slices on both paths. P65 therefore rejected
+both cases. P70 checks the selected adapter before scheduling cleanup.
+Treating all slices as fresh could free storage owned by the caller.
 
 A separate probe found that a lone named Data result leaked 152 bytes
 on each path. Four `[_ ok]` bindings with `:or-continue` leaked a total
@@ -153,7 +155,7 @@ allocate internally.
 The managed tests exercise two nonadjacent Data slots, early returns,
 failed `try` calls, whole-call discard and ignored slots. An equal-size
 edit changes `Data` to `[]u8` in the imported contract while retaining
-the file timestamp. Cold and cached builds must reject it and run the
+the file timestamp. The unchanged adapter still returns Data in that slot. Cold and cached builds must reject the mismatch and run the
 tracked tests again after restoration.
 
 The verifier compares `lifetimes --calls` with emitted Odin, runs the

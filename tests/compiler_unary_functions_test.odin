@@ -163,3 +163,66 @@ concrete_callback_inference_rejects_incompatible_results :: proc(t: ^testing.T) 
     defer kvist.compile_error_delete(&err)
     testing.expect(t, !ok && strings.contains(err.message, "callback"), err.message)
 }
+
+@(test)
+generic_unary_callback_binds_at_the_forwarding_call :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    source :: `(package main)
+(defn twice [x: $Number] -> Number (+ x x))
+(defn call [$f: (fn [x: $Input] -> $Output) x: Input] -> Output (f x))
+(defn via [$f: (fn [x: $T] -> $U) x: T] -> U (call f x))
+(defn run [] -> int (via twice 7))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect(t, strings.contains(output, "proc($f: proc(x: int) -> int, x: int) -> int"), output)
+    testing.expect(t, strings.contains(output, "return twice(kvist_arg)"), output)
+}
+
+@(test)
+generic_unary_callback_rejects_unsupported_contracts :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    prelude :: `(package main)
+(defn call [$f: (fn [x: $Item] -> $Result) x: Item] -> Result (f x))
+(defn via [$f: (fn [x: $T] -> $U) x: T] -> U (call f x))
+(defn same [x: $Value] -> Value x)
+(defn pair [x: $Value] -> [a: Value b: bool] (return x true))
+(defn borrowed [x: $Value] -> string "text")
+(defn optional [x: $Value :default 1] -> Value x)
+(defn inc1 [x: int] -> int (+ x 1))
+(defn inc2 [x: int] -> int (+ x 2))
+(def ambiguous (overload inc1 inc2))
+`
+    for sample in ([]struct{expr, message: string}{
+        {`(via same xs)`, "needs a plain value or Data, got []int"},
+        {`(via pair 1)`, "generic callback requires one borrowed input"},
+        {`(via borrowed 1)`, "generic callback requires one borrowed input"},
+        {`(via optional 1)`, "generic callback requires one borrowed input"},
+        {`(via ambiguous 1)`, "ambiguous callback ambiguous for int"},
+        {`(via ambiguous true)`, "no overload of ambiguous accepts bool"},
+        {`(transduce (map ambiguous) + 0 xs)`, "ambiguous callback ambiguous for int"},
+        {`(transduce (map borrowed) + 0 xs)`, "generic callback requires one borrowed input"},
+    }) {
+        source := strings.concatenate({prelude, "(defn bad [xs: []int] -> int ", sample.expr, ")"})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok && strings.contains(err.message, sample.message), err.message)
+    }
+}
+
+@(test)
+generic_unary_callback_cannot_escape_through_a_forwarder :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    source :: `(package main)
+(defn retain [$f: (fn [x: $T] -> int) x: T] -> (fn [x: T] -> int) f)
+(defn via [$f: (fn [x: $T] -> int) x: T] -> (fn [x: T] -> int) (retain f x))
+(defn leaking [delta: int] -> (fn [x: int] -> int)
+  (via (fn [x: int] -> int (+ x delta)) 4))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, !ok && strings.contains(err.message, "cannot be passed to via because callback parameter $f may escape"), err.message)
+}

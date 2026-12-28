@@ -342,8 +342,9 @@ resolve_mapping_callback :: proc(
     _, field := field_from_selector(callback)
     group, overloaded := find_overload_decl(e, name)
     local, bound := lookup_local_type(e, name)
+    if callback.bound_transform { bound = false }
     named := strings.has_prefix(output, "(")
-    fixed := !named && !strings.has_prefix(output, "$")
+    fixed := output != "" && !named && !strings.has_prefix(output, "$")
     when EXPERIMENTAL_EXTENSIONS {
         if callback.captured_constant {
             if len(inputs) != 1 || named {
@@ -359,8 +360,9 @@ resolve_mapping_callback :: proc(
         }
         if callback.kind == .Symbol && !bound && !field && !overloaded && len(inputs) == 1 && !named {
             if fn, found := find_proc_decl(e, name); found {
-                if _, actual, generic := transform_unary_signature(fn, inputs[0]); generic &&
-                   (inputs[0] == "Data" || type_text_is_plain_value(e, inputs[0])) {
+                if sig, err, generic := generic_unary_signature(e, fn, inputs[0], callback.span); generic {
+                    if err.message != "" { return {}, err }
+                    actual := sig.output
                     if fixed && !mapping_result_matches(e, output, actual) {
                         return {}, {message = fmt.tprintf("callback must return %s, got %s", output, actual), span = callback.span}
                     }

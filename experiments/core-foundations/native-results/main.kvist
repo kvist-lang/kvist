@@ -1,0 +1,333 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import mem "core:mem")
+(import b "./buffers")
+(import r "./reader")
+
+(t.deftest fresh-results-have-independent-owners
+  (let [x (b.Fresh 3 true)
+        [a ok] (r.read x)
+        [c valid] (r.forward x)]
+    (t.is ok)
+    (t.is valid)
+    (t.is (= (len a) 3))
+    (t.is (= a[0] 3))
+    (set! a[0] 9)
+    (t.is (= c[0] 3))))
+
+(t.deftest borrowed-results-alias-the-caller
+  (let [storage ([3]int [3 4 5])
+        x (b.View storage[:] true)
+        [a ok] (r.read x)
+        [c valid] (r.forward x)]
+    (t.is ok)
+    (t.is valid)
+    (set! a[0] 7)
+    (t.is (= c[0] 7))
+    (set! c[1] 8)
+    (t.is (= storage[0] 7))
+    (t.is (= storage[1] 8))))
+
+(t.deftest discard-fresh-results
+  (let [x (b.Fresh 5 false)
+        [_ ok] (r.read x)
+        [_ valid] (r.forward x)]
+    (discard (r.read x))
+    (discard (r.forward x))
+    (t.is (not ok))
+    (t.is (not valid))))
+
+(t.deftest discard-borrowed-results
+  (let [storage ([2]int [6 7])
+        x (b.View storage[:] false)
+        [_ ok] (r.read x)
+        [_ valid] (r.forward x)]
+    (discard (r.read x))
+    (discard (r.forward x))
+    (t.is (not ok))
+    (t.is (not valid))
+    (t.is (= storage[0] 6))))
+
+(defn- first-direct [x: b.Fresh] -> [n: int ok: bool]
+  (let [xs (try (r.read x))]
+    (when (< x.n 0) (return 0 true))
+    (return xs[0] true)))
+
+(defn- first-forwarded [x: b.Fresh] -> [n: int ok: bool]
+  (let [xs (try (r.forward x))]
+    (when (< x.n 0) (return 0 true))
+    (return xs[0] true)))
+
+(t.deftest try-cleans-up-on-every-exit
+  (let [fresh (b.Fresh 8 true)
+        early (b.Fresh -1 true)
+        failed (b.Fresh 9 false)
+        [a ok] (first-direct fresh)
+        [c valid] (first-forwarded fresh)
+        [d done] (first-direct early)
+        [e finished] (first-forwarded early)
+        [f found] (first-direct failed)
+        [g available] (first-forwarded failed)]
+    (t.is (and ok valid done finished))
+    (t.is (= a 8))
+    (t.is (= c 8))
+    (t.is (= d 0))
+    (t.is (= e 0))
+    (t.is (not found))
+    (t.is (not available))
+    (t.is (= f 0))
+    (t.is (= g 0))))
+
+(defn- take-fresh [x: b.Fresh] -> [items: []int ok: bool]
+  (let [xs (try (r.forward x))]
+    (return xs true)))
+
+(t.deftest transfer-the-successful-result
+  (let [[items ok] (take-fresh (b.Fresh 6 true))
+        [empty found] (take-fresh (b.Fresh 7 false))]
+    (t.is ok)
+    (t.is (= items[0] 6))
+    (t.is (not found))
+    (t.is (= (len empty) 0))))
+
+(defn- touch-direct [x: b.View] -> [n: int ok: bool]
+  (let [xs (try (r.read x))]
+    (inc! xs[0])
+    (return xs[0] true)))
+
+(defn- touch-forwarded [x: b.View] -> [n: int ok: bool]
+  (let [xs (try (r.forward x))]
+    (inc! xs[0])
+    (return xs[0] true)))
+
+(t.deftest try-keeps-the-original-storage
+  (let [storage ([2]int [10 11])
+        present (b.View storage[:] true)
+        missing (b.View storage[:] false)
+        [a ok] (touch-direct present)
+        [c valid] (touch-forwarded present)
+        [_ found] (touch-direct missing)
+        [_ available] (touch-forwarded missing)]
+    (t.is ok)
+    (t.is valid)
+    (t.is (= a 11))
+    (t.is (= c 12))
+    (t.is (not found))
+    (t.is (not available))
+    (t.is (= storage[0] 12))))
+
+(t.deftest guarded-discard-releases-before-control-transfer
+  (dotimes [i 4]
+    (let [[_ ok] (r.read (b.Fresh i (> i 1))) :or-continue]
+      (t.is ok)))
+  (dotimes [i 4]
+    (let [[_ ok] (r.forward (b.Fresh i (< i 2))) :or-break]
+      (t.is ok))))
+
+(defn- read-twice [x: b.Fresh y: b.View] -> [n: int ok: bool]
+  (let [a (try (r.relay x))
+        c (try (r.relay y))]
+    (return (+ a[0] c[0]) true)))
+
+(t.deftest only-the-fresh-adapter-allocates
+  (let [storage ([2]int [6 7])
+        yes (b.Fresh 8 true)
+        no (b.Fresh 9 false)
+        view (b.View storage[:] true)
+        missing (b.View storage[:] false)
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [[n ok] (read-twice yes view)
+          [_ first-failed] (read-twice no view)
+          [_ second-failed] (read-twice yes missing)
+          allocated track.total-allocation-count
+          released track.total-free-count
+          live track.current-memory-allocated]
+      (set! context.allocator allocator)
+      (t.is ok)
+      (t.is (= n 14))
+      (t.is (not first-failed))
+      (t.is (not second-failed))
+      (t.is (= allocated 3))
+      (t.is (= released 3))
+      (t.is (= live 0))
+      (t.is (= storage[0] 6)))))
+
+(defn- keep-alias [x: b.Fresh] -> [items: []int ok: bool]
+  (let [[xs valid] (r.read x)
+        alias xs]
+    (return alias valid)))
+
+(t.deftest transfer-via-alias
+  (let [[a ok] (keep-alias (b.Fresh 12 true))
+        [c found] (keep-alias (b.Fresh 14 false))]
+    (t.is ok)
+    (t.is (not found))
+    (t.is (= a[0] 12))
+    (t.is (= c[0] 14))))
+
+(defn- return-view [x: b.View] -> [items: []int ok: bool]
+  (let [xs (try (r.relay x))]
+    (return xs true)))
+
+(t.deftest returned-view-still-belongs-to-the-caller
+  (let [storage ([3]int [1 2 3])
+        [a ok] (return-view (b.View storage[:] true))
+        [empty absent] (return-view (b.View storage[:] false))]
+    (t.is ok)
+    (set! a[1] 15)
+    (t.is (= storage[1] 15))
+    (t.is (not absent))
+    (t.is (= (len empty) 0))))
+
+(t.deftest guarded-bindings-release-before-continue-and-break
+  (let [total 0]
+    (dotimes [i 4]
+      (let [[xs ok] (r.relay (b.Fresh i (> i 1))) :or-continue]
+        (mut! total += xs[0])))
+    (dotimes [i 4]
+      (let [[xs ok] (r.read (b.Fresh i (< i 2))) :or-break]
+        (mut! total += xs[0])))
+    (t.is (= total 6))))
+
+(t.deftest local-alias-of-owned-and-borrowed-slots
+  (let [storage ([2]int [2 7])
+        [xs ok] (r.read (b.Fresh 4 true))
+        [ys valid] (r.relay (b.View storage[:] true))
+        x xs
+        y ys]
+    (t.is ok)
+    (t.is valid)
+    (set! x[0] 10)
+    (set! y[1] 11)
+    (t.is (= xs[0] 10))
+    (t.is (= storage[1] 11))))
+
+;; Two independent Data references surround one native result. The
+;; status describes the read, not whether an allocation took place.
+(defn- unpack-fresh [x: b.Fresh] -> [left: Data items: []int right: Data ok: bool]
+  (let [xs (make []int 3)]
+    (set! xs[0] x.n)
+    (return [x.n] xs [x.n x.n] x.ok)))
+
+(defn- unpack-view [x: b.View] -> [left: Data items: []int right: Data ok: bool]
+  (return [x.items[0]] x.items [x.items[0] x.items[0]] x.ok))
+
+(defprotocol Packed
+  (unpack [x: $Self] -> [a: Data rows: []int b: Data ok: bool]
+    (overload unpack-fresh unpack-view)))
+
+(defn- unpack-via [x: (Packed $T)] -> [head: Data values: []int tail: Data valid: bool]
+  (unpack x))
+
+(t.deftest discard-native-and-data-independently
+  (let [storage ([2]int [3 4])
+        view (b.View storage[:] true)
+        fresh (b.Fresh 7 true)
+        [a _ _ ok] (unpack fresh)
+        [_ xs c valid] (unpack-via fresh)
+        [_ ys _ present] (unpack view)
+        [d _ e found] (unpack-via view)]
+    (t.is (and ok valid present found))
+    (t.is (data.equal? a '[7]))
+    (t.is (data.equal? c '[7 7]))
+    (t.is (data.equal? d '[3]))
+    (t.is (data.equal? e '[3 3]))
+    (t.is (= xs[0] 7))
+    (set! ys[1] 8)
+    (t.is (= storage[1] 8))))
+
+(t.deftest discard-every-mixed-slot-on-failure
+  (let [storage ([2]int [3 4])
+        view (b.View storage[:] false)
+        fresh (b.Fresh 7 false)]
+    (discard (unpack fresh))
+    (discard (unpack-via fresh))
+    (discard (unpack view))
+    (discard (unpack-via view))
+    (t.is (= storage[1] 4))))
+
+(defn- fresh-head [x: b.Fresh] -> [summary: Data ok: bool]
+  (let [[head xs tail] (try (unpack x))]
+    (when (= xs[0] 7) (return head true))
+    (return tail true)))
+
+(defn- view-tail [x: b.View] -> [summary: Data ok: bool]
+  (let [[_ xs tail] (try (unpack-via x))]
+    (inc! xs[0])
+    (return tail true)))
+
+(t.deftest try-releases-the-other-slots
+  (let [storage ([2]int [3 4])
+        [a ok] (fresh-head (b.Fresh 7 true))
+        [c valid] (view-tail (b.View storage[:] true))
+        [d found] (fresh-head (b.Fresh 9 false))
+        [e present] (view-tail (b.View storage[:] false))]
+    (t.is ok)
+    (t.is valid)
+    (t.is (not found))
+    (t.is (not present))
+    (t.is (data.equal? a '[7]))
+    (t.is (data.equal? c '[3 3]))
+    (t.is (data.equal? d 'nil))
+    (t.is (data.equal? e 'nil))
+    (t.is (= storage[0] 4))))
+
+(t.deftest nested-initializers-release-after-last-use
+  (let [size (let [[xs ok] (r.read (b.Fresh 4 true))] (len xs))
+        first: int (let [[ys valid] (r.forward (b.Fresh 8 true))] ys[0])]
+    (t.is (= size 3))
+    (t.is (= first 8)))
+  (t.is (= (let [[xs ok] (r.read (b.Fresh 4 true))] xs[0]) 4)))
+
+(t.deftest transfer-out-of-a-nested-initializer
+  (let [items (let [[xs ok] (r.read (b.Fresh 9 true))] xs)]
+    (t.is (= items[0] 9))))
+
+(t.deftest inner-alias-leaves-the-outer-owner-live
+  (let [[xs ok] (r.read (b.Fresh 4 true))]
+    (let [view xs]
+      (t.is (= view[0] 4)))
+    (t.is ok)
+    (t.is (= xs[0] 4))))
+
+(t.deftest local-subslices-and-alias-chains
+  (let [[xs ok] (r.relay (b.Fresh 4 true))
+        tail xs[1:]
+        view xs
+        alias view]
+    (t.is ok)
+    (t.is (= (len tail) 2))
+    (set! alias[1] 9)
+    (t.is (= tail[0] 9))))
+
+(t.deftest generic-try
+  (let [storage ([2]int [2 3])
+        [a ok] (r.checked (b.Fresh 8 true))
+        [c valid] (r.checked (b.View storage[:] true))
+        [_ found] (r.checked (b.Fresh 9 false))
+        [_ present] (r.checked (b.View storage[:] false))]
+    (t.is (= a 8))
+    (t.is (= c 2))
+    (t.is ok)
+    (t.is valid)
+    (t.is (not found))
+    (t.is (not present))))
+
+(t.deftest generic-transfer
+  (let [storage ([2]int [2 3])
+        [a ok] (r.take-result (b.Fresh 8 true))
+        [c valid] (r.take-result (b.View storage[:] true))
+        [_ found] (r.take-result (b.Fresh 9 false))
+        [_ present] (r.take-result (b.View storage[:] false))]
+    (t.is (= a[0] 8))
+    (set! c[1] 8)
+    (t.is (= storage[1] 8))
+    (t.is ok)
+    (t.is valid)
+    (t.is (not found))
+    (t.is (not present))))

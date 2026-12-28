@@ -21,9 +21,9 @@ distinct_projection_type :: proc(e: ^Emitter, callback: CST_Form, input: string)
             ty, _ := proc_type_single_return_type(binding.ty)
             return ty
         }
-        fn, ok := find_proc_decl(e, name)
-        if !ok { return "" }
-        if _, output, generic := transform_unary_signature(fn, input); generic { return output }
+        fn, _ := transform_unary_member(e, callback, name, input)
+        if fn == nil { return "" }
+        if sig, _, generic := generic_unary_signature(e, fn, input, callback.span); generic { return sig.output }
         returns = fn.returns
     } else if decl_head_name(callback) == "fn" {
         fn, _, ok := parse_callback_literal(e, callback, input)
