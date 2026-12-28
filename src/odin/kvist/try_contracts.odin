@@ -75,6 +75,15 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form) -> (types: [dynamic]s
         return
     }
     head, args := call.items[0].text, call.items[1:]
+    // transduce always returns the accumulator. Source macros can wrap
+    // a status-only call in a lexical block to evaluate arguments once.
+    // Keep multi-result inference on the declaration path below.
+    if head == "transduce" || head == "let" || form_head_is_do(call) {
+        if ty, known := obvious_form_type(e, call); known && try_error_type(e, ty) {
+            append(&types, ty)
+        }
+        return
+    }
     if ty, known := proc_value_call_type(e, call); known {
         results, ok := proc_type_return_types(ty)
         if ok { return results }

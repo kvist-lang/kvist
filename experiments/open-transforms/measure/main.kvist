@@ -1,6 +1,9 @@
 (package main)
 (import batch "../batch")
 (import stream "../stream")
+(import meter "../meter")
+(import writer "../writer")
+(import strings "core:strings")
 (import checked "../checked")
 (import data "kvist:data")
 (import mem "core:mem")
@@ -70,6 +73,26 @@
     (assert (= result.err .None))
     result.value))
 
+(defn validated-runs [xs: interval.Interval] -> int
+  (let [rule (comp prefix (mapcat record) (checked.unpack 1) (meter.limit 63) (take 32))
+        result (meter.read rule xs)]
+    (assert (= result.input .None))
+    (assert (= result.meter .None))
+    (assert (= result.accepted 32))
+    result.total))
+
+(defn written [xs: interval.Interval] -> int
+  (let [storage (zero [32]byte)
+        buffer (strings.builder-from-bytes storage[:])
+        dst (writer.Destination :stream (strings.to-writer (addr buffer)))
+        rule (comp prefix (mapcat record) (checked.unpack 1) (take 32))
+        err (writer.bytes! (addr dst) rule xs)
+        total 0]
+    (assert (= err .None))
+    (assert (= dst.written 32))
+    (for [x storage] (mut! total += (int x)))
+    total))
+
 (defn measure [label: string f: (fn [xs: interval.Interval] -> int)]
   (let [original context.allocator
         track (zero mem.Tracking-Allocator)
@@ -99,4 +122,6 @@
   (measure "checked" validated)
   (measure "sampled" sampled)
   (measure "checked-windows" checked-windows)
-  (measure "decoded" decoded))
+  (measure "decoded" decoded)
+  (measure "overloaded" validated-runs)
+  (measure "written" written))

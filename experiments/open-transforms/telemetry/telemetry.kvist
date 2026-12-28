@@ -1,0 +1,43 @@
+(package telemetry)
+(import io "core:io")
+(import input "../input")
+(import checked "../checked")
+(import meter "../meter")
+(import writer "../writer")
+
+;; A record contains encoded counts and sample readings. Decode the
+;; counts, check each individual reading and write one byte per sample.
+(def readings (comp (checked.unpack 64) (meter.limit 200)))
+
+(defenum Error [None BadRecord Truncated Overload ReadFailed WriteFailed])
+(defstruct Receipt [count: int err: Error])
+
+(defn- bad-record [r: Receipt err: checked.Batch-Error] -> Receipt
+  (Receipt r.count (if (= err .Incomplete) .Truncated .BadRecord)))
+(defn- overload-fault [r: Receipt err: meter.Error] -> Receipt
+  (Receipt r.count .Overload))
+(def- failed (overload bad-record overload-fault))
+
+(defn deliver [dst: ^writer.Destination xs: $C] -> Receipt
+  (transduce readings
+    (experimental-checked-reducer
+      (fn [r: Receipt value: int] -> Receipt
+        (let [before dst.written
+              err (writer.write! dst value)
+              n (+ r.count (- dst.written before))]
+          (if (= err .None)
+            (Receipt n .None)
+            (reduced (Receipt n .WriteFailed)))))
+      failed)
+    (zero Receipt) xs))
+
+;; The cursor reports read failures only on a pull that cannot supply
+;; another item. A partial record then reflects the underlying I/O error.
+(defn transfer [source: io.Reader sink: io.Writer] -> [receipt: Receipt cause: io.Error]
+  (let [err (zero io.Error)
+        src (input.Samples source (addr err))
+        dst (writer.Destination :stream sink)
+        result (deliver (addr dst) src)]
+    (when (!= err .None)
+      (return (Receipt result.count .ReadFailed) err))
+    (return result dst.err)))

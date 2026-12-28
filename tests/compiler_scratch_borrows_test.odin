@@ -137,3 +137,24 @@ scratch_reduction_tracks_deferred_dynamic_storage :: proc(t: ^testing.T) {
         if !ok { testing.expect(t, strings.contains(err.message, "borrowed reduction item"), err.message) }
     }
 }
+
+@(test)
+scratch_group_cannot_store_the_reused_view :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    source := scratch_adapter + `
+(defn groups [size: int xs: (coll.Reducible $C $T)] -> (dynamic (dynamic T))
+  (let [out (make (dynamic (dynamic T)))
+        dst (addr out)]
+    (discard (reduce (fn [n: int x: T] -> int
+                       (append dst ([dynamic]T [x]))
+                       (+ 1 n))
+                0 xs))
+    out))
+(defn bad [] -> (dynamic (dynamic []int)) (groups 1 (Scratch 3)))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, !ok, "nested output keeps a recycled slice") { return }
+    testing.expect(t, strings.contains(err.message, "borrowed reduction item"), err.message)
+    testing.expect_value(t, source[err.span.start:err.span.end], "(Scratch 3)")
+}

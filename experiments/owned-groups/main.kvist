@@ -6,8 +6,8 @@
 
 (t.deftest owned-partitions
   (let [xs ([]int [1 2 3 4 5])
-        complete (g.partition 2 xs) :defer-with g.delete!
-        all (g.partition-all 2 xs) :defer-with g.delete!]
+        complete (g.partition 2 xs)
+        all (g.partition-all 2 xs)]
     (set! xs[0] 90)
     (t.is (= (len complete) 2))
     (t.is (= (len all) 3))
@@ -22,9 +22,9 @@
 
 (t.deftest groups-keep-their-own-data-references
   (let [xs ([]int [1 2 3 4 5])
-        rows (saved-rows xs) :defer-with g.delete!
+        rows (saved-rows xs)
         original (map row xs)
-        complete (g.partition 2 original) :defer-with g.delete!]
+        complete (g.partition 2 original)]
     (t.is (= (len rows) 3))
     (t.is (= (len complete) 2))
     (t.is (data.equal? rows[2][0] '[5]))
@@ -33,8 +33,8 @@
 (defn- agrees? [size: int n: int] -> bool
   (let [pulls 0
         xs (interval.Interval 1 (+ size 1) (addr pulls))
-        all (g.partition-all n xs) :defer-with g.delete!
-        full (g.partition n xs) :defer-with g.delete!
+        all (g.partition-all n xs)
+        full (g.partition n xs)
         expected (if (> n 0) (/ size n) 0)
         extra (if (and (> n 0) (> (% size n) 0)) 1 0)]
     (when (!= pulls (if (> n 0) (* 2 size) 0)) (return false))
@@ -54,3 +54,41 @@
   (dotimes [size 33]
     (dotimes [i 13] (t.is (agrees? size (- i 1))))
     (t.is (agrees? size 1000000000))))
+
+;; A consumer can leave at any point after acquiring the groups.
+(defn- peak [xs: []int stop?: bool] -> int
+  (let [groups (g.partition-all 2 xs)]
+    (when stop? (return -1))
+    groups[0][0]))
+
+(defn- checked-groups [xs: []int success?: bool] -> [rows: (dynamic (dynamic Data)) ok: bool]
+  (let [pages (saved-rows xs)]
+    (return pages success?)))
+
+(defn- read-checked [xs: []int success?: bool] -> [value: int ok: bool]
+  (let [rows (try (checked-groups xs success?))]
+    (return (len rows) true)))
+
+(t.deftest early-exits-and-transferred-results
+  (let [xs ([]int [1 2 3])
+        [n ok] (read-checked xs true)
+        [failed bad] (read-checked xs false)]
+    (t.is (= (peak xs true) -1))
+    (t.is (= (peak xs false) 1))
+    (t.is ok)
+    (t.is (= n 2))
+    (t.is (not bad))
+    (t.is (= failed 0))
+    (discard (g.partition-all 2 xs))
+    (discard (saved-rows xs))))
+
+(defn- choose [keep?: bool xs: []int] -> (dynamic (dynamic Data))
+  (if keep? (return (saved-rows xs)) (return nil)))
+
+(t.deftest optional-groups-share-the-producers-cleanup
+  (let [xs ([]int [7 8 9])
+        present (choose true xs)
+        absent (choose false xs)]
+    (t.is (= (len present) 2))
+    (t.is (data.equal? present[1][0] '[9]))
+    (t.is (= (len absent) 0))))

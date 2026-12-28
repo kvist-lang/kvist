@@ -874,6 +874,18 @@ infer_result_lifecycle :: proc(
         proc_decl = concrete
     }
     result_type := proc_decl.returns.named[result_index].ty
+    if EXPERIMENTAL_EXTENSIONS && nested_array_type(result_type) {
+        cleanup, _ := nested_result_slot_cleanup(e, proc_decl, result_index)
+        if cleanup != "" {
+            return Result_Lifecycle{
+                kind = .Owned_Custom,
+                cleanup_head = strings.clone(cleanup),
+                result_type = strings.clone(result_type),
+                condition = .Always,
+                condition_index = -1,
+            }, true
+        }
+    }
     if form.try_operand && result_index < result_count-1 &&
        (type_text_is_dynamic_array(result_type) || type_text_is_slice(result_type)) {
         kind := try_storage_slot(e, proc_decl, result_index)

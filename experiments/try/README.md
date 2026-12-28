@@ -18,6 +18,7 @@ the third fails before the counter advances.
 | Suite | What to check |
 |---|---|
 | [imports](imports/main.kvist) | A failed load returns zero. Failure on save 43 returns 42 and the original error. No later save runs. |
+| [records](imports/records.kvist) | A macro returning a single error evaluates its destination once. The outer function skips the success path after a failed reduction. |
 | [ordering](ordering/main.kvist) | Trace digits record exactly which arguments, branches and later bindings run. Only the selected side of a short circuit runs. |
 | [scopes](scopes/main.kvist) | Shadowed status names, expression blocks, a nested function, a loop condition and an error enum imported from another package. |
 | [partials](partials/main.kvist) | Independently owned and borrowed slots, discarded values, transfer of one sibling, a callback, a slice allocation, owned text and Data. |

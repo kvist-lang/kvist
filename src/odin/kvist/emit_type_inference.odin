@@ -1049,6 +1049,10 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
             if ok_then_ty && ok_else_ty && then_ty == else_ty {
                 return then_ty, true
             }
+            if EXPERIMENTAL_EXTENSIONS {
+                if form.items[3].kind == .Nil && ok_then_ty && nested_array_type(then_ty) { return then_ty, true }
+                if form.items[2].kind == .Nil && ok_else_ty && nested_array_type(else_ty) { return else_ty, true }
+            }
         }
         if is_symbol(form.items[0], "let") || form_head_is_do(form) || form_head_is_case(form) || form_head_is_match(form) {
             return obvious_block_expr_type(e, form)

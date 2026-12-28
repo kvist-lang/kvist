@@ -1,0 +1,20 @@
+(package main)
+(import io "core:io")
+(import fmt "core:fmt")
+(import os "core:os")
+;; Install the Samples traversal explicitly for this application.
+(import input "../input")
+(import telemetry "../telemetry")
+
+(defn run [source: io.Reader sink: io.Writer] -> int
+  (let [[result cause] (telemetry.transfer source sink)
+        unit (if (= result.count 1) "byte" "bytes")]
+    (when (!= result.err .None)
+      (fmt.eprintf "%v after %d %s" result.err result.count unit)
+      (when (!= cause .None) (fmt.eprintf " (%v)" cause))
+      (fmt.eprintf "\n")
+      (return 1))
+    0))
+
+(defn main []
+  (os.exit (run (os.to-reader os.stdin) (os.to-writer os.stdout))))

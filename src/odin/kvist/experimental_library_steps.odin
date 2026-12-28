@@ -12,6 +12,7 @@ Library_Stage :: struct {
     position: int,
     next, emit: string,
     error_ty, fail: string,
+    pass_acc: bool,
     terminal: int,
 }
 
@@ -186,7 +187,9 @@ emit_library_continuation :: proc(b: ^strings.Builder, stage: Library_Stage, lev
 emit_library_failure :: proc(b: ^strings.Builder, stage: Library_Stage, ctx, status, guard: string, depth: int, finishing: bool) {
     fmt.sbprintf(b, "if %s%s != nil {{\n", guard, status)
     append_indent(b, depth+1)
-    fmt.sbprintf(b, "%s.result^ = %s(%s)\n", ctx, stage.fail, status)
+    fmt.sbprintf(b, "%s.result^ = %s(", ctx, stage.fail)
+    if stage.pass_acc { fmt.sbprintf(b, "%s.result^, ", ctx) }
+    fmt.sbprintf(b, "%s)\n", status)
     append_indent(b, depth+1)
     fmt.sbprintf(b, "%s.stopped = %d\n", ctx, stage.terminal)
     if !finishing {

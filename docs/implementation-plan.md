@@ -26,8 +26,10 @@ storage. P29–P31 [cross package boundaries](collection-architecture.md#library
 and let the consumer choose the result of a named library rule. P32–P35
 cover [selection, group lifetimes, completion and failure](collection-architecture.md#groups-and-completion).
 P36–P40 exercise [a shared contract for consumers](collection-architecture.md#a-shared-contract-for-consumers).
-Next, verify [ownership across library boundaries](collection-architecture.md#next-stage--ownership-across-library-boundaries)
-with fallible writers and independent groups before selecting a public interface.
+P41–P45 verify [ownership across library boundaries](collection-architecture.md#ownership-across-library-boundaries)
+with fallible writers and independent groups. Next, [review the library
+contract](collection-architecture.md#next-stage--review-the-library-contract)
+against another library and the standard compiler.
 
 ## A Kvist library across builds, editors and the REPL
 
@@ -497,6 +499,11 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P38 | [Iterator sources](../experiments/open-transforms/iterator.md) run library rules and dispose after stage cleanup, including on failure and zero demand. |
 | P39 | [Checked delivery](../experiments/open-transforms/failure.md#choosing-what-to-keep-on-failure) covers bursts, borrowed windows, owned results and committed prefixes. |
 | P40 | [Owned groups](../experiments/owned-groups/README.md) exercise partial batches, retained Data and explicit nested cleanup. Keep this library experimental. |
+| P41 | [Checked writers](../experiments/open-transforms/writer.md) stop at a rejected byte or Data page, including during completion. An ordinary `try` propagates a known error-only reduction. |
+| P42 | [Independent errors](../experiments/open-transforms/handlers.kvist) use a static overload per error type. A handler can also receive the accepted prefix. |
+| P43 | [Nested cleanup](ownership.md#nested-group-results-in-the-extension-trial) follows producer and wrapper returns, partial failure and discarded results. A change of destructor invalidates the cached caller. [Inspect the selected cleanup](../experiments/owned-groups/README.md#inspect-the-cleanup) with `kvist lifetimes`. |
+| P44 | [Temporary results](../experiments/owned-groups/temporaries.kvist) preserve evaluation order and survive until their last consumer. Test conditional acquisition, Data retention and escapes. |
+| P45 | [Streaming telemetry](../experiments/open-transforms/telemetry.md) uses one rule for native input and a buffered reader, with a byte writer, separate error domains and a committed byte count. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols

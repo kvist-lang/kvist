@@ -867,8 +867,9 @@ emit_stmt :: proc(
             destructured_owners: [dynamic]Destructured_Owner
             defer delete(destructured_owners)
             automatic_native := false
+            cleanup := ""
             if _, elem, sequence := binding_native_sequence_type(e, binding); sequence {
-                if type_text_has_managed_lifecycle(e, elem) && form_produces_owned_value(binding.value, e) {
+                if temporary_items_expire(e, binding.value, elem) && form_produces_owned_value(binding.value, e) {
                     names: [dynamic]string
                     defer delete(names)
                     binding_declared_names_append(binding, &names)
@@ -914,6 +915,26 @@ emit_stmt :: proc(
                 }
                 value, managed_ty, managed, automatic_native =
                     managed_binding_value_text(e, binding, value)
+                if automatic_native && nested_array_type(managed_ty) {
+                    cleanup = nested_result_cleanup(e, binding.value)
+                    if cleanup != "" {
+                        issue := check_nested_binding(e, binding.name, cleanup, binding, bindings[binding_index+1:], body[:],
+                                                      last_in_proc && returns.kind != .None)
+                        if issue.message != "" { return issue, false }
+                    }
+                }
+                if EXPERIMENTAL_EXTENSIONS && len(binding.pattern) > 1 {
+                    for name, i in binding.pattern {
+                        lifecycle, known := infer_result_lifecycle(e, binding.value, i, len(binding.pattern))
+                        if !known { continue }
+                        defer result_lifecycle_delete(&lifecycle)
+                        if lifecycle.kind == .Owned_Custom && nested_array_type(lifecycle.result_type) {
+                            issue := check_nested_binding(e, name, lifecycle.cleanup_head, binding, bindings[binding_index+1:], body[:],
+                                                          last_in_proc && returns.kind != .None)
+                            if issue.message != "" { return issue, false }
+                        }
+                    }
+                }
                 if binding.is_result_binding && binding.or_modifier == "or-return" {
                     if !named_returns_match_binding_pattern(returns, binding.pattern[:]) {
                         return Compile_Error{
@@ -1012,7 +1033,7 @@ emit_stmt :: proc(
                 owner_flag := managed_owner_flag_name(e)
                 emit_line(e, fmt.tprintf("%s := true", owner_flag))
                 if install_managed_cleanup {
-                    emit_managed_owner_cleanup(e, managed_ty, binding.name, owner_flag)
+                    emit_managed_owner_cleanup(e, managed_ty, binding.name, owner_flag, cleanup)
                 }
                 bind_managed_local_owner(e, binding.name, owner_flag, caller_backed_data)
                 if cleanup_plan_tracked {
@@ -2103,14 +2124,14 @@ emit_eval_print_expr :: proc(e: ^Emitter, form: CST_Form) -> (Compile_Error, boo
         return {}, true
     }
     if form_is_owned_result(form, e) || form_is_owned_allocation_result(form) {
-        value, err_value, ok_value := emit_expr(e, form)
+        ty, _ := obvious_form_type(e, form)
+        value, err_value, ok_value := emit_owned_collection_expr(e, form, ty)
         if !ok_value {
             return err_value, false
         }
         temp := eval_temp_name(e)
         emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", temp), value, form.span)
-        ty, _ := obvious_form_type(e, form)
-        emit_native_temp_cleanup(e, ty, temp)
+        emit_native_temp_cleanup(e, form, ty, temp)
         emit_line_mapped(e, fmt.tprintf("fmt.println(%s)", temp), form.span)
         return {}, true
     }

@@ -307,9 +307,8 @@ window allocated once for its reusable buffer.
 P40 tests [owned groups](../experiments/owned-groups/README.md) in a
 Kvist package with no additional compiler support. The trial checks 462
 combinations of width and size, including a discarded group of retained
-Data. The native result still needs explicit nested cleanup, and an
-owned intermediate must be bound before grouping. These constraints
-keep the operation out of core for now.
+Data. At P40 the caller had to clean up both levels of the native result
+explicitly and bind an owned intermediate before grouping.
 
 The standard and five-flag builds each passed 1,325 compiler tests and
 33 CLI tests. The matrix passed 534 tracked tests in 36 suites, nREPL and LLVM
@@ -318,6 +317,65 @@ builds after [limiting Odin compiler threads on Darwin arm64](odin-compatibility
 The example check covered 125 files. All 102 comparison programs gave
 identical generated code and diagnostics. The static extension verifier
 and focused Vev, Kimen and Ro Agent Ops tests passed with existing warnings.
+
+### Checked writers and owned group results
+
+On 28 December 2026 P41–P45 tested how far the same rule could travel
+across packages without changing the public language.
+
+**Standard compiler.** A [record macro](../experiments/try/imports/records.kvist)
+can bind a destination once, reduce until it sees an error and pass
+that status straight to `try`. Taking the address of a local or field
+in an immediate expression still updates the original storage. An
+imported `io.Error` keeps its qualifier alongside a local `Error`.
+The [Odin importer](../src/odin/kvist/emit_calls.odin) follows simple
+package-local aliases such as `Reader :: Stream` for constructor and
+field lookup. Tests cover alias chains across files and cycles.
+
+**Checked delivery.** The [writer tests](../experiments/open-transforms/writer.md)
+compare the accepted bytes, status, pull count and cursor disposal in
+2,366 cases. A rejected Data page is released even during final delivery.
+Two independent error enums select direct calls through an overload.
+The selected handler may take the accumulator as well as the error.
+A missing or ambiguous conversion is a compile error.
+
+**Ownership.** In the [grouping trial](../experiments/owned-groups/README.md)
+the producer specifies cleanup. Returning the entire result transfers
+the obligation. A caller can map over a temporary grouping of managed
+values and keep the resulting integers. The compiler rejects a row
+that escapes on its own. The [cache check](../experiments/owned-groups/verify.py)
+changes only the selected destructor in a dependency while preserving
+file length and modification time. The cached consumer used the old
+destructor until the package fingerprint included the effective cleanup
+of each result slot. Warm and cold builds now agree. The
+[`lifetimes` report](../experiments/owned-groups/README.md#inspect-the-cleanup)
+uses that same analysis to identify the cleanup procedure, its definition
+and the return slot it applies to.
+
+**Streams.** The [unpack program](../experiments/open-transforms/telemetry.md)
+reuses the rule from a native slice on a buffered stream. Seven process
+tests check exact stdout, stderr and exit status. A further comparison
+with an independent decoder agreed on 372 inputs, including records
+around the 4 KiB and 8 KiB boundaries. A simulated reader tests empty
+reads, data accompanied by EOF or a read error, and a write failure
+before the next pull.
+
+All [thirteen measured reductions](../experiments/open-transforms/README.md#choosing-a-group-representation)
+returned 1,024 after 63 pulls with zero live bytes. Both the overloaded
+error path and the fixed 32-byte destination required zero dynamic
+allocations for this input. The [library review](collection-architecture.md#next-stage--review-the-library-contract)
+keeps the 29 automatic collection operations unchanged. Inner buffer
+ownership still depends on the library's implementation.
+
+**Verification.** The standard and five-flag builds each passed 1,338
+compiler tests and 33 CLI tests on macOS arm64 with Odin
+`dev-2026-09:a2fb372b7`. The native matrix passed 558 tracked tests across
+36 suites, including 64 open transform tests, ten owned group tests and
+two import tests for `try`. The nREPL and LLVM checks passed. The example
+check covered 125 files. All 102 programs in the typed macro comparison
+produced identical Odin and diagnostics. Static extension checks and
+focused tests in Vev, Kimen and Ro Agent Ops passed with existing
+application warnings.
 
 ## Tail recurrence
 

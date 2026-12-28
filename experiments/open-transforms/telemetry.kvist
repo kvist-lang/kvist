@@ -1,0 +1,88 @@
+(package tests)
+(import t "kvist:test")
+(import input "input")
+(import io "core:io")
+(import bytes "core:bytes")
+(import strings "core:strings")
+(import telemetry "telemetry")
+(import writer "writer")
+
+(t.deftest one-destination-separate-receipts
+  (let [storage (zero [6]byte)
+        buffer (strings.builder-from-bytes storage[:])
+        dst (writer.Destination :stream (strings.to-writer (addr buffer)))
+        good (telemetry.deliver (addr dst) ([]int [2 65]))
+        invalid (telemetry.deliver (addr dst) ([]int [1 66 -2 1]))
+        short (telemetry.deliver (addr dst) ([]int [1 67 1]))
+        overload (telemetry.deliver (addr dst) ([]int [1 68 5 201]))
+        full (telemetry.deliver (addr dst) ([]int [4 69 -1]))]
+    (t.is (= good (telemetry.Receipt 2 .None)))
+    (t.is (= invalid (telemetry.Receipt 1 .BadRecord)))
+    (t.is (= short (telemetry.Receipt 1 .Truncated)))
+    (t.is (= overload (telemetry.Receipt 1 .Overload)))
+    (t.is (= full (telemetry.Receipt 1 .WriteFailed)))
+    (t.is (= dst.written 6))
+    (t.is (= dst.err .EOF))
+    (t.is (= (strings.to-string buffer) "AABCDE"))))
+
+(t.deftest decoder-reads-the-stream-in-place
+  (let [src (zero bytes.Buffer)
+        dst (zero bytes.Buffer)
+        err (zero io.Error)
+        source (input.Samples (bytes.buffer-to-stream (addr src)) (addr err))
+        sink (writer.Destination :stream (bytes.buffer-to-stream (addr dst)))]
+    (defer (bytes.buffer-destroy (addr src)))
+    (defer (bytes.buffer-destroy (addr dst)))
+    (let [data ([4]byte [2 65 1 66])
+          [n problem] (io.write source.stream data[:])
+          result (telemetry.deliver (addr sink) source)]
+      (t.is (= problem .None))
+      (t.is (= n 4))
+      (t.is (= result.count 3))
+      (t.is (= result.err .None))
+      (t.is (= err .None))
+      (t.is (= (bytes.buffer-to-string (addr dst)) "AAB")))))
+
+(t.deftest failed-input-is-distinct-from-clean-eof
+  (let [[result cause] (telemetry.transfer (zero io.Reader) (zero io.Writer))]
+    (t.is (= result.err .ReadFailed))
+    (t.is (= cause .Unsupported))
+    (t.is (= result.count 0))))
+
+(defstruct- Test-Reader [empty: int calls: int end: io.Error])
+
+(defn- read-pair [state: rawptr mode: io.Stream-Mode buf: []byte offset: i64 whence: io.Seek-From] -> [n: i64 err: io.Error]
+  (when (!= mode .Read) (return 0 .Unsupported))
+  (let [r (transmute ^Test-Reader state)]
+    (inc! r.calls)
+    (when (<= r.calls r.empty) (return 0 .None))
+    (set! buf[0] 2)
+    (set! buf[1] 65)
+    (return 2 r.end)))
+
+(t.deftest empty-reads-and-delayed-errors
+  (let [r (Test-Reader 2 0 .EOF)
+        src (io.Reader :procedure read-pair :data (addr r))
+        storage (zero [4]byte)
+        output (strings.builder-from-bytes storage[:])
+        dst (strings.to-writer (addr output))]
+    (let [[ok cause] (telemetry.transfer src dst)]
+      (t.is (= ok (telemetry.Receipt 2 .None)))
+      (t.is (= cause .None))
+      (t.is (= r.calls 3)))
+    (set! r (Test-Reader 0 0 .Closed))
+    (let [[result error] (telemetry.transfer src dst)]
+      (t.is (= result (telemetry.Receipt 2 .ReadFailed)))
+      (t.is (= error .Closed))
+      (t.is (= r.calls 1))
+      (t.is (= (strings.to-string output) "AAAA")))
+    ;; The full sink stops before the delayed read error is requested.
+    (let [[result error] (telemetry.transfer src dst)]
+      (t.is (= result (telemetry.Receipt 0 .WriteFailed)))
+      (t.is (= error .EOF))
+      (t.is (= r.calls 2)))
+    (set! r (Test-Reader 128 0 .EOF))
+    (let [[result error] (telemetry.transfer src dst)]
+      (t.is (= result (telemetry.Receipt 0 .ReadFailed)))
+      (t.is (= error .No-Progress))
+      (t.is (= r.calls 128)))))

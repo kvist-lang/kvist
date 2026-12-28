@@ -1,0 +1,40 @@
+(package tests)
+(import t "kvist:test")
+(import checked "checked")
+(import meter "meter")
+(import stream "stream")
+(import arr "kvist:arr")
+(import interval "../static-extensions/reduction-only/interval")
+
+(def metered (comp (checked.unpack 5) (meter.limit 8)))
+
+(t.deftest error-overloads-preserve-the-accepted-prefix
+  (let [bad (meter.read metered ([]int [2 7 3 -1]))
+        short (meter.read metered ([]int [2 7 3]))
+        full (meter.read metered ([]int [2 7 3 9 -1]))
+        limited (meter.read (comp metered (take 1)) ([]int [2 7 3 9]))
+        end (meter.read (comp unpacked (stream.reverse-blocks 5) (meter.limit 8))
+                        ([]int [1 9 2 7]))]
+    (t.is (= bad.input .Negative))
+    (t.is (= bad.meter .None))
+    (t.is (= short.input .Incomplete))
+    (t.is (= full.meter .Overload))
+    (t.is (= full.input .None))
+    (t.is (= end.meter .Overload))
+    (t.is (= limited.total 7))
+    (t.is (= limited.meter .None))
+    (for [r ([]meter.Receipt [bad short full end])]
+      (t.is (= r.accepted 2))
+      (t.is (= r.total 14)))))
+
+(t.deftest checked-consumer-can-also-run-an-infallible-rule
+  (let [pulls 0
+        sample (comp (take-nth 2) (take 2))
+        a (meter.read sample ([]int [1 2 3 4]))
+        b (meter.read sample (arr.range 1 8))
+        c (meter.read sample (interval.Interval 1 8 (addr pulls)))]
+    (t.is (= a.accepted 2))
+    (t.is (= a.total 4))
+    (t.is (= a b))
+    (t.is (= b c))
+    (t.is (= pulls 3))))

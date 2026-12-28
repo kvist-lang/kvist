@@ -1727,6 +1727,7 @@ form_is_owned_result :: proc(form: CST_Form, e: ^Emitter = nil) -> bool {
     if form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
         return false
     }
+    if form.items[0].text == "if" && nested_result_cleanup(e, form) != "" { return true }
     // Core macros are expanded while emitting expressions. Preserve their
     // ownership contract for the earlier ownership-analysis pass without
     // making their lowering a compiler special form.
@@ -1976,8 +1977,11 @@ owned_result_usage_error :: proc(
         if bad_predicate {
             return err_predicate, true
         }
+        // Each arm is emitted in its own expression scope. Release
+        // temporary receivers there, only when that arm is selected.
+        scoped := nested_result_cleanup(e, form) != ""
         for branch in form.items[2:] {
-            err_branch, bad_branch := owned_result_usage_error(branch, true, e)
+            err_branch, bad_branch := owned_result_usage_error(branch, true, e, materialize_receivers = scoped)
             if bad_branch {
                 return err_branch, true
             }

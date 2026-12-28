@@ -803,7 +803,13 @@ managed_clone_value_text :: proc(e: ^Emitter, ty, value: string) -> string {
 
 // Temporary native buffers own the same elements as named results.
 // A slice or an opaque allocation still uses its ordinary delete.
-emit_native_temp_cleanup :: proc(e: ^Emitter, ty, temp: string) {
+emit_native_temp_cleanup :: proc(e: ^Emitter, source: CST_Form, ty, temp: string) {
+    if nested_array_type(ty) {
+        if cleanup := nested_result_cleanup(e, source); cleanup != "" {
+            emit_line(e, fmt.tprintf("defer %s(%s)", cleanup, temp))
+            return
+        }
+    }
     if type_text_is_dynamic_array(ty) {
         emit_line(e, fmt.tprintf("defer %s", managed_destroy_value_text(e, ty, temp)))
     } else {
@@ -1324,7 +1330,9 @@ emit_owned_discard_cleanup :: proc(
     if allow_native && form_supports_automatic_native_delete(form, e) {
         temp := thread_temp_name(e)
         emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", temp), expr, form.span)
-        emit_line_mapped(e, fmt.tprintf("delete(%s)", temp), form.span)
+        cleanup := nested_result_cleanup(e, form)
+        if cleanup == "" { cleanup = "delete" }
+        emit_line_mapped(e, fmt.tprintf("%s(%s)", cleanup, temp), form.span)
         return true
     }
     return false
@@ -1631,11 +1639,13 @@ managed_return_value_text :: proc(e: ^Emitter, form: CST_Form, value: string, re
     return value
 }
 
-emit_managed_owner_cleanup :: proc(e: ^Emitter, ty, name, flag: string) {
+emit_managed_owner_cleanup :: proc(e: ^Emitter, ty, name, flag: string, cleanup := "") {
+    destroy := ownership_destroy_value_text(e, ty, "kvist_place^")
+    if cleanup != "" { destroy = emit_call_text(cleanup, []string{"kvist_place^"}) }
     emit_line(e, fmt.tprintf(
         "defer (proc(kvist_place: ^%s, kvist_owner: ^bool) {{ if kvist_owner^ {{ %s }} }})(&%s, &%s)",
         ty,
-        ownership_destroy_value_text(e, ty, "kvist_place^"),
+        destroy,
         name,
         flag,
     ))

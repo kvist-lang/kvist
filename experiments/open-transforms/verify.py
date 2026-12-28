@@ -79,11 +79,33 @@ def verify(work, compiler, stock):
     check("[145, 50]", 145)
     print("Referred, edited and renamed library steps agree across cold and warm builds.")
 
+    # Standard streams exercise real short reads, binary data and the
+    # distinction between a partial output and a successful process.
+    unpack = work / "unpack.odin"
+    binary = work / ("unpack.exe" if os.name == "nt" else "unpack")
+    run(compiler, "compile", HERE / "unpack/main.kvist", "--packages", "-o", unpack)
+    run("odin", "build", unpack, "-file", "-warnings-as-errors", "-out:" + str(binary))
+    for packed, decoded, failure in (
+        (b"", b"", ""),
+        (bytes([2, 65, 1, 66, 0, 99]), b"AAB", ""),
+        (bytes([64, 0, 1, 200]), bytes(64) + bytes([200]), ""),
+        (bytes([2, 65, 1]), b"AA", "Truncated after 2 bytes"),
+        (bytes([1, 65, 65, 66]), b"A", "BadRecord after 1 byte"),
+        (bytes([2, 65, 1, 201]), b"AA", "Overload after 2 bytes"),
+        (bytes([1, 66]) * 5000, b"B" * 5000, ""),
+    ):
+        result = subprocess.run([binary], input=packed, capture_output=True, timeout=30)
+        if (result.returncode != int(bool(failure)) or result.stdout != decoded
+                or result.stderr.decode().strip() != failure):
+            raise RuntimeError(f"stream decoder returned {result.returncode}, "
+                               f"{len(result.stdout)} bytes, {result.stderr!r}")
+    print("Stream decoder preserved the exact prefix and exit status across seven inputs.")
+
     measure = work / "measure.odin"
     run(compiler, "compile", HERE / "measure/main.kvist", "--packages", "-o", measure)
     text = measure.read_text()
     plans = ("direct", "subtotals", "blocks", "groups", "windows", "interpose", "reverse",
-             "checked", "sampled", "checked-windows", "decoded")
+             "checked", "sampled", "checked-windows", "decoded", "overloaded", "written")
     if text.count("interval__reduce_interval(") != len(plans) or "experimental-" in text:
         raise RuntimeError("expected a single direct reduction per implementation")
     rows = run("odin", "run", measure, "-file", "-warnings-as-errors", "-o:speed")

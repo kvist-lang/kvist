@@ -14,7 +14,7 @@ code should get direct native calls, predictable cleanup and a single pass
 when requested. Keep ordinary eager calls eager. No implicit lazy sequences,
 runtime protocol registry or mandatory boxing.
 
-## Progress on 27 December
+## Progress on 28 December
 
 The first implementation meets the [Interval test](#the-test-that-drives-this-work).
 The [results and regressions](implementation-results-2026-12-25.md#collection-abstractions)
@@ -24,8 +24,8 @@ include generated code, ownership checks and a callback forwarding issue.
 |---|---|---|
 | A. Static foundation | Built-in operations select explicitly installed implementations. Removing an adapter on a warm build removes that capability. | Public declarations remain experimental. Check new capabilities separately. |
 | B. Reduction | A single reduction can feed all three terminal consumers. Quotas work before, between and after nested expansions. | Share more validation and cleanup facts with direct loops. Ordinary `for` still needs an iterator. |
-| C. Library steps | [Named library rules](../experiments/open-transforms/README.md) accept typed configuration and support checked completion on arrays, reduction-only sources and iterators. | Test failure in the destination itself and ownership across package boundaries. |
-| D. Common library | [29 core operations](packages.md#core-collections), including sampling and adjacent values. | Establish cleanup for nested results before promoting [owned grouping](../experiments/owned-groups/README.md). |
+| C. Library steps | [Named library rules](../experiments/open-transforms/README.md) accept typed configuration and support checked completion on arrays, reduction-only sources and iterators. | Check the same failure model in an independent library before selecting a public interface. |
+| D. Common library | [29 core operations](packages.md#core-collections), including sampling and adjacent values. | [Owned grouping](../experiments/owned-groups/README.md) still relies on a private producer contract. |
 | E and F | Direct callbacks preserve identity across wrappers. Managed named results and generic collection returns have new lifetime regressions. | Escaping closures and shared compiler queries remain separate work. |
 
 ## Reusable transforms
@@ -146,20 +146,56 @@ These consumers currently work with concrete item and error types.
 A [separate grouping trial](../experiments/owned-groups/README.md)
 uses nested native arrays to keep groups after the source is gone.
 
-## Next stage — ownership across library boundaries
+## Ownership across library boundaries
 
-1. **A destination that can fail.** Give a capacity-limited writer the
-   same error path as a producer. Test a rejected Data item during a
-   burst and a final flush. Check exactly which writes were committed,
-   how many times the source was read and who releases each item.
-2. **A group that can escape safely.** Carry the destructor through a
-   returned generic array of arrays, including `try` and early returns.
-   Check a producer that reuses scratch memory. Allow an owned intermediate
-   such as `(map row xs)` when the compiler can prove its last use.
-3. **Decide what belongs in core.** Compare checked grouping with
-   `arr.partition-all` views and Data vectors. Use one application with
-   a real writer to decide whether a public contract can cover these
-   policies without a new form or implicit storage choices.
+**A destination can reject an offer.** The [writer](../experiments/open-transforms/writer.md)
+accepts a byte or a retained Data page. A failed write calls `reduced`.
+The pipeline releases a rejected page and leaves accepted pages in the
+caller's care. A separate [command-line program](../experiments/open-transforms/telemetry.md)
+uses one generic delivery function with a slice or a stream, two independent
+producer error types and real I/O failures. The application chooses how
+to combine them into a receipt. The compiler selects direct calls.
+
+**The producer knows how to destroy its result.** Two values of type
+`[dynamic][dynamic]T` can have different ownership. The private trial
+associates a destructor with a producer and follows it through wrappers.
+A caller may let the compiler release an owned group, transfer the entire
+result, or project an independent value. A change of destructor affects
+the caller even when the wrapper's source and signature are unchanged.
+[`kvist lifetimes`](../experiments/owned-groups/README.md#inspect-the-cleanup)
+reports the selected destructor and its definition for each result.
+
+**Decision for core, 28 December 2026.** Keep the 29 existing operations
+automatic. Keep grouping qualified while the choice of representation
+affects what the caller may retain.
+
+| Need | Operation | Lifetime |
+|---|---|---|
+| Look at an existing array in groups | `arr.partition-all` | Slices borrow the input. |
+| Keep groups of Data | `data.partition-all` | Managed vectors retain their contents. |
+| Reduce a temporary group immediately | Experimental `batch.windows` | One buffer per run, immediate projection. |
+| Keep independent native rows | Experimental `g.partition-all` | Each row owns its storage. References inside native elements still follow Odin semantics. |
+
+The last option still trusts the package to own all of the inner buffers.
+An explicit library choice also keeps that cost visible. No release
+commitment has been made for the experimental descriptors.
+
+## Next stage — review the library contract
+
+1. **Try a second implementation.** Use a parser with variable-length
+   records and a writer that can retry. Check end-of-input, partial
+   progress, borrowed byte slices and exact cleanup on cancellation.
+   Compare the generated loop and allocation counts with handwritten Kvist.
+2. **Explain the call at its use site.** Extend the declaration-level
+   lifetime report with the selected overload and the source of a
+   borrowed value. Check the same call on a warm build after changing
+   an imported wrapper. Keep source symbols and generated calls traceable
+   to the same declaration.
+3. **Review the public surface.** Decide how much can be expressed with
+   existing protocols, overloads and ordinary functions. Keep stage
+   descriptors and producer markers private until their safety and
+   compatibility costs are clear. Compare an eager grouping operation
+   and a composable step under the same ownership rules.
 
 ## The test that drives this work
 

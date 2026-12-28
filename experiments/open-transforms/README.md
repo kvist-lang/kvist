@@ -30,6 +30,11 @@ Ordinary `def`, `let` and `comp` already work for built-in steps.
 Kvist library. Its macro expands to a private compiler interface under
 `KVIST_EXPERIMENTAL_EXTENSIONS`. The grouping steps stay in the example library.
 
+The [telemetry program](telemetry.md) applies one rule to a native array
+and a buffered stream. It combines two independent error types and
+[stops on a failed write](writer.md) while reporting exactly how many
+bytes the destination accepted.
+
 ## Run the experiment
 
 From the repository root, with Odin on the path, run the complete
@@ -117,8 +122,8 @@ successful stops inside the decoder.
 ## Choosing a group representation
 
 The [allocation probe](measure/main.kvist) sums the first 32 odd integers
-from a reduction-only source. All eleven plans returned 1,024 after reading
-63 values. An optimized Odin run on 27 December 2026 gave these results.
+from a reduction-only source. All thirteen plans returned 1,024 after reading
+63 values. An optimized Odin run on 28 December 2026 gave these results.
 
 | Plan | Allocations | Live bytes at return |
 |---|---:|---:|
@@ -133,6 +138,8 @@ from a reduction-only source. All eleven plans returned 1,024 after reading
 | Every second item with `take-nth` | 0 | 0 |
 | Checked windows and immediate projection | 1 | 0 |
 | Expand each odd reading to a record and decode it | 0 | 0 |
+| Decode, validate and dispatch two error types | 0 | 0 |
+| Decode into a fixed 32-byte writer, then sum the bytes | 0 | 0 |
 
 A [fixed block](batch/blocks.kvist) copies four integer slots and a length
 by value. A [collecting sink](blocks.kvist) can keep each block after the

@@ -658,6 +658,13 @@ Structs have positional and named constructor forms:
 (User :age 36 :name "Ada")      ; named fields
 ```
 
+Kvist also recognizes simple aliases of imported Odin structs and
+short vector types. For example, `core:io` declares `Reader :: Stream`.
+With `io` as the import name, `(io.Reader :procedure read-pair :data (addr r))`
+constructs the stream using its named fields. Alias chains can span
+files in the same Odin package. The [reader test](../experiments/open-transforms/telemetry.kvist)
+uses this form to simulate partial reads.
+
 Positional values follow declaration order. The named form is an alternating
 sequence of keyword and value pairs. Named fields are matched by name, so their
 order does not matter. Duplicate and unknown field names are rejected.
@@ -1882,6 +1889,13 @@ and Kvist unions or enums named `Error` or ending in `-Error` (Odin
 `_Error`). An enum must have a zero member named `None`, `OK`, `Ok`,
 `Success` or `No-Error`. The enclosing status type must match. Use an
 explicit branch to translate a failure into another error type.
+
+A status-only call can be a `transduce` with a known error accumulator.
+A macro can wrap the call in a `let` or `do` block and still propagate
+the error to the surrounding function. The [record example](../experiments/try/imports/records.kvist)
+evaluates the destination once, stops with `reduced` at the first bad
+item and uses `try` to skip the rest of the caller. A multi-value result
+still needs a known call signature.
 
 Earlier arguments run before a checked argument. Later arguments and
 bindings run only on success. `if`, `and` and `or` preserve branch selection

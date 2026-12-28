@@ -1,0 +1,36 @@
+(package input)
+(import io "core:io")
+(import coll "kvist:coll")
+
+;; Consume bytes even when the same read also reports EOF. A read
+;; failure belongs to the following pull, after all its bytes have run.
+(defstruct Samples [stream: io.Reader err: ^io.Error])
+(defstruct Cursor [src: Samples buffer: [4096]byte pos: int size: int pending: io.Error])
+
+;; A temporarily empty read is not EOF. Use the same retry limit as
+;; core:bufio and fail a stalled stream instead of spinning indefinitely.
+(defn- refill [c: ^Cursor]
+  (dotimes [_ 128]
+    (let [[n err] (io.read c.src.stream c.buffer[:])]
+      (when (or (!= n 0) (!= err .None))
+        (set! c.pos 0)
+        (set! c.size n)
+        (set! c.pending err)
+        (return))))
+  (set! c.pending .No-Progress))
+
+(defn- pull [c: ^Cursor] -> [value: int ok: bool]
+  (when (= c.pos c.size)
+    (when (= c.pending .None) (refill c))
+    (when (= c.pos c.size)
+      (when (!= c.pending .EOF) (set! c.src.err^ c.pending))
+      (return 0 false)))
+  (let [item (int c.buffer[c.pos])]
+    (inc! c.pos)
+    (return item true)))
+
+(defiter items [src: Samples] -> Cursor :yield int
+  :next pull
+  (Cursor :src src))
+
+(coll.reducible-from items)

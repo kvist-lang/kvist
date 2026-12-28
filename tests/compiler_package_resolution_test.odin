@@ -1249,3 +1249,18 @@ internal_collection_alias_and_eval_do_not_enable_protocols :: proc(t: ^testing.T
     defer kvist.compile_error_delete(&failure)
     testing.expect(t, !evaluated && strings.contains(failure.message, "KVIST_EXPERIMENTAL_EXTENSIONS=true"), failure.message)
 }
+
+@(test)
+flattened_struct_fields_preserve_odin_qualifiers :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import io "core:io")
+(defenum writer__Error [None IO])
+(defstruct writer__Result [local: writer__Error cause: io.Error errors: []io.Error])`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect(t, strings.contains(output, "local: writer__Error"), output)
+    testing.expect(t, strings.contains(output, "cause: io.Error"), output)
+    testing.expect(t, strings.contains(output, "errors: []io.Error"), output)
+}

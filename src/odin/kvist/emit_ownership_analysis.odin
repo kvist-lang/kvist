@@ -2734,6 +2734,14 @@ infer_proc_lifetime_step :: proc(e: ^Emitter, proc_decl: ^Proc_Decl) -> (changed
                    (proc_decl_infers_owned_result(e, proc_decl) ||
                     proc_decl_infers_owned_managed_result(e, proc_decl) ||
                     proc_decl_tail_allocation(e, proc_decl))
+    // A literal nil on one exit needs no cleanup. Use the per-path
+    // proof only for wrappers, after the producer proved outer ownership.
+    if EXPERIMENTAL_EXTENSIONS && !owns_result && !borrows_result &&
+       proc_decl.returns.kind == .Single && nested_array_type(proc_decl.returns.single_ty) &&
+       !nested_cleanup_marker(proc_decl^) {
+        cleanup, _ := nested_result_slot_cleanup(e, proc_decl, 0)
+        owns_result = cleanup != ""
+    }
     if owns_result && !proc_decl.owns_result {
         proc_decl.owns_result = true
         changed = true
