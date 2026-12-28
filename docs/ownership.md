@@ -187,7 +187,11 @@ the iterator that supplied the line, including explicit `defiter` calls.
 
 Automatic cleanup covers ordinary positional `core:strings` split calls
 with the default allocator, plus `make` and dynamic array literals with
-plain value elements. Kvist follows simple helpers and local aliases.
+plain value elements. A default-allocator `(make []string n)` also
+creates a temporary descriptor slice. The step releases that slice,
+including on an early stop. It never frees the strings' backing bytes.
+The compiler rejects a known fresh slice when it cannot establish how
+to clean up its elements. Kvist follows simple helpers and local aliases.
 A callback may also return `nil`. Mixing a proven allocation with a
 borrowed result or returning a window into that allocation is rejected.
 

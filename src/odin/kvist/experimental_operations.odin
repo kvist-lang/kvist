@@ -113,6 +113,11 @@ operation_member_error :: proc(e: ^Emitter, contract: ^Operation_Contract, impl:
             return fmt.tprintf("operation must return %d named values", len(contract.named_results))
         }
         for field, i in contract.named_results {
+            // Managed lowering recognizes the built-in spelling. A type
+            // alias is not enough to prove transfer of a reference.
+            if type_text_is_managed_value(e, field.ty) && impl.returns.named[i].ty != field.ty {
+                return fmt.tprintf("result %d (%s) must use Data directly", i+1, field.name)
+            }
             if !callback_type_texts_equivalent(e, field.ty, impl.returns.named[i].ty) {
                 return fmt.tprintf("result %d (%s) must be %s, got %s", i+1, field.name,
                                    extension_display_name(field.ty), extension_display_name(impl.returns.named[i].ty))

@@ -58,13 +58,15 @@ protocol_named_results_require_positional_types :: proc(t: ^testing.T) {
 protocol_named_results_reject_hidden_lifetimes :: proc(t: ^testing.T) {
     when !kvist.EXPERIMENTAL_EXTENSIONS { return }
     // Even an unused protocol must reject unsupported result storage.
-    for ty in ([]string{"Data", "string", "[]int", "^int", "[dynamic]int", "[2]string", "Borrow", "Nested",
+    for ty in ([]string{"Managed", "DataAlias", "string", "[]int", "^int", "[dynamic]int", "[2]string", "Borrow", "Nested",
                          "Alias", "$T", "Self", "io.Writer", "^io.Error"}) {
         source := fmt.aprintf(`(package main)
 (import io "core:io")
 (defstruct Borrow [bytes: []byte])
 (defstruct Nested [field: Borrow])
 (def Alias Borrow)
+(defstruct Managed [value: Data])
+(def DataAlias Data)
 (defprotocol Reader (read [x: $Self] -> [id: int payload: %s ok: bool]))`, ty)
         defer delete(source)
         output, issue, ok := kvist.compile_source(source)
@@ -80,6 +82,7 @@ protocol_named_results_reject_hidden_lifetimes :: proc(t: ^testing.T) {
 protocol_result_diagnostics_reference_the_method :: proc(t: ^testing.T) {
     when !kvist.EXPERIMENTAL_EXTENSIONS { return }
     for sample in ([]struct{signature, message: string}{
+        {"[x: $Self] -> [only: Data]", "cannot be a lone named Data result"},
         {"[x: $Self] -> []", "read expects a concrete type or named results"},
         {"[x: $Self] -> [int bool]", "read expects a concrete type or named results"},
         {"[x: $Self] -> [value: int value: bool]", "duplicate result name value in read"},
@@ -93,5 +96,42 @@ protocol_result_diagnostics_reference_the_method :: proc(t: ^testing.T) {
         defer kvist.compile_error_delete(&issue)
         testing.expect(t, !ok && strings.contains(issue.message, sample.message) &&
                           !strings.contains(issue.message, "defstruct"), issue.message)
+    }
+}
+
+@(test)
+protocol_result_storage_remains_checked_at_each_slot :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for value in ([]string{"r.bytes", "(make []int 3)"}) {
+        source := fmt.aprintf(`(package main)
+(defstruct Row [bytes: []int])
+(defn read-row [r: Row] -> [v: Data bytes: []int pass: bool]
+  (return [1] %s true))
+(defprotocol Reader
+  (read [x: $Self] -> [item: Data payload: []int ok: bool] (overload read-row)))`, value)
+        defer delete(source)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, !ok && strings.contains(issue.message, "read result 2 (payload) must be a concrete plain value"), issue.message)
+    }
+}
+
+@(test)
+protocol_managed_result_rejects_overwriting_an_output :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for callee in ([]string{"fetch", "forward"}) {
+        source := fmt.aprintf(`(package main)
+(defstruct Row [value: int])
+(defn read-row [r: Row] -> [item: Data pass: bool] (return [r.value] true))
+(defprotocol Reader (fetch [x: $Self] -> [payload: Data ok: bool] (overload read-row)))
+(defn forward [x: (Reader $T)] -> [v: Data present: bool] (fetch x))
+(defn read [r: Row] -> [v: Data ok: bool]
+  (let [[v ok] (%s r) :or-return] (return v ok)))`, callee)
+        defer delete(source)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, !ok && strings.contains(issue.message, ":or-return cannot forward a managed Data result safely"), issue.message)
     }
 }

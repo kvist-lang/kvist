@@ -58,6 +58,7 @@ CST_Form_Kind :: enum u8 {
 CST_Form :: struct {
     kind:        CST_Form_Kind,
     using flags: bit_field u8 {
+        local_rule: bool | 1, // Closed function generated for a lexical binding.
         local_call: bool | 1, // A callback shadows a core macro or referred name.
         tail_self: bool | 1, // Resolved direct tail call after macro expansion.
         recur_slice: bool | 1, // A fresh, default-allocator slice carried by recur.

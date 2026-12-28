@@ -24,10 +24,11 @@ integers. The adapters have no dependencies on one another.
 
 ## P52. Give a calculation a name
 
-The [functions package](functions/functions.kvist) provides four macros.
+The first four macros in the [functions package](functions/functions.kvist)
+compose functions and predicates.
 Their operands are named, explicitly typed unary functions. Use them
-in an unannotated top-level `def` or `def-`. Each definition expands
-to an ordinary `fn`. Use the resulting name like any other function.
+in an unannotated `def`, `def-` or [local binding](local/README.md). Each
+expands to an ordinary `fn`. Use the resulting name like any other function.
 
 ```clojure
 (import fun "../functions")
@@ -90,8 +91,8 @@ a composed function in the REPL regenerates it from retained source.
 
 - Keep a local calculation as a typed `fn` when it needs captures. A
   declaration-only lookup could otherwise choose a global `twice`
-  over a local `twice`. Ordinary function composition still requires
-  a top-level initializer. Local transform bindings remain available.
+  over a local `twice`. P63 supports local compositions of named
+  package procedures. Capturing an operand requires a typed `fn`.
 - Generic and overloaded functions, default arguments, named multiple
   returns and runtime procedure values need separate rules. The macro
   compares type spellings after package qualification. Alias equivalence
@@ -100,9 +101,9 @@ a composed function in the REPL regenerates it from retained source.
   an owned string and `width` borrows it, `(fun.comp width format)`
   fails the lifetime check. Write a function with an explicit local
   binding so the temporary has a cleanup point.
-- The trial makes no promise about heap
-  closures, partial application, truthy payloads or zero-argument
-  identities. The [design](../../docs/core-foundations.md) lists those
+- [Partial application](combinators/README.md#fix-leading-arguments)
+  currently binds literals. Heap closures, truthy payloads and
+  zero-argument identities remain open. The [design](../../docs/core-foundations.md) lists those
   decisions separately.
 
 ## P53–P56. Select and print one result
@@ -179,9 +180,9 @@ comes from the declarations visible in the defining package.
 - Otherwise `comp` hands the operands to the transform resolver. Local
   transform names and imported rules are resolved in their lexical
   scopes. Quotes remain data.
-- `(mapcat items)` is a step. `(mapcat items batches)` invokes the
-  [eager wrapper](../core-expansion/collect/collect.kvist) and allocates
-  a result. The latter requires a borrowed slice from each call.
+- `(mapcat items)` is a step. `(mapcat items batches)` [collects the step](expansion/README.md)
+  for a concrete callback. Selectors and overloads use the borrowed
+  slice wrapper.
 - If a local function or an entry package declaration shadows a referred
   name, use `functions.comp` or `sequences.mapcat` to request the library
   operation explicitly. A new REPL definition of `comp` can run as an
@@ -274,15 +275,65 @@ for Data. The standard compiler still needs a typed callback such as
 `(map (fn [x: int] -> int (identity x)))` for a locally declared
 generic procedure of this shape.
 
-Only unconstrained single-argument procedures of the form `$T -> T`
-are inferred here. The incoming item must be a plain value or Data.
+Inference covers unconstrained unary procedures of the form `$T -> T`
+and [fixed scalar results](combinators/README.md). The incoming item must be a plain value or Data.
 For views, use a typed callback and check who owns the backing store.
 Composition of ordinary functions still requires concrete signatures.
+
+## P63–P68. Review a batch of messages
+
+The [inbox](inbox/inbox.kvist) reads envelopes containing integer
+priorities. One sender may have an old revision of the format. Another
+envelope may be hidden. Define the two thresholds once.
+
+```clojure
+(defn- at-least? [low: int n: int] -> bool (>= n low))
+(def- current? (partial at-least? 3))
+(def- urgent? (partial at-least? 8))
+(def- one (constantly 1))
+```
+
+A [protocol call](results/README.md#p65-carry-a-reference-in-each-data-slot)
+returns a payload and a freshly built history alongside two scalar values.
+The history is discarded immediately. The accepted payload must still
+be usable after the call returns.
+
+```clojure
+(defn- priorities [entry: envelope.Envelope] -> Data
+  (let [[items revision _ visible?] (lookup.read entry)]
+    (if (and visible? (current? revision)) items 'nil)))
+```
+
+The summary collects the visible priorities once. [Two projections](combinators/README.md)
+then return a count and a flag in native return slots. The quota query
+instead expands each envelope just as far as needed.
+
+```clojure
+(defn summary [entries: []envelope.Envelope] -> [n: int urgent: bool]
+  (let [items (mapcat priorities entries)
+        inspect (juxt size needs-review?)]
+    (inspect items)))
+
+(defn urgent-count [entries: []envelope.Envelope limit: int] -> int
+  (let [urgent-item? (comp urgent? priority)
+        rule (comp (mapcat priorities) (filter urgent-item?) (take limit) (map one))]
+    (transduce rule + 0 entries)))
+```
+
+The [tests](inbox-tests/main.kvist) start with `[5 7 5]`, skip a hidden
+`[10]` and an old `[9]`, then accept `[8 1 9]`. The summary returns 6
+and true. A quota of one reports one urgent item. Raising it to eight
+reports both. The [local function](local/README.md) `urgent-item?`
+converts each Data value to an integer before testing its priority.
+An empty inbox gives zero and false.
 
 ## Verification
 
 ```sh
 python3 experiments/core-foundations/verify.py
+python3 experiments/core-foundations/local/verify.py
+python3 experiments/core-foundations/combinators/verify.py
+python3 experiments/core-foundations/expansion/verify.py
 python3 experiments/core-foundations/ordering/verify.py
 python3 experiments/core-foundations/printing/verify.py
 python3 experiments/core-foundations/results/verify.py

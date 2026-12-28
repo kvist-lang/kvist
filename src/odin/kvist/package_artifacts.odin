@@ -20,7 +20,7 @@ IR_Package_Group :: struct {
     cache_hit:   bool,
 }
 
-PACKAGE_ARTIFACT_CACHE_VERSION :: 16
+PACKAGE_ARTIFACT_CACHE_VERSION :: 17
 
 Cached_IR_Package_Group :: struct {
     version:                  int,

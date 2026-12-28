@@ -256,7 +256,8 @@ build_test_kvist_binary :: proc(t: ^testing.T, repo_root, dir: string) -> (path:
         return "", false
     }
     testing.expect_value(t, state.exited, true)
-    testing.expect_value(t, state.exit_code, 0)
+    testing.expectf(t, state.exit_code == 0, "odin build src/cli/kvist exited with %d\n%s%s",
+                    state.exit_code, string(stdout), string(stderr))
     if !state.exited || state.exit_code != 0 {
         delete(bin_path)
         return "", false

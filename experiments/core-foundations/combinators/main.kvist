@@ -1,0 +1,121 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import "../functions" :refer [juxt partial constantly identity])
+
+(defn- twice [n: int] -> int (* n 2))
+(defn- positive? [n: int] -> bool (> n 0))
+(defn- below? [limit: int n: int] -> bool (< n limit))
+(def summary (juxt twice positive?))
+(def small? (partial below? 10))
+(def answer (constantly 42))
+
+(t.deftest projections
+  (let [[n active?] (summary 7)]
+    (t.is (= n 14))
+    (t.is active?)
+    (t.is (small? 9))
+    (t.is (= (answer true) 42))))
+
+(def accept? (constantly true))
+(def rate (constantly 2.5))
+(def first-item (distinct-by answer))
+
+(t.deftest constant-steps
+  (let [xs ([]int [3 4 5])
+        pages '[[1] [2] [3]]]
+    (t.is (= (transduce (map answer) + 0 xs) 126))
+    (t.is (= (transduce (comp (filter accept?) (map answer)) + 0 pages) 126))
+    (t.is (= (transduce first-item + 0 xs) 3))
+    (t.is (= (transduce (comp first-item (map answer)) + 0 pages) 42))
+    (t.is (= (rate false) 2.5))))
+
+(defvar trace: int 0)
+(defstruct Reading [value: int valid: bool])
+
+(defn- sample [] -> Reading
+  (set! trace (+ (* trace 10) 1))
+  (Reading 7 true))
+
+(defn- value [r: Reading] -> int
+  (set! trace (+ (* trace 10) 2))
+  r.value)
+
+(defn- valid? [r: Reading] -> bool
+  (set! trace (+ (* trace 10) 3))
+  r.valid)
+
+(defn- scaled [r: Reading] -> f64
+  (set! trace (+ (* trace 10) 4))
+  (* (f64 r.value) 0.5))
+
+(def inspect (juxt value valid? scaled))
+
+(defn- hand-written [r: Reading] -> [reading: int valid: bool adjusted: f64]
+  (let [n (value r) ok (valid? r) half (scaled r)]
+    (return n ok half)))
+
+(t.deftest sequential-projections
+  (set! trace 0)
+  (let [[a b c] (inspect (sample))]
+    (t.is (= trace 1234))
+    (set! trace 0)
+    (let [[x y z] (hand-written (sample))]
+      (t.is (= trace 1234))
+      (t.is (= a x))
+      (t.is (= b y))
+      (t.is (= c z)))))
+
+(defn- between? [lower: int upper: int x: int] -> bool
+  (and (>= x lower) (< x upper)))
+
+(def middle? (partial between? 2 5))
+
+(t.deftest leading-arguments
+  (let [xs ([]int [0 1 2 3 4 5 6])
+        values (filter middle? xs)]
+    (t.is (= (len values) 3))
+    (t.is (= values[0] 2))
+    (t.is (= values[2] 4))
+    (t.is (= (transduce (filter middle?) + 0 xs) 9))))
+
+(t.deftest local-functions
+  (let [small (partial below? 3)
+        pair (juxt twice positive?)
+        constant (constantly 7)
+        [x y] (pair 4)
+        xs ([]int [1 2 3 4])]
+    (t.is (= x 8))
+    (t.is y)
+    (t.is (= (constant false) 7))
+    (t.is (= (transduce (filter small) + 0 xs) 3))))
+
+(t.deftest ignore-one-argument
+  (set! trace 0)
+  (t.is (= (answer (sample)) 42))
+  (t.is (= trace 1))
+  (t.is (= (answer '[1 2]) 42)))
+
+(t.deftest same-functions-in-eager-calls-and-steps
+  (let [xs ([]int [1 2 3])
+        answers (map answer xs)
+        same (map identity xs)
+        kept (filter accept? xs)
+        sum (transduce (map answer) + 0 xs)]
+    (t.is (= sum 126))
+    (for [v i xs]
+      (t.is (= answers[i] 42))
+      (t.is (= same[i] v))
+      (t.is (= kept[i] v)))))
+
+(t.deftest generic-data-callbacks
+  (let [xs '[1 nil [2]]
+        same (map identity xs)
+        kept (filter accept? xs)
+        native ([]Data ['[1] '[2]])
+        copies (map identity native)
+        answers (map answer native)]
+    (t.is (data.equal? xs same))
+    (t.is (data.equal? xs kept))
+    (t.is (data.equal? copies[1] '[2]))
+    (t.is (= answers[0] 42))))

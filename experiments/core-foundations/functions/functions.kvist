@@ -53,3 +53,45 @@
 (defmacro complement [p] (predicate 'not (list p)))
 
 (defn identity [value: $T] -> T value)
+
+;; Build named return slots and sequential let bindings together. The
+;; outermost generated binding is the first projection in the source.
+(defmacro- projection [f state]
+  (let [x (first state)
+        input (nth state 1)
+        sig (kvist-intrinsic-scalar-signature f)
+        result (gensym "result")
+        slot (symbol (str (name (gensym "item")) ":"))]
+    (if (and (= (count sig) 2) (= (first sig) input))
+      (vector x input
+              (vector slot (nth sig 1) (slice (nth state 2) 0))
+              (vector result (list f x) (slice (nth state 3) 0))
+              (vector result (slice (nth state 4) 0)))
+      (error (str "juxt expects " (text f) " to accept one " (text input))))))
+
+(defmacro juxt [f & fs]
+  (let [x (gensym "arg")
+        input (first (kvist-intrinsic-unary-signature f))
+        state (reduce-right projection (vector x input [] [] []) (list f fs))]
+    (unary x input (nth state 2)
+      (list 'let (nth state 3) (list 'return (slice (nth state 4) 0))))))
+
+(defmacro- bound-arguments [types args]
+  (if (= (count args) 0)
+    true
+    (let [actual (kvist-intrinsic-scalar-literal-type (first args))]
+      (if (= actual (first types))
+        (bound-arguments (rest types) (rest args))
+        (error (str "partial expects " (text (first types)) " but received " (text actual)))))))
+
+(defmacro partial [f arg & args]
+  (let [sig (kvist-intrinsic-scalar-signature f)
+        bound (list arg args)
+        x (gensym "arg")]
+    (if (and (= (count sig) (+ (count bound) 2))
+             (bound-arguments sig bound))
+      (unary x (nth sig (count bound)) (nth sig (+ (count bound) 1)) (list f (slice bound 0) x))
+      (error "partial must leave exactly one argument"))))
+
+(defmacro constantly [value]
+  (unary (gensym "ignored") '$T (kvist-intrinsic-scalar-literal-type value) value))

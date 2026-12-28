@@ -1,8 +1,19 @@
 (package sequences)
 (import collect "../../core-expansion/collect")
 
+(defmacro- expand-step [f]
+  (list (kvist-intrinsic-transform-head "mapcat") f))
+
 (defmacro mapcat [f & source]
   (cond
-    (= (count source) 0) (list (kvist-intrinsic-transform-head "mapcat") f)
-    (= (count source) 1) `(collect.expand ~f ~(first source))
+    (= (count source) 0) (expand-step f)
+    (= (count source) 1)
+    (let [shape (kvist-intrinsic-unary-collection-result f)
+          xs (first source)]
+      (if shape
+        (let [dest (if (= (first shape) 'Data)
+                     'Data
+                     (symbol (str "[dynamic]" (text (nth shape 1)))))]
+          (list 'into dest (expand-step f) xs))
+        `(collect.expand ~f ~xs)))
     :else (error "mapcat expects a callback and an optional source")))

@@ -1,4 +1,5 @@
 (package tests)
+(import data "kvist:data")
 (import io "core:io")
 (import mem "core:mem")
 (import strings "core:strings")
@@ -8,6 +9,8 @@
 (import printer "../../printing/version")
 (import pair "../pair")
 (import version "../version")
+(import lookup "../lookup")
+(import envelope "../envelope")
 
 ;; Report a terminal error together with the accepted prefix. Hitting the
 ;; limit on the final byte must still deliver the error to the caller.
@@ -96,3 +99,71 @@
     (t.is valid)
     (t.is (= empty 0))
     (t.is (not absent))))
+
+(defn- entry [valid: bool] -> envelope.Envelope
+  (envelope.Envelope [17] 3 valid))
+
+(defn- direct [x: envelope.Envelope] -> [out: Data ok: bool]
+  (let [[item n history] (try (lookup.read x))]
+    (when (= n 3) (return history true))
+    (return item true)))
+
+(defn- forwarded [x: envelope.Envelope] -> [out: Data ok: bool]
+  (let [[item n history] (try (lookup.forward x))]
+    (when (= n 3) (return item true))
+    (return history true)))
+
+(t.deftest independent-managed-slots
+  (let [x (entry true)
+        [a n b ok] (lookup.read x)
+        [c revision d found] (lookup.forward x)]
+    (t.is ok)
+    (t.is found)
+    (t.is (= n 3))
+    (t.is (= revision 3))
+    (t.is (data.equal? a '[17]))
+    (t.is (data.equal? b '[[17]]))
+    (t.is (data.equal? a c))
+    (t.is (data.equal? b d))
+    (t.is (data.equal? x.value '[17]))))
+
+(t.deftest release-each-discarded-slot
+  (let [x (entry false)
+        [_ _ history ok] (lookup.read x)
+        [item _ _ found] (lookup.forward x)]
+    (discard (lookup.read x))
+    (discard (lookup.forward x))
+    (lookup.read x)
+    (lookup.forward x)
+    (t.is (not ok))
+    (t.is (not found))
+    (t.is (data.equal? item '[17]))
+    (t.is (data.equal? history '[[17]]))
+    (t.is (data.equal? x.value '[17]))))
+
+(t.deftest transfer-or-propagate
+  (let [[a ok] (direct (entry true))
+        [b found] (forwarded (entry true))
+        [c denied] (direct (entry false))
+        [d absent] (forwarded (entry false))]
+    (t.is ok)
+    (t.is found)
+    (t.is (not denied))
+    (t.is (not absent))
+    (t.is (data.equal? a '[[17]]))
+    (t.is (data.equal? b '[17]))
+    (t.is (data.equal? c 'nil))
+    (t.is (data.equal? d 'nil))))
+
+(defn- read-envelope [x: envelope.Envelope] -> [value: Data ok: bool]
+  (return [x.value] x.visible))
+(defprotocol Access
+  (fetch [x: $Self] -> [payload: Data found: bool] (overload read-envelope)))
+
+(t.deftest guarded-discard-releases-before-control-transfer
+  (dotimes [i 4]
+    (let [[_ ok] (fetch (entry (> i 1))) :or-continue]
+      (t.is ok)))
+  (dotimes [i 4]
+    (let [[_ ok] (fetch (entry (< i 2))) :or-break]
+      (t.is ok))))

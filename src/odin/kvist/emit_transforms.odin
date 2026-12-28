@@ -829,8 +829,8 @@ proc_callback_call :: proc(
         return "", "", Compile_Error{message = "transform callback currently expects a one-argument function", span = callback.span}, false
     }
     when EXPERIMENTAL_EXTENSIONS {
-        if generic, same := transform_same_type_parameter(proc_decl); same {
-            return same_type_transform_call(e, callback, proc_decl, generic, input_text, input_ty)
+        if generic, output, inferred := transform_unary_signature(proc_decl, input_ty); inferred {
+            return generic_unary_transform_call(e, callback, proc_decl, generic, input_text, input_ty, output)
         }
     }
     if proc_decl.params[0].ty != input_ty {

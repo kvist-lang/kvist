@@ -1576,7 +1576,7 @@ bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding) {
                     bind_local_type(e, name, result_ty)
                 }
             }
-            if proc_decl, ok := find_proc_decl(e, head_name); ok && proc_decl.returns.kind == .Named && len(proc_decl.returns.named) == len(binding.pattern) {
+            if proc_decl, ok := named_result_call_decl(e, binding.value); ok && len(proc_decl.returns.named) == len(binding.pattern) {
                 if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, binding.value.items[1:]); specialized {
                     proc_decl = concrete
                 }
@@ -1587,6 +1587,11 @@ bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding) {
                 }
             }
         }
+        return
+    }
+    if binding.value.local_rule {
+        literal, _, ok := parse_proc_literal_form(binding.value)
+        if ok { bind_local_type(e, binding.name, proc_literal_type_text(literal), static_callback = true) }
         return
     }
     if ty, ok_ty := obvious_binding_type(e, binding); ok_ty {

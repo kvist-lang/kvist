@@ -25,6 +25,7 @@ mapcat_string_split :: proc(e: ^Emitter, form: CST_Form) -> bool {
 // if the other arm returns a fresh buffer. A real nil needs no special arm.
 Mapcat_Buffer_Paths :: struct {
     allocated: bool,
+    unsupported_element: bool,
     unknown: bool,
 }
 
@@ -105,10 +106,14 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
         defer delete(target)
         if valid && target == ty {
             elem, array := collection_element_type(ty)
-            if array && type_text_is_plain_value(e, elem) {
-                paths.allocated = true
-                return true
+            // The descriptor array from make([]string, n) has the
+            // same lifetime as strings.split's result. Neither owns the
+            // strings' bytes. Other non-plain items may need deep cleanup.
+            paths.allocated = true
+            if !array || (elem != "string" && !type_text_is_plain_value(e, elem)) {
+                paths.unsupported_element = true
             }
+            return true
         }
     }
     if type_text_is_dynamic_array(ty) && form_is_owned_constructor_result(form) {
@@ -145,6 +150,12 @@ mapcat_buffer_cleanup :: proc(
         proof := Result_Path_Proof{e = e, seen = make(map[Result_Dependency_Key]bool), buffer = &paths}
         defer delete(proof.seen)
         complete := result_path_proc(&proof, {decl = decl})
+        if paths.unsupported_element {
+            return false, {
+                message = "mapcat cannot release this fresh buffer safely. Return plain elements or strings with stable backing storage, or manage the buffer explicitly",
+                span = span,
+            }, false
+        }
         if paths.allocated {
             if complete && !paths.unknown { return true, {}, true }
             return false, {

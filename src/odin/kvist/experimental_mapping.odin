@@ -344,6 +344,19 @@ resolve_mapping_callback :: proc(
     local, bound := lookup_local_type(e, name)
     named := strings.has_prefix(output, "(")
     fixed := !named && !strings.has_prefix(output, "$")
+    when EXPERIMENTAL_EXTENSIONS {
+        if callback.kind == .Symbol && !bound && !field && !overloaded && len(inputs) == 1 && !named {
+            if fn, found := find_proc_decl(e, name); found {
+                if _, actual, generic := transform_unary_signature(fn, inputs[0]); generic &&
+                   (inputs[0] == "Data" || type_text_is_plain_value(e, inputs[0])) {
+                    if fixed && !mapping_result_matches(e, output, actual) {
+                        return {}, {message = fmt.tprintf("callback must return %s, got %s", output, actual), span = callback.span}
+                    }
+                    return {inputs = inputs[0], output = actual}, {}
+                }
+            }
+        }
+    }
     if callback.kind != .Symbol || bound || (!field && !overloaded) {
         if validate_result && fixed {
             actual, known := source_callback_return_item_type(e, callback)

@@ -928,6 +928,13 @@ emit_stmt :: proc(
                         lifecycle, known := infer_result_lifecycle(e, binding.value, i, len(binding.pattern))
                         if !known { continue }
                         defer result_lifecycle_delete(&lifecycle)
+                        // :or-return assigns directly into the enclosing
+                        // named outputs. A later explicit return can
+                        // overwrite a live reference in the success case.
+                        if binding.is_result_binding && binding.or_modifier == "or-return" &&
+                           lifecycle.kind == .Owned_Managed && type_text_is_managed_value(e, lifecycle.result_type) {
+                            return {message = ":or-return cannot forward a managed Data result safely. Use try or bind the results and return them explicitly", span = binding.value.span}, false
+                        }
                         if lifecycle.kind == .Owned_Custom && nested_array_type(lifecycle.result_type) {
                             issue := check_nested_binding(e, name, lifecycle.cleanup_head, binding, bindings[binding_index+1:], body[:],
                                                           last_in_proc && returns.kind != .None)

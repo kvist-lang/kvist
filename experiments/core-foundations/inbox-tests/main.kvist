@@ -1,0 +1,28 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import inbox "../inbox")
+(import e "../results/envelope")
+
+(t.deftest visible-and-current
+  (let [a (e.Envelope '[5 7 5] 3 true)
+        hidden (e.Envelope '[10] 3 false)
+        stale (e.Envelope '[9] 2 true)
+        b (e.Envelope '[8 1 9] 4 true)
+        entries ([]e.Envelope [a hidden stale b])
+        [n urgent] (inbox.summary entries)
+        [m quiet] (inbox.summary entries[:3])]
+    (t.is (= n 6))
+    (t.is urgent)
+    (t.is (= m 3))
+    (t.is (not quiet))
+    (t.is (= (inbox.urgent-count entries 0) 0))
+    (t.is (= (inbox.urgent-count entries 1) 1))
+    (t.is (= (inbox.urgent-count entries 8) 2))
+    (t.is (data.equal? b.value '[8 1 9]))))
+
+(t.deftest empty
+  (let [[n urgent] (inbox.summary nil)]
+    (t.is (= n 0))
+    (t.is (not urgent))
+    (t.is (= (inbox.urgent-count nil 2) 0))))

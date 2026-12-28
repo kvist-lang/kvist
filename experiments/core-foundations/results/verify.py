@@ -37,13 +37,29 @@ def verify(work, compiler):
     run("odin", "test", tests, "-file", "-o:speed", "-warnings-as-errors",
         "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_TRACK_MEMORY=true",
         "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:" + str(work / "tests"))
-    print("Record and pair agree on successful and partial writes in tracked debug and optimized tests.")
+    print("Tracked debug and optimized builds preserved partial writes and released managed results.")
 
-    for directory in (HERE / "app", HERE / "pair", HERE / "version", HERE.parent / "model",
+    for directory in (HERE / "tests", HERE / "lookup", HERE / "envelope",
+                      HERE / "app", HERE / "pair", HERE / "version", HERE.parent / "model",
                       HERE.parent / "printing/output", HERE.parent / "printing/version",
                       ROOT / "experiments/framed-stream/sink"):
         shutil.copytree(directory, work / directory.relative_to(ROOT))
     trial = work / HERE.relative_to(ROOT)
+    # Switching the first result between a retained Data reference and
+    # a native view must invalidate the client before it reuses cleanup.
+    lookup = trial / "lookup/lookup.kvist"
+    source = lookup.read_text()
+    stamp = lookup.stat()
+    edited = source.replace("item: Data", "item: []u8")
+    assert len(source) == len(edited) and source != edited
+    for content, reason in ((source, None), (edited, "read result 1 (item)"), (source, None)):
+        lookup.write_text(content)
+        os.utime(lookup, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        for cold in (False, True):
+            run(compiler, "test", trial / "tests/main.kvist", "--track-memory", "--ownership-audit",
+                cold=cold, error=reason)
+    print("Cached and cold consumers rejected a borrowed slot and recovered with tracked Data results.")
+
     app = trial / "app/main.kvist"
     adapter = trial / "version/version.kvist"
     contract = trial / "pair/pair.kvist"

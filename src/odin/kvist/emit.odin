@@ -758,7 +758,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                     }
                     arg_texts_with_defaults[idx] = mapping_slice_argument(e, proc_decl, call_args[idx], arg_texts_with_defaults[idx], false, idx)
                 }
-                if mapping.output != "" && !mapping.field {
+                if mapping.member != "" {
                     // Odin cannot cast a package-qualified procedure group.
                     // Keep the local group when a member name is shadowed.
                     _, shadowed := lookup_local_type(e, mapping.member)

@@ -58,6 +58,20 @@ def verify_resolution(work, compiler, run):
             assert actual == expected, (after, cold, actual)
     print("Qualified steps, referred operands, local procedures and cached library rules agreed.")
 
+    # Two Ro Agent Ops modules already use identity as an import alias.
+    # Qualified calls and bare function values must resolve independently.
+    source.write_text("""(package main)
+(import identity "../rules")
+(import "../functions" :refer [identity])
+(defn main []
+  (let [xs (map identity ([]int [2 3]))]
+    (println (identity.add 7) (identity 7) xs[0])))
+""")
+    for flags in ((), ("--packages",)):
+        run(compiler, "compile", source, *flags, "--ownership-audit", "-o", output)
+        assert run("odin", "run", output, "-file", "-warnings-as-errors").strip() == "8 7 2"
+    print("A package alias and a referred generic function shared the name identity.")
+
     source.write_text("""(package main)
 (import "../functions" :refer [comp])
 (defn add [n: int] -> int (+ n 1))
@@ -116,7 +130,8 @@ def verify(work, compiler):
         run("odin", "build", ROOT / "src/cli/kvist", "-warnings-as-errors",
             "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true", "-out:" + str(compiler))
 
-    for suite in ("composition", "tests", "resolution", "identity", "manifest-tests"):
+    for suite in ("composition", "tests", "resolution", "identity", "manifest-tests",
+                  "local", "combinators", "expansion", "inbox-tests"):
         generated = work / (suite + ".odin")
         run(compiler, "test", HERE / suite / "main.kvist", "--track-memory",
             "--ownership-audit", "--generated", generated)
@@ -208,7 +223,7 @@ def verify(work, compiler):
         ("(def f (fun.every-pred positive? yes?))", "must accept int"),
         ("(def f (fun.some-fn positive? add))", "must return bool"),
         ("(def f (fun.comp add unknown))", "named unary function"),
-        ("(defn f [] (let [twice 2 g (fun.comp twice add)] (println g)))", "top-level def initializer"),
+        ("(defn f [] (let [twice 2 g (fun.comp twice add)] (println g)))", "named unary function"),
         ("(defn fresh [n: int] -> []int (make []int n))\n"
          "(def grow (fun.comp fresh add))\n"
          "(defn expand [$f: (fn [x: int] -> []int) xs: []int] -> int (transduce (mapcat f) + 0 xs))\n"

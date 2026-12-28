@@ -116,3 +116,50 @@ generic_transform_does_not_infer_borrowed_outputs :: proc(t: ^testing.T) {
         testing.expect(t, !ok && strings.contains(err.message, "generic transform callback needs a plain value or Data, got []int"), err.message)
     }
 }
+
+@(test)
+local_signature_rule_is_static_and_preserves_lexical_scope :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    prelude :: `(package main)
+(defmacro rule [f]
+  (let [sig (kvist-intrinsic-unary-signature f)]
+    (list 'fn (vector (symbol "x:") (first sig)) '-> (nth sig 1) (list f 'x))))
+(defn twice [x: int] -> int (* x 2))
+(defn consume [$f: (fn [x: int] -> int) xs: []int] -> int (transduce (map f) + 0 xs))
+`
+    for sample in ([]struct{body, failure: string}{
+        {`(defn total [xs: []int] -> int
+  (let [twice (rule twice) saved (map twice)]
+    (let [twice 10] (+ twice (transduce saved + 0 xs)))))`, ""},
+        {`(defn total [xs: []int] -> int
+  (let [score (rule twice)] (+ (score 2) (consume score xs))))`, ""},
+        {`(defn bad [twice: int] -> int (let [score (rule twice)] (score 2)))`, "named unary function"},
+        {`(defn bad [] -> int (let [twice 10 score (rule twice)] (score 2)))`, "named unary function"},
+        {`(defn bad [] -> int (let [score: int (rule twice)] score))`, "simple let binding"},
+    }) {
+        source := strings.concatenate({prelude, sample.body})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        if sample.failure != "" {
+            testing.expect(t, !ok && strings.contains(err.message, sample.failure), err.message)
+        } else if testing.expect(t, ok, err.message) {
+            testing.expect(t, strings.contains(output, "kvist_bound_1 :: proc("), output)
+            testing.expect(t, strings.contains(output, "return twice(x)"), output)
+        }
+    }
+}
+
+@(test)
+concrete_callback_inference_rejects_incompatible_results :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    source :: `(package main)
+(defn answer [x: $T] -> int 42)
+(defn check [$p: (fn [x: int] -> bool) x: int] -> bool (p x))
+(defn invoke [] -> bool (check answer 0))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, !ok && strings.contains(err.message, "callback"), err.message)
+}

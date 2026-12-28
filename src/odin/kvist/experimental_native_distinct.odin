@@ -23,7 +23,7 @@ distinct_projection_type :: proc(e: ^Emitter, callback: CST_Form, input: string)
         }
         fn, ok := find_proc_decl(e, name)
         if !ok { return "" }
-        if _, same := transform_same_type_parameter(fn); same { return input }
+        if _, output, generic := transform_unary_signature(fn, input); generic { return output }
         returns = fn.returns
     } else if decl_head_name(callback) == "fn" {
         fn, _, ok := parse_proc_literal_form(callback)

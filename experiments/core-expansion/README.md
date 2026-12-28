@@ -67,7 +67,9 @@ is limited to unary, single-result callbacks. Ordinary runtime locals
 still need a typed function literal. The
 [sequences experiment](../core-foundations/README.md#p57-one-spelling-for-composition)
 uses a Kvist macro to expose both arities of `mapcat`. Its two-argument
-form calls `collect.expand`.
+form uses the same step for a known collection result. It falls back
+to `collect.expand` for selectors and overloads. See the
+[ownership comparison](../core-foundations/expansion/README.md).
 
 ### Capturing two local values
 
