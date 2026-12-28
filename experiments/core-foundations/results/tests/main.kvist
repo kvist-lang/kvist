@@ -1,0 +1,98 @@
+(package tests)
+(import io "core:io")
+(import mem "core:mem")
+(import strings "core:strings")
+(import t "kvist:test")
+(import model "../../model")
+(import out "../../printing/output")
+(import printer "../../printing/version")
+(import pair "../pair")
+(import version "../version")
+
+;; Report a terminal error together with the accepted prefix. Hitting the
+;; limit on the final byte must still deliver the error to the caller.
+(defstruct- Stream [storage: []byte limit: int used: int calls: int])
+
+(defn- accept [state: rawptr mode: io.Stream-Mode bytes: []byte offset: i64 whence: io.Seek-From] -> [n: i64 err: io.Error]
+  (when (!= mode .Write) (return 0 .Unsupported))
+  (let [s (transmute ^Stream state)
+        amount (copy s.storage[s.used:s.limit] bytes)]
+    (inc! s.calls)
+    (mut! s.used += amount)
+    (return (i64 amount) (if (= s.used s.limit) .Closed .None))))
+
+(defn- writer [s: ^Stream] -> io.Writer
+  (io.Writer :procedure accept :data s))
+
+(t.deftest byte-count-survives-failure
+  (let [v (model.Version 1 12 3)
+        want "1.12.3"]
+    (dotimes [limit (+ (len want) 2)]
+      (let [a (zero [8]byte)
+            b (zero [8]byte)
+            c (zero [8]byte)
+            original (Stream a[:] limit 0 0)
+            direct (Stream b[:] limit 0 0)
+            indirect (Stream c[:] limit 0 0)
+            record (out.print-to v (writer (addr original)))
+            [n err] (pair.print-to v (writer (addr direct)))
+            [count failure] (pair.report v (writer (addr indirect)))
+            expected: io.Error (if (<= limit (len want)) .Closed .None)]
+        (t.is (= n (min limit (len want))))
+        (t.is (= n record.written))
+        (t.is (= count n))
+        (t.is (= err expected))
+        (t.is (= err record.err))
+        (t.is (= failure err))
+        (t.is (= original.calls 1))
+        (t.is (= direct.calls 1))
+        (t.is (= indirect.calls 1))
+        (t.is (= (string a[:original.used]) want[:n]))
+        (t.is (= (string b[:direct.used]) want[:n]))
+        (t.is (= (string c[:indirect.used]) want[:n]))))))
+
+(t.deftest no-result-allocation
+  (let [storage (zero [32]byte)
+        text (strings.builder-from-bytes storage[:])
+        dst (strings.to-writer (addr text))
+        v (model.Version 1 2 3)
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [record (out.print-to v dst)
+          [n err] (pair.print-to v dst)
+          [written failure] (pair.report v dst)
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= allocations 0))
+      (t.is (= (strings.to-string text) "1.2.31.2.31.2.3"))
+      (t.is (= n record.written))
+      (t.is (= written n))
+      (t.is (= err record.err))
+      (t.is (= failure err)))))
+
+;; Parameter names are local to the implementation. Output positions are
+;; part of the protocol, including the status in the last position.
+(defstruct Sample [x: int valid: bool])
+(defn- split [sample: Sample] -> [low: int high: int valid?: bool]
+  (return sample.x (+ sample.x 1) sample.valid))
+(defprotocol Bounds
+  (bounds [v: $Self] -> [minimum: int maximum: int ok: bool] (overload split)))
+
+(defn- distance [sample: Sample] -> [width: int ok: bool]
+  (let [[low high] (try (bounds sample))]
+    (return (- high low) true)))
+
+(t.deftest multiple-payloads-and-status
+  (let [[low high ok] (bounds (Sample 7 true))
+        [width valid] (distance (Sample 7 true))
+        [empty absent] (distance (Sample 7 false))]
+    (t.is (= low 7))
+    (t.is (= high 8))
+    (t.is ok)
+    (t.is (= width 1))
+    (t.is valid)
+    (t.is (= empty 0))
+    (t.is (not absent))))

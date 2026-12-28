@@ -13,6 +13,9 @@ transform_binding_head :: proc(e: ^Emitter, form: CST_Form, owner: string = "") 
         kind, step := transform_step_kind(head, e)
         if !step || len(form.items) != (1 if kind == .Distinct else 2) { return false }
     }
+    // A library macro may already have selected the transform grammar.
+    // A binding at its use site must not reinterpret that selection.
+    if form.items[0].resolved_transform_head { return true }
     name := map_name(head)
     defer delete(name)
     if _, local := lookup_local_type(e, name); local { return false }

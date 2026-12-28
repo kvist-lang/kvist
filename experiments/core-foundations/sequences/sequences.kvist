@@ -1,0 +1,8 @@
+(package sequences)
+(import collect "../../core-expansion/collect")
+
+(defmacro mapcat [f & source]
+  (cond
+    (= (count source) 0) (list (kvist-intrinsic-transform-head "mapcat") f)
+    (= (count source) 1) `(collect.expand ~f ~(first source))
+    :else (error "mapcat expects a callback and an optional source")))

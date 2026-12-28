@@ -136,7 +136,8 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
             if n != len(group.operation.params) { return extension_error(top, "extension arity does not match the operation"), false }
             index = group.operation.receiver_index
         }
-        if n == 0 || params[index].has_default || impl.proc_decl.returns.kind != .Single {
+        named := group.operation != nil && len(group.operation.named_results) > 0
+        if n == 0 || params[index].has_default || (!named && impl.proc_decl.returns.kind != .Single) {
             return extension_error(top, "extension requires a receiver, fixed arity and a single result"), false
         }
         receiver := params[index].ty

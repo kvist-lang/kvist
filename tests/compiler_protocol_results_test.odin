@@ -1,0 +1,97 @@
+package tests
+
+import "core:fmt"
+import "core:strings"
+import "core:testing"
+import kvist "../src/odin/kvist"
+
+@(test)
+protocol_named_results_select_concrete_members :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    source :: `(package main)
+(defstruct Row [n: int])
+(defstruct Bounds [lo: int hi: int])
+(defn bounds-of [row: Row] -> [out: Bounds found: bool]
+  (return (Bounds row.n (+ row.n 1)) true))
+(defprotocol Measured
+  (measure [x: $Self] -> [value: Bounds ok: bool] (overload bounds-of)))
+(defn via [x: (Measured $T)] -> [b: Bounds accepted: bool] (measure x))
+(defn main []
+  (let [row (Row 3)
+        [a first] (measure row)
+        [b second] (via row)]
+    (println a.lo b.hi first second)))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    for part in ([]string{"a, first := bounds_of(row)", "return bounds_of(x)", "b, second := via__kvist_mapping_"}) {
+        testing.expect(t, strings.contains(output, part), output)
+    }
+}
+
+@(test)
+protocol_named_results_require_positional_types :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for sample in ([]struct{result, message: string}{
+        {"int", "must return 2 named values"},
+        {"[v: int]", "must return 2 named values"},
+        {"[v: int pass: bool extra: int]", "must return 2 named values"},
+        {"[ok: bool value: int]", "result 1 (value) must be int, got bool"},
+        {"[v: int pass: int]", "result 2 (ok) must be bool, got int"},
+    }) {
+        source := fmt.aprintf(`(package main)
+(defstruct Row [n: int])
+(defn read-row [x: Row] -> %s (return))
+(defprotocol Readable (read [x: $Self] -> [value: int ok: bool] (overload read-row)))`, sample.result)
+        defer delete(source)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, !ok && strings.contains(issue.message, "invalid implementation read_row of read") &&
+                          strings.contains(issue.message, sample.message), issue.message)
+        testing.expect_value(t, issue.span.start, strings.index(source, "(defn read-row"))
+    }
+}
+
+@(test)
+protocol_named_results_reject_hidden_lifetimes :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    // Even an unused protocol must reject unsupported result storage.
+    for ty in ([]string{"Data", "string", "[]int", "^int", "[dynamic]int", "[2]string", "Borrow", "Nested",
+                         "Alias", "$T", "Self", "io.Writer", "^io.Error"}) {
+        source := fmt.aprintf(`(package main)
+(import io "core:io")
+(defstruct Borrow [bytes: []byte])
+(defstruct Nested [field: Borrow])
+(def Alias Borrow)
+(defprotocol Reader (read [x: $Self] -> [id: int payload: %s ok: bool]))`, ty)
+        defer delete(source)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, !ok && strings.contains(issue.message, "read result 2 (payload) must be a concrete plain value"),
+                       fmt.tprintf("%s: %s", ty, issue.message))
+        testing.expect_value(t, issue.span.start, strings.index(source, "[id: int"))
+    }
+}
+
+@(test)
+protocol_result_diagnostics_reference_the_method :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for sample in ([]struct{signature, message: string}{
+        {"[x: $Self] -> []", "read expects a concrete type or named results"},
+        {"[x: $Self] -> [int bool]", "read expects a concrete type or named results"},
+        {"[x: $Self] -> [value: int value: bool]", "duplicate result name value in read"},
+        {"[x: $Self] -> [value: int status:]", "invalid named results of read"},
+        {"[f: (fn [item: $T] -> int) xs: $C] -> [value: int ok: bool]", "read is a callback operation and requires one result"},
+    }) {
+        source := fmt.aprintf("(package main)\n(defprotocol Reader (read %s))", sample.signature)
+        defer delete(source)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, !ok && strings.contains(issue.message, sample.message) &&
+                          !strings.contains(issue.message, "defstruct"), issue.message)
+    }
+}

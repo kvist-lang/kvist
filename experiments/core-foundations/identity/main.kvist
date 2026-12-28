@@ -1,0 +1,46 @@
+(package tests)
+(import t "kvist:test")
+(import data "kvist:data")
+(import fun "../functions")
+
+(defn- twice [x: $Number] -> Number (+ x x))
+(defn- save [x: $Item] -> Item x)
+(def saved (map save))
+(def unique (distinct-by fun.identity))
+(defstruct Point [number: int])
+(defn- point [x: int] -> Point (Point x))
+(defn- as-page [x: int] -> Data [x])
+
+(t.deftest direct-values-and-borrows
+  (let [xs ([]int [2 3])
+        view (fun.identity xs)
+        value (fun.identity (data.from-string "owned"))]
+    (set! xs[1] 4)
+    (t.is (= (fun.identity 42) 42))
+    (t.is (= (data.string value) "owned"))
+    (t.is (= view[1] 4))))
+
+(t.deftest invoke-the-chosen-function
+  (let [xs ([]int [2 2 3 5])
+        save 10]
+    (t.is (= (transduce (map fun.identity) + 0 xs) 12))
+    (t.is (= (transduce (comp (map twice) unique) + 0 xs) 20))
+    (t.is (= (transduce saved + 0 xs) 12))
+    (t.is (= save 10))))
+
+(t.deftest infer-through-a-record
+  (let [xs ([]int [2 2 3 5])
+        by-field (comp (map point) (map fun.identity) (distinct-by .number) (map .number))
+        by-point (comp (map point) unique (map .number))]
+    (t.is (= (transduce by-field + 0 xs) 10))
+    (t.is (= (transduce by-point + 0 xs) 10))))
+
+(t.deftest share-a-managed-specialization
+  (let [xs ([]int [2 2 3 5])
+        pages (comp (map as-page) (map fun.identity) unique (take 2))
+        result (into Data pages xs)
+        source (data.from-string "retained")
+        copy (fun.identity source)]
+    (t.is (data.equal? result '[[2] [3]]))
+    (t.is (data.equal? source copy))
+    (t.is (data.equal? (into Data (mapcat fun.identity) result) '[2 3]))))

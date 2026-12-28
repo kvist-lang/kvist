@@ -1,0 +1,40 @@
+(package tests)
+(import t "kvist:test")
+(import "../functions" :refer [comp every-pred])
+(import "../sequences" :refer [mapcat])
+(import "../rules" :refer [twice add positive? small? flat scored items])
+(import rules "../rules")
+
+(def score (comp twice add))
+(def acceptable? (every-pred positive? small?))
+(def forward (comp (map twice) (map add)))
+(def pipeline (comp flat scored))
+
+(t.deftest direction
+  (let [xs ([]int [1 2 3])]
+    (t.is (= (score 2) 6))
+    (t.is (= (transduce (map score) + 0 xs) 18))
+    (t.is (= (transduce forward + 0 xs) 15))
+    (t.is (= (transduce (comp (filter acceptable?) (map add)) + 0 xs) 9))))
+
+(t.deftest named-and-inline
+  (let [batches ([]rules.Batch [(rules.Batch ([]int [-3 1 2])) (rules.Batch nil)
+                               (rules.Batch ([]int [3 4 9]))])
+        all (mapcat items batches)
+        two (comp pipeline (take 2))]
+    (t.is (= (len all) 6))
+    (t.is (= all[2] 2))
+    (t.is (= (transduce (mapcat items) + 0 batches) 16))
+    (t.is (= (rules.total batches) 28))
+    (t.is (= (transduce pipeline + 0 batches) 28))
+    (t.is (= (transduce two + 0 batches) 10))))
+
+(t.deftest local-names
+  (let [twice (map add)
+        add (take 2)
+        both (comp twice add)
+        comp (fn [n: int] -> int (* 10 n))
+        mapcat (fn [n: int] -> int (+ n 5))]
+    (t.is (= (transduce both + 0 ([]int [1 2 3])) 5))
+    (t.is (= (comp 3) 30))
+    (t.is (= (mapcat 6) 11))))

@@ -828,6 +828,11 @@ proc_callback_call :: proc(
     if len(proc_decl.params) != 1 {
         return "", "", Compile_Error{message = "transform callback currently expects a one-argument function", span = callback.span}, false
     }
+    when EXPERIMENTAL_EXTENSIONS {
+        if generic, same := transform_same_type_parameter(proc_decl); same {
+            return same_type_transform_call(e, callback, proc_decl, generic, input_text, input_ty)
+        }
+    }
     if proc_decl.params[0].ty != input_ty {
         return "", "", Compile_Error{message = fmt.tprintf("transform callback expects %s but pipeline has %s", proc_decl.params[0].ty, input_ty), span = callback.span}, false
     }
@@ -911,8 +916,24 @@ keep_callback_call :: proc(
     return text, returns.named[0].ty, {}, true
 }
 
-emit_transform_state_prelude :: proc(e: ^Emitter, builder: ^strings.Builder, steps: []Transform_Step, depth: int) -> (Compile_Error, bool) {
-    for step in steps {
+emit_transform_state_prelude :: proc(e: ^Emitter, builder: ^strings.Builder, steps: []Transform_Step, depth: int, item_ty: string) -> (Compile_Error, bool) {
+    for &step, i in steps {
+        when EXPERIMENTAL_EXTENSIONS {
+            if step.kind == .Distinct_By {
+                key := distinct_key_type(e, step, steps[:i], item_ty)
+                if key != "" && key != "Data" {
+                    if !type_text_is_plain_value(e, key) {
+                        return {message = fmt.tprintf("distinct-by needs a plain value key, got %s. Copy borrowed storage into a fixed-size key before selecting", key), span = step.callback.span}, false
+                    }
+                    step.key_ty = key
+                    append_indent(builder, depth)
+                    fmt.sbprintf(builder, "%s := make(%s)\n", step.state_name, native_distinct_map_type(key))
+                    append_indent(builder, depth)
+                    fmt.sbprintf(builder, "defer delete(%s)\n", step.state_name)
+                    continue
+                }
+            }
+        }
         if step.kind == .Distinct || step.kind == .Distinct_By {
             mark_data_type(e)
             append_indent(builder, depth)
@@ -1144,12 +1165,26 @@ emit_transform_pipeline_body :: proc(
             current_depth += 1
             close_count += 1
         case .Distinct_By:
-            if current_ty != "Data" {
+            if !EXPERIMENTAL_EXTENSIONS && current_ty != "Data" {
                 return "", "", 0, Compile_Error{message = fmt.tprintf("distinct-by transform currently expects Data items, got %s", current_ty), span = step.span}, false
             }
             key_text, key_ty, err_key, ok_key := proc_callback_call(e, step.callback, current_text, current_ty)
             if !ok_key {
                 return "", "", 0, err_key, false
+            }
+            when EXPERIMENTAL_EXTENSIONS {
+                if step.key_ty != "" {
+                    if key_ty != step.key_ty {
+                        return "", "", 0, {message = "distinct-by key type differs from the declared projection result", span = step.callback.span}, false
+                    }
+                    emit_native_distinct(e, builder, step, key_text, current_depth)
+                    current_depth += 1
+                    close_count += 1
+                    continue
+                }
+                if key_ty != "Data" {
+                    return "", "", 0, {message = "distinct-by needs an explicit key type. Use a named or typed function", span = step.callback.span}, false
+                }
             }
             if key_ty != "Data" {
                 return "", "", 0, Compile_Error{message = fmt.tprintf("distinct-by transform expects a Data callback result, got %s", key_ty), span = step.callback.span}, false
@@ -1606,7 +1641,7 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
     call_args := strings.join(call_texts[:], ", ", context.allocator)
     defer delete(call_args)
     fmt.sbprintf(&builder, "(proc(%s) -> %s %s\n", param_list, output_ty, "{")
-    err_prelude, ok_prelude := emit_transform_state_prelude(e, &builder, steps[:], 1)
+    err_prelude, ok_prelude := emit_transform_state_prelude(e, &builder, steps[:], 1, source_elem_ty)
     if !ok_prelude {
         return "", err_prelude, false
     }
@@ -1724,7 +1759,7 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     call_args := strings.join(call_texts[:], ", ", context.allocator)
     defer delete(call_args)
     fmt.sbprintf(&builder, "(proc(%s) %s\n", param_list, "{")
-    err_prelude, ok_prelude := emit_transform_state_prelude(e, &builder, steps[:], 1)
+    err_prelude, ok_prelude := emit_transform_state_prelude(e, &builder, steps[:], 1, source_elem_ty)
     if !ok_prelude {
         return "", err_prelude, false
     }
@@ -1840,7 +1875,7 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     defer delete(call_args)
     fmt.sbprintf(&builder, "(proc(%s) -> %s %s\n", param_list, acc_ty, "{")
     strings.write_string(&builder, "    kvist_acc := kvist_init\n")
-    err_prelude, ok_prelude := emit_transform_state_prelude(e, &builder, steps[:], 1)
+    err_prelude, ok_prelude := emit_transform_state_prelude(e, &builder, steps[:], 1, source_elem_ty)
     if !ok_prelude {
         return "", err_prelude, false
     }

@@ -50,7 +50,9 @@ EXPERIMENTAL_SUITES = (
     "typed-macros/tests", "static-extensions/stdlib", "static-extensions/reduction-only",
     "framed-stream/decoder-tests", "framed-stream/delivery-tests", "core-expansion/push",
     "core-foundations/composition", "core-foundations/ordering/tests",
-    "core-foundations/printing/tests", "core-foundations/tests",
+    "core-foundations/printing/tests", "core-foundations/tests", "core-foundations/resolution",
+    "core-foundations/results/tests", "native-keys", "core-foundations/manifest-tests",
+    "core-foundations/identity",
     "library-transducers", "open-transforms", "owned-groups", "transform-bindings/push", "derivation/records/tests",
     "derivation/records/typed-tests", "buildtime/dependencies/tests", "buildtime/strings", "macro-hygiene",
     "macro-hygiene/derivation", "static-extensions/constraints",
@@ -248,6 +250,8 @@ def verify(source, lane, compiler, options):
                 for line in trace.read_text().splitlines()):
             raise ValueError("Kvist did not build hello through the selected Odin")
     if options.experimental:
+        run("./kvist", "run", "experiments/core-foundations/manifest-app/main.kvist",
+            expected="1.2.0\n1.3.0")
         run("./kvist", "run", "experiments/typed-macros/app/main.kvist",
             expected='åpen åpen åpen\n{:id 7 :name "Ada"}\nWrite')
         run("./kvist", "run", "experiments/derivation/app/main.kvist",

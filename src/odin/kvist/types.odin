@@ -62,6 +62,7 @@ CST_Form :: struct {
         tail_self: bool | 1, // Resolved direct tail call after macro expansion.
         recur_slice: bool | 1, // A fresh, default-allocator slice carried by recur.
         recur_loop: bool | 1, // Native infinite loop with a checked tail.
+        resolved_transform_head: bool | 1, // A macro selected the step itself, independent of the caller's names.
         bound_transform: bool | 1, // Resolved at the transform binding, before use-site shadowing.
         try_operand: bool | 1, // Lowered call or its failure return, after macro expansion.
     },

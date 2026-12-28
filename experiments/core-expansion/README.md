@@ -57,32 +57,49 @@ callback becomes `f(kvist_item)` and a selector becomes a direct field
 read. An inline function that closes over a value passes that value
 through the reduction state. The push suite checks a composed predicate
 and projection with two different functions of the same signature and
-with captures in either position.
+with captures in either or both positions.
 
 The callback must return a borrowed slice. A known fresh buffer is
 rejected at the call to `collect.expand`. Use `(mapcat fresh)` directly
 when the transform needs to delete each new buffer. The compiler cannot
 prove the ownership of arbitrary foreign slices. Static forwarding here
 is limited to unary, single-result callbacks. Ordinary runtime locals
-still need a typed function literal. Calling the wrapper `mapcat` still
-shadows the transform inside the package, so the trial keeps the name
-`collect.expand`.
+still need a typed function literal. The
+[sequences experiment](../core-foundations/README.md#p57-one-spelling-for-composition)
+uses a Kvist macro to expose both arities of `mapcat`. Its two-argument
+form calls `collect.expand`.
 
 ### Capturing two local values
 
-The [standard suite](main.kvist) exercises both parameter positions.
-A single call with two separate environments still fails. For example,
-when `threshold` and `bias` are locals, this gives `callback specialization
-currently supports one captured callback argument per call`.
+The [standard suite](main.kvist) compares two captured functions
+with the [local transform](../../docs/transforms.md#forward-a-function-into-a-step)
+they express. With `threshold` equal to 1 and `bias` equal to 10, the
+following call on `0 1 2 3` gives 25.
 
 ```clojure
 (selected-sum (fn [x: int] -> bool (> x threshold))
               (fn [x: int] -> int (+ x bias)) xs)
 ```
 
-Build a [local transform](../../docs/transforms.md#forward-a-function-into-a-step)
-to use both values today. The two formulations should eventually agree
-on the output, captures and early exit. This is a compiler limit.
+Each captured callback has its own parameter position and capture
+count. Only those shapes and field selectors affect the generated
+wrapper signature. A specialization can therefore serve different
+calls with the same shape. Separate compile-time identities keep Odin
+from reusing the first procedure body when two procedures with the
+same signature pass through another function.
+
+Tests cover overlapping captures, borrowed slices, managed Data,
+shadowing, a selector beside a captured function, generated type
+names and passing an ordinary argument between callbacks. Each
+callback must stay within the call. These rules apply to fully
+specified positional calls. Thread launch has a separate contract.
+
+The [reduction-only suite](push/main.kvist) also combines two captures
+with `(take 1)`. An interval starting at 0 offers exactly three inputs
+before the first accepted value, 2, produces 12 and stops the source.
+The [verifier](verify.py) forwards a pair across package boundaries,
+edits a callback body without changing its size or timestamp and checks
+both cached and uncached results.
 
 ### Key lifetime
 
@@ -90,8 +107,9 @@ The native `collect.distinct-by` uses a Kvist `reduce` with a temporary
 Odin map and keeps the first value for each key. Its keys must be valid
 native map keys with storage that lasts through the reduction. A native
 array of Data items retains each selected item before releasing the
-input. Structural Data keys use the existing Data path. The one-argument
-`distinct-by` transform currently accepts Data items only.
+input. Structural Data keys use the existing Data path. Standard
+`distinct-by` transforms use Data. The [native key trial](../native-keys/README.md)
+also accepts concrete keys that can be copied into independent storage.
 
 The interval exposes no length, indexing or cursor. Each consumer made
 exactly one traversal for every input length from 0 through 64. With a

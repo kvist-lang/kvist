@@ -1009,6 +1009,9 @@ load_root_file_forms :: proc(
         imports.explicit = aliases[first_source_alias:explicit_end]
         imports.core_exports = aliases[0].exports
     }
+    root: Rewrite_Locals
+    when EXPERIMENTAL_EXTENSIONS { root = index_rewrite_locals(locals[:]) }
+    defer delete(root.declarations)
     for file in files {
         for top in file.forms {
             form := top.form
@@ -1028,7 +1031,7 @@ load_root_file_forms :: proc(
                 append_import_form_unique(&result.imports, &import_keys, rewrite_relative_odin_import_form(file.path, top))
                 continue
             }
-            rewritten, err_rewrite, ok_rewrite := rewrite_top_form(top, locals[:], private_macros[:], aliases[:], "")
+            rewritten, err_rewrite, ok_rewrite := rewrite_package_top_form(top, &root, private_macros[:], aliases[:], "")
             if !ok_rewrite {
                 if err_rewrite.source_path == "" { err_rewrite.source_path = strings.clone(file.path) }
                 return result, err_rewrite, false
@@ -1127,6 +1130,9 @@ load_root_source_forms :: proc(forms: []CST_Top_Form, generated: ^Generated_Coll
         if eval != nil { result.eval_aliases = aliases[:] }
         if discovering_members != nil { discovering_members.aliases = aliases[:] }
     }
+    root: Rewrite_Locals
+    when EXPERIMENTAL_EXTENSIONS { root = index_rewrite_locals(locals[:]) }
+    defer delete(root.declarations)
     for top in forms {
         form := top.form
         head := decl_head_name(form)
@@ -1145,7 +1151,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form, generated: ^Generated_Coll
             append_import_form_unique(&result.imports, &import_keys, top)
             continue
         }
-        rewritten, err_rewrite, ok_rewrite := rewrite_top_form(top, locals[:], private_macros[:], aliases[:], "")
+        rewritten, err_rewrite, ok_rewrite := rewrite_package_top_form(top, &root, private_macros[:], aliases[:], "")
         if !ok_rewrite {
             return result, err_rewrite, false
         }

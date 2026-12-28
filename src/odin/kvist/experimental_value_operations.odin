@@ -30,7 +30,26 @@ parse_value_operation :: proc(
     contract := new(Operation_Contract)
     contract^ = {syntax = form, source_name = extension_display_name(source_name), params = params, receiver_index = index}
     ret := form.items[3]
-    if decl_head_name(ret) == "result" {
+    if vector_is_named_returns(ret) {
+        when !EXPERIMENTAL_EXTENSIONS {
+            return {}, Compile_Error{message = "named operation results require experimental extensions", span = ret.span}, false
+        }
+        fields, err, ok := parse_named_returns(ret)
+        if !ok {
+            err.message = fmt.tprintf("invalid named results of %s: %s", contract.source_name, err.message)
+            return {}, err, false
+        }
+        for field, i in fields {
+            for prior in fields[:i] {
+                if prior.name == field.name {
+                    return {}, Compile_Error{message = fmt.tprintf("duplicate result name %s in %s", field.name, contract.source_name), span = ret.span}, false
+                }
+            }
+        }
+        contract.named_results = fields[:]
+    } else if ret.kind == .Vector && (len(ret.items) == 0 || !is_symbol(ret.items[0], "slice")) {
+        return {}, Compile_Error{message = fmt.tprintf("%s expects a concrete type or named results such as [n: int ok: bool]", contract.source_name), span = ret.span}, false
+    } else if decl_head_name(ret) == "result" {
         if len(ret.items) != 2 || !is_symbol(ret.items[1], "Self") {
             return {}, Compile_Error{message = "value operation associated result must be (result Self)", span = ret.span}, false
         }
@@ -44,6 +63,24 @@ parse_value_operation :: proc(
         contract.result = result
     }
     return Const_Decl{name = name, is_overload = true, overload_members = members, operation = contract}, {}, true
+}
+
+// Check the contract even when there are no visible implementations.
+// Direct calls and generic wrappers must agree on who cleans up each
+// result. Only independently copyable values need no such agreement.
+value_operation_results_error :: proc(e: ^Emitter, op: ^Operation_Contract) -> string {
+    for field, i in op.named_results {
+        ty := resolve_callback_type_aliases(e, field.ty)
+        defer delete(ty)
+        if !strings.contains(ty, "$") && ty != "Self" {
+            if type_text_is_plain_value(e, ty) { continue }
+            // Imported type lookup normally also accepts pointers to enums.
+            if !strings.has_prefix(ty, "^") && imported_odin_enum_type_exists(e, ty) { continue }
+        }
+        return fmt.tprintf("%s result %d (%s) must be a concrete plain value, got %s",
+                            op.source_name, i+1, field.name, extension_display_name(field.ty))
+    }
+    return ""
 }
 
 value_member_error :: proc(e: ^Emitter, op: ^Operation_Contract, impl: ^Proc_Decl, member: ^Operation_Member) -> string {
@@ -79,7 +116,7 @@ value_member_error :: proc(e: ^Emitter, op: ^Operation_Contract, impl: ^Proc_Dec
             member.item = resolve_callback_type_aliases(e, result)
         }
     }
-    if !op.associated && !callback_type_texts_equivalent(e, result, op.result) {
+    if !op.associated && len(op.named_results) == 0 && !callback_type_texts_equivalent(e, result, op.result) {
         return fmt.tprintf("operation must return %s", op.result)
     }
     return ""

@@ -37,7 +37,7 @@ def verify(work, compiler):
         if name == "push":
             code = generated.read_text()
             for call in (" := f(kvist_item)", " := kvist_item.values", "project(kvist_capture_1, kvist_item)",
-                         "keep_p(kvist_capture_1, kvist_item)"):
+                         "keep_p(kvist_capture_1, kvist_item)", "project(kvist_capture_2, kvist_item)"):
                 assert call in code, call
         run("odin", "test", generated, "-file", "-o:speed", "-warnings-as-errors",
             "-no-threaded-checker", "-thread-count:1", "-define:ODIN_TEST_THREADS=1",
@@ -87,14 +87,32 @@ def verify(work, compiler):
     rows.write_text(body.replace("[]int row.a", "int (len row.a)"))
     for cold in (False, True):
         run(compiler, "compile", app, "--packages", "-o", output, cold=cold, error="must return []$U")
-    app.write_text("""(package main)
-(defn selected [$keep?: (fn [x: int] -> bool) $project: (fn [x: int] -> int) xs: []int] -> int
-  (transduce (comp (filter keep?) (map project)) + 0 xs))
-(defn sum [xs: []int threshold: int bias: int] -> int
-  (selected (fn [x: int] -> bool (> x threshold)) (fn [x: int] -> int (+ x bias)) xs))
-""")
-    run(compiler, "compile", app, "-o", output, error="one captured callback argument per call")
     print("A scalar callback failed at the Kvist call in both modes.")
+
+    # Keep both callback signatures fixed while changing their bodies.
+    # A forwarded operation must retain its own identity across the call.
+    rows.write_text("""(package rows)
+(defn- selected [$keep?: (fn [x: int] -> bool) $project: (fn [x: int] -> int) xs: []int] -> int
+  (transduce (comp (filter keep?) (map project)) + 0 xs))
+(defn via [$p: (fn [x: int] -> bool) $f: (fn [x: int] -> int) xs: []int] -> int
+  (selected p f xs))
+""")
+    client = """(package main)
+(import rows "../rows")
+(defn main []
+  (let [xs ([]int [0 1 2 3]) threshold 1 bias 10]
+    (println (rows.via (fn [x: int] -> bool (> x threshold)) (fn [x: int] -> int (+ x bias)) xs)
+             (rows.via (fn [x: int] -> bool (<= x threshold)) (fn [x: int] -> int (- bias x)) xs))))
+"""
+    original = app.stat()
+    for op, expected in (("+", "25 19"), ("*", "50 19")):
+        app.write_text(client.replace("(+ x bias)", f"({op} x bias)"))
+        os.utime(app, ns=(original.st_atime_ns, original.st_mtime_ns))
+        for cold in (False, False, True):
+            run(compiler, "compile", app, "--packages", "--ownership-audit", "-o", output, cold=cold)
+            actual = run("odin", "run", output, "-file", "-warnings-as-errors")
+            assert actual == expected, (actual, expected, cold)
+    print("Two forwarded callbacks kept their distinct bodies in cached and uncached packages.")
 
 
 if __name__ == "__main__":

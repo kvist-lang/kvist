@@ -2850,7 +2850,7 @@ compile_nested_callback_preserves_capture_arguments :: proc(t: ^testing.T) {
         return
     }
     defer delete(output)
-    testing.expect(t, strings.contains(output, "inner__kvist_capture_0_2(kvist_capture_1, kvist_capture_2, f, x)"))
+    testing.expect(t, strings.contains(output, "inner__kvist_capture_0_2__kvist_forward_0(kvist_callback_type_0, kvist_capture_1, kvist_capture_2, f, x)"))
     testing.expect(t, strings.contains(output, "return f(kvist_capture_1, kvist_capture_2, y)"))
 }
 
