@@ -58,7 +58,7 @@ CST_Form_Kind :: enum u8 {
 CST_Form :: struct {
     kind:        CST_Form_Kind,
     using flags: bit_field u8 {
-        local_rule: bool | 1, // Closed function generated for a lexical binding.
+        local_rule: bool | 1, // Function initializer generated for a lexical binding.
         local_call: bool | 1, // A callback shadows a core macro or referred name.
         tail_self: bool | 1, // Resolved direct tail call after macro expansion.
         recur_slice: bool | 1, // A fresh, default-allocator slice carried by recur.
@@ -67,7 +67,11 @@ CST_Form :: struct {
         bound_transform: bool | 1, // Resolved at the transform binding, before use-site shadowing.
         try_operand: bool | 1, // Lowered call or its failure return, after macro expansion.
     },
-    pending_template_member: bool, // A splice can turn package access into a field.
+    using expansion_flags: bit_field u8 {
+        pending_template_member: bool | 1, // A splice can turn package access into a field.
+        runtime_capture: bool | 1, // Snapshot target or non-escaping fn using the snapshot.
+        captured_constant: bool | 1, // Local rule lowered to a typed callback at its use.
+    },
     // Only inspected syntax can identify an offending member. Byte offsets
     // alone can collide across files. The one-based declaration index is
     // scoped to a typed macro expansion and occupies existing padding.
@@ -102,6 +106,7 @@ Param :: struct {
     owner_flag:    string,
     caller_backed_data: bool,
     static_callback: bool,
+    runtime_capture: bool, // Only on lexical locals during emission.
     mutable:       bool,
     debug_unavailable: bool,
     has_default:   bool,

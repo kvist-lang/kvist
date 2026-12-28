@@ -644,8 +644,8 @@ are written in Kvist. `juxt` evaluates its argument once, then each
 projection from left to right. The trace `1234` agreed with handwritten
 multiple returns of types `int`, `bool` and `f64`. `partial` fixes one
 or more leading literals and leaves one input. `constantly` evaluates
-its input once even when the body ignores it. Both reject computed
-bound values to avoid changing their evaluation time.
+its input once even when the body ignores it. At this stage both required literal
+bound values. [P69](#p69-local-scalar-captures) extends local bindings.
 
 **P65.** A direct protocol call looked up result ownership under the
 method name even though the emitted code called a particular adapter.
@@ -724,6 +724,75 @@ extensions alone and all five flags. They cover tracked debug and
 optimized execution, package edits, REPL recovery and name collisions.
 The separate expansion, native key, ordering, printing and transform
 binding checks also passed.
+
+## P69. Local scalar captures
+
+On 28 December 2026 the [experimental function library](../experiments/core-foundations/functions/functions.kvist)
+gained local scalar arguments for `partial` and `constantly`. The
+[tests](../experiments/core-foundations/runtime/main.kvist) record `257`
+before any callback runs. The first predicate fixed two bounds, 2 and 5,
+and the constant saved 7. Calling each with an observable input gave
+`25734`. Two unused functions still recorded `34`. A loop constructed
+three constants, recorded `123` and returned 12 across six calls.
+
+The Kvist macros produce a lexical binding and a unary function.
+[Lowering](../src/odin/kvist/local_transforms.odin) assigns fresh names
+to the arguments and preserves the selected callee through shadowing.
+Direct calls use those locals. Eager operations, saved transforms and
+static callback parameters receive the existing typed callback form.
+An ignored argument goes through `discard`. No boxed function environment
+or runtime lookup is needed. The local constant can use the incoming
+item type in a saved transform even when its value is a literal.
+
+The [allocation test](../experiments/core-foundations/runtime/README.md#measure-allocations)
+calls the generated `score` 10,000 times over a four-element slice.
+The sum was 250,000. Both debug and optimized builds made zero
+allocations through the two instrumented allocators inside the measured
+loop. This result covers scalar scoring with an existing input slice.
+
+Two existing compiler bugs surfaced in the tests.
+
+- `(let [_ (sample n)] ...)` leaked 152 bytes for a fresh one-element
+  Data vector on macOS arm64. The same failure occurred in a nested
+  initializer and an expression. A [single discarded binding](../examples/coverage/packages/ownership-data-edge-tests.kvist)
+  now releases owned managed values while leaving borrowed locals live.
+- Tracing could put a `for` loop inside an anonymous procedure in an
+  Odin `if` condition. The REPL could then fail while loading an imported
+  filter. [Predicate emission](../src/odin/kvist/emit_transforms.odin)
+  now binds the computed condition inside the step. `drop-while` still
+  stops testing after the first kept item. Named predicates retain
+  their direct conditions.
+
+The [verifier](../experiments/core-foundations/runtime/verify.py)
+checks twelve source errors, including a captured function stored
+inside a second function or passed to a parameter that can escape.
+The return type of a direct `partial` call is available when creating
+a second rule with `constantly`. Same-size edits with preserved timestamps
+move the packaged result from 12 to 24 and back, with and without
+caching. A REPL redefinition changes 12 to 16. A rejected edit
+leaves 16 in effect. The [inbox](../experiments/core-foundations/inbox/inbox.kvist)
+scores three matching items at five points each and scores ten when
+the quota is two. The original urgent count stays at two.
+
+### Verification for P69
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, the experimental
+matrix passed 669 tracked tests in 55 suites, nREPL and LLVM discovery.
+The runtime verifier passed with extensions alone and with all five
+experimental flags. Both configurations ran all 13 runtime tests with
+memory tracking in debug and optimized builds.
+
+The standard and five-flag builds each passed 1,379 compiler tests
+at `-o:speed` and 33 CLI tests. The first five-flag run reported one
+failure while building the CLI for `repl_session_state_checkpoints`.
+Odin received `SIGSEGV` in LLVM's SimplifyCFG pass. The isolated test
+passed, then the same full test executable passed all 1,379 tests on
+a second run. No source changes were needed for the retry.
+
+The wider checks during development covered 125 examples, identical
+generated Odin and diagnostics for 102 programs under both macro
+implementations, and focused tests in Vev, Kimen and Ro Agent Ops.
+The application checks reported existing warnings.
 
 ## Tail recurrence
 

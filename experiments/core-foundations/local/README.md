@@ -29,9 +29,9 @@ A later local with the same spelling cannot change a saved transform.
 Use a simple unannotated `let` binding. Inputs to the composition must
 be package procedures with explicit unary signatures, including imported
 ones. A local variable or parameter shadowing an input is rejected. For
-a dynamic threshold or other captured value, use a typed `fn` directly
-in a supported callback position. This trial does not infer the storage
-or lifetime of a closure.
+a dynamic scalar threshold, [bind a leading argument](../runtime/README.md)
+with `partial`. For other captures use a typed `fn` directly in a
+supported callback position.
 
 Run `python3 experiments/core-foundations/local/verify.py` from the
 repository root or pass `--compiler PATH` for an existing extensions

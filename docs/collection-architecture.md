@@ -253,6 +253,10 @@ knows the callback's collection result, it can construct an `into`
 expression with the appropriate destination. A local composition can
 also serve as a static callback. Generic functions with a known input
 and scalar or same-type result now work in eager and streaming uses.
+In [P69](core-foundations.md#p69-save-a-scalar-in-a-local-function),
+a local `partial` or `constantly` evaluates its scalar arguments before
+any consumer runs. Each consumer receives the saved values through
+the same non-escaping callback path as a typed `fn`.
 The [core name review](core-foundations.md#which-names-belong-in-core)
 keeps these experiments explicitly imported.
 

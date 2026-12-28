@@ -85,6 +85,7 @@ emit_let_value_binding_assignment :: proc(e: ^Emitter, binding: Binding, returns
     }
 
     for inner in inner_bindings {
+        if err, ok := validate_rule_capture(e, inner); !ok { return err, false }
         native_sequence := binding_is_native_sequence_destructure(e, inner)
         if native_sequence {
             err_native, ok_native := emit_native_sequence_let_binding(e, inner)

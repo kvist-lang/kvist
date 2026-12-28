@@ -179,6 +179,7 @@ Macro_Lookup_Index :: struct {
     initializer: Span,
     local_initializer: Span,
     used_signature: bool,
+    used_capture: bool,
     macros: []User_Macro,
     positions: map[string]int,
 }

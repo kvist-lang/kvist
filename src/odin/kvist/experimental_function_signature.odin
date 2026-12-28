@@ -121,22 +121,29 @@ macroexpand_rule_bindings :: proc(vector: CST_Form, macros: []User_Macro) -> (CS
     defer delete(bindings)
     if !valid { return macroexpand_cst_form_with_macros(vector, macros) }
     index := active_macro_lookup_index
-    previous, used := index.local_initializer, index.used_signature
-    defer { index.local_initializer, index.used_signature = previous, used }
+    previous, used, captured := index.local_initializer, index.used_signature, index.used_capture
+    defer { index.local_initializer, index.used_signature, index.used_capture = previous, used, captured }
     expanded := macroexpand_container(vector)
     start := 0
     for binding, i in bindings {
         end := ends[i]
         for j := start; j < end; j += 1 {
             item := vector.items[j]
-            index.local_initializer, index.used_signature = {}, false
+            index.local_initializer, index.used_signature, index.used_capture = {}, false, false
             if j == start+1 && end-start == 2 && binding.target.kind == .Symbol &&
                !binding.is_typed && item.kind == .List {
                 index.local_initializer = item.span
             }
             child, issue, ok := macroexpand_cst_form_with_macros(item, macros)
             if !ok { delete_cst_form(&expanded); return {}, issue, false }
-            child.local_rule = index.used_signature && decl_head_name(child) == "fn"
+            // A runtime binding evaluates the captured expressions before
+            // constructing the function. Mark only the complete initializer.
+            if index.used_capture {
+                child.local_rule = decl_head_name(child) == "let" && len(child.items) == 3 &&
+                                   child.items[1].kind == .Vector && decl_head_name(child.items[2]) == "fn"
+            } else {
+                child.local_rule = index.used_signature && decl_head_name(child) == "fn"
+            }
             append(&expanded.items, child)
         }
         start = end
@@ -161,6 +168,15 @@ macro_scalar_literal_type :: proc(form: CST_Form, macros: []User_Macro, bindings
     #partial switch arg.form.kind {
     case .Bool: ty = "bool"
     case .Number: ty = number_literal_type(arg.form.text)
+    case .List, .Symbol:
+        // No scalar type is known at expansion time. Only a lexical
+        // initializer can introduce a temporary for a runtime value.
+        index := active_macro_lookup_index
+        if index.local_initializer == {} || index.local_initializer != active_macro_call_span {
+            return {}, err, false
+        }
+        index.used_capture = true
+        return macro_nil_value(), {}, true
     case: return {}, err, false
     }
     return macro_owned_form_value({kind = .Symbol, text = strings.clone(ty), span = arg.form.span}), {}, true

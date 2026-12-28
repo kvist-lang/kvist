@@ -1,0 +1,10 @@
+(package main)
+(import "../../functions" :refer [partial constantly])
+
+(defn below? [limit: int x: int] -> bool (< x limit))
+
+(defn score [limit: int weight: int xs: []int] -> int
+  (let [keep? (partial below? limit)
+        points (constantly (* weight 2))
+        rule (comp (filter keep?) (map points))]
+    (transduce rule + 0 xs)))

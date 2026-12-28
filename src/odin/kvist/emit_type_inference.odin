@@ -686,7 +686,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                     // A callback used inside another reducer has no direct
                     // operation requirement. Its literal can still bind T.
                     if !resolved && decl_head_name(actuals[idx]) == "fn" {
-                        if lit, _, valid := parse_proc_literal_form(actuals[idx]); valid {
+                        if lit, _, valid := parse_callback_literal(e, actuals[idx]); valid {
                             if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, proc_literal_type_text(lit)) {
                                 delete(remaining)
                                 return names, types, false
@@ -1315,6 +1315,7 @@ bind_local_type :: proc(
     mutable := false,
     caller_backed_data := false,
     static_callback := false,
+    runtime_capture := false,
 ) {
     append(&e.local_types, Param{
         name = name,
@@ -1323,6 +1324,7 @@ bind_local_type :: proc(
         mutable = mutable,
         caller_backed_data = caller_backed_data,
         static_callback = static_callback,
+        runtime_capture = runtime_capture,
     })
 }
 
@@ -1590,12 +1592,20 @@ bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding) {
         return
     }
     if binding.value.local_rule {
+        if binding.value.kind == .Symbol {
+            // A partial keeps the original procedure under a fresh alias.
+            // Later bindings can use the result of calling that alias.
+            if _, decl, known := resolve_proc_call_decl(e, binding.value.text); known && decl != nil {
+                bind_local_type(e, binding.name, proc_decl_type_text(decl), static_callback = true)
+            }
+            return
+        }
         literal, _, ok := parse_proc_literal_form(binding.value)
         if ok { bind_local_type(e, binding.name, proc_literal_type_text(literal), static_callback = true) }
         return
     }
     if ty, ok_ty := obvious_binding_type(e, binding); ok_ty {
-        bind_local_type(e, binding.name, ty)
+        bind_local_type(e, binding.name, ty, runtime_capture = binding.target.runtime_capture)
     } else if decl_head_name(binding.value) == "fn" {
         // A literal can shadow a package callback even when the binding
         // lacks an annotation. Keep the two procedures distinct at lookup.

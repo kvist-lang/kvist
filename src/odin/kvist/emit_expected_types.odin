@@ -577,15 +577,16 @@ validate_proc_literal_for_expected_type :: proc(e: ^Emitter, form: CST_Form, exp
        type_text_mentions_generic_param(expected_type, "V") {
         return {}, false
     }
-    parsed, err_parse, ok_parse := parse_proc_literal_form(form)
-    if !ok_parse {
-        return err_parse, true
-    }
     expected_params, ok_expected_params := proc_type_param_types(expected_type)
     if !ok_expected_params {
         return {}, false
     }
     defer delete(expected_params)
+    input := expected_params[0] if len(expected_params) == 1 else ""
+    parsed, err_parse, ok_parse := parse_callback_literal(e, form, input)
+    if !ok_parse {
+        return err_parse, true
+    }
     if len(expected_params) != len(parsed.params) {
         actual := proc_literal_type_text(parsed)
         defer delete(actual)
@@ -714,6 +715,11 @@ emit_expr_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expected_type :
     }
     if err_proc_literal, bad_proc_literal := validate_proc_literal_for_expected_type(e, form, expected_type); bad_proc_literal {
         return "", err_proc_literal, false
+    }
+    when EXPERIMENTAL_EXTENSIONS {
+        // A literal constant has no captures, so the specialized capture
+        // call did not emit it. The parameter still supplies its item type.
+        if form.captured_constant { return emit_proc_literal_expr(e, form, expected_type) }
     }
     if expected_type != "" && form_is_expected_zero(form) {
         return zero_value_for_type_text(e, expected_type), {}, true

@@ -320,7 +320,7 @@ source_callback_return_item_type :: proc(e: ^Emitter, callback: CST_Form) -> (st
         return "", false
     }
     if callback.kind == .List && len(callback.items) > 0 && is_symbol(callback.items[0], "fn") {
-        parsed, _, ok_parsed := parse_proc_literal_form(callback)
+        parsed, _, ok_parsed := parse_callback_literal(e, callback)
         if ok_parsed && parsed.returns.kind == .Single {
             return parsed.returns.single_ty, true
         }
@@ -632,7 +632,8 @@ transform_proc_literal_call :: proc(
 	if callback.kind != .List || len(callback.items) == 0 || !is_symbol(callback.items[0], "fn") {
 		return "", {}, {}, false
 	}
-    parsed, err_parse, ok_parse := parse_proc_literal_form(callback)
+    input := expected_params[0].ty if len(expected_params) == 1 else ""
+    parsed, err_parse, ok_parse := parse_callback_literal(e, callback, input)
     if !ok_parse {
         return "", {}, err_parse, false
 	}
@@ -1023,6 +1024,25 @@ transform_pull_guard :: proc(steps: []Transform_Step) -> string {
     return fmt.tprintf("if %s {{ break }}", condition)
 }
 
+emit_transform_predicate_guard :: proc(
+    e: ^Emitter, builder: ^strings.Builder, depth: int, step: Transform_Step, predicate: string,
+) {
+    condition := predicate
+    // Odin parses "in" differently inside an if condition. A predicate
+    // literal can contain a for-in loop, including one from REPL tracing.
+    if step.callback.kind == .List {
+        condition = transform_temp_name(e)
+        append_indent(builder, depth)
+        fmt.sbprintf(builder, "%s := %s\n", condition, predicate)
+    }
+    append_indent(builder, depth)
+    if step.kind == .Remove || step.kind == .Take_While {
+        fmt.sbprintf(builder, "if !(%s) %s\n", condition, "{")
+    } else {
+        fmt.sbprintf(builder, "if %s %s\n", condition, "{")
+    }
+}
+
 emit_transform_pipeline_body :: proc(
     e: ^Emitter,
     builder: ^strings.Builder,
@@ -1055,8 +1075,7 @@ emit_transform_pipeline_body :: proc(
             if pred_ty != "bool" {
                 return "", "", 0, Compile_Error{message = fmt.tprintf("filter transform expects bool callback result, got %s", pred_ty), span = step.callback.span}, false
             }
-            append_indent(builder, current_depth)
-            fmt.sbprintf(builder, "if %s %s\n", pred_text, "{")
+            emit_transform_predicate_guard(e, builder, current_depth, step, pred_text)
             current_depth += 1
             close_count += 1
         case .Remove:
@@ -1067,8 +1086,7 @@ emit_transform_pipeline_body :: proc(
             if pred_ty != "bool" {
                 return "", "", 0, Compile_Error{message = fmt.tprintf("remove transform expects bool callback result, got %s", pred_ty), span = step.callback.span}, false
             }
-            append_indent(builder, current_depth)
-            fmt.sbprintf(builder, "if !(%s) %s\n", pred_text, "{")
+            emit_transform_predicate_guard(e, builder, current_depth, step, pred_text)
             current_depth += 1
             close_count += 1
         case .Keep, .Keep_Indexed:
@@ -1119,8 +1137,7 @@ emit_transform_pipeline_body :: proc(
             if pred_ty != "bool" {
                 return "", "", 0, Compile_Error{message = fmt.tprintf("take-while transform expects bool callback result, got %s", pred_ty), span = step.callback.span}, false
             }
-            append_indent(builder, current_depth)
-            fmt.sbprintf(builder, "if !(%s) %s\n", pred_text, "{")
+            emit_transform_predicate_guard(e, builder, current_depth, step, pred_text)
             append_indent(builder, current_depth+1)
             fmt.sbprintf(builder, "%s\n", stop)
             append_indent(builder, current_depth)
@@ -1144,8 +1161,7 @@ emit_transform_pipeline_body :: proc(
             }
             append_indent(builder, current_depth)
             fmt.sbprintf(builder, "if %s %s\n", step.state_name, "{")
-            append_indent(builder, current_depth+1)
-            fmt.sbprintf(builder, "if %s %s\n", pred_text, "{")
+            emit_transform_predicate_guard(e, builder, current_depth+1, step, pred_text)
             append_indent(builder, current_depth+2)
             fmt.sbprintf(builder, "%s\n", skip)
             append_indent(builder, current_depth+1)

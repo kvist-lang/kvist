@@ -45,15 +45,19 @@ transform_binding_candidate :: proc(e: ^Emitter, form: CST_Form, owner: string) 
     return false
 }
 
-transform_binding_temp :: proc(s: ^Transform_Scope, value: CST_Form, bindings: ^[dynamic]CST_Form) -> CST_Form {
+transform_fresh_symbol :: proc(s: ^Transform_Scope, span: Span) -> CST_Form {
     for {
         s.names.counter += 1
         name := fmt.aprintf("kvist_bound_%d", s.names.counter)
         if name in s.names.names || name in s.e.decl_indices { continue }
-        sym := make_symbol_form(name, value.span)
-        append(bindings, sym, value)
-        return sym
+        return make_symbol_form(name, span)
     }
+}
+
+transform_binding_temp :: proc(s: ^Transform_Scope, value: CST_Form, bindings: ^[dynamic]CST_Form) -> CST_Form {
+    sym := transform_fresh_symbol(s, value.span)
+    append(bindings, sym, value)
+    return sym
 }
 
 transform_local_slot :: proc(s: ^Transform_Scope, name: string) -> int {
@@ -76,11 +80,17 @@ local_transform_spec :: proc(s: ^Transform_Scope, slot: int) -> (CST_Form, bool)
 Local_Rule :: struct {
     slot: int,
     name: string,
+    literal: CST_Form,
 }
 
 local_rule_reference :: proc(s: ^Transform_Scope, slot: int, source: CST_Form) -> (CST_Form, bool) {
     for i := len(s.rules)-1; i >= 0; i -= 1 {
-        if s.rules[i].slot == slot { return make_symbol_form(s.rules[i].name, source.span), true }
+        rule := s.rules[i]
+        if rule.slot != slot { continue }
+        if rule.name != "" { return make_symbol_form(rule.name, source.span), true }
+        result := transform_copy_form(rule.literal)
+        result.span = source.span
+        return result, true
     }
     return {}, false
 }
@@ -209,6 +219,69 @@ is_transform_initializer :: proc(s: ^Transform_Scope, value: CST_Form) -> bool {
     return name in s.e.transform_indices
 }
 
+// Splice only the generated initializer into the enclosing let. The
+// snapshots are ordinary bindings for flow, lifetime and cleanup analysis.
+// Each callback use gets the same saved values through the existing
+// non-escaping fn path, including when stored inside a transform.
+lower_rule_initializer :: proc(s: ^Transform_Scope, init: CST_Form, vector: ^CST_Form, captures: ^Transform_Captures) -> CST_Form {
+    saved, err, ok := parse_let_bindings(init.items[1])
+    defer delete(saved)
+    if !ok { s.error = err; return {} }
+    literal := clone_cst_form(init.items[2])
+    invalid := Compile_Error{message = "invalid local rule initializer", span = init.span}
+    if len(literal.items) != 5 || len(saved) == 0 { s.error = invalid; return {} }
+    body := &literal.items[4]
+    literal.runtime_capture = true
+    literal.captured_constant = body.kind == .Symbol
+    if !literal.captured_constant && (body.kind != .List || len(body.items) < 3) {
+        s.error = invalid
+        return {}
+    }
+    if !literal.captured_constant {
+        // A later local with the same name must not redirect a direct call.
+        callee := body.items[0]
+        callee.local_rule = true
+        body.items[0] = transform_binding_temp(s, callee, &vector.items)
+        body.items[0].bound_transform = true
+    }
+    for b in saved {
+        value := lower_transform_expr(s, b.value, captures)
+        sym := transform_fresh_symbol(s, value.span)
+        target := sym
+        target.runtime_capture = true
+        if literal.captured_constant {
+            if len(saved) != 1 || b.is_typed || !is_symbol(body^, b.name) { s.error = invalid; return {} }
+            body^ = sym
+            append(&vector.items, target, value)
+        } else {
+            if !b.is_typed { s.error = invalid; return {} }
+            target.text = strings.concatenate({target.text, ":"})
+            append(&vector.items, target, make_symbol_form(b.ty, value.span), value)
+            for &arg in body.items[1:len(body.items)-1] {
+                if is_symbol(arg, b.name) { arg = sym }
+            }
+        }
+    }
+    return literal
+}
+
+lower_local_rule_call :: proc(s: ^Transform_Scope, literal, form: CST_Form, captures: ^Transform_Captures) -> CST_Form {
+    if len(form.items) != 2 {
+        s.error = {message = fmt.tprintf("%s expects one argument", form.items[0].text), span = form.span}
+        return form
+    }
+    arg := lower_transform_expr(s, form.items[1], captures)
+    body := literal.items[4]
+    if literal.captured_constant {
+        // An ignored input can still produce an owned temporary.
+        return flow_form("do", form.span, flow_form("discard", arg.span, arg), body)
+    }
+    result := transform_copy_form(body)
+    result.span = form.span
+    result.items[len(result.items)-1] = arg
+    return result
+}
+
 lower_transform_let :: proc(s: ^Transform_Scope, form: CST_Form, captures: ^Transform_Captures) -> CST_Form {
     ends: [dynamic]int
     defer delete(ends)
@@ -221,7 +294,14 @@ lower_transform_let :: proc(s: ^Transform_Scope, form: CST_Form, captures: ^Tran
     start := 0
     for b, i in bindings {
         end := ends[i]
-        if b.value.local_rule && !is_discard_binding_name(b.name) {
+        if b.value.local_rule && decl_head_name(b.value) == "let" {
+            literal := lower_rule_initializer(s, b.value, vector, captures)
+            if s.error.message != "" { return form }
+            if !is_discard_binding_name(b.name) {
+                append(&s.rules, Local_Rule{slot = len(s.e.local_types), literal = literal})
+                bind_local_type(s.e, b.name, "")
+            }
+        } else if b.value.local_rule && !is_discard_binding_name(b.name) {
             literal, err, valid := parse_proc_literal_form(b.value)
             if !valid { s.error = err; return form }
             params: [dynamic]string
@@ -233,8 +313,16 @@ lower_transform_let :: proc(s: ^Transform_Scope, form: CST_Form, captures: ^Tran
                 s.error = {message = fmt.tprintf("local rule cannot capture %s. Use a typed fn in the callback position", captures[0].name), span = b.value.span}
                 return form
             }
-            sym := transform_binding_temp(s, b.value, &vector.items)
-            append(&s.rules, Local_Rule{slot = len(s.e.local_types), name = sym.text})
+            if len(literal.params) == 1 && literal.params[0].ty == "$T" && len(literal.body) == 1 &&
+               (literal.body[0].kind == .Number || literal.body[0].kind == .Bool) {
+                constant := b.value
+                constant.local_rule = false
+                constant.captured_constant = true
+                append(&s.rules, Local_Rule{slot = len(s.e.local_types), literal = constant})
+            } else {
+                sym := transform_binding_temp(s, b.value, &vector.items)
+                append(&s.rules, Local_Rule{slot = len(s.e.local_types), name = sym.text})
+            }
             bind_local_type(s.e, b.name, "")
         } else if is_symbol(form.items[0], "let") && is_transform_initializer(s, b.value) {
             if b.is_typed || b.is_destructure || b.is_result_binding || end-start != 2 {
@@ -278,6 +366,15 @@ lower_transform_expr :: proc(s: ^Transform_Scope, form: CST_Form, captures: ^Tra
     defer resize(&s.rules, saved_rules)
     if (head == "let" || head == "loop") && len(form.items) >= 3 && form.items[1].kind == .Vector {
         return lower_transform_let(s, form, captures)
+    }
+    if head != "" && len(s.rules) > 0 {
+        name := map_name(head)
+        defer delete(name)
+        if slot := transform_local_slot(s, name); slot >= 0 {
+            if rule, found := local_rule_reference(s, slot, form.items[0]); found && rule.kind == .List {
+                return lower_local_rule_call(s, rule, form, captures)
+            }
+        }
     }
     result := transform_copy_form(form)
     start, xf := 0, -1
@@ -401,4 +498,39 @@ lower_local_transforms :: proc(e: ^Emitter) -> (Compile_Error, bool) {
         if len(body) > 0 { decl.proc_decl.body = body }
     }
     return {}, true
+}
+
+// Resolve at emission, after the preceding ordinary locals have types.
+// Even an unused rule evaluates and checks each argument at construction.
+validate_rule_capture :: proc(e: ^Emitter, b: Binding) -> (Compile_Error, bool) {
+    if !b.target.runtime_capture { return {}, true }
+    ty, known := obvious_binding_type(e, Binding{name = b.name, value = b.value})
+    if !known || !type_text_is_plain_value_scalar(ty) || ty == "typeid" {
+        return {message = "local rule needs a known numeric or boolean value. Use a typed fn for other captures", span = b.value.span}, false
+    }
+    if b.is_typed && !callback_type_texts_equivalent(e, ty, b.ty) {
+        return {message = fmt.tprintf("partial expects %s but received %s", b.ty, ty), span = b.value.span}, false
+    }
+    return {}, true
+}
+
+// An ordinary fn can call a local rule in its body. After lowering only
+// the saved argument is visible. A stored wrapper would lose that local.
+proc_literal_uses_rule_capture :: proc(e: ^Emitter, literal: Proc_Literal) -> bool {
+    has_snapshot := false
+    for local in e.local_types {
+        if local.runtime_capture { has_snapshot = true; break }
+    }
+    if !has_snapshot { return false }
+    names: [dynamic]string
+    defer delete(names)
+    for param in literal.params { append(&names, param.name) }
+    captures := collect_proc_literal_captures(e, literal.body[:], names[:])
+    defer delete(captures)
+    for capture in captures {
+        if binding := lookup_local_binding(e, capture.name); binding != nil && binding.runtime_capture {
+            return true
+        }
+    }
+    return false
 }

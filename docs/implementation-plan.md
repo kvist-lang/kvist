@@ -25,6 +25,9 @@ Standard positional calls now support several callbacks that capture
 local values. The other new library contracts remain explicit experiments.
 [P63–P68](core-foundations.md#third-implementation-round) use local
 rules, generic functions and managed protocol results in an inbox.
+[P69](core-foundations.md#p69-save-a-scalar-in-a-local-function) makes
+the threshold and score configurable at runtime. The [next evidence](core-foundations.md#next-evidence-to-collect)
+concerns owned slices and borrowed views returned by adapters.
 The [protocol questions](core-foundations.md#what-the-protocol-mechanism-still-needs)
 also cover associated types, combined requirements, defaults, conditional
 implementations and inspection. Public names remain individual decisions.
@@ -550,6 +553,7 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P66 | [Collect or stop inside a buffer](../experiments/core-foundations/expansion/README.md) with the same cleanup rules in both arities of `mapcat`. |
 | P67 | [Check eager and streaming calls](../experiments/core-foundations/combinators/main.kvist) with generic identity, numeric and boolean callbacks. |
 | P68 | [Review an inbox](../experiments/core-foundations/inbox/inbox.kvist) with both collecting and short-circuiting consumers. [Check the names](core-foundations.md#which-names-belong-in-core) against existing applications. |
+| P69 | [Bind computed scalars](../experiments/core-foundations/runtime/README.md) once for local `partial` and `constantly`. Check evaluation order, reuse, discarded Data, REPL edits and rejected escapes. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
