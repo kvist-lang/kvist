@@ -263,6 +263,13 @@ use the item type to resolve a forwarded unary function. Both choices
 are static. The [core name review](core-foundations.md#which-names-belong-in-core)
 keeps `identity` explicitly imported outside a separate opt-in trial.
 
+[P74–P78](core-foundations.md#p74p78-follow-the-types-through-a-call)
+extend the same model beyond traversal. A lookup tells the compiler
+the value type before any data is read. A consumer can then choose
+a printer for that value. A generic membership check only needs
+the presence flag. Prefer ordinary generic functions for derived
+operations when the library controls their specializations.
+
 Decide each operation separately. Keep a qualified spelling wherever
 the result would conceal a lifetime or representation choice. Revisit
 public library definitions after the comparison with ordinary functions.

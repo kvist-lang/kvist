@@ -1,0 +1,10 @@
+(package main)
+(import c "../../lookup/catalog")
+(import m "../ops")
+
+(defn main []
+  (let [counts (c.Counts ([]int [0 1]))
+        stock (c.Stock ([]c.Product [(c.Product 7 0)]))]
+    (println (m.contains? counts 0) (m.contains? stock 0)
+             (m.all-present? counts ([]int [0 1]))
+             (m.all-present? stock ([]int [7])))))

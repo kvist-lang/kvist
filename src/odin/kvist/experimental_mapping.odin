@@ -8,10 +8,11 @@ import "core:strings"
 // Resolve the whole body once the collection type is known.
 Mapping_Requirement :: struct {
     operation, receiver: string,
+    evidence: ^Mapping_Evidence,
     callback_index: int, // -1 for a local callback or a value operation
 }
 
-require_mapping :: proc(caller: ^Proc_Decl, generics: []string, operation, ty: string, callback: CST_Form) {
+require_mapping :: proc(caller: ^Proc_Decl, generics: []string, operation, ty: string, callback: CST_Form, use_site := Mapping_Evidence{}) {
     receiver := extension_type_name(ty)
     if !generic_param_in_slice(generics, receiver) {
         // A slice of T is itself the collection passed to filter or map.
@@ -34,9 +35,17 @@ require_mapping :: proc(caller: ^Proc_Decl, generics: []string, operation, ty: s
             if type_text_is_proc(p.ty) && extension_type_name(p.name) == name { idx = i }
         }
     }
-    req := Mapping_Requirement{operation, receiver, idx}
+    // Source locations are evidence for a requirement, never part of
+    // its identity. Cyclic forwarding must still reach a fixed point.
     for r in caller.mapping_requirements {
-        if r == req { return }
+        if r.operation == operation && r.receiver == receiver && r.callback_index == idx { return }
+    }
+    req := Mapping_Requirement{operation = operation, receiver = receiver, callback_index = idx}
+    when EXPERIMENTAL_EXTENSIONS {
+        if use_site.owner != "" {
+            req.evidence = new(Mapping_Evidence, context.temp_allocator)
+            req.evidence^ = use_site
+        }
     }
     append(&caller.mapping_requirements, req)
 }
@@ -141,12 +150,29 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
             if group, known := find_overload_decl(e, item.operation); known {
                 message = adapter_import_hint(group.operation, ty, message, item.protocol)
             }
-            return {}, Compile_Error{message = message, span = args[item.index].span}
+            failure := Compile_Error{message = message, span = args[item.index].span}
+            return {}, mapping_call_error(e, failure, mapping_call_label(form.items[0]), form.items[0].span)
         }
         if err := repeated_receiver_error(e, form, callee.params[:], item.index); err.message != "" {
             return {}, err
         }
         if item.name != "" {
+            when EXPERIMENTAL_EXTENSIONS {
+                if op := operation_contract(e, item.operation); op != nil && op.item_slot != 0 {
+                    for param, i in callee.params {
+                        if param.ty != item.name { continue }
+                        actual, inferred := obvious_form_type(e, args[i])
+                        if inferred && !callback_type_texts_equivalent(e, element, actual) {
+                            return {}, Compile_Error{
+                                message = fmt.tprintf("%s argument %d must match the %s value for %s, expected %s, got %s",
+                                    extension_display_name(form.items[0].text), i+1, extension_display_name(item.protocol),
+                                    extension_display_name(ty), extension_display_name(element), extension_display_name(actual)),
+                                span = args[i].span,
+                            }
+                        }
+                    }
+                }
+            }
             append(&item_names, item.name)
             append(&item_types, element)
         }
@@ -163,7 +189,14 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
     }
     for req in callee.mapping_requirements {
         mapping, err := forwarded_mapping(e, callee, args, req, form.span)
-        if err.message != "" { return {}, err }
+        if err.message != "" {
+            when EXPERIMENTAL_EXTENSIONS {
+                if req.evidence != nil && req.callback_index < 0 {
+                    err = mapping_requirement_error(e, err, req, form.items[0])
+                }
+            }
+            return {}, err
+        }
         if mapping.member == "" { continue }
         if _, local := lookup_local_type(e, mapping.member); local { continue }
         call.items[req.callback_index+1].text = mapping.member
@@ -456,7 +489,8 @@ mapping_group :: proc(e: ^Emitter, name: string, arity: int) -> bool {
     return contract != nil && len(contract.inputs) > 0 && len(contract.params) == arity
 }
 
-unresolved_operation_call :: proc(e: ^Emitter, name: string, args: []CST_Form, span: Span) -> (Compile_Error, bool) {
+unresolved_operation_call :: proc(e: ^Emitter, name: string, form: CST_Form) -> (Compile_Error, bool) {
+    args, span := form.items[1:], form.span
     when EXPERIMENTAL_EXTENSIONS {
         if group, ok := find_overload_decl(e, name); ok && group.derived_overload != nil &&
            len(group.derived_overload.receivers) > 1 {
@@ -479,5 +513,8 @@ unresolved_operation_call :: proc(e: ^Emitter, name: string, args: []CST_Form, s
         return {}, false
     }
     _, err := mapping_implementation(e, name, ty, receiver.span)
+    if err.message != "" && e.mapping_trace != nil {
+        err = mapping_call_error(e, err, mapping_method_label(contract), form.items[0].span)
+    }
     return err, err.message != ""
 }

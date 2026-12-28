@@ -1,0 +1,11 @@
+(package main)
+(import c "../catalog")
+(import q "../query")
+
+(defn main []
+  (let [empty (zero c.Counts)
+        stock (c.Stock ([]c.Product [(c.Product 7 5)]))
+        [n a] (q.lookup empty 0)
+        [m b] (q.relay empty 0)
+        [p ok] (q.relay stock 7)]
+    (println n a m b p.units ok)))

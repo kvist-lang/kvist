@@ -588,6 +588,9 @@ callback_capture_offset :: proc(decl: ^Proc_Decl, offset, count: int) -> int {
 }
 
 emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Specialization) -> (Compile_Error, bool) {
+    previous_trace := e.mapping_trace
+    e.mapping_trace = spec.trace
+    defer e.mapping_trace = previous_trace
     // Specializations are emitted after the last source declaration.
     // Its path cannot identify uses in an imported callback's body.
     previous_path, previous_file := e.current_source_path, e.current_source_file
@@ -618,7 +621,7 @@ emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Speci
                 e.current_source_path = original.source_path
                 e.current_source_file = original.source_file
                 err, ok := emit_decl(e, IR_Decl{kind = .Proc, proc_decl = spec.managed_decl^})
-                if !ok && err.source_path == "" {
+                if !ok && err.source_path == "" && err.span.source != .Eval {
                     err.source_path = original.source_path
                     err.source_file = original.source_file
                 }
@@ -769,6 +772,7 @@ emit_captured_proc_specializations :: proc(e: ^Emitter, link: ^Flat_Collections 
         emitted_any = true
         idx += 1
     }
+    when EXPERIMENTAL_EXTENSIONS { inspect_mapping_calls(e) }
     return Compile_Error{}, true
 }
 

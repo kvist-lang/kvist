@@ -1,0 +1,62 @@
+(package tests)
+(import t "kvist:test")
+(import q "./query")
+(import c "./catalog")
+
+(t.deftest declared-item-on-empty-input
+  (let [counts (zero c.Counts)
+        stock (zero c.Stock)
+        [n first] (q.lookup counts 0)
+        [p second] (q.lookup stock 0)
+        [m third] (q.forward counts 0)
+        [r fourth] (q.forward stock 0)]
+    (t.is (not (or first second third fourth)))
+    (t.is (= n 0))
+    (t.is (= m n))
+    (t.is (= p.sku 0))
+    (t.is (= r.units p.units))))
+
+(t.deftest zero-is-a-value
+  (let [counts (c.Counts ([]int [0 3]))
+        [value found] (q.forward counts 0)]
+    (t.is found)
+    (t.is (= value 0))
+    (t.is (= (q.get-or counts 0 42) 0))
+    (t.is (= (q.get-or counts -1 42) 42))
+    (t.is (= (q.get-or counts 2 42) 42))))
+
+(t.deftest sparse-keys
+  (let [stock (c.Stock ([]c.Product [(c.Product 14 3) (c.Product 7 8)]))
+        absent (c.Product 0 -1)
+        [item ok] (q.forward stock 7)
+        fallback (q.get-or stock 3 absent)]
+    (t.is ok)
+    (t.is (= item.sku 7))
+    (t.is (= item.units 8))
+    (t.is (= fallback.units -1))))
+
+(t.deftest propagate-success-and-failure
+  (let [counts (c.Counts ([]int [4]))
+        stock (c.Stock ([]c.Product [(c.Product 14 3)]))
+        [n a] (q.checked counts 0)
+        [p b] (q.relay stock 14)
+        [m c1] (q.relay counts 2)
+        [r d] (q.checked stock 4)]
+    (t.is (and a b))
+    (t.is (not (or c1 d)))
+    (t.is (= n 4))
+    (t.is (= p.units 3))
+    (t.is (= m 0))
+    (t.is (= r.sku 0))))
+
+(defn- twice [n: int] -> int (* n 2))
+(defn- units [p: c.Product] -> int p.units)
+(def- points (overload twice units))
+
+(t.deftest select-consumer-before-reading
+  (let [counts (c.Counts ([]int [6]))
+        stock (c.Stock ([]c.Product [(c.Product 7 5)]))]
+    (t.is (= (q.score points counts 0) 12))
+    (t.is (= (q.score points stock 7) 5))
+    (t.is (= (q.score points (zero c.Counts) 0) 0))
+    (t.is (= (q.score points (zero c.Stock) 7) 0))))

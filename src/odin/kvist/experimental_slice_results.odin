@@ -112,10 +112,21 @@ slice_call_inputs_survive_return :: proc(frame: Result_Path_Frame, form: CST_For
 
 validate_forwarded_slices :: proc(e: ^Emitter, decl: ^Proc_Decl, site: Span) -> (Compile_Error, bool) {
     if decl.operation_slice != .Unknown || len(decl.returns.named) < 2 { return {}, true }
+    // An ordinary wrapper can duplicate the adapter's one buffer into
+    // two named slots. Independent slot proofs would schedule two deletes.
+    slices := 0
+    for slot in decl.returns.named {
+        if type_text_is_slice(slot.ty) { slices += 1 }
+    }
     for slot, i in decl.returns.named {
         if !type_text_is_slice(slot.ty) { continue }
         operation := false
         kind := try_storage_slot(e, decl, i, .Forwarded_Operation, &operation)
+        if operation && slices > 1 {
+            location := site
+            if location.end == 0 && len(decl.body) > 0 { location = decl.body[0].span }
+            return {message = "cannot forward a protocol slice alongside another slice. Return one buffer and its bounds", span = location}, false
+        }
         if operation && kind == .Unknown {
             return {message = fmt.tprintf("cannot prove slice ownership for %s in %s. Return fresh storage or a stable input view on every path", slot.name, decl.name), span = site}, false
         }

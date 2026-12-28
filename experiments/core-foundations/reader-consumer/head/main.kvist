@@ -1,0 +1,19 @@
+(package main)
+(import fmt "core:fmt")
+(import os "core:os")
+(import strconv "core:strconv")
+(import lines "../lines")
+(import sources "../sources")
+
+(defn main []
+  (when (= (len os.args) 2)
+    (let [[limit ok] (strconv.parse-int os.args[1])]
+      (when (and ok (>= limit 0))
+        (let [storage (zero [4096]byte)
+              src (sources.Reuse (os.to-reader os.stdin) storage[:])
+              [n err] (lines.copy-first src (os.to-writer os.stdout) limit)]
+          (when (= err .None) (return))
+          (fmt.eprintf "%v after %d bytes\n" err n)
+          (os.exit 1)))))
+  (fmt.eprintf "usage: head <nonnegative line count>\n")
+  (os.exit 2))

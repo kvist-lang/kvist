@@ -1,0 +1,10 @@
+(package report)
+(import q "../../lookup/query")
+(import out "../../printing/output")
+
+;; A miss leaves the destination untouched. A hit can still be a short write.
+(defn render-entry [source: (q.Lookup $C $V) key: int storage: []byte] -> [found: bool status: out.Result]
+  (let [[item ok] (q.relay source key)]
+    (if ok
+      (return true (out.render item storage))
+      (return false (zero out.Result)))))

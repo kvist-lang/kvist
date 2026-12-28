@@ -170,12 +170,114 @@ def verify_combined(work, compiler, run):
         ):
             app.write_text(source)
             for cold in (False, True):
-                run(compiler, "compile", app, *flags, "--ownership-audit", "-o", output, cold=cold, error=error)
+                diagnostic = run(compiler, "compile", app, *flags, "--ownership-audit", "-o", output,
+                                 cold=cold, error=error)
+                if error and printer not in source:
+                    assert "app/main.kvist:11:17: no implementation of print-to" in diagnostic, diagnostic
+                    assert "report/report.kvist:7:4: note: report.forward -> write-later -> Printable.print-to" in diagnostic
                 if error is None:
                     code = output.read_text()
                     assert "versions__compare_versions(" in code and "vprint__print_version(" in code
                     assert run("odin", "run", output, "-file", "-warnings-as-errors") == "1.12.1"
+    report = run(compiler, "lifetimes", app, "--calls")
+    rows = [r for r in csv.DictReader(report.splitlines(), delimiter="\t") if r["call"] == "report.forward"]
+    assert len(rows) == 3 and sum(r["kind"] == "direct" for r in rows) == 1, rows
+    paths = {r["declaration"]: r["detail"] for r in rows if r["kind"] == "implementation"}
+    assert paths == {"compare-versions": "report.forward -> write-later -> ops.later -> Comparable.compare",
+                     "print-version": "report.forward -> write-later -> Printable.print-to"}, rows
     print("Comparison and printing stayed independent across missing, conflicting and reordered imports.")
+
+    # An editor submits this expression at a nonzero line and column.
+    # Text diagnostics use eval-relative positions. The structured error
+    # must instead identify the selected region in the editor buffer.
+    context = trial / "combined/repl/main.kvist"
+    context.parent.mkdir()
+    context.write_text(original.split("(defn main")[0].replace(printer, "") + "(defn main [] (println 0))\n")
+    expression = "(report.forward (model.Version 1 4 0) (model.Version 1 12 1) (os.to-writer os.stdout))"
+    requests = [dict(id="missing", op="eval", source=expression, source_path="editor.kvist", line=42, column=5),
+                dict(id="next", op="eval", source="(+ 40 2)")]
+    events = run(compiler, "repl", context, "--protocol", "jsonl",
+                 stdin="".join(json.dumps(r) + "\n" for r in requests))
+    events = [json.loads(line) for line in events.splitlines()]
+    error, note = next(e["diagnostics"] for e in events if e["kind"] == "diagnostics" and e["id"] == "missing")
+    assert (error["severity"], error["source_path"], error["line"], error["column"]) == ("error", "editor.kvist", 42, 6)
+    assert note["severity"] == "note" and note["source_path"].endswith("report/report.kvist")
+    assert (note["line"], note["column"], note["message"]) == (7, 4, paths["print-version"]), note
+    failure, success = [e for e in events if e["kind"] == "complete"]
+    assert not failure["success"] and "main.kvist:<eval>:1:2:" in failure["message"] and expression in failure["message"]
+    assert success["success"] and any(e["kind"] == "output" and e["text"].strip() == "42" for e in events)
+    print("Editor diagnostics and REPL text agreed on the caller and the imported operation.")
+
+
+def verify_lookup_output(work, compiler, run):
+    # Reuse the real printer and the bounded writer from the combined trial.
+    trial = work / "requirements/core-foundations"
+    for name in ("lookup-output", "lookup/query", "lookup/catalog"):
+        shutil.copytree(HERE / name, trial / name)
+    app = trial / "lookup-output/app/main.kvist"
+    adapter = trial / "lookup-output/adapters/adapters.kvist"
+    source = app.read_text()
+    printer = '(import vprint "../../printing/version")'
+    original = adapter.read_text()
+    stamp = adapter.stat()
+    assert printer in source and original.count("p.units") == 1
+    output = work / "lookup-output.odin"
+    for flags in ((), ("--packages",)):
+        for mode in ("original", "edit", "missing", "restored"):
+            app.write_text(source.replace(printer, "") if mode == "missing" else source)
+            adapter.write_text(original.replace("p.units", "p.sku  ") if mode == "edit" else original)
+            os.utime(adapter, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            for cold in (False, True):
+                error = "expected Printable receiver, got Version" if mode == "missing" else None
+                diagnostic = run(compiler, "compile", app, *flags, "--ownership-audit", "-o", output,
+                                 cold=cold, error=error)
+                if error:
+                    assert "app/main.kvist:" in diagnostic and "report.render-entry -> out.render" in diagnostic
+                    continue
+                expected = "42/42" if mode == "edit" else "42/17"
+                actual = run("odin", "run", output, "-file", "-warnings-as-errors").strip()
+                assert actual == "true true false 0 1.2.3 " + expected, (mode, actual)
+    report = run(compiler, "lifetimes", app, "--calls")
+    by_line = {}
+    for row in csv.DictReader(report.splitlines(), delimiter="\t"):
+        if row["call"] == "report.render-entry" and row["kind"] == "implementation":
+            by_line.setdefault(int(row["line"]), set()).add(row["declaration"])
+    assert list(by_line.values()) == [{"by-major", "print-version"}, {"by-sku", "product"},
+                                      {"by-sku", "product"}], by_line
+    print("Lookup selected the output adapter for each concrete value through edits and a missing printer.")
+
+
+def verify_membership(work, compiler, run):
+    trial = work / "members"
+    for name in ("membership", "lookup/catalog", "lookup/query"):
+        shutil.copytree(HERE / name, trial / name)
+    ops = trial / "membership/ops/ops.kvist"
+    app = trial / "membership/app/main.kvist"
+    source, stamp = ops.read_text(), ops.stat()
+    default = source.replace("(defn- by-lookup", "(defn contains?").replace(
+        "(def contains? (overload by-lookup in-range))", "")
+    reversed_group = source.replace("by-lookup in-range", "in-range by-lookup")
+    assert default != source != reversed_group and len(source) == len(reversed_group)
+    output = work / "membership.odin"
+    for flags in ((), ("--packages",)):
+        for text in (source, reversed_group, default, source):
+            ops.write_text(text)
+            os.utime(ops, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+            report = run(compiler, "lifetimes", app, "--calls")
+            rows = list(csv.DictReader(report.splitlines(), delimiter="\t"))
+            selected = {r["declaration"] for r in rows if r["kind"] == "selected"}
+            through_loop = [r["declaration"] for r in rows
+                            if r["kind"] == "implementation" and r["call"] == "m.all-present?"]
+            assert selected == (set() if text == default else {"in-range", "by-lookup"}), rows
+            assert through_loop == (["count-at", "by-sku"] if text == default else ["by-sku"]), rows
+            for cold in (False, True):
+                run(compiler, "compile", app, *flags, "--ownership-audit", "-o", output, cold=cold)
+                code = output.read_text()
+                assert ("__in_range(xs, key)" in code) == (text != default), code
+                assert ("__count_at(xs, key)" in code) == (text == default), code
+                assert "__by_sku(xs, key)" in code
+                assert run("odin", "run", output, "-file", "-warnings-as-errors").strip() == "true false true true"
+    print("Membership agreed with its generic definition across override removal, reordering and restoration.")
 
 
 def verify(work, compiler):
@@ -190,15 +292,16 @@ def verify(work, compiler):
             if not result.returncode or error not in result.stderr:
                 raise RuntimeError(f"expected {error!r}, got {result.stdout}{result.stderr}")
         elif result.returncode:
-            raise RuntimeError(result.stdout + result.stderr)
-        return result.stdout
+            raise RuntimeError(f"{args!r} exited with {result.returncode}\n{result.stdout}{result.stderr}")
+        return result.stderr if error else result.stdout
 
     if not compiler:
         compiler = work / "kvist"
         run("odin", "build", ROOT / "src/cli/kvist", "-warnings-as-errors",
             "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true", "-out:" + str(compiler))
 
-    for suite in ("native-results", "callbacks", "combined", "composition", "tests", "resolution", "identity", "manifest-tests",
+    for suite in ("native-results", "callbacks", "combined", "lookup", "reader-consumer", "lookup-output", "membership",
+                  "composition", "tests", "resolution", "identity", "manifest-tests",
                   "local", "combinators", "runtime", "expansion", "inbox-tests"):
         generated = work / (suite + ".odin")
         run(compiler, "test", HERE / suite / "main.kvist", "--track-memory",
@@ -214,6 +317,8 @@ def verify(work, compiler):
     print("Composition, generic identity and selection passed tracked debug and speed tests.")
 
     verify_combined(work, compiler, run)
+    verify_lookup_output(work, compiler, run)
+    verify_membership(work, compiler, run)
     verify_forwarding(work, compiler, run)
     verify_resolution(work, compiler, run)
     verify_manifest(work, compiler, run)

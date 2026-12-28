@@ -57,7 +57,7 @@ def verify(work, compiler):
 
     compile_app()
     report = run(compiler, "lifetimes", app, "--calls")
-    calls = {r["call"]: r for r in csv.DictReader(report.splitlines(), delimiter="\t")}
+    calls = {r["call"]: r for r in csv.DictReader(report.splitlines(), delimiter="\t") if r["kind"] in ("direct", "selected")}
     printer = calls["out.print-to"]
     render = calls["out.render"]
     assert printer["kind"] == "selected" and printer["declaration"] == "print-version", printer

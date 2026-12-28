@@ -1,0 +1,146 @@
+(package tests)
+(import io "core:io")
+(import mem "core:mem")
+(import t "kvist:test")
+(import lines "./lines")
+(import sources "./sources")
+
+;; A last read can supply both data and a terminal error. Stalls precede data.
+(defstruct- Input [text: string pos: int calls: int stalls: int final: io.Error invalid: int])
+
+(defn- read-bytes [state: rawptr mode: io.Stream-Mode buf: []byte offset: i64 whence: io.Seek-From] -> [n: i64 err: io.Error]
+  (let [s (transmute ^Input state)]
+    (inc! s.calls)
+    (when (!= mode .Read) (return 0 .Unsupported))
+    (when (!= s.invalid 0) (return (i64 s.invalid) .None))
+    (when (<= s.calls s.stalls) (return 0 .None))
+    (let [size (min (len buf) (- (len s.text) s.pos))]
+      (dotimes [i size]
+        (set! buf[i] s.text[(+ s.pos i)]))
+      (mut! s.pos += size)
+      (return (i64 size) (if (= s.pos (len s.text)) s.final .None)))))
+
+(defn- reader [s: ^Input] -> io.Reader
+  (io.Reader :procedure read-bytes :data s))
+
+;; Accept a single byte per call to force short writes across every boundary.
+(defstruct- Output [storage: [32]byte used: int fail: int])
+
+(defn- write-byte [state: rawptr mode: io.Stream-Mode buf: []byte offset: i64 whence: io.Seek-From] -> [n: i64 err: io.Error]
+  (let [s (transmute ^Output state)]
+    (when (or (!= mode .Write) (= (len buf) 0) (>= s.used (len s.storage)))
+      (return 0 .Unsupported))
+    (set! s.storage[s.used] buf[0])
+    (inc! s.used)
+    (return 1 (if (= s.used s.fail) io.Error.Closed io.Error.None))))
+
+(defn- writer [s: ^Output] -> io.Writer
+  (io.Writer :procedure write-byte :data s))
+
+(t.deftest both-readers-preserve-exact-bytes-and-stop-on-the-same-chunk
+  (let [text "A\r\n\nβ\nz"
+        ends ([5]int [0 3 4 7 8])]
+    (for [size ([]int [1 2 3 4 5 6 7 8 9])]
+      (for [end limit ends]
+        (let [storage (zero [9]byte)
+              first (Input :text text :final .EOF)
+              second (Input :text text :final .EOF)
+              a (zero Output)
+              b (zero Output)
+              reused (sources.Reuse (reader (addr first)) storage[:size])
+              fresh (sources.Fresh (reader (addr second)) size)
+              [n err] (lines.copy-first reused (writer (addr a)) limit)
+              [m other] (lines.copy-first fresh (writer (addr b)) limit)
+              calls (/ (+ end (- size 1)) size)]
+          (t.is (and (= err .None) (= other .None)))
+          (t.is (and (= n end) (= m end)))
+          (t.is (and (= first.calls calls) (= second.calls calls)))
+          (t.is (= (string a.storage[:a.used]) text[:end]))
+          (t.is (= (string b.storage[:b.used]) text[:end])))))))
+
+(t.deftest reader-views-are-overwritten-only-on-refill
+  (let [storage (zero [2]byte)
+        first (Input :text "abcd" :final .EOF)
+        second (Input :text "abcd" :final .EOF)
+        reused (sources.Reuse (reader (addr first)) storage[:])
+        fresh (sources.Fresh (reader (addr second)) 2)
+        [view _ _] (lines.read-chunk reused)
+        [owned _ _] (lines.read-chunk fresh)]
+    (t.is (= (string view) "ab"))
+    (t.is (= (string owned) "ab"))
+    (let [[next _ err] (lines.read-chunk reused)
+          [other _ status] (lines.read-chunk fresh)]
+      (t.is (and (= err .EOF) (= status .EOF)))
+      (t.is (= (string next) "cd"))
+      (t.is (= (string other) "cd"))
+      (t.is (= (string view) "cd"))
+      (t.is (= (string owned) "ab")))))
+
+;; The allocator covers only the synchronous transfer. Capture the peak as
+;; well as the final balance to detect releases delayed until the last read.
+(defstruct- Sample [written: int err: io.Error allocations: i64 releases: i64 peak: i64 live: i64])
+
+(defn- measure [src: (lines.Chunked $T) dst: io.Writer limit: int] -> Sample
+  (let [parent context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) parent parent)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [[n err] (lines.copy-first src dst limit)]
+      (set! context.allocator parent)
+      (Sample n err track.total-allocation-count track.total-free-count
+              track.peak-memory-allocated track.current-memory-allocated))))
+
+(defn- check [input: Input limit: int fail: int expected: string cause: io.Error calls: int] -> bool
+  (let [storage (zero [3]byte)
+        first input
+        second input
+        a (Output :fail fail)
+        b (Output :fail fail)
+        reused (sources.Reuse (reader (addr first)) storage[:])
+        fresh (sources.Fresh (reader (addr second)) 3)
+        x (measure reused (writer (addr a)) limit)
+        y (measure fresh (writer (addr b)) limit)]
+    (and (= first.calls calls) (= second.calls calls)
+         (= (string a.storage[:a.used]) expected)
+         (= (string b.storage[:b.used]) expected)
+         (= x (Sample (len expected) cause 0 0 0 0))
+         (= y (Sample (len expected) cause (i64 calls) (i64 calls)
+                      (if (> calls 0) 3 0) 0)))))
+
+(t.deftest release-each-chunk-before-the-next-pull
+  (let [input (Input :text "one\ntwo\nend" :final .EOF)]
+    (t.is (check input 0 0 "" .None 0))
+    (t.is (check input -1 0 "" .Negative-Count 0))
+    (t.is (check input 1 0 "one\n" .None 2))
+    (t.is (check input 2 0 "one\ntwo\n" .None 3))
+    (t.is (check input 3 0 "one\ntwo\nend" .None 4))
+    (t.is (check (Input :final .EOF) 1 0 "" .None 1))))
+
+(t.deftest terminal-read-and-write-errors-preserve-accepted-bytes
+  (let [input (Input :text "one\nx" :final .Permission-Denied)]
+    (t.is (check input 1 0 "one\n" .None 2))
+    (t.is (check input 2 0 "one\nx" .Permission-Denied 2))
+    (t.is (check input 2 2 "on" .Closed 1))
+    (t.is (check input 1 4 "one\n" .Closed 2))
+    (t.is (check input 2 5 "one\nx" .Closed 2))))
+
+(t.deftest stalled-input-has-a-bounded-cost
+  (t.is (check (Input :text "ok" :stalls 127 :final .EOF) 1 0 "ok" .None 128))
+  (t.is (check (Input :text "ok" :stalls 128 :final .EOF) 1 0 "" .No-Progress 128)))
+
+(t.deftest empty-storage-stops-before-io
+  (let [input (Input :text "a" :final .EOF)
+        out (zero Output)
+        src (reader (addr input))
+        dst (writer (addr out))
+        a (measure (sources.Reuse src nil) dst 2)
+        b (measure (sources.Fresh src 0) dst 2)]
+    (t.is (= a (Sample 0 .Short-Buffer 0 0 0 0)))
+    (t.is (= b a))
+    (t.is (= input.calls 0))
+    (t.is (= out.used 0))))
+
+(t.deftest invalid-counts-cannot-expose-uninitialized-bytes
+  (t.is (check (Input :invalid -1) 1 0 "" .Negative-Read 1))
+  (t.is (check (Input :invalid 4) 1 0 "" .Short-Buffer 1)))

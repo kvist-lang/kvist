@@ -359,6 +359,19 @@ versions or the preferred release. One generic function uses two
 independent adapters. Only the comparison requirement is visible
 in the signature.
 
+### P74–P78. Follow a value from its source to its consumer
+
+- [Inspect both requirements](combined/README.md#p74-inspect-both-requirements)
+  at one application call, including when a printer is missing.
+- [Look up an entry](lookup/README.md) in dense counters or sparse
+  inventory. Supply the associated type in a named result.
+- [Copy the first N lines](reader-consumer/README.md) from a reader
+  that reuses memory or allocates a fresh buffer per pull.
+- [Print a lookup result](lookup-output/README.md) and distinguish
+  a missing entry from a short write.
+- [Derive membership](membership/README.md) and replace the generic
+  lookup with a bounds check for dense indices.
+
 ## Verification
 
 ```sh
@@ -371,6 +384,8 @@ python3 experiments/core-foundations/ordering/verify.py
 python3 experiments/core-foundations/printing/verify.py
 python3 experiments/core-foundations/results/verify.py
 python3 experiments/core-foundations/native-results/verify.py
+python3 experiments/core-foundations/lookup/verify.py
+python3 experiments/core-foundations/reader-consumer/verify.py
 python3 experiments/core-foundations/automatic-identity/verify.py
 python3 experiments/native-keys/verify.py
 python3 experiments/core-expansion/verify.py

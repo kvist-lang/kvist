@@ -195,3 +195,46 @@ protocol_slice_boundaries_reject_invalid_cleanup_and_escape :: proc(t: ^testing.
                        fmt.tprintf("%s: %s", sample.body, issue.message))
     }
 }
+
+@(test)
+protocol_slice_forwarders_cannot_duplicate_cleanup :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for sample in ([]struct{receiver, body: string}{
+        {"Source", "(let [[buf present] (read s)] (return buf buf present))"},
+        {"Source", "(let [[buf present] (read s) alias buf] (return alias buf present))"},
+        {"(Chunked $T)", "(let [[buf present] (read s)] (return buf buf present))"},
+        {"Source", "(let [[buf present] (read s)] (return nil buf present))"},
+    }) {
+        source := fmt.aprintf(`(package main)
+(defstruct Source [size: int])
+(defn allocate [s: Source] -> [buffer: []byte ok: bool]
+  (return (make []byte s.size) true))
+(defprotocol Chunked (read [s: $Self] -> [items: []byte ok: bool] (overload allocate)))
+(defn both [s: %s] -> [x: []byte y: []byte ok: bool]
+  %s)
+(defn main []
+  (let [[a b valid] (both (Source 3))]
+    (println (len a) (len b) valid)))`, sample.receiver, sample.body)
+        defer delete(source)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, !ok && strings.contains(issue.message, "cannot forward a protocol slice alongside another slice"),
+                       fmt.tprintf("%s: %s", sample.body, issue.message))
+        testing.expect(t, issue.span.start >= strings.index(source, "(defn both"), issue.message)
+    }
+}
+
+@(test)
+ordinary_slice_pair_remains_available :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn split [input: []byte n: int] -> [before: []byte after: []byte]
+  (return input[:n] input[n:]))
+(defn run [input: []byte]
+  (let [[a b] (split input 0)] (println (len a) (len b))))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, !strings.contains(output, "delete(a)") && !strings.contains(output, "delete(b)"), output)
+}

@@ -1,0 +1,24 @@
+(package sources)
+(import io "core:io")
+(import "kvist:protocols" :refer [extend-type])
+(import lines "../lines")
+
+(defstruct Reuse [stream: io.Reader storage: []byte])
+(defstruct Fresh [stream: io.Reader size: int])
+
+(defn- refill [s: Reuse] -> [buffer: []byte used: int err: io.Error]
+  (when (= (len s.storage) 0) (return nil 0 .Short-Buffer))
+  (let [[n cause] (io.read s.stream s.storage)]
+    (return s.storage n cause)))
+
+(defn- allocate [s: Fresh] -> [buffer: []byte used: int err: io.Error]
+  (when (< s.size 1) (return nil 0 .Short-Buffer))
+  (let [bytes (make []byte s.size)
+        [n cause] (io.read s.stream bytes)]
+    (return bytes n cause)))
+
+(extend-type Reuse
+  lines.Chunked (read-chunk refill))
+
+(extend-type Fresh
+  lines.Chunked (read-chunk allocate))

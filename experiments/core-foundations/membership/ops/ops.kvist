@@ -1,0 +1,16 @@
+(package ops)
+(import q "../../lookup/query")
+(import c "../../lookup/catalog")
+
+(defn- by-lookup [xs: (q.Lookup $C) key: int] -> bool
+  (let [[_ found] (q.lookup xs key)] found))
+
+(defn- in-range [xs: c.Counts key: int] -> bool
+  (and (>= key 0) (< key (len xs.items))))
+
+(def contains? (overload by-lookup in-range))
+
+(defn all-present? [xs: (q.Lookup $C) keys: []int] -> bool
+  (for [key keys]
+    (when (not (contains? xs key)) (return false)))
+  true)

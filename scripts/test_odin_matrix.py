@@ -51,6 +51,7 @@ EXPERIMENTAL_SUITES = (
     "framed-stream/decoder-tests", "framed-stream/delivery-tests", "core-expansion/push",
     "core-foundations/composition", "core-foundations/ordering/tests",
     "core-foundations/printing/tests", "core-foundations/tests", "core-foundations/resolution",
+    "core-foundations/membership", "core-foundations/lookup", "core-foundations/reader-consumer", "core-foundations/lookup-output",
     "core-foundations/native-results", "core-foundations/callbacks", "core-foundations/combined",
     "core-foundations/results/tests", "native-keys", "core-foundations/manifest-tests",
     "core-foundations/identity", "core-foundations/local", "core-foundations/combinators",

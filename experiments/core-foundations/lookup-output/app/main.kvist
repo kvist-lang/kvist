@@ -1,0 +1,17 @@
+(package main)
+(import c "../../lookup/catalog")
+(import report "../report")
+(import a "../adapters")
+(import model "../../model")
+(import vprint "../../printing/version")
+
+(defn main []
+  (let [storage (zero [32]byte)
+        versions (a.Releases ([]model.Version [(model.Version 1 2 3)]))
+        stock (c.Stock ([]c.Product [(c.Product 42 17)]))
+        [hit version] (report.render-entry versions 1 storage[:])
+        [found item] (report.render-entry stock 42 storage[version.written:])
+        [absent missing] (report.render-entry stock 1 storage[:])]
+    (println hit found absent missing.written
+             (string storage[:version.written])
+             (string storage[version.written:(+ version.written item.written)]))))

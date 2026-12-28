@@ -887,6 +887,134 @@ application checks in Vev, Kimen and Ro Agent Ops passed with existing
 warnings. The static extension checks covered adapter selection, package
 edits, missing implementations and REPL redefinition.
 
+## P74–P78. From lookup to a concrete consumer
+
+### P74. Trace a generic call to its adapter
+
+The [comparison and printing application](../experiments/core-foundations/combined/README.md#p74-inspect-both-requirements)
+used to report just `report.forward` at the call site. `lifetimes --calls`
+now includes both selected value methods. The printer row gives the path
+`report.forward -> write-later -> Printable.print-to` and links to
+`print-version`. The comparison path goes through `ops.later`.
+
+An absent printer now points to `report.forward` in the application.
+The note points to `out.print-to` in the imported body. There are two
+ways to discover the requirement. The compiler can propagate a direct
+receiver use while linking, or it can discover a nested result's type
+during specialization. The [compiler tests](../tests/compiler_call_inspection_test.odin)
+exercise both cases. Another test calls one recursive forwarder with
+two types, then repeats the first call. Each use only reports the
+implementation chosen for its own type.
+
+The compiler retains the first emitted caller for a diagnostic.
+Only inspection collects all incoming calls. It walks concrete bodies
+in breadth-first order and visits each specialization once per root.
+This gives a shortest path through recursive or shared wrappers.
+The paths describe static selection. Execution can skip an entire branch.
+
+In the REPL trial the submitted expression started at line 42, column 5.
+The editor identified the call at column 6 and the library use at line 7,
+column 4. Initially the text error used the last emitted import's path.
+The regression test checks that the text shows the evaluated expression,
+the note retains its library path and the next evaluation returns 42.
+
+### P75. Bind the associated value before a lookup
+
+The [lookup trial](../experiments/core-foundations/lookup/README.md)
+uses one `(result Self)` slot beside a status. The concrete adapter
+supplies its plain value type. Five tests cover empty sources, zero
+values, sparse keys, `try` and overloads. Changing a counter adapter
+from `int` to `i64` with the same file size and timestamp changed the
+specialized result even though the counter was empty. Inventory still
+returned `Product`. Switching to `Data` failed at the adapter. Restoring
+`int` recovered the consumer. The verifier checks these four states
+twice with the cache enabled and once without in both build modes.
+
+A generic helper can rename its receiver and value variables. `try`
+uses the caller's item binding when the concrete receiver is still
+unknown. The [compiler tests](../tests/compiler_protocol_lookup_test.odin)
+also exercise sibling methods, declaration order, the wrong fallback
+type and conflicting item types. The key and status in this example
+remain `int` and `bool`. An associated item cannot hide ownership of
+a borrowed view or a managed reference.
+
+### P76. Read into a reusable buffer
+
+The [line command](../experiments/core-foundations/reader-consumer/README.md)
+copies the first N lines of a byte stream. The same algorithm works
+with a borrowed buffer reused on the next read and a fresh allocation
+per pull. It only needs one buffer and a count. The writer consumes
+each prefix synchronously. Seven tracked tests include partial progress,
+errors, stalls and early termination. The command verifier checks 48
+cases across flat and packaged binaries, including binary data, CRLF
+and a UTF-8 character split across the 4 KiB boundary.
+
+The compiler mistook `[b i buffer[:used]]` in a `for` header for a
+stored vector. Across 45 width and quota combinations this skipped
+74 releases and leaked 266 bytes. Iteration now checks the source,
+bounds and body separately. Saving a view in a mutable field still
+prevents an unsafe automatic release. With 128 stalled reads the
+reused buffer required zero allocations. The fresh adapter allocated
+and released 128 buffers, peaking at three live bytes and ending at zero.
+
+A wrapper could also return the same fresh protocol result twice,
+causing the consumer to release it twice. The compiler now rejects
+a forwarded protocol slice beside another native slice. Ordinary pairs
+of independent views remain usable.
+
+### P77. Require printing on the value
+
+The [entry report](../experiments/core-foundations/lookup-output/README.md)
+uses `Lookup` on the source and `Printable` on its associated value.
+The first prototype tried to register `int` as a printer receiver.
+Extension receivers must be named structs or qualified Odin types.
+The trial therefore uses versions and products. A missing entry leaves
+the output untouched. For an existing product, five destination sizes
+distinguish a truncated prefix from a complete write.
+
+Changing just the product formatter changed `42/17` to `42/42`.
+The version stayed `1.2.3`. Removing the version printer reported
+`expected Printable receiver, got Version` at the application call
+with a note at `out.render`. Restoring the import recovered both results.
+Inspection shows one lookup and one printer per call, including the
+specialization shared by a hit and a miss.
+
+### P78. Derive membership in the library
+
+The [membership package](../experiments/core-foundations/membership/README.md)
+uses an ordinary generic function for the common case and a bounds
+check for dense counters. A third receiver implemented only `Lookup`.
+An empty key set made zero calls. A failure at the third of four keys
+stopped after three lookups. Each successful lookup returned zero.
+
+Both overload orders selected the bounds check for counters and the
+lookup for inventory. Replacing the overload group with the generic
+function caused both types to use lookup, including inside the loop.
+Restoring the group restored the specialized call. The four states
+agreed on `true false true true` with and without caching in both
+build modes. This supports using library defaults where the library
+owns the specialization set. External overrides remain an open question.
+
+### Verification for P74–P78
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, the standard and
+five-flag experimental builds each passed 1,396 compiler tests at
+`-o:speed` and 33 CLI tests. The experimental matrix passed 717 tracked
+tests in 62 suites, the nREPL checks and LLVM discovery. The
+[core verifier](../experiments/core-foundations/verify.py) passed with
+extensions alone and with all five experimental flags.
+
+During one run, `odin run` received `SIGSEGV` while compiling the
+comparison and printing example. The macOS crash report identified
+LLVM's SROA pass. Both configurations subsequently passed that case
+without changing the example or compiler. This observation does not
+establish the cause of the crash.
+
+The wider checks covered 125 examples. Both macro implementations
+produced identical Odin and diagnostics for 102 programs. The
+static extension verifier and focused checks in Vev, Kimen and
+Ro Agent Ops passed with existing application warnings.
+
 ## Tail recurrence
 
 On 27 December 2026 the standard compiler gained

@@ -98,6 +98,10 @@ results a slot may also be the built-in `Data`. Spell that type directly
 in both the contract and implementation. A lone named `[value: Data]`
 uses a different scalar binding path and remains unsupported.
 
+P75 lets a [lookup adapter](../lookup/README.md) supply a concrete
+plain type in a single `(result Self)` slot. A named slice or `Data`
+still requires its own explicit type and ownership checks.
+
 Only the selected implementation appears in a concrete call. An
 `io.Writer` still invokes the destination's procedure pointer.
 Operations that accept a generic callback continue to require a

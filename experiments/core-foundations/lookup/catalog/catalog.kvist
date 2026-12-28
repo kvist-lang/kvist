@@ -1,0 +1,24 @@
+(package catalog)
+(import "kvist:protocols" :refer [extend-type])
+(import q "../query")
+
+;; A dense counter and a sparse product list use unrelated representations.
+(defstruct Counts [items: []int])
+(defstruct Product [sku: int units: int])
+(defstruct Stock [items: []Product])
+
+(defn- count-at [xs: Counts key: int] -> [n: int valid: bool]
+  (if (and (>= key 0) (< key (len xs.items)))
+    (return xs.items[key] true)
+    (return 0 false)))
+
+(defn- by-sku [xs: Stock key: int] -> [entry: Product valid: bool]
+  (for [p xs.items]
+    (when (= p.sku key) (return p true)))
+  (return (zero Product) false))
+
+(extend-type Counts
+  q.Lookup (lookup count-at))
+
+(extend-type Stock
+  q.Lookup (lookup by-sku))
