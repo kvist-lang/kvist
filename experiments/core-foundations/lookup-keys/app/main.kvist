@@ -1,0 +1,18 @@
+(package main)
+(import q "../query")
+(import c "../catalog")
+
+(defn units [p: c.Product] -> int p.units)
+
+(defn main []
+  (let [empty (zero c.Stock)
+        [a valid] (q.at empty 0)
+        [b found] (q.by-sku empty (q.SKU 1))
+        fallback (c.Product (q.SKU 7) -1)
+        missing (q.get-or q.by-sku empty (q.SKU 2) fallback)
+        stock (c.Stock ([]c.Product [(c.Product (q.SKU 1) 8)
+                                      (c.Product (q.SKU 7) 3)]))
+        indexed (q.get-or q.at stock 1 fallback)
+        [p ok] (q.resolve stock (q.SKU 5) 0)
+        [n hit] (q.score-by q.by-sku units stock (q.SKU 1))]
+    (println a.units valid b.units found missing.units indexed.units p.units ok n hit)))

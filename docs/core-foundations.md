@@ -209,8 +209,9 @@ protocol for each convenience function.
    selection and diagnostics for ambiguous and cyclic dependencies.
 5. **Static inspection.** A possible compile-time `(satisfies? Printable User)`
    must use the same imports and resolution as a real call. Distinguish
-   absent, ambiguous and inaccessible implementations. Today use
-   [call inspection](tooling.md#inspect-individual-calls) for resolved calls.
+   absent, ambiguous and inaccessible implementations. Use
+   [declaration inspection](tooling.md#protocol-requirements) for a
+   generic library and [call inspection](tooling.md#inspect-individual-calls) for resolved calls.
 6. **Generic forwarding.** Follow a callback or method through multiple
    packages, specializations and lexical scopes. Check edits to the
    implementation body even if the signature stays fixed. A failed REPL
@@ -418,6 +419,47 @@ These trials require `KVIST_EXPERIMENTAL_EXTENSIONS`. See the
 [implementation evidence](implementation-results-2026-12-25.md#p74p78-from-lookup-to-a-concrete-consumer)
 for concrete call paths, edit tests and allocation counts.
 
+### P79–P82. Choose the smallest useful contract
+
+**P79. One source, two keys.** A [stock table](../experiments/core-foundations/lookup-keys/README.md)
+supports both an index and a SKU. The two methods have different
+key types and agree on the associated value. `resolve` uses both.
+`get-or` takes a static method argument, so one implementation
+covers both lookups. The caller supplies the key type. No second
+associated type is needed for this example.
+
+**P80. Ownership on a miss.** A [cache](../experiments/core-foundations/lookup-ownership/README.md)
+can return the current revision, headers and bytes even if the caller
+asked for an older revision. Keep the revision generic and plain. Give
+the other slots explicit `Data` and `[]byte` types. The selected adapter
+determines whether the bytes are a view or a fresh allocation. Account
+for partial results on both sides of `try`. A borrowed view stays
+borrowed through a local alias, a branch or a subslice.
+
+**P81. Read the interface.** [Declaration inspection](tooling.md#protocol-requirements)
+shows which variable needs a protocol and where the requirement
+comes from. In P73 both comparison and printing apply to `T`. In
+P77 lookup applies to `C` and printing applies to `V`. The
+[combined example](../experiments/core-foundations/requirements/README.md)
+follows `V` through the selected method's result. Keep this information
+available before a library has a concrete caller. Use `lifetimes --calls`
+to inspect the implementations chosen at a call site.
+
+**P82. Two sources with one method each.** A [ranking and price list](../experiments/core-foundations/lookup-methods/README.md)
+have different receivers, key types and value types. Their common
+algorithm needs a function returning a value and a presence flag.
+The fallback already determines the value type. In this case a
+static function parameter expresses the whole contract. A function
+written without knowledge of either protocol accepts both methods
+and ordinary Kvist procedures. This is a useful default for library
+authors. Reach for a protocol when the library needs to select
+methods itself or refer to an associated type.
+
+User-defined protocols and passing lookup methods as static arguments
+still require `KVIST_EXPERIMENTAL_EXTENSIONS`. These trials add no
+syntax or automatic names. See the [implementation results](implementation-results-2026-12-25.md#p79p82-keys-ownership-and-generic-interfaces)
+for verification and limits.
+
 ### Which names belong in core?
 
 `identity` is the strongest first candidate. Its entire implementation
@@ -439,19 +481,20 @@ The standard set of 29 automatic collection operations is unchanged.
 
 ### Next evidence to collect
 
-1. **Independent keys.** Compare a numeric index and a domain key
-   with the same value type. Keep the item variable unambiguous and
-   check the key at the call even for an empty table. First try two
-   ordinary operations with concrete key parameters.
-2. **Ownership of an associated result.** Compare a retained Data value,
-   a borrowed field and an owned buffer under explicit contracts. Keep
-   implicit associated results limited to plain values until a caller
-   can determine cleanup for each success and failure path.
-3. **Requirements in an interface.** Compare the P73 case of two
-   capabilities on one input with the P77 case of a capability on a
-   result. Test whether the editor can explain both from a declaration
-   before introducing syntax. Use the P78 library pattern for defaults
-   until a real consumer needs an independent override.
+1. **Forward a selected method.** Pass a lookup operation through
+   two ordinary Kvist libraries. Compare selecting it at the outer
+   call with forwarding the parameter to an inner helper. Check a
+   local function of the same name, an adapter edit and a missing
+   implementation. Make the chosen path visible to tooling.
+2. **Separate absence from failure.** Try a reader with an error
+   status alongside a missing key. Keep lookup, decoding and writer
+   failures distinguishable. Exercise `try` on partial results and
+   identify when a generic error type would actually help.
+3. **Conditional behavior.** Format a wrapper when its element has
+   a printer. Compare an explicit formatter argument with a generic
+   implementation that uses the element's printer. Check a missing
+   printer, an ambiguous import and a cycle before deciding whether
+   conditional protocol adoption needs language support.
 
 New automatic names, escaping environments and changes to native equality
 each require a separate decision.

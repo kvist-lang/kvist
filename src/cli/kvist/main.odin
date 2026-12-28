@@ -33,6 +33,7 @@ print_usage :: proc() {
     fmt.println("  kvist expand <input.kvist> <form> [--no-print] [-o output.odin]")
     fmt.println("  kvist macroexpand <input.kvist> <form> [-o output.kvist] [--map output.map]")
     fmt.println("  kvist symbols <input.kvist>")
+    fmt.println("  kvist requirements <input.kvist> [--source PATH]")
     fmt.println("  kvist lifetimes <input.kvist> [--calls]")
     fmt.println("  kvist explain <diagnostic-code-or-name>")
     fmt.println("  kvist editor-symbols <input.kvist> [identifier]")
@@ -57,7 +58,7 @@ is_help_arg :: proc(text: string) -> bool {
 }
 
 is_command :: proc(text: string) -> bool {
-    return is_help_arg(text) || text == "compile" || text == "dev" || text == "build" || text == "check" || text == "frontend-check" || text == "run" || text == "test" || text == "eval" || text == "repl" || text == "nrepl" || text == "__repl-worker" || text == "expand" || text == "macroexpand" || text == "symbols" || text == "lifetimes" || text == "explain" || text == "editor-symbols" || text == "lookup" || text == "complete" || text == "doc" || text == "xref" || text == "references" || text == "usages" || text == "builtin-symbols" || text == "imported-symbols" || text == "package-symbols" || text == "root" || text == "cache"
+    return is_help_arg(text) || text == "compile" || text == "dev" || text == "build" || text == "check" || text == "frontend-check" || text == "run" || text == "test" || text == "eval" || text == "repl" || text == "nrepl" || text == "__repl-worker" || text == "expand" || text == "macroexpand" || text == "symbols" || text == "requirements" || text == "lifetimes" || text == "explain" || text == "editor-symbols" || text == "lookup" || text == "complete" || text == "doc" || text == "xref" || text == "references" || text == "usages" || text == "builtin-symbols" || text == "imported-symbols" || text == "package-symbols" || text == "root" || text == "cache"
 }
 
 root_command :: proc() {
@@ -611,6 +612,13 @@ main :: proc() {
         parse_macroexpand_command()
     case "symbols":
         parse_symbols_command()
+    case "requirements":
+        overlay := len(os.args) == 5 && os.args[3] == "--source"
+        if len(os.args) != 3 && !overlay {
+            print_usage()
+            exit_with_timing(2)
+        }
+        requirements_command(os.args[2], os.args[4] if overlay else os.args[2])
     case "lifetimes":
         parse_lifetimes_command()
     case "explain":

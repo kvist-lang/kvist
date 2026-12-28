@@ -850,6 +850,87 @@ With a prefix argument, or without a symbol at point, prompt for a symbol."
   (let ((xref-prompt-for-identifier nil))
     (call-interactively #'xref-find-references)))
 
+(defun kvist--requirement-form-bounds ()
+  "Return the bounds of the outer form at point, or nil between forms."
+  (save-excursion
+    (let* ((state (syntax-ppss))
+           (start (or (car (nth 9 state))
+                      (unless (nth 8 state)
+                        (cond ((eq (char-after) ?\() (point))
+                              ((eq (char-before) ?\))
+                               (ignore-errors (scan-sexps (point) -1))))))))
+      (when start
+        ;; The tooling snapshot can supply closing delimiters at EOF.
+        (cons start (or (ignore-errors (scan-sexps start 1)) (point-max)))))))
+
+(defun kvist--requirement-in-form-p (line column bounds)
+  "Test whether LINE and UTF-8 byte COLUMN lie within BOUNDS."
+  (save-excursion
+    (goto-char (point-min))
+    (forward-line (1- (string-to-number line)))
+    (let ((pos (+ (position-bytes (point)) (1- (string-to-number column)))))
+      (and (<= (position-bytes (car bounds)) pos)
+           (< pos (position-bytes (cdr bounds)))))))
+
+(defun kvist--parse-requirements (output root bounds)
+  "Return xrefs for CLI OUTPUT in ROOT, restricted to declaration BOUNDS."
+  (let ((rows (split-string output "\n" t))
+        results)
+    (unless (equal (pop rows)
+                   (concat "file\tline\tcolumn\tdeclaration\tkind\tsubject\tprotocol\t"
+                           "target_file\ttarget_line\ttarget_column\tdetail"))
+      (user-error "Unexpected output from kvist requirements"))
+    (dolist (row rows (nreverse results))
+      (pcase (split-string row "\t" nil)
+        (`(,_file ,line ,column ,name ,kind ,subject ,protocol
+                 ,target ,target-line ,target-column ,detail)
+         ;; Scope by declaration location, even when overloads share a name.
+         (when (or (null bounds) (kvist--requirement-in-form-p line column bounds))
+           (let* ((file (expand-file-name target root))
+                  (line (string-to-number target-line))
+                  (column (kvist--reference-column file line (string-to-number target-column)))
+                  (path (string-remove-prefix (concat name " -> ") detail))
+                  (via (if (or (string-empty-p path) (equal path protocol))
+                           "" (concat " via " path)))
+                  (summary (format "%s  %s requires %s (%s%s)" name subject protocol kind via)))
+             (push (xref-make summary (xref-make-file-location file line column))
+                   results))))
+        (_ (user-error "Malformed row from kvist requirements"))))))
+
+(defun kvist--requirement-xrefs (location whole-file)
+  "Fetch requirements at LOCATION, or all of them when WHOLE-FILE is set."
+  (unless (marker-buffer location)
+    (user-error "The Kvist source buffer has been closed"))
+  (with-current-buffer (marker-buffer location)
+    (save-restriction
+      (widen)
+      (save-excursion
+        (goto-char location)
+        (let* ((source (expand-file-name buffer-file-name))
+               (program (kvist--executable source))
+               (bounds (unless whole-file (kvist--requirement-form-bounds)))
+               (temp (kvist--source-temp-file)))
+          (unwind-protect
+              (pcase-let ((`(,status . ,output)
+                           (kvist--call-string-in-root
+                            source program (list "requirements" source "--source" temp))))
+                (unless (zerop status)
+                  (user-error "%s" (string-trim output)))
+                (or (kvist--parse-requirements output (kvist--project-root source) bounds)
+                    (user-error "No protocol requirements in this %s"
+                                (if bounds "declaration" "file"))))
+            (delete-file temp)))))))
+
+(defun kvist-show-requirements (&optional whole-file)
+  "Show declared and inferred protocol requirements for the form at point.
+With a prefix argument WHOLE-FILE, or between forms, show the entire file.
+Select a result to visit its evidence.  Refresh with `g' after editing."
+  (interactive "P")
+  (unless buffer-file-name
+    (user-error "Open a Kvist file to inspect protocol requirements"))
+  (let ((location (point-marker)))
+    (xref-show-xrefs (lambda () (kvist--requirement-xrefs location whole-file)) nil)))
+
 (defun kvist--completion-bounds ()
   "Return completion bounds for Kvist symbols."
   (kvist--symbol-bounds))
@@ -1294,6 +1375,7 @@ its ordinary indent-then-complete behavior."
 (define-key kvist-mode-map (kbd "M-.") #'xref-find-definitions)
 (define-key kvist-mode-map (kbd "M-?") #'xref-find-references)
 (define-key kvist-mode-map (kbd "C-c g u") #'kvist-find-usages)
+(define-key kvist-mode-map (kbd "C-c g r") #'kvist-show-requirements)
 (define-key kvist-mode-map (kbd "TAB") #'kvist-indent-or-complete)
 (define-key kvist-mode-map (kbd "<tab>") #'kvist-indent-or-complete)
 (define-key kvist-mode-map (kbd "RET") #'newline-and-indent)

@@ -837,10 +837,11 @@ load_root_file_forms :: proc(
     eval_uses_collections := false,
     imports: ^Root_Imports = nil,
     generated: ^Generated_Collections = nil,
+    root_source: ^string = nil,
 ) -> (Loaded_Forms, Compile_Error, bool) {
     core_exports_cache := Core_Exports_Cache{generated = generated, imports = imports}
     defer core_exports_cache_delete(&core_exports_cache)
-    files, err_files, ok_files := read_root_package_files(path, &core_exports_cache)
+    files, err_files, ok_files := read_root_package_files(path, &core_exports_cache, root_source)
     if !ok_files {
         return Loaded_Forms{}, err_files, false
     }

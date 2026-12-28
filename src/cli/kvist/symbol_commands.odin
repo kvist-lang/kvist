@@ -24,6 +24,20 @@ symbols_command :: proc(input: string) {
     fmt.print(output)
 }
 
+requirements_command :: proc(input, read_path: string) {
+    data := read_source_or_exit(read_path)
+    defer delete(transmute([]byte)data)
+    output, err, ok := kvist.requirements_source(input, data)
+    if !ok {
+        formatted := kvist.format_compile_error(input, data, err)
+        fmt.eprint(formatted)
+        delete(formatted)
+        exit_with_timing(1)
+    }
+    defer delete(output)
+    fmt.print(output)
+}
+
 lifetimes_command :: proc(input: string, calls: bool) {
     data := read_source_or_exit(input)
     defer delete(transmute([]byte)data)

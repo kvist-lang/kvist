@@ -207,7 +207,9 @@ to find a contract and its callers before editing. The same commands work
 for a person at a terminal, an editor or a coding agent. Our
 [design goal](docs/design-principles.md#design-for-people-and-coding-agents)
 is to make native code economical to change and easy for a person to review.
-Use [`lifetimes --calls`](docs/tooling.md#inspect-individual-calls) to trace
+Use [`requirements`](docs/tooling.md#protocol-requirements) to see which
+type needs each protocol in a generic function. Use
+[`lifetimes --calls`](docs/tooling.md#inspect-individual-calls) to trace
 a call to its implementation and see which input a result can borrow.
 
 ```sh

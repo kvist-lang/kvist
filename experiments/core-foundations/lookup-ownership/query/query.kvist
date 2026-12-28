@@ -1,0 +1,22 @@
+(package query)
+
+(defprotocol Lookup
+  (lookup [source: $Self key: int] -> [revision: (result Self) headers: Data payload: []byte ok: bool]))
+
+(defn forward [source: (Lookup $C $V) key: int] -> [version: V attributes: Data body: []byte valid: bool]
+  (lookup source key))
+
+(defn metadata [source: (Lookup $C $V) key: int] -> [attrs: Data ok: bool]
+  (let [[_ headers _] (try (forward source key))]
+    (return headers true)))
+
+(defn download [source: (Lookup $C $V) key: int] -> [payload: []byte ok: bool]
+  (let [[_ _ body] (try (forward source key))]
+    (return body true)))
+
+;; A valid frame starts with a nonzero tag. Keep both slots on a valid
+;; hit, in the order the decoder expects.
+(defn frame [source: (Lookup $C $V) key: int] -> [content: []byte attrs: Data ok: bool]
+  (let [[_ headers body] (try (forward source key))]
+    (when (or (= (len body) 0) (= body[0] 0)) (return (zero []byte) nil false))
+    (return body headers true)))

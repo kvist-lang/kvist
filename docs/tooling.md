@@ -176,6 +176,54 @@ input is an error. This is a source reference index, not full type inference:
 individual struct fields, enum members, custom macro-introduced bindings,
 generated macro references and raw Odin bodies are not resolved.
 
+## Protocol requirements
+
+Inspect a generic library before any caller chooses a concrete type.
+
+```sh
+kvist requirements file.kvist
+kvist requirements file.kvist --source /tmp/buffer
+```
+
+For example, this function uses `first` from the standard library.
+
+```clojure
+(defn populated? [xs: $C] -> bool
+  (let [[_ ok] (first xs)] ok))
+```
+
+The report says `C` requires `Reducible` and gives the path
+`populated? -> first -> Reducible`. The evidence points to `first`.
+The [lookup example](../experiments/core-foundations/requirements/README.md)
+has two requirements on different variables. Its receiver needs `Lookup`
+and its returned value needs `Printable`. Use a compiler built with
+`KVIST_EXPERIMENTAL_EXTENSIONS` for user-defined protocols.
+
+The tab-separated output starts with a header.
+
+| Columns | Meaning |
+|---|---|
+| `file`, `line`, `column`, `declaration` | The function name in the requested file |
+| `kind` | `declared` for a signature or `inferred` for a use in the body |
+| `subject`, `protocol` | Type variable without `$` and the required protocol. Names are qualified when two protocols in the declaration share a name. |
+| `target_file`, `target_line`, `target_column` | The signature annotation, method or call that supplies the evidence, possibly in another file |
+| `detail` | A path from the declaration to the requirement |
+
+Positions use one-based lines and UTF-8 byte columns. `--source` supplies
+the contents of the requested file while keeping its path, siblings and
+relative imports. In Emacs, `C-c g r` uses the current buffer. Prefix it
+with `C-u` for all declarations. Press `RET` to visit evidence and `g`
+to refresh after an edit.
+
+The compiler expands and lowers the program, then follows known generic
+variables through calls, named results, callback signatures and local
+bindings. It reports one example per declaration, variable and protocol.
+A declared requirement takes precedence. The analysis skips ambiguous
+method groups, anonymous function bodies and `match` arms. An empty
+report cannot prove the absence of requirements. Use
+[call inspection](#inspect-individual-calls) to see concrete implementations
+and `kvist check` to validate the application.
+
 ## Ownership Inspection
 
 Show inferred ownership at procedure boundaries:

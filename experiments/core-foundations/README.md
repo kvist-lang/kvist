@@ -372,6 +372,17 @@ in the signature.
 - [Derive membership](membership/README.md) and replace the generic
   lookup with a bounds check for dense indices.
 
+### P79–P82. Choose a key, account for each result and inspect the interface
+
+- [Select the lookup method](lookup-keys/README.md) by passing `at` or
+  `by-sku` to one generic algorithm.
+- [Read a cache entry](lookup-ownership/README.md) with retained headers,
+  a borrowed or owned payload and a revision supplied by the adapter.
+- [Inspect a generic declaration](requirements/README.md) and compare its
+  requirements with the selected lookup and printer at each application call.
+- [Pass a method to a plain function](lookup-methods/README.md) when
+  each receiver supports only one kind of lookup.
+
 ## Verification
 
 ```sh
@@ -385,6 +396,9 @@ python3 experiments/core-foundations/printing/verify.py
 python3 experiments/core-foundations/results/verify.py
 python3 experiments/core-foundations/native-results/verify.py
 python3 experiments/core-foundations/lookup/verify.py
+python3 experiments/core-foundations/lookup-keys/verify.py
+python3 experiments/core-foundations/lookup-ownership/verify.py
+python3 experiments/core-foundations/requirements/verify.py
 python3 experiments/core-foundations/reader-consumer/verify.py
 python3 experiments/core-foundations/automatic-identity/verify.py
 python3 experiments/native-keys/verify.py

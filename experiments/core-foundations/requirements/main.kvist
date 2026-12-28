@@ -1,0 +1,43 @@
+(package tests)
+(import t "kvist:test")
+(import io "core:io")
+(import "kvist:protocols" :refer [extend-type])
+(import strings "core:strings")
+(import q "../lookup-keys/query")
+(import c "../lookup-keys/catalog")
+(import out "../printing/output")
+(import sink "../../framed-stream/sink")
+(import report "./report")
+
+(defn print-units [p: c.Product dst: io.Writer] -> out.Result
+  (let [storage (zero [21]byte)
+        text (strings.builder-from-bytes storage[:])]
+    (strings.write-int (addr text) p.units)
+    (let [[written err] (sink.write! dst text.buf[:] 0)]
+      (out.Result written err))))
+
+(extend-type c.Product
+  out.Printable (print-to print-units))
+
+(t.deftest print-the-value-chosen-by-either-key
+  (let [stock (c.Stock ([]c.Product [(c.Product (q.SKU 8) 21) (c.Product (q.SKU 0) 34)]))
+        bytes (zero [4]byte)
+        [first left] (report.render-by q.at stock 0 bytes[:])
+        [second right] (report.render-by q.by-sku stock (q.SKU 0) bytes[left.written:])]
+    (t.is (and first second))
+    (t.is (= left.err .None))
+    (t.is (= right.err .None))
+    (t.is (= (string bytes[:]) "2134"))))
+
+(t.deftest distinguish-missing-entries-from-short-writes
+  (let [stock (c.Stock ([]c.Product [(c.Product (q.SKU 8) 21)]))
+        bytes ([1]byte [65])
+        [hit missing] (report.render-by q.by-sku stock (q.SKU 0) bytes[:])]
+    (t.is (not hit))
+    (t.is (= missing.written 0))
+    (t.is (= (string bytes[:]) "A"))
+    (let [[found short] (report.render-by q.at stock 0 bytes[:])]
+      (t.is found)
+      (t.is (= short.err .Short-Buffer))
+      (t.is (= short.written 1))
+      (t.is (= (string bytes[:]) "2")))))

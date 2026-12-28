@@ -1,0 +1,71 @@
+(package tests)
+(import t "kvist:test")
+(import "kvist:protocols" :refer [extend-type])
+(import q "./query")
+(import c "./catalog")
+
+(t.deftest empty-table
+  (let [empty (zero c.Stock)
+        [a valid] (q.at empty 0)
+        [b found] (q.by-sku empty (q.SKU 0))
+        [p ok] (q.resolve empty (q.SKU 0) 0)
+        fallback (c.Product (q.SKU 0) -1)]
+    (t.is (not (or valid found ok)))
+    (t.is (= a.units 0))
+    (t.is (= b.units 0))
+    (t.is (= p.units 0))
+    (t.is (= (q.get-or q.at empty 0 fallback) fallback))
+    (t.is (= (q.get-or q.by-sku empty (q.SKU 0) fallback) fallback))))
+
+(t.deftest same-number-different-meaning
+  (let [first (c.Product (q.SKU 1) 8)
+        second (c.Product (q.SKU 7) 0)
+        stock (c.Stock ([]c.Product [first second]))
+        fallback (c.Product (q.SKU 0) -1)
+        [preferred found] (q.resolve stock (q.SKU 1) 1)
+        [defaulted valid] (q.resolve stock (q.SKU 4) 1)
+        [miss ok] (q.resolve stock (q.SKU 4) -1)]
+    (t.is (and found valid (not ok)))
+    (t.is (= preferred first))
+    (t.is (= defaulted second))
+    (t.is (= miss.units 0))
+    (t.is (= (q.get-or q.by-sku stock (q.SKU 1) fallback) first))
+    (t.is (= (q.get-or q.at stock 1 fallback) second))
+    (t.is (= (q.get-or q.at stock 2 fallback) fallback))))
+
+;; A second adapter supplies another item type to the same algorithms.
+(defstruct Single [sku: q.SKU price: int])
+(defn- only-index [s: Single i: int] -> [n: int ok: bool]
+  (return s.price (= i 0)))
+(defn- only-sku [s: Single key: q.SKU] -> [n: int ok: bool]
+  (return s.price (= key s.sku)))
+(extend-type Single
+  q.Lookup (at only-index) (by-sku only-sku))
+
+(defn- units [p: c.Product] -> int p.units)
+(defn- twice [n: int] -> int (+ n n))
+(def- points (overload units twice))
+
+(t.deftest select-item-and-key-independently
+  (let [stock (c.Stock ([]c.Product [(c.Product (q.SKU 1) 3)]))
+        price (Single (q.SKU 1) 6)
+        [a first] (q.score-by q.at points stock 0)
+        [b second] (q.score-by q.by-sku points stock (q.SKU 1))
+        [c1 third] (q.score-by q.at points price 0)
+        [d fourth] (q.score-by q.by-sku points price (q.SKU 1))]
+    (t.is (and first second third fourth))
+    (t.is (= a 3))
+    (t.is (= b a))
+    (t.is (= c1 12))
+    (t.is (= d c1))
+    (t.is (= (q.get-or q.by-sku price (q.SKU 3) -1) -1))))
+
+(t.deftest try-discards-a-nonzero-payload-on-a-miss
+  (let [price (Single (q.SKU 1) 6)
+        [a first] (q.score-by q.at points price 1)
+        [b second] (q.score-by q.by-sku points price (q.SKU 2))
+        [n ok] (q.score-by q.by-sku points (zero c.Stock) (q.SKU 1))]
+    (t.is (not (or first second ok)))
+    (t.is (= a 0))
+    (t.is (= b 0))
+    (t.is (= n 0))))

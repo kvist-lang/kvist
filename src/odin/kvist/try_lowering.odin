@@ -261,8 +261,14 @@ flow_procedure :: proc(
     features: Flow_Features
     for form in body { features += flow_features(form, masked, true) }
     for param in params {
-        bind_local_type(e, param.name, param.ty, param.ownership)
-        s.names[param.name] = true
+        name := param.name
+        when EXPERIMENTAL_EXTENSIONS {
+            // The $ on a static procedure parameter belongs to its
+            // declaration. The body calls it by its ordinary name.
+            if static_proc_param(param) { name = extension_type_name(name) }
+        }
+        bind_local_type(e, name, param.ty, param.ownership)
+        s.names[name] = true
     }
     for form in body { flow_collect_names(&s, form) }
     nested_scope := false

@@ -14,8 +14,10 @@
     (kvist-mode)
     (should (eq (key-binding (kbd "M-?")) #'xref-find-references))
     (should (eq (key-binding (kbd "C-c g u")) #'kvist-find-usages))
+    (should (eq (key-binding (kbd "C-c g r")) #'kvist-show-requirements))
     (kvist-eval-mode 1)
     (should (eq (key-binding (kbd "C-c g u")) #'kvist-find-usages))
+    (should (eq (key-binding (kbd "C-c g r")) #'kvist-show-requirements))
     (should (eq (key-binding (kbd "C-c g g")) #'kvist-expand-form-at-point))))
 
 (ert-deftest kvist-references-unsaved-local-symbol-and-utf8-location ()
@@ -178,4 +180,85 @@
               (should (= (length displayed) 1))
               (should (= (xref-file-location-line (xref-item-location (car displayed))) 3)))))
       (when (buffer-live-p buffer) (kill-buffer buffer))
+      (delete-directory dir t))))
+
+(ert-deftest kvist-requirements-unsaved-declaration-and-file ()
+  (let* ((dir (make-temp-file "kvist-requirements-" t))
+         (file (expand-file-name "main.kvist" dir))
+         (source (concat "(package sample)\n\n"
+                         "(defn zero-count [xs: $C] -> int (let [[_ ok] (first xs)] (if ok 1 0)))\n"))
+         buffer refresh displayed)
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert source))
+          (setq buffer (find-file-noselect file))
+          (with-current-buffer buffer
+            (kvist-mode)
+            (kvist-eval-mode 1)
+            (goto-char (point-max))
+            (insert "(def label \"å\") (defn next-count [xs: $S] -> int (let [[_ ok] (first xs)] (if ok 2 1)))\n")
+            (search-backward "if ok 2")
+            (let ((xref-show-xrefs-function
+                   (lambda (fetcher _action)
+                     (setq refresh fetcher displayed (funcall fetcher))))
+                  (current-prefix-arg nil))
+              (save-restriction
+                (narrow-to-region (line-beginning-position) (line-end-position))
+                (call-interactively (key-binding (kbd "C-c g r")))
+                (should (buffer-narrowed-p)))
+              (should (= (length displayed) 1))
+              (should (string-match-p "next-count.*S requires Reducible (inferred via first -> Reducible)"
+                                      (xref-item-summary (car displayed))))
+              (let ((location (xref-item-location (car displayed))))
+                (should (file-equal-p (xref-file-location-file location) file))
+                (should (= (xref-file-location-line location) 4))
+                (should (= (xref-file-location-column location)
+                           (length "(def label \"å\") (defn next-count [xs: $S] -> int (let [[_ ok] ("))))
+              ;; The xref buffer refreshes from the original source, even
+              ;; after point moves to a different declaration there.
+              (search-backward "next-count")
+              (replace-match "renamed")
+              (goto-char (point-min))
+              (with-temp-buffer
+                (should (string-match-p "renamed" (xref-item-summary (car (funcall refresh))))))
+              (should-error (kvist-show-requirements) :type 'user-error)
+              (let ((current-prefix-arg '(4)))
+                (call-interactively #'kvist-show-requirements))
+              (should (= (length displayed) 2))
+              (goto-char (point-max))
+              (kvist-show-requirements)
+              (should (= (length displayed) 2))
+              (insert ")")
+              (should-error (kvist-show-requirements) :type 'user-error)
+              (should (buffer-modified-p))
+              (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string)) source))
+              (should-not (directory-files dir nil "\\.kvist-symbols-")))))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer))
+      (delete-directory dir t))))
+
+(ert-deftest kvist-requirements-imported-evidence-and-utf8 ()
+  (let* ((dir (make-temp-file "kvist-requirements-import-" t))
+         (target (expand-file-name "lib.kvist" dir)))
+    (unwind-protect
+        (with-temp-buffer
+          (kvist-mode)
+          (with-temp-file target (insert "(def label \"å\") (defprotocol Printable)\n"))
+          (insert "(defn pick []) (defn pick [])")
+          (goto-char (point-max))
+          (let* ((output (concat "file\tline\tcolumn\tdeclaration\tkind\tsubject\tprotocol\t"
+                                 "target_file\ttarget_line\ttarget_column\tdetail\n"
+                                 "a.kvist\t1\t7\tpick\tdeclared\tT\tOther\tlib.kvist\t1\t1\t\n"
+                                 "a.kvist\t1\t22\tpick\tinferred\tV\tPrintable\tlib.kvist\t1\t"
+                                 (number-to-string (1+ (string-bytes "(def label \"å\") ")))
+                                 "\tpick -> Printable.print-to\n"))
+                 (refs (kvist--parse-requirements output dir (kvist--requirement-form-bounds)))
+                 (location (xref-item-location (car refs))))
+            (should (= (length refs) 1))
+            (should (string-match-p "pick.*V requires Printable (inferred via Printable.print-to)"
+                                    (xref-item-summary (car refs))))
+            (should (equal (xref-file-location-file location) target))
+            (should (= (xref-file-location-column location) (length "(def label \"å\") ")))
+            (should-not (find-buffer-visiting target))))
       (delete-directory dir t))))

@@ -270,6 +270,15 @@ a printer for that value. A generic membership check only needs
 the presence flag. Prefer ordinary generic functions for derived
 operations when the library controls their specializations.
 
+[P79–P82](core-foundations.md#p79p82-choose-the-smallest-useful-contract)
+distinguish a protocol parameter from a function parameter. Require
+the protocol when a library uses several of its operations or needs
+an associated value type. If an algorithm only calls a supplied
+function and the arguments already determine its signature, it can
+accept a protocol method and an ordinary function in the same slot.
+The [lookup policy](../experiments/core-foundations/lookup-methods/README.md)
+has no dependency on the protocols behind either operation.
+
 Decide each operation separately. Keep a qualified spelling wherever
 the result would conceal a lifetime or representation choice. Revisit
 public library definitions after the comparison with ordinary functions.

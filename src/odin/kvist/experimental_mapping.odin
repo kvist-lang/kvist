@@ -156,9 +156,10 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
         if err := repeated_receiver_error(e, form, callee.params[:], item.index); err.message != "" {
             return {}, err
         }
-        if item.name != "" {
-            when EXPERIMENTAL_EXTENSIONS {
-                if op := operation_contract(e, item.operation); op != nil && op.item_slot != 0 {
+        when EXPERIMENTAL_EXTENSIONS {
+            if op := operation_contract(e, item.operation); op != nil && op.item_slot != 0 {
+                if err := lookup_argument_error(e, form, callee.params[:]); err.message != "" { return {}, err }
+                if item.name != "" {
                     for param, i in callee.params {
                         if param.ty != item.name { continue }
                         actual, inferred := obvious_form_type(e, args[i])
@@ -173,6 +174,8 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
                     }
                 }
             }
+        }
+        if item.name != "" {
             append(&item_names, item.name)
             append(&item_types, element)
         }

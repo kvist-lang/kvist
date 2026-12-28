@@ -36,6 +36,10 @@ independent requirements on the same generic type.
 trace those calls, derive a lookup value from its adapter, process
 borrowed and owned reader buffers, select a printer for an associated
 value and compare a generic library default with a concrete overload.
+[P79–P82](core-foundations.md#p79p82-choose-the-smallest-useful-contract)
+check independent keys, explicit ownership on a miss and requirements
+before specialization. A static function parameter lets unrelated
+protocols share the same algorithm.
 The [protocol questions](core-foundations.md#what-the-protocol-mechanism-still-needs)
 also cover associated types, combined requirements, defaults, conditional
 implementations and inspection. Public names remain individual decisions.
@@ -571,6 +575,10 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P76 | [Copy the first N lines](../experiments/core-foundations/reader-consumer/README.md) through fresh and reused buffers. Preserve short writes, read errors and cleanup on early exit. |
 | P77 | [Print the associated value](../experiments/core-foundations/lookup-output/README.md) for versions and products. Keep missing keys separate from writer errors. |
 | P78 | [Derive membership in Kvist](../experiments/core-foundations/membership/README.md) with a generic implementation and a dense fast path. Check member order and removal. |
+| P79 | [Choose between index and SKU](../experiments/core-foundations/lookup-keys/README.md) using a static method argument. Check the key on empty input. |
+| P80 | [Read a cache entry](../experiments/core-foundations/lookup-ownership/README.md) with a plain revision, retained Data and a borrowed or owned payload. Trace cleanup through `try`. |
+| P81 | [Inspect declaration requirements](../experiments/core-foundations/requirements/README.md) for a receiver and its associated value. Compare with concrete calls in the CLI and visit evidence in Emacs. |
+| P82 | [Pass a method to a plain generic function](../experiments/core-foundations/lookup-methods/README.md). Let a ranking and a price list support independent operations. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols
