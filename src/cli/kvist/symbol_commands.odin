@@ -24,11 +24,12 @@ symbols_command :: proc(input: string) {
     fmt.print(output)
 }
 
-lifetimes_command :: proc(input: string) {
+lifetimes_command :: proc(input: string, calls: bool) {
     data := read_source_or_exit(input)
     defer delete(transmute([]byte)data)
 
-    output, err, ok := kvist.lifetimes_path(input)
+    inspect := kvist.lifetimes_calls_path if calls else kvist.lifetimes_path
+    output, err, ok := inspect(input)
     if !ok {
         formatted := kvist.format_compile_error(input, data, err)
         fmt.eprint(formatted)

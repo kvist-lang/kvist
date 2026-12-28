@@ -1,0 +1,75 @@
+(package main)
+(import frames "../frames")
+(import mem "core:mem")
+
+(defstruct Report [records: int checksum: int err: frames.Error])
+
+(defn accept [r: Report value: int] -> Report
+  (Report (+ r.records 1) (+ r.checksum value) .None))
+
+(defn fail [r: Report err: frames.Error] -> Report
+  (Report r.records r.checksum err))
+
+;; One point per record, including empty ones. Weight bytes by position.
+(defn score [payload: []byte] -> int
+  (let [value 1]
+    (for [x i payload] (mut! value += (* (+ i 1) (int x))))
+    value))
+
+(defn observe [reads: ^int x: int] -> int
+  (inc! reads^)
+  x)
+
+(def scores (comp (frames.decode 255) (map score) (take 4096)))
+
+(defn projected [xs: []int reads: ^int] -> Report
+  (let [rule (comp (map (fn [x: int] -> int (observe reads x))) scores)]
+    (transduce rule (experimental-checked-reducer accept fail) (zero Report) xs)))
+
+;; Read one whole record at a time and score each byte in place.
+(defn manual [xs: []int reads: ^int] -> Report
+  (let [r (zero Report) pos 0]
+    (while (and (< pos (len xs)) (< r.records 4096))
+      (let [n (observe reads xs[pos]) value 1]
+        (inc! pos)
+        (when (or (< n 0) (> n 255)) (return (fail r .InvalidByte)))
+        (dotimes [i n]
+          (when (= pos (len xs)) (return (fail r .Truncated)))
+          (let [x (observe reads xs[pos])]
+            (inc! pos)
+            (when (or (< x 0) (> x 255)) (return (fail r .InvalidByte)))
+            (mut! value += (* (+ i 1) x))))
+        (set! r (accept r value))))
+    r))
+
+(defn measure [label: string f: (fn [xs: []int reads: ^int] -> Report)
+               xs: []int expected: Report expected-reads: int]
+  (let [original context.allocator
+        track (zero mem.Tracking-Allocator)
+        reads 0]
+    (mem.tracking-allocator-init (addr track) original original)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [r (f xs (addr reads))
+          allocations track.total-allocation-count
+          live track.current-memory-allocated]
+      (set! context.allocator original)
+      (assert (= r expected))
+      (assert (= reads expected-reads))
+      (assert (= allocations 0))
+      (assert (= live 0))
+      (println label r.records r.checksum reads allocations live r.err))))
+
+(defn main []
+  (let [wire (zero [10241]int)
+        sample ([]int [0 2 65 66 1 255 3 1 2 3])
+        complete (Report 4096 481280 .None)
+        truncated (Report 4095 481265 .Truncated)]
+    (dotimes [i 10240] (set! wire[i] sample[(% i (len sample))]))
+    ;; This invalid header would change the outcome on a single extra read.
+    (set! wire[10240] 256)
+    (println "plan records checksum reads allocations live-bytes error")
+    (measure "manual" manual wire[:] complete 10240)
+    (measure "projected" projected wire[:] complete 10240)
+    (measure "manual-short" manual wire[:10239] truncated 10239)
+    (measure "projected-short" projected wire[:10239] truncated 10239)))

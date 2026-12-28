@@ -1,0 +1,26 @@
+(package collect)
+(import coll "kvist:coll")
+(import data "kvist:data")
+
+;; Reuse the existing transform for a borrowed expansion.
+;; The borrowed expansion is consumed before the next callback.
+(defn expand [$f: (fn [x: T] -> []$U) xs: (coll.Reducible $C $T)] -> [dynamic]U
+  (into [dynamic]U (mapcat (fn [x: T] -> []U (f x))) xs))
+
+(defn- append-native! [dst: (ptr (dynamic $T)) x: T] (append dst x))
+(def- append-copy! (overload data.append-retained! append-native!))
+
+;; Keys must be usable in a native Odin map and outlive this call.
+(defn distinct-by [$key: (fn [x: T] -> $K) xs: (coll.Reducible $C $T)] -> [dynamic]T
+  (let [keys (make (map K bool)) :defer
+        seen (addr keys)
+        out (make [dynamic]T)]
+    (discard
+      (reduce (fn [dst: (ptr (dynamic T)) x: T] -> (ptr (dynamic T))
+                (let [k (key x)]
+                  (when (not (deref seen)[k])
+                    (set! (deref seen)[k] true)
+                    (append-copy! dst x)))
+                dst)
+        (addr out) xs))
+    out))

@@ -1,0 +1,65 @@
+(package tests)
+(import t "kvist:test")
+(import mem "core:mem")
+(import g "groups")
+(import batch "../open-transforms/batch")
+(import interval "../static-extensions/reduction-only/interval")
+
+;; Weight individual positions so splitting a row differently is observable.
+(defn- row-weight [items: []int] -> int
+  (let [total 1]
+    (for [x i items] (mut! total += (* (+ i 1) x)))
+    total))
+
+(defn- add-weight [total: int items: []int] -> int
+  (+ total (row-weight items)))
+
+(defn- same-rows? [size: int width: int] -> bool
+  (let [reads 0
+        xs (interval.Interval 1 (+ size 1) (addr reads))
+        groups (g.partition-all width xs)
+        windows (batch.windows width)
+        weights (into [dynamic]int (comp windows (map row-weight)) xs)
+        folded (transduce windows add-weight 0 xs)
+        expected 0]
+    (when (or (!= reads (* size 3)) (!= (len groups) (len weights))) (return false))
+    (for [group i groups]
+      (let [weight (row-weight group[:])]
+        (when (!= weight weights[i]) (return false))
+        (mut! expected += weight)))
+    (= expected folded)))
+
+(t.deftest eager-rows-and-borrowed-windows-agree
+  (dotimes [size 65]
+    (dotimes [i 16] (t.is (same-rows? size (+ 1 i))))))
+
+;; Keep the allocation scope around the whole call so the owned result
+;; has been destroyed before the caller checks the current byte count.
+(defn- eager-weight [xs: interval.Interval width: int] -> int
+  (let [groups (g.partition-all width xs)
+        result 0]
+    (for [group groups] (mut! result += (row-weight group[:])))
+    result))
+
+(defn- compare-storage? [width: int] -> bool
+  (let [reads 0
+        xs (interval.Interval 1 1025 (addr reads))
+        original context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) original original)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [eager (eager-weight xs width)
+          before track.total-allocation-count
+          live track.current-memory-allocated
+          folded (transduce (batch.windows width) add-weight 0 xs)
+          extra (- track.total-allocation-count before)
+          remaining track.current-memory-allocated]
+      (set! context.allocator original)
+      (and (= eager folded) (= reads 2048)
+           (> before (i64 (/ 1024 width))) (= live 0)
+           (= extra 1) (= remaining 0)))))
+
+(t.deftest a-direct-fold-reuses-one-window
+  (for [width ([]int [1 4 16 64 1024])]
+    (t.is (compare-storage? width))))

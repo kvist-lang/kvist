@@ -17,6 +17,7 @@ emit_selected_decls_with_source_map :: proc(
     shared_import_cache: ^Emitter_Import_Cache = nil,
     specialized_procedures: ^[dynamic]string = nil,
     flat_collections := false,
+    call_inspection: ^Call_Inspection = nil,
 ) -> (Emit_Result, Compile_Error, bool) {
     total_start: time.Tick
     analysis_before, source_map_before: i64
@@ -52,6 +53,7 @@ emit_selected_decls_with_source_map :: proc(
         source_map = &result.source_map,
         warnings = &result.warnings,
         line     = 1,
+        call_inspection = call_inspection,
         data_literal_prefix = data_literal_prefix,
         captured_proc_specializations = &captured_specializations,
         import_cache = import_cache,
@@ -79,6 +81,10 @@ emit_selected_decls_with_source_map :: proc(
         if !ok_classify {
             return result, err_classify, false
         }
+    }
+    if specialized_procedures != nil {
+        ensure_emitter_indexes(&e)
+        e.checked_bodies = specialized_procedures
     }
     needs_core_strings_import := decls_need_core_strings_import(emitted_decls)
     needs_core_fmt_import := decls_need_core_fmt_import(emitted_decls)

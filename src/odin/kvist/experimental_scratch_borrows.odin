@@ -7,10 +7,11 @@ import "core:fmt"
 // A slice obtained from a receiver can legitimately outlive a call.
 scratch_view :: proc(e: ^Emitter, form: CST_Form, storage: []string) -> bool {
     value := form
-    for value.kind == .List {
-        base, view := form_borrow_owner_arg(value, e)
-        if !view { return false }
-        value = base
+    if value.kind == .List {
+        for owner in form_borrow_owner_args(value, e) {
+            if scratch_view(e, owner, storage) { return true }
+        }
+        return false
     }
     if value.kind != .Symbol { return false }
     name := map_name(value.text)

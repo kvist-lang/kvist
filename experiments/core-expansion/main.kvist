@@ -1,0 +1,38 @@
+(package tests)
+(import t "kvist:test")
+(import arr "kvist:arr")
+(import data "kvist:data")
+
+(defstruct Segment [values: []int])
+(defn- values [s: Segment] -> []int s.values)
+(def flatten-segments (mapcat values))
+
+(t.deftest empty-segments-and-borrowed-values
+  (let [xs ([]int [4 2 7 8 9])
+        rows ([]Segment [(Segment xs[:2]) (Segment nil) (Segment xs[2:])])
+        flat (arr.mapcat values rows)
+        projected (into [dynamic]int flatten-segments rows)
+        three (transduce (comp flatten-segments (take 3)) + 0 rows)]
+    (t.is (= three 13))
+    (t.is (= (len flat) 5))
+    (t.is (= (len projected) (len flat)))
+    (for [x i xs] (t.is (and (= x flat[i]) (= x projected[i]))))
+    (set! xs[0] 99)
+    (t.is (= flat[0] 4))
+    (t.is (= projected[0] 4))))
+
+(defn- expand [x: Data] -> Data [x x])
+(defn- group-key [x: Data] -> Data [x])
+(def expanded (mapcat expand))
+(def first-of-each (distinct-by group-key))
+
+(t.deftest retained-elements-and-structural-keys
+  (let [xs '[1 2 1 nil 2 nil 3]
+        flat (data.mapcat expand xs)
+        eager (data.distinct-by group-key flat)
+        fused (into Data (comp expanded first-of-each) xs)
+        first-two (into Data (comp expanded first-of-each (take 2)) xs)]
+    (t.is (data.equal? flat (into Data expanded xs)))
+    (t.is (data.equal? eager '[1 2 nil 3]))
+    (t.is (data.equal? fused eager))
+    (t.is (data.equal? first-two '[1 2]))))

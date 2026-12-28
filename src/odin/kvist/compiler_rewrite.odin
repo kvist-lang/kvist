@@ -51,7 +51,7 @@ bare_source_import_symbol_text :: proc(body: string, aliases: []Alias_Prefix, sp
 // Index declarations once for the whole package. Each procedure and
 // macro borrows the same index, masking just its parameter names.
 Rewrite_Locals :: struct {
-    declarations: map[string]bool,
+    declarations: map[string]bool, // true when the name has indexed enum members
     shadowed: []string,
     outer: ^Rewrite_Locals,
 }
@@ -59,15 +59,24 @@ Rewrite_Locals :: struct {
 index_rewrite_locals :: proc(names: []string) -> (locals: Rewrite_Locals) {
     if len(names) > 0 {
         locals.declarations = make(map[string]bool, len(names))
-        for name in names { locals.declarations[name] = true }
+        for name in names {
+            locals.declarations[name] = false
+            if dot := strings.index(name, "."); dot > 0 && name[:dot] in locals.declarations {
+                locals.declarations[name[:dot]] = true
+            }
+        }
     }
     return
 }
 
-rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string) -> bool {
+rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string, enum_only := false) -> bool {
     for current := locals; current != nil; current = current.outer {
-        if current.outer == nil do return current.declarations[name]
+        if current.outer == nil {
+            enum_root, found := current.declarations[name]
+            return found && (!enum_only || enum_root)
+        }
         if contains_text(current.shadowed, name) do return false
+        if dot := strings.index(name, "."); dot > 0 && contains_text(current.shadowed, name[:dot]) { return false }
     }
     return false
 }
@@ -391,7 +400,11 @@ rewrite_let_symbols :: proc(
         child: CST_Form
         err_child: Compile_Error
         ok_child: bool
-        if target && ((EXPERIMENTAL_HYGIENE && template) || (loop_binder && item.kind == .Symbol)) {
+        // A local that shadows an enum owns its dotted field references.
+        // Keep its own name and use the package enum only in the initializer.
+        mask_target := binding.target.kind == .Symbol && (loop_binder ||
+            (prefix != "" && rewrite_has_local(locals, strings.trim_suffix(binding.target.text, ":"), enum_only = true)))
+        if target && ((EXPERIMENTAL_HYGIENE && template) || mask_target) {
             // Targets declare new names. Only the initializer can refer
             // to a declaration of the same name in the outer scope.
             child, ok_child = clone_cst_form(item), true
@@ -410,7 +423,7 @@ rewrite_let_symbols :: proc(
         append(&binding_form.items, child)
         if i == value_at {
             binding_declared_names_append(binding, &shadowed)
-            if loop_binder && prefix != "" && binding.target.kind == .Symbol {
+            if mask_target && prefix != "" {
                 append(&spellings, strings.trim_suffix(binding.target.text, ":"))
                 inner_locals.shadowed = spellings[:]
                 runtime_locals = &inner_locals

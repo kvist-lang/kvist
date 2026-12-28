@@ -54,6 +54,9 @@ Ownership_IR_Event :: struct {
     target:      int,
     conditional: bool,
     inferred_owner: bool,
+    // Whole-record operations can carry a complete native buffer through
+    // a field. Reading just the field still produces a borrow.
+    record_transfer: bool,
     span:        Span,
 }
 
@@ -101,6 +104,7 @@ Ownership_IR_Borrow_Fact :: struct {
     // A call contract can establish that a result borrows without proving
     // which argument supplies the storage.
     inferred_owner: bool,
+    transferable_field: bool,
 }
 
 Ownership_IR_Borrow_Invalid_Fact :: struct {
@@ -569,6 +573,7 @@ ownership_ir_apply_borrow_event :: proc(
             may_borrowed = true,
             must_borrowed = true,
             inferred_owner = event.inferred_owner,
+            transferable_field = event.record_transfer,
         }
         invalid_facts[event.place] = {}
     case .Borrow_Copy:
@@ -590,6 +595,7 @@ ownership_ir_apply_borrow_event :: proc(
                 invalid_owners[source_start+index]
         }
         facts[event.place] = facts[event.target]
+        if !event.record_transfer { facts[event.place].transferable_field = false }
         if event.inferred_owner { facts[event.place].inferred_owner = true }
         invalid_facts[event.place] = invalid_facts[event.target]
     case .Borrow_Clear:
@@ -724,6 +730,9 @@ ownership_ir_analyze_borrows :: proc(
                         must_borrowed =
                             successor_facts.entry[index].must_borrowed &&
                             fact.must_borrowed,
+                        transferable_field =
+                            successor_facts.entry[index].transferable_field &&
+                            fact.transferable_field,
                         inferred_owner =
                             successor_facts.entry[index].inferred_owner ||
                             fact.inferred_owner,

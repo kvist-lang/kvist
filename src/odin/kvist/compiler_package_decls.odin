@@ -59,6 +59,23 @@ decl_symbol_name :: proc(form: CST_Form) -> (string, bool) {
     return text, true
 }
 
+// Index complete enum paths alongside their type. Resolving a public
+// Type.Member must never grant access to arbitrary package field paths.
+append_enum_member_paths :: proc(names: ^[dynamic]string, form: CST_Form, name: string) {
+    if len(form.items) < 3 { return }
+    members := form.items[len(form.items)-1]
+    if members.kind == .Vector {
+        for item in members.items {
+            if item.kind == .Symbol { append(names, fmt.tprintf("%s.%s", name, item.text)) }
+        }
+    } else if members.kind == .Brace {
+        for i := 0; i+1 < len(members.items); i += 2 {
+            key := members.items[i]
+            if key.kind == .Keyword { append(names, fmt.tprintf("%s.%s", name, key.text[1:])) }
+        }
+    }
+}
+
 collect_local_decl_names :: proc(forms: []CST_Top_Form) -> (names: [dynamic]string) {
     for top in forms {
         form := top.form
@@ -66,8 +83,10 @@ collect_local_decl_names :: proc(forms: []CST_Top_Form) -> (names: [dynamic]stri
         if !ok_name {
             continue
         }
-        if is_top_level_decl_head(decl_head_name(form)) || derivation_request(form) {
+        head := decl_head_name(form)
+        if is_top_level_decl_head(head) || derivation_request(form) {
             append(&names, name)
+            if head == "defenum" || head == "defenum-" { append_enum_member_paths(&names, form, name) }
         }
     }
     return names
@@ -107,8 +126,10 @@ collect_public_decl_names :: proc(forms: []CST_Top_Form) -> (names: [dynamic]str
         if !ok_name {
             continue
         }
-        if is_public_decl_head(decl_head_name(form)) || derivation_request(form) {
+        head := decl_head_name(form)
+        if is_public_decl_head(head) || derivation_request(form) {
             append(&names, name)
+            if head == "defenum" { append_enum_member_paths(&names, form, name) }
         }
     }
     return names

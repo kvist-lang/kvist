@@ -669,30 +669,114 @@ ownership_ir_add_borrow_place :: proc(
 // A native slice borrows its backing storage. A slice of a slice copies
 // the descriptor's provenance. Keep these paths separate from ownership
 // lookup so a local array never acquires a destructor or a transfer duty.
-ownership_ir_view_source :: proc(
-    lowering: ^Ownership_IR_Lowering,
-    form: CST_Form,
-) -> (place: int, direct: bool, inferred: bool) {
-    view := form
-    for {
-        owner, ok := form_borrow_owner_arg(view, lowering.emitter)
-        if !ok { return -1, false, false }
-        if !is_symbol(view.items[0], "__kvist_slice") && !is_symbol(view.items[0], "odin-slice") {
-            inferred = true
-        }
-        if owner.kind != .Symbol {
-            view = owner
-            continue
-        }
-        borrower, tracked := ownership_ir_lookup_borrow_name(lowering, owner.text)
-        if tracked && lowering.result.places[borrower].local_array_storage {
-            return borrower, true, inferred
-        }
-        if storage, found := ownership_ir_lookup_name(lowering, owner.text); found {
-            return storage, true, inferred
-        }
-        return borrower, false, inferred
+Borrow_Origin :: struct {
+    place: int,
+    direct, inferred: bool,
+}
+
+ownership_ir_view_sources :: proc(
+    lowering: ^Ownership_IR_Lowering, form: CST_Form, origins: ^[dynamic]Borrow_Origin, inferred := false,
+) {
+    owners := form_borrow_owner_args(form, lowering.emitter)
+    if len(owners) == 0 { return }
+    indirect := inferred || (!is_symbol(form.items[0], "__kvist_slice") && !is_symbol(form.items[0], "odin-slice"))
+    for owner in owners { ownership_ir_argument_sources(lowering, owner, origins, indirect) }
+}
+
+ownership_ir_argument_sources :: proc(
+    lowering: ^Ownership_IR_Lowering, owner: CST_Form, origins: ^[dynamic]Borrow_Origin, indirect: bool,
+) {
+    if owner.kind == .Symbol {
+        ownership_ir_append_origin(lowering, owner.text, origins, indirect)
+        return
     }
+    before := len(origins^)
+    switch decl_head_name(owner) {
+    case "if", "let", "do", "case", "cond", "match":
+        // An argument can introduce aliases and shadow earlier names before
+        // returning a slice. Follow the same result paths as a named helper.
+        for binding in lowering.borrows {
+            if !result_dependency_name(owner, {binding.name}) { continue }
+            place, ok := ownership_ir_lookup_borrow_name(lowering, binding.name)
+            if !ok || place != binding.place { continue }
+            query := Result_Dependency_Query{states = make(map[Result_Dependency_Key]Result_Dependency_State), projected = true}
+            defer delete(query.states)
+            if result_dependency_expr(lowering.emitter, owner, {binding.name}, "", 0, 1, &query, 0) || query.uncertain {
+                ownership_ir_append_origin(lowering, binding.name, origins, indirect)
+            }
+        }
+    case:
+        ownership_ir_view_sources(lowering, owner, origins, indirect)
+    }
+    if len(origins^) == before { append(origins, Borrow_Origin{-1, false, indirect}) }
+}
+
+ownership_ir_append_origin :: proc(
+    lowering: ^Ownership_IR_Lowering, name: string, origins: ^[dynamic]Borrow_Origin, indirect: bool,
+) {
+    borrower, tracked := ownership_ir_lookup_borrow_name(lowering, name)
+    if fields, record := lowering.borrow_fields[borrower]; record && indirect {
+        // A copied record still carries the borrowed descriptors. A
+        // wrapper may select any of them, so keep the candidate fields.
+        for field in fields { append(origins, Borrow_Origin{field.place, false, indirect}) }
+    } else if tracked && lowering.result.places[borrower].local_array_storage {
+        append(origins, Borrow_Origin{borrower, true, indirect})
+    } else if storage, found := ownership_ir_lookup_name(lowering, name); found {
+        append(origins, Borrow_Origin{storage, true, indirect})
+    } else {
+        append(origins, Borrow_Origin{borrower, false, indirect})
+    }
+}
+
+// Resolve every result against the original argument scope before publishing
+// any pattern name. A returned status cannot inherit a sibling slice's owner.
+ownership_ir_bind_borrowed_results :: proc(lowering: ^Ownership_IR_Lowering, binding: Binding, entry: int) -> int {
+    call := binding.value
+    if call.items[0].local_call { return entry }
+    decl, borrowed := proc_decl_borrowed_view_decl(lowering.emitter, call.items[0].text)
+    if !borrowed || decl.returns.kind != .Named || len(decl.returns.named) != len(binding.pattern) { return entry }
+    block := entry
+    pending: [dynamic]Ownership_IR_Name_Binding
+    defer delete(pending)
+    for name, index in binding.pattern {
+        if is_discard_binding_name(name) { continue }
+        origins: [dynamic]Borrow_Origin
+        defer delete(origins)
+        for owner in borrowed_call_arguments(lowering.emitter, decl, call.items[1:], index) {
+            ownership_ir_argument_sources(lowering, owner, &origins, true)
+        }
+        if len(origins) == 0 { continue }
+        target := ownership_ir_add_borrow_place(lowering, name, binding.target_span)
+        block = ownership_ir_assign_origins(lowering, target, call, block, origins[:])
+        append(&pending, Ownership_IR_Name_Binding{name = name, place = target})
+    }
+    for item in pending { ownership_ir_bind_borrow_name(lowering, item.name, item.place) }
+    return block
+}
+
+// Branch only in the analysis graph. A result may alias either argument,
+// and a second sequential assignment would erase the first origin.
+ownership_ir_assign_origins :: proc(
+    lowering: ^Ownership_IR_Lowering, target: int, value: CST_Form, block: int, origins: []Borrow_Origin,
+) -> int {
+    graph := &lowering.result.graph
+    join := block
+    if len(origins) > 1 { join = ownership_ir_add_block(graph) }
+    for origin in origins {
+        branch := block
+        if len(origins) > 1 {
+            branch = ownership_ir_add_block(graph)
+            _ = ownership_ir_add_successor(graph, block, branch)
+            _ = ownership_ir_add_successor(graph, branch, join)
+        }
+        // An external borrow uses its own row as an unknown owner.
+        _ = ownership_ir_add_event(graph, branch, {
+            kind = .Borrow_Assign if origin.direct || origin.place < 0 else .Borrow_Copy,
+            place = target, target = origin.place if origin.place >= 0 else target,
+            inferred_owner = origin.inferred, span = value.span,
+        })
+    }
+    return join
 }
 
 ownership_ir_lower_borrow_assignment :: proc(
@@ -701,9 +785,9 @@ ownership_ir_lower_borrow_assignment :: proc(
     value: CST_Form,
     block: int,
     typed_slice := false,
-) {
+) -> int {
     if target < 0 {
-        return
+        return block
     }
     if lowering.current_scope_places != nil && ownership_ir_nonempty_slice_literal(value, typed_slice) {
         // A slice descriptor can be reassigned. Its previous aliases keep
@@ -717,7 +801,7 @@ ownership_ir_lower_borrow_assignment :: proc(
             &lowering.result.graph, block,
             {kind = .Borrow_Assign, place = target, target = storage, span = value.span},
         )
-        return
+        return block
     }
     if value.kind == .Symbol {
         if source, found := ownership_ir_lookup_borrow_name(
@@ -734,22 +818,14 @@ ownership_ir_lower_borrow_assignment :: proc(
                     span = value.span,
                 },
             )
-            return
+            return block
         }
     }
-    if source, direct, inferred := ownership_ir_view_source(lowering, value); source >= 0 {
-        _ = ownership_ir_add_event(
-            &lowering.result.graph,
-            block,
-            {
-                kind = .Borrow_Assign if direct else .Borrow_Copy,
-                place = target,
-                target = source,
-                inferred_owner = inferred,
-                span = value.span,
-            },
-        )
-        return
+    origins: [dynamic]Borrow_Origin
+    defer delete(origins)
+    ownership_ir_view_sources(lowering, value, &origins)
+    if len(origins) > 0 {
+        return ownership_ir_assign_origins(lowering, target, value, block, origins[:])
     }
     if form_is_borrowed_view_result(value, lowering.emitter) {
         // A borrowed result can depend on an untracked owner such as a
@@ -765,7 +841,7 @@ ownership_ir_lower_borrow_assignment :: proc(
                 span = value.span,
             },
         )
-        return
+        return block
     }
     _ = ownership_ir_add_event(
         &lowering.result.graph,
@@ -776,6 +852,7 @@ ownership_ir_lower_borrow_assignment :: proc(
             span = value.span,
         },
     )
+    return block
 }
 
 // Mirror conditional binding paths for set! and individual constructor
@@ -791,8 +868,7 @@ ownership_ir_lower_borrow_value :: proc(
         if fields, ok := lowering.borrow_fields[target]; ok {
             return ownership_ir_assign_borrow_fields(lowering, target, fields[:], value, block)
         }
-        ownership_ir_lower_borrow_assignment(lowering, target, value, block, typed_slice)
-        return block
+        return ownership_ir_lower_borrow_assignment(lowering, target, value, block, typed_slice)
     }
     join := ownership_ir_add_block(&lowering.result.graph)
     for arm in value.items[2:] {
@@ -819,12 +895,18 @@ ownership_ir_lower_borrow_delete :: proc(
             value.span,
             transient = true,
         )
-        ownership_ir_lower_borrow_assignment(
-            lowering,
-            place,
-            value,
-            block,
-        )
+        // A direct delete only needs the fact that this is a borrow.
+        // Do not fork the caller's control flow for a transient diagnostic.
+        origins: [dynamic]Borrow_Origin
+        defer delete(origins)
+        ownership_ir_view_sources(lowering, value, &origins)
+        if len(origins) == 1 {
+            _ = ownership_ir_assign_origins(lowering, place, value, block, origins[:])
+        } else {
+            _ = ownership_ir_add_event(&lowering.result.graph, block, {
+                kind = .Borrow_Assign, place = place, target = place, span = value.span,
+            })
+        }
         _ = ownership_ir_add_event(
             &lowering.result.graph,
             block,
@@ -1015,6 +1097,7 @@ ownership_ir_lower_binding :: proc(
         )
         direct_imported_contract = direct_imported_contract && direct_count == result_count
         if known_count && result_count == len(binding.pattern) {
+            current_block = ownership_ir_bind_borrowed_results(lowering, binding, current_block)
             acquired_place := false
             for name, result_index in binding.pattern {
                 if name == "" {
@@ -3669,20 +3752,19 @@ ownership_ir_lower_borrow_escapes :: proc(
         }
         return
     }
-    if source, direct, inferred := ownership_ir_view_source(lowering, form); source >= 0 {
-        _ = ownership_ir_add_event(
-            &lowering.result.graph,
-            block,
-            {
-                kind = .Borrow_Escape,
-                place = -1 if direct else source,
-                target = source if direct else -1,
-                inferred_owner = inferred,
-                span = form.span,
-            },
-        )
-        return
+    origins: [dynamic]Borrow_Origin
+    defer delete(origins)
+    ownership_ir_view_sources(lowering, form, &origins)
+    for origin in origins {
+        if origin.place < 0 { continue }
+        _ = ownership_ir_add_event(&lowering.result.graph, block, {
+            kind = .Borrow_Escape,
+            place = -1 if origin.direct else origin.place,
+            target = origin.place if origin.direct else -1,
+            inferred_owner = origin.inferred, span = form.span,
+        })
     }
+    if len(origins) > 0 { return }
     if form.kind == .Vector || form.kind == .Set {
         for item in form.items {
             ownership_ir_lower_borrow_escapes(lowering, item, block, false)
@@ -4838,6 +4920,11 @@ ownership_ir_append_borrow_diagnostics :: proc(
                         result, owners[:], facts[event.place], event.place,
                     )
                     definite = definite && !event.inferred_owner
+                }
+                if event.record_transfer && event.place >= 0 && facts[event.place].transferable_field {
+                    // Invalid uses were diagnosed above. A live, complete
+                    // buffer travels with the returned record.
+                    owner = -1
                 }
                 if owner >= 0 && !invalid_escape {
                     ownership_ir_append_borrowed_escape_diagnostic(

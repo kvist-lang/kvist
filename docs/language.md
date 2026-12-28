@@ -2294,7 +2294,13 @@ exactly one literal `.Variant` arm. This works in standard builds.
 Adding a variant makes the compiler list the missing arms at each
 incomplete `case`. Unknown and repeated variants point to the offending
 label. The [coverage rules](../experiments/exhaustive-case/README.md#coverage-boundary)
-include imported Kvist enums and type aliases. Explicit numeric values
+include imported Kvist enums and type aliases. A qualified variant such
+as `Task-State.Done` can supply the result type of a branch. For a public
+enum in a package imported as `c`, use `c.Error.None`. The package must
+export the enum and the named variant must exist. A local value named
+`c` still takes precedence in a field access.
+
+Explicit numeric values
 must be distinct integer literals. Keep a default for foreign and
 function-local enums, unions and other subjects whose complete set of
 values Kvist cannot prove. If a cast or native call can supply an invalid

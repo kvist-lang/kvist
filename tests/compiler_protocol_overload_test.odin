@@ -127,3 +127,34 @@ protocol_overload_does_not_count_exact_arguments_to_break_ties :: proc(t: ^testi
         }
     }
 }
+
+@(test)
+protocol_callback_accepts_generic_slice_elements_only_inside_slices :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for example in ([]struct {callback: string, accepted: bool}{
+        {"values", true}, {"choose", true}, {".items", true},
+        {"count-row", false}, {"wrong", false}, {".size", false}, {"fixed", false},
+    }) {
+        source := fmt.tprintf(`(package main)
+(import c "kvist:coll")
+(defstruct Row [items: []int size: int])
+(defn values [x: Row] -> []int x.items)
+(defn other [x: int] -> []int nil)
+(defn count-row [x: Row] -> int x.size)
+(defn fixed [x: Row] -> [2]int (zero [2]int))
+(def choose (overload values other))
+(def wrong (overload count-row other))
+(defn expand [$f: (fn [x: T] -> []$U) xs: (c.Reducible $C $T)] -> [dynamic]U
+  (into [dynamic]U (mapcat (fn [x: T] -> []U (f x))) xs))
+(defn result [rows: []Row] -> [dynamic]int (expand %s rows))`, example.callback)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        if !testing.expectf(t, ok == example.accepted, "%s: %s", example.callback, err.message) { continue }
+        if ok {
+            testing.expect(t, strings.contains(output, "-> []int") && !strings.contains(output, "[]$U"), example.callback)
+        } else {
+            testing.expect(t, strings.contains(err.message, "must return []$U"), err.message)
+        }
+    }
+}

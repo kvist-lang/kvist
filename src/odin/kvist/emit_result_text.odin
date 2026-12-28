@@ -24,6 +24,7 @@ Result_Path_Proof :: struct {
     buffer: ^Mapcat_Buffer_Paths,
     try_storage: ^Try_Storage_Paths,
     library_finish: ^Proc_Decl,
+    library_site: Span,
     nested_cleanup: ^Nested_Cleanup_Paths,
 }
 

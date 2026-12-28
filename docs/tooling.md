@@ -194,6 +194,54 @@ and the location of its definition. A named result such as `rows` gets its
 own line. The compiler follows forwarding functions across imports and
 reports conflicting cleanup paths when it cannot select one destructor.
 
+### Inspect individual calls
+
+To see which declaration Kvist chose at each use in a file, run
+
+```sh
+kvist lifetimes file.kvist --calls
+```
+
+For example, `(filter odd? xs)` on a native slice and `(filter keep? values)`
+on `Data` can appear on the same line. Both rows have `filter` in the `call`
+field. The `column` field distinguishes the two uses. The `declaration`
+field gives `native-filter` and `filter`, respectively.
+
+The command compiles through Odin source generation without running the
+program. It prints a tab-separated header and rows in source order. The
+first four fields (`file`, `line`, `column`, `call`) locate the original
+spelling. After `kind`, the fields `declaration`, `target_file`, `target_line`
+and `target_column` identify the Kvist definition, including across imports.
+Positions are one-based and columns count UTF-8 bytes. The last two fields
+give the generated `symbol` and any additional `detail`. The symbol
+matches flat compilation. Package builds may number specializations
+differently. Use the declaration and source location to compare builds.
+For a generated declaration, the target can point to the macro invocation
+that created it.
+For example, a generated fixture helper points to `t.use-fixtures`.
+
+| Kind | What the target identifies |
+| --- | --- |
+| `direct` | A procedure called directly, possibly through a generated specialization. |
+| `selected` | The overload member Kvist selected. |
+| `group` | An overload group whose final selection is left to Odin. |
+| `implementation` | The implementation supplied for an operation such as `Reducible`, or an iterator used by a consumer. |
+| `borrow` | A procedure or library step that can return a borrowed value. |
+| `cleanup` | The destructor responsible for a nested result, including one forwarded by a wrapper. |
+
+One use can have several rows. For example, a `direct` row can have a
+`borrow` row at the same position with detail such as
+`result may borrow argument 2 (y)`. For a library step, the detail can say
+`[]byte from s.buffer until next feed, finish or close`. If a named transform
+includes this step, each use gets its own row. Library steps and nested
+result cleanup require `KVIST_EXPERIMENTAL_EXTENSIONS`.
+
+Only calls with a known Kvist target are reported. Local function parameters
+and raw Odin calls have no such declaration. Use [references](#symbols) to
+find source uses without compiling.
+
+### Ownership warnings
+
 Add `--ownership-audit` to compilation commands to include conservative
 ownership warnings that are hidden by default:
 

@@ -144,7 +144,7 @@ emit_prepared_reduction :: proc(
     defer delete(stages)
     for &step, i in steps {
         if step.kind == .Library {
-            stage, err := library_stage_decl(e, step, steps[i+1:], transform.span)
+            stage, err := library_stage_decl(e, step, steps[i+1:], sink, transform.span)
             if err.message != "" { return "", err, false }
             stage.position = i
             stage.next = transform_temp_name(e)

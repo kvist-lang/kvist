@@ -59,7 +59,7 @@ callback_origins :: proc(e: ^Emitter, decl: Proc_Decl, forwarded: []int) -> []Ca
 }
 
 static_callback_forward :: proc(
-    e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, emitted: []string,
+    e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, emitted: []string, emitted_name: ^string,
 ) -> (string, bool) {
     if len(e.callback_origins) == 0 || e.captured_proc_specializations == nil { return "", false }
     tags := make([dynamic]string, context.temp_allocator)
@@ -93,5 +93,6 @@ static_callback_forward :: proc(
     }
     if !found { append(e.captured_proc_specializations, spec) }
     append(&tags, ..emitted)
+    if emitted_name != nil { emitted_name^ = name }
     return emit_call_text(name, tags[:]), true
 }

@@ -1243,7 +1243,7 @@ form_contains_reduced :: proc(form: CST_Form) -> bool {
 
 emit_reduced_branch_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, acc_ty: string, stop := "") -> (string, Compile_Error, bool) {
     if form.kind == .List && len(form.items) > 0 && is_symbol(form.items[0], "reduced") {
-        if len(form.items) != 2 {
+        if len(form.items) != 2 || form_contains_reduced(form.items[1]) {
             return "", Compile_Error{message = "reduced expects one value", span = form.span}, false
         }
         value_text, err_value, ok_value := emit_expr_for_expected_type(e, form.items[1], acc_ty)
@@ -1265,7 +1265,41 @@ emit_reduced_branch_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, a
     return fmt.tprintf("%s = %s", acc_text, value_text), {}, true
 }
 
+// A reduced branch can first record an effect and then stop. Give
+// ordinary do lowering the value and preserve the surrounding stop path.
+reduced_do_tail :: proc(form: CST_Form) -> (CST_Form, bool) {
+    if decl_head_name(form) != "do" || len(form.items) < 2 { return {}, false }
+    last := len(form.items)-1
+    tail := form.items[last]
+    if decl_head_name(tail) != "reduced" || len(tail.items) != 2 { return {}, false }
+    for stmt in form.items[1:last] { if form_contains_reduced(stmt) { return {}, false } }
+    block := make_list_form(form.items[:], form.span)
+    block.items[last] = tail.items[1]
+    return make_list_form({tail.items[0], block}, form.span), true
+}
+
+// Multi-return bindings in the inline update have no cleanup frame.
+// Require a concrete signature and independently copyable slots, including
+// any discarded slots. Normal let lowering remains available in a helper.
+reduced_plain_results :: proc(e: ^Emitter, binding: Binding) -> bool {
+    call := binding.value
+    head := decl_head_name(call)
+    if head == "" || call.items[0].local_call || binding.is_data_destructure { return false }
+    name := map_name(head)
+    defer delete(name)
+    if _, local := lookup_local_type(e, name); local { return false }
+    _, decl, found := resolve_call_with_args(e, head, call.items[1:])
+    if !found || decl.returns.kind != .Named || len(decl.returns.named) != len(binding.pattern) { return false }
+    for result in decl.returns.named {
+        if !type_text_is_plain_value(e, result.ty) && !imported_odin_enum_type_exists(e, result.ty) { return false }
+    }
+    return true
+}
+
 emit_reduced_body_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, acc_ty: string, stop := "") -> (string, Compile_Error, bool) {
+    if branch, ok := reduced_do_tail(form); ok {
+        return emit_reduced_branch_update_text(e, branch, acc_text, acc_ty, stop)
+    }
     if form.kind == .List && len(form.items) > 0 && is_symbol(form.items[0], "if") {
         if len(form.items) != 4 {
             return "", Compile_Error{message = "reduced transduce fn reducer if expects test, then, and else", span = form.span}, false
@@ -1292,19 +1326,29 @@ emit_reduced_body_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, acc
         if !ok_bind {
             return "", err_bind, false
         }
+        defer delete(bindings)
         builder := strings.builder_make()
         defer strings.builder_destroy(&builder)
         push_local_type_scope(e)
         defer pop_local_type_scope(e)
         for binding in bindings {
-            if binding.is_destructure || binding.is_result_binding || binding.deferred_delete || binding.err_deferred_delete || binding.defer_with_cleanup {
-                return "", Compile_Error{message = "reduced transduce fn reducer let supports only simple local bindings", span = binding.target_span}, false
+            if binding.is_result_binding || binding.deferred_delete || binding.err_deferred_delete || binding.defer_with_cleanup {
+                return "", Compile_Error{message = "reduced transduce fn reducer let does not support cleanup or or-* modifiers", span = binding.target_span}, false
+            }
+            if binding.is_destructure && !reduced_plain_results(e, binding) {
+                return "", Compile_Error{message = "reduced reducer destructuring requires a known call with matching plain results. Handle ownership in a helper", span = binding.target_span}, false
             }
             value_text, err_value, ok_value := emit_expr_for_expected_type(e, binding.value, binding.ty)
             if !ok_value {
                 return "", err_value, false
             }
-            if is_discard_binding_name(binding.name) {
+            if binding.is_destructure {
+                for name, i in binding.pattern {
+                    if i > 0 { strings.write_string(&builder, ", ") }
+                    strings.write_string(&builder, binding_output_name(name))
+                }
+                fmt.sbprintf(&builder, " := %s\n", value_text)
+            } else if is_discard_binding_name(binding.name) {
                 fmt.sbprintf(&builder, "_ = %s\n", value_text)
             } else {
                 fmt.sbprintf(&builder, "%s := %s\n", binding.name, value_text)
@@ -1464,6 +1508,7 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
         source_elem_ty, ok_source_elem_ty = transform_source_value_type(source_ty)
         if !ok_source_elem_ty {
             if member := transform_reduction_member(e, source_ty); member != nil {
+                if e.call_inspection != nil { inspect_call_use(e, form.span, "implementation", member.name, "Reducible") }
                 return emit_reduction_transform(e, member, source_form, transform_form, {kind = .Collect, output = output_spec})
             }
             return "", Compile_Error{message = fmt.tprintf("into transform expects slice, array, or map source, got %s", source_ty), span = source_form.span}, false
@@ -1579,6 +1624,7 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         source_elem_ty, ok_source_elem_ty = transform_source_value_type(source_ty)
         if !ok_source_elem_ty {
             if member := transform_reduction_member(e, source_ty); member != nil {
+                if e.call_inspection != nil { inspect_call_use(e, form.span, "implementation", member.name, "Reducible") }
                 return emit_reduction_transform(e, member, source_form, transform_form, {kind = .Append, target = target_text, result_ty = target_ty})
             }
             return "", Compile_Error{message = fmt.tprintf("into! transform expects slice, array, or map source, got %s", source_ty), span = source_form.span}, false
@@ -1685,6 +1731,7 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         source_elem_ty, ok_source_elem_ty = transform_source_value_type(source_ty)
         if !ok_source_elem_ty {
             if member := transform_reduction_member(e, source_ty); member != nil {
+                if e.call_inspection != nil { inspect_call_use(e, form.span, "implementation", member.name, "Reducible") }
                 return emit_reduction_transform(e, member, form.items[4], form.items[1], sink)
             }
             return "", Compile_Error{message = fmt.tprintf("transduce expects slice, array, or map source, got %s", source_ty), span = form.items[4].span}, false

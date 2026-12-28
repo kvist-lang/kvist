@@ -1,0 +1,180 @@
+(package tests)
+(import t "kvist:test")
+(import frames "../frames")
+(import mem "core:mem")
+(import cursor "../../static-extensions/access/stream")
+(import interval "../../static-extensions/reduction-only/interval")
+
+(defstruct- Record [size: int total: int])
+(defstruct- Result [records: int size: int total: int err: frames.Error])
+
+(defn- summarize [payload: []byte] -> Record
+  (let [out (zero Record)]
+    (for [x payload]
+      (inc! out.size)
+      (mut! out.total += (* out.size (int x))))
+    out))
+(defn- add [r: Result x: Record] -> Result
+  (Result (+ 1 r.records) (+ r.size x.size) (+ r.total x.total) .None))
+(defn- fail [r: Result err: frames.Error] -> Result
+  (Result r.records r.size r.total err))
+
+(def summaries (comp (frames.decode 8) (map summarize)))
+
+(defmacro- collect [rule xs]
+  `(transduce ~rule (experimental-checked-reducer add fail) (zero Result) ~xs))
+
+(t.deftest variable-width-and-empty-records
+  (let [xs ([]int [0 2 65 66 0 1 255 0])
+        result (collect summaries xs)]
+    (t.is (= result (Result 5 3 452 .None)))))
+
+(t.deftest status-belongs-to-the-current-run
+  (let [truncated (collect summaries ([]int [1 100 3 1 2]))
+        malformed (collect summaries ([]int [1 100 2 -1 3]))
+        bad-header (collect summaries ([]int [1 100 256]))
+        too-long (collect summaries ([]int [1 100 9]))
+        ok (collect summaries ([]int [1 100 1 200]))]
+    (t.is (= truncated (Result 1 1 100 .Truncated)))
+    (t.is (= malformed (Result 1 1 100 .InvalidByte)))
+    (t.is (= bad-header (Result 1 1 100 .InvalidByte)))
+    (t.is (= too-long (Result 1 1 100 .TooLong)))
+    (t.is (= ok (Result 2 2 300 .None)))))
+
+(t.deftest empty-payload-is-a-record
+  (let [only-empty (comp (frames.decode 0) (map summarize))
+        none (collect only-empty ([]int []))
+        pair (collect only-empty ([]int [0 0]))
+        failed (collect only-empty ([]int [0 0 1 42]))]
+    (t.is (= none (zero Result)))
+    (t.is (= pair (Result 2 0 0 .None)))
+    (t.is (= failed (Result 2 0 0 .TooLong)))))
+
+(t.deftest invalid-limit-on-demand
+  (for [limit ([]int [-1 256])]
+    (let [rule (comp (frames.decode limit) (map summarize))
+          early (comp rule (take 0))
+          stats (zero cursor.Stats)
+          xs (cursor.Stream 3 (addr stats))
+          zero-demand (collect early xs)
+          from-empty (collect rule ([]int []))
+          from-cursor (collect rule xs)]
+      (t.is (= zero-demand (zero Result)))
+      (t.is (= from-empty.err .InvalidLimit))
+      (t.is (= from-cursor.err .InvalidLimit))
+      (t.is (= stats (cursor.Stats 2 1 2))))))
+
+(t.deftest maximum-record-uses-the-whole-buffer
+  (let [xs (zero [259]int)
+        limit (comp (frames.decode 255) (map summarize))
+        smaller (comp (frames.decode 254) (map summarize))
+        expected 0]
+    (set! xs[0] 255)
+    (dotimes [i 255]
+      (let [v (- 255 i)]
+        (set! xs[(+ i 1)] v)
+        (mut! expected += (* (+ 1 i) v))))
+    ;; An empty frame followed by a one-byte frame must not reuse old data.
+    (set! xs[257] 1)
+    (set! xs[258] 42)
+    (let [full (collect limit xs)
+          partial (collect limit xs[:255])
+          too-long (collect smaller xs)]
+      (t.is (= full (Result 3 256 (+ expected 42) .None)))
+      (t.is (= partial (Result 0 0 0 .Truncated)))
+      (t.is (= too-long (Result 0 0 0 .TooLong))))))
+
+;; Read a record at a time to compute a reference independent of the
+;; step's feed/finish state. Count an EOF probe only on a natural end.
+(defstruct- Trace [result: Result consumed: int eof?: bool])
+
+(defn- scan [xs: []int limit: int quota: int] -> Trace
+  (let [out (zero Result)
+        pos 0]
+    (while (< out.records quota)
+      (when (= pos (len xs)) (return (Trace out pos true)))
+      (let [n xs[pos]]
+        (inc! pos)
+        (when (or (< n 0) (> n 255))
+          (return (Trace (fail out .InvalidByte) pos false)))
+        (when (> n limit)
+          (return (Trace (fail out .TooLong) pos false)))
+        (let [total 0]
+          (dotimes [i n]
+            (when (= pos (len xs))
+              (return (Trace (fail out .Truncated) pos true)))
+            (let [x xs[pos]]
+              (inc! pos)
+              (when (or (< x 0) (> x 255))
+                (return (Trace (fail out .InvalidByte) pos false)))
+              (mut! total += (* (+ 1 i) x))))
+          (set! out (add out (Record n total))))))
+    (Trace out pos false)))
+
+(defn- agrees? [xs: []int limit: int quota: int] -> bool
+  (let [expected (scan xs limit quota)
+        rule (comp (frames.decode limit) (map summarize) (take quota))
+        indexed (comp (map (fn [i: int] -> int xs[(- i 1)])) rule)
+        stats (zero cursor.Stats)
+        pulls 0
+        stream (cursor.Stream (len xs) (addr stats))
+        input (interval.Interval 1 (+ (len xs) 1) (addr pulls))
+        native (collect rule xs)
+        pushed (collect indexed input)
+        iterated (collect indexed stream)]
+    (and (= native expected.result)
+         (= pushed expected.result)
+         (= iterated expected.result)
+         (= pulls expected.consumed)
+         (= stats (cursor.Stats 1 (+ expected.consumed (if expected.eof? 1 0)) 1)))))
+
+(t.deftest compare-prefixes-invalid-bytes-and-quotas
+  (let [wire ([]int [0 1 255 3 0 255 2 2 8 1 0 4 1 2 3 4])]
+    (dotimes [n (+ 1 (len wire))]
+      (dotimes [bad (+ 1 n)]
+        (let [saved (if (< bad n) wire[bad] 0)]
+          (when (< bad n) (set! wire[bad] (if (= (% bad 2) 0) -1 256)))
+          (dotimes [limit 6]
+            (dotimes [quota 8]
+              (t.is (agrees? wire[:n] limit quota))))
+          (when (< bad n) (set! wire[bad] saved)))))))
+
+(t.deftest no-heap-storage-for-the-decoder
+  (let [xs ([]int [2 12 14 0 1 13 3 18 20])
+        original context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) original original)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [early (collect (comp summaries (take 1)) xs)
+          failed (collect summaries xs)
+          ok (collect summaries xs[:6])
+          allocations track.total-allocation-count
+          live track.current-memory-allocated]
+      (set! context.allocator original)
+      (t.is (= early (Result 1 2 40 .None)))
+      (t.is (= failed (Result 3 3 53 .Truncated)))
+      (t.is (= ok (Result 3 3 53 .None)))
+      (t.is (= allocations 0))
+      (t.is (= live 0)))))
+
+(t.deftest upstream-quota-ends-the-byte-stream
+  ;; The first record is [2]. The next length 3 has only one byte.
+  (let [stats (zero cursor.Stats)
+        src (cursor.Stream 8 (addr stats))
+        partial (collect (comp (take 4) summaries) src)]
+    (t.is (= partial (Result 1 1 2 .Truncated)))
+    (t.is (= stats (cursor.Stats 1 4 1)))))
+
+(t.deftest downstream-reduced-stops-at-a-frame-boundary
+  ;; Stopping after the first complete frame leaves the next header unread.
+  (let [stats (zero cursor.Stats)
+        src (cursor.Stream 3 (addr stats))
+        accepted (transduce summaries
+                   (experimental-checked-reducer
+                     (fn [r: Result x: Record] -> Result
+                       (reduced (add r x)))
+                     fail)
+                   (zero Result) src)]
+    (t.is (= accepted (Result 1 1 2 .None)))
+    (t.is (= stats (cursor.Stats 1 2 1)))))

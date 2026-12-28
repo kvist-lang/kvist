@@ -60,6 +60,26 @@ some paths destroyed the owner, the finding is conservative. Reassigning the
 borrower clears the stale relation, and a stale value that is never used does
 not produce a use-after-destroy warning.
 
+### Which input backs a view?
+
+```clojure
+(defn prefix [limit: []int values: []int] -> []int
+  values[:(min (len limit) (len values))])
+```
+
+In `(prefix x[:] y[:])` the length of `x` affects the result, but its
+storage can be released after the call. Keep `y` alive through the last
+use of the returned slice. [`lifetimes --calls`](tooling.md#inspect-individual-calls)
+points to argument 2. Named calls number the values in source order.
+
+When either of two arguments can supply the returned storage, keep both
+alive. The audit follows the possible origins through known wrappers and
+tracks separate slice results in a destructuring binding. A record may
+carry more than one borrowed field. In uncertain cases the audit can
+retain several candidates. Use `--ownership-audit` to include conservative
+diagnostics. The analysis does not prove the lifetime of arbitrary native
+pointers or foreign callbacks.
+
 ### Views into local arrays
 
 A local fixed array owns its storage until the end of its scope. No

@@ -40,6 +40,7 @@ ownership_ir_add_borrow_boundary_event :: proc(
     for field in fields {
         projected := event
         projected.place = field.place
+        projected.record_transfer = event.kind == .Borrow_Escape
         _ = ownership_ir_add_event(&lowering.result.graph, block, projected)
     }
 }
@@ -54,7 +55,7 @@ ownership_ir_assign_borrow_fields :: proc(
             from, found := ownership_ir_borrow_field(lowering, source, field.name)
             _ = ownership_ir_add_event(&lowering.result.graph, block, {
                 kind = .Borrow_Copy if found else .Borrow_Clear,
-                place = field.place, target = from, span = value.span,
+                place = field.place, target = from, record_transfer = true, span = value.span,
             })
         }
         return block
@@ -64,15 +65,19 @@ ownership_ir_assign_borrow_fields :: proc(
     // every old descriptor, including those absent from a named constructor.
     values := make([]CST_Form, len(fields))
     defer delete(values)
+    transferable := make([]bool, len(fields), context.temp_allocator)
     if value.kind == .List && len(value.items) > 1 {
         for i in 1..<len(value.items) {
             decl, found := ownership_ir_struct_field_for_call_arg(lowering.emitter, value, i)
             if !found || !type_text_is_slice(decl.ty) { continue }
-            // A complete native buffer transferred into the field has no
-            // outstanding borrow from the former owner.
-            if ownership_ir_returned_native_slice(lowering, value, i) { continue }
+            // Constructing a local record copies a descriptor. A direct
+            // return can transfer its backing, but local uses still alias
+            // the array and must observe an intervening delete.
             for field, j in fields {
-                if field.name == decl.name { values[j] = value.items[i] }
+                if field.name == decl.name {
+                    values[j] = value.items[i]
+                    transferable[j] = ownership_ir_returned_native_slice(lowering, value, i)
+                }
             }
         }
     }
@@ -94,13 +99,23 @@ ownership_ir_assign_borrow_fields :: proc(
     last := block
     for field, i in fields {
         place := field.place if len(targets) == 0 else targets[i]
+        if transferable[i] {
+            // The transfer check already resolved a complete slice of a
+            // local native owner. Preserve that relationship until return.
+            owner, _ := ownership_ir_lookup_name(lowering, values[i].items[1].text)
+            _ = ownership_ir_add_event(&lowering.result.graph, last, {
+                kind = .Borrow_Assign, place = place, target = owner,
+                record_transfer = true, span = values[i].span,
+            })
+            continue
+        }
         last = ownership_ir_lower_borrow_value(
             lowering, place, values[i], last, typed_slice = true,
         )
     }
     for temp, i in targets {
         _ = ownership_ir_add_event(&lowering.result.graph, last, {
-            kind = .Borrow_Copy, place = fields[i].place, target = temp, span = value.span,
+            kind = .Borrow_Copy, place = fields[i].place, target = temp, record_transfer = true, span = value.span,
         })
     }
     return last

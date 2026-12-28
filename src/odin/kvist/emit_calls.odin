@@ -974,7 +974,7 @@ default_is_odin_caller_intrinsic :: proc(form: CST_Form) -> bool {
            is_symbol(form.items[0], "#caller_expression")
 }
 
-resolved_zero_type_text :: proc(e: ^Emitter, ty: string, depth := 0) -> string {
+resolved_zero_type_text :: proc(e: ^Emitter, ty: string, depth := 0, preserve_distinct := false) -> string {
     trimmed := strings.trim_space(ty)
     if e == nil || depth > 16 || trimmed == "" {
         return trimmed
@@ -990,10 +990,12 @@ resolved_zero_type_text :: proc(e: ^Emitter, ty: string, depth := 0) -> string {
     if idx, found := e.const_indices[trimmed]; found {
         decl := &e.decls[idx]
         if decl.const_decl.is_type_alias {
+            if preserve_distinct && strings.has_prefix(decl.const_decl.type_alias, "distinct ") { return trimmed }
             return resolved_zero_type_text(
                 e,
                 decl.const_decl.type_alias,
                 depth+1,
+                preserve_distinct,
             )
         }
     }

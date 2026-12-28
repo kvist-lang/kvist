@@ -1,0 +1,89 @@
+(package tests)
+(import io "core:io")
+(import strings "core:strings")
+(import t "kvist:test")
+(import sink "../sink")
+
+(t.deftest stream-ownership-and-empty-payload
+  (let [storage (zero [4]byte)
+        output (strings.builder-from-bytes storage[:])
+        dst (strings.to-writer (addr output))
+        data ([4]byte [65 66 67 68])
+        [zero-bytes no-error] (sink.write! (zero io.Writer) data[:0] 2)
+        [first ok] (sink.write! dst data[:2] 0)
+        [second err] (sink.write! dst data[2:] 0)]
+    (t.is (= zero-bytes 0))
+    (t.is (= no-error .None))
+    (t.is (= first 2))
+    (t.is (= ok .None))
+    (t.is (= second 2))
+    (t.is (= err .None))
+    (t.is (= (strings.to-string output) "ABCD"))))
+
+;; A scripted writer checks the complete offered suffix on every call,
+;; including retries that accept no bytes. Any extra call fails the test.
+(defstruct- Reply [n: int cause: io.Error])
+(defstruct- Script [replies: []Reply expected: []byte calls: int accepted: int])
+
+(defn- respond [state: rawptr mode: io.Stream-Mode buf: []byte offset: i64 whence: io.Seek-From] -> [n: i64 err: io.Error]
+  (let [s (transmute ^Script state)
+        i s.calls]
+    (inc! s.calls)
+    (when (or (!= mode .Write) (>= i (len s.replies))) (return 0 .Unsupported))
+    (when (!= (len buf) (- (len s.expected) s.accepted)) (return 0 .Unknown))
+    (dotimes [j (len buf)]
+      (when (!= buf[j] s.expected[(+ s.accepted j)]) (return 0 .Unknown)))
+    (let [reply s.replies[i]]
+      (when (and (>= reply.n 0) (<= reply.n (len buf)))
+        (mut! s.accepted += reply.n))
+      (return (i64 reply.n) reply.cause))))
+
+(defn- agrees? [payload: []byte replies: []Reply retries: int expected: int status: io.Error] -> bool
+  (let [script (Script :replies replies :expected payload)
+        dst (io.Writer :procedure respond :data (addr script))
+        [written err] (sink.write! dst payload retries)]
+    (and (= written expected) (= script.accepted expected)
+         (= err status) (= script.calls (len replies)))))
+
+(t.deftest retry-only-the-unwritten-suffix
+  (let [payload ([]byte [0 42 255 4 0])
+        replies ([]Reply [(Reply 0 .None) (Reply 0 .No-Progress)
+                          (Reply 1 .Short-Write) (Reply 0 .Short-Write)
+                          (Reply 0 .None) (Reply 3 .None) (Reply 1 .None)])]
+    (t.is (agrees? payload replies 2 5 .None))
+    (t.is (agrees? payload replies[:2] 1 0 .No-Progress))
+    (t.is (agrees? payload replies[:1] 0 0 .No-Progress))
+    (t.is (agrees? payload replies[:1] -1 0 .No-Progress))
+    (t.is (agrees? payload ([]Reply [(Reply 1 .None) (Reply 0 .No-Progress)])
+                   0 1 .No-Progress))))
+
+(t.deftest hard-errors-preserve-every-accepted-byte
+  (let [payload ([]byte [65 66 67 68])]
+    (t.is (agrees? payload ([]Reply [(Reply 1 .None) (Reply 2 .Closed)]) 3 3 .Closed))
+    (t.is (agrees? payload ([]Reply [(Reply 0 .Permission-Denied)]) 3 0 .Permission-Denied))
+    (t.is (agrees? payload ([]Reply [(Reply 4 .EOF)]) 3 4 .EOF))
+    (t.is (agrees? payload ([]Reply [(Reply 4 .Short-Write)]) 3 4 .Short-Write))
+    (t.is (agrees? payload ([]Reply [(Reply 1 .None) (Reply -1 .Closed)]) 3 1 .Invalid-Write))
+    (t.is (agrees? payload ([]Reply [(Reply 2 .None) (Reply 3 .None)]) 3 2 .Invalid-Write))))
+
+;; For each chunk, spend the entire stall budget before making progress.
+;; A zero budget must still allow arbitrarily many positive short writes.
+(defn- chunked? [payload: []byte width: int retries: int] -> bool
+  (let [replies (zero [765]Reply)
+        chunks (/ (+ (len payload) (- width 1)) width)
+        stride (+ retries 1)]
+    (dotimes [i chunks]
+      (let [at (* i stride)
+            n (min width (- (len payload) (* i width)))]
+        (dotimes [j retries]
+          (set! replies[(+ at j)] (Reply 0 (if (= j 0) .No-Progress .None))))
+        (set! replies[(+ at retries)] (Reply n (if (= (+ i 1) chunks) .None .Short-Write)))))
+    (agrees? payload replies[:(* chunks stride)] retries (len payload) .None)))
+
+(t.deftest every-frame-size-with-bounded-retries
+  (let [payload (zero [255]byte)]
+    (dotimes [i (len payload)] (set! payload[i] (byte i)))
+    (for [width ([5]int [1 2 7 64 255])]
+      (dotimes [retries 3]
+        (dotimes [size 256]
+          (t.is (chunked? payload[:size] width retries)))))))

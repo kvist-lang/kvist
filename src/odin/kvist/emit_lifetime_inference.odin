@@ -521,6 +521,7 @@ proc_decl_borrowed_view_decl_depth :: proc(e: ^Emitter, name: string, depth: int
         return nil, false
     }
     direct_name := map_name(name)
+    defer delete(direct_name)
     if proc_decl, ok_proc := find_proc_decl(e, direct_name); ok_proc {
         if proc_decl.borrows_result || proc_decl_infers_borrowed_tail_call(e, proc_decl, depth+1) {
             return proc_decl, true
