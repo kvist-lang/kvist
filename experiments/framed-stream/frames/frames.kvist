@@ -1,0 +1,36 @@
+(package frames)
+
+;; One length byte followed by that many payload bytes.
+(defenum Error [None InvalidLimit TooLong InvalidByte Truncated])
+
+;; A negative length means the next byte starts a record.
+(defstruct- Decoder [buffer: [255]byte limit: int length: int used: int])
+
+(defn- open [limit: int] -> Decoder
+  (Decoder :limit limit :length -1))
+
+(defn- feed [s: ^Decoder x: int] -> [payload: []byte ready?: bool err: Error]
+  (when (or (< s.limit 0) (> s.limit 255)) (return nil false .InvalidLimit))
+  (when (or (< x 0) (> x 255)) (return nil false .InvalidByte))
+  (if (< s.length 0)
+    (do
+      (when (> x s.limit) (return nil false .TooLong))
+      (set! s.length x)
+      (set! s.used 0))
+    (do
+      (set! s.buffer[s.used] (byte x))
+      (inc! s.used)))
+  (when (< s.used s.length) (return nil false nil))
+  ;; Keep the payload intact until the next call, including for length zero.
+  (set! s.length -1)
+  (return s.buffer[:s.used] true nil))
+
+(defn- finish [s: ^Decoder] -> [payload: []byte ready?: bool err: Error]
+  (when (or (< s.limit 0) (> s.limit 255)) (return nil false .InvalidLimit))
+  (when (>= s.length 0) (return nil false .Truncated))
+  (return nil false nil))
+
+(defn- close [s: ^Decoder] (discard s))
+
+(defmacro decode [limit]
+  `(experimental-step [open feed finish close ~limit]))

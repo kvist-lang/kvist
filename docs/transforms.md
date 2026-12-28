@@ -290,6 +290,11 @@ uses `reduced` on the first failed write. The application returns a
 receipt with the number of bytes accepted. A checked consumer can also take a rule composed
 entirely of built-in steps.
 
+The [binary decoder](../experiments/framed-stream/README.md) lends each
+complete record to a reducer. The reducer can write the bytes immediately
+and retain only a receipt. To keep a summary for later steps, use a
+[named projection](../experiments/open-transforms/views.md).
+
 ## Outputs
 
 `into` can create owned dynamic arrays, maps, sets, or vector `Data`.
@@ -332,6 +337,25 @@ inline reducer. Inline reducers can stop early with `reduced`:
   0
   orders)
 ```
+
+A branch can record a side effect and then stop. A `let` in this reducer
+can unpack the plain results of a known Kvist function. In the
+[executable example](../experiments/transform-bindings/reduced.kvist),
+`accept` returns an amount and a success flag, and `failed` points to the
+caller's error slot.
+
+```clojure
+(fn [total: int x: int] -> int
+  (let [[amount ok?] (accept x counter)]
+    (if ok?
+      (+ total amount)
+      (do (set! failed^ amount) (reduced total)))))
+```
+
+The call runs once per requested item. The first failure updates the
+error slot before returning the previous total. Each unpacked result,
+including a discarded slot, must be safe to copy without cleanup. Handle
+managed values, owned buffers and cleanup modifiers in a helper.
 
 ## Ownership
 

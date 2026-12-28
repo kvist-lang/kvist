@@ -27,9 +27,12 @@ and let the consumer choose the result of a named library rule. P32–P35
 cover [selection, group lifetimes, completion and failure](collection-architecture.md#groups-and-completion).
 P36–P40 exercise [a shared contract for consumers](collection-architecture.md#a-shared-contract-for-consumers).
 P41–P45 verify [ownership across library boundaries](collection-architecture.md#ownership-across-library-boundaries)
-with fallible writers and independent groups. Next, [review the library
-contract](collection-architecture.md#next-stage--review-the-library-contract)
-against another library and the standard compiler.
+with fallible writers and independent groups. P46–P50 [review the library
+contract](collection-architecture.md#review-the-library-contract) against
+a second binary stream, direct folds and call-site inspection. P51
+[compares eager operations with transforms](collection-architecture.md#grow-the-common-library).
+Next, address callback forwarding, name resolution and the lifetime of
+native keys before proposing automatic names.
 
 ## A Kvist library across builds, editors and the REPL
 
@@ -504,6 +507,12 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P43 | [Nested cleanup](ownership.md#nested-group-results-in-the-extension-trial) follows producer and wrapper returns, partial failure and discarded results. A change of destructor invalidates the cached caller. [Inspect the selected cleanup](../experiments/owned-groups/README.md#inspect-the-cleanup) with `kvist lifetimes`. |
 | P44 | [Temporary results](../experiments/owned-groups/temporaries.kvist) preserve evaluation order and survive until their last consumer. Test conditional acquisition, Data retention and escapes. |
 | P45 | [Streaming telemetry](../experiments/open-transforms/telemetry.md) uses one rule for native input and a buffered reader, with a byte writer, separate error domains and a committed byte count. |
+| P46 | [Variable-length records](../experiments/framed-stream/decoder.md) use a fixed buffer. Check the same decoder on a slice, a reduction-only interval and a cursor. |
+| P47 | [Synchronous delivery](../experiments/framed-stream/command.md) retries partial writes and records the accepted prefix before early termination. Verify separate decoder, reader and writer failures. |
+| P48 | [Inspect calls](tooling.md#inspect-individual-calls) at their source positions. Attribute specializations, overload selection, state-backed views and cleanup to declarations. |
+| P49 | [Follow borrowed storage](ownership.md#which-input-backs-a-view) through helper calls, named arguments and separate results. Recheck imported implementations when the signature stays the same. |
+| P50 | [Compare eager rows and temporary windows](../experiments/owned-groups/README.md#when-can-one-buffer-replace-all-the-rows). Keep grouping qualified and the experimental machinery private. |
+| P51 | [Expansion and distinct keys](../experiments/core-expansion/README.md) compare native and Data operations with transforms. Test generic slice results, a reduction-only input and warm edits to both callbacks. |
 
 **Decision, 26 December 2026.** Make the general collection operations part
 of the automatically available `kvist:core` API before enabling protocols

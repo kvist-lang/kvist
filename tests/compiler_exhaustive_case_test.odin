@@ -228,3 +228,59 @@ exhaustive_case_never_proves_a_local_type_from_the_package :: proc(t: ^testing.T
     defer kvist.compile_error_delete(&failure)
     testing.expect(t, valid, failure.message)
 }
+
+@(test)
+exhaustive_case_infers_qualified_enum_results_in_bindings :: proc(t: ^testing.T) {
+    when !kvist.EXHAUSTIVE_CASE { return }
+    source := `(package main)
+(defenum Source [None Lost])
+(defenum Delivery-Error [None Short-Write])
+(def Alias Delivery-Error)
+(def Mode (distinct Alias))
+(defstruct Result [None: int Short-Write: int])
+(defn translate [err: Source] -> Delivery-Error
+  (let [status (case err .None Delivery-Error.None .Lost Delivery-Error.Short-Write)]
+    status))
+(defn classify [err: Source] -> int
+  (let [status (case err .None Mode.None .Lost Mode.Short-Write)]
+    (case status .None 0 .Short-Write 10)))
+(defn alias [err: Source] -> Delivery-Error
+  (let [status (case err .None Alias.None .Lost Delivery-Error.Short-Write)]
+    status))
+(defn shadow [Delivery-Error: Result err: Source] -> int
+  (let [n (case err .None Delivery-Error.None .Lost Delivery-Error.Short-Write)]
+    n))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect(t, strings.contains(output, "status := (Delivery_Error.None if"))
+    testing.expect(t, strings.contains(output, "return Mode.Short_Write"))
+    testing.expect(t, strings.contains(output, "Delivery_Error: Result) -> int"))
+    testing.expect_value(t, strings.count(output, "invalid enum value in exhaustive case"), 5)
+}
+
+@(test)
+qualified_enum_values_preserve_case_diagnostics_and_distinct_types :: proc(t: ^testing.T) {
+    when !kvist.EXHAUSTIVE_CASE { return }
+    for sample in ([][2]string{
+        {".None Status.None", "non-exhaustive case for Source, missing .Lost"},
+        {".None Status.None .None Status.Failed", "duplicate case variant .None for Source"},
+        {".None Status.None .Lost Status.Missing", "do expression needs an expected type"},
+        {".None Status.None .Lost Other.Failed", "different obvious types: Status and Other"},
+        {".None A.None .Lost B.Failed", "different obvious types: A and B"},
+    }) {
+        source := fmt.tprintf(`(package main)
+(defenum Source [None Lost])
+(defenum Status [None Failed])
+(defenum Other [None Failed])
+(def A (distinct Status))
+(def B (distinct Status))
+(defn translate [err: Source] -> Status
+  (let [result (case err %s)] result))`, sample[0])
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok && strings.contains(err.message, sample[1]), err.message)
+    }
+}

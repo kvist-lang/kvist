@@ -323,6 +323,15 @@ mapping_callback_for_type :: proc(
     return resolve_mapping_callback(e, callback, collection, inputs[:], output, validate_result)
 }
 
+// The element type of []$U is bound by normal call inference. Validate
+// the surrounding slice here, including for field selectors and overloads.
+mapping_result_matches :: proc(e: ^Emitter, expected, actual: string) -> bool {
+    if strings.has_prefix(expected, "[]$") && valid_odin_decl_name(expected[3:]) {
+        return type_text_is_slice(actual)
+    }
+    return callback_type_texts_equivalent(e, expected, actual)
+}
+
 resolve_mapping_callback :: proc(
     e: ^Emitter, callback: CST_Form, collection: string, inputs: []string, output: string, validate_result: bool,
 ) -> (Mapping_Callback, Compile_Error) {
@@ -336,7 +345,7 @@ resolve_mapping_callback :: proc(
         if validate_result && fixed {
             actual, known := source_callback_return_item_type(e, callback)
             if bound && callback.kind == .Symbol { actual, known = proc_type_single_return_type(local) }
-            if known && !strings.contains(actual, "$") && !callback_type_texts_equivalent(e, output, actual) {
+            if known && !strings.contains(actual, "$") && !mapping_result_matches(e, output, actual) {
                 return {}, Compile_Error{
                     message = fmt.tprintf("callback must return %s for %s, got %s", output, extension_display_name(collection), actual),
                     span = callback.span,
@@ -355,7 +364,7 @@ resolve_mapping_callback :: proc(
         if !ok { return {}, {} }
         ty, err, found := struct_field_type_for_update_path(e, inputs[0], fields[:], "mapping callback", callback.span)
         if !found { return {}, err }
-        if fixed && !callback_type_texts_equivalent(e, output, ty) {
+        if fixed && !mapping_result_matches(e, output, ty) {
             return {}, Compile_Error{message = fmt.tprintf("callback %s must return %s, got %s", callback.text, output, ty), span = callback.span}
         }
         return {inputs = signature, output = ty, field = true}, {}
@@ -391,7 +400,7 @@ resolve_mapping_callback :: proc(
     }
     actual := selected.returns.single_ty
     if named { actual = strings.trim_prefix(return_spec_text(selected.returns), " -> ") }
-    if fixed && !callback_type_texts_equivalent(e, output, actual) {
+    if fixed && !mapping_result_matches(e, output, actual) {
         return {}, Compile_Error{message = fmt.tprintf("callback %s must return %s, got %s", callback.text, output, actual), span = callback.span}
     }
     return {inputs = signature, output = actual, member = selected.name}, {}

@@ -1,0 +1,21 @@
+(package main)
+(import io "core:io")
+(import fmt "core:fmt")
+(import os "core:os")
+;; Opt into the buffered byte traversal used by delivery.transfer.
+(import input "../../open-transforms/input")
+(import delivery "../delivery")
+
+(defn run [source: io.Reader stream: io.Writer] -> int
+  (let [[result cause] (delivery.transfer source stream 2)]
+    (when (!= result.err .None)
+      (fmt.eprintf "%v after %d %s, %d %s" result.err
+                   result.records (if (= result.records 1) "record" "records")
+                   result.written (if (= result.written 1) "byte" "bytes"))
+      (when (!= cause .None) (fmt.eprintf " (%v)" cause))
+      (fmt.eprintf "\n")
+      (return 1))
+    0))
+
+(defn main []
+  (os.exit (run (os.to-reader os.stdin) (os.to-writer os.stdout))))

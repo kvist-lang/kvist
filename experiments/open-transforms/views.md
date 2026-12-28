@@ -29,13 +29,29 @@ slicing a fixed or dynamic array field of the state. Feed can also
 delegate to finish with that same state. The step remains responsible
 for keeping its storage alive and releasing it in close.
 
-An immediate `(map projection)` is required. A directly checked named
+When more steps follow, use `(map projection)` immediately. A checked named
 projection can iterate over the slice with a simple `for` loop and return
 a plain value, including a struct of plain fields. Storing the slice,
 passing it to another helper or returning a struct that contains the
 slice is rejected. This deliberately narrow check also excludes indexed
 reads, inline callbacks and intermediate filters. Put limits after the
 projection to count groups or before the window to count source values.
+
+When the window is the last step, a reducer can read it directly.
+
+```clojure
+(defn add-group [total: int group: []int] -> int
+  (+ total (sum-view group)))
+
+(defn total [width: int xs: []int] -> int
+  (transduce (batch.windows width) add-group 0 xs))
+```
+
+A terminal reducer may be named or inline. Kvist checks its plain
+accumulator and follows synchronous calls to Kvist helpers such as
+`sum-view`. The [binary decoder](../framed-stream/README.md#what-kvist-checks)
+uses this path to write a borrowed record. The same lifetime ends at
+the next feed, finish or close.
 
 Use [`batch.partition-all`](batch/batch.kvist) to keep independent Data
 vectors. [`batch.blocks-of-four`](batch/blocks.kvist) is a by-value

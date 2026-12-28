@@ -50,19 +50,6 @@ borrowed_return_type_text :: proc(returns: Return_Spec) -> (string, bool) {
     return "", false
 }
 
-proc_decl_borrow_owner_arg_index :: proc(proc_decl: ^Proc_Decl) -> (int, bool) {
-    return_ty, ok_return := borrowed_return_type_text(proc_decl.returns)
-    if !ok_return {
-        return -1, false
-    }
-    for param, idx in proc_decl.params {
-        if type_text_can_borrow_return_from_param(return_ty, param.ty) {
-            return idx, true
-        }
-    }
-    return -1, false
-}
-
 return_spec_is_owned_result :: proc(returns: Return_Spec) -> bool {
     if returns.kind == .Single {
         return type_text_is_owned_result(returns.single_ty)
@@ -887,6 +874,18 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
     if target_form, fields, field_span, ok_place := field_path_place_parts(form); ok_place {
         target_ty, ok_target_ty := obvious_form_type(e, target_form)
         if !ok_target_ty {
+            // A qualified enum value can supply the type of a block's
+            // final expression, including the guarded tail of a case.
+            // A known local receiver still goes through field lookup.
+            if form.kind == .Symbol && len(fields) == 1 {
+                name := map_name(target_form.text)
+                if enum_decl, found := case_enum_decl(e, name); found && !case_type_shadowed(e, name) {
+                    for variant in enum_decl.variants {
+                        if variant.name == fields[0] { return name, true }
+                    }
+                }
+                delete(name)
+            }
             return "", false
         }
         ty, _, ok_ty := struct_field_type_for_update_path(e, target_ty, fields[:], "field access", field_span)
@@ -1046,7 +1045,7 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
             if !ok_else_ty && form_is_owned_alloc_call(form.items[3], .String, e) {
                 else_ty, ok_else_ty = "string", true
             }
-            if ok_then_ty && ok_else_ty && then_ty == else_ty {
+            if ok_then_ty && ok_else_ty && inferred_branch_types_match(e, then_ty, else_ty) {
                 return then_ty, true
             }
             if EXPERIMENTAL_EXTENSIONS {

@@ -59,6 +59,7 @@ emit_transform_source_expr :: proc(
     steps, step_err, parsed := parse_transform_steps(e, transform)
     defer delete(steps)
     if !parsed { return "", step_err, false }
+    if e.call_inspection != nil { inspect_call_use(e, form.span, "implementation", source.name, "iterator") }
     iterator := Reduction_Iterator{source, args[:]}
     if EXPERIMENTAL_EXTENSIONS && has_library_stage(steps[:]) {
         // A cursor may reuse the same storage on every pull, even when

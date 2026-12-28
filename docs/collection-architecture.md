@@ -24,7 +24,7 @@ include generated code, ownership checks and a callback forwarding issue.
 |---|---|---|
 | A. Static foundation | Built-in operations select explicitly installed implementations. Removing an adapter on a warm build removes that capability. | Public declarations remain experimental. Check new capabilities separately. |
 | B. Reduction | A single reduction can feed all three terminal consumers. Quotas work before, between and after nested expansions. | Share more validation and cleanup facts with direct loops. Ordinary `for` still needs an iterator. |
-| C. Library steps | [Named library rules](../experiments/open-transforms/README.md) accept typed configuration and support checked completion on arrays, reduction-only sources and iterators. | Check the same failure model in an independent library before selecting a public interface. |
+| C. Library steps | [Named library rules](../experiments/open-transforms/README.md) accept typed configuration and support checked completion on arrays, reduction-only sources and iterators. | The [second decoder](../experiments/framed-stream/README.md) works. Keep the implementation interface private while evaluating simpler library definitions. |
 | D. Common library | [29 core operations](packages.md#core-collections), including sampling and adjacent values. | [Owned grouping](../experiments/owned-groups/README.md) still relies on a private producer contract. |
 | E and F | Direct callbacks preserve identity across wrappers. Managed named results and generic collection returns have new lifetime regressions. | Escaping closures and shared compiler queries remain separate work. |
 
@@ -173,29 +173,77 @@ affects what the caller may retain.
 |---|---|---|
 | Look at an existing array in groups | `arr.partition-all` | Slices borrow the input. |
 | Keep groups of Data | `data.partition-all` | Managed vectors retain their contents. |
-| Reduce a temporary group immediately | Experimental `batch.windows` | One buffer per run, immediate projection. |
+| Reduce a temporary group immediately | Experimental `batch.windows` | One buffer per run, immediate projection or reduction. |
 | Keep independent native rows | Experimental `g.partition-all` | Each row owns its storage. References inside native elements still follow Odin semantics. |
 
 The last option still trusts the package to own all of the inner buffers.
 An explicit library choice also keeps that cost visible. No release
 commitment has been made for the experimental descriptors.
 
-## Next stage — review the library contract
+## Review the library contract
 
-1. **Try a second implementation.** Use a parser with variable-length
-   records and a writer that can retry. Check end-of-input, partial
-   progress, borrowed byte slices and exact cleanup on cancellation.
-   Compare the generated loop and allocation counts with handwritten Kvist.
-2. **Explain the call at its use site.** Extend the declaration-level
-   lifetime report with the selected overload and the source of a
-   borrowed value. Check the same call on a warm build after changing
-   an imported wrapper. Keep source symbols and generated calls traceable
-   to the same declaration.
-3. **Review the public surface.** Decide how much can be expressed with
-   existing protocols, overloads and ordinary functions. Keep stage
-   descriptors and producer markers private until their safety and
-   compatibility costs are clear. Compare an eager grouping operation
-   and a composable step under the same ownership rules.
+**Decision, 28 December 2026.** Keep the application interface small.
+Use a named rule, choose a consumer and let the library define the
+algorithm. Keep the experimental machinery for declaring library steps,
+checked reducers and nested cleanup private. The two streaming programs
+now show why completion, cancellation and resource cleanup are separate
+requirements. They give us no reason to expose a new keyword for each.
+
+```clojure
+(let [windows (batch.windows width)]
+  (transduce windows add-weight 0 xs))
+```
+
+The [same calculation](../experiments/owned-groups/compare.kvist) can
+use independent rows, project each window or fold it directly. A direct
+fold reads every row from one reusable buffer. An eager result can survive
+the next input. The choice affects both lifetime and cost, so these calls
+stay qualified. The source only needs to support reduction.
+
+A [second parser](../experiments/framed-stream/README.md) lends a
+variable-length payload to a writer. The decoder knows when the record
+is complete. The writer knows how to retry a partial write. The
+application counts completed records and accepted bytes separately.
+All three policies are ordinary Kvist. The compiler checks the hand-off
+and generates the direct loop. Native callbacks still have to honor the
+synchronous write contract.
+
+**Standard compiler.** A reducer can unpack plain results and perform
+an effect before `reduced`. A qualified enum variant can supply a branch
+type. [Call inspection](tooling.md#inspect-individual-calls) identifies a
+selected implementation or a group left to Odin. It shares its answer
+about borrowed arguments with the ownership audit. The package cache
+tracks the checked function bodies that can change that answer.
+
+## Grow the common library
+
+The [first comparison](../experiments/core-expansion/README.md) covers
+eager expansion and distinct keys. Standard Kvist can already compare
+`arr.mapcat` with a named transform on borrowed segments. Data supports
+both operations as eager calls and steps. An experimental library can
+use `Reducible` alone on an interval without indexing, counting or
+iteration. Eager expansion uses the existing transform. Native key
+selection uses a Kvist reduction and an Odin map.
+
+**Next steps.** Keep these operations qualified while closing three gaps.
+
+1. **Forward a statically known function.** The expansion wrapper needs
+   a typed literal around its function parameter. Resolve a direct
+   parameter against the same signature and lexical binding. Keep the
+   checks against local substitutions and expired captures.
+2. **Separate arity from identity.** A package function called `mapcat`
+   currently hides the transform in its own body. Check explicit
+   qualification, imports, local names and application collisions before
+   considering a common name. Preserve ordinary function calls.
+3. **Define the lifetime of keys.** Compare the native eager implementation
+   with a composable step using a native map. Verify early exit, fresh
+   state per consumer, first occurrence order and managed Data. Reject
+   ephemeral keys that could expire before the next lookup. Keep
+   structural equality for Data.
+
+Decide each operation separately. Keep a qualified spelling wherever
+the result would conceal a lifetime or representation choice. Revisit
+public library definitions after the comparison with ordinary functions.
 
 ## The test that drives this work
 

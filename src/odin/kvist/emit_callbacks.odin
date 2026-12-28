@@ -713,7 +713,7 @@ parse_proc_literal_form :: proc(form: CST_Form) -> (Proc_Literal, Compile_Error,
 
 proc_literal_emitter :: proc(e: ^Emitter, returns: Return_Spec) -> Emitter {
     ensure_emitter_indexes(e)
-    return Emitter{
+    inner := Emitter{
         builder     = strings.builder_make(),
         indent      = 1,
         decls       = e.decls,
@@ -737,6 +737,12 @@ proc_literal_emitter :: proc(e: ^Emitter, returns: Return_Spec) -> Emitter {
         repl_debug_capture_values = e.repl_debug_capture_values,
         import_cache = e.import_cache,
     }
+    if e.call_inspection != nil {
+        inner.call_inspection = e.call_inspection
+        inner.current_source_path = e.current_source_path
+        inner.current_source_file = e.current_source_file
+    }
+    return inner
 }
 
 // A procedure value carries no ownership transfer for its inputs. An
@@ -1556,6 +1562,7 @@ emit_odin_call_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Err
                 if member := installed_core_member(e, e.core_counted, ty); member != nil {
                     value, err, ok := emit_expr(e, form.items[2])
                     if !ok { return "", err, false }
+                    if e.call_inspection != nil { inspect_call_use(e, form.span, "implementation", member.name, "Counted") }
                     return emit_call_text(member.name, []string{value}), {}, true
                 }
             }
@@ -2274,7 +2281,7 @@ append_unique_typeid_binding :: proc(bindings: ^[dynamic]Param, binding: Param) 
     append(bindings, binding)
 }
 
-emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, proc_decl: ^Proc_Decl, args: []CST_Form, span: Span, collection_call: bool) -> (text: string, handled: bool, err: Compile_Error, ok: bool) {
+emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, proc_decl: ^Proc_Decl, args: []CST_Form, span: Span, collection_call: bool, emitted_name: ^string) -> (text: string, handled: bool, err: Compile_Error, ok: bool) {
     specialized_index := -1
     proc_text := ""
     capture_names: [dynamic]string
@@ -2381,5 +2388,6 @@ emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, pro
         }
         append(&arg_texts, arg_text)
     }
+    if emitted_name != nil { emitted_name^ = specialized_name }
     return emit_call_text(specialized_name, arg_texts[:]), true, Compile_Error{}, true
 }

@@ -1230,6 +1230,15 @@ branch_obvious_type_for_expected_type :: proc(
     return obvious_form_type(e, form)
 }
 
+// Alias.None and Error.Failed can denote the same enum. Preserve a
+// distinct declaration's identity even when it inherits the same members.
+inferred_branch_types_match :: proc(e: ^Emitter, lhs, rhs: string) -> bool {
+    if lhs == rhs { return true }
+    if _, found := case_enum_decl(e, lhs); !found { return false }
+    return resolved_zero_type_text(e, lhs, preserve_distinct = true) ==
+           resolved_zero_type_text(e, rhs, preserve_distinct = true)
+}
+
 branch_type_mismatch_error :: proc(
     e: ^Emitter,
     lhs,
@@ -1242,7 +1251,7 @@ branch_type_mismatch_error :: proc(
         branch_obvious_type_for_expected_type(e, lhs, expected_type)
     rhs_ty, ok_rhs_ty :=
         branch_obvious_type_for_expected_type(e, rhs, expected_type)
-    if ok_lhs_ty && ok_rhs_ty && lhs_ty != rhs_ty {
+    if ok_lhs_ty && ok_rhs_ty && !inferred_branch_types_match(e, lhs_ty, rhs_ty) {
         return Compile_Error{message = fmt.tprintf("%s branches have different obvious types: %s and %s", what, lhs_ty, rhs_ty), span = span}, true
     }
     return {}, false
@@ -1278,7 +1287,7 @@ emit_if_expr :: proc(e: ^Emitter, form: CST_Form, expected_type := "") -> (strin
         } else {
             then_ty, ok_then_ty := obvious_form_type(e, form.items[2])
             else_ty, ok_else_ty := obvious_form_type(e, form.items[3])
-            if ok_then_ty && ok_else_ty && then_ty == else_ty {
+            if ok_then_ty && ok_else_ty && inferred_branch_types_match(e, then_ty, else_ty) {
                 branch_expected_type = then_ty
             }
         }

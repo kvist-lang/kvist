@@ -1,6 +1,7 @@
 """Exercise library rules, their generated calls and edits across packages."""
 
 import argparse
+import csv
 import json
 import os
 from pathlib import Path
@@ -39,6 +40,19 @@ def verify(work, compiler, stock):
         "-no-threaded-checker", "-thread-count:1", "-define:ODIN_TEST_THREADS=1",
         "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
         "-out:" + str(work / "tests"))
+    # A global rule and a local rule each have multiple consumers. The
+    # borrow belongs to each use, even if the rule expands from another line.
+    windows = HERE / "windows.kvist"
+    info = run(compiler, "lifetimes", windows, "--calls")
+    uses = [row for row in csv.DictReader(info.splitlines(), delimiter="\t") if row["kind"] == "borrow"]
+    lines = windows.read_text().splitlines()
+    for binding, expected in (("view-totals", 3), ("combined", 2), ("take-groups", 1)):
+        rows = [row for row in uses if row["call"] == binding]
+        assert len(rows) == expected, rows
+        for row in rows:
+            source = lines[int(row["line"])-1]
+            assert source[int(row["column"])-1:].startswith(binding), row
+            assert row["declaration"] == "finish-window" and "s.items" in row["detail"], row
     for folder in ("batch", "billing", "example"):
         shutil.copytree(HERE / folder, work / folder)
     main = work / "example/main.kvist"

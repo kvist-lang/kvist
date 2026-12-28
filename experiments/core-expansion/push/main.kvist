@@ -1,0 +1,85 @@
+(package tests)
+(import t "kvist:test")
+(import arr "kvist:arr")
+(import data "kvist:data")
+(import collect "../collect")
+(import interval "../../static-extensions/reduction-only/interval")
+
+(defstruct Segment [values: []int])
+(defn- values [s: Segment] -> []int s.values)
+(defn- parity [x: int] -> int (% x 2))
+(def flatten-segments (mapcat values))
+
+(t.deftest generic-slice-results
+  (let [rows ([]Segment [(Segment ([]int [4 2])) (Segment nil) (Segment ([]int [7 8 9]))])
+        flat (collect.expand values rows)
+        projected (into [dynamic]int flatten-segments rows)
+        eager (arr.mapcat values rows)
+        unique (collect.distinct-by parity flat)
+        control (arr.distinct-by parity flat)]
+    (t.is (= (len flat) 5))
+    (t.is (= (len projected) (len flat)))
+    (t.is (= (len eager) (len flat)))
+    (for [x i flat] (t.is (and (= x eager[i]) (= x projected[i]))))
+    (t.is (= (len unique) 2))
+    (t.is (= (len control) 2))
+    (for [x i unique] (t.is (= x control[i])))
+    (t.is (= unique[0] 4))
+    (t.is (= unique[1] 7))))
+
+(defvar pool: [4]int ([4]int [1 2 3 4]))
+(defn- prefix [x: int] -> []int pool[:(% x 5)])
+(def prefixes (mapcat prefix))
+
+(defn- agrees? [n: int] -> bool
+  (let [pulls 0
+        xs (interval.Interval 0 n (addr pulls))
+        expanded (collect.expand prefix xs)
+        control (into [dynamic]int prefixes xs)
+        distinct (collect.distinct-by parity xs)
+        expected 0]
+    (when (!= pulls (* 3 n)) (return false))
+    (when (!= (len distinct) (min 2 n)) (return false))
+    (for [item i distinct] (when (!= item i) (return false)))
+    (dotimes [i n]
+      (dotimes [j (% i 5)]
+        (when (or (>= expected (len expanded)) (>= expected (len control))
+                  (!= expanded[expected] (+ 1 j)) (!= control[expected] (+ 1 j)))
+          (return false))
+        (inc! expected)))
+    (and (= expected (len expanded)) (= expected (len control)))))
+
+(t.deftest one-traversal-per-consumer
+  (dotimes [n 65] (t.is (agrees? n)))
+  (let [pulls 0
+        xs (interval.Interval 0 100 (addr pulls))
+        total (transduce (comp prefixes (take 2)) + 0 xs)]
+    (t.is (= total 2))
+    (t.is (= pulls 3))))
+
+(defn- page [x: int] -> Data (if (= (% x 2) 0) [x] [x x]))
+(defn- size [x: Data] -> int (count x))
+
+(defn- representatives [xs: []int] -> [dynamic]Data
+  (let [pages (map page xs)]
+    (collect.distinct-by size pages)))
+
+(t.deftest retained-representatives-outlive-the-source
+  (let [saved (representatives ([]int [8 6 1 3]))]
+    (t.is (= (len saved) 2))
+    (t.is (data.equal? saved[0] '[8]))
+    (t.is (data.equal? saved[1] '[1 1]))))
+
+(def- parts (overload prefix values))
+
+(t.deftest projected-and-overloaded-expansions
+  (let [rows ([]Segment [(Segment ([]int [3 5])) (Segment ([]int [7]))])
+        field (collect.expand .values rows)
+        named (collect.expand parts rows)
+        more (collect.expand parts ([]int [0 2 1]))]
+    (t.is (= (len field) 3))
+    (t.is (= (len named) 3))
+    (t.is (= (len more) 3))
+    (t.is (= field[0] 3))
+    (t.is (= named[2] 7))
+    (t.is (= more[1] 2))))

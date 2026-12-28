@@ -216,7 +216,10 @@ extension_implementation :: proc(e: ^Emitter, operation, ty: string, span: Span)
     }
     group, found := find_overload_decl(e, map_name(operation))
     if !found { return "", Compile_Error{message = "expected a known overload", span = span}, false }
-    if member := extension_for_type(e, group, ty, 1); member != nil { return member.name, {}, true }
+    if member := extension_for_type(e, group, ty, 1); member != nil {
+        if e.call_inspection != nil { inspect_call_use(e, span, "implementation", member.name, operation) }
+        return member.name, {}, true
+    }
     selected := ""
     for name in group.overload_members {
         if decl, ok := find_proc_decl(e, name); ok && len(decl.params) == 1 && decl.params[0].ty == ty {
@@ -226,7 +229,10 @@ extension_implementation :: proc(e: ^Emitter, operation, ty: string, span: Span)
             selected = name
         }
     }
-    if selected != "" { return selected, {}, true }
+    if selected != "" {
+        if e.call_inspection != nil { inspect_call_use(e, span, "implementation", selected, operation) }
+        return selected, {}, true
+    }
     return "", Compile_Error{
         message = fmt.tprintf("no implementation of %s for %s in directly imported adapters",
                               extension_display_name(operation), extension_display_name(ty)),

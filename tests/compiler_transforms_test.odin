@@ -3171,3 +3171,25 @@ take_nth_checks_stride_at_the_binding_or_use_site :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+reduced_bindings_require_plain_results_even_when_discarded :: proc(t: ^testing.T) {
+    for example in ([]struct {body, message: string}{
+        {`(let [[amount _] (pair x)] (reduced amount))`, "matching plain results"},
+        {`(let [[amount _] (owned x)] (reduced amount))`, "returns an owned result"},
+        {`(let [[amount _ _] (plain x)] (reduced amount))`, "matching plain results"},
+        {`(do (reduced n) (reduced x))`, "direct reducer branch"},
+        {`(do (discard n) (reduced (reduced x)))`, "reduced expects one value"},
+    }) {
+        source := strings.concatenate({`(package main)
+(defn pair [x: int] -> [amount: int value: Data] (return x nil))
+(defn owned [x: int] -> [amount: int value: [dynamic]int] (return x (make [dynamic]int)))
+(defn plain [x: int] -> [amount: int ok: bool] (return x true))
+(defn run [xs: []int] -> int
+  (transduce (take 4) (fn [n: int x: int] -> int `, example.body, `) 0 xs))`}, context.temp_allocator)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, !ok && strings.contains(err.message, example.message), "%s: %s", example.body, err.message)
+    }
+}

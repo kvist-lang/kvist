@@ -570,6 +570,19 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl, forwarded: []int = nil) -> (Compil
 }
 
 emit_captured_proc_specialization :: proc(e: ^Emitter, spec: Captured_Proc_Specialization) -> (Compile_Error, bool) {
+    // Specializations are emitted after the last source declaration.
+    // Its path cannot identify uses in an imported callback's body.
+    previous_path, previous_file := e.current_source_path, e.current_source_file
+    defer if e.call_inspection != nil {
+        e.current_source_path, e.current_source_file = previous_path, previous_file
+    }
+    if e.call_inspection != nil {
+        e.current_source_path, e.current_source_file = "", ""
+        if original, found := e.proc_indices[spec.original_name]; found {
+            e.current_source_path = e.decls[original].source_path
+            e.current_source_file = e.decls[original].source_file
+        }
+    }
     if spec.forwarded_decl != nil {
         copy := spec.forwarded_decl^
         copy.name = proc_specialization_name(spec)

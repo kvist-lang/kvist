@@ -1,0 +1,165 @@
+(package tests)
+(import io "core:io")
+(import mem "core:mem")
+(import t "kvist:test")
+(import delivery "../delivery")
+(import input "../../open-transforms/input")
+(import cursor "../../static-extensions/access/stream")
+(import interval "../../static-extensions/reduction-only/interval")
+
+;; Stall first, then accept one byte at a time. At the configured limit
+;; the writer accepts that last byte and reports a hard failure with it.
+(defstruct- Writer [limit: int stalls: int calls: int used: int output: [32]byte])
+
+(defn- write-one [state: rawptr mode: io.Stream-Mode buf: []byte offset: i64 whence: io.Seek-From] -> [n: i64 err: io.Error]
+  (let [w (transmute ^Writer state)]
+    (inc! w.calls)
+    (when (or (!= mode .Write) (= (len buf) 0) (>= w.used (len w.output)))
+      (return 0 .Unsupported))
+    (when (<= w.calls w.stalls) (return 0 .No-Progress))
+    (set! w.output[w.used] buf[0])
+    (inc! w.used)
+    (when (= w.used w.limit) (return 1 .Closed))
+    (return 1 .None)))
+
+(defn- destination [w: ^Writer] -> io.Writer
+  (io.Writer :procedure write-one :data w))
+
+(t.deftest empty-frames-and-malformed-input
+  (let [w (zero Writer)
+        dst (destination (addr w))
+        [empty ok] (delivery.deliver dst 0 ([]int [0 0]))
+        [bad-header first] (delivery.deliver dst 0 ([]int [0 256]))
+        [bad-value second] (delivery.deliver dst 0 ([]int [1 65 2 66 -1]))
+        [incomplete last] (delivery.deliver dst 0 ([]int [1 67 2 68]))]
+    (t.is (= empty (delivery.Receipt 2 0 .None)))
+    (t.is (= bad-header (delivery.Receipt 1 0 .InvalidByte)))
+    (t.is (= bad-value (delivery.Receipt 1 1 .InvalidByte)))
+    (t.is (= incomplete (delivery.Receipt 1 1 .Truncated)))
+    (t.is (and (= ok .None) (= first .None) (= second .None) (= last .None)))
+    (t.is (= w.calls 2))
+    (t.is (= w.output[0] 65))
+    (t.is (= w.output[1] 67))))
+
+(t.deftest retries-and-progress-belong-to-one-delivery
+  (let [wire ([]int [0 1 65 3 66 67 68 1 69])
+        w (Writer :limit 3 :stalls 2)
+        dst (destination (addr w))
+        [partial cause] (delivery.deliver dst 2 wire)]
+    (t.is (= partial (delivery.Receipt 2 3 .WriteFailed)))
+    (t.is (= cause .Closed))
+    (t.is (= w.calls 5))
+    (t.is (= w.output[0] 65))
+    (t.is (= w.output[1] 66))
+    (t.is (= w.output[2] 67))
+    (set! w (Writer :limit 4))
+    ;; The last byte of the third frame is accepted together with an error.
+    (let [[full err] (delivery.deliver dst 0 wire)]
+      (t.is (= full (delivery.Receipt 2 4 .WriteFailed)))
+      (t.is (= err .Closed))
+      (t.is (= w.calls 4))
+      (t.is (= w.output[3] 68)))
+    (set! w (Writer :stalls 3))
+    (let [[stalled err] (delivery.deliver dst 2 wire)]
+      (t.is (= stalled (delivery.Receipt 1 0 .WriteFailed)))
+      (t.is (= err .No-Progress))
+      (t.is (= w.calls 3)))))
+
+;; Return a complete two-byte payload and the start of the next frame
+;; together with an I/O error. The next pull would expose that error.
+(defstruct- Reader [calls: int])
+(defn- read-final [state: rawptr mode: io.Stream-Mode buf: []byte offset: i64 whence: io.Seek-From] -> [n: i64 err: io.Error]
+  (let [r (transmute ^Reader state)]
+    (inc! r.calls)
+    (when (or (!= mode .Read) (> r.calls 1)) (return 0 .Unsupported))
+    (set! buf[0] 2)
+    (set! buf[1] 65)
+    (set! buf[2] 66)
+    (set! buf[3] 1)
+    (return 4 .Permission-Denied)))
+
+(t.deftest first-observed-error-decides
+  (let [r (zero Reader)
+        w (zero Writer)
+        source (io.Reader :procedure read-final :data (addr r))
+        dst (destination (addr w))
+        [read-failed cause] (delivery.transfer source dst 0)]
+    (t.is (= read-failed (delivery.Receipt 1 2 .ReadFailed)))
+    (t.is (= cause .Permission-Denied))
+    (t.is (= r.calls 1))
+    (t.is (= w.calls 2))
+    (set! r (zero Reader))
+    (set! w (Writer :limit 1))
+    (let [[write-failed err] (delivery.transfer source dst 0)]
+      (t.is (= write-failed (delivery.Receipt 0 1 .WriteFailed)))
+      (t.is (= err .Closed))
+      (t.is (= r.calls 1))
+      (t.is (= w.calls 1)))))
+
+;; The stream 1, 2, 3, ... encodes [1 2], [3 4 5 6], [7 8 ... 14],
+;; [15 16 ... 30]. These known boundaries let us predict all requests
+;; and output bytes independently of the decoder and writer.
+(defn- agrees? [size: int limit: int] -> bool
+  (let [ends ([4]int [2 6 14 30])
+        expected ([26]byte [2 4 5 6 8 9 10 11 12 13 14 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30])
+        records 0
+        consumed size
+        written 0
+        stopped? false
+        stats (zero cursor.Stats)
+        pulls 0
+        a (Writer :limit limit)
+        b (Writer :limit limit)
+        stream (cursor.Stream size (addr stats))
+        xs (interval.Interval 1 (+ size 1) (addr pulls))
+        [iterated first] (delivery.deliver (destination (addr a)) 0 stream)
+        [pushed second] (delivery.deliver (destination (addr b)) 0 xs)]
+    (for [end ends]
+      (when (> end size) (break))
+      (when (<= limit (- end (+ records 1)))
+        (set! stopped? true)
+        (set! consumed end)
+        (set! written limit)
+        (break))
+      (inc! records)
+      (set! written (- end records)))
+    (let [incomplete? (> size (+ records written))
+          result (delivery.Receipt records written
+                   (if stopped? .WriteFailed (if incomplete? .Truncated .None)))]
+      (when (!= result iterated) (return false))
+      (when (!= result pushed) (return false)))
+    (when (or (!= first second) (!= first (if stopped? io.Error.Closed io.Error.None))) (return false))
+    (when (!= pulls consumed) (return false))
+    (when (!= stats (cursor.Stats 1 (+ consumed (if stopped? 0 1)) 1)) (return false))
+    (when (or (!= a.calls written) (!= b.calls written)) (return false))
+    (dotimes [i written]
+      (when (or (!= a.output[i] expected[i]) (!= b.output[i] expected[i])) (return false)))
+    true))
+
+(t.deftest cursor-and-push-only-source-stop-on-the-same-byte
+  (dotimes [size 33]
+    (dotimes [i 27]
+      (t.is (agrees? size (+ 1 i))))))
+
+(t.deftest no-live-storage-after-success-truncation-or-stop
+  (let [original context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) original original)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [ok (agrees? 30 27)
+          truncated (agrees? 29 27)
+          early (agrees? 32 3)
+          r (zero Reader)
+          w (Writer :stalls 1)
+          source (io.Reader :procedure read-final :data (addr r))
+          [result cause] (delivery.transfer source (destination (addr w)) 1)
+          allocations track.total-allocation-count
+          live track.current-memory-allocated]
+      (set! context.allocator original)
+      (t.is (and ok truncated early))
+      (t.is (= result (delivery.Receipt 1 2 .ReadFailed)))
+      (t.is (= cause .Permission-Denied))
+      (t.is (= w.calls 3))
+      (t.is (= allocations 0))
+      (t.is (= live 0)))))

@@ -1,0 +1,29 @@
+(package tests)
+(import t "kvist:test")
+
+(defn- accept [x: int calls: ^int] -> [amount: int ok?: bool]
+  (inc! calls^)
+  (return (* x 2) (> x 0)))
+
+(t.deftest record-a-failure-before-stopping
+  (let [calls 0
+        counter (addr calls)
+        failure 0
+        failed (addr failure)
+        xs ([]int [2 3 -4 5])
+        positive (transduce (take 4)
+                   (fn [total: int x: int] -> int
+                     (let [[amount ok?] (accept x counter)]
+                       (if ok?
+                         (+ total amount)
+                         (do (set! failed^ amount) (reduced total)))))
+                   0 xs)]
+    (t.is (= positive 10))
+    (t.is (= calls 3))
+    (t.is (= failure -8))
+    (t.is (= (transduce (take 4)
+               (fn [total: int x: int] -> int
+                 (let [[amount _] (accept x counter)]
+                   (if (< amount 0) (reduced total) (+ total amount))))
+               0 xs) 10))
+    (t.is (= calls 6))))

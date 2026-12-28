@@ -1,0 +1,86 @@
+package tests
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import kvist "../src/odin/kvist"
+
+@(test)
+call_inspection_distinguishes_odin_groups_and_specializations :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-call-inspection-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    lib := fmt.tprintf("%s/lib", dir)
+    testing.expect(t, os.make_directory_all(lib) == nil)
+    support :: `(package lib)
+(defn convert-int [x: int] -> int x)
+(defn convert-bool [b: bool] -> int (if b 1 0))
+(def convert (overload convert-int convert-bool))
+(defn via [g: (fn [n: int] -> int) x: int] -> int (g x))`
+    source :: `(package main)
+(import p "lib")
+(defn via [x: int] -> int x)
+(defn total [x: int] -> int
+  (+ (p.convert x) (p.convert true)))
+(defn local [via: (fn [x: int] -> int)] -> int (via 7))
+(defn run [x: int] -> int
+  (p.via (fn [n: int] -> int (via (+ n x))) x))`
+    main := fmt.tprintf("%s/main.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/members.kvist", lib), support) == nil)
+    testing.expect(t, os.write_entire_file_from_string(main, source) == nil)
+    info, issue, ok := kvist.lifetimes_calls_path(main)
+    defer delete(info)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect_value(t, strings.count(info, "\n"), 5)
+    testing.expect(t, strings.contains(info, "\t5\t7\tp.convert\tgroup\tconvert\t"), info)
+    testing.expect(t, strings.contains(info, "\t5\t21\tp.convert\tgroup\tconvert\t"), info)
+    testing.expect_value(t, strings.count(info, "members.kvist\t4\t6\tp__convert\tresolved by Odin"), 2)
+    testing.expect(t, strings.contains(info, "\t8\t4\tp.via\tdirect\tvia\t"), info)
+    testing.expect(t, strings.contains(info, "members.kvist\t5\t7\tp__via__kvist_capture_0_1\t"), info)
+    // A lexical parameter shadows via on line 6. The free call inside
+    // the literal on line 8 still reaches the local declaration.
+    testing.expect(t, strings.contains(info, "\t8\t31\tvia\tdirect\tvia\t"), info)
+    testing.expect(t, strings.contains(info, "main.kvist\t3\t7\tvia\t"), info)
+}
+
+@(test)
+call_inspection_agrees_with_emitted_core_implementations :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    dir, err := os.make_directory_temp("", "kvist-call-core-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    source :: `(package main)
+(defn odd? [n: int] -> bool (= (% n 2) 1))
+(defn keep? [d: Data] -> bool true)
+(defn run [xs: []int values: Data] -> int
+  (let [a (filter odd? xs) b (filter keep? values)]
+    (+ (len a) (count b))))`
+    main := fmt.tprintf("%s/main.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(main, source) == nil)
+    info, issue, ok := kvist.lifetimes_calls_path(main)
+    defer delete(info)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.contains(info, "\t5\t12\tfilter\tselected\tnative-filter\t"), info)
+    testing.expect(t, strings.contains(info, "\t5\t31\tfilter\tselected\tfilter\t"), info)
+    output, failure, compiled := kvist.compile_path(main)
+    defer delete(output)
+    defer kvist.compile_error_delete(&failure)
+    if !testing.expect(t, compiled, failure.message) { return }
+    lines := strings.split_lines(info)
+    defer delete(lines)
+    matches := 0
+    for line in lines {
+        if !strings.contains(line, "\tselected\t") { continue }
+        columns := strings.split(line, "\t")
+        defer delete(columns)
+        if !testing.expect(t, len(columns) == 11, line) { return }
+        testing.expect(t, strings.contains(output, fmt.tprintf(":= %s(", columns[9])), line)
+        matches += 1
+    }
+    testing.expect_value(t, matches, 2)
+}

@@ -1,0 +1,50 @@
+(package delivery)
+(import io "core:io")
+(import input "../../open-transforms/input")
+(import frames "../frames")
+(import sink "../sink")
+
+(def records (frames.decode 255))
+
+(defenum Error [None InvalidLimit TooLong InvalidByte Truncated WriteFailed ReadFailed])
+(defstruct Receipt [records: int written: int err: Error])
+
+(defn- translate [err: frames.Error] -> Error
+  (case err
+    .None .None
+    .InvalidLimit .InvalidLimit
+    .TooLong .TooLong
+    .InvalidByte .InvalidByte
+    .Truncated .Truncated))
+
+(defn- failed [r: Receipt err: frames.Error] -> Receipt
+  (Receipt r.records r.written (translate err)))
+
+;; A write may accept bytes and fail on the same call. The byte count
+;; includes that prefix. Only a successful write completes the record.
+(defn deliver [stream: io.Writer retries: int xs: $C] -> [receipt: Receipt cause: io.Error]
+  (let [write-error (zero io.Error)
+        problem (addr write-error)
+        result (transduce records
+                 (experimental-checked-reducer
+                   (fn [r: Receipt payload: []byte] -> Receipt
+                     (let [[n cause] (sink.write! stream payload retries)
+                           total (+ r.written n)]
+                       (if (= cause .None)
+                         (Receipt (+ 1 r.records) total .None)
+                         (do
+                           (set! problem^ cause)
+                           (reduced (Receipt r.records total .WriteFailed))))))
+                   failed)
+                 (zero Receipt) xs)]
+    (return result write-error)))
+
+;; A pending read failure takes effect only when the decoder pulls past
+;; the last buffered byte. It then explains an incomplete final record.
+(defn transfer [source: io.Reader stream: io.Writer retries: int] -> [receipt: Receipt cause: io.Error]
+  (let [read-error (zero io.Error)
+        src (input.Samples source (addr read-error))
+        [result err] (deliver stream retries src)]
+    (when (!= read-error .None)
+      (return (Receipt result.records result.written .ReadFailed) read-error))
+    (return result err)))

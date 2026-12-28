@@ -65,6 +65,19 @@ while IFS= read -r input; do
     else
         ./kvist "$input" -o "$output" --map "$map"
     fi
+    # The call spelling must point back to the original bytes, including
+    # uses reached through threading, macros and imported specializations.
+    ./kvist lifetimes "$input" --calls > "$tmp_dir/calls.tsv"
+    LC_ALL=C awk -F '\t' -v file="$input" '
+        NR == FNR { source[FNR] = $0; next }
+        FNR == 1 { if (NF != 11 || $4 != "call" || $11 != "detail") exit 1; next }
+        NF != 11 || $1 != file || $2 < line || ($2 == line && $3 < col) ||
+        $4 == "" || $3 < 1 || substr(source[$2], $3, length($4)) != $4 || seen[$0]++ {
+            print "invalid call location or ordering", $0
+            exit 1
+        }
+        { line = $2 + 0; col = $3 + 0 }
+    ' "$input" "$tmp_dir/calls.tsv"
     if grep -Eq '^package tests$' "$output"; then
         run_odin odin test "$output" -file -define:ODIN_TEST_THREADS=1
     else

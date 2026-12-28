@@ -363,7 +363,7 @@ before the next pull.
 All [thirteen measured reductions](../experiments/open-transforms/README.md#choosing-a-group-representation)
 returned 1,024 after 63 pulls with zero live bytes. Both the overloaded
 error path and the fixed 32-byte destination required zero dynamic
-allocations for this input. The [library review](collection-architecture.md#next-stage--review-the-library-contract)
+allocations for this input. The [library review](collection-architecture.md#review-the-library-contract)
 keeps the 29 automatic collection operations unchanged. Inner buffer
 ownership still depends on the library's implementation.
 
@@ -376,6 +376,80 @@ check covered 125 files. All 102 programs in the typed macro comparison
 produced identical Odin and diagnostics. Static extension checks and
 focused tests in Vev, Kimen and Ro Agent Ops passed with existing
 application warnings.
+
+### Record delivery and the source of a borrow
+
+On 28 December 2026 P46–P50 tested another library against the
+[collection contract](collection-architecture.md#review-the-library-contract).
+The [decoder](../experiments/framed-stream/decoder.md) lends a complete
+record to an immediate consumer. A [writer](../experiments/framed-stream/sink.md)
+in standard Kvist retries the unaccepted suffix. The application counts
+every byte accepted and only records completed without error.
+
+| Comparison | Cases | Observation |
+|---|---:|---|
+| Corruption, limits and quotas | 7,344 | The reference scanner agreed with a slice, reduction-only source and cursor. |
+| Length, chunk width and retries | 3,840 | The writer received the exact suffix after each partial write. |
+| Input and destination limits | 891 | Push and cursor inputs stopped on the same byte. Each opened cursor was disposed once. |
+| Command against an independent decoder | 637 | Output, standard error and exit status agreed. |
+| Eager groups, projected windows and direct folds | 1,040 | Row scores and requested item counts agreed. |
+
+The [optimized comparison](../experiments/framed-stream/measure.md)
+scored 4,096 complete records with 10,240 source reads, checksum 481,280
+and zero heap allocations for both the library pipeline and a handwritten
+loop. Both reported truncation after 4,095 complete records with the last
+byte missing. The library copies payloads into a fixed buffer. These
+measurements say nothing about elapsed time. [Independent grouping](../experiments/owned-groups/compare.kvist)
+required a buffer per row plus an outer array. A direct fold allocated
+one buffer in each of five runs over 1,024 items. Both released all
+storage before returning to the caller.
+
+**Compiler findings.** A function returning a view of its second input
+could previously attach the borrow to its first input. The audit and
+[`lifetimes --calls`](tooling.md#inspect-individual-calls) now follow the
+return paths. The [regressions](../tests/compiler_borrow_sources_test.odin)
+cover bounds computed from another argument, named calls, multiple
+results and a private helper changing the owner in a cached package.
+An imported writer that started saving its payload was rejected on warm
+and cold builds even with the original file length and timestamp.
+[Substitution tests](../tests/compiler_view_consumers_test.odin) check
+that local declarations and callback aliases cannot reuse the proof
+for a different function.
+
+**Public surface.** Standard Kvist supports qualified enum values in
+inferred branches and [plain result bindings in early reductions](transforms.md#outputs).
+The writer uses ordinary functions. The decoder and reusable views still
+require the extensions flag. No automatic collection name was added.
+
+### Eager expansion and distinct keys
+
+P51 [compares two qualified operations](../experiments/core-expansion/README.md)
+with named transforms. The standard tests cover borrowed native segments,
+empty expansions, retained Data, structural keys and early stop. A
+Kvist library using only `Reducible` expands a borrowed slice and selects
+representatives by native key. On each of 65 input lengths both operations
+requested one item per input. A quota inside the expansion of the third
+item prevented a fourth request.
+
+The compiler previously treated `[]$U` as a concrete type when validating
+a protocol callback. It now checks the slice and lets inference bind
+its element type. The [tests](../tests/compiler_protocol_overload_test.odin)
+cover fields, names, overloaded callbacks and rejected scalar and fixed
+array results. Imported projection and key edits produced the expected
+results with and without the package cache. The [remaining gaps](collection-architecture.md#grow-the-common-library)
+keep both names out of the automatic set.
+
+**Verification for P46–P51.** On macOS arm64 with Odin
+`dev-2026-09:a2fb372b7`, the standard and five-flag builds each passed
+1,352 compiler tests at `-o:speed` and 33 CLI tests. The native matrix
+passed 585 tracked tests in 41 suites, plus nREPL and LLVM discovery.
+All 125 examples passed, including checks of spelling and byte positions
+in `lifetimes --calls`. The typed macro comparison found identical Odin
+and diagnostics for 102 programs. The static extension verifier and the
+focused Vev, Kimen and Ro Agent Ops checks passed. Existing application
+warnings remain. The [stream](../experiments/framed-stream/verify.py) and
+[collection](../experiments/core-expansion/verify.py) verifiers passed
+with tracked debug and optimized builds.
 
 ## Tail recurrence
 

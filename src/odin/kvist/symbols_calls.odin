@@ -1,0 +1,172 @@
+package kvist
+
+import "base:runtime"
+import "core:fmt"
+import "core:os"
+import "core:slice"
+import "core:strings"
+
+// Only the inspection command installs a collector. Record decisions at
+// emission rather than guessing which inference probes became calls.
+Call_Inspection :: struct {
+    path: string,
+    source_path: string,
+    heads: map[int]Token,
+    declarations: map[string]CST_Form,
+    rows: [dynamic]Inspected_Call,
+}
+
+Inspected_Call :: struct {
+    offset: int,
+    text: string,
+}
+
+// Source heads keep the spelling used by the caller before qualification,
+// threading or expansion. A library step can point at the whole consumer
+// form, while a direct call can point at its head.
+index_call_heads :: proc(report: ^Call_Inspection, source: string) {
+    tokens, _, valid := tokenize(source)
+    if !valid { return }
+    open := -1
+    for token in tokens {
+        if token.kind == .Line_Comment { continue }
+        if token.kind == .Symbol {
+            report.heads[token.span.start] = token
+            if open >= 0 { report.heads[open] = token }
+        }
+        open = token.span.start if token.kind == .L_Paren else -1
+    }
+}
+
+inspect_call_use :: proc(e: ^Emitter, site: Span, label, target: string, detail := "", symbol := "") {
+    report := e.call_inspection
+    if report == nil || e.current_source_path == "" || e.current_source_path != report.source_path { return }
+    head, found := report.heads[site.start]
+    if !found { return }
+    ensure_emitter_indexes(e)
+    idx, known := e.decl_indices[target]
+    if !known { idx, known = e.source_indices[target] }
+    if !known { return }
+    decl := &e.decls[idx]
+    name, pos := target, decl.span.start
+    if token, ok := report.declarations[target]; ok {
+        name = token.source_text if token.source_text != "" else token.text
+        if token.span.start >= 0 && token.span.end <= len(decl.source_file) &&
+           token.span.start < token.span.end && decl.source_file[token.span.start:token.span.end] == name {
+            pos = token.span.start
+        }
+    }
+    line, column, _, _ := source_position(e.current_source_file, head.span.start)
+    target_line, target_column, _, _ := source_position(decl.source_file, pos)
+    row := fmt.tprintf("%s\t%d\t%d\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n",
+                       report.path, line, column, head.text, label, name, decl.source_path,
+                       target_line, target_column, symbol if symbol != "" else target, detail)
+    append(&report.rows, Inspected_Call{head.span.start, row})
+}
+
+lifetimes_calls_path :: proc(path: string) -> (string, Compile_Error, bool) {
+    result_allocator := context.allocator
+    temp_scope := runtime.default_temp_allocator_temp_begin()
+    defer runtime.default_temp_allocator_temp_end(temp_scope)
+    context.allocator = context.temp_allocator
+    defer context.allocator = result_allocator
+
+    expanded: []CST_Top_Form
+    program, issue, ok := load_path_program(path, expanded_out = &expanded)
+    if !ok { return "", clone_compile_error(issue, result_allocator), false }
+    lowered, problem, valid := lower_program(program)
+    if !valid { return "", clone_compile_error(problem, result_allocator), false }
+
+    report := Call_Inspection{path = path, heads = make(map[int]Token), declarations = make(map[string]CST_Form)}
+    canonical, _ := os.get_absolute_path(path, context.allocator)
+    seen := make(map[string]bool)
+    for top in expanded {
+        if report.source_path == "" && top.source_path != "" && !seen[top.source_path] {
+            seen[top.source_path] = true
+            file, err := os.get_absolute_path(top.source_path, context.allocator)
+            if err == nil && file == canonical {
+                report.source_path = top.source_path
+                index_call_heads(&report, top.source_file)
+            }
+        }
+        if len(top.form.items) < 2 || top.form.items[1].kind != .Symbol { continue }
+        switch decl_head_name(top.form) {
+        case "defn", "defn-", "def", "def-", "defiter", "defiter-":
+            symbol := top.form.items[1]
+            report.declarations[map_name(symbol.text)] = symbol
+        }
+    }
+    decls := lowered.decls[:]
+    _, emit_err, emitted := emit_selected_decls_with_source_map(decls, decls, flat_collections = true, call_inspection = &report)
+    if !emitted { return "", clone_compile_error(emit_err, result_allocator), false }
+
+    // Nested calls finish first. Sort into source order and coalesce exact
+    // repeats when several specializations select the same implementation.
+    slice.sort_by(report.rows[:], proc(a, b: Inspected_Call) -> bool {
+        if a.offset != b.offset { return a.offset < b.offset }
+        return a.text < b.text
+    })
+    out := strings.builder_make()
+    strings.write_string(&out, "file\tline\tcolumn\tcall\tkind\tdeclaration\ttarget_file\ttarget_line\ttarget_column\tsymbol\tdetail\n")
+    for row, i in report.rows {
+        if i == 0 || row.text != report.rows[i-1].text { strings.write_string(&out, row.text) }
+    }
+    return strings.clone(strings.to_string(out), result_allocator), {}, true
+}
+
+// An inference-only candidate is not proof that Kvist selected a member.
+// When the generated call still names the group, identify that group.
+inspect_resolved_call :: proc(e: ^Emitter, form: CST_Form, source: string, origin: ^Proc_Decl, symbol: string) {
+    head := form.items[0]
+    if head.local_call || e.current_source_path != e.call_inspection.source_path { return }
+    if _, group := find_overload_decl(e, source); group {
+        if symbol == source {
+            inspect_call_use(e, head.span, "group", source, "resolved by Odin")
+            return
+        }
+        inspect_call_use(e, head.span, "selected", origin.name, symbol = symbol)
+    } else {
+        inspect_call_use(e, head.span, "direct", origin.name, symbol = symbol)
+    }
+    if origin.borrows_result || proc_decl_infers_borrowed_tail_call(e, origin, 0) {
+        inspect_borrow_arguments(e, form, origin)
+    }
+    // Describe the obligation attached to the result, even if the caller
+    // forwards it and a later consumer will actually run the destructor.
+    when EXPERIMENTAL_EXTENSIONS {
+        for index in 0..<result_dependency_count(origin) {
+            if !nested_array_type(result_dependency_type(origin, index)) { continue }
+            cleanup, mixed := nested_result_slot_cleanup(e, origin, index)
+            if cleanup == "" || mixed { continue }
+            slot := "result"
+            if origin.returns.kind == .Named {
+                slot = fmt.tprintf("result %s", unescape_odin_keyword(origin.returns.named[index].name))
+            }
+            inspect_call_use(e, head.span, "cleanup", cleanup, slot)
+        }
+    }
+}
+
+// Use the same argument mapping and return-path analysis as the audit.
+// Number arguments in source order and skip the keywords of named calls.
+inspect_borrow_arguments :: proc(e: ^Emitter, form: CST_Form, origin: ^Proc_Decl) {
+    args := form.items[1:]
+    owners := borrowed_call_arguments(e, origin, args)
+    named := first_keyword_arg_tail_start(args)
+    position := 0
+    for arg, i in args {
+        if named >= 0 && i >= named && (i-named)%2 == 0 { continue }
+        position += 1
+        for owner in owners {
+            if owner.span != arg.span { continue }
+            detail := fmt.tprintf("result may borrow argument %d", position)
+            root := owner
+            for decl_head_name(root) == "__kvist_slice" && len(root.items) >= 2 { root = root.items[1] }
+            if root.kind == .Symbol {
+                detail = fmt.tprintf("%s (%s)", detail, root.text)
+            }
+            inspect_call_use(e, form.items[0].span, "borrow", origin.name, detail)
+            break
+        }
+    }
+}

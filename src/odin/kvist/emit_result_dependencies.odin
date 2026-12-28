@@ -2,6 +2,15 @@ package kvist
 
 import "core:strings"
 
+// An unchanged signature does not imply an unchanged borrowing contract.
+// Revalidate exactly the callers whose proof read the edited body, using
+// the package cache's existing implementation dependency list.
+record_view_dependency :: proc(e: ^Emitter, name: string) {
+    if e != nil && e.indexes != nil && e.checked_bodies != nil && !contains_text(e.checked_bodies^[:], name) {
+        append(e.checked_bodies, strings.clone(name))
+    }
+}
+
 // Lifetime ownership alone does not prove input independence: a struct can
 // retain Data while another field borrows a native input buffer. This query
 // follows returned values and local aliases for each result separately.
@@ -100,6 +109,7 @@ result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: 
         // a borrowing base case still marks its caller dependent.
         return state == .Dependent
     }
+    record_view_dependency(e, decl.name)
     query.states[key] = .Visiting
     names: [dynamic]string
     defer delete(names)

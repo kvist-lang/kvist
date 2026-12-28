@@ -115,7 +115,12 @@ resolve_bound_transform :: proc(s: ^Transform_Scope, form: CST_Form, config: ^Tr
         name := map_name(form.text)
         defer delete(name)
         if slot := transform_local_slot(s, name); slot >= 0 {
-            if spec, found := local_transform_spec(s, slot); found { return spec }
+            if spec, found := local_transform_spec(s, slot); found {
+                // A consumer gets its own outer span. Keep the original
+                // step and callback spans for errors in the definition.
+                if config == nil { spec.span = form.span }
+                return spec
+            }
             s.error = {message = fmt.tprintf("local %s is not a transform", form.text), span = form.span}
         } else if name in s.e.transform_indices {
             ref := form

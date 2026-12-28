@@ -30,6 +30,20 @@ billion is safe for a short stream.
 - Sequential Data uses the existing Data operations and returns a managed
   vector of vectors. No explicit destructor is needed for that result.
 
+## When can one buffer replace all the rows?
+
+[The comparison](compare.kvist) runs three consumers over a source that
+only supports reduction. It builds independent groups, collects scores
+from temporary windows and reduces the windows directly. Each score
+depends on the position of every item within its group. All three agree
+for 65 input lengths and 16 positive widths, including partial final rows.
+
+On 1,024 items at widths 1, 4, 16, 64 and 1,024, the terminal reduction
+allocates one reusable buffer. The eager operation allocates at least
+one buffer per group plus the outer array. Both leave zero live bytes
+when the consuming function returns. Choose owned groups when rows must
+survive the next input.
+
 ## Which result owns the buffers?
 
 The producer declares a private cleanup contract. Kvist checks that

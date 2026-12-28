@@ -18,14 +18,10 @@ returned_binding_name :: proc(form: CST_Form) -> (string, bool) {
 }
 
 borrowed_view_owner_has_nested_owned_value :: proc(e: ^Emitter, form: CST_Form) -> bool {
-    if form.kind == .List && len(form.items) > 1 && form.items[0].kind == .Symbol {
-        if _, proc_decl, ok_proc := resolve_proc_call_decl(e, form.items[0].text);
-           ok_proc && proc_decl != nil {
-            if index, ok_index := proc_decl_borrow_owner_arg_index(proc_decl);
-               ok_index && index+1 < len(form.items) {
-                return form_has_nested_owned_value(form.items[index+1], e)
-            }
-        }
+    owners := form_borrow_owner_args(form, e)
+    if len(owners) > 0 {
+        for owner in owners { if form_has_nested_owned_value(owner, e) { return true } }
+        return false
     }
     return form_has_nested_owned_value(form, e)
 }
@@ -844,12 +840,13 @@ form_is_inferred_borrowed_view_of_tracked_name :: proc(
     form: CST_Form,
     names: []string,
 ) -> bool {
-    owner_name, found := form_direct_borrow_owner_name(form, e)
-    if !found {
-        return false
+    for owner in form_borrow_owner_args(form, e) {
+        if owner.kind != .Symbol { continue }
+        name := map_name(owner.text)
+        defer delete(name)
+        if binding_names_contain(names, name) { return true }
     }
-    defer delete(owner_name)
-    return binding_names_contain(names, owner_name)
+    return false
 }
 
 binding_declared_names_append :: proc(binding: Binding, names: ^[dynamic]string) {

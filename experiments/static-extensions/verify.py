@@ -1,5 +1,6 @@
 """Build the experimental compiler and exercise isolated copies of the examples."""
 
+import csv
 import json
 import os
 from pathlib import Path
@@ -620,13 +621,24 @@ def test_selection_cache(compiler, app):
     pairs = app / "pairs/pairs.kvist"
     generic = pairs.read_text()
     candidates = original.replace("(identity.implement invoice-id)",
-        "(defn constant-id [value: domain.Invoice] -> int 42)\n(identity.implement invoice-id)")
+        "(defn uniform-id [value: domain.Invoice] -> int 42)\n(identity.implement invoice-id)")
+    stamp = path.stat()
     try:
-        for member, expected in [("invoice-id", "false"), ("constant-id", "true"), ("invoice-id", "false")]:
-            path.write_text(candidates.replace("(identity.implement invoice-id)", f"(identity.implement {member})"))
+        for member, expected in [("invoice-id", "false"), ("uniform-id", "true"), ("invoice-id", "false")]:
+            edited = candidates.replace("(identity.implement invoice-id)", f"(identity.implement {member})")
+            assert len(edited) == len(candidates)
+            path.write_text(edited)
+            os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
             # Both packages follow the application choice. The explicit key stays fixed.
             assert run(compiler, "run", main).stdout.strip() == f"{expected} {expected} false", member
-            if member == "constant-id":
+            report = run(compiler, "lifetimes", main, "--calls").stdout
+            rows = [row for row in csv.DictReader(report.splitlines(), delimiter="\t")
+                    if row["call"] == "identity.same-id?" and row["kind"] == "implementation"]
+            assert len(rows) == 1 and rows[0]["declaration"] == member, rows
+            selected = rows[0]
+            assert Path(selected["target_file"]).resolve() == path.resolve()
+            assert edited.splitlines()[int(selected["target_line"])-1].startswith(f"(defn {member} ")
+            if member == "uniform-id":
                 # Change only the body. The generated signatures of both
                 # matches? and contains-entity? lose a compile-time parameter.
                 pairs.write_text(generic.replace("(identity.same-id? a b)", "(= a b)"))

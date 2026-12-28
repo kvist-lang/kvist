@@ -51,6 +51,9 @@ library_stage_function :: proc(e: ^Emitter, symbol: CST_Form) -> (^Proc_Decl, Co
     }
     name := map_name(symbol.text)
     defer delete(name)
+    if _, local := lookup_local_type(e, name); local || case_type_shadowed(e, name) {
+        return nil, {message = "local binding shadows a library step function", span = symbol.span}
+    }
     fn, ok := find_proc_decl(e, name)
     if !ok {
         return nil, {message = fmt.tprintf("unknown library step function: %s", symbol.text), span = symbol.span}
@@ -80,7 +83,7 @@ library_stage_config_type :: proc(e: ^Emitter, descriptor: CST_Form) -> (string,
     return ty, {}
 }
 
-library_stage_decl :: proc(e: ^Emitter, step: Transform_Step, suffix: []Transform_Step, site: Span) -> (stage: Library_Stage, err: Compile_Error) {
+library_stage_decl :: proc(e: ^Emitter, step: Transform_Step, suffix: []Transform_Step, sink: Reduction_Consumer, site: Span) -> (stage: Library_Stage, err: Compile_Error) {
     procs: [4]^Proc_Decl
     for symbol, i in step.callback.items[:4] {
         fn, issue := library_stage_function(e, symbol)
@@ -146,8 +149,14 @@ library_stage_decl :: proc(e: ^Emitter, step: Transform_Step, suffix: []Transfor
         }
     }
     if view {
-        if issue := check_library_view_storage(e, feed, finish, step); issue.message != "" { return {}, issue }
-        if issue := check_library_projection(e, output, suffix, site); issue.message != "" { return {}, issue }
+        if issue := check_library_view_storage(e, feed, finish, step, site); issue.message != "" { return {}, issue }
+        record_view_dependency(e, feed.name)
+        record_view_dependency(e, finish.name)
+        if len(suffix) == 0 && sink.kind == .Fold {
+            if issue := check_library_view_reducer(e, output, sink); issue.message != "" { return {}, issue }
+        } else if issue := check_library_projection(e, output, suffix, site); issue.message != "" {
+            return {}, issue
+        }
     }
     return {start = start.name, feed = feed.name, finish = finish.name, close = close.name,
             input = input, output = output, state = state, error_ty = error_ty}, {}

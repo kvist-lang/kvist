@@ -207,6 +207,8 @@ to find a contract and its callers before editing. The same commands work
 for a person at a terminal, an editor or a coding agent. Our
 [design goal](docs/design-principles.md#design-for-people-and-coding-agents)
 is to make native code economical to change and easy for a person to review.
+Use [`lifetimes --calls`](docs/tooling.md#inspect-individual-calls) to trace
+a call to its implementation and see which input a result can borrow.
 
 ```sh
 ./kvist check examples/language/hello.kvist
@@ -216,6 +218,7 @@ is to make native code economical to change and easy for a person to review.
 ./kvist eval examples/collections/higher-order.kvist '(threaded-total)'
 ./kvist expand examples/collections/higher-order.kvist '(threaded-total)'
 ./kvist lifetimes examples/collections/ownership-warnings.kvist
+./kvist lifetimes examples/collections/higher-order.kvist --calls
 ```
 
 Run `./scripts/smoke.sh` for a quick local check.

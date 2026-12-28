@@ -674,6 +674,11 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
     }
     if !strings.contains(head_name, ".") || first_keyword_arg_tail_start(form.items[1:]) >= 0 {
         if call_name, proc_decl, ok_proc := resolve_call_with_args(e, head.text, form.items[1:]); ok_proc {
+            origin := proc_decl
+            emitted_name := &call_name if e.call_inspection != nil else nil
+            defer if emitted_name != nil {
+                inspect_resolved_call(e, form, head_name, origin, call_name)
+            }
             call := form
             forwarding_map := CORE_COLLECTIONS && len(proc_decl.mapping_requirements) > 0
             when CORE_COLLECTIONS {
@@ -706,7 +711,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                 if !ok_args {
                     return "", err_args, false
                 }
-                if specialized, found := static_callback_forward(e, proc_decl, call_args[:resolution.split], arg_texts_with_named[:]); found {
+                if specialized, found := static_callback_forward(e, proc_decl, call_args[:resolution.split], arg_texts_with_named[:], emitted_name); found {
                     return specialized, {}, true
                 }
                 return emit_call_text(call_name, arg_texts_with_named[:]), {}, true
@@ -726,7 +731,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                     if err_mapping.message != "" { return "", err_mapping, false }
                 }
             }
-            specialized_call, handled_specialized, err_specialized, ok_specialized := emit_specialized_proc_call_if_needed(e, call_name, proc_decl, call_args, form.span, collection_call)
+            specialized_call, handled_specialized, err_specialized, ok_specialized := emit_specialized_proc_call_if_needed(e, call_name, proc_decl, call_args, form.span, collection_call, emitted_name)
             if handled_specialized {
                 if !ok_specialized {
                     return "", err_specialized, false
@@ -753,7 +758,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                     }
                 }
             }
-            if specialized, found := static_callback_forward(e, proc_decl, call_args, arg_texts_with_defaults[:]); found {
+            if specialized, found := static_callback_forward(e, proc_decl, call_args, arg_texts_with_defaults[:], emitted_name); found {
                 return specialized, {}, true
             }
             return emit_call_text(call_name, arg_texts_with_defaults[:]), {}, true
@@ -781,6 +786,17 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         return generic_ctor, err_generic_ctor, ok_generic_ctor
     }
     general_args := form.items[1:]
+    if e.call_inspection != nil {
+        if _, is_group := find_overload_decl(e, head_name); is_group {
+            if _, shadow := lookup_local_type(e, head_name); !shadow && !head.local_call {
+                if writer := emitted_array_writer(e, head_name, general_args); writer != nil {
+                    inspect_call_use(e, head.span, "selected", writer.name)
+                } else {
+                    inspect_call_use(e, head.span, "group", head_name, "resolved by Odin")
+                }
+            }
+        }
+    }
     if named_start := first_keyword_arg_tail_start(general_args); named_start >= 0 {
         arg_texts_with_mixed, err_mixed, ok_mixed := emit_general_mixed_call_arg_texts(e, head_name, general_args[:named_start], general_args[named_start:], form.span)
         if ok_mixed {

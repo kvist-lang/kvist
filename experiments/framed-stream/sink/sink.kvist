@@ -1,0 +1,21 @@
+(package sink)
+(import io "core:io")
+
+;; Each successful prefix advances the next write and restores the retry
+;; budget. The borrowed payload is valid only for this synchronous call.
+(defn write! [stream: io.Writer payload: []byte retries: int] -> [written: int err: io.Error]
+  (let [stalls 0]
+    (while (< written (len payload))
+      (let [[n cause] (io.write stream payload[written:])]
+        (when (or (< n 0) (> n (- (len payload) written)))
+          (return written .Invalid-Write))
+        (mut! written += n)
+        (when (or (= written (len payload))
+                  (and (!= cause .None) (!= cause .Short-Write) (!= cause .No-Progress)))
+          (return written cause))
+        (if (> n 0)
+          (set! stalls 0)
+          (do
+            (when (>= stalls retries) (return written .No-Progress))
+            (inc! stalls)))))
+    (return written .None)))

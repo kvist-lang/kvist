@@ -840,28 +840,72 @@ form_contains_delete_of_name :: proc(form: CST_Form, name: string) -> bool {
     return false
 }
 
-form_borrow_owner_arg :: proc(form: CST_Form, e: ^Emitter = nil) -> (CST_Form, bool) {
-    if !form_is_borrowed_view_result(form, e) || form.kind != .List || len(form.items) < 2 {
-        return {}, false
+borrow_source_type :: proc(e: ^Emitter, ty, param: string) -> bool {
+    if type_text_can_borrow_return_from_param(ty, param) { return true }
+    if type_text_is_string(ty) && param == "Data" { return true }
+    if !type_text_is_slice(ty) { return false }
+    if record, found := find_struct_decl(e, param); found {
+        for field in record.fields { if type_text_is_slice(field.ty) { return true } }
     }
-    head, ok_head := form_head_symbol_text(form)
-    if !ok_head {
-        return {}, false
+    return false
+}
+
+// Preserve all compatible origins until the callee's return paths prove
+// otherwise. The first slice in the signature may only supply a bound.
+// Positions here refer to the actual call, including named arguments.
+borrowed_call_arguments :: proc(e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form, result_index := -1) -> []CST_Form {
+    ty, known := borrowed_return_type_text(decl.returns)
+    if result_index >= 0 {
+        ty = result_dependency_type(decl, result_index)
+        known = type_text_is_slice(ty) || type_text_is_string(ty)
     }
-    owner_idx := 1
-    if proc_decl, ok_proc := proc_decl_borrowed_view_decl(e, head); ok_proc {
-        if idx, ok_idx := proc_decl_borrow_owner_arg_index(proc_decl); ok_idx {
-            owner_idx = idx + 1
+    if !known || len(args) == 0 { return nil }
+    named := first_keyword_arg_tail_start(args)
+    first, multiple := -1, false
+    for _, i in args {
+        index, found := ownership_ir_call_parameter_index(decl, args, named, i)
+        if !found || !borrow_source_type(e, ty, decl.params[index].ty) { continue }
+        if first >= 0 { multiple = true; break }
+        first = i
+    }
+    if first < 0 { return nil }
+    // Managed Data follows the retain/release contract. Its dependency
+    // query intentionally treats a retained result as independent.
+    if ty == "Data" || (!multiple && result_index < 0) { return args[first:first+1] }
+    // An opaque call can still alias its input. Drop only a proven
+    // independent candidate, never an uncertain one.
+    result := make([dynamic]CST_Form, context.temp_allocator)
+    for arg, i in args {
+        index, found := ownership_ir_call_parameter_index(decl, args, named, i)
+        if !found || !borrow_source_type(e, ty, decl.params[index].ty) { continue }
+        if len(decl.params) > 64 { append(&result, arg); continue }
+        query := Result_Dependency_Query{states = make(map[Result_Dependency_Key]Result_Dependency_State), projected = true}
+        defer delete(query.states)
+        for slot in 0..<result_dependency_count(decl) {
+            if result_index >= 0 && slot != result_index { continue }
+            if result_dependency_type(decl, slot) != ty { continue }
+            if result_dependency_proc(e, decl, slot, u64(1) << uint(index), &query, 0) || query.uncertain {
+                append(&result, arg)
+                break
+            }
         }
     }
-    if owner_idx >= len(form.items) { return {}, false }
-    return form.items[owner_idx], true
+    return result[:]
+}
+
+form_borrow_owner_args :: proc(form: CST_Form, e: ^Emitter = nil) -> []CST_Form {
+    if form.kind != .List || len(form.items) < 2 || form.items[0].kind != .Symbol || form.items[0].local_call { return nil }
+    if decl, ok := proc_decl_borrowed_view_decl(e, form.items[0].text); ok {
+        return borrowed_call_arguments(e, decl, form.items[1:])
+    }
+    if form_is_borrowed_interop_view_result(e, form) { return form.items[1:2] }
+    return nil
 }
 
 form_direct_borrow_owner_name :: proc(form: CST_Form, e: ^Emitter = nil) -> (string, bool) {
-    owner, ok := form_borrow_owner_arg(form, e)
-    if !ok || owner.kind != .Symbol { return "", false }
-    return map_name(owner.text), true
+    owners := form_borrow_owner_args(form, e)
+    if len(owners) != 1 || owners[0].kind != .Symbol { return "", false }
+    return map_name(owners[0].text), true
 }
 
 // Only native append stores its trailing arguments and preserves
@@ -977,6 +1021,10 @@ proc_decl_transfers_param_in_result :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, 
     if type_text_has_data_lifecycle(e, proc_decl.params[param_index].ty) {
         return false
     }
+    // A borrowed slice aliases storage. Keeping its descriptor does not
+    // transfer the caller's dynamic array or its deletion obligation.
+    if proc_decl.returns.kind == .Single && type_text_is_slice(proc_decl.returns.single_ty) &&
+       proc_decl.borrows_result { return false }
     // Following a forwarded parameter may specialize another generic call.
     // Resolve its arguments against this declaration, even if the caller
     // happens to have a different local with the same name.

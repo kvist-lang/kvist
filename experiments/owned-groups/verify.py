@@ -1,5 +1,6 @@
 """Check nested cleanup across a package boundary, including warm edits."""
 import argparse
+import csv
 import os
 from pathlib import Path
 import subprocess
@@ -52,7 +53,8 @@ def verify(work, compiler):
 (import p "../producer")
 (defn rows [] -> (dynamic (dynamic int)) (p.make-a))
 """)
-    (work / "consumer/consumer.kvist").write_text("""(package consumer)
+    consumer = work / "consumer/consumer.kvist"
+    consumer.write_text("""(package consumer)
 (import w "../wrapper")
 (defn count-groups [] -> int (let [xs (w.rows)] (len xs)))
 """)
@@ -71,6 +73,14 @@ def verify(work, compiler):
             raise RuntimeError(f"lifetime inspection missed {name} in the producer\n{info}")
         for cold in (False, False, True):
             run(compiler, "compile", app, "--packages", "-o", output, cold=cold)
+            report = run(compiler, "lifetimes", consumer, "--calls", cold=cold)
+            calls = [r for r in csv.DictReader(report.splitlines(), delimiter="\t") if r["call"] == "w.rows"]
+            rows = {r["kind"]: r for r in calls}
+            assert rows["direct"]["declaration"] == "rows", calls
+            assert Path(rows["direct"]["target_file"]).resolve() == wrapper.resolve()
+            assert rows["cleanup"]["declaration"] == "release-" + expected.lower(), calls
+            assert Path(rows["cleanup"]["target_file"]).resolve() == producer.resolve()
+            assert rows["direct"]["column"] == rows["cleanup"]["column"]
             actual = run("odin", "run", output, "-file", "-warnings-as-errors")
             if actual != expected + "\n0":
                 raise RuntimeError(f"expected cleanup {expected}, got {actual!r} (cold={cold})")
