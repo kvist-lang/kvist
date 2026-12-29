@@ -1,0 +1,69 @@
+(package core)
+
+;; Build a typed expression from the inside out. No function object survives
+;; expansion. The compiler only supplies the signatures of named inputs.
+(defmacro- compose [fs x]
+  (let [f (first fs)
+        sig (kvist-intrinsic-unary-signature f)
+        input (first sig)
+        output (nth sig 1)]
+    (if (= (count fs) 1)
+      (vector input output (list f x))
+      (let [inner (compose (rest fs) x)]
+        (if (= input (nth inner 1))
+          (vector (first inner) output (list f (nth inner 2)))
+          (error (str "comp expects " (text input) " at " (text f)
+                      " but receives " (text (nth inner 1))) f))))))
+
+(defmacro- unary [x input output body]
+  (let [param (symbol (str (name x) ":"))]
+    `(fn [~param ~input] ~(symbol "->") ~output ~body)))
+
+(defmacro- procedure? [f]
+  (and (symbol? f) (kvist-intrinsic-declared-proc? f)))
+
+(defmacro comp
+  "Compose named unary functions from right to left.
+
+  Bind the result with def or a simple let binding. With transform steps,
+  comp retains the input order of the pipeline."
+  [f & fs]
+  (let [parts (list f fs)]
+    (if (some? procedure? parts)
+      (let [x (gensym "arg")
+            expr (compose parts x)]
+        (unary x (first expr) (nth expr 1) (nth expr 2)))
+      (list (kvist-intrinsic-transform-head "comp") f fs))))
+
+(defmacro- combine [op input ps x]
+  (let [p (first ps)
+        sig (kvist-intrinsic-unary-signature p)
+        call (list p x)]
+    (cond
+      (not (= (first sig) input))
+      (error (str "predicate " (text p) " must accept " (text input) " but accepts " (text (first sig))) p)
+      (not (= (nth sig 1) 'bool))
+      (error (str "predicate " (text p) " must return bool but returns " (text (nth sig 1))) p)
+      (= (count ps) 1) call
+      :else (list op call (combine op input (rest ps) x)))))
+
+(defmacro- predicate [op ps]
+  (let [x (gensym "arg")
+        input (first (kvist-intrinsic-unary-signature (first ps)))
+        body (combine op input ps x)]
+    (unary x input 'bool (if (= op 'not) (list op body) body))))
+
+(defmacro every-pred
+  "Combine unary boolean predicates. Stop at the first false result."
+  [p & ps]
+  (predicate 'and (list p ps)))
+
+(defmacro some-fn
+  "Combine unary boolean predicates. Stop at the first true result."
+  [p & ps]
+  (predicate 'or (list p ps)))
+
+(defmacro complement
+  "Return a unary predicate that negates the result of p."
+  [p]
+  (predicate 'not (list p)))

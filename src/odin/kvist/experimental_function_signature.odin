@@ -1,6 +1,38 @@
 package kvist
 
+import "core:fmt"
+import "core:os"
 import "core:strings"
+
+// Preserve the caller's spelling in diagnostics, including :refer imports.
+function_operand_name :: proc(form: CST_Form) -> string {
+    if form.source_text != "" { return form.source_text }
+    return display_head_name(form.text)
+}
+
+core_function_file :: proc(path: string) -> bool {
+    _, file := os.split_path(path)
+    return file == "functions.kvist"
+}
+
+explicit_core_function :: proc(name: string) -> bool {
+    return name == "comp" || name == "complement" || name == "every-pred" || name == "some-fn"
+}
+
+installed_core_function :: proc(top: CST_Top_Form) -> bool {
+    if !core_function_file(top.source_path) { return false }
+    core := installed_source_directory(top.source_path, "kvist:core")
+    defer delete(core)
+    dir, _, found := source_package_dir(top.source_path)
+    defer delete(dir)
+    return found && core != "" && dir == core
+}
+
+has_function_macros :: proc(macros: []User_Macro) -> bool {
+    when EXPERIMENTAL_EXTENSIONS { return true }
+    for m in macros { if m.core_function { return true } }
+    return false
+}
 
 // An unannotated def can become a named procedure after expansion.
 function_initializer_span :: proc(form: CST_Form) -> Span {
@@ -73,6 +105,9 @@ macro_function_signature :: proc(form: CST_Form, macros: []User_Macro, bindings:
     defer macro_value_delete_backing(&arg)
     if arg.kind != .Form { return {}, err, false }
     err.span = arg.form.span
+    if active_macro_lookup_index.in_core_function && arg.form.kind == .Symbol {
+        err.message = fmt.tprintf("expected a named unary function with an explicit concrete result, got %s", function_operand_name(arg.form))
+    }
     if arg.form.kind != .Symbol || arg.form.local_call { return {}, err, false }
     top, found := unary_function_declaration(active_macro_lookup_index, arg.form.text)
     if !found { return {}, err, false }
@@ -87,6 +122,12 @@ macro_function_signature :: proc(form: CST_Form, macros: []User_Macro, bindings:
     } else if len(fn.params) != 1 { return {}, err, false }
     for param in fn.params {
         if strings.contains(param.ty, "$") { return {}, err, false }
+    }
+    if active_macro_lookup_index.in_core_function &&
+       (!type_text_is_plain_value_scalar(fn.params[0].ty) || !type_text_is_plain_value_scalar(fn.returns.single_ty)) {
+        err.message = fmt.tprintf("composition requires a scalar input and result, got %s with %s -> %s",
+                                  function_operand_name(arg.form), fn.params[0].ty, fn.returns.single_ty)
+        return {}, err, false
     }
     result := CST_Form{kind = .Vector, span = arg.form.span}
     for param in fn.params {

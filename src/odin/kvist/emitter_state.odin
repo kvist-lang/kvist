@@ -232,6 +232,7 @@ Emitter :: struct {
     builder:                   strings.Builder,
     indent:                    int,
     decls:                     []IR_Decl,
+    direct_returns:            Direct_Return_Calls,
     structs:                   [dynamic]Struct_Decl,
     unions:                    [dynamic]Union_Decl,
     enum_case_scope:           ^Enum_Case_Scope,
@@ -435,6 +436,7 @@ merge_emitter_features :: proc(target: ^Emitter_Features, source: Emitter_Featur
 prepare_ir_decls_for_emission :: proc(
     decls: []IR_Decl,
     profile: ^Compile_Profile = nil,
+    direct_returns: Direct_Return_Calls = nil,
 ) -> (Compile_Error, bool) {
     analysis_start: time.Tick
     if profile != nil {
@@ -446,7 +448,7 @@ prepare_ir_decls_for_emission :: proc(
     features := Emitter_Features{}
     import_cache := Emitter_Import_Cache{}
     defer emitter_import_cache_delete(&import_cache)
-    e := analyze_lifetime_decls(decls, &features, &import_cache)
+    e := analyze_lifetime_decls(decls, &features, &import_cache, direct_returns)
     return classify_def_initializers(&e)
 }
 
@@ -454,10 +456,12 @@ prepare_ir_decls_for_emission :: proc(
 // tools that only inspect ownership and never emit any Odin.
 analyze_lifetime_decls :: proc(
     decls: []IR_Decl, features: ^Emitter_Features, import_cache: ^Emitter_Import_Cache,
+    direct_returns: Direct_Return_Calls = nil,
 ) -> Emitter {
     emitter_import_cache_init(import_cache)
     e := Emitter{
         decls = decls,
+        direct_returns = direct_returns,
         features = features,
         import_cache = import_cache,
     }

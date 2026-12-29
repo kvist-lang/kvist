@@ -807,6 +807,9 @@ emit_stmt :: proc(
             if bad_let_defer_return {
                 return err_let_defer_return, false
             }
+            if issue, bad := local_view_result_escape(e, bindings[:], body[:], returns); bad {
+                return issue, false
+            }
         }
         err_defer_transfer, bad_defer_transfer :=
             let_defer_transfer_error(e, bindings[:], body[:])
@@ -910,18 +913,7 @@ emit_stmt :: proc(
                     }
                 }
             } else {
-                value: string
-                err_value: Compile_Error
-                ok_value: bool
-                if form_has_nested_owned_value(binding.value, e) {
-                    value, err_value, ok_value = emit_expr_with_owned_nested_temps(e, binding.value)
-                } else {
-                    err_owned, bad_owned := owned_result_usage_error(binding.value, true, e)
-                    if bad_owned {
-                        return err_owned, false
-                    }
-                    value, err_value, ok_value = emit_expr_for_expected_type(e, binding.value, binding.ty)
-                }
+                value, err_value, ok_value := emit_let_binding_value(e, binding, form)
                 if !ok_value {
                     return err_value, false
                 }
@@ -2054,14 +2046,17 @@ emit_stmt :: proc(
         emit_prefixed_expr(e, "", raw)
         return {}, true
     case:
-        allow_root_owned := last_in_proc && returns.kind != .None
+        // Native panic terminates the procedure and produces no return value.
+        terminal := head.text == "panic" &&
+                    native_call_is_unshadowed(e, head, check_raw_decls = true) &&
+                    !case_type_shadowed(e, head.text)
+        returns_value := last_in_proc && returns.kind != .None && !terminal
         discard_owned :=
             form_requires_owned_discard_cleanup(e, form) ||
             form_has_owned_result_lifecycle(e, form) ||
             form_has_owned_aggregate_result_fields(e, form) ||
             form_has_owned_union_result_variant(e, form)
-        if last_in_proc &&
-           returns.kind != .None &&
+        if returns_value &&
            form_is_borrowed_view_result(form, e) &&
            borrowed_view_owner_has_nested_owned_value(e, form) {
             return Compile_Error{
@@ -2069,8 +2064,8 @@ emit_stmt :: proc(
                 span = form.span,
             }, false
         }
-        if !(discard_owned && !allow_root_owned) {
-            err_owned, bad_owned := owned_result_usage_error(form, allow_root_owned, e, materialize_receivers = CORE_COLLECTIONS)
+        if !(discard_owned && !returns_value) {
+            err_owned, bad_owned := owned_result_usage_error(form, returns_value, e, materialize_receivers = CORE_COLLECTIONS)
             if bad_owned {
                 return err_owned, false
             }
@@ -2080,7 +2075,7 @@ emit_stmt :: proc(
         ok_expr: bool
         if form_has_nested_owned_value(form, e) {
             expr, err_expr, ok_expr = emit_expr_with_owned_nested_temps(e, form)
-        } else if last_in_proc && returns.kind == .Single {
+        } else if returns_value && returns.kind == .Single {
             expr, err_expr, ok_expr = emit_expr_for_expected_type(e, form, returns.single_ty)
         } else {
             expr, err_expr, ok_expr = emit_expr(e, form)
@@ -2088,7 +2083,7 @@ emit_stmt :: proc(
         if !ok_expr {
             return err_expr, false
         }
-        if last_in_proc && returns.kind != .None {
+        if returns_value {
             if form_value_arity(e, form) == .Single {
                 emit_return_expr_with_ownership_cleanup(
                     e,
@@ -2104,7 +2099,7 @@ emit_stmt :: proc(
         } else if discard_owned {
             emit_discarded_expr(e, form, expr)
         } else {
-            emit_statement_expr(e, form, expr, discard_result)
+            emit_statement_expr(e, form, expr, discard_result && !terminal)
         }
         ownership_ir_emit_active_transfer_updates(e, form)
         ownership_ir_emit_active_destroy_updates(e, form)
@@ -2236,18 +2231,7 @@ emit_eval_print_stmt :: proc(e: ^Emitter, form: CST_Form) -> (Compile_Error, boo
                     return err_flat, false
                 }
             } else {
-                value: string
-                err_value: Compile_Error
-                ok_value: bool
-                if form_has_nested_owned_value(binding.value, e) {
-                    value, err_value, ok_value = emit_expr_with_owned_nested_temps(e, binding.value)
-                } else {
-                    err_owned, bad_owned := owned_result_usage_error(binding.value, true, e)
-                    if bad_owned {
-                        return err_owned, false
-                    }
-                    value, err_value, ok_value = emit_expr_for_expected_type(e, binding.value, binding.ty)
-                }
+                value, err_value, ok_value := emit_let_binding_value(e, binding, form)
                 if !ok_value {
                     return err_value, false
                 }

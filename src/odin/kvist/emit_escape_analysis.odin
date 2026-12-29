@@ -138,10 +138,7 @@ type_text_is_plain_value :: proc(e: ^Emitter, text: string, depth: int = 0) -> b
     if type_text_is_plain_value_scalar(trimmed) {
         return true
     }
-    if _, ok_enum := find_enum_decl(e, trimmed); ok_enum {
-        return true
-    }
-    if type_text_is_fixed_array(trimmed) {
+    if type_text_is_fixed_array(trimmed) && !strings.has_prefix(trimmed, "[^]") {
         close := strings.index(trimmed, "]")
         return close > 1 && close+1 < len(trimmed) &&
                type_text_is_plain_value(e, trimmed[close+1:], depth+1)
@@ -163,6 +160,33 @@ type_text_is_plain_value :: proc(e: ^Emitter, text: string, depth: int = 0) -> b
             }
         }
         return true
+    }
+    return type_name_is_plain_scalar(e, trimmed, depth)
+}
+
+type_name_is_plain_scalar :: proc(e: ^Emitter, name: string, depth: int) -> bool {
+    ensure_emitter_indexes(e)
+    if name not_in e.enum_indices && name not_in e.const_indices { return false }
+    // A generic type can hide an enum or alias of the same name.
+    for local in e.local_types {
+        if local.ty == "typeid" && strings.trim_prefix(local.name, "$") == name { return false }
+        if !strings.contains(local.ty, "$") { continue }
+        params := generic_type_params_in_text(local.ty)
+        defer delete(params)
+        if generic_param_in_slice(params[:], name) { return false }
+    }
+    // A package alias of a scalar or enum has the same storage as its
+    // target. Only follow whole declared names. A pointer or view carrying
+    // an enum still depends on the storage that contains it.
+    current := name
+    for level in depth..=16 {
+        if current in e.enum_indices || type_text_is_plain_value_scalar(current) { return true }
+        idx, found := e.const_indices[current]
+        if !found || !e.decls[idx].const_decl.is_type_alias { return false }
+        // Distinct changes nominal identity, not the storage of the scalar.
+        // Continue proving the underlying name. Pointer, slice and aggregate
+        // spellings still fail the whole-name lookup.
+        current = strings.trim_prefix(e.decls[idx].const_decl.type_alias, "distinct ")
     }
     return false
 }
@@ -576,6 +600,13 @@ form_value_carries_deferred_binding_names :: proc(e: ^Emitter, form: CST_Form, n
             }
             return false
         }
+        // A returned record can carry a borrowed field into a consuming
+        // store without the constructor itself consuming that field.
+        query: Result_Dependency_Query
+        defer delete(query.states)
+        called, mask := borrowed_call_inputs(e, form, names, &query)
+        if called != nil && called.returns.kind == .Single &&
+           record_result_borrows_input(e, called, 0, mask, &query) { return true }
         for item, item_index in form.items[1:] {
             if call_arg_transfers_owned_result(e, form, item_index+1) &&
                form_value_carries_deferred_binding_names(e, item, names) {

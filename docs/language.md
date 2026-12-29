@@ -906,6 +906,18 @@ released in reverse order at package shutdown. Reads remain direct typed
 accesses; there is no Var indirection. Use an explicit type for runtime forms
 whose result cannot be inferred from a single-result Kvist call.
 
+A direct alias such as `(def item d.item)` reads a previously initialized
+runtime binding once. This works for plain values and built-in `Data`.
+A `distinct int` field keeps its type and has the storage of an integer.
+Each `Data` binding retains its own reference. For native storage such
+as strings and dynamic arrays, use the original binding and keep its
+lifetime explicit.
+
+A declared constant can supply a fixed array bound. After `(def page-size 10)`,
+`(zero [page-size]byte)` creates ten zero bytes. A qualified declaration
+such as `[settings.page-size]byte` resolves in the imported package.
+Ordinary Odin dimensions such as `[N-1]byte` remain expressions.
+
 Untyped `def` also declares Odin type aliases when the right-hand side is a
 type expression:
 
@@ -914,7 +926,13 @@ type expression:
 (def Order-Groups map[int][dynamic]Order)
 ```
 
-These lower to ordinary Odin aliases:
+A plain alias of a Kvist struct also exposes its constructor, including
+when another package re-exports the alias. Given `(def Point d.Point)`,
+a client can write `(api.Point)`, `(api.Point 1 2)` or `(api.Point :x 1 :y 2)`.
+The original struct supplies the field definitions and managed cleanup.
+A `distinct` type keeps its own conversion rules.
+
+The two aliases above generate the following Odin code.
 
 ```odin
 Handle :: distinct rawptr
@@ -1192,6 +1210,49 @@ signature:
   (= value expected))
 ```
 
+### Static protocols
+
+Use a protocol when a generic algorithm needs an operation whose
+implementation depends on the first argument's concrete type.
+
+```clojure
+(import "kvist:protocols" :refer [extend-type])
+
+(defprotocol Runnable
+  (ready? [item: $Self now: int] -> bool))
+
+(defstruct Job [id: int due: int])
+(defn- due? [job: Job now: int] -> bool (<= job.due now))
+(extend-type Job Runnable (ready? due?))
+
+(defn available? [item: (Runnable $T) now: int] -> bool
+  (ready? item now))
+```
+
+`$Self` introduces the receiver. Later arguments of type `Self` must
+have the same type. `(Runnable $T)` declares the requirement on `T`.
+A generic caller that forwards this requirement declares it too.
+
+The standard compiler supports one method with a fixed scalar result,
+a plain Kvist struct passed by value and one explicit constraint per
+generic procedure. Register a named procedure in the entry package or
+import the adapter package directly. The compiler checks the signature
+and rejects conflicting registrations. The selected method becomes a
+direct procedure call. Pass a function explicitly when different calls
+in the same program need different policies.
+
+Declare the protocol in a source file. The REPL can use its methods.
+See the [runnable example](../examples/language/protocols.kvist) and
+[adapter and package rules](protocols.md).
+
+### Composed functions
+
+An unannotated top-level `(def name (fn [x: int] -> int ...))` defines
+a procedure with a statically known signature. It can serve as a named
+callback. [Function composition](packages.md#composing-functions) uses
+this same representation. An explicit function type on the binding
+retains the ordinary typed value rules.
+
 ### Polymorphism, Formatting, And Overloads
 
 Kvist supports parametric polymorphism through `$` type parameters. A type
@@ -1381,6 +1442,22 @@ Multiple return values bind positionally:
 
 This is the ordinary pattern for "value plus success flag" and "value plus
 error" APIs.
+
+A `let` pattern can bind multiple results from an `if`. Only the chosen
+branch runs. Its arguments and the condition see the outer bindings.
+
+```clojure
+(defn pair [n: int] -> [a: int b: int] (return n n))
+
+(let [choose true
+      [a b] (if choose (pair 1) (pair 2))]
+  (println a b))
+```
+
+Both branches must call procedures with known, matching result types.
+Nested `if` branches work too. For results that carry storage, including
+`string` and `Data`, bind the results inside each branch. Destructuring
+one native sequence or one `Data` value follows the usual rules.
 
 The most common multi-return shapes are:
 

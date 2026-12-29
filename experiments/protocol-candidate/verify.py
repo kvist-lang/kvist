@@ -1,4 +1,4 @@
-"""Check one public protocol candidate across source tools, compiled code and the REPL."""
+"""Check standard protocols across source tools, compiled code and the REPL."""
 import argparse
 import csv
 import json
@@ -12,7 +12,6 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 ORDERING = HERE.parent / "core-foundations/ordering"
 FLAG = "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true"
-CANDIDATE = "-define:KVIST_EXPERIMENTAL_PROTOCOLS=true"
 
 
 def check(condition, evidence):
@@ -24,7 +23,7 @@ def rows(report):
     return list(csv.DictReader(report.splitlines(), delimiter="\t"))
 
 
-def verify(work, compiler, standard, candidate):
+def verify(work, compiler, standard):
     env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"), KVIST_CACHE_DIR=str(work / "cache"),
                TMPDIR=str(work) + os.sep)
     env.pop("KVIST_NO_COMPILE_CACHE", None)
@@ -46,7 +45,6 @@ def verify(work, compiler, standard, candidate):
 
     compiler = compiler or build("extensions", FLAG)
     standard = standard or build("standard")
-    candidate = candidate or build("candidate", CANDIDATE)
     for package in (HERE / "app", HERE / "bridge", HERE / "queue", ORDERING.parent / "model",
                     ORDERING / "ops", ORDERING / "versions"):
         shutil.copytree(package, work / package.relative_to(HERE.parent))
@@ -56,9 +54,7 @@ def verify(work, compiler, standard, candidate):
     adapter = ordering / "versions/versions.kvist"
     output = work / "main.odin"
 
-    run(standard, "requirements", ops, error="declaring a protocol requires " + CANDIDATE)
-    run(standard, "compile", app, "-o", output, error="kvist:protocols requires " + CANDIDATE)
-    for cli in (standard, candidate, compiler):
+    for cli in (standard, compiler):
         signature = "(compare [a: $Self b: Self] -> int)"
         doc = run(cli, "doc", app, "ops.Comparable")
         check(f"(defprotocol Comparable {signature})" in doc, doc)
@@ -72,13 +68,12 @@ def verify(work, compiler, standard, candidate):
               {f"{ops}:7:8", f"{ops}:10:11", f"{app}:18:28"}, uses)
         local = run(cli, "references", app, "compare", "--line", "12", "--column", "4", "--root", work)
         check([line.split("\t")[0] for line in local.splitlines()] == [f"{app}:12:4"], local)
-    print("All three source indexes agree on declarations, uses and shadowing. The standard build retains its gate.")
+    print("Both source indexes agree on declarations, uses and shadowing.")
 
     # Reuse the same paths and cache across all builds. A successful wide
-    # build must never authorize a feature in either narrower compiler.
-    for cli in (candidate, compiler):
+    # build must never authorize an inline adapter in a standard build.
+    for cli in (standard, compiler):
         check_application(work, cli, app, ops, adapter, output, run)
-    run(standard, "compile", app, "-o", output, error="kvist:protocols requires " + CANDIDATE)
     original = adapter.read_text()
     inline = original.replace("(compare compare-versions)",
                               "(compare [a: model.Version b: model.Version] -> int (compare-versions a b))")
@@ -86,12 +81,12 @@ def verify(work, compiler, standard, candidate):
     for flags in ([], ["--packages"]):
         adapter.write_text(inline)
         run(compiler, "compile", app, *flags, "-o", output)
-        failure = run(candidate, "compile", app, *flags, "-o", output, error="one named procedure")
+        failure = run(standard, "compile", app, *flags, "-o", output, error="one named procedure")
         check(f"{adapter}:16:1:" in failure, failure)
         adapter.write_text(original)
-        run(candidate, "compile", app, *flags, "-o", output)
+        run(standard, "compile", app, *flags, "-o", output)
     print("The warm cache preserves the boundary between named and inline adapters.")
-    for cli in (candidate, compiler):
+    for cli in (standard, compiler):
         check_queue(work / "protocol-candidate/queue", cli, output, run)
 
 
@@ -193,10 +188,8 @@ def check_application(work, compiler, app, ops, adapter, output, run):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", type=Path, help="CLI built with " + FLAG)
-    parser.add_argument("--candidate-compiler", type=Path, help="CLI built with " + CANDIDATE)
     parser.add_argument("--standard-compiler", type=Path, help="ordinary CLI without extensions")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="kvist-protocol-candidate-") as directory:
         verify(Path(directory).resolve(), args.compiler and args.compiler.resolve(),
-               args.standard_compiler and args.standard_compiler.resolve(),
-               args.candidate_compiler and args.candidate_compiler.resolve())
+               args.standard_compiler and args.standard_compiler.resolve())

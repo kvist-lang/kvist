@@ -121,6 +121,7 @@ collection_link_view :: proc(
         program.decls[:], selected[:], suppress_shared_helpers = true,
         aggregate_features = &view.selected, data_literal_prefix = groups[coll].id,
         analysis_prepared = true, shared_import_cache = import_cache,
+        direct_returns = program.direct_returns,
     )
     if !ok || len(emitted.warnings) > 0 || view.selected.data_type ||
        view.selected.runtime_defs || len(view.selected.data_literals) > 0 { return {} }

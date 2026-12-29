@@ -1310,11 +1310,12 @@ compile_eval_path_with_map :: proc(
     expanded_eval_form: CST_Form
     err_eval_expand: Compile_Error
     ok_eval_expand := false
-    when !EXPERIMENTAL_EXTENSIONS {
+    needs_declarations := has_function_macros(macros[:])
+    if !needs_declarations {
         expanded_eval_form, err_eval_expand, ok_eval_expand = expand_interactive_form(eval_form, macros[:], aliases)
     }
     macro_eval_restore_anchor(previous_macro_anchor)
-    when !EXPERIMENTAL_EXTENSIONS {
+    if !needs_declarations {
         if !ok_eval_expand {
             context.allocator = old_allocator
             return result, clone_compile_error(err_eval_expand, result_allocator), false
@@ -1431,7 +1432,7 @@ compile_eval_path_with_map :: proc(
     // A lexical function in an expression can refer to a procedure from
     // this submission or an earlier one. Expand once their signatures
     // are available, just as for the body of an interactive definition.
-    when EXPERIMENTAL_EXTENSIONS {
+    if needs_declarations {
         previous_eval_anchor := macro_eval_set_anchor(path)
         expanded_eval_form, err_eval_expand, ok_eval_expand = expand_interactive_form(eval_form, macros[:], aliases, expanded_forms[:])
         macro_eval_restore_anchor(previous_eval_anchor)

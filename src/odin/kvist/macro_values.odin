@@ -45,6 +45,7 @@ clone_macro_param_kinds :: proc(values: []Macro_Param_Kind) -> [dynamic]Macro_Pa
 
 User_Macro :: struct {
     protocol_adapter: bool,
+    core_function: bool,
     core_string_op: Build_String_Op,
     package_qualified: bool,
     name:      string,
@@ -79,6 +80,7 @@ delete_user_macro_slice :: proc(macros: ^[dynamic]User_Macro) {
 clone_user_macro :: proc(macro_decl: User_Macro) -> User_Macro {
     return User_Macro{
         protocol_adapter = macro_decl.protocol_adapter,
+        core_function = macro_decl.core_function,
         package_qualified = macro_decl.package_qualified,
         core_string_op = macro_decl.core_string_op,
         name = strings.clone(macro_decl.name),
@@ -606,6 +608,9 @@ core_package_local_macros :: proc(anchor_path: string = ".") -> ([]User_Macro, C
 
     macros: [dynamic]User_Macro
     for file in files {
+        // Function composition is explicitly imported. In particular,
+        // a bare comp must retain the standard transform grammar.
+        if core_function_file(file.path) { continue }
         // read_package_files already parsed the file. Declaration parsing
         // owns the macro body and strings after the package is released.
         for top in file.forms {

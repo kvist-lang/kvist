@@ -6,7 +6,7 @@ import "core:strings"
 // A signature relates the receiver, optional callback and result.
 // Only native overloads and selected adapter calls survive emission.
 Operation_Contract :: struct {
-    candidate: bool,
+    user_method: bool,
     syntax: CST_Form,
     source_name: string,
     params: []Param,
@@ -256,9 +256,9 @@ link_operation_contracts :: proc(decls: []IR_Decl, protocols, result_types: []AS
                 }
                 member := Operation_Member{name = name, external = set_index == 1}
                 reason := operation_member_error(&e, contract, impl, &member)
-                when PROTOCOL_CANDIDATE {
-                    if contract.candidate && reason == "" && !type_text_is_plain_value(&e, member.receiver) {
-                        reason = "the protocol candidate requires a plain struct receiver"
+                when STANDARD_PROTOCOLS {
+                    if contract.user_method && reason == "" && !type_text_is_plain_value(&e, member.receiver) {
+                        reason = "standard Kvist requires a plain struct receiver"
                     }
                 }
                 if reason == "" && member.receiver in receivers { reason = "overlapping operation receivers" }

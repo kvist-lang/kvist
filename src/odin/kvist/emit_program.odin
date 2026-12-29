@@ -18,6 +18,7 @@ emit_selected_decls_with_source_map :: proc(
     specialized_procedures: ^[dynamic]string = nil,
     flat_collections := false,
     call_inspection: ^Call_Inspection = nil,
+    direct_returns: Direct_Return_Calls = nil,
 ) -> (Emit_Result, Compile_Error, bool) {
     total_start: time.Tick
     analysis_before, source_map_before: i64
@@ -49,6 +50,7 @@ emit_selected_decls_with_source_map :: proc(
     e := Emitter{
         builder  = strings.builder_make(),
         decls    = analysis_decls,
+        direct_returns = direct_returns,
         features = &features,
         source_map = &result.source_map,
         warnings = &result.warnings,
@@ -1616,11 +1618,12 @@ kvist_repl_stabilize_result :: proc "c" (occupied: [^]rawptr, occupied_count: in
 }
 
 emit_ir_program :: proc(program: IR_Program) -> (string, Compile_Error, bool) {
-    return emit_decls(program.decls[:])
+    result, err, ok := emit_selected_decls_with_source_map(program.decls[:], program.decls[:], direct_returns = program.direct_returns)
+    return result.output, err, ok
 }
 
 emit_ir_program_with_source_map :: proc(program: IR_Program, profile: ^Compile_Profile = nil) -> (Emit_Result, Compile_Error, bool) {
-    return emit_selected_decls_with_source_map(program.decls[:], program.decls[:], profile = profile, flat_collections = true)
+    return emit_selected_decls_with_source_map(program.decls[:], program.decls[:], profile = profile, flat_collections = true, direct_returns = program.direct_returns)
 }
 
 program_imports_fmt :: proc(program: IR_Program) -> bool {

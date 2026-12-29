@@ -1,0 +1,19 @@
+(package main)
+(import "kvist:protocols" :refer [extend-type])
+
+(defprotocol Runnable
+  (ready? [item: $Self now: int] -> bool))
+
+(defn first-ready [a: (Runnable $T) b: T now: int] -> [item: T found?: bool]
+  (cond
+    (ready? a now) (return a true)
+    (ready? b now) (return b true)
+    :else (return a false)))
+
+(defstruct Job [id: int due: int])
+(defn- due? [job: Job now: int] -> bool (<= job.due now))
+(extend-type Job Runnable (ready? due?))
+
+(defn main []
+  (let [[job found?] (first-ready (Job 17 8) (Job 23 5) 6)]
+    (when found? (println job.id))))

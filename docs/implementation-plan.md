@@ -24,14 +24,17 @@ The [first consolidation round](consolidation-2026-12-29.md#first-consolidation-
 ships [`identity`](packages.md#identity), preserves native array ownership
 through exact generic returns and audits [array growth](ownership.md#views-across-array-growth).
 See the [56 findings](findings-status.md), [switch inventory](experiment-status.md)
-and [protocol candidate](protocol-candidate.md) for decisions and evidence.
+and [static protocols](protocols.md) for decisions and evidence.
 The [second round](consolidation-2026-12-29.md#second-consolidation-round)
 isolates the smallest protocol interface, shares a proof for generic
 returns and covers package identity and cleanup in Vev. It also compares
 [integer boundaries](../experiments/data-integer-ranges/README.md) and
 [installed composition](../experiments/core-foundations/installed-composition/README.md).
-The [next priorities](consolidation-2026-12-29.md#what-comes-next)
-keep language promotion separate from the implementation work.
+The [third round](consolidation-2026-12-29.md#third-consolidation-round)
+ships [static protocols](protocols.md) and [composed functions](packages.md#composing-functions).
+It also records the target and argument of direct generic returns during
+lowering. See [next priorities](consolidation-2026-12-29.md#what-comes-next)
+for the next call family, library checks and remaining design questions.
 
 ## Core beyond collections
 
@@ -512,8 +515,10 @@ Keep the [protocol syntax](../experiments/static-extensions/README.md#protocol-s
 from the trial. Use `defprotocol` for declarations, `extend-type` for
 adapters and `reducible-from` to derive a reduction from an iterator.
 Write `(Protocol $C)` to bind the receiver type or `(Protocol $C $T)` to
-bind the item type as well. Keep user protocol declarations and adapters behind
-`KVIST_EXPERIMENTAL_EXTENSIONS`. Core collection calls ship independently.
+bind the item type as well. The [standard subset](protocols.md) covers a
+single explicit constraint and a named scalar method. Associated types,
+multiple requirements and custom collection adapters still need
+`KVIST_EXPERIMENTAL_EXTENSIONS`.
 
 | Phase | Status and next test |
 |---|---|

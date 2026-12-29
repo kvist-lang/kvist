@@ -78,8 +78,8 @@ build_string_conversions_keep_views_until_the_result_is_copied :: proc(t: ^testi
   (let [first (strip (text.to_lower "  ÆØÅ  "))
         second (strip (text.to_upper s))]
     (if (and (text.equal_fold first "ÆøÅ") (= second "USER-ID"))
-      (slice first 2)
-      second)))
+      (text.to_lower (slice first 2))
+      (text.to_upper second))))
 `, "return \"øå\"", imports = imports)
     check_build_label(t, `(defn wire [s: string] -> string
   (slice (text.to_upper s) 10))`, "string slice out of bounds", false, imports)

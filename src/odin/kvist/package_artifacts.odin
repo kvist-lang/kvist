@@ -963,7 +963,7 @@ emit_ir_program_with_package_artifacts :: proc(
     macro_files: []Macro_File_Dependency = nil,
     expanded: []CST_Top_Form = nil,
 ) -> (result: Package_Emit_Result, err: Compile_Error, ok: bool) {
-    err_prepare, ok_prepare := prepare_ir_decls_for_emission(program.decls[:], profile)
+    err_prepare, ok_prepare := prepare_ir_decls_for_emission(program.decls[:], profile, program.direct_returns)
     if !ok_prepare {
         return result, err_prepare, false
     }
@@ -1082,6 +1082,7 @@ emit_ir_program_with_package_artifacts :: proc(
             profile = profile,
             shared_import_cache = &import_cache,
             specialized_procedures = specializations,
+            direct_returns = program.direct_returns,
         )
         delete(emitted_decls)
         if !emit_ok {

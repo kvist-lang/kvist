@@ -416,3 +416,64 @@ deferred_measurements_do_not_hide_borrowed_storage :: proc(t: ^testing.T) {
                         "%s got %s", sample, err.message)
     }
 }
+
+@(test)
+deferred_inputs_allow_enum_and_scalar_aliases :: proc(t: ^testing.T) {
+    source := `(package main)
+(defenum Code [Ready Corrupt])
+(def Status Code)
+(def Read-Status Status)
+(def Size int)
+(defstruct Header [code: Status])
+(defn inspect [data: []byte] -> Status (if (= (len data) 0) .Corrupt .Ready))
+(defn read [] -> Status
+  (let [data (make []byte 160) :defer
+        result: Status (if (= (len data) 0) .Corrupt (inspect data))]
+    result))
+(defn sizes [] -> [status: Read-Status n: Size]
+  (let [data (make []byte 16) :defer]
+    (return (inspect data) (int data[0]))))
+(defn header [] -> Header
+  (let [data (make []byte 1) :defer] (Header (inspect data))))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect_value(t, len(result.warnings), 0)
+    testing.expect_value(t, strings.count(result.output, "defer delete(data)"), 3)
+    testing.expect(t, strings.contains(result.output, "read :: proc() -> Status"))
+    testing.expect(t, strings.contains(result.output, "return result"))
+}
+
+@(test)
+deferred_aliases_do_not_hide_borrowed_storage :: proc(t: ^testing.T) {
+    for sample in ([]string{
+        `(def View []Status)
+(def Alias View)
+(defn bad [] -> Alias (let [data (make []Status 1) :defer] data))`,
+        `(def Address ^Status)
+(defn bad [] -> Address (let [data (make []Status 1) :defer] (addr data[0])))`,
+        `(defn bad [] -> [^]Status (let [data (make []Status 1) :defer] (raw-data data)))`,
+        `(defstruct Result [code: Status bytes: []byte])
+(defn bad [] -> Result (let [data (make []byte 1) :defer] (Result .Ready data)))`,
+        `(def View []byte)
+(defn bad [] -> [code: Status bytes: View]
+  (let [data (make []byte 1) :defer] (return .Ready data)))`,
+        `(defn bad [view: (fn [x: []byte] -> $Status)] -> Status
+  (let [data (make []byte 1) :defer] (view data)))`,
+        `(defn bad [$Status: typeid] -> Status
+  (let [data (make []byte 1) :defer] (Status data)))`,
+        `(def A B) (def B A)
+(defn bad [] -> A (let [data (make []byte 1) :defer] data))`,
+    }) {
+        source := strings.concatenate({"(package main) (defenum Code [Ready Corrupt]) (def Status Code)\n", sample})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, !ok && strings.contains(err.message, "returned value depends on `data`"),
+                        "%s got %s", sample, err.message)
+    }
+}

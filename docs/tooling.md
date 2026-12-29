@@ -200,8 +200,8 @@ The report says `C` requires `Reducible` and gives the path
 `populated? -> first -> Reducible`. The evidence points to `first`.
 The [lookup example](../experiments/core-foundations/requirements/README.md)
 has two requirements on different variables. Its receiver needs `Lookup`
-and its returned value needs `Printable`. Use a compiler built with
-`KVIST_EXPERIMENTAL_EXTENSIONS` for user-defined protocols.
+and its returned value needs `Printable`. This example needs `KVIST_EXPERIMENTAL_EXTENSIONS`. For one
+[explicit protocol constraint](protocols.md), use the standard compiler.
 
 The tab-separated output starts with a header.
 
@@ -297,10 +297,10 @@ A `direct` row can also have a
 includes this step, each use gets its own row. Library steps and nested
 result cleanup require `KVIST_EXPERIMENTAL_EXTENSIONS`.
 
-With the [protocol candidate](protocol-candidate.md) or the wider
-`KVIST_EXPERIMENTAL_EXTENSIONS` build, a generic call can also report the
-value protocol methods reached through its specialized body. For example,
-the [combined report](../experiments/core-foundations/combined/README.md#p74-inspect-both-requirements)
+A generic call can report the [protocol methods](protocols.md) reached
+through its specialized body. The standard build reports the method and
+selected adapter for a single explicit constraint. The wider extensions
+build supports multiple requirements. Its [combined report](../experiments/core-foundations/combined/README.md#p74-inspect-both-requirements)
 gives one `direct` row for `report.forward` and two `implementation` rows.
 The `detail` field of the printer row reads
 `report.forward -> write-later -> Printable.print-to`. Its target is

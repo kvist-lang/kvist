@@ -208,7 +208,10 @@ validate_surface_internal_call_names :: proc(forms: []CST_Top_Form) -> (Compile_
     for top in forms {
         when !EXPERIMENTAL_EXTENSIONS {
             head := decl_head_name(top.form)
-            if top.form.span.source == .Eval && (head == "defprotocol" || is_extension_registration(head)) {
+            if top.form.span.source == .Eval && head == "defprotocol" {
+                return extension_error(top, "declare defprotocol in a source file, then evaluate calls against that file"), false
+            }
+            if top.form.span.source == .Eval && is_extension_registration(head) {
                 return extension_required(top, head), false
             }
         }

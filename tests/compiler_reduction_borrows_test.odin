@@ -489,7 +489,7 @@ borrowed_reduction_follows_record_fields_and_independent_owners :: proc(t: ^test
         {`Line (let [log input] (defer (delete log.events))
              (transduce (mapcat pair) (fn [old: Line, s: string] -> Line (reduced (Line "" (count s)))) (zero Line) log)))`, false},
         {`Line (let [log input] (defer (delete log.events)) (summary (first-line log))))`, false},
-        {`Line (let [log input] (defer (delete log.events)) (wrap (copied (first-line log)))))`, false},
+        {`Line (let [log input] (defer (delete log.events)) (Line (copied (first-line log)) 1)))`, false},
         {`Report (let [log input] (defer (delete log.events)) (choose second log)))`, true},
         {`Report (let [log input] (defer (delete log.events)) (choose log log)))`, true},
         {`Report (let [log input] (defer (delete log.events)) (choose second second)))`, false},
@@ -516,6 +516,15 @@ borrowed_reduction_follows_record_fields_and_independent_owners :: proc(t: ^test
     }) {
         check_reduction_borrow(t, prefix, c.body, "log.events" if c.escapes else "")
     }
+    // wrap borrows its input. It cannot transfer an anonymous allocation
+    // into the result. The direct constructor above does own the copy.
+    invalid := strings.concatenate({prefix, `Line (let [log input] (defer (delete log.events))
+        (wrap (copied (first-line log)))))`})
+    defer delete(invalid)
+    output, err, ok := kvist.compile_source(invalid)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, !ok && strings.contains(err.message, "copied returns an owned result"), err.message)
     check_reduction_borrow(t, prefix, `Report (let [log input alt second]
         (defer (delete log.events)) (defer (delete alt.events)) (choose log alt)))`, "log.events", "alt.events")
     check_reduction_borrow(t, prefix, `Report (let [log input]

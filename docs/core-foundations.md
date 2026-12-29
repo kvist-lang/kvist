@@ -6,6 +6,12 @@ functions and resources. The [language reference](language.md) and
 [package guide](packages.md) describe what ships. The interfaces below
 are proposals until their individual trials have passed review.
 
+**29 December update.** [Static protocols](protocols.md) support a single
+scalar method. [Function composition](packages.md#composing-functions)
+ships as an explicit import from `kvist:core` for named scalar functions.
+The examples using string results, capturing combinators and wider
+protocol signatures below still describe trials.
+
 The [first executable round](../experiments/core-foundations/README.md)
 covers P52–P56. The [release manifest](../experiments/core-foundations/README.md#p61-stream-a-release-manifest)
 uses the second round, P57–P62. The [inbox](#third-implementation-round)

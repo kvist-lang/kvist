@@ -100,7 +100,7 @@ symbols_append_core_helper_alias_records :: proc(builder: ^strings.Builder, seen
         // The delegated names below get their own bare records with
         // the underlying declarations and normal shadowing rules.
         bare_name := name[len("core."):]
-        if CORE_COLLECTIONS && contains_text(core_collection_names, bare_name) {
+        if explicit_core_function(bare_name) || (CORE_COLLECTIONS && contains_text(core_collection_names, bare_name)) {
             delete(fields)
             continue
         }

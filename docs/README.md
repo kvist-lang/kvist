@@ -122,6 +122,7 @@ adds refunds and uses the same pattern.
 | Language | [Language reference](language.md), [macros](macros.md), [conditions and restarts](CONDITIONS.md) |
 | Interactive development | [Native REPL](REPL.md), [nREPL for Calva and CIDER](NREPL.md), [Emacs](../emacs/README.md) |
 | Representing data | [Immutable Data](data.md), [data-oriented programming](DATA-ORIENTED-PROGRAMMING.md), [ownership and cleanup](ownership.md) |
+| Sharing operations across types | [Static protocols](protocols.md) and [function composition](packages.md#composing-functions) |
 | Processing collections | [Sequences](sequences.md), [transforms](transforms.md), [parallel helpers](parallel.md) |
 | Building software | [Packages](packages.md), [Odin interoperability](odin.md), [testing](testing.md), [CLI and editor tooling](tooling.md) |
 

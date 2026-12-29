@@ -14,6 +14,8 @@ fixtures live under `coverage/` so the tutorial path stays readable.
 - [`language/loop.kvist`](./language/loop.kvist) - sum a slice with `loop` and compare a direct tail call with explicit `recur`
 - [`language/try.kvist`](./language/try.kvist) - stop on the first invalid ID and return the number already processed
 - [`language/errdefer.kvist`](./language/errdefer.kvist) - failure-only cleanup for owned return values
+- [`language/composition.kvist`](./language/composition.kvist) - reuse a score and a predicate in a transform
+- [`language/protocols.kvist`](./language/protocols.kvist) - select a ready job with a static protocol
 - [`language/function-values.kvist`](./language/function-values.kvist) - `fn` and function types
 - [`language/closures.kvist`](./language/closures.kvist) - captured callback boundaries
 - [`language/polymorphism.kvist`](./language/polymorphism.kvist) - `$T`, `where`, generic formatting, and overload declarations

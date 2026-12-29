@@ -126,6 +126,37 @@ operation_binding_for_type :: proc(e: ^Emitter, group: ^Const_Decl, ty: string) 
     return nil
 }
 
+// An inner call can lack a result type because its own receiver failed
+// protocol selection. Diagnose that receiver before blaming the outer call.
+// Follow only resolved positional calls, without specializing or emitting them.
+mapping_receiver_types :: proc(e: ^Emitter, form: CST_Form, item: ^Protocol_Item) -> (string, string, Compile_Error) {
+    receiver := form.items[item.index+1]
+    ty, known := obvious_form_type(e, receiver)
+    if !known {
+        if receiver.kind == .List && len(receiver.items) > 0 &&
+           receiver.items[0].kind == .Symbol && !receiver.items[0].local_call {
+            args := receiver.items[1:]
+            _, nested, resolved := resolve_call_with_args(e, receiver.items[0].text, args)
+            if resolved && len(nested.mapping_requirements) > 0 &&
+               len(args) == len(nested.params) && first_keyword_arg_tail_start(args) < 0 {
+                for &inner in nested.protocol_items {
+                    _, _, err := mapping_receiver_types(e, receiver, &inner)
+                    if err.message != "" { return "", "", err }
+                }
+            }
+        }
+        return "", "", Compile_Error{message = fmt.tprintf("cannot infer receiver type for %s", extension_display_name(item.protocol)), span = receiver.span}
+    }
+    element, valid := protocol_item_type(e, item, ty)
+    if valid { return ty, element, {} }
+    message := fmt.tprintf("expected %s receiver, got %s", extension_display_name(item.protocol), extension_display_name(ty))
+    if group, found := find_overload_decl(e, item.operation); found {
+        message = adapter_import_hint(group.operation, ty, message, item.protocol)
+    }
+    failure := Compile_Error{message = message, span = receiver.span}
+    return "", "", mapping_call_error(e, failure, mapping_call_label(form.items[0]), form.items[0].span)
+}
+
 // A qualified Odin overload is not a constant argument for $f. Supply
 // the selected procedure, retaining the group if a local hides its name.
 prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) -> (CST_Form, Compile_Error) {
@@ -140,19 +171,8 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
     defer delete(item_names)
     defer delete(item_types)
     for &item in callee.protocol_items {
-        ty, known := obvious_form_type(e, args[item.index])
-        if !known {
-            return {}, Compile_Error{message = fmt.tprintf("cannot infer receiver type for %s", extension_display_name(item.protocol)), span = args[item.index].span}
-        }
-        element, valid := protocol_item_type(e, &item, ty)
-        if !valid {
-            message := fmt.tprintf("expected %s receiver, got %s", extension_display_name(item.protocol), extension_display_name(ty))
-            if group, known := find_overload_decl(e, item.operation); known {
-                message = adapter_import_hint(group.operation, ty, message, item.protocol)
-            }
-            failure := Compile_Error{message = message, span = args[item.index].span}
-            return {}, mapping_call_error(e, failure, mapping_call_label(form.items[0]), form.items[0].span)
-        }
+        ty, element, receiver_err := mapping_receiver_types(e, form, &item)
+        if receiver_err.message != "" { return {}, receiver_err }
         if err := repeated_receiver_error(e, form, callee.params[:], item.index); err.message != "" {
             return {}, err
         }

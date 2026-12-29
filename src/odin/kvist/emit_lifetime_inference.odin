@@ -1703,39 +1703,15 @@ proc_decl_may_return_owned_result :: proc(
     return false
 }
 
-// A T -> T signature alone does not establish provenance. Share this
-// proof between lifetime analysis and inspection of the emitted call.
-unchanged_generic_call_argument :: proc(fn: ^Proc_Decl, form: CST_Form) -> (CST_Form, bool) {
-    if form.kind != .List || (len(form.items) != 2 && len(form.items) != 3) ||
-       form.items[0].kind != .Symbol || form.items[0].local_call ||
-       len(fn.params) != 1 || len(fn.body) != 1 || !callback_signature_available(fn) { return {}, false }
-    param := fn.params[0]
-    if !strings.has_prefix(param.ty, "$") || !valid_odin_decl_name(param.ty[1:]) ||
-       fn.returns.single_ty != param.ty[1:] || fn.body[0].kind != .Symbol { return {}, false }
-    // Parameters are mapped at parse time. The body still uses source spelling.
-    returned := map_name(fn.body[0].text)
-    defer delete(returned)
-    if returned != param.name { return {}, false }
-    if len(form.items) == 3 {
-        if form.items[1].kind != .Keyword { return {}, false }
-        key, matched := brace_key_name(form.items[1])
-        defer delete(key)
-        if !matched || key != param.name { return {}, false }
-    }
-    return form.items[len(form.items)-1], true
-}
-
 // Keep emitting the original calls, even through several such wrappers.
 forwarded_generic_argument :: proc(e: ^Emitter, form: CST_Form) -> (source: CST_Form, found: bool) {
     if e == nil { return }
     source = form
     for source.kind == .List && (len(source.items) == 2 || len(source.items) == 3) &&
         source.items[0].kind == .Symbol && !source.items[0].local_call {
-        _, fn, ok := resolve_proc_call_decl(e, source.items[0].text)
-        if !ok { break }
-        arg, unchanged := unchanged_generic_call_argument(fn, source)
-        if !unchanged { break }
-        source = arg
+        _, _, slot := resolve_direct_source_call(e, source.items[0].text, source.items[1:])
+        if slot == 0 { break }
+        source = source.items[slot]
         found = true
     }
     return
@@ -1756,12 +1732,10 @@ proc_decl_owned_result_call :: proc(e: ^Emitter, form: CST_Form) -> bool {
     if e == nil {
         return false
     }
-    name := map_name(form.items[0].text)
-    defer delete(name)
-    proc_decl, ok := find_proc_decl(e, name)
-    if !ok { proc_decl, _ = resolve_overload_member(e, name, form.items[1:]) }
+    if form.items[0].local_call { return false }
+    _, proc_decl, result_slot := resolve_source_call(e, form.items[0].text, form.items[1:])
     if proc_decl != nil {
-        if len(proc_decl.params) == 1 && len(proc_decl.body) == 1 && proc_decl.body[0].kind == .Symbol {
+        if result_slot != 0 {
             if source, forwarded := forwarded_native_buffer(e, form); forwarded {
                 return form_produces_owned_value(source, e)
             }

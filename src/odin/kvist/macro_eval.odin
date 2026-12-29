@@ -156,7 +156,8 @@ parse_user_macro_decl :: proc(top: CST_Top_Form) -> (macro_decl: User_Macro, err
         append(&body, item)
     }
     return User_Macro{
-        protocol_adapter = candidate_adapter_macro(top),
+        protocol_adapter = standard_protocol_adapter_macro(top),
+        core_function = installed_core_function(top),
         package_qualified = form.items[1].source_text != "",
         core_string_op = imported_core_string_operation(top),
         name      = strings.clone(form.items[1].text),
@@ -179,6 +180,8 @@ Macro_Lookup_Index :: struct {
     expanded: []CST_Top_Form,
     initializer: Span,
     local_initializer: Span,
+    has_functions: bool,
+    in_core_function: bool,
     used_signature: bool,
     used_capture: bool,
     macros: []User_Macro,
@@ -227,6 +230,9 @@ find_user_macro :: proc(macros: []User_Macro, name: string) -> (User_Macro, bool
 }
 
 macro_error_with_expansion_context :: proc(macro_decl: User_Macro, err: Compile_Error) -> Compile_Error {
+    // Installed composition helpers are private implementation details.
+    // Keep the diagnostic at the source operand, without a macro stack.
+    if macro_decl.core_function { return err }
     name := macro_decl.name
     if macro_decl.package_qualified && ((EXPERIMENTAL_DERIVATION && active_derivation != nil) ||
        (EXPERIMENTAL_TYPED_MACROS && (active_typed_macro || macro_has_typed_params(macro_decl.params)))) {
@@ -371,6 +377,10 @@ macro_collect_eval_call_bindings :: proc(macro_decl: User_Macro, call: CST_Form,
 macro_eval_user_body :: proc(
     decl: User_Macro, macros: []User_Macro, bindings: []Macro_Binding,
 ) -> (Macro_Value, Compile_Error, bool) {
+    lookup := active_macro_lookup_index
+    previous_core := lookup != nil && lookup.in_core_function
+    if lookup != nil { lookup.in_core_function = decl.core_function }
+    defer if lookup != nil { lookup.in_core_function = previous_core }
     when EXPERIMENTAL_TYPED_MACROS {
         typed := active_typed_macro || macro_has_typed_params(decl.params)
         // Track the defining package even across untyped forwarding macros.
@@ -981,24 +991,26 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
                     return macro_declaration_members(form, macros, bindings)
                 }
             }
-            when EXPERIMENTAL_EXTENSIONS {
-                if head.text == "kvist-intrinsic-unary-collection-result" {
-                    return macro_unary_collection_result(form, macros, bindings)
-                }
+            if EXPERIMENTAL_EXTENSIONS || (active_macro_lookup_index != nil && active_macro_lookup_index.in_core_function) {
                 if head.text == "kvist-intrinsic-transform-head" {
                     return macro_transform_head(form)
                 }
                 if head.text == "kvist-intrinsic-declared-proc?" {
                     return macro_declared_proc(form, macros, bindings)
                 }
+                if head.text == "kvist-intrinsic-unary-signature" {
+                    return macro_function_signature(form, macros, bindings)
+                }
+            }
+            when EXPERIMENTAL_EXTENSIONS {
+                if head.text == "kvist-intrinsic-unary-collection-result" {
+                    return macro_unary_collection_result(form, macros, bindings)
+                }
                 if head.text == "kvist-intrinsic-scalar-signature" {
                     return macro_function_signature(form, macros, bindings, scalar = true)
                 }
                 if head.text == "kvist-intrinsic-scalar-literal-type" {
                     return macro_scalar_literal_type(form, macros, bindings)
-                }
-                if head.text == "kvist-intrinsic-unary-signature" {
-                    return macro_function_signature(form, macros, bindings)
                 }
                 if head.text == "iterator-signature" {
                     return macro_iterator_signature(form, macros, bindings)

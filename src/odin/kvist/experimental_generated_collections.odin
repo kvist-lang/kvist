@@ -170,11 +170,12 @@ expand_interactive_form :: proc(
 ) -> (CST_Form, Compile_Error, bool) {
     // Interactive definitions see the expanded package and this generation's
     // preceding definitions. Do not retain their forms across submissions.
-    when EXPERIMENTAL_EXTENSIONS {
-        lookup := Macro_Lookup_Index{expanded = declarations, initializer = function_initializer_span(form)}
-        previous := active_macro_lookup_index
+    previous := active_macro_lookup_index
+    defer active_macro_lookup_index = previous
+    lookup: Macro_Lookup_Index
+    if has_function_macros(macros) {
+        lookup = Macro_Lookup_Index{has_functions = true, expanded = declarations, initializer = function_initializer_span(form)}
         active_macro_lookup_index = &lookup
-        defer active_macro_lookup_index = previous
     }
     expanded, err, ok := macroexpand_cst_form_with_macros(form, macros)
     when CORE_COLLECTIONS {
