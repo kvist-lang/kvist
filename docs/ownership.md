@@ -182,6 +182,16 @@ containers can escape these checks.
 
 ### Borrowed collection items
 
+A length is independent of its source. A fresh array sized with
+`(make [dynamic]byte (len scratch))` can outlive `scratch` even when
+the binding has `:defer`. The compiler checks the resolved native `len`
+or `cap` and checks each explicit return value against its own result
+slot. A locally defined function named `len` can have a different
+contract. Storing a slice of `scratch` into an array with a direct
+indexed write or append can still make the return invalid. The
+[regressions](../tests/compiler_result_dependencies_test.odin) cover
+both cases. Arbitrary effects through helper calls remain outside this check.
+
 A fresh native array of strings
 or slices owns the slots. The bytes behind each item can still belong
 to an iterator's source. For example, a `map` that trims a line and a
@@ -467,6 +477,35 @@ fall back to explicit cleanup with a diagnostic where useful.
 This preserves the important Odin properties: deterministic destruction,
 allocator choice, inspectable generated code, explicit transfer, and the
 ability to manage resources manually where that control matters.
+
+### Deleting through a pointer
+
+A helper can take over the cleanup of a caller's native container.
+For example, this map has one cleanup on scope exit.
+
+```clojure
+(defn- dispose [counts: ^map[int]int]
+  (delete counts^))
+
+(defn demo []
+  (let [counts (make (map int int))]
+    (defer (dispose (addr counts)))
+    (set! (get counts 1) 2)))
+```
+
+Kvist can prove that the helper deletes the value behind the pointer
+when its entire body is a direct `delete` of that dereferenced parameter.
+The caller must pass the local's address directly. `kvist lifetimes`
+describes this relationship. A call made immediately invalidates existing
+views. A deferred call leaves them usable until cleanup. If control
+returns before the `defer` is reached, the inferred cleanup still runs.
+
+Reading the length through a pointer leaves the caller responsible for
+the allocation. A parameter or procedure named `delete` can perform a
+different operation. The compiler preserves that call and keeps its
+own cleanup separate. A helper that replaces the value after deleting it also
+falls outside this proof. For more complex helpers, give the caller one
+clear cleanup path and check generated Odin and memory-tracked tests.
 
 ## Deliberate Boundaries
 

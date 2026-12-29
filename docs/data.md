@@ -498,7 +498,9 @@ can still be outside the range of a native field. For example, with
 `data.decode-strict` accept `{:n 256}`. The decoded `n` is `0`.
 For `{:n -1}` it is `255`. Validate the original integer before
 decoding when the protocol requires a value between 0 and 255.
-After the cast the original value is lost.
+After the cast the original value is lost. The [checked sample](../experiments/data-integer-ranges/README.md)
+uses ordinary Kvist to check signed and unsigned bounds before narrowing,
+including every record in a batch.
 
 An unknown key sets `error.unknown-key?` and appends the key to the error path:
 `at [:settings :users 1 :typo]: unknown field :typo`. Keys must match declared

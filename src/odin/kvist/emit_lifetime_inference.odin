@@ -1703,32 +1703,39 @@ proc_decl_may_return_owned_result :: proc(
     return false
 }
 
-// A T -> T signature alone does not establish provenance. Follow only
-// direct, unshadowed calls whose entire body returns the input unchanged.
+// A T -> T signature alone does not establish provenance. Share this
+// proof between lifetime analysis and inspection of the emitted call.
+unchanged_generic_call_argument :: proc(fn: ^Proc_Decl, form: CST_Form) -> (CST_Form, bool) {
+    if form.kind != .List || (len(form.items) != 2 && len(form.items) != 3) ||
+       form.items[0].kind != .Symbol || form.items[0].local_call ||
+       len(fn.params) != 1 || len(fn.body) != 1 || !callback_signature_available(fn) { return {}, false }
+    param := fn.params[0]
+    if !strings.has_prefix(param.ty, "$") || !valid_odin_decl_name(param.ty[1:]) ||
+       fn.returns.single_ty != param.ty[1:] || fn.body[0].kind != .Symbol { return {}, false }
+    // Parameters are mapped at parse time. The body still uses source spelling.
+    returned := map_name(fn.body[0].text)
+    defer delete(returned)
+    if returned != param.name { return {}, false }
+    if len(form.items) == 3 {
+        if form.items[1].kind != .Keyword { return {}, false }
+        key, matched := brace_key_name(form.items[1])
+        defer delete(key)
+        if !matched || key != param.name { return {}, false }
+    }
+    return form.items[len(form.items)-1], true
+}
+
 // Keep emitting the original calls, even through several such wrappers.
 forwarded_generic_argument :: proc(e: ^Emitter, form: CST_Form) -> (source: CST_Form, found: bool) {
     if e == nil { return }
     source = form
     for source.kind == .List && (len(source.items) == 2 || len(source.items) == 3) &&
         source.items[0].kind == .Symbol && !source.items[0].local_call {
-        named := len(source.items) == 3
-        if named && source.items[1].kind != .Keyword { break }
         _, fn, ok := resolve_proc_call_decl(e, source.items[0].text)
-        if !ok || len(fn.params) != 1 || len(fn.body) != 1 || !callback_signature_available(fn) { break }
-        param := fn.params[0]
-        if !strings.has_prefix(param.ty, "$") || !valid_odin_decl_name(param.ty[1:]) ||
-           fn.returns.single_ty != param.ty[1:] || fn.body[0].kind != .Symbol { break }
-        // Parameters are mapped at parse time. The body still
-        // uses source spelling such as native-value.
-        returned := map_name(fn.body[0].text)
-        defer delete(returned)
-        if returned != param.name { break }
-        if named {
-            key, matched := brace_key_name(source.items[1])
-            defer delete(key)
-            if !matched || key != param.name { break }
-        }
-        source = source.items[len(source.items)-1]
+        if !ok { break }
+        arg, unchanged := unchanged_generic_call_argument(fn, source)
+        if !unchanged { break }
+        source = arg
         found = true
     }
     return

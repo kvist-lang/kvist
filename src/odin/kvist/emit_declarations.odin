@@ -772,7 +772,7 @@ emit_captured_proc_specializations :: proc(e: ^Emitter, link: ^Flat_Collections 
         emitted_any = true
         idx += 1
     }
-    when EXPERIMENTAL_EXTENSIONS { inspect_mapping_calls(e) }
+    when STATIC_PROTOCOLS { inspect_mapping_calls(e) }
     return Compile_Error{}, true
 }
 
@@ -1928,7 +1928,7 @@ features_need_data_runtime_imports :: proc(features: Emitter_Features) -> bool {
 }
 
 features_need_base_runtime_import :: proc(features: Emitter_Features) -> bool {
-    return features.data_type || features.runtime_defs
+    return features.data_type || features.runtime_defs || features.qualified_delete
 }
 
 output_has_import_line :: proc(output, line: string) -> bool {

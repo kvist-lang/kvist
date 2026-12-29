@@ -6,6 +6,40 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/kvist-import-symlinks.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT INT TERM
 unset KVIST_NO_COMPILE_CACHE
 
+# The entry and adapter reach the same nominal type through different
+# spellings. The entry path can be bare or include a directory.
+cli="$PWD/kvist"
+mkdir -p "$work/probe/model" "$work/probe/adapter"
+cat > "$work/probe/model/value.kvist" <<'KVIST'
+(package model)
+(defstruct Value [x: int])
+KVIST
+cat > "$work/probe/adapter/wrap.kvist" <<'KVIST'
+(package adapter)
+(import m "../model")
+(defn read [v: m.Value] -> int v.x)
+KVIST
+cat > "$work/probe/main.kvist" <<'KVIST'
+(package main)
+(import a "./adapter")
+(import m "./model")
+(defn main [] (println (a.read (m.Value 7))))
+KVIST
+check_identity() (
+    cd "$1"
+    export KVIST_CACHE_DIR="$work/cache-$3"
+    "$cli" compile "$2" -o "$work/$3.odin"
+    for status in miss hit; do
+        "$cli" compile "$2" --packages -o "$work/out/main.odin" --timings-json "$work/timing.json"
+        grep -Fq "\"cache_status\":\"$status\"" "$work/timing.json"
+    done
+    actual=$("$cli" run "$2")
+    test "$actual" = 7
+)
+check_identity "$work" probe/main.kvist parent
+check_identity "$work/probe" main.kvist local
+cmp "$work/parent.odin" "$work/local.odin"
+
 compile() {
     rm -rf "$work/out"
     ./kvist compile "$main" --packages -o "$work/out/main.odin" --map "$work/out/main.map" \
@@ -99,6 +133,9 @@ KVIST
 printf '(package sibling)\n(defn num [] -> int 1)\n' > "$work/relative/sibling/lib.kvist"
 printf '(package sibling)\n(defn num [] -> int 2)\n' > "$work/physical/sibling/lib.kvist"
 printf '(package sibling)\n(defn num [] -> int 3)\n' > "$work/relative/second/sibling/lib.kvist"
+# Loading both links must preserve the two different sibling bindings.
+actual=$(./kvist run "$main")
+test "$actual" = "$(printf '1\n3')"
 compile
 printf '(package sibling)\n(defn num [] -> int 33)\n' > "$work/relative/sibling/lib.kvist"
 check_changed_graph

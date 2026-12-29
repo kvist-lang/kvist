@@ -59,7 +59,10 @@ checked as true or false.
 When exactly one operand is a numeric literal, the other operand supplies
 its type. For an `i64` counter, `(t.is (= 0 allocations))` and
 `(t.is (= allocations 0))` both report the counter's value against an
-expected zero. Two expressions are evaluated once each in source order.
+expected zero. A `nil` literal can also appear on either side of a typed
+value. For example, `(t.is (= nil p))` and `(t.is (= p nil))` both infer
+the type from the pointer `p`. Two expressions are evaluated once each
+in source order.
 
 Two `Data` operands use structural equality with or without a message. Each
 operand is evaluated once. When one side has type `Data`, the other side

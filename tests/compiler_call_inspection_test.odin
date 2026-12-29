@@ -150,3 +150,28 @@ missing_protocol_through_a_generic_call_keeps_both_sites :: proc(t: ^testing.T) 
         testing.expect_value(t, issue.note.column, 43)
     }
 }
+
+@(test)
+call_inspection_identifies_exact_generic_returns :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-forward-inspection-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    source :: `(package main)
+(defn pass [native-value: $T] -> T native-value)
+(defn other [x: $T] -> T (if true x x))
+(defn local [pass: (fn [x: int] -> int)] -> int (pass 3))
+(defn items [xs: []int] -> []int (pass :native-value xs))
+(defn run [n: int] -> int (pass (other n)))`
+    main := fmt.tprintf("%s/main.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(main, source) == nil)
+    info, issue, ok := kvist.lifetimes_calls_path(main)
+    defer delete(info)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect_value(t, strings.count(info, "\tforward\t"), 2)
+    testing.expect_value(t, strings.count(info, "\tpass\tdirect\tpass\t"), 2)
+    testing.expect(t, strings.contains(info, "\tother\tdirect\tother\t"), info)
+    testing.expect(t, strings.contains(info, "\tpass\tresult is argument 1 (xs)\n"), info)
+    testing.expect(t, strings.contains(info, "\tpass\tresult is argument 1\n"), info)
+}

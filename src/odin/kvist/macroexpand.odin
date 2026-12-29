@@ -920,6 +920,12 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
         discover_expanded_members(top, expanded_forms[:])
         for i in 0 ..< len(expanded_forms) {
             rewritten := &expanded_forms[i]
+            when PROTOCOL_CANDIDATE {
+                if issue := candidate_expansion_error(top, rewritten^, macros[:]); issue.message != "" {
+                    delete_cst_form_slice(&expanded_forms)
+                    return expanded, macros, issue, false
+                }
+            }
             if is_defmacro_form(rewritten^) {
                 macro_decl, err_macro, ok_macro := parse_user_macro_decl(CST_Top_Form{
                     form        = rewritten^,

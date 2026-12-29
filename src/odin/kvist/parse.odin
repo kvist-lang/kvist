@@ -1878,12 +1878,13 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
     for form in forms {
         head := decl_head_name(form.form)
         if is_extension_registration(head) {
-            when !EXPERIMENTAL_EXTENSIONS {
+            when !STATIC_PROTOCOLS {
                 return decls, extension_required(form, head), false
             }
             append(&extensions, form)
             continue
         }
+        candidate_method := false
         when CORE_COLLECTIONS && !EXPERIMENTAL_EXTENSIONS {
             // Check after macro expansion as well as at the import boundary.
             // defprotocol has already lowered into ordinary def forms here.
@@ -1892,7 +1893,14 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
                 switch value {
                 case "experimental-operation", "experimental-protocol", "experimental-result":
                     if !core_protocol_source(form.source_path, &library) {
-                        return decls, extension_required(form, "declaring a protocol"), false
+                        when PROTOCOL_CANDIDATE {
+                            if issue := candidate_declaration_error(form); issue.message != "" {
+                                return decls, issue, false
+                            }
+                            candidate_method = value == "experimental-operation"
+                        } else {
+                            return decls, extension_required(form, "declaring a protocol"), false
+                        }
                     }
                 }
             }
@@ -1903,13 +1911,22 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
             err_decl.source_file = form.source_file
             return decls, err_decl, false
         }
+        when PROTOCOL_CANDIDATE {
+            if candidate_method {
+                op := decl.const_decl.operation
+                if op == nil || len(op.inputs) != 0 || op.receiver_index != 0 {
+                    return decls, extension_error(form, "the protocol candidate requires a value method with $Self first"), false
+                }
+                op.candidate = true
+            }
+        }
         decl.source_path = form.source_path
         decl.source_file = form.source_file
         if decl.kind != .Ignored {
             append(&decls, decl)
         }
     }
-    when EXPERIMENTAL_EXTENSIONS {
+    when STATIC_PROTOCOLS {
         if link_err, linked := link_extensions(decls[:], extensions[:]); !linked { return decls, link_err, false }
     }
     return decls, {}, true

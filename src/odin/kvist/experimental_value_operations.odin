@@ -16,7 +16,7 @@ parse_value_operation :: proc(
         }
         if p.ty == "$Self" && index < 0 {
             index = i
-        } else if EXPERIMENTAL_EXTENSIONS && p.ty == "Self" {
+        } else if STATIC_PROTOCOLS && p.ty == "Self" {
             if index < 0 {
                 return {}, Compile_Error{message = "introduce $Self before using Self", span = form.items[1].span}, false
             }
@@ -157,7 +157,7 @@ value_member_error :: proc(e: ^Emitter, op: ^Operation_Contract, impl: ^Proc_Dec
 repeated_receiver_error :: proc(
     e: ^Emitter, form: CST_Form, params: []Param, receiver: int,
 ) -> Compile_Error {
-    when !EXPERIMENTAL_EXTENSIONS { return {} }
+    when !STATIC_PROTOCOLS { return {} }
     args := form.items[1:]
     variable := extension_type_name(params[receiver].ty)
     for p, i in params {

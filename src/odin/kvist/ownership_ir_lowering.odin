@@ -2389,6 +2389,7 @@ ownership_ir_call_parameter_index :: proc(
     if !ok_name {
         return -1, false
     }
+    defer delete(parameter_name)
     for parameter, parameter_index in decl.params {
         if parameter.name == parameter_name {
             return parameter_index, true
@@ -2767,7 +2768,9 @@ ownership_ir_lower_call :: proc(
                            )
     has_tracked_arg := false
     for arg in form.items[1:] {
-        if arg.kind == .Symbol {
+        if local, addressed := native_cleanup_address(arg); addressed {
+            _, has_tracked_arg = ownership_ir_lookup_name(lowering, local)
+        } else if arg.kind == .Symbol {
             _, has_tracked_arg = ownership_ir_lookup_name(
                 lowering,
                 arg.text,
@@ -2847,6 +2850,9 @@ ownership_ir_lower_call :: proc(
     }
     argument_events_start := len(lowering.result.graph.blocks[block].events)
     for item, item_index in form.items[1:] {
+        if ownership_ir_lower_pointee_cleanup(
+            lowering, called_proc, args, named_start, item_index, block, .Destroy, false,
+        ) { continue }
         if named_start >= 0 && item_index >= named_start {
             named_offset := item_index-named_start
             if named_offset%2 == 0 {
@@ -3408,6 +3414,24 @@ ownership_ir_deferred_cleanup_arg_place :: proc(
     )
 }
 
+ownership_ir_lower_pointee_cleanup :: proc(
+    lowering: ^Ownership_IR_Lowering, decl: ^Proc_Decl, args: []CST_Form,
+    named_start, arg_index, block: int, kind: Ownership_IR_Event_Kind, conditional: bool,
+) -> bool {
+    if decl == nil { return false }
+    arg := args[arg_index]
+    name, addressed := native_cleanup_address(arg)
+    if !addressed { return false }
+    idx, valid := ownership_ir_call_parameter_index(decl, args, named_start, arg_index)
+    if !valid || !procedure_deletes_native_pointee(lowering.emitter, decl, decl.params[idx]) { return false }
+    place, found := ownership_ir_lookup_name(lowering, name)
+    if !found { return false }
+    _ = ownership_ir_add_event(&lowering.result.graph, block, {
+        kind = kind, place = place, conditional = conditional, span = arg.span,
+    })
+    return true
+}
+
 ownership_ir_schedule_deferred_form :: proc(
     lowering: ^Ownership_IR_Lowering,
     form: CST_Form,
@@ -3421,7 +3445,7 @@ ownership_ir_schedule_deferred_form :: proc(
     }
     raw_head := form.items[0].text
     switch raw_head {
-    case "do", "block":
+    case "do", "block", "discard":
         for item in form.items[1:] {
             ownership_ir_schedule_deferred_form(
                 lowering,
@@ -3445,10 +3469,8 @@ ownership_ir_schedule_deferred_form :: proc(
 
     head := map_name(raw_head)
     defer delete(head)
-    if _, called_proc, ok_called_proc := resolve_proc_call_decl(
-        lowering.emitter,
-        raw_head,
-    ); ok_called_proc && called_proc != nil {
+    _, called_proc, ok_called_proc := resolve_proc_call_decl(lowering.emitter, raw_head)
+    if ok_called_proc && called_proc != nil {
         ownership_ir_add_aggregate_cleanup_events(
             lowering,
             form,
@@ -3458,7 +3480,12 @@ ownership_ir_schedule_deferred_form :: proc(
             conditional,
         )
     }
-    for item in form.items[1:] {
+    args := form.items[1:]
+    named_start := first_keyword_arg_tail_start(args)
+    for item, item_index in args {
+        if ownership_ir_lower_pointee_cleanup(
+            lowering, called_proc, args, named_start, item_index, block, .Schedule_Destroy, conditional,
+        ) { continue }
         place, found := ownership_ir_deferred_cleanup_arg_place(
             lowering,
             item,

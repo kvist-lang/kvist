@@ -41,7 +41,7 @@ require_mapping :: proc(caller: ^Proc_Decl, generics: []string, operation, ty: s
         if r.operation == operation && r.receiver == receiver && r.callback_index == idx { return }
     }
     req := Mapping_Requirement{operation = operation, receiver = receiver, callback_index = idx}
-    when EXPERIMENTAL_EXTENSIONS {
+    when STATIC_PROTOCOLS {
         if use_site.owner != "" {
             req.evidence = new(Mapping_Evidence, context.temp_allocator)
             req.evidence^ = use_site
@@ -193,7 +193,7 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
     for req in callee.mapping_requirements {
         mapping, err := forwarded_mapping(e, callee, args, req, form.span)
         if err.message != "" {
-            when EXPERIMENTAL_EXTENSIONS {
+            when STATIC_PROTOCOLS {
                 if req.evidence != nil && req.callback_index < 0 {
                     err = mapping_requirement_error(e, err, req, form.items[0])
                 }

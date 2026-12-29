@@ -122,7 +122,7 @@ lifetimes_calls_path :: proc(path: string) -> (string, Compile_Error, bool) {
 inspect_resolved_call :: proc(e: ^Emitter, form: CST_Form, source: string, origin: ^Proc_Decl, symbol: string) {
     head := form.items[0]
     if head.local_call { return }
-    when EXPERIMENTAL_EXTENSIONS {
+    when STATIC_PROTOCOLS {
         if trace := e.mapping_trace; trace != nil && source != symbol {
             if op := operation_contract(e, source); op != nil && len(op.inputs) == 0 {
                 append(&trace.steps, Mapping_Step{label = mapping_method_label(op), target = origin.name, symbol = symbol})
@@ -138,6 +138,11 @@ inspect_resolved_call :: proc(e: ^Emitter, form: CST_Form, source: string, origi
         inspect_call_use(e, head.span, "selected", origin.name, symbol = symbol)
     } else {
         inspect_call_use(e, head.span, "direct", origin.name, symbol = symbol)
+    }
+    if arg, unchanged := unchanged_generic_call_argument(origin, form); unchanged {
+        detail := "result is argument 1"
+        if arg.kind == .Symbol { detail = fmt.tprintf("%s (%s)", detail, arg.text) }
+        inspect_call_use(e, head.span, "forward", origin.name, detail, symbol)
     }
     if origin.borrows_result || proc_decl_infers_borrowed_tail_call(e, origin, 0) {
         inspect_borrow_arguments(e, form, origin)

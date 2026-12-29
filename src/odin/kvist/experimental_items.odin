@@ -147,6 +147,14 @@ link_protocol_items :: proc(e: ^Emitter, protocols: []AST_Decl) -> (Compile_Erro
             }
         }
         if fallback == nil { continue }
+        when PROTOCOL_CANDIDATE {
+            for item in fallback.protocol_items {
+                if op := operation_contract(e, item.operation); op != nil && op.candidate {
+                    return Compile_Error{message = "the protocol candidate does not support overloaded protocol constraints",
+                                         span = decl.span, source_path = decl.source_path, source_file = decl.source_file}, false
+                }
+            }
+        }
         if reason := link_derived_overload(e, group, fallback); reason != "" {
             return Compile_Error{message = reason, span = decl.span, source_path = decl.source_path,
                                  source_file = decl.source_file}, false

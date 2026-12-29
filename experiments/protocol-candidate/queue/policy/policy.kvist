@@ -1,0 +1,10 @@
+(package policy)
+
+(defprotocol Runnable
+  (ready? [item: $Self now: int] -> bool))
+
+(defn choose [a: (Runnable $T) b: T now: int] -> [item: T found?: bool]
+  (cond
+    (ready? a now) (return a true)
+    (ready? b now) (return b true)
+    :else (return a false)))

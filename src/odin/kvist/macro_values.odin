@@ -44,6 +44,7 @@ clone_macro_param_kinds :: proc(values: []Macro_Param_Kind) -> [dynamic]Macro_Pa
 }
 
 User_Macro :: struct {
+    protocol_adapter: bool,
     core_string_op: Build_String_Op,
     package_qualified: bool,
     name:      string,
@@ -77,6 +78,7 @@ delete_user_macro_slice :: proc(macros: ^[dynamic]User_Macro) {
 
 clone_user_macro :: proc(macro_decl: User_Macro) -> User_Macro {
     return User_Macro{
+        protocol_adapter = macro_decl.protocol_adapter,
         package_qualified = macro_decl.package_qualified,
         core_string_op = macro_decl.core_string_op,
         name = strings.clone(macro_decl.name),

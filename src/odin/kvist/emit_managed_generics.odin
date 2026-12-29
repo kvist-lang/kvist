@@ -70,7 +70,7 @@ managed_proc_specialization_for_bindings :: proc(
     for &spec in e.captured_proc_specializations^ {
         if spec.managed_decl != nil && spec.managed_key == key {
             decl := spec.managed_decl
-            when EXPERIMENTAL_EXTENSIONS {
+            when STATIC_PROTOCOLS {
                 if mapping && emitted_head != nil { record_mapping_call(e, emitted_head^, &spec) }
             }
             // The emission loop may already have skipped this entry.
@@ -113,7 +113,7 @@ managed_proc_specialization_for_bindings :: proc(
         managed_key = strings.clone(key),
         analysis_only = (mapping || forwarding) && !for_emission,
     }
-    when EXPERIMENTAL_EXTENSIONS {
+    when STATIC_PROTOCOLS {
         if mapping && emitted_head != nil { record_mapping_call(e, emitted_head^, &pending) }
     }
     append(e.captured_proc_specializations, pending)

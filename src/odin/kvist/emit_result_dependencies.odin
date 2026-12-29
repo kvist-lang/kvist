@@ -43,6 +43,29 @@ result_dependency_count :: proc(decl: ^Proc_Decl) -> int {
     return 0
 }
 
+// Native len and cap read a descriptor but return only a number. This
+// also covers the odin-call emitted by count. A user procedure with the
+// same spelling can return a view, so only trust the resolved builtin.
+native_result_is_measurement :: proc(e: ^Emitter, form: CST_Form) -> bool {
+    if e == nil || form.kind != .List || len(form.items) < 2 { return false }
+    head := form.items[0]
+    if head.kind != .Symbol { return false }
+    if is_symbol(head, "odin-call") && len(form.items) == 3 && form.items[1].kind == .String {
+        head.text = strings.trim(form.items[1].text, "\"")
+    } else if len(form.items) != 2 {
+        return false
+    }
+    if head.text != "len" && head.text != "cap" { return false }
+    if !native_call_is_unshadowed(e, head) { return false }
+    for decl in e.decls {
+        if decl.kind != .Raw || !strings.contains(decl.raw_text, head.text) { continue }
+        names := collect_raw_odin_decl_names_from_source(strings.trim_space(decl.raw_text))
+        defer delete_string_slice(&names)
+        if contains_text(names[:], head.text) { return false }
+    }
+    return true
+}
+
 result_dependency_name :: proc(form: CST_Form, names: []string, projected := false) -> bool {
     if form.kind == .Symbol {
         text := form.text
@@ -194,6 +217,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
     }
     if form.kind != .List || len(form.items) == 0 { return false }
     if form.items[0].kind != .Symbol { return value }
+    if value && native_result_is_measurement(e, form) { return false }
     head := form.items[0].text
     native_head := map_name(head)
     defer delete(native_head)

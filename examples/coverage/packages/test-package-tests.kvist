@@ -83,3 +83,17 @@
     (t.is (and true (!= a {:n (record-operand (addr calls) 3)})))
     (t.is (and true (!= a {:n (record-operand counter 4)})))
     (t.is (= 234 calls))))
+
+(defn- record-nil [calls: ^int] -> ^int
+  (set! calls^ (+ calls^ 1))
+  nil)
+
+(t.deftest nil-equality-infers-the-pointer-type
+  (let [p: ^int nil
+        calls 0]
+    (t.is (= nil p))
+    (t.is (= p nil))
+    (t.is (= nil (record-nil &calls)))
+    (t.is (= 1 calls))
+    (t.is (= (record-nil &calls) nil))
+    (t.is (= 2 calls))))

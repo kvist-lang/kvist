@@ -111,6 +111,7 @@ Emitter_Features :: struct {
     core_strings:     bool,
     core_fmt:         bool,
     runtime_defs:     bool,
+    qualified_delete: bool,
     thread_starts:  [dynamic]Thread_Start_Spec,
     thread_detaches: [dynamic]Thread_Detach_Spec,
     data_literals:   [dynamic]Data_Literal,
@@ -410,6 +411,7 @@ merge_emitter_features :: proc(target: ^Emitter_Features, source: Emitter_Featur
     target.core_strings = target.core_strings || source.core_strings
     target.core_fmt = target.core_fmt || source.core_fmt
     target.runtime_defs = target.runtime_defs || source.runtime_defs
+    target.qualified_delete = target.qualified_delete || source.qualified_delete
     for spec in source.thread_starts {
         append_unique_thread_start(&target.thread_starts, spec)
     }

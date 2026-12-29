@@ -63,16 +63,7 @@ check_view_argument :: proc(scope: ^View_Reader, form: CST_Form, index: int) -> 
     if !found {
         // A constant procedure alias or a global callback can shadow len.
         if _, declared := e.decl_indices[name]; declared { return refused }
-        if name == "len" && len(form.items) == 2 {
-            // Top-level Odin declarations also participate in name lookup.
-            for decl in e.decls {
-                if decl.kind != .Raw || !strings.contains(decl.raw_text, name) { continue }
-                names := collect_raw_odin_decl_names_from_source(strings.trim_space(decl.raw_text))
-                defer delete_string_slice(&names)
-                if contains_text(names[:], name) { return refused }
-            }
-            return {}
-        }
+        if name == "len" && native_result_is_measurement(e, form) { return {} }
         if index == 1 && len(form.items) == 3 && scope.view == "[]byte" && strings.has_suffix(name, ".write") {
             alias := strings.trim_suffix(name, ".write")
             if e.odin_import_paths[alias] == "core:io" && !view_target_shadowed(scope, alias) { return {} }

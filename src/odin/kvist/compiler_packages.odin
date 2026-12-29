@@ -432,6 +432,19 @@ validate_package_files :: proc(dir: string, files: []Package_File) -> (package_n
     return package_name, Compile_Error{}, true
 }
 
+// Sibling files share an import base. Resolve only competing spellings,
+// including the implicit .kvist suffix on single-file packages.
+same_source_import :: proc(importer, left, right: string) -> bool {
+    if left == right { return true }
+    a, _, found_a := resolve_source_import_path(importer, left)
+    if !found_a { return false }
+    defer delete(a)
+    b, _, found_b := resolve_source_import_path(importer, right)
+    if !found_b { return false }
+    defer delete(b)
+    return a == b
+}
+
 collect_package_import_aliases :: proc(files: []Package_File) -> (aliases: [dynamic]string, paths: [dynamic]string, err: Compile_Error, ok: bool) {
     for file in files {
         for top in file.forms {
@@ -440,7 +453,7 @@ collect_package_import_aliases :: proc(files: []Package_File) -> (aliases: [dyna
                 continue
             }
             if index, found := text_index(aliases[:], alias); found {
-                if paths[index] == path {
+                if same_source_import(file.path, paths[index], path) {
                     delete(alias)
                     delete(path)
                     continue
@@ -1011,7 +1024,7 @@ load_root_file_forms :: proc(
         imports.core_exports = aliases[0].exports
     }
     root: Rewrite_Locals
-    when EXPERIMENTAL_EXTENSIONS { root = index_rewrite_locals(locals[:]) }
+    when STATIC_PROTOCOLS { root = index_rewrite_locals(locals[:]) }
     defer delete(root.declarations)
     for file in files {
         for top in file.forms {
@@ -1132,7 +1145,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form, generated: ^Generated_Coll
         if discovering_members != nil { discovering_members.aliases = aliases[:] }
     }
     root: Rewrite_Locals
-    when EXPERIMENTAL_EXTENSIONS { root = index_rewrite_locals(locals[:]) }
+    when STATIC_PROTOCOLS { root = index_rewrite_locals(locals[:]) }
     defer delete(root.declarations)
     for top in forms {
         form := top.form
