@@ -33,6 +33,11 @@
     :actual-value actual-value
   ))
 
+(defn- decode-integer-error
+  [path: Data, expected-type: string, actual-value: Data] -> Decode-Error
+  (Decode-Error :path path :expected .Int :actual .Int
+                :expected-type expected-type :actual-value actual-value))
+
 (defn- decode-unknown-key-error [path: Data, key: Data] -> Decode-Error
   (Decode-Error :path path :actual-value key :unknown-key? true))
 
@@ -57,17 +62,44 @@
   ;; import cycle. The native boundary returns one caller-owned string.
   (odin-call "kvist_data_repr" value))
 
+(defn- outside-integer-range? [$T: typeid n: i64] -> bool
+  (not (= (i64 (T n)) n)))
+
+(defn integer-range-error?
+  "True if the error describes a Data integer outside its native target."
+  [error: Decode-Error] -> bool
+  (when (or error.enum-value? error.unknown-key?
+            (not (= error.expected .Int)) (not (= error.actual .Int))
+            (not (int? error.actual-value)))
+    (return false))
+  ;; Verify even hand-built errors. Converting to the target and back
+  ;; detects overflow except for u64, which needs a sign test.
+  (let [n (int error.actual-value)]
+    (case error.expected-type
+      "int" (outside-integer-range? int n)
+      "i8" (outside-integer-range? i8 n)
+      "i16" (outside-integer-range? i16 n)
+      "i32" (outside-integer-range? i32 n)
+      "u8" (outside-integer-range? u8 n)
+      "u16" (outside-integer-range? u16 n)
+      "u32" (outside-integer-range? u32 n)
+      "u64" (< n 0)
+      false)))
+
 (defn format-decode-error
   "Return an owned diagnostic with the failing Data path and expected shape.
 
   Kind mismatches name the expected/actual Data kinds. Invalid enum keywords
-  name the target enum and offending value. Delete the returned string after
+  name the target enum and offending value. Integer range errors name the
+  target and original signed value. Delete the returned string after
   use, as with edn.format-error."
   [error: Decode-Error] -> string
   (let [path (decode-diagnostic-value error.path) :defer]
     (when error.unknown-key?
       (let [key (decode-diagnostic-value error.actual-value) :defer]
         (return (fmt.aprintf "at %s: unknown field %s" path key))))
+    (when (integer-range-error? error)
+      (return (fmt.aprintf "at %s: %d outside %s" path (int error.actual-value) error.expected-type)))
     (if error.enum-value?
       (let [actual (decode-diagnostic-value error.actual-value) :defer]
         (fmt.aprintf "at %s: expected keyword for %s, got %s"
@@ -81,46 +113,34 @@
 
   `(decode Person value)` and `(decode (dynamic i64) value)` return
   `[decoded err ok]`. An optional third argument supplies the Data path used
-  as the root of path-aware errors."
+  as the root of path-aware errors. Append `:integers :checked` to reject
+  integers outside their native target range."
   [target-type value & rest]
-  (if (= (count rest) 0)
-    `(decode-data ~target-type ~value)
-    (if (= (count rest) 1)
-      `(decode-data ~target-type ~value ~(first rest))
-      (error "data.decode expects type, value, and optional path"))))
+  `(decode-data ~target-type ~value ~@rest))
 
 (defmacro validate
   "Validate Data against the shape selected by a native type without decoding.
 
   `(validate Person value)` returns `[err ok]`. An optional third argument
-  supplies the Data path used as the root of path-aware errors."
+  supplies the Data path used as the root of path-aware errors. Append `:integers :checked` to reject
+  integers outside their native target range."
   [target-type value & rest]
-  (if (= (count rest) 0)
-    `(validate-data ~target-type ~value)
-    (if (= (count rest) 1)
-      `(validate-data ~target-type ~value ~(first rest))
-      (error "data.validate expects type, value, and optional path"))))
+  `(validate-data ~target-type ~value ~@rest))
 
 (defmacro decode-strict
   "Decode like data.decode, rejecting unknown keys in typed struct maps.
 
   The policy recurses through nested structs and arrays of structs. Data fields
-  retain their unrestricted shape. An optional third argument supplies a path."
+  retain their unrestricted shape. An optional third argument supplies a path.
+  Append `:integers :checked` to check integer ranges independently."
   [target-type value & rest]
-  (if (= (count rest) 0)
-    `(decode-data-strict ~target-type ~value)
-    (if (= (count rest) 1)
-      `(decode-data-strict ~target-type ~value ~(first rest))
-      (error "data.decode-strict expects type, value, and optional path"))))
+  `(decode-data-strict ~target-type ~value ~@rest))
 
 (defmacro validate-strict
-  "Validate like data.validate, rejecting unknown keys in typed struct maps."
+  "Validate like data.validate, rejecting unknown keys in typed struct maps.
+  Append `:integers :checked` to check integer ranges independently."
   [target-type value & rest]
-  (if (= (count rest) 0)
-    `(validate-data-strict ~target-type ~value)
-    (if (= (count rest) 1)
-      `(validate-data-strict ~target-type ~value ~(first rest))
-      (error "data.validate-strict expects type, value, and optional path"))))
+  `(validate-data-strict ~target-type ~value ~@rest))
 
 (defn from-nil
   "Construct nil Data."

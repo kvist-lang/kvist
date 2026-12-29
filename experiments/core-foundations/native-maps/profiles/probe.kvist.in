@@ -1,0 +1,20 @@
+;; Appended to the pinned bundle package in both builds.
+(defvar actor-visits: int 0)
+
+(defn- project-and-compare [actors: Data profiles: Data expected: Data] -> bool
+  (let [[actual ok] (project-family profiles "agent-profile" actors)]
+    (and ok (data.equal? actual expected))))
+
+(defn probe [name: string actors: Data profiles: Data expected: Data] -> bool
+  (let [old context.allocator track (mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) old old)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! actor-visits 0)
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [same? (project-and-compare actors profiles expected)]
+      (set! context.allocator old)
+      (fmt.println "profiles" name actor-visits
+                   track.total-allocation-count track.total-memory-allocated
+                   track.peak-memory-allocated track.current-memory-allocated)
+      (and same? (= track.current-memory-allocated 0)
+           (= track.total-allocation-count track.total-free-count)))))

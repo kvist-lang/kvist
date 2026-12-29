@@ -8,11 +8,6 @@
     (= (name (first (first rows))) (name key)) (first rows)
     :else (field-row record key (rest rows))))
 
-(defmacro- member-type [row]
-  (if (and (= (count row) 2) (symbol? (nth row 1)))
-    (symbol (name (nth row 1)))
-    (error "this trial requires a single named type")))
-
 (defmacro- fields-plan [record rows path fields seen plan]
   (if (= (count fields) 0)
     plan
@@ -92,6 +87,37 @@
   (and (> (count earlier) 0)
        (or (covers? (first earlier) tests) (covered? (rest earlier) tests))))
 
+;; A native enum can contain an undeclared discriminant. An unconstrained
+;; enum field must therefore still match a value that fails every literal
+;; comparison. Only split on booleans. Keep enum, string and integer tests
+;; when the new arm already fixes their value.
+(defmacro- free-bool [row tests]
+  (if (= (count row) 0)
+    '_
+    (let [test (first row)
+          path (nth test 1)]
+      (if (and (contains? '[true false] (nth test 2))
+               (not (has-test? tests `(= ~path true)))
+               (not (has-test? tests `(= ~path false))))
+        path
+        (free-bool (rest row) tests)))))
+
+(defmacro- next-split [earlier tests]
+  (if (= (count earlier) 0)
+    '_
+    (let [path (free-bool (first earlier) tests)]
+      (if (= path '_) (next-split (rest earlier) tests) path))))
+
+;; Prove each partition independently. Limit the search to at most
+;; sixteen leaves per arm. Giving up leaves the arm in source order.
+(defmacro- jointly-covered? [earlier tests fuel]
+  (or (covered? earlier tests)
+      (and (> fuel 0)
+           (let [path (next-split earlier tests)]
+             (and (not (= path '_))
+                  (jointly-covered? earlier `[~@(slice tests 0) (= ~path true)] (- fuel 1))
+                  (jointly-covered? earlier `[~@(slice tests 0) (= ~path false)] (- fuel 1)))))))
+
 (defmacro- arm-branch [variant ty path pairs fallback earlier]
   (if (= (count pairs) 0)
     fallback
@@ -106,6 +132,8 @@
           (cond
             (covered? earlier tests)
             (complain (str "unreachable arm covered by an earlier " (source variant) " pattern") p '_)
+            (and (> (count earlier) 1) (jointly-covered? earlier tests 4))
+            (complain (str "unreachable arm covered by earlier " (source variant) " patterns together") p '_)
             (= (count tests) 0)
             (do (check-final variant (rest pairs)) body)
             (= (count tests) 1) `(if ~(first tests) ~body

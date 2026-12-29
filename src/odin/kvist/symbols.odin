@@ -549,6 +549,10 @@ symbols_source :: proc(
     }
     defer delete(local_decls)
     origin_emitter := Emitter{decls = analyzed_decls}
+    for decl in analyzed_decls {
+        if decl.kind == .Struct { append(&origin_emitter.structs, decl.struct_decl) }
+    }
+    defer delete(origin_emitter.structs)
     destinations: map[string]int
     if shared_destinations == nil {
         destinations = typed_macro_source_destinations(forms[:])

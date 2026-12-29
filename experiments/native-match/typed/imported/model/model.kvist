@@ -1,0 +1,8 @@
+(package model)
+
+(defenum Level [Info Critical])
+(def Alias-Level Level)
+(defstruct Record [level: Alias-Level value: int])
+(def Alias-Record Record)
+(defunion Reply [received: Alias-Record timed-out: int])
+(def Alias-Reply Reply)

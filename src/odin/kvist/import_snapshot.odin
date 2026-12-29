@@ -133,6 +133,7 @@ prepare_import_edit :: proc(
         if bound != needed { return false }
     }
     index := index_rewrite_locals(locals[:])
+    index.forms = forms[:]
     when EXPERIMENTAL_TYPED_MACROS {
         // Replace the saved helpers too. Leaving both copies in the
         // declaration scope would depend on its shadowing order.

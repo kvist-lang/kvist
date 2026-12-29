@@ -281,7 +281,7 @@ For example, a generated fixture helper points to `t.use-fixtures`.
 | `forward` | A unary generic procedure whose whole body returns its argument unchanged. |
 | `borrow` | A procedure or library step that can return a borrowed value. |
 | `owned` | A named result that requires its own deletion. |
-| `uncertain` | One named result can be allocated on one path and borrowed on another. |
+| `uncertain` | A named result mixes allocation and borrowing, or a reassignment prevents a fixed origin. |
 | `cleanup` | The destructor responsible for a nested result, including one forwarded by a wrapper. |
 
 One use can have several rows. For `(identity xs)` the `direct` row
@@ -316,7 +316,11 @@ identifies the first result, and `result-may-borrow=1:0` and
 `result-may-borrow=1:1` identify the first two parameters as possible
 sources for the second result. A single known source uses
 `result-borrowed=1:1`. Mixed ownership gives `result-uncertain=1`.
-See the [forwarding tests](../tests/compiler_forwarded_origins_test.odin).
+If a reassigned local blocks the proof, `result-reassigned=1:tmp`
+identifies the second result and the local `tmp`. The `uncertain` row
+in the call report names the write. Possible sources remain visible.
+See the [forwarding tests](../tests/compiler_forwarded_origins_test.odin)
+and [reassignment tests](../tests/compiler_generic_origins_test.odin).
 
 A generic call can report the [protocol methods](protocols.md) reached
 through its specialized body. The standard build reports the method and

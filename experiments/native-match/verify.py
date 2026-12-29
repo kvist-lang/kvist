@@ -1,6 +1,7 @@
 """Check the private Event macro's diagnostics without running rejected code."""
 
 import argparse
+from itertools import product
 from pathlib import Path
 import shutil
 import subprocess
@@ -25,7 +26,57 @@ CASES = [
     ('(Event :login (Account :active true :profile (Profile :role .Member))) 1 '
      '(Event :login (Account :profile (Profile :role .Member) :active true)) 2 _ 0',
      'covered by an earlier :login'),
+    ('(Event :login (Account :active true)) 1 (Event :retry _) 2 '
+     '(Event :login (Account :active false)) 3 (Event :login _) 4 _ 0',
+     'covered by earlier :login patterns together'),
+    ('(Event :login (Account :active true :profile (Profile :role .Admin))) 1 '
+     '(Event :login (Account :active false)) 2 '
+     '(Event :login (Account :profile (Profile :role .Admin :name n))) 3 _ 0',
+     'covered by earlier :login patterns together'),
+    ('(Event :login (Account :active true :profile (Profile :verified true))) 1 '
+     '(Event :login (Account :active false)) 2 '
+     '(Event :login (Account :profile (Profile :verified false))) 3 (Event :login _) 4 _ 0',
+     'covered by earlier :login patterns together'),
 ]
+
+
+def truth_table(cli, entry, env):
+    """An independent finite model, including an unknown enum discriminant."""
+    flags = ("true", "false")
+    roles = (".Admin", ".Member")
+    values = list(product(flags, flags, (*roles, "other")))
+    patterns = list(product((*flags, None), (*flags, None), (*roles, None)))
+
+    def domain(pattern):
+        return {v for v in values if all(p is None or p == x for p, x in zip(pattern, v))}
+
+    def arm(pattern):
+        a, b, role = pattern
+        fields = f" :active {a}" if a else ""
+        profile = (f" :verified {b}" if b else "") + (f" :role {role}" if role else "")
+        if profile:
+            fields += f" :profile (Profile{profile})"
+        return f"(Event :login (Account{fields})) 1"
+
+    prefixes = [
+        [("true", None, None), ("false", None, None)],
+        [("true", "true", None), ("false", None, None), (None, "false", None)],
+        [("true", None, ".Admin"), ("false", None, ".Admin"), (None, "true", ".Member")],
+        [(None, None, ".Admin"), (None, None, ".Member")],
+    ]
+    for prefix in prefixes:
+        seen = set().union(*(domain(p) for p in prefix))
+        for target in patterns:
+            arms = " ".join(map(arm, [*prefix, target]))
+            form = f"(event-case v {arms} _ 0)"
+            r = subprocess.run([cli, "macroexpand", entry, form], env=env,
+                               text=True, capture_output=True, timeout=30)
+            if domain(target) <= seen:
+                if r.returncode <= 0 or "unreachable arm" not in r.stderr:
+                    raise AssertionError((form, r.stderr))
+            elif r.returncode:
+                raise AssertionError((form, r.stderr))
+    print(f"{len(prefixes) * len(patterns)} arm decisions agree with all {len(values)} inputs.")
 
 
 def verify(cli, work, schema=HERE / "schema.kvist", env=None):
@@ -55,6 +106,7 @@ def verify(cli, work, schema=HERE / "schema.kvist", env=None):
       _ "")))''', issue)
     (work / "probe.kvist").unlink()
     print(f"{len(CASES)} pattern diagnostics and both capture lifetimes checked")
+    truth_table(cli, entry, env)
 
 
 if __name__ == "__main__":

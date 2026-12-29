@@ -783,6 +783,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
         record_import_scope(core_exports_cache.imports, files[0], canonical_prefix, aliases[:])
     }
     index := index_rewrite_locals(locals[:])
+    index.forms = all_forms[:]
     defer delete(index.declarations)
     for file in files {
         for top in file.forms {

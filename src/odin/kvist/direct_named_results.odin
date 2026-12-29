@@ -3,12 +3,13 @@ package kvist
 import "core:strings"
 
 // Eligible signatures only. Each result still needs a proof over every
-// return path. Generic specializations use the ordinary lifecycle rules.
+// return path. A slice descriptor can be tracked before Odin substitutes
+// the element type. A bare type variable has no such representation.
 direct_named_return :: proc(fn: ^Proc_Decl) -> bool {
     if fn == nil || fn.returns.kind != .Named || len(fn.returns.named) < 2 ||
        len(fn.body) == 0 || len(fn.params) > 64 { return false }
     for param in fn.params {
-        if param.has_default || strings.contains(param.ty, "$") { return false }
+        if param.has_default { return false }
     }
     for ret in fn.returns.named {
         if type_text_is_slice(ret.ty) || type_text_is_string(ret.ty) { return true }
@@ -44,6 +45,8 @@ direct_named_arguments :: proc(fn: ^Proc_Decl, args: []CST_Form) -> []int {
 Named_Result_Origin :: struct {
     allocated: bool,
     inputs: u64, // Formal parameters, before substitution at a call.
+    operation: bool, // Retain the stricter protocol slice cleanup rules.
+    changed: string, // Source spelling of a descriptor that lost its proof.
 }
 
 Named_Result_Paths :: struct {
@@ -69,10 +72,40 @@ named_result_paths :: proc(
     // A cycle may permute the actual arguments. Leave its origin unknown.
     memo^[key] = {}
     record_view_dependency(e, fn.name)
+    if fn.operation_slice != .Unknown && type_text_is_slice(result.ty) {
+        origin := Named_Result_Origin{allocated = fn.operation_slice == .Owned_Delete, inputs = fn.operation_slice_inputs, operation = true}
+        memo^[key] = origin
+        return origin
+    }
     paths := Named_Result_Paths{memo = memo}
     proof := Result_Path_Proof{e = e, named = &paths}
     frame := Result_Path_Frame{proof = &proof, key = key, depth = depth}
-    if !result_path_body(frame, fn.body[:], true) { return {} }
+    if !result_path_body(frame, fn.body[:], true) {
+        if paths.origin.changed == "" {
+            // An editor may be looking at the implementation alone, before
+            // any extension is linked. Apply the same storage check to a
+            // single slice with scalar siblings, never to two potential
+            // owners of the same allocation.
+            if !type_text_is_slice(result.ty) { return {} }
+            for sibling, i in fn.returns.named {
+                if index != i && !type_text_is_plain_value_scalar(sibling.ty) { return {} }
+            }
+            inputs: u64
+            kind := try_storage_slot(e, fn, index, .Adapter, inputs = &inputs)
+            if kind == .Unknown { return {} }
+            origin := Named_Result_Origin{allocated = kind == .Owned_Delete, inputs = inputs}
+            memo^[key] = origin
+            return origin
+        }
+        // A reassignment can introduce a new source or a fresh allocation.
+        // Keep compatible inputs for the audit, never infer a destructor.
+        paths.origin = {changed = paths.origin.changed}
+        for p, i in fn.params {
+            if borrow_source_type(e, result.ty, p.ty) || named_slice_types(result.ty, p.ty) {
+                paths.origin.inputs |= u64(1) << uint(i)
+            }
+        }
+    }
     memo^[key] = paths.origin
     return paths.origin
 }
@@ -89,6 +122,12 @@ named_tuple_relay :: proc(binding: Binding, tail: CST_Form, count: int) -> bool 
            !result_symbol_maps_to_name(tail.items[i+1], name) { return false }
     }
     return true
+}
+
+// Forwarding []$T through a wrapper taking []$U preserves the descriptor.
+// Odin still checks the actual element types of the call and the return.
+named_slice_types :: proc(a, b: string) -> bool {
+    return type_text_is_slice(a) && type_text_is_slice(b)
 }
 
 // Follow only unchanged descriptors and slices of them. In particular,
@@ -112,7 +151,9 @@ named_view_inputs :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string) 
         return named_view_inputs(next, local.value, ty)
     }
     for param, i in fn.params {
-        if param.name == name && param.ty == ty && param.ownership != .Owned { return u64(1) << uint(i) }
+        if param.name == name && param.ownership != .Owned && (param.ty == ty || named_slice_types(param.ty, ty)) {
+            return u64(1) << uint(i)
+        }
     }
     return 0
 }
@@ -154,17 +195,32 @@ named_result_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string,
     if _, local := result_path_lookup(frame, name); local { return false }
     for param in frame.key.decl.params { if param.name == name { return false } }
     called, found := find_proc_decl(e, name)
-    if !found || !direct_named_return(called) || len(called.returns.named) != count || called.returns.named[index].ty != ty { return false }
+    when EXPERIMENTAL_EXTENSIONS {
+        // Only the specialized receiver selects a method. A bare generic
+        // declaration must not inherit one of its callers' adapters.
+        if type_text_is_slice(ty) && e.captured_proc_specializations != nil &&
+           ((!found && operation_contract(e, name) != nil) || (found && len(called.mapping_requirements) > 0)) {
+            called, found = storage_forwarded_callee(frame, form, called)
+        }
+    }
+    if !found || !direct_named_return(called) || len(called.returns.named) != count { return false }
+    returned := called.returns.named[index].ty
+    if returned != ty && !named_slice_types(returned, ty) { return false }
     args := form.items[1:]
     positions := direct_named_arguments(called, args)
     defer delete(positions)
     if len(positions) != len(called.params) || (len(positions) == 0 && len(args) != 0) { return false }
     origin := named_result_paths(e, called, index, paths.memo, frame.depth+1)
+    if origin.changed != "" {
+        paths.origin.changed = origin.changed
+        return false
+    }
     if !origin.allocated && origin.inputs == 0 { return false }
+    paths.origin.operation = paths.origin.operation || origin.operation
     if origin.allocated { paths.origin.allocated = true }
     for slot, i in positions {
         if origin.inputs & (u64(1) << uint(i)) == 0 { continue }
-        inputs := named_view_inputs(frame, form.items[slot], ty)
+        inputs := named_view_inputs(frame, form.items[slot], called.params[i].ty)
         if inputs == 0 { return false }
         paths.origin.inputs |= inputs
     }
@@ -175,16 +231,22 @@ Direct_Result :: struct {
     kind: Result_Lifecycle_Kind,
     slot: int, // One precise source, or zero for alternatives.
     sources: u128, // Actual argument positions, including intervening keywords.
-    mixed: bool,
+    mixed, operation: bool,
+    changed: string,
 }
 
-direct_named_result :: proc(e: ^Emitter, fn: ^Proc_Decl, args: []CST_Form, index: int) -> Direct_Result {
+direct_named_result :: proc(e: ^Emitter, declared: ^Proc_Decl, args: []CST_Form, index: int) -> Direct_Result {
+    fn := declared
     if e == nil || fn == nil { return {} }
     if _, local := lookup_local_type(e, fn.name); local { return {} }
+    if len(fn.mapping_requirements) > 0 {
+        record_view_dependency(e, fn.name)
+        if concrete, ok := managed_proc_specialization_for_args(e, fn, args); ok { fn = concrete }
+    }
     origin := named_result_origin(e, fn, index)
     if origin.inputs == 0 {
-        if origin.allocated { return {kind = .Owned_Delete} }
-        return {}
+        if origin.allocated { return {kind = .Owned_Delete, operation = origin.operation} }
+        return {changed = origin.changed}
     }
     if len(args) == 0 { return {} }
     positions, fallback: []int
@@ -197,8 +259,8 @@ direct_named_result :: proc(e: ^Emitter, fn: ^Proc_Decl, args: []CST_Form, index
         positions = fallback
     }
     if len(positions) == 0 { return {} }
-    result := Direct_Result{kind = .Borrowed, mixed = origin.allocated}
-    if result.mixed { result.kind = .Unknown }
+    result := Direct_Result{kind = .Borrowed, mixed = origin.allocated, operation = origin.operation, changed = origin.changed}
+    if result.mixed || origin.changed != "" { result.kind = .Unknown }
     for slot, i in positions {
         if origin.inputs & (u64(1) << uint(i)) == 0 { continue }
         result.slot = slot if result.sources == 0 else 0

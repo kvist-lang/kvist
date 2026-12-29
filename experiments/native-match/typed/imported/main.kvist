@@ -1,0 +1,33 @@
+(package tests)
+(import t "kvist:test")
+(import m "./model")
+
+;; These names should never supply the fields of m.Alias-Record.
+(defstruct Record [shadow: bool])
+(defstruct Alias-Record [shadow: bool])
+(defenum Level [Local])
+(def Local-Reply m.Alias-Reply)
+
+(defn score [reply: Local-Reply] -> int
+  (payload-case Local-Reply reply
+    (Local-Reply :received (m.Alias-Record :level .Critical :value n)) n
+    (Local-Reply :received _) -1
+    (Local-Reply :timed-out n) (+ n 10)
+    _ 0))
+
+(defunion- Internal [flag: bool])
+
+(defn- flag [value: Internal] -> int
+  (payload-case Internal value
+    (Internal :flag true) 1
+    (Internal :flag false) 2
+    _ 3))
+
+(t.deftest local-and-imported-declarations
+  (t.is (= (score (m.Reply :received (m.Record .Critical 42))) 42))
+  (t.is (= (score (m.Reply :received (m.Record .Info 42))) -1))
+  (t.is (= (score (m.Reply :timed-out 5)) 15))
+  (t.is (= (score (zero Local-Reply)) 0))
+  (t.is (= (flag (Internal :flag true)) 1))
+  (t.is (= (flag (Internal :flag false)) 2))
+  (t.is (= (flag (zero Internal)) 3)))

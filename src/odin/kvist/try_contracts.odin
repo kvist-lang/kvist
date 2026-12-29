@@ -211,6 +211,13 @@ validate_try_cleanup :: proc(e: ^Emitter, call: CST_Form) -> (Compile_Error, boo
         ownership, known := infer_result_lifecycle(e, call, i, len(types))
         defer result_lifecycle_delete(&ownership)
         if !known && try_storage_slot(e, decl, i) != .Borrowed {
+            origin := direct_named_result(e, decl, call.items[1:], i)
+            if origin.changed != "" {
+                return {
+                    message = fmt.tprintf("try cannot prove cleanup for result %d of %s after set! on %s, bind the results explicitly and handle the status", i+1, call.items[0].text, origin.changed),
+                    span = call.span,
+                }, false
+            }
             return {
                 message = fmt.tprintf("try cannot prove cleanup for result %d of %s on failure, bind the results explicitly and handle the status", i+1, call.items[0].text),
                 span = call.span,

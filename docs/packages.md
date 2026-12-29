@@ -161,9 +161,12 @@ measured two allocations for the pipeline. For a single ordered report,
 walk the original list and check membership directly to avoid both.
 
 For managed Data maps use `(data.select-keys source keys)` and
-`(data.update-vals f source)` from [kvist:data](data.md). Note the
-callback position. These operations manage references and preserve
-the distinction between a present nil and a missing key.
+`(data.update-vals f source)` from [kvist:data](data.md). The callback
+comes first, so use `(data.update-vals f (data.select-keys source keys))`
+or thread the selected Data map with `->>`. These operations retain
+references and distinguish a present nil from a missing key. If output
+order matters, walk the original requests and look up each result, as
+in the [profile comparison](../experiments/core-foundations/native-maps/profiles/README.md).
 
 ## Core collections
 

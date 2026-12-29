@@ -59,10 +59,10 @@ def location(path, token):
     return f"{path.name}:{1 + source.count(chr(10), 0, i)}:{i - source.rfind(chr(10), 0, i)}:"
 
 
-def check_edit(cli, env, app, filename, old, new, message, token, field=None):
+def check_edit(cli, env, app, filename, old, new, message, token, field=None, model_file="model.kvist"):
     # Only the sibling model changes. Preserve its length and mtime, and
     # compare the package and single-file paths with a cold compilation.
-    model = app / "model.kvist"
+    model = app / model_file
     source = model.read_text()
     stamp = model.stat()
     if source.count(old) != 1 or len(old) != len(new):
@@ -111,6 +111,52 @@ def edited(cli, env, schema):
     tracked(cli, env, app, 2, "hit")
 
 
+def imported(cli, env, schema):
+    app = cli.parent / "imported"
+    shutil.copytree(HERE / "imported", app)
+    for p in (HERE.parent / "patterns.kvist", schema):
+        shutil.copyfile(p, app / p.name)
+
+    tracked(cli, env, app, 1, "miss")
+    call = "(payload-case m.Alias-Reply x (m.Alias-Reply :received (m.Alias-Record :value v)) v _ 0)"
+    result = run(app, env, cli, "macroexpand", "main.kvist", call)
+    if "m__Alias-Record " not in result or ".value" not in result:
+        raise AssertionError(result)
+    check_edit(cli, env, app, "main.kvist", "value:", "other:", "field :value", ":value",
+               model_file="model/model.kvist")
+    check_edit(cli, env, app, "main.kvist", "Critical", "Critikal", "pattern at .Critical",
+               ".Critical", "level:", model_file="model/model.kvist")
+    tracked(cli, env, app, 1, "hit")
+
+    # A private union is valid in its own package. A public declaration
+    # may mention a private type, but matching must not inspect that type.
+    (app / "model/private.kvist").write_text("""(package model)
+(defstruct- Hidden [secret: int])
+(defunion- Private [received: Hidden timed-out: int])
+(def Alias-Private Private)
+(defunion Exposed [received: Hidden timed-out: int])
+(def Hidden-Alias Hidden)
+(defunion Wrapped [received: Hidden-Alias timed-out: int])
+""")
+    for ty, error in [
+        ("m.Private", "private or undefined"),
+        ("m__Private", "requires a visible type"),
+        ("m.Alias-Private", "requires a visible type"),
+        ("m.Exposed", "member type is private or unavailable"),
+        ("m.Wrapped", "member type is private or unavailable"),
+    ]:
+        probe = f"(payload-case {ty} x ({ty} :received _) 1 _ 0)"
+        message = run(app, env, cli, "macroexpand", "main.kvist", probe, error=error)
+        if ty in ("m.Exposed", "m.Wrapped") and "note: member declared here" not in message:
+            raise AssertionError(message)
+    (app / "forged.kvist").write_text("""(package tests)
+(defmacro- made-up [T: Type] (type.member-type (vector 'field T)))
+(defn fake [] (made-up Local-Reply))
+""")
+    run(app, env, cli, "compile", "main.kvist", error="type.member-type expects a declared member")
+    print("Imported aliases, declaration edits, private names and a fabricated row checked.")
+
+
 def interactive(cli, env, app):
     forms = ["(classify (Event :retry 7))",
              "(event-case (Event :retry 7) (Event :retry x) (+ x 10) _ 0)",
@@ -145,11 +191,13 @@ def compare(work):
             raise AssertionError(expansion)
         results[mode] = (odin, expansion)
         interactive(cli, env, app)
-        # Two complementary tests can cover the remaining login arm.
-        # The trial only detects domination by one earlier pattern.
+        # Combining boolean arms must point at the later, unreachable arm.
         overlap = ("(event-case v (Event :login (Account :active true)) 1 "
                    "(Event :login (Account :active false)) 2 (Event :login _) 3 _ 0)")
-        run(app, env, cli, "macroexpand", "main.kvist", overlap)
+        diagnostic = run(app, env, cli, "macroexpand", "main.kvist", overlap,
+                         error="covered by earlier :login patterns together")
+        if mode == "candidate" and f":<eval>:1:{1 + overlap.rindex('(Event :login')}:" not in diagnostic:
+            raise AssertionError(diagnostic)
         if mode == "typed":
             run(app, env, cli, "macroexpand", "main.kvist", "(enum-values Event)",
                 error="type.variants expects a defenum declaration")
@@ -160,7 +208,8 @@ def compare(work):
             if f":<eval>:1:{1 + unreachable.rindex('(Event :login')}:" not in diagnostic:
                 raise AssertionError(diagnostic)
             shutil.copyfile(directory / "second.kvist", app / "second.kvist")
-            tracked(cli, env, app, 3, "miss")
+            tracked(cli, env, app, 4, "miss")
+            imported(cli, env, schema)
             (app / "probe.kvist").write_text('''(package tests)
 (defmacro- fabricated [x: Form] (error-at (symbol "wrong") "bad"))
 (defn probe [] -> int (fabricated wrong))''')

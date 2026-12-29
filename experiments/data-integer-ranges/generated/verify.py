@@ -1,4 +1,4 @@
-"""Compare stock and per-call checked readers in isolated compiler copies."""
+"""Compare native and checked reader calls in an isolated standard build."""
 
 import os
 from pathlib import Path
@@ -62,13 +62,13 @@ def check_options(work, cli, run):
     folder.mkdir()
     entry = folder / "main.kvist"
     cases = (
-        (":integers", "requires the literal :checked"),
+        ("[:request] :integers mode", "requires the literal :checked"),
         ("[:request] :integers", "requires the literal :checked"),
         (":integers :unchecked", "requires the literal :checked"),
         (":integers mode", "requires the literal :checked"),
         ("[:request] :integer :checked", "expected :integers :checked"),
         (f"{OPTION} {OPTION}", "optional :integers :checked"),
-        (f"{OPTION} [:request]", "optional :integers :checked"),
+        (f"{OPTION} [:request]", "expected :integers :checked"),
     )
     for name in READERS:
         pattern = "item err ok" if name.startswith("decode") else "err ok"
@@ -82,7 +82,7 @@ def check_options(work, cli, run):
     print(f"Rejected {len(READERS) * len(cases)} malformed reader options on the original call line.")
 
 
-def compare(work, candidate):
+def compare(work):
     work.mkdir()
     shutil.copytree(ROOT / "src", work / "src")
     env = dict(os.environ, KVIST_ROOT=str(work / "src/kvist"),
@@ -109,12 +109,9 @@ def compare(work, candidate):
             raise RuntimeError(output[-1200:])
         print(f"{entry} passed {count} tracked tests.", flush=True)
 
-    print(work.name, flush=True)
-    if candidate:
-        run("git", "apply", HERE / "checked.patch")
     cli = work / "kvist"
     run("odin", "build", "src/cli/kvist", "-warnings-as-errors", "-thread-count:2", f"-out:{cli}")
-    for checked in ([False, True] if candidate else [False]):
+    for checked in (False, True):
         suite = "checked" if checked else "native"
         for file in ("main.kvist", "width/main.kvist"):
             source = (HERE / file).read_text()
@@ -124,14 +121,12 @@ def compare(work, candidate):
         tracked(f"{suite}/main.kvist", 12)
         width = run(HERE.parent / "verify-width.sh", cli, work / suite / "width/main.kvist")
         print(f"{suite} widths: {width.stdout.splitlines()}", flush=True)
-    if candidate:
-        shutil.copytree(HERE / "mixed", work / "mixed")
-        tracked("mixed/main.kvist", 4)
-        check_options(work, cli, run)
-        check_cache(work, cli, run)
+    shutil.copytree(HERE / "mixed", work / "mixed")
+    tracked("mixed/main.kvist", 6)
+    check_options(work, cli, run)
+    check_cache(work, cli, run)
 
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="kvist-checked-") as temp:
-        for name, candidate in (("standard", False), ("candidate", True)):
-            compare(Path(temp).resolve() / name, candidate)
+        compare(Path(temp).resolve() / "standard")

@@ -2537,3 +2537,46 @@ managed_generic_preserves_qualified_type_members :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(output, "test: ^otesting.Data"), false)
     testing.expect_value(t, strings.contains(output, "test: ^otesting.T"), true)
 }
+
+@(test)
+data_integer_policy_is_local_to_each_reader :: proc(t: ^testing.T) {
+    for op in ([]string{"decode", "validate", "decode-strict", "validate-strict"}) {
+        source := fmt.tprintf(`(package main)
+(import wire "kvist:data")
+(defstruct Row [level: u8 :default 3 sequence: int ids: [dynamic]u64])
+(defstruct Packet [rows: [dynamic]Row])
+(defn inspect [source: Data]
+  (let [[%s] (wire.%s Packet source)
+        [%s] (wire.%s Packet source [:input] :integers :checked)]
+    (println valid? checked?)))`,
+            "a issue valid?" if strings.has_prefix(op, "decode") else "issue valid?", op,
+            "b problem checked?" if strings.has_prefix(op, "decode") else "problem checked?", op)
+        output, issue, compiled := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, compiled, issue.message) { continue }
+        // Exactly one copy of the checks, in the reader with the opt-in.
+        testing.expect_value(t, strings.count(output, "i64(max(u8))"), 1)
+        testing.expect_value(t, strings.count(output, "i64(min(int))"), 1)
+        testing.expect_value(t, strings.count(output, "return {}, data__decode_integer_error("), 3)
+        testing.expect(t, !strings.contains(output, "i64(max(u64))"))
+        testing.expect_value(t, strings.contains(output, "kvist_unknown_path_"), strings.has_suffix(op, "-strict"))
+    }
+}
+
+@(test)
+data_integer_policy_requires_a_literal_pair :: proc(t: ^testing.T) {
+    for tail in ([]string{":integers mode", ":integers :unknown", "[:root] :integers", ":integers :checked :integers :checked"}) {
+        source := fmt.tprintf(`(package main)
+(import data "kvist:data")
+(defstruct Row [level: u8])
+(defn inspect [source: Data mode: Data]
+  (let [[error valid?] (data.validate Row source %s)] valid?))`, tail)
+        output, issue, compiled := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, !compiled, tail)
+        testing.expect(t, strings.contains(issue.message, ":integers") && strings.contains(issue.message, ":checked"), issue.message)
+        testing.expect(t, issue.span.start >= strings.index(source, "(let ["), tail)
+    }
+}

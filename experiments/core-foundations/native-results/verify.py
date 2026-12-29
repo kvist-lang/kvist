@@ -68,6 +68,20 @@ def verify(work, compiler):
     for body, expected in (view_case, (fresh, "3 4 2 2 0"), view_case, (mixed, None), view_case):
         adapter.write_text(original.replace(borrowed, body.ljust(len(mixed))))
         os.utime(adapter, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        if expected:
+            # The signature and receiver stay fixed throughout. Inspect the
+            # declaration and each call after the body-only change.
+            fact = "result-owned=0" if body == fresh else "result-borrowed=0:0"
+            symbols = run(compiler, "symbols", adapter)
+            assert any(line.startswith("proc\tborrow\t") and fact in line for line in symbols.splitlines()), symbols
+            report = run(compiler, "lifetimes", app, "--calls")
+            rows = list(csv.DictReader(report.splitlines(), delimiter="\t"))
+            for name, label in (("r.read", "out"), ("r.relay", "values")):
+                facts = [(r["kind"], r["detail"]) for r in rows
+                         if r["call"] == name and r["kind"] in {"owned", "borrow", "uncertain"}]
+                wanted = (("owned", f"result {label} requires delete") if body == fresh else
+                          ("borrow", f"result {label} borrows argument 1 (input)"))
+                assert facts == [wanted], (name, facts, wanted)
         for options in ((), ("--packages",)):
             for cold in (False, False, True):
                 run(compiler, "compile", app, "--ownership-audit", *options, "-o", output,

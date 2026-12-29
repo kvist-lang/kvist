@@ -29,7 +29,7 @@
        (data.equal? a.actual-value b.actual-value)))
 
 (defn- range? [err: data.Decode-Error, path: Data, ty: string, n: i64] -> bool
-  (and (data.equal? err.path path)
+  (and (data.integer-range-error? err) (data.equal? err.path path)
        (= err.expected .Int) (= err.actual .Int)
        (not err.enum-value?) (not err.unknown-key?)
        (= err.expected-type ty) (data.int? err.actual-value)
@@ -211,10 +211,11 @@
       (t.is (= ok valid?))
       (t.is (same-error? issue err))
       (when checked?
+        (t.is (data.integer-range-error? err))
         (t.is (data.equal? err.path (data.keys source)))
         (t.is (data.equal? err.actual-value (data.value-at source 0)))))))
 
-;; The public seven-field positional constructor must work in both builds.
+;; The public seven-field positional constructor must work in both modes.
 (defn- legacy-error [path: Data actual: Data] -> data.Decode-Error
   (data.Decode-Error path .Int .Bool false "" actual false))
 

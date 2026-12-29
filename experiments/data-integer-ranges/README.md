@@ -1,9 +1,9 @@
 # Checking integer ranges at a Data boundary
 
 The [experimental reader](reader/reader.kvist) compares two error orders
-using ordinary Kvist. It leaves the [standard readers](../../docs/data.md#typed-boundaries)
-and their native casts unchanged. Run the 16 [tests](main.kvist) with the
-standard compiler.
+using ordinary Kvist. The [standard readers](../../docs/data.md#checked-integers)
+now implement traversal order when given `:integers :checked`. Run the
+original 16 [tests](main.kvist) with the standard compiler.
 
 ```sh
 kvist test experiments/data-integer-ranges/main.kvist --track-memory --ownership-audit
@@ -49,7 +49,7 @@ The comparison mode `.Shape-First` runs the existing typed validator on
 the whole batch before the same checked walk. It reports the wrong kind
 at `[:samples 1 :delta]` in this example. Both orders accept the same
 messages. They differ on error priority and how far they read before
-returning. No public names or switches are proposed here.
+returning. These two order names are local to this comparison.
 
 | Conditions, in reader order | `.Traversal` | `.Shape-First` |
 |---|---|---|
@@ -115,26 +115,18 @@ Each case validates and decodes a real `:sequence` field after a valid
 sample. The four out-of-range cases on wasm32 also check the empty
 failure result, the path, the original integer and the target type.
 
-## Where a production check belongs
+## Generated readers
 
-A generated reader can keep its current strategy of validating first and
-constructing only after success. **Error priority and allocation strategy
-are separate decisions.** The validator can report the first failure in
-traversal order even if construction occurs in a second pass.
+The [shared reader](../../src/odin/kvist/emit_data_decode.odin) checks
+integer ranges after the Data kind check for present fields and scalar
+array elements. It validates first and constructs a result only after
+success. The paths and presence guards already used for kind failures
+also apply to range failures.
 
-In [emit_data_decode.odin](../../src/odin/kvist/emit_data_decode.odin), place
-the same range check immediately after the kind check in
-`emit_decode_struct_value` for present fields and in
-`emit_decode_dynamic_array_field` for scalar elements. These sites already
-have the field or index path and the guard for an omitted default.
-`decode_field_parts` identifies integer targets, but changing its cast alone
-would miss validation, which discards the constructed expression.
-
-The [generator comparison](generated/README.md) exercises both sites on
-private copies of the current compiler. It extends the handwritten example
-to scalar arrays, path prefixes, defaults and records that own nested
-buffers, strings and Data. It also runs native `int` field and array checks
-on a 32-bit target. The private copy accepts `:integers :checked` per
-call. [Mixed-policy tests](generated/mixed/main.kvist) and
+The [generator comparison](generated/README.md) exercises both sites in
+the standard compiler. It extends the handwritten example to scalar arrays,
+path prefixes, defaults and records that own nested buffers, strings and
+Data. It also runs native `int` field and array checks on a 32-bit target.
+[Mixed-policy tests](generated/mixed/main.kvist) and
 [cache checks](generated/README.md#diagnostics-and-cache-checks) cover
 independent opt-in, old positional errors and imported readers.

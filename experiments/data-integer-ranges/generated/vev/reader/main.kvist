@@ -1,0 +1,16 @@
+(package reader)
+(import d "kvist:data")
+
+(defstruct Scored-Contact [name: string company: string score: u8])
+
+;; The caller can keep its existing formatter. Both readers preserve the
+;; prefix and the original signed integer after the input row leaves scope.
+(defn read-score [row: Data index: int] -> d.Decode-Error
+  (let [source (d.assoc row :score 256)
+        [issue valid?] (d.validate-strict Scored-Contact source [:contacts index] :integers :checked)
+        [contact error ok] (d.decode-strict Scored-Contact source [:contacts index] :integers :checked)]
+    (assert (not (or valid? ok)))
+    (assert (and (d.integer-range-error? issue) (d.integer-range-error? error)))
+    (assert (d.equal? issue.path error.path))
+    (assert (= (len contact.name) 0))
+    error))

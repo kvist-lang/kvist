@@ -193,3 +193,27 @@
         (t.is (= empty 0))))
     (t.is (= xs[1] 5))
     (t.is (= ys[0] 8))))
+
+;; The element type is polymorphic. The copy and view have fixed lifetimes.
+(defn- labeled-items [xs: []$T good: bool] -> [label: string view: []T ok: bool]
+  (return (text.clone "items") xs[1:] good))
+
+(defn- forward-items [xs: []$U good: bool] -> [copy: string tail: []U ok: bool]
+  (labeled-items :good good :xs xs))
+
+(defn- measure-items [xs: []int good: bool] -> [value: int ok: bool]
+  (let [[label tail] (try (forward-items xs good))]
+    (return (+ (count label) tail[0]) true)))
+
+(t.deftest generic-forwarding-keeps-the-caller-storage
+  (let [xs ([]int [3 5 7])
+        [value ok] (measure-items xs true)
+        [empty failed] (measure-items xs false)
+        names ([]string ["a" "b"])
+        [label tail valid] (forward-items names true)]
+    (t.is (and ok valid (not failed)))
+    (t.is (= empty 0))
+    (t.is (= value 10))
+    (t.is (= label "items"))
+    (t.is (= tail[0] names[1]))
+    (t.is (= xs[1] 5))))

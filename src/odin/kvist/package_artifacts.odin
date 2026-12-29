@@ -216,7 +216,7 @@ package_decls_interface_hash :: proc(decls: []IR_Decl, program: ^Emitter = nil) 
                 // Callers emit cleanup for a selected adapter, even if
                 // only its body changes and the result type stays fixed.
                 if proc_decl.operation_slice != .Unknown {
-                    hash = package_artifact_hash_text(hash, fmt.tprintf("operation-slice:%d", proc_decl.operation_slice))
+                    hash = package_artifact_hash_text(hash, fmt.tprintf("operation-slice:%d:%d", proc_decl.operation_slice, proc_decl.operation_slice_inputs))
                 }
                 if program != nil {
                     for index in 0..<result_dependency_count(&proc_decl) {

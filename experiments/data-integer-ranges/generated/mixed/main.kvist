@@ -1,6 +1,5 @@
 (package tests)
 
-;; Compiled by ../verify.py against the private compiler copy.
 (import wire "kvist:data")
 (import t "kvist:test")
 
@@ -73,3 +72,35 @@
     (t.is (not (or valid? ok?)))
     (t.is (wire.equal? valid-err.path '[:root :level]))
     (t.is (wire.equal? valid-err.path err.path))))
+
+(t.deftest range-errors-describe-values-and-survive-copies
+  (let [source: Data {:level 256}
+        [err valid?] (wire.validate Sample source :integers :checked)
+        copy err
+        high (wire.from-int 256)
+        low (wire.from-int 12)
+        reconstructed (wire.Decode-Error '[:level] .Int .Int false "u8" high false)
+        in-range (wire.Decode-Error '[:level] .Int .Int false "u8" low false)
+        invalid (wire.Decode-Error '[:level] .Int .Int false "other" high false)
+        wide (wire.Decode-Error '[:level] .Int .Int false "i64" high false)
+        ordinary (wire.format-decode-error in-range) :defer
+        message (wire.format-decode-error reconstructed) :defer]
+    (t.is (not valid?))
+    (t.is (wire.integer-range-error? copy))
+    (t.is (wire.integer-range-error? reconstructed))
+    (t.is (not (wire.integer-range-error? in-range)))
+    (t.is (not (wire.integer-range-error? invalid)))
+    (t.is (not (wire.integer-range-error? wide)))
+    (t.is (= ordinary "at [:level]: expected :int, got :int"))
+    (t.is (= message "at [:level]: 256 outside u8"))))
+
+(t.deftest legacy-single-argument-still-means-path
+  ;; A lone :integers was a legal third operand. It must never turn on
+  ;; range checks. Use a vector path when the reader needs to append keys.
+  (let [source: Data {:level 256}
+        [a valid?] (wire.validate Sample source :integers)
+        [copy b ok?] (wire.decode Sample source :integers)
+        [c strict-valid?] (wire.validate-strict Sample source :integers)
+        [strict d strict-ok?] (wire.decode-strict Sample source :integers)]
+    (t.is (and valid? ok? strict-valid? strict-ok?))
+    (t.is (and (= copy.level 0) (= strict.level 0)))))

@@ -4,7 +4,7 @@
 (import s "kvist:str")
 
 (defenum Role [Admin Member])
-(defstruct Profile [role: Role name: string])
+(defstruct Profile [role: Role name: string verified: bool])
 (defstruct Account [active: bool profile: Profile])
 (defunion Event [login: Account retry: int])
 
@@ -88,3 +88,18 @@
   (t.is (= (classify (Event :retry 0)) 2))
   (t.is (= (classify (Event :retry 7)) 17))
   (t.is (= (classify (zero Event)) 4)))
+
+(defn rank [event: Event] -> int
+  (event-case event
+    (Event :login (Account :profile (Profile :role .Admin))) 1
+    (Event :login (Account :profile (Profile :role .Member))) 2
+    (Event :login _) 3
+    (Event :retry _) 4
+    _ 5))
+
+(t.deftest native-unknown-is-not-the-empty-union
+  (t.is (= (rank (login .Admin true "")) 1))
+  (t.is (= (rank (login .Member true "")) 2))
+  (t.is (= (rank (login (Role 17) true "")) 3))
+  (t.is (= (rank (Event :retry 0)) 4))
+  (t.is (= (rank (zero Event)) 5)))

@@ -126,3 +126,30 @@ packaged_reducer_capture_keeps_local_binding_names :: proc(t: ^testing.T) {
         testing.expect(t, found)
     }
 }
+
+@(test)
+package_scalar_name_distinguishes_type_and_callable :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-type-argument-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    main := fmt.tprintf("%s/main.kvist", dir)
+    wire := fmt.tprintf("%s/wire/wire.kvist", dir)
+    if !testing.expect(t, os.make_directory(fmt.tprintf("%s/wire", dir)) == nil) { return }
+    testing.expect(t, os.write_entire_file_from_string(wire, `(package wire)
+(defn int [n: i64] -> int 4)
+(defn- native [$T: typeid n: i64] -> int (T n))
+(defn- apply [cb: (fn [v: i64] -> int) n: i64] -> int (cb n))
+(defn test [n: i64] -> int (+ (native int n) (apply int n)))
+(defn width [] -> int (size-of int))`) == nil)
+    testing.expect(t, os.write_entire_file_from_string(main, `(package main)
+(import wire "./wire")
+(defn main [] (println (wire.test 3) (wire.width)))`) == nil)
+    output, problem, ok := kvist.compile_path(main)
+    defer delete(output)
+    defer kvist.compile_error_delete(&problem)
+    if !testing.expect(t, ok, problem.message) { return }
+    for expected in ([]string{"wire__native(int, n)", "wire__apply(wire__int, n)", "size_of(int)"}) {
+        testing.expect(t, strings.contains(output, expected), output)
+    }
+}

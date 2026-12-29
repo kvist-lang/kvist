@@ -1,0 +1,91 @@
+(package tests)
+
+(import t "kvist:test")
+(import "kvist:core" :refer [select-keys update-vals])
+(import data "kvist:data")
+(import text "core:strings")
+
+;; Compare two already keyed catalogs. Consumers keep walking the profiles
+;; in their own order, including repeated references to the same actor.
+(defstruct Actor [agent?: bool active?: bool])
+
+(defn- eligible? [actor: Actor] -> bool
+  (and actor.agent? actor.active?))
+
+(defn- native-flags [actors: map[string]Actor ids: []string] -> map[string]bool
+  (-> actors (select-keys ids) (update-vals eligible?)))
+
+(defn- eligible-data [actor: Data] -> Data
+  (data.from-bool (and (= (data.string (get actor :kind)) "agent")
+                       (data.bool (get actor :active)))))
+
+(defn- managed-flags [actors: Data ids: Data] -> Data
+  (data.update-vals eligible-data (data.select-keys actors ids)))
+
+(t.deftest same-profile-decisions-in-request-order
+  (let [actors (map[string]Actor {"a" (Actor true true)
+                                  "b" (Actor false true)
+                                  "c" (Actor true false)})
+        catalog: Data {"a" {:kind "agent" :active true}
+                       "b" {:kind "human" :active true}
+                       "c" {:kind "agent" :active false}}
+        ids ([]string ["b" "a" "missing" "c" "a"])
+        native (native-flags actors ids)
+        managed (managed-flags catalog ["b" "a" "missing" "c" "a"])
+        hits 0]
+    (t.is (= (count native) 3))
+    (t.is (= (data.count managed) 3))
+    (for [id ids]
+      (let [[flag found?] (get native id)
+            [decision present?] (data.lookup managed (data.from-string id))]
+        (t.is (= found? present?))
+        (t.is (= found? (!= id "missing")))
+        (t.is (= flag (= id "a")))
+        (when present? (t.is (= flag (data.bool decision))))
+        (when flag (inc! hits))))
+    (t.is (= hits 2))))
+
+(defvar trace: int 0)
+
+(defn- visit [id: int] -> int
+  (set! trace (+ (* trace 10) id))
+  id)
+
+(defn- visit-data [id: Data] -> Data
+  (data.from-int (i64 (visit (int (data.int id))))))
+
+(t.deftest callback-order-and-duplicate-requests
+  (set! trace 0)
+  (let [catalog (map[string]int {"a" 1 "b" 2 "c" 3})
+        flags (-> catalog (select-keys ["b" "missing" "a" "b"]) (update-vals visit))]
+    (t.is (= (count flags) 2))
+    (t.is (or (= trace 12) (= trace 21))))
+  (set! trace 0)
+  (let [catalog: Data {:a 1 :b 2 :c 3}
+        selected (data.select-keys catalog [:b :missing :a :b])
+        flags (->> selected (data.update-vals visit-data))]
+    (t.is (= (data.count flags) 2))
+    (t.is (= trace 21))
+    (t.is (data.equal? (data.keys flags) '[:b :a]))))
+
+(defn- local-catalog [ids: []string] -> map[string]bool
+  (let [actors (map[string]Actor {"a" (Actor true true)}) :defer]
+    (native-flags actors ids)))
+
+(t.deftest native-flags-borrow-request-text-after-catalog-cleanup
+  (let [key (text.clone "a") :defer
+        ids ([]string [key])
+        flags (local-catalog ids)]
+    (t.is (get flags "a" false))
+    (for [stored active? flags]
+      (t.is (= (raw-data stored) (raw-data key))))))
+
+(defn- local-managed [] -> Data
+  (let [key (data.from-string "a")
+        ids: Data [key]
+        actors: Data {"a" {:kind "agent" :active true}}]
+    (managed-flags actors ids)))
+
+(t.deftest managed-keys-survive-the-input-scope
+  (let [flags (local-managed)]
+    (t.is (data.equal? flags '{"a" true}))))

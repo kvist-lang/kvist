@@ -1,16 +1,15 @@
 # Checked integers in generated readers
 
-Run the comparison from the repository root with Python 3, Git, Odin,
+Run the comparison from the repository root with Python 3, Odin,
 `wasm-ld` and Node with WASI support.
 
 ```sh
 python3 experiments/data-integer-ranges/generated/verify.py
 ```
 
-The [driver](verify.py) builds two private copies of `src` with separate
-package caches. The first uses the ordinary compiler and library. A
-[patch](checked.patch) in the second copy makes the following forms
-executable **only in the experiment**.
+The [driver](verify.py) builds an isolated copy of the standard compiler
+with a private package cache. The [public reader API](../../../docs/data.md#checked-integers)
+supports all four calls.
 
 ```clojure
 (data.validate Batch source :integers :checked)
@@ -26,16 +25,14 @@ through nested records and arrays. The optional path always comes first.
 The option generates no runtime arguments or runtime policy branch.
 
 The [12 tests](main.kvist) run under memory tracking and ownership audit
-in three configurations. The driver runs the unchanged source against
-both builds. It then adds private wrappers that append `:integers :checked`
-to the same calls and flips `checked?` for the expected results. Both
-the stock compiler and the candidate without the option use native casts.
-The [four mixed tests](mixed/main.kvist) call the candidate directly
-with both policies in one package.
+in both modes. The driver runs the unchanged source and then adds private
+wrappers that append `:integers :checked` to the same calls and flip
+`checked?` for the expected results. The [six mixed tests](mixed/main.kvist)
+use both policies in one package.
 
 ## Observations
 
-| Input | Native casts in either build | Candidate with `:integers :checked` |
+| Input | Native casts | With `:integers :checked` |
 |---|---|---|
 | `[0 255 256]` into `[dynamic]u8` with prefix `[:packet :bytes]` | Returns `[0 255 0]` | Both operations fail at `[:packet :bytes 2]`. The formatted error is `at [:packet :bytes 2]: 256 outside u8` |
 | `-1` as a `u64` element | Wraps to 18446744073709551615 | Rejects the negative integer |
@@ -67,24 +64,27 @@ the existing presence guards. Decoding constructs native values only
 after successful validation. The mixed tests verify that each reader
 evaluates its input and path once.
 
-The candidate preserves the seven fields of `data.Decode-Error`. All
-three runs exercise the old positional constructor and its formatted
-error. A new Kvist helper constructs range failures with both kinds set
-to `.Int`, the native target in `expected-type` and the original integer
-in `actual-value`. The trial's `data.integer-range-error?` predicate
-checks that combination and excludes enum and unknown-key errors. This
-keeps simple kind errors distinct, including an artificial `.Int` to
-`.Int` mismatch. A hand-built record with the same fields and values
-will also satisfy the predicate. Review whether this convention is
-sufficient before committing to a public API.
+The seven fields of `data.Decode-Error` are unchanged. Both runs exercise
+the old positional constructor and formatted diagnostic. The reader
+sets both kinds to `.Int`, stores the target name in `expected-type` and
+preserves the original Data integer in `actual-value`. The enum and
+unknown-key flags stay false.
+
+`data.integer-range-error?` treats errors as values. It checks those
+fields and whether the original integer really falls outside the named
+target on this platform. An equivalent record reconstructed by a caller
+counts as the same error. A representable integer, an unknown target,
+or a kind mismatch alone cannot produce a range error. Rechecking the
+range occurs only when classifying or formatting an error.
 
 ## Diagnostics and cache checks
 
 Each reader rejects seven invalid option lists on the original source
-line. The probes cover a missing mode with and without a path, a misspelled
-key, an unknown value, a runtime variable, repeated options and a path
-after the option. In the trial, a lone `:integers` is an incomplete
-option. Use a vector such as `[:integers]` for a path with that key.
+line. These include a missing mode after a path, a misspelled key,
+an unknown mode, runtime variables, repeated options and a path after
+the option. A single third operand retains its old meaning as a Data
+path, even when spelled `:integers`. Use a vector such as `[:integers]`
+for a prefix that the reader can extend with fields and indices.
 
 The [unchanged caller](imported/main.kvist) invokes four operations in
 an [imported package](imported/readers/main.kvist). The verifier replaces
@@ -97,11 +97,21 @@ the checked operations report failure. Every warm flat compilation
 matches its uncached output, with exactly one generated `u8` bounds
 check per checked operation.
 
-## Recommendation for a public API
+## Datalog boundary
 
-Keep the [existing order](../README.md#which-failure-should-win) of keys,
-fields and indices. Offer integer checks independently of the strict key
-policy. A literal pair lets existing programs retain native casts and
-lets a single package opt in where a value crosses a trust boundary.
-The trial covers the integer types supported by the current generated
-readers. It does not add new target types or change the standard compiler.
+With a local Vev clone containing commit `2dce405cecddb41ad7b87f5dd9276ca31c97fc1e`
+and Git, run this optional check from the repository root.
+
+```sh
+python3 -B experiments/data-integer-ranges/generated/vev/verify.py --vev "$HOME/Projects/vev"
+```
+
+The [driver](vev/verify.py) stages only the pinned Kvist and Odin sources
+in a temporary directory. It uses the existing transaction and typed
+contact check from the [Datalog benchmark](../../../benchmarks/data_consumers.kvist)
+unchanged. An [imported reader](vev/reader/main.kvist) then adds a score
+of 256 to a query result and checks both strict operations against a `u8`
+field. The [caller](vev/main.kvist) uses the existing formatter after
+the reader returns and reports `at [:contacts 0 :score]: 256 outside u8`.
+The pinned application has pre-existing ownership warnings. The driver
+rejects warnings in the new files.

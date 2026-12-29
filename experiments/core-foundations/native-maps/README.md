@@ -48,3 +48,8 @@ The [Vev selector](vev/README.md) compares membership checks in a live
 dependency graph with a reusable path index built in one loop or through
 both core procedures. It checks the exact suite order and measures the
 cost of the intermediate map separately from graph discovery.
+
+The [Ro Next projection](profiles/README.md) compares callback arguments,
+visit order and key lifetimes for native and managed catalogs. In the
+application, building an index once reduced actor visits from 136 to
+16 for 16 profiles, at a cost of 960 additional peak bytes.
