@@ -76,41 +76,60 @@ map_key_loop_source :: proc(e: ^Emitter, form: CST_Form) -> (CST_Form, bool) {
     return source, true
 }
 
+direct_map_return :: proc(fn: ^Proc_Decl) -> bool {
+    if fn == nil || len(fn.body) != 1 || fn.returns.kind != .Single ||
+       !type_text_is_map(fn.returns.single_ty) { return false }
+    for param in fn.params {
+        if param.ownership == .Owned || param.has_default { return false }
+    }
+    return true
+}
+
 // Project a single-expression forwarding body onto the caller's argument.
 // Every table in the chain must have a known key source. Reject cycles,
 // alternate exits, local calls and any unrecognized mutation.
-map_key_call_source :: proc(e: ^Emitter, form: CST_Form, depth := 0) -> (CST_Form, bool) {
+// Preserve the outer argument slot for tools and the original backing
+// expression for escape checks when one projection feeds another.
+map_key_call_source :: proc(
+    e: ^Emitter, form: CST_Form, depth := 0, selected: ^Proc_Decl = nil,
+) -> (source: CST_Form, slot: int, proven: bool) {
     if depth > 16 || form.kind != .List || len(form.items) < 2 || form.items[0].kind != .Symbol ||
-       form.items[0].local_call { return {}, false }
-    _, fn, found := resolve_proc_call_decl(e, form.items[0].text)
-    if !found || fn == nil || len(fn.body) != 1 || fn.returns.kind != .Single ||
-       !type_text_is_map(fn.returns.single_ty) || len(fn.params) != len(form.items)-1 { return {}, false }
+       form.items[0].local_call { return {}, 0, false }
+    args := form.items[1:]
+    fn := selected
+    if fn == nil { _, fn, _ = resolve_direct_source_call(e, form.items[0].text, args) }
+    if !direct_map_return(fn) { return {}, 0, false }
+    positions, fallback := direct_call_arguments(e, fn, args)
+    defer delete(fallback)
+    if len(positions) == 0 { return {}, 0, false }
     record_view_dependency(e, fn.name)
     body := fn.body[0]
-    source: CST_Form
     ok: bool
     {
         push_local_type_scope(e)
         defer pop_local_type_scope(e)
         for param in fn.params {
-            if param.ownership == .Owned || param.has_default { return {}, false }
             bind_local_type(e, param.name, param.ty)
         }
         if decl_head_name(body) == "let" {
             source, ok = map_key_loop_source(e, body)
         } else {
-            source, ok = map_key_call_source(e, body, depth+1)
+            source, _, ok = map_key_call_source(e, body, depth+1)
         }
     }
-    if !ok { return {}, false }
+    if !ok { return {}, 0, false }
     for param, i in fn.params {
         if !result_symbol_maps_to_name(source, param.name) { continue }
-        for other, j in form.items[1:] {
-            if j != i && other.kind != .Symbol { return {}, false }
+        for other, j in positions {
+            if j != i && form.items[other].kind != .Symbol { return {}, 0, false }
         }
-        arg := form.items[i+1]
-        if arg.kind == .List { return map_key_call_source(e, arg, depth+1) }
-        return arg, arg.kind == .Symbol
+        slot = positions[i]
+        arg := form.items[slot]
+        if arg.kind == .List {
+            source, _, proven = map_key_call_source(e, arg, depth+1)
+            return
+        }
+        return arg, slot, arg.kind == .Symbol
     }
-    return {}, false
+    return {}, 0, false
 }

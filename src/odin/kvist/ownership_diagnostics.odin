@@ -19,7 +19,7 @@ ownership_cleanup_skip_reason_text :: proc(
 emit_ownership_plan_diagnostics :: proc(
     e: ^Emitter,
     plan: Ownership_IR_Cleanup_Plan,
-) {
+) -> (Compile_Error, bool) {
     // KVO001-KVO006 and KVO008 are formatted only from ownership-plan facts.
     // KVO007 is the intentionally syntactic defer-in-loop lint.
     for diagnostic in plan.diagnostics {
@@ -155,23 +155,22 @@ emit_ownership_plan_diagnostics :: proc(
                 .Definite,
             )
         case .Local_Storage_Escape:
-            confidence := Compile_Warning_Confidence.Definite
-            verb := "escapes"
-            if diagnostic.certainty == .Conservative {
-                confidence = .Conservative
-                verb = "may escape"
-            }
-            emit_coded_warning(
-                e,
-                fmt.tprintf(
-                    "borrowed view %s local storage of `%s`. The storage expires at scope exit. Return an owned copy or borrow from caller-owned storage",
-                    verb,
-                    diagnostic.subject,
-                ),
-                diagnostic.span,
-                .Ownership_Borrowed_Escape,
-                confidence,
+            proven := diagnostic.certainty == .Definite
+            message := fmt.tprintf(
+                "borrowed view %s local storage of `%s`. The storage expires at scope exit. Return an owned copy or borrow from caller-owned storage",
+                "escapes" if proven else "may escape", diagnostic.subject,
             )
+            if proven {
+                err := Compile_Error{code = .Ownership_Borrowed_Escape, message = message, span = diagnostic.span}
+                origin := diagnostic.origin
+                if origin.end > origin.start && origin.end <= len(e.current_source_file) && origin.source == diagnostic.span.source {
+                    err.note = compile_note("local storage originates here", {
+                        source_path = e.current_source_path, source_file = e.current_source_file,
+                    }, origin)
+                }
+                return err, false
+            }
+            emit_coded_warning(e, message, diagnostic.span, .Ownership_Borrowed_Escape, .Conservative)
         case .Borrowed_Escape:
             emit_coded_warning(
                 e,
@@ -257,4 +256,5 @@ emit_ownership_plan_diagnostics :: proc(
             )
         }
     }
+    return {}, true
 }

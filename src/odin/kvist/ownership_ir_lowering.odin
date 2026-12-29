@@ -2486,17 +2486,21 @@ ownership_ir_add_aggregate_cleanup_events :: proc(
                ) {
                 continue
             }
-            if kind == .Destroy && place.ty == "string" && len(item.items) == 2 &&
+            definite := procedure_definitely_cleans_parameter_field(
+                called_proc, parameter_index, field_name, lowering.emitter,
+            )
+            // A copied descriptor shares the original allocation but writing
+            // through the copy does not update the original cleanup target.
+            if kind == .Destroy && len(item.items) == 2 &&
                is_symbol(item.items[0], "addr") && item.items[1].kind == .Symbol &&
-               procedure_replaces_text_field(lowering.emitter, called_proc, parameter_index, field_name) {
+               place.name == fmt.tprintf("%s.%s", root, field_name) &&
+               procedure_replaces_owned_field(lowering.emitter, called_proc, parameter_index, field_name, place.ty) {
+                _ = ownership_ir_add_event(&lowering.result.graph, block, {
+                    kind = .Refresh, place = place.place, conditional = !definite, span = item.span,
+                })
                 continue
             }
-            if !procedure_definitely_cleans_parameter_field(
-                called_proc,
-                parameter_index,
-                field_name,
-                lowering.emitter,
-            ) {
+            if !definite {
                 ownership_ir_append_conditional_aggregate_cleanup_diagnostic(
                     lowering,
                     place.name,
@@ -4311,7 +4315,7 @@ ownership_ir_lower_form :: proc(
                     },
                 )
             }
-            if found_borrow_target {
+            if found_borrow_target && !lowering.result.places[borrow_target].local_array_storage {
                 // Bare vectors inherit the destination type in set!, just
                 // as they do in a typed binding or a struct constructor.
                 typed_slice := strings.index_byte(form.items[1].text, '.') > 0
@@ -4764,7 +4768,7 @@ ownership_ir_event_requires_live_value :: proc(
     kind: Ownership_IR_Event_Kind,
 ) -> bool {
     #partial switch kind {
-    case .Borrow, .Copy, .Move, .Store, .Destroy, .Transfer, .Return:
+    case .Borrow, .Copy, .Move, .Store, .Destroy, .Refresh, .Transfer, .Return:
         return true
     case .Acquire, .Reassign, .Replace_Value, .Schedule_Destroy, .Discard, .Call, .May_Relocate,
          .Borrow_Assign, .Borrow_Copy, .Borrow_Clear, .Borrow_Escape,
@@ -4826,6 +4830,7 @@ ownership_ir_append_borrowed_escape_diagnostic :: proc(
         }
         append(&plan.diagnostics, Ownership_IR_Diagnostic_Fact{
             kind = kind,
+            origin = place.span,
             certainty = .Definite if place.local_array_storage && definite else .Conservative,
             subject = strings.clone(place.name),
             span = span,

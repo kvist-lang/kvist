@@ -226,3 +226,100 @@ optional_text_cleanup_distinguishes_zero_from_borrowed_storage :: proc(t: ^testi
             strings.contains(warning.message, "stored in an aggregate"), warning.message)
     }
 }
+
+@(test)
+fresh_native_fields_preserve_cleanup_and_invalidate_old_views :: proc(t: ^testing.T) {
+    source := `(package app)
+(defstruct Column [items: [dynamic]int])
+(defn new-column [] -> Column (Column :items (make [dynamic]int 1)))
+(defn reset! [column: ^Column]
+  (delete column^.items)
+  (set! column^.items (make [dynamic]int 0 2)))
+(defn maybe! [column: ^Column skip: bool]
+  (when skip (return))
+  (delete column^.items)
+  (set! column^.items (make [dynamic]int 1)))
+(defn forward! [column: ^Column] (reset! column))
+(defn release [column: Column] (delete column.items))
+(defn automatic []
+  (let [col (new-column)]
+    (forward! (addr col))
+    (println (count col.items))))
+(defn explicit []
+  (let [col (new-column)]
+    (reset! :column (addr col))
+    (release col)))
+(defn stale []
+  (let [col (new-column) view col.items[:]]
+    (reset! (addr col))
+    (println (count view))))
+(defn maybe-stale [skip: bool]
+  (let [col (new-column) saved col.items[:]]
+    (maybe! (addr col) skip)
+    (println (count saved))))
+(defstruct Counts [by-id: map[int]int])
+(defn initial [] -> Counts (Counts (make (map int int))))
+(defn clear! [c: ^Counts]
+  (delete c^.by-id)
+  (set! c^.by-id (make (map int int))))
+(defn table []
+  (let [c (initial)]
+    (clear! (addr c))
+    (println (count c.by-id))))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    for name in ([]string{"automatic", "stale", "maybe_stale"}) {
+        body := aggregate_handoff_proc_body(result.output, name)
+        testing.expect(t, strings.count(body, "defer delete(col.items)") == 1, body)
+    }
+    explicit := aggregate_handoff_proc_body(result.output, "explicit")
+    testing.expect(t, !strings.contains(explicit, "delete(") && strings.contains(explicit, "release(col)"), explicit)
+    testing.expect(t, strings.contains(result.output, "defer delete(c.by_id)"), result.output)
+    if testing.expect_value(t, len(result.warnings), 2) {
+        for w, i in result.warnings {
+            testing.expect_value(t, w.code, kvist.Compile_Warning_Code.Ownership_Borrowed_Escape)
+            testing.expect_value(t, source[w.span.start:w.span.end], "view" if i == 0 else "saved")
+            testing.expect_value(t, w.confidence, kvist.Compile_Warning_Confidence.Definite if i == 0 else kvist.Compile_Warning_Confidence.Conservative)
+        }
+    }
+}
+
+@(test)
+unproven_native_replacement_keeps_the_consumed_field_diagnostic :: proc(t: ^testing.T) {
+    source :: `(package app)
+(defstruct Column [items: [dynamic]int])
+(defn new-column [] -> Column (Column :items (make [dynamic]int 1)))
+(defn consume! [col: ^Column] (delete col^.items))
+(defn partial! [col: ^Column skip: bool]
+  (delete col^.items)
+  (when skip (return))
+  (set! col^.items (make [dynamic]int 2)))
+(defn reset! [col: ^Column]
+  (delete col^.items)
+  (set! col^.items (make [dynamic]int 2)))
+(defn unsafe [skip: bool]
+  (let [a (new-column) b (new-column) c (new-column) alias c]
+    (consume! (addr a))
+    (partial! (addr b) skip)
+    (reset! (addr alias))
+    (println a.items b.items c.items)))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    body := aggregate_handoff_proc_body(result.output, "unsafe")
+    testing.expect(t, !strings.contains(body, "delete("), body)
+    for field in ([]string{"a.items", "b.items", "c.items"}) {
+        reported := false
+        for w in result.warnings {
+            if w.code == .Ownership_Use_After_Transfer && strings.contains(w.message, field) { reported = true }
+        }
+        testing.expect(t, reported, field)
+    }
+}

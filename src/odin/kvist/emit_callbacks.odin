@@ -789,11 +789,9 @@ proc_literal_emitter :: proc(e: ^Emitter, returns: Return_Spec) -> Emitter {
         repl_debug_capture_values = e.repl_debug_capture_values,
         import_cache = e.import_cache,
     }
-    if e.call_inspection != nil {
-        inner.call_inspection = e.call_inspection
-        inner.current_source_path = e.current_source_path
-        inner.current_source_file = e.current_source_file
-    }
+    inner.call_inspection = e.call_inspection
+    inner.current_source_path = e.current_source_path
+    inner.current_source_file = e.current_source_file
     return inner
 }
 
@@ -887,7 +885,7 @@ emit_proc_literal_text :: proc(e: ^Emitter, params: []Param, returns: Return_Spe
         ownership_ir_cleanup_plan_delete(&plan)
         ownership_ir_shadow_proc_delete(&shadow)
     }
-    if body_has_flow_exit(body, bare_only = false) {
+    if returns.kind != .None || body_has_flow_exit(body, bare_only = false) {
         literal := Proc_Decl{returns = returns}
         append(&literal.params, ..params)
         append(&literal.body, ..body)
@@ -897,7 +895,7 @@ emit_proc_literal_text :: proc(e: ^Emitter, params: []Param, returns: Return_Spe
         sub.current_ownership_shadow = &shadow
         sub.current_ownership_plan = &plan
         if !ok { return "", issue, false }
-        emit_ownership_plan_diagnostics(&sub, plan)
+        if err, valid := emit_ownership_plan_diagnostics(&sub, plan); !valid { return "", err, false }
     }
 
     strings.write_string(&sub.builder, "proc(")

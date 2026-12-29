@@ -22,7 +22,7 @@ The [first](#first-consolidation-round), [second](#second-consolidation-round),
 [fifth](#fifth-consolidation-round) and [sixth](#sixth-consolidation-round)
 rounds record the changes since this review.
 See [what comes next](#priorities-after-the-sixth-round)
-for the current priorities. The measurements below retain the P82 baseline.
+for the immediate follow-ups at that point. The measurements below retain the P82 baseline.
 
 ## Evidence at the review point
 

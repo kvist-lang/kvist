@@ -9408,9 +9408,18 @@ repl_compile_generation :: proc(
                     diagnostic_start_line,
                     diagnostic_start_column,
                 )
+            code, name, confidence: string
+            if compile_err.code != .General {
+                code = kvist.compile_warning_code_text(compile_err.code)
+                name = kvist.compile_warning_name(compile_err.code)
+                confidence = "definite"
+            }
             append(diagnostics, Repl_Diagnostic{
                 severity = strings.clone("error"),
                 phase = strings.clone("compile"),
+                code = strings.clone(code),
+                name = strings.clone(name),
+                confidence = strings.clone(confidence),
                 message = strings.clone(compile_err.message),
                 source_path = strings.clone(diagnostic_path),
                 line = line,

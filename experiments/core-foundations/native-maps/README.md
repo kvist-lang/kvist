@@ -9,7 +9,7 @@ for the complete inventory example.
 kvist test experiments/core-foundations/native-maps/main.kvist --track-memory --ownership-audit
 ```
 
-The [ten tests](main.kvist) check presence, copies and storage.
+The [eleven tests](main.kvist) check presence, copies and storage.
 
 | Case | Result |
 |---|---|
@@ -19,6 +19,7 @@ The [ten tests](main.kvist) check presence, copies and storage.
 | New map of records | Changing a copied record leaves the source intact. Another test reads a copy after the source map is gone. |
 | New map of slices | A write to a subslice reaches the original byte allocation. The caller owns that allocation and each table gets its own `:defer`. |
 | Equal string keys with different backing | The selected key has the same data pointer as the requested key. Keep the requested string's bytes live. |
+| Reordered named arguments | The source table and its local string are released before the caller checks that the stored key points to the requested bytes. |
 | Managed Data | `data.select-keys` and `data.update-vals` retain a present nil and a dynamic string. An absent key remains absent. |
 | Local offset | A static callback captures a scalar and the input values remain unchanged. |
 | Threaded selection and update | A tracking allocator observes two allocations and two releases for the small inventory, with zero live bytes on return. |
@@ -41,6 +42,15 @@ an independent table of plain records. The compiler checks that the call
 returns an owned map and that both its key and value are plain after type
 substitution. The same proof applies to `update-vals`. A table containing
 views still needs an owner for the storage behind each descriptor.
+
+For string keys and plain values, the compiler can follow the iterated
+key through a simple table-building loop and single-expression wrappers.
+The [intersection regression](../../../tests/compiler_map_key_origins_test.odin)
+reads integer scores from a temporary table but stores keys from a caller's
+index. The result can outlive the scores. Swapping the inputs so that the
+loop copies the temporary keys is rejected. Named arguments can appear
+in either order. The compiler keeps the conservative check for unknown
+writes and values that may themselves borrow storage.
 
 ## Application comparison
 

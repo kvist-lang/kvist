@@ -1,0 +1,21 @@
+(package tests)
+(import t "kvist:test")
+
+;; Reduced from Vev's relation-column-convert-to-mixed! and its callers.
+(defstruct Column [items: [dynamic]int])
+
+(defn new-column [] -> Column
+  (Column :items (make [dynamic]int 1)))
+
+(defn reset! [column: ^Column]
+  (delete column^.items)
+  (set! column^.items (make [dynamic]int 2)))
+
+(defn release [column: Column]
+  (delete column.items))
+
+(t.deftest release-the-replacement
+  (let [column (new-column)]
+    (reset! (addr column))
+    (t.is (= (count column.items) 2))
+    (release column)))

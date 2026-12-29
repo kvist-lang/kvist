@@ -485,7 +485,10 @@ are useful. Their behavior must also agree when the input is generic
 or comes from a local binding. Keep `juxt`, `partial` and `constantly`
 in the trial library. Scalar capture is useful on its own. Adding a
 runtime function representation would require a separate decision.
-The standard set of 29 automatic collection operations is unchanged.
+At P82 the standard set still had 29 automatic collection operations.
+The later [Ro comparison](../experiments/core-foundations/index-search/README.md)
+qualified `find-index` as the thirtieth. The implementation uses only
+reduction and an ordinary unary predicate.
 
 ### Next evidence to collect
 

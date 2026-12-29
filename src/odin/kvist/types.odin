@@ -358,6 +358,8 @@ Compile_Note :: struct {
 }
 
 Compile_Error :: struct {
+    // Ownership codes remain stable when a proof changes severity.
+    code:        Compile_Warning_Code,
     note:        ^Compile_Note,
     message:     string,
     span:        Span,

@@ -72,19 +72,25 @@ library_views_reject_saved_or_forwarded_slices :: proc(t: ^testing.T) {
 @(test)
 library_views_require_state_backing :: proc(t: ^testing.T) {
     when !kvist.EXPERIMENTAL_EXTENSIONS { return }
-    for value in ([]string{
-        `(let [tmp (zero [2]int)] (return tmp[:] true))`,
-        `(return (make []int 2) true)`,
-        `(let [s (zero State)] (return s.items[:] true))`,
-        `(when (= x 1) (return (make []int 2) true)) (return s.items[:] true)`,
+    for example in ([]struct {value, local: string}{
+        {`(let [tmp (zero [2]int)] (return tmp[:] true))`, "tmp"},
+        {`(return (make []int 2) true)`, ""},
+        {`(let [s (zero State)] (return s.items[:] true))`, "s.items"},
+        {`(when (= x 1) (return (make []int 2) true)) (return s.items[:] true)`, ""},
     }) {
+        value := example.value
         prefix, _ := strings.replace_all(view_step_fixture, "(return s.items[:1] true)", value, context.temp_allocator)
         source := strings.concatenate({prefix, `(defn bad [xs: []int] -> int (transduce (comp views (map total)) + 0 xs))`}, context.temp_allocator)
         output, err, ok := kvist.compile_source(source)
         defer delete(output)
         defer kvist.compile_error_delete(&err)
         testing.expect(t, !ok, value)
-        testing.expectf(t, strings.contains(err.message, "state array field"), "%s: %s", value, err.message)
+        if example.local != "" {
+            testing.expect_value(t, err.code, kvist.Compile_Warning_Code.Ownership_Borrowed_Escape)
+            testing.expect(t, strings.contains(err.message, example.local) && err.note != nil, err.message)
+        } else {
+            testing.expectf(t, strings.contains(err.message, "state array field"), "%s: %s", value, err.message)
+        }
     }
 }
 

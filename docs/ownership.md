@@ -22,6 +22,7 @@ for `must_live`; loops use the same finite lattice to a fixed point.
 | --- | --- |
 | `Acquire` | A new ownership obligation becomes live. |
 | `Reassign` | New owned storage replaces the value in a place. A live old value can produce KVO004. |
+| `Refresh` | A callee frees and replaces a field through a pointer. The caller retains one cleanup obligation. Earlier views of the field can become invalid. |
 | `Borrow` | The owned value is observed without transferring it. |
 | `Copy` | Ownership facts are copied to another tracked place without clearing the source. This is reserved for values whose ownership contract permits it. |
 | `Move` | Ownership moves to another local place and the source becomes empty. |
@@ -253,12 +254,18 @@ appropriate, use the slice inside its scope.
 ```
 
 Pass a pointer to the original storage if callers need to see writes.
-A slice of the local copy cannot outlive the binding.
+A slice of the local copy cannot outlive the binding. In particular,
+`(total (let [ops p.ops] ops[:]))` can return a slice from a generated
+procedure before `total` runs. Move the call inside the `let` as in
+`(let [ops p.ops] (total ops[:]))`. The same rule applies to a fixed
+array field in a local struct copy and to a local array in an anonymous
+function. Returning an entire fixed array by value copies its storage.
 
 A local fixed array owns its storage until the end of its scope. No
 destructor runs. A slice still points into that storage when assigned to
-another name. The following function produces `KVO005` at `view` and the
-diagnostic names `buf`.
+another name. The following function fails compilation with
+`error[KVO005/invalid-borrow-lifetime]` at `view`. A second location points
+to the binding of `buf`. This check runs with ordinary compiler settings.
 
 ```clojure
 (defn bad-tail [] -> []int
@@ -290,9 +297,11 @@ need their own lifetime analysis.
 
 Nonempty local slice literals can also have local backing arrays. Using
 `delete` or `:defer` to release such storage triggers `KVO006`. The
-compiler inserts no implicit clone. Definite findings are warnings by
-default. Use `--ownership-audit` for conservative findings such as a view
-that only borrows local storage on one path.
+compiler inserts no implicit clone. KVO006 remains a warning. Only a
+proven escape of a view into local array storage becomes a KVO005 error.
+Use `--ownership-audit` for conservative findings such as a view with
+both local and caller-backed origins after a branch. Inferred call origins,
+possible relocation and use after cleanup retain their warning policies.
 
 The check follows aliases, further slicing, directly returned composites
 and individual slice fields of a named local struct. Copying a struct
@@ -316,9 +325,45 @@ the caller keeps `input` alive. If you replace the assignment with
 type. Its new backing array is local, so returning `current` now triggers
 `KVO005` as well. An empty literal has no backing array to outlive.
 
-The field check covers direct slice fields.
+The field check covers direct slice and fixed array fields.
 Nested records, arbitrary pointer aliases, closure captures and storage in
 containers can escape these checks.
+
+### Replacing an owned field through a pointer
+
+A procedure can replace an owned array without transferring its final
+cleanup obligation. The caller can still read the new field.
+
+```clojure
+(defstruct Column [items: [dynamic]int])
+
+(defn new-column [] -> Column
+  (Column :items (make [dynamic]int 1)))
+
+(defn reset! [column: ^Column]
+  (delete column^.items)
+  (set! column^.items (make [dynamic]int 2)))
+
+(defn size-after-reset [] -> int
+  (let [column (new-column)]
+    (reset! (addr column))
+    (count column.items)))
+```
+
+Here the caller releases the replacement at scope exit. An explicit
+release of the same field takes precedence. A view taken **before** the
+reset still points at the old storage. Reading it after the call produces
+KVO005, conservatively if the call can skip the reset.
+
+The proof requires a direct field of the original local record, a visible
+pointer parameter and a matching assignment immediately after each
+deletion. A direct `make` of the same dynamic array or map type with
+literal bounds can establish fresh storage, as can a recognized string
+clone. The check follows one simple pointer forwarding call. A write
+through a copied record, an intervening exit or a borrowed replacement
+cannot establish this contract. The
+[tracked comparison](../experiments/data-integer-ranges/generated/vev/replacement/verify.py)
+also checks a consume-only procedure without running its invalid caller.
 
 ### Borrowed collection items
 

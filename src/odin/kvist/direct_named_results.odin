@@ -17,28 +17,6 @@ direct_named_return :: proc(fn: ^Proc_Decl) -> bool {
     return false
 }
 
-// One-based value positions in form.items, indexed by formal parameter.
-// Restrict the fast path to unambiguous complete calls. In particular a
-// keyword used as a value needs the normal viability and diagnostic rules.
-direct_named_arguments :: proc(fn: ^Proc_Decl, args: []CST_Form) -> []int {
-    count := len(fn.params)
-    if count == 0 || len(args) < count || len(args) > 2*count { return nil }
-    named := first_keyword_arg_tail_start(args)
-    if named >= 0 && (len(args)-named)%2 != 0 { return nil }
-    if (named < 0 && len(args) != count) || (named >= 0 && named+(len(args)-named)/2 != count) { return nil }
-    positions := make([]int, count)
-    for arg, i in args {
-        if named >= 0 && i >= named && (i-named)%2 == 0 { continue }
-        param, found := ownership_ir_call_parameter_index(fn, args, named, i)
-        if !found || positions[param] != 0 || arg.kind == .Keyword {
-            delete(positions)
-            return nil
-        }
-        positions[param] = i+1
-    }
-    return positions
-}
-
 // A result can borrow from several possible inputs without ever owning
 // storage. Combining a borrow with an allocation is a different conflict:
 // the caller cannot choose a destructor from the signature alone.
@@ -207,8 +185,8 @@ named_result_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string,
     returned := called.returns.named[index].ty
     if returned != ty && !named_slice_types(returned, ty) { return false }
     args := form.items[1:]
-    positions := direct_named_arguments(called, args)
-    defer delete(positions)
+    positions, fallback := direct_call_arguments(e, called, args)
+    defer delete(fallback)
     if len(positions) != len(called.params) || (len(positions) == 0 && len(args) != 0) { return false }
     origin := named_result_paths(e, called, index, paths.memo, frame.depth+1)
     if origin.changed != "" {
@@ -249,15 +227,8 @@ direct_named_result :: proc(e: ^Emitter, declared: ^Proc_Decl, args: []CST_Form,
         return {changed = origin.changed}
     }
     if len(args) == 0 { return {} }
-    positions, fallback: []int
+    positions, fallback := direct_call_arguments(e, fn, args)
     defer delete(fallback)
-    if call, indexed := e.direct_returns[&args[0]]; indexed && len(call.arguments) == len(fn.params) &&
-       call.arity == len(args) && fn == &e.decls[call.target].proc_decl {
-        positions = call.arguments
-    } else {
-        fallback = direct_named_arguments(fn, args)
-        positions = fallback
-    }
     if len(positions) == 0 { return {} }
     result := Direct_Result{kind = .Borrowed, mixed = origin.allocated, operation = origin.operation, changed = origin.changed}
     if result.mixed || origin.changed != "" { result.kind = .Unknown }

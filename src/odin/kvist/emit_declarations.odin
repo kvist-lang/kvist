@@ -423,7 +423,7 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl, forwarded: []int = nil) -> (Compil
             ownership_error.span = decl.span
             return ownership_error, false
         }
-        emit_ownership_plan_diagnostics(e, ownership_plan)
+        if err, ok := emit_ownership_plan_diagnostics(e, ownership_plan); !ok { return err, false }
         ownership_contract := procedure_result_ownership_contract(
             &ownership_proc,
             e,

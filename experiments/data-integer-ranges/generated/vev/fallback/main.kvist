@@ -1,0 +1,25 @@
+(package tests)
+(import t "kvist:test")
+
+;; Reduced from the fast path and fallback in query-relation-dedupe-step.
+(defstruct Row [items: [dynamic]int])
+
+(defn fresh [n: int] -> Row
+  (Row :items (make [dynamic]int n)))
+
+(defn fast [ok: bool] -> [row: Row hit?: bool]
+  (return (fresh 1) ok))
+
+(defn step [ok: bool] -> Row
+  (let [[row hit?] (fast ok)]
+    (when hit? (return row))
+    (delete row.items))
+  (fresh 2))
+
+(t.deftest both-branches-return-an-owner
+  (let [hit (step true)
+        miss (step false)]
+    (t.is (= (count hit.items) 1))
+    (t.is (= (count miss.items) 2))
+    (delete hit.items)
+    (delete miss.items)))
