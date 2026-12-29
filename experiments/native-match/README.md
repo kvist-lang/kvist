@@ -15,8 +15,8 @@ python3 -B experiments/native-match/typed/verify.py
 
 The [typed comparison](typed/README.md) builds three compilers in a
 temporary directory. The ordinary and typed builds use unmodified Kvist
-sources. Only the third copy adds experimental union inspection and
-diagnostics at the offending operand.
+sources. The third copy adds experimental union inspection, type
+resolution for declared members and diagnostics at the offending operand.
 
 ## What to compare
 
@@ -80,16 +80,31 @@ source order of arms within each variant. A capture is bound only inside
 the selected arm. The final `_` covers the empty union and any remaining
 payloads.
 
-The macro rejects an arm when one earlier pattern on the same variant
+The macro rejects an arm when an earlier pattern on the same variant
 already covers it. This includes nested fields in a different order.
-It does not combine several earlier arms to prove coverage. Guards and
-general exhaustiveness remain open.
+Several earlier arms can also cover one later pattern. In this example,
+the first two arms already handle every administrator.
 
-[The driver](verify.py) runs the reference and macro together and checks
-12 invalid patterns. Two additional probes distinguish returning a captured
-view from returning a copy. The standard compiler reports errors at the
-macro call. See the [comparison](typed/README.md#diagnostics) for the
-difference between declaration notes and operand locations.
+```clojure
+(event-case event
+  (Event :login (Account :active true :profile (Profile :role .Admin))) 1
+  (Event :login (Account :active false)) 2
+  (Event :login (Account :profile (Profile :role .Admin))) 3
+  _ 0)
+```
+
+The [coverage check](typed/README.md#coverage-and-recommendation) splits
+on at most four boolean fields. It preserves a default for undeclared
+enum discriminants, which can enter through native casts. The final `_`
+is required even when every named payload has an unconstrained arm.
+A zero-initialized union has no payload.
+
+[The driver](verify.py) runs three tracked tests and checks 15 invalid
+patterns. It compares 108 reachability decisions with a truth table.
+Two additional probes distinguish returning a captured view from returning
+a copy. The standard compiler reports errors at the macro call. See
+the [comparison](typed/README.md#diagnostics) for the difference between
+declaration notes and operand locations.
 
 ## Review criteria
 

@@ -24,6 +24,8 @@
         (assert (= numbers[0] (int n))))
       (do
         (assert (= (cap numbers) 0))
+        (assert (and (data.integer-range-error? a) (data.integer-range-error? b)
+                     (data.integer-range-error? c) (data.integer-range-error? d)))
         (assert (data.equal? a.path '[:packet :sequence]))
         (assert (data.equal? b.path a.path))
         (assert (data.equal? c.path '[:numbers 0]))

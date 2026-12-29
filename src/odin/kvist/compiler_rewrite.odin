@@ -52,6 +52,7 @@ bare_source_import_symbol_text :: proc(body: string, aliases: []Alias_Prefix, sp
 // macro borrows the same index, masking its parameters and local bindings.
 Rewrite_Locals :: struct {
     declarations: map[string]bool,
+    forms: []CST_Top_Form, // Borrowed package signatures for ambiguous scalar names.
     shadowed: []string,
     outer: ^Rewrite_Locals,
 }
@@ -653,6 +654,10 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
         rewritten.items = make([dynamic]CST_Form, len(form.items), len(form.items))
         head := decl_head_name(form)
         for item, idx in form.items {
+            if prefix != "" && rewrite_scalar_type_argument(locals, form, idx, scope) {
+                rewritten.items[idx] = item
+                continue
+            }
             // The reader represents xs[i].field as (__kvist_field xs[i] field).
             // Qualify the receiver, but keep its selector in the struct's scope.
             if idx == 2 && head == "__kvist_field" && item.kind == .Symbol {
@@ -1260,12 +1265,7 @@ rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, priva
     return rewritten, Compile_Error{}, true
 }
 
-rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, scope: ^Refer_Scope = nil) -> (CST_Top_Form, Compile_Error, bool) {
-    form := top.form
-    rewritten := top
-    rewritten.form = form
-    rewritten.form.items = nil
-
+rewrite_params_index :: proc(form: CST_Form) -> int {
     params_index := 2
     if decl_head_name(form) == "fn" { params_index = 1 }
     if params_index+1 < len(form.items) &&
@@ -1278,6 +1278,47 @@ rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, alias
         params_index += 1
     }
 
+    return params_index
+}
+
+// A package can export a procedure called int. In (apply int n) it is
+// still callable, while (convert int n) may explicitly require a type.
+// Consult a signature only for this collision, before qualifying names.
+rewrite_scalar_type_argument :: proc(locals: ^Rewrite_Locals, form: CST_Form, index: int, scope: ^Refer_Scope) -> bool {
+    if form.kind != .List || index < 1 || form.items[index].kind != .Symbol { return false }
+    name := form.items[index].text
+    if !type_text_is_builtin_odin_scalar(name) || !rewrite_has_local(locals, name) { return false }
+    head := decl_head_name(form)
+    if head == "" || scope_contains_name(scope, head) { return false }
+    if !rewrite_has_local(locals, head) {
+        return index == 1 && (head == "size-of" || head == "align-of") && !scope_contains_name(scope, name)
+    }
+    root := locals
+    for root.outer != nil { root = root.outer }
+    for top in root.forms {
+        decl := top.form
+        kind := decl_head_name(decl)
+        if (kind != "defn" && kind != "defn-") || len(decl.items) < 3 || !is_symbol(decl.items[1], head) { continue }
+        params_index := rewrite_params_index(decl)
+        if params_index >= len(decl.items) { return false }
+        params, _, valid := parse_param_vector(decl.items[params_index])
+        defer delete(params)
+        if !valid { return false }
+        args := form.items[1:]
+        fn := Proc_Decl{params = params}
+        slot, found := ownership_ir_call_parameter_index(&fn, args, first_keyword_arg_tail_start(args), index-1)
+        return found && params[slot].ty == "typeid" && strings.has_prefix(params[slot].name, "$")
+    }
+    return false
+}
+
+rewrite_proc_like_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, scope: ^Refer_Scope = nil) -> (CST_Top_Form, Compile_Error, bool) {
+    form := top.form
+    rewritten := top
+    rewritten.form = form
+    rewritten.form.items = nil
+
+    params_index := rewrite_params_index(form)
     body_locals := Rewrite_Locals{outer = locals}
     body_aliases := aliases
     shadowed_params: [dynamic]string

@@ -21,6 +21,13 @@ the additional generic `relay` preserves that choice.
 | `Fresh` | The adapter allocates three integers with `make` | The consumer releases the slice on scope exit or transfers it to its caller. |
 | `View` | The adapter returns an input field | The original caller keeps the storage alive. Mutations through the result affect the original. |
 
+The [driver](verify.py) changes the body of the same adapter while keeping
+the signature and calling source fixed. `symbols` on the adapter reports
+`result-borrowed=0:0` for a view and `result-owned=0` for an allocation.
+`lifetimes --calls` reports the same distinction on the direct call and
+after two forwarding calls. Inspect the concrete call to learn which
+implementation supplies the storage.
+
 The status describes the read. Both adapters return a populated slice
 on failure too. Use `try` when the partial result can be discarded.
 

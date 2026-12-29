@@ -1,0 +1,41 @@
+--- a/src/target_config_bundle/bundle.kvist
++++ b/src/target_config_bundle/bundle.kvist
+@@ -300,17 +300,19 @@
+     :else true))
+
+-(defn- active-agent-id-in? [actors: Data, actor-id: string] -> bool
+-  (for [index (arr.range (data.count actors))]
+-    (let [actor (data.item-at actors index)]
+-      (defer (data.release actor))
+-      (when (and (raw-row-exact? actor "actor")
+-                 (active-agent? actor)
+-                 (= (data.string (get actor :id)) actor-id))
+-        (return true))))
+-  false)
+-
+ (defn- project-family
+   [rows: Data, family: string, actors: Data] -> [projected: Data, ok: bool]
+-  (let [result: Data []]
++  (let [result: Data []
++        active (zero map[string]bool)]
++    (defer (delete active))
++    ;; Keep the borrowed IDs inside the lifetime of actors. Only an
++    ;; active agent adds a key, so duplicate IDs still mean "any".
++    (when (and (= family "agent-profile") (> (data.count rows) 0))
++      (for [index (arr.range (data.count actors))]
++        (let [actor (data.item-at actors index)]
++          (defer (data.release actor))
++          (when (and (raw-row-exact? actor "actor")
++                     (active-agent? actor)
++                     (data.string? (get actor :id)))
++            (set! (get active (data.string (get actor :id))) true)))))
+     (for [index (arr.range (data.count rows))]
+       (let [row (data.item-at rows index)]
+@@ -327,6 +329,5 @@
+           (= family "agent-profile")
+             (when
+-              (active-agent-id-in?
+-                actors (data.string (get row :actor-id)))
++              (get active (data.string (get row :actor-id)) false)
+               (let [desired
+                       (data.select-keys row

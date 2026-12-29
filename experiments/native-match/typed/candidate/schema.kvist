@@ -1,6 +1,8 @@
 (package tests)
 
-;; Two private compiler operations in the patched comparison only.
+;; Three private compiler operations in the patched comparison only.
+(defmacro- member-type [row] (type.member-type row))
+
 (defmacro- payloads [T: Type] (type.payloads T))
 (defmacro- record-fields [T: Type] (type.fields T))
 (defmacro- enum-values [T: Type] (type.variants T))

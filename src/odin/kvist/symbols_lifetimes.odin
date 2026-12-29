@@ -64,8 +64,16 @@ named_result_details :: proc(e: ^Emitter, decl: ^Proc_Decl, human := false) -> s
     out: strings.Builder
     for result, index in decl.returns.named {
         origin := named_result_origin(e, decl, index)
-        if !origin.allocated && origin.inputs == 0 { continue }
+        if !origin.allocated && origin.inputs == 0 && origin.changed == "" { continue }
         label := unescape_odin_keyword(result.name)
+        if origin.changed != "" {
+            if human {
+                fmt.sbprintf(&out, "  result %s: uncertain after set! on %s\n", label, origin.changed)
+            } else {
+                if strings.builder_len(out) > 0 { strings.write_byte(&out, ';') }
+                fmt.sbprintf(&out, "result-uncertain=%d;result-reassigned=%d:%s", index, index, origin.changed)
+            }
+        }
         if origin.allocated {
             if human {
                 detail := "owned, requires delete" if origin.inputs == 0 else "uncertain, may be owned or borrowed"
@@ -77,7 +85,7 @@ named_result_details :: proc(e: ^Emitter, decl: ^Proc_Decl, human := false) -> s
             }
         }
         if origin.inputs == 0 { continue }
-        possible := origin.allocated || (origin.inputs & (origin.inputs-1)) != 0
+        possible := origin.allocated || origin.changed != "" || (origin.inputs & (origin.inputs-1)) != 0
         for param, i in decl.params {
             if origin.inputs & (u64(1) << uint(i)) == 0 { continue }
             if human {

@@ -1,0 +1,24 @@
+(package main)
+(import d "./src/vev_app")
+(import reader "./reader")
+(import data "kvist:data")
+(import arr "kvist:arr")
+(import fmt "core:fmt")
+
+;; The driver inserts the original transaction and typed boundary here.
+
+(defn main []
+  (let [conn (d.create-conn)]
+    (defer (d.close conn))
+    (let [schema (d.transact conn contact-schema)] (assert schema.ok schema.error))
+    (transact-contacts conn)
+    (let [db (d.db conn)]
+      (defer (d.close db))
+      (check-typed-contact-boundary db)
+      (let [rows (d.q '{:find [?name ?company] :keys [name company]
+                        :where [[?e :contact/name ?name] [?e :contact/company ?company]]} db)
+            error (reader.read-score (data.item-at rows 0) 0)
+            message (data.format-decode-error error) :defer]
+        (assert (data.integer-range-error? error))
+        (assert (data.equal? error.path '[:contacts 0 :score]))
+        (println message)))))

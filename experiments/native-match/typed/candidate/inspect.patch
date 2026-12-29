@@ -1,6 +1,32 @@
 --- a/src/odin/kvist/experimental_derivation.odin
 +++ b/src/odin/kvist/experimental_derivation.odin
-@@ -79,13 +79,25 @@
+@@ -55,6 +55,25 @@
+     arg, failure, ok := macro_eval_expr(form.items[1], macros, bindings)
+     if !ok { return {}, failure, false }
+     defer macro_value_delete_backing(&arg)
++    if typed && op == "type.member-type" {
++        // Resolve a field or payload in the same environment as its
++        // declaration. Preserve import qualification and source spelling.
++        row := arg.form
++        owner, known := typed_macro_origin(row)
++        if arg.kind != .Form || !known || row.member_origin != .Field || row.kind != .Vector ||
++           len(row.items) != 2 || row.items[1].kind != .Symbol {
++            return {}, {message = "type.member-type expects a declared member with one named type", span = macro_generated_span(form.span)}, false
++        }
++        child := row.items[1]
++        id, visible := typed_macro_resolve_type(child)
++        if !visible {
++            return {}, {message = "member type is private or unavailable", span = macro_generated_span(form.span),
++                        note = compile_note("member declared here", owner, row.span)}, false
++        }
++        child.member_origin = .None
++        child.typed_declaration = id
++        return macro_owned_form_value(clone_cst_form(child)), {}, true
++    }
+     if typed && arg.kind == .Form && arg.form.member_origin == .None && arg.form.typed_declaration != 0 {
+         declaration, _ := typed_macro_origin(arg.form)
+         return macro_inspect_members(op, arg.form, declaration)
+@@ -79,13 +98,25 @@
      fields := op == "struct-fields" || op == "type.fields"
      valid_kind := (head == "defstruct" || head == "defstruct-") if fields else
                    (head == "defenum" || head == "defenum-")
@@ -85,16 +111,17 @@
      previous_call_span := active_macro_call_span
      previous_call_span_set := active_macro_call_span_set
      active_macro_call_span = call.span
-@@ -987,7 +1022,7 @@
+@@ -987,7 +1022,8 @@
              }
              when EXPERIMENTAL_TYPED_MACROS {
                  if active_typed_macro && (head.text == "struct-fields" || head.text == "enum-variants" ||
 -                                          head.text == "type.fields" || head.text == "type.variants") {
-+                                          head.text == "type.fields" || head.text == "type.variants" || head.text == "type.payloads") {
++                                          head.text == "type.fields" || head.text == "type.variants" || head.text == "type.payloads" ||
++                                          head.text == "type.member-type") {
                      return macro_declaration_members(form, macros, bindings)
                  }
              }
-@@ -1020,6 +1055,8 @@
+@@ -1020,6 +1056,8 @@
                  switch head.text {
                  case "+", "-", "*", "/", "%":
                      return typed_macro_arithmetic(form, macros, bindings)
@@ -114,7 +141,7 @@
      if form.kind != .Vector {
          return variants, Compile_Error{message = "union variants use a vector such as [value: Type]", span = form.span}, false
      }
-@@ -1085,13 +1085,16 @@
+@@ -1085,7 +1085,7 @@
              return variants, Compile_Error{message = "missing union variant type", span = form.span}, false
          }
          key := form.items[i]
@@ -123,12 +150,27 @@
          if !ok_typed {
              return variants, Compile_Error{message = "expected typed union variant such as value: Type", span = key.span}, false
          }
-         type_text, next_i, err_type, ok_type := parse_type_text_from_forms(form.items[:], type_start)
+@@ -1093,6 +1093,9 @@
          if !ok_type {
              return variants, err_type, false
-+        }
+         }
 +        if syntax != nil {
 +            append(syntax, declaration_field_form(key, source_name, form.items[type_start:next_i]))
-         }
++        }
          append(&variants, Union_Variant{
              name = variant_name,
+             ty   = type_text,
+--- a/src/odin/kvist/typed_macro_types.odin
++++ b/src/odin/kvist/typed_macro_types.odin
+@@ -87,6 +87,11 @@
+         if !found { return 0, false }
+         decl := top.form
+         if unresolved_package_name(decl, current) { return 0, false }
++        // A real field token carries a rewritten package name. Check
++        // each declaration, including each link through a type alias.
++        if decl.items[1].source_text != "" && is_private_decl_head(decl_head_name(decl)) {
++            return 0, false
++        }
+         switch decl_head_name(decl) {
+         case "defstruct", "defstruct-", "defenum", "defenum-", "defunion", "defunion-":
+             return id, true

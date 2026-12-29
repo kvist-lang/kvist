@@ -123,10 +123,37 @@ path and allocated on another, `try` cannot choose a cleanup. Give that
 result a consistent ownership rule across the branches.
 
 The [analysis](../tests/compiler_forwarded_origins_test.odin) covers
-complete calls to non-generic procedures with named results, up to 64
-parameters and no defaults. It follows unchanged bindings, early returns
-and a tuple immediately returned in the same order. Recursive calls and
-reassigned descriptors can leave the origin unknown.
+complete calls with named results, up to 64 parameters and no defaults.
+It follows unchanged bindings, early returns and a tuple immediately
+returned in the same order. Recursion can leave an origin unknown.
+
+A slice keeps its backing storage when a generic wrapper changes the
+name of its element type. The same rule works through a function with
+a [static protocol constraint](protocols.md).
+
+```clojure
+(import text "core:strings")
+
+(defn labeled-items [xs: []$T good: bool] -> [label: string view: []T ok: bool]
+  (return (text.clone "items") xs[1:] good))
+
+(defn forward-items [xs: []$U good: bool] -> [copy: string tail: []U ok: bool]
+  (labeled-items :good good :xs xs))
+```
+
+For nonempty `xs`, `(try (forward-items xs good))` gives the caller an
+owned string and a view on success. On failure `try` deletes the copy.
+In both cases the owner of `xs` retains its storage. The [tracked example](../experiments/try/partials/main.kvist)
+uses integer and string elements. A bare type variable alone cannot tell
+Kvist whether a value is a slice.
+
+If a local starts as `x` and `(set! tmp y)` can replace it, a result
+returning `tmp` has lost its original proof. The [audit and call report](../tests/compiler_generic_origins_test.odin)
+keep compatible inputs as possible sources. The report names `tmp`.
+This conservative set can include inputs that no branch actually uses.
+When possible, return the chosen slice directly from each branch.
+That lets Kvist prove that every path borrows and lets `try` handle
+the other results independently.
 
 For a unary generic function whose entire body returns its parameter,
 the compiler can identify the actual argument even when it is named.

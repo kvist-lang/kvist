@@ -2637,6 +2637,14 @@ map key evaluates the same default used by ordinary struct construction, while
 a present key is still validated. Presence is checked independently from Data
 `nil`, so an explicit `nil` does not select the default.
 
+Conversions use Odin integer casts by default. Add `:integers :checked`
+after the optional path to reject a value outside the native range.
+For example, `(data.decode-strict Msg {:n 256} :integers :checked)`
+reports a failure at `[:n]` when `Msg.n` is a `u8`. Strictness controls
+unknown keys independently. Both validation forms accept the same
+option. See [checked integers](data.md#checked-integers) for error
+inspection, target widths and a complete program.
+
 Fields declared `[dynamic]T` decode Data vectors into owning native dynamic
 arrays when `T` is `Data`, `bool`, an integer scalar, or a
 floating-point scalar, a Kvist enum, or a Kvist struct:

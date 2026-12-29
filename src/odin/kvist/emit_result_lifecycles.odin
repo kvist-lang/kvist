@@ -631,6 +631,7 @@ Storage_Proof_Mode :: enum { Try, Adapter, Forwarded_Operation }
 
 Try_Storage_Paths :: struct {
     mode: Storage_Proof_Mode,
+    inputs: u64,
     operation, unknown: bool,
     root: ^Proc_Decl,
     allocated, borrowed: bool,
@@ -651,13 +652,14 @@ try_storage_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, 
                 if dot := strings.index(name, "."); dot > 0 {
                     root := name[:dot]
                     if _, local := result_path_lookup(frame, root); local { return false }
-                    for param in frame.key.decl.params {
+                    for param, i in frame.key.decl.params {
                         if param.name != root || param.ownership == .Owned { continue }
                         decl, known := find_struct_decl(frame.proof.e, param.ty)
                         if !known { return false }
                         field, ok := find_struct_field(decl, name[dot+1:])
                         if !ok || field.ty != ty || !result_path_stable(frame, root, param.ty, frame.key.decl.body[:]) { return false }
                         paths.borrowed = true
+                        if i < 64 { paths.inputs |= u64(1) << uint(i) }
                         return true
                     }
                     return false
@@ -669,8 +671,9 @@ try_storage_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, 
                 // A view into a direct input stays with its caller. Do not
                 // extend that proof to a helper borrowing from a temporary.
                 if paths.root != frame.key.decl || !(ty == "string" || type_text_is_slice(ty)) { return false }
-                for param in paths.root.params {
+                for param, i in paths.root.params {
                     if param.name == name && param.ty == ty && (paths.mode == .Try || param.ownership != .Owned) {
+                        if i < 64 { paths.inputs |= u64(1) << uint(i) }
                         paths.borrowed = true
                         return true
                     }
@@ -754,7 +757,7 @@ storage_forwarded_callee :: proc(frame: Result_Path_Frame, form: CST_Form, direc
     return direct, true
 }
 
-try_storage_slot :: proc(e: ^Emitter, decl: ^Proc_Decl, slot: int, mode := Storage_Proof_Mode.Try, operation: ^bool = nil) -> Result_Lifecycle_Kind {
+try_storage_slot :: proc(e: ^Emitter, decl: ^Proc_Decl, slot: int, mode := Storage_Proof_Mode.Try, operation: ^bool = nil, inputs: ^u64 = nil) -> Result_Lifecycle_Kind {
     if decl == nil || decl.returns.kind != .Named || slot < 0 || slot >= len(decl.returns.named) { return .Unknown }
     ret := decl.returns.named[slot]
     if mode == .Adapter && ret.ownership != .Default { return .Unknown }
@@ -772,6 +775,7 @@ try_storage_slot :: proc(e: ^Emitter, decl: ^Proc_Decl, slot: int, mode := Stora
     defer delete(proof.seen)
     valid := result_path_proc(&proof, {decl = decl, result_index = slot})
     if operation != nil { operation^ = paths.operation }
+    if inputs != nil { inputs^ = paths.inputs }
     if !valid || paths.unknown || (mode == .Forwarded_Operation && !paths.operation) { return .Unknown }
     if paths.borrowed && paths.allocated { return .Unknown }
     return .Owned_Delete if paths.allocated else .Borrowed
@@ -961,9 +965,9 @@ infer_result_lifecycle :: proc(
     }
     result_type := proc_decl.returns.named[result_index].ty
     origin := direct_named_result(e, proc_decl, form.items[1:], result_index)
-    if origin.mixed { return {}, false }
+    if origin.mixed || origin.changed != "" { return {}, false }
     if origin.kind != .Unknown {
-        return {kind = origin.kind, result_type = strings.clone(result_type), condition = .Always, condition_index = -1}, true
+        return {kind = origin.kind, operation_slice = origin.operation, result_type = strings.clone(result_type), condition = .Always, condition_index = -1}, true
     }
     if EXPERIMENTAL_EXTENSIONS && nested_array_type(result_type) {
         cleanup, _ := nested_result_slot_cleanup(e, proc_decl, result_index)

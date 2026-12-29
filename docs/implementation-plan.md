@@ -38,7 +38,10 @@ covers direct multiple returns and adds [native map helpers](packages.md#selecti
 The [fifth round](consolidation-2026-12-29.md#fifth-consolidation-round)
 follows named results through branches and imported procedures. It also
 compares integer policies, typed pattern schemas and Vev's suite selector.
-See [next priorities](consolidation-2026-12-29.md#priorities-after-the-fifth-round)
+The [sixth round](consolidation-2026-12-29.md#sixth-consolidation-round)
+ships checked integers, follows generic and protocol results and
+tests a reusable projection in Ro Next.
+See [next priorities](consolidation-2026-12-29.md#priorities-after-the-sixth-round)
 for the next call family, library checks and remaining design questions.
 
 ## Core beyond collections
@@ -748,7 +751,7 @@ the language reference. Keep explicit signatures and mutable `let` bindings.
 | `try` after M3 | [Enabled by default](language.md#propagating-failure-with-try). [Seven tracked suites](../experiments/try/README.md) cover source exits, named progress, cleanup and forwarding. Keep unknown foreign contracts and ambiguous ownership explicit. Extend block values beyond scalars only with transfer proofs. |
 | `clone` after M3 | Clone owned children recursively, retain Data, preserve external pointers and copy visible slice contents. Destroy the original first. Inject partial allocation failure and reject unknown resource contracts. Decide internal self-references before supporting them. |
 | Closures after M3 | First preserve value captures and allocation-free local calls. Then return a captured scalar and an owned buffer safely. Reject expired loans. Compare against [callback benchmarks](../benchmarks/closure_helpers.kvist) before choosing a stored environment ABI. Preserve ordinary `fn` and test library `partial` and composition. |
-| Checked decoding after policy decision | Agree whether strict mode changes or a separate checked mode is needed. Test -1, 0, 255 and 256 for u8, nested paths and agreement between validation and decoding. Avoid silent behavior changes for existing consumers. |
+| Checked decoding | [Per-call range checks](data.md#checked-integers) preserve native casts by default. Keep validation and decoding in agreement on nested paths, signedness, missing fields and target-dependent widths. |
 
 ### M9 — Improve the library and development loop where measured
 

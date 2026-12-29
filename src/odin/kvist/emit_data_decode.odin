@@ -151,14 +151,16 @@ decode_field_constructor_value :: proc(
     return fmt.tprintf("%s = %s", field.name, value)
 }
 
-emit_decode_enum_failure_return :: proc(
+emit_decode_value_failure_return :: proc(
     builder: ^strings.Builder,
     path_keys: []string,
     expected_type, actual_value: string,
     failure_id: int,
     body_depth: int = 2,
+    integer := false,
 ) {
-    path_name := fmt.tprintf("kvist_enum_error_path_%d", failure_id)
+    reason := "integer" if integer else "enum"
+    path_name := fmt.tprintf("kvist_%s_error_path_%d", reason, failure_id)
     strings.write_byte(builder, '\n')
     append_indent(builder, body_depth)
     fmt.sbprintf(builder, "%s := kvist_data_retain(kvist_path)\n", path_name)
@@ -177,12 +179,30 @@ emit_decode_enum_failure_return :: proc(
     append_indent(builder, body_depth)
     fmt.sbprintf(
         builder,
-        "return {{}}, data__decode_enum_error(%s, %q, %s), false\n",
+        "return {{}}, data__decode_%s_error(%s, %q, %s), false\n",
+        reason,
         path_name,
         expected_type,
         actual_value,
     )
     append_indent(builder, body_depth-1)
+}
+
+emit_decode_integer_check :: proc(
+    builder: ^strings.Builder, path: []string, ty, value, guard: string, id, depth: int,
+) {
+    if ty == "i64" { return }
+    n := fmt.tprintf("%s.payload.int_value", value)
+    // Keep target-dependent limits in the generated program. max(u64)
+    // exceeds the signed payload domain, so only the sign needs checking.
+    outside := fmt.tprintf("%s < 0", n)
+    if ty != "u64" {
+        outside = fmt.tprintf("%s < i64(min(%s)) || %s > i64(max(%s))", n, ty, n, ty)
+    }
+    append_indent(builder, depth)
+    fmt.sbprintf(builder, "if %s {{", decode_guarded_condition(guard, outside))
+    emit_decode_value_failure_return(builder, path, ty, value, id, depth+1, integer = true)
+    strings.write_string(builder, "}\n")
 }
 
 decode_enum_value_constructor_text :: proc(
@@ -394,6 +414,37 @@ emit_decode_struct_unchecked_value :: proc(
     ), {}, true
 }
 
+// Both key policy and integer policy belong to one expansion. The
+// traversal receives no syntax or runtime option arguments.
+Data_Reader_Policy :: struct {
+    strict: bool,
+    checked: bool,
+}
+
+data_reader_options :: proc(form: CST_Form, strict: bool) -> (policy: Data_Reader_Policy, path: bool, err: Compile_Error, ok: bool) {
+    policy.strict = strict
+    n := len(form.items)
+    // A single trailing argument is always the existing Data path.
+    if n == 3 || n == 4 {
+        return policy, n == 4, {}, true
+    }
+    if n == 5 && form.items[4].kind == .Keyword && form.items[4].text == ":integers" {
+        return {}, false, {message = ":integers requires the literal :checked", span = form.items[4].span}, false
+    }
+    if n != 5 && n != 6 {
+        return {}, false, {message = "expected type, value, optional path and optional :integers :checked", span = form.span}, false
+    }
+    key, mode := form.items[n-2], form.items[n-1]
+    if key.kind != .Keyword || key.text != ":integers" {
+        return {}, false, {message = "expected :integers :checked after the value or path", span = key.span}, false
+    }
+    if mode.kind != .Keyword || mode.text != ":checked" {
+        return {}, false, {message = ":integers requires the literal :checked", span = mode.span}, false
+    }
+    policy.checked = true
+    return policy, n == 6, {}, true
+}
+
 emit_decode_dynamic_array_field :: proc(
     e: ^Emitter,
     builder: ^strings.Builder,
@@ -403,7 +454,7 @@ emit_decode_dynamic_array_field :: proc(
     field_id: int,
     counter: ^int,
     root_span: Span,
-    strict := false,
+    policy: Data_Reader_Policy,
 ) -> (string, Compile_Error, bool) {
     elem_ty, ok_array := dynamic_array_element_type(field.ty)
     if !ok_array {
@@ -492,6 +543,9 @@ emit_decode_dynamic_array_field :: proc(
             loop_depth+2,
         )
         strings.write_string(builder, "}\n")
+        if policy.checked && expected_kind == "Int" {
+            emit_decode_integer_check(builder, item_path[:], elem_ty, item_name, "", field_id, loop_depth+1)
+        }
         if enum_supported {
             invalid := strings.builder_make()
             defer strings.builder_destroy(&invalid)
@@ -505,7 +559,7 @@ emit_decode_dynamic_array_field :: proc(
             }
             append_indent(builder, loop_depth+1)
             fmt.sbprintf(builder, "if %s {{", strings.to_string(invalid))
-            emit_decode_enum_failure_return(
+            emit_decode_value_failure_return(
                 builder,
                 item_path[:],
                 elem_ty,
@@ -526,7 +580,7 @@ emit_decode_dynamic_array_field :: proc(
                 item_path[:],
                 counter,
                 root_span,
-                strict = strict,
+                policy = policy,
             )
             if !ok_nested {
                 return "", err_nested, false
@@ -571,7 +625,7 @@ emit_decode_struct_value :: proc(
     root_span: Span,
     depth: int = 0,
     parent_guard: string = "",
-    strict := false,
+    policy: Data_Reader_Policy,
 ) -> (string, Compile_Error, bool) {
     if depth > 16 {
         return "", Compile_Error{
@@ -579,7 +633,7 @@ emit_decode_struct_value :: proc(
             span = root_span,
         }, false
     }
-    if strict {
+    if policy.strict {
         emit_decode_unknown_keys(e, builder, struct_decl, value_name, path_keys, parent_guard, counter)
     }
     field_values: [dynamic]string
@@ -639,7 +693,7 @@ emit_decode_struct_value :: proc(
                 field_id,
                 counter,
                 root_span,
-                strict = strict,
+                policy = policy,
             )
             if !ok_array {
                 return "", err_array, false
@@ -692,6 +746,9 @@ emit_decode_struct_value :: proc(
                 )
                 strings.write_string(builder, "}\n")
             }
+            if policy.checked && expected_kind == "Int" {
+                emit_decode_integer_check(builder, field_path[:], field.ty, field_name, field_guard, field_id, 1)
+            }
             if managed {
                 decoded_text = emit_call_text("kvist_data_retain", []string{decoded_text})
             }
@@ -726,7 +783,7 @@ emit_decode_struct_value :: proc(
                 root_span,
                 depth+1,
                 field_guard,
-                strict = strict,
+                policy = policy,
             )
             if !ok_nested {
                 return "", err_nested, false
@@ -769,27 +826,9 @@ emit_decode_struct_value :: proc(
                 )
                 delete(keyword)
             }
-            strings.write_string(builder, "    case:\n")
-            error_path_name := fmt.tprintf("kvist_enum_error_path_%d", field_id)
-            fmt.sbprintf(builder, "        %s := kvist_data_retain(kvist_path)\n", error_path_name)
-            fmt.sbprintf(builder, "        defer kvist_data_release(%s)\n", error_path_name)
-            for key_path_name in field_path {
-                fmt.sbprintf(
-                    builder,
-                    "        kvist_data_move_assign(&%s, kvist_data_append(%s, %s))\n",
-                    error_path_name,
-                    error_path_name,
-                    key_path_name,
-                )
-            }
-            fmt.sbprintf(
-                builder,
-                "        return {{}}, data__decode_enum_error(%s, %q, %s), false\n",
-                error_path_name,
-                field.ty,
-                field_name,
-            )
-            strings.write_string(builder, "    }\n")
+            strings.write_string(builder, "    case:")
+            emit_decode_value_failure_return(builder, field_path[:], field.ty, field_name, field_id)
+            strings.write_string(builder, "}\n")
             if field_guard != "" {
                 strings.write_string(builder, "    }\n")
             }
@@ -820,9 +859,18 @@ emit_decode_struct_value :: proc(
 }
 
 emit_data_decode_expr :: proc(e: ^Emitter, form: CST_Form, strict := false) -> (string, Compile_Error, bool) {
-    if len(form.items) != 3 && len(form.items) != 4 {
-        return "", Compile_Error{message = "data.decode expects type, value, and optional path", span = form.span}, false
-    }
+    return emit_data_reader_expr(e, form, strict, validate = false)
+}
+
+emit_data_validate_expr :: proc(e: ^Emitter, form: CST_Form, strict := false) -> (string, Compile_Error, bool) {
+    return emit_data_reader_expr(e, form, strict, validate = true)
+}
+
+// Both readers traverse the same fields in the same order. Only decode
+// evaluates the constructor after every field has passed validation.
+emit_data_reader_expr :: proc(e: ^Emitter, form: CST_Form, strict, validate: bool) -> (string, Compile_Error, bool) {
+    policy, has_path, err_options, ok_options := data_reader_options(form, strict)
+    if !ok_options { return "", err_options, false }
     target_ty, err_ty, ok_ty := parse_type_text(form.items[1])
     if !ok_ty {
         return "", err_ty, false
@@ -832,7 +880,8 @@ emit_data_decode_expr :: proc(e: ^Emitter, form: CST_Form, strict := false) -> (
     if !ok_struct && !ok_dynamic_array {
         return "", Compile_Error{
             message = fmt.tprintf(
-                "data.decode expects a Kvist struct or dynamic-array type, got %s",
+                "data.%s expects a Kvist struct or dynamic-array type, got %s",
+                "validate" if validate else "decode",
                 target_ty,
             ),
             span = form.items[1].span,
@@ -847,7 +896,7 @@ emit_data_decode_expr :: proc(e: ^Emitter, form: CST_Form, strict := false) -> (
         return "", err_value, false
     }
     path_text := "Data{kind = .Vector}"
-    if len(form.items) == 4 {
+    if has_path {
         err_path: Compile_Error
         ok_path: bool
         path_text, err_path, ok_path = emit_expr_for_expected_type(
@@ -863,6 +912,14 @@ emit_data_decode_expr :: proc(e: ^Emitter, form: CST_Form, strict := false) -> (
     e.features.data_decode = true
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
+    checks: strings.Builder
+    defer strings.builder_destroy(&checks)
+    body := &builder
+    if validate {
+        strings.write_string(&builder, "(proc(kvist_value, kvist_path: Data) -> (err: data__Decode_Error, ok: bool) {\n    _, kvist_validation_err, kvist_validation_ok := ")
+        checks = strings.builder_make()
+        body = &checks
+    }
     fmt.sbprintf(
         &builder,
         "(proc(kvist_value, kvist_path: Data) -> (decoded: %s, err: data__Decode_Error, ok: bool) {{\n",
@@ -874,22 +931,22 @@ emit_data_decode_expr :: proc(e: ^Emitter, form: CST_Form, strict := false) -> (
     ok_decoded: bool
     if ok_struct {
         strings.write_string(
-            &builder,
+            body,
             "    if kvist_value.kind != .Map { return {}, data__decode_error(kvist_path, .Map, kvist_value.kind), false }\n",
         )
         decoded_text, err_decoded, ok_decoded = emit_decode_struct_value(
             e,
-            &builder,
+            body,
             struct_decl,
             "kvist_value",
             nil,
             &counter,
             form.items[1].span,
-            strict = strict,
+            policy = policy,
         )
     } else {
         target_field := Struct_Field{
-            name = "decoded",
+            name = "validated" if validate else "decoded",
             source_name = target_ty,
             ty = target_ty,
             owns_dynamic_array = true,
@@ -898,7 +955,7 @@ emit_data_decode_expr :: proc(e: ^Emitter, form: CST_Form, strict := false) -> (
         counter += 1
         decoded_text, err_decoded, ok_decoded = emit_decode_dynamic_array_field(
             e,
-            &builder,
+            body,
             target_field,
             "kvist_value",
             "",
@@ -906,127 +963,18 @@ emit_data_decode_expr :: proc(e: ^Emitter, form: CST_Form, strict := false) -> (
             field_id,
             &counter,
             form.items[1].span,
-            strict = strict,
+            policy = policy,
         )
     }
     if !ok_decoded {
         return "", err_decoded, false
     }
-    fmt.sbprintf(
-        &builder,
-        "    return %s, {{}}, true\n",
-        decoded_text,
-    )
-    fmt.sbprintf(&builder, "}})(%s, %s)", value_text, path_text)
-    mark_data_type(e)
-    return strings.clone(strings.to_string(builder)), {}, true
-}
-
-emit_data_validate_expr :: proc(e: ^Emitter, form: CST_Form, strict := false) -> (string, Compile_Error, bool) {
-    if len(form.items) != 3 && len(form.items) != 4 {
-        return "", Compile_Error{message = "data.validate expects type, value, and optional path", span = form.span}, false
-    }
-    target_ty, err_ty, ok_ty := parse_type_text(form.items[1])
-    if !ok_ty {
-        return "", err_ty, false
-    }
-    struct_decl, ok_struct := find_struct_decl(e, target_ty)
-    _, ok_dynamic_array := dynamic_array_element_type(target_ty)
-    if !ok_struct && !ok_dynamic_array {
-        return "", Compile_Error{
-            message = fmt.tprintf(
-                "data.validate expects a Kvist struct or dynamic-array type, got %s",
-                target_ty,
-            ),
-            span = form.items[1].span,
-        }, false
-    }
-    value_text, err_value, ok_value := emit_expr_for_expected_type(
-        e,
-        form.items[2],
-        "Data",
-    )
-    if !ok_value {
-        return "", err_value, false
-    }
-    path_text := "Data{kind = .Vector}"
-    if len(form.items) == 4 {
-        err_path: Compile_Error
-        ok_path: bool
-        path_text, err_path, ok_path = emit_expr_for_expected_type(
-            e,
-            form.items[3],
-            "Data",
-        )
-        if !ok_path {
-            return "", err_path, false
-        }
-    }
-
-    e.features.data_decode = true
-    builder := strings.builder_make()
-    defer strings.builder_destroy(&builder)
-    fmt.sbprintf(
-        &builder,
-        "(proc(kvist_value, kvist_path: Data) -> (err: data__Decode_Error, ok: bool) {{\n    _, kvist_validation_err, kvist_validation_ok := (proc(kvist_value, kvist_path: Data) -> (decoded: %s, err: data__Decode_Error, ok: bool) {{\n",
-        target_ty,
-    )
-    validation_builder := strings.builder_make()
-    defer strings.builder_destroy(&validation_builder)
-    counter := 0
-    ignored_decoded: string
-    err_validated: Compile_Error
-    ok_validated: bool
-    if ok_struct {
-        strings.write_string(
-            &builder,
-            "        if kvist_value.kind != .Map { return {}, data__decode_error(kvist_path, .Map, kvist_value.kind), false }\n",
-        )
-        ignored_decoded, err_validated, ok_validated = emit_decode_struct_value(
-            e,
-            &validation_builder,
-            struct_decl,
-            "kvist_value",
-            nil,
-            &counter,
-            form.items[1].span,
-            strict = strict,
-        )
+    if validate {
+        append_indented_multiline(&builder, strings.to_string(checks), "    ")
+        strings.write_string(&builder, "    return {}, {}, true\n    })(kvist_value, kvist_path)\n    return kvist_validation_err, kvist_validation_ok\n")
     } else {
-        target_field := Struct_Field{
-            name = "validated",
-            source_name = target_ty,
-            ty = target_ty,
-            owns_dynamic_array = true,
-        }
-        field_id := counter
-        counter += 1
-        ignored_decoded, err_validated, ok_validated = emit_decode_dynamic_array_field(
-            e,
-            &validation_builder,
-            target_field,
-            "kvist_value",
-            "",
-            nil,
-            field_id,
-            &counter,
-            form.items[1].span,
-            strict = strict,
-        )
+        fmt.sbprintf(&builder, "    return %s, {{}}, true\n", decoded_text)
     }
-    _ = ignored_decoded
-    if !ok_validated {
-        return "", err_validated, false
-    }
-    append_indented_multiline(
-        &builder,
-        strings.to_string(validation_builder),
-        "    ",
-    )
-    strings.write_string(
-        &builder,
-        "        return {}, {}, true\n    })(kvist_value, kvist_path)\n    return kvist_validation_err, kvist_validation_ok\n",
-    )
     fmt.sbprintf(&builder, "}})(%s, %s)", value_text, path_text)
     mark_data_type(e)
     return strings.clone(strings.to_string(builder)), {}, true

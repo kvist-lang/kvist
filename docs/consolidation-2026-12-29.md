@@ -16,9 +16,10 @@ written in Kvist. Keep the [language reference](language.md) and
 [package guide](packages.md) authoritative for supported behavior.
 
 The [first](#first-consolidation-round), [second](#second-consolidation-round),
-[third](#third-consolidation-round), [fourth](#fourth-consolidation-round)
-and [fifth](#fifth-consolidation-round) rounds record the changes since
-this review. See [what comes next](#priorities-after-the-fifth-round)
+[third](#third-consolidation-round), [fourth](#fourth-consolidation-round),
+[fifth](#fifth-consolidation-round) and [sixth](#sixth-consolidation-round)
+rounds record the changes since this review.
+See [what comes next](#priorities-after-the-sixth-round)
 for the current priorities. The measurements below retain the P82 baseline.
 
 ## Evidence at the review point
@@ -786,3 +787,150 @@ The [core driver](../experiments/core-foundations/verify.py) exercised
 21 suites with memory tracking in debug and speed builds. Flat and
 packaged calls agreed through changes to imported implementations,
 rejected edits and restoration.
+
+## Sixth consolidation round
+
+### Checked integers in the standard compiler
+
+Use a literal `:integers :checked` at a Data boundary where the value
+must fit its native type. This resolves [finding 8](findings-status.md#reproductions-and-observations).
+It preserves all previous arities, including a lone `:integers` as the
+optional path. The key policy stays independent of integer conversion.
+
+```clojure
+(import data "kvist:data")
+(defstruct Msg [n: u8])
+
+(defn main []
+  (let [input: Data {:n 256}
+        [msg _ native?] (data.decode-strict Msg input)
+        [issue valid?] (data.validate Msg input :integers :checked)
+        text (data.format-decode-error issue) :defer]
+    (println native? msg.n valid? text)))
+```
+
+The default conversion succeeds with zero. Validation with the checked
+option fails at `[:n]`. [All four readers](data.md#checked-integers)
+share the traversal that decides which error to report. Bounds use the
+target width. The compiler emits the selected checks with no runtime
+policy argument.
+
+The existing seven fields describe a range error completely.
+`data.integer-range-error?` checks both kinds, the original integer,
+the named target's range and the other error flags. Equivalent records
+compare the same way, including records constructed by an application.
+A [Vev consumer](../experiments/data-integer-ranges/generated/README.md#datalog-boundary)
+preserves its original contact boundary and reports
+`at [:contacts 0 :score]: 256 outside u8` through an imported reader.
+
+The predicate is ordinary Kvist. Writing it exposed a package bug.
+A package procedure named `int` remains a valid callback. When a local
+generic procedure explicitly expects `$T: typeid`, its scalar type
+argument `int` now stays a type. The [regression](../tests/compiler_packaged_callback_test.odin)
+checks both positions in one expression.
+
+### Ownership through abstractions
+
+- The [generic example](ownership.md#which-input-backs-a-view) forwards
+  a fresh string and a borrowed `[]T` through a second procedure that
+  calls the element type `U`. The caller owns one copy. The same
+  argument mapping works for reordered named arguments. The standard
+  compiler also follows a branch chosen by a protocol predicate.
+- A `set!` on the returned descriptor invalidates the original proof.
+  The [audit](../tests/compiler_generic_origins_test.odin) considers
+  compatible inputs, and the [tools](tooling.md#inspect-individual-calls)
+  identify the binding. `try` refuses to guess which destructor to run.
+  This can overestimate the set of owners when other inputs have the
+  same representation.
+- In the [extensions trial](../experiments/core-foundations/native-results/README.md),
+  the selected protocol implementation supplies the origin of a slice.
+  Changing only its body changes the call report, editor details and
+  cleanup through two generic wrappers. Named results on a protocol
+  method still require extensions. The standard protocol boundary stays
+  at one method returning a scalar.
+- Native table keys keep their backing storage. Kvist can now follow
+  string keys through [simple table-building loops](../src/odin/kvist/emit_map_key_origins.odin)
+  and single-expression forwarding calls with positional arguments.
+  `select-keys` inserts the requested keys. A pipeline returning plain
+  flags may therefore release the original table while the caller keeps
+  those request strings alive. Unproven writes and borrowed output
+  values keep the conservative escape checks.
+
+### What two applications tell us about core
+
+[Vev](../experiments/core-foundations/native-maps/vev/README.md) needs
+one ordered report. [Ro Next](../experiments/core-foundations/native-maps/profiles/README.md)
+can ask about the same actor for many profiles. The index variant keeps
+the original export order. With 16 distinct IDs, actor visits fell from
+136 to 16 and allocations from 265 to 148. Peak memory grew from 6,440
+to 7,400 bytes. For one early hit the scan took one visit and the index
+took three. These are counts on pinned inputs, with no timing claim.
+
+Keep explicit imports and the current calling conventions. Thread
+a native table first with `(update-vals table f)` and a managed map
+last with `(data.update-vals f table)`. Order-sensitive code should
+walk the request list. Native map iteration order is unspecified.
+Build an index explicitly when repeated queries justify its cost.
+
+### Constructor patterns remain a private design
+
+The [Kvist planner](../experiments/native-match/typed/README.md#coverage-and-recommendation)
+can prove that complementary boolean arms cover a later pattern.
+It tries at most four splits per path and retains the arm when the proof
+runs out. An unknown enum discriminant can still reach a wildcard.
+An empty union reaches the required final `_`.
+
+The private typed build follows declaration identity across imported
+aliases and rejects private payloads. It still needs an explicit union
+type, a single named type per member and a decision on whether a
+fallback can hide a private payload. Public `match` continues to handle
+Data.
+
+### Priorities after the sixth round
+
+1. Give a local lifetime explanation the source locations of the
+   initializer, reassignment and last use. Use those facts to narrow
+   the possible inputs for a simple reassignment. Keep the generated
+   cleanup and editor report in agreement through cached builds.
+2. Check which part of native key tracking generalizes to a second
+   table-building function with named arguments. Share call resolution
+   across proof consumers before widening the accepted loop shapes.
+3. Test imported pattern macros on a larger model. Resolve the subject
+   type, improve diagnostic spellings and decide whether an unmentioned
+   private payload may reach the fallback without revealing its type.
+4. Keep numeric policy changes explicit. Compare target bounds for
+   floating-point conversions separately before deciding on any API.
+
+### Verification of the sixth round
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, the standard compiler
+passed 104 ownership tests, 36 tests across the seven `try` suites,
+ten native map tests and 16 range tests with memory tracking. The
+[generated readers](../experiments/data-integer-ranges/generated/README.md)
+passed 12 native, 12 checked and six mixed tests. The driver rejected
+28 malformed calls and compared cached imports with fresh compilation.
+Width checks ran on the host and WASI wasm32. Linux i386 was checked
+without execution.
+
+The [static protocol comparison](../experiments/protocol-candidate/verify.py)
+passed in standard and extensions builds. The extensions build also
+passed the native slice comparison with memory tracking in debug and
+optimized builds. The [pattern driver](../experiments/native-match/typed/README.md)
+checked 108 reachability decisions, 15 diagnostics and two capture
+lifetimes per build. All three produced identical expansions and Odin
+for `Event`.
+
+The [typed macro application checks](../experiments/buildtime/applications/README.md#typed-macros)
+passed on pinned copies of Vev, Kimen and Ro Agent Ops. Ro Next passed
+17 original tests and two additional tests in each variant. Existing
+application ownership warnings remain. The comparisons run in temporary
+copies and leave the application repositories unchanged.
+
+The three guide programs printed `true 0 false at [:n]: 256 outside u8`,
+`at [:input :samples 0 :level]: 256 outside u8` and `items 7 true`.
+
+Clean source archives passed all 1,492 compiler tests and 33 CLI tests
+in each of two configurations, with memory tracking and warnings as
+errors. The standard build also passed all 104 focused matrix tests.
+The wider build enabled derivation, build calls, extensions, hygiene
+and typed macros together.

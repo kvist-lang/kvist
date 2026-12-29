@@ -482,8 +482,7 @@ default, while present nil is validated as nil. Fields without defaults must
 match their native shape; an unconstrained `Data` field also accepts nil from
 a missing key. Unknown map keys are ignored by these default operations. Decoding and validation
 report the first incompatible field or array element in declaration/traversal
-order. Numeric scalar fields use native casts, so applications requiring
-narrower numeric ranges should validate those domain constraints explicitly.
+order. Numeric scalar fields use native casts by default.
 
 Use `data.decode-strict` or `data.validate-strict` with the same arguments to
 reject unknown keys recursively in native struct maps. For example:
@@ -491,16 +490,6 @@ reject unknown keys recursively in native struct maps. For example:
 ```clojure
 (data.decode-strict Settings message [:settings])
 ```
-
-Strict mode checks keys. An integer that fits the Data representation
-can still be outside the range of a native field. For example, with
-`(defstruct Msg [n: u8])` both `data.validate-strict` and
-`data.decode-strict` accept `{:n 256}`. The decoded `n` is `0`.
-For `{:n -1}` it is `255`. Validate the original integer before
-decoding when the protocol requires a value between 0 and 255.
-After the cast the original value is lost. The [checked sample](../experiments/data-integer-ranges/README.md)
-uses ordinary Kvist to check signed and unsigned bounds before narrowing,
-including every record in a batch.
 
 An unknown key sets `error.unknown-key?` and appends the key to the error path:
 `at [:settings :users 1 :typo]: unknown field :typo`. Keys must match declared
@@ -514,6 +503,54 @@ result, with normal deterministic cleanup. The error path also owns its Data
 references and can outlive the input. See the
 [typed decoding guide](language.md#decoding-data-into-native-structs) for nested
 structs, enums, collections, and defaulted fields.
+
+### Checked integers
+
+Append `:integers :checked` to `data.validate` or `data.decode` when
+a native integer must represent the original value exactly. Both strict
+variants accept the same option. Place the optional path before the
+literal pair. The option applies to this call, including nested records
+and dynamic arrays.
+
+```clojure
+(import data "kvist:data")
+
+(defstruct Sample [level: u8])
+(defstruct Batch [samples: [dynamic]Sample])
+
+(defn main []
+  (let [source: Data {:samples [{:level 256}]}
+        [issue valid?] (data.validate Batch source [:input] :integers :checked)
+        [batch err ok?] (data.decode-strict Batch source [:input] :integers :checked)]
+    (assert (not (or valid? ok?)))
+    (assert (data.integer-range-error? err))
+    (assert (data.equal? issue.path err.path))
+    (let [text (data.format-decode-error err) :defer]
+      (println text))))
+```
+
+This prints `at [:input :samples 0 :level]: 256 outside u8`. The error
+retains the original signed integer as `err.actual-value` and the target
+name as `err.expected-type`. Both kinds are `.Int`. Use
+`data.integer-range-error?` to distinguish this failure from a wrong
+kind, an unknown key or an invalid enum. The predicate checks the fields
+and the range, so a copy or an equivalent manually constructed error gives
+the same result. The seven-field `data.Decode-Error` constructor is unchanged.
+
+Strict mode controls unknown keys independently. Without the option,
+even `data.decode-strict` converts `256` to `0` and `-1` to `255` for
+a `u8` field. With the option, each present integer is checked immediately
+after its kind, before constructing the native result. The first failure
+wins in the usual traversal order. Missing defaulted fields still use
+their defaults.
+
+Supported integer targets are `int`, `i8`, `i16`, `i32`, `i64`, `u8`,
+`u16`, `u32` and `u64`. Native `int` uses the target width. Data integers
+are signed 64-bit, so every one fits `i64` and only nonnegative values
+fit `u64`. The option leaves floats, unrestricted Data fields and narrower
+application rules such as valid port numbers to their existing checks.
+The [reader tests](../experiments/data-integer-ranges/generated/README.md)
+exercise both policies in one package and on a 32-bit target.
 
 The [Vev consumer fixture](../benchmarks/data_consumers.kvist) demonstrates
 strict decoding of Datalog return maps into `Contact-Summary` immediately at

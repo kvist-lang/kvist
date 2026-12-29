@@ -216,6 +216,7 @@ Proc_Decl :: struct {
     mapping_requirements: [dynamic]Mapping_Requirement,
     operation_member: bool,
     operation_slice: Result_Lifecycle_Kind, // Proven on the linked IR implementation.
+    operation_slice_inputs: u64, // Formal parameters backing the slice.
     build_needs_wide_int: bool,
     protocol_items: []Protocol_Item,
     calling_convention: string,

@@ -739,8 +739,8 @@ ownership_ir_bind_borrowed_results :: proc(lowering: ^Ownership_IR_Lowering, bin
     call := binding.value
     if call.items[0].local_call { return entry }
     e := lowering.emitter
-    _, decl, _ := resolve_direct_source_call(e, call.items[0].text, call.items[1:])
-    if decl == nil || decl.returns.kind != .Named || len(decl.returns.named) != len(binding.pattern) { return entry }
+    decl, found := named_result_call_decl(e, call)
+    if !found || len(decl.returns.named) != len(binding.pattern) { return entry }
     // A fresh first result can hide a borrowed sibling of a different type
     // from the older whole-procedure classification.
     borrowed := decl.borrows_result || proc_decl_infers_borrowed_tail_call(e, decl, 0)

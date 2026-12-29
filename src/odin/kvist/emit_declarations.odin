@@ -2135,6 +2135,7 @@ emit_data_decode_aliases :: proc(e: ^Emitter, emitted: []IR_Decl) {
     emit_line(e, fmt.tprintf("data__Decode_Error :: %s", selected))
     emit_line(e, fmt.tprintf("data__decode_error :: %sdecode_error", prefix))
     emit_line(e, fmt.tprintf("data__decode_enum_error :: %sdecode_enum_error", prefix))
+    emit_line(e, fmt.tprintf("data__decode_integer_error :: %sdecode_integer_error", prefix))
     emit_line(e, fmt.tprintf("data__decode_unknown_key_error :: %sdecode_unknown_key_error", prefix))
     emit_line(e, fmt.tprintf("kvist_managed_clone_data__Decode_Error :: kvist_managed_clone_%s", selected))
     emit_line(e, fmt.tprintf("kvist_managed_destroy_data__Decode_Error :: kvist_managed_destroy_%s", selected))

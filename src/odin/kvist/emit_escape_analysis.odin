@@ -311,7 +311,7 @@ switch_may_escape_deferred_binding :: proc(e: ^Emitter, form: CST_Form, name: st
     return switch_may_escape_deferred_binding_names(e, form, names[:], returns)
 }
 
-form_returns_independent_call_result :: proc(e: ^Emitter, form: CST_Form) -> bool {
+form_returns_independent_call_result :: proc(e: ^Emitter, form: CST_Form, names: []string = nil) -> bool {
     if e == nil || form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
         return false
     }
@@ -344,14 +344,19 @@ form_returns_independent_call_result :: proc(e: ^Emitter, form: CST_Form) -> boo
         defer delete(proof.seen)
         return result_path_proc(&proof, {decl = proc_decl})
     }
-    // A new table owns its buckets. Only entries with no borrowed storage
-    // make that sufficient to release the source. Use the concrete call
-    // type so generic producers follow the same rule as handwritten ones.
+    // A new table owns its buckets. Plain entries need no other
+    // storage. For string keys we must also prove which argument
+    // supplies the bytes. Use the concrete call type for generic code.
     if type_text_is_map(proc_decl.returns.single_ty) && !contract.result_uncertain {
         for param in proc_decl.params { if param.ownership == .Owned { return false } }
         if ty, known := obvious_form_type(e, form); known {
             key, value, table := map_type_parts(ty)
-            return table && type_text_is_plain_value(e, key) && type_text_is_plain_value(e, value)
+            if !table || !type_text_is_plain_value(e, value) { return false }
+            if type_text_is_plain_value(e, key) { return true }
+            if key == "string" && len(names) > 0 {
+                source, proven := map_key_call_source(e, form)
+                return proven && !result_dependency_name(source, names)
+            }
         }
     }
     return strings.trim_space(proc_decl.returns.single_ty) == "string" ||
@@ -406,7 +411,7 @@ form_escape_deferred_binding_span_names :: proc(e: ^Emitter, form: CST_Form, nam
             if dependency == .Dependent { return form.span, true }
         }
     }
-    if form_returns_independent_call_result(e, form) { return {}, false }
+    if form_returns_independent_call_result(e, form, names) { return {}, false }
 
     #partial switch form.kind {
     case .Symbol:

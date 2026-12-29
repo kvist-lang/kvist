@@ -2,6 +2,11 @@
 
 ;; The typed compiler can inspect records and enums. Event still needs
 ;; a list of payloads until union declarations are readable too.
+(defmacro- member-type [row]
+  (if (and (= (count row) 2) (symbol? (nth row 1)))
+    (symbol (name (nth row 1)))
+    (error "this trial requires a single named type")))
+
 (defmacro- payloads [T: Type] '[[login Account] [retry int]])
 (defmacro- record-fields [T: Type] (type.fields T))
 (defmacro- enum-values [T: Type] (type.variants T))

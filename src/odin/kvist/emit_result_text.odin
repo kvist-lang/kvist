@@ -308,7 +308,10 @@ result_path_stable :: proc(frame: Result_Path_Frame, name, ty: string, forms: []
             if target.kind == .Symbol {
                 mapped := map_name(target.text)
                 defer delete(mapped)
-                if mapped == name { return false }
+                if mapped == name {
+                    if frame.proof.named != nil && head == "set!" { frame.proof.named.origin.changed = target.text }
+                    return false
+                }
                 if dot := strings.index(mapped, "."); dot > 0 && mapped[:dot] == name {
                     if head != "set!" || len(form.items) != 3 { return false }
                     decl, found := find_struct_decl(frame.proof.e, ty)

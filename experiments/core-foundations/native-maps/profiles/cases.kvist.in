@@ -1,0 +1,45 @@
+;; Appended to Ro's tests. The first three inputs use fixture rows as-is.
+(test.deftest profile-selection
+  (let [source (source-fixture)
+        actors (get source :actors)
+        profiles (get source :agent-profiles)
+        first-agent (data.item-at actors 0)
+        first-profile (data.item-at profiles 0)
+        retired (data.item-at profiles 1)
+        desired (data.select-keys first-profile
+                    [:actor-id :instruction-note-ids :context-note-ids])]
+    (test.is (bundle.probe "empty" actors [] []))
+    (test.is (bundle.probe "first" actors [first-profile] [desired]))
+    (test.is (bundle.probe "fixture" actors profiles [desired]))
+    (let [extra (data.assoc first-agent :id "additional")
+          catalog (data.conj actors extra)
+          second-profile (data.assoc first-profile :actor-id "additional")
+          second-desired (data.assoc desired :actor-id "additional")
+          human (data.assoc first-profile :actor-id "human-owner")
+          unknown (data.assoc first-profile :actor-id "missing")
+          batch: Data [second-profile human first-profile retired unknown second-profile]
+          expected: Data [second-desired desired second-desired]]
+      (test.is (bundle.probe "mixed" catalog batch expected))
+      (test.is (bundle.probe "unknown" catalog [unknown] []))
+      ;; A later inactive row cannot hide an earlier matching active one.
+      (let [inactive (data.assoc extra :active false)
+            duplicate (data.conj catalog inactive)]
+        (test.is (bundle.probe "duplicate" duplicate batch expected))))))
+
+(test.deftest one-profile-per-agent
+  (let [source (source-fixture)
+        actor (data.item-at (get source :actors) 0)
+        profile (data.item-at (get source :agent-profiles) 0)
+        actors: Data [] profiles: Data [] expected: Data []]
+    (for [name ([]string ["north" "south" "east" "west"
+                          "red" "green" "blue" "orange"
+                          "store" "sales" "support" "shipping"
+                          "audit" "ops" "qa" "release"])]
+      (let [id (data.from-string name)
+            row (data.assoc actor :id id)
+            entry (data.assoc profile :actor-id id)
+            desired: Data {:actor-id id :instruction-note-ids [] :context-note-ids []}]
+        (set! actors (data.conj actors row))
+        (set! profiles (data.conj profiles entry))
+        (set! expected (data.conj expected desired))))
+    (test.is (bundle.probe "distinct" actors profiles expected))))

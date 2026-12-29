@@ -206,6 +206,9 @@ inspect_named_results :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbo
         if !type_text_is_string(ret.ty) && !type_text_is_slice(ret.ty) { continue }
         origin := direct_named_result(e, fn, args, index)
         label := unescape_odin_keyword(ret.name)
+        if origin.changed != "" {
+            inspect_call_use(e, form.items[0].span, "uncertain", fn.name, fmt.tprintf("result %s has no fixed origin after set! on %s", label, origin.changed), symbol)
+        }
         if origin.kind == .Owned_Delete {
             inspect_call_use(e, form.items[0].span, "owned", fn.name, fmt.tprintf("result %s requires delete", label), symbol)
         } else if origin.sources != 0 {
@@ -216,7 +219,7 @@ inspect_named_results :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbo
                 if origin.sources & (u128(1) << uint(i)) == 0 { continue }
                 position := i+1
                 if named >= 0 && position > named { position = named + (position-named)/2 }
-                verb := "borrows" if origin.slot != 0 && !origin.mixed else "may borrow"
+                verb := "borrows" if origin.slot != 0 && !origin.mixed && origin.changed == "" else "may borrow"
                 detail := fmt.tprintf("result %s %s argument %d", label, verb, position)
                 root := arg
                 for decl_head_name(root) == "__kvist_slice" && len(root.items) >= 2 { root = root.items[1] }
