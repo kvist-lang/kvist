@@ -903,7 +903,11 @@ call_arg_expected_type :: proc(e: ^Emitter, call: CST_Form, item_index: int) -> 
         }
         return "", false
     }
-    if _, proc_decl, ok_proc := resolve_call_with_args(e, call.items[0].text, call.items[1:]); ok_proc && proc_decl != nil {
+    if _, proc_decl, result_slot := resolve_source_call(e, call.items[0].text, call.items[1:]); proc_decl != nil {
+        if result_slot != 0 {
+            if item_index == result_slot { return strings.clone(proc_decl.params[0].ty), true }
+            return "", false
+        }
         args := call.items[1:]
         resolution := keyword_args_call_resolution(e, proc_decl, args)
         if resolution.mode == .Named {
@@ -1066,14 +1070,50 @@ runtime_def_value_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
     return "", false
 }
 
+// An untyped symbol can parse as a type alias. Disambiguate only when
+// the resolved declaration is a runtime def already initialized in source order.
+runtime_def_alias_source :: proc(e: ^Emitter, binding: ^Const_Decl) -> ^Const_Decl {
+    target := binding.type_alias
+    if !binding.is_type_alias {
+        if binding.value.kind != .Symbol { return nil }
+        target = map_name(binding.value.text)
+    }
+    defer if !binding.is_type_alias { delete(target) }
+    ensure_emitter_indexes(e)
+    index, found := e.const_indices[target]
+    if !found { return nil }
+    source := &e.decls[index].const_decl
+    return source if source.init_kind == .Runtime else nil
+}
+
 classify_def_initializers :: proc(e: ^Emitter) -> (Compile_Error, bool) {
     for &decl in e.decls {
-        if decl.kind != .Const || decl.const_decl.is_type_alias || decl.const_decl.is_overload {
+        if decl.kind != .Const || decl.const_decl.is_overload || decl.const_decl.init_kind != .Auto {
             continue
         }
-        if decl.const_decl.init_kind != .Auto {
+        binding := &decl.const_decl
+        if source := runtime_def_alias_source(e, binding); source != nil {
+            // Plain values copy independently. Data reads already retain and
+            // release their own reference. Never infer a second native owner.
+            if !type_text_is_plain_value(e, source.ty) && !type_text_is_managed_value(e, source.ty) {
+                return Compile_Error{
+                    message = fmt.tprintf("cannot alias runtime def %s of type %s; only plain values and Data can be copied into another def", source.name, source.ty),
+                    span = decl.span,
+                }, false
+            }
+            if binding.is_type_alias {
+                binding.is_type_alias = false
+                binding.type_alias = ""
+                binding.value = {kind = .Symbol, text = source.name, span = decl.span}
+            }
+            if !binding.has_ty {
+                binding.has_ty = true
+                binding.ty = source.ty
+            }
+            binding.init_kind = .Runtime
             continue
         }
+        if binding.is_type_alias { continue }
         if def_value_requires_runtime_init(e, decl.const_decl.value) {
             if !decl.const_decl.has_ty {
                 inferred_ty, inferred := runtime_def_value_type(e, decl.const_decl.value)

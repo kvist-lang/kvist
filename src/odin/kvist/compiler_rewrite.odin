@@ -81,6 +81,34 @@ rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string, enum_only := fa
     return false
 }
 
+// A compact array bound can be a Kvist declaration or raw Odin such as
+// N-1 or N-M. Map a complete source name only when it resolves. Otherwise
+// leave the bound, including generic dimensions and arithmetic, untouched.
+rewrite_array_bound :: proc(
+    bound: string, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, span: Span,
+) -> (string, Compile_Error, bool) {
+    if bound == "" || bound == "dynamic" || !type_identifier_start(bound[0]) {
+        return bound, {}, true
+    }
+    if rewrite_has_local(locals, bound) {
+        name := fmt.tprintf("%s__%s", prefix, bound) if prefix != "" else bound
+        return map_name(name), {}, true
+    }
+    if dot := strings.index(bound, "."); dot > 0 {
+        for alias in aliases {
+            if alias.alias != bound[:dot] { continue }
+            member := bound[dot+1:]
+            if !contains_text(alias.exports[:], member) && !is_plain_identifier_text(member) {
+                return bound, {}, true
+            }
+            name, issue, ok := rewrite_symbol_text(bound, locals, aliases, prefix, span)
+            if !ok { return "", issue, false }
+            return map_name(name), {}, true
+        }
+    }
+    return bound, {}, true
+}
+
 rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, span: Span = {}, allow_bare_import: bool = false, generated: ^Refer_Scope = nil, pending_member: ^bool = nil) -> (string, Compile_Error, bool) {
     quote_prefix := ""
     body := text
@@ -206,13 +234,16 @@ rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Al
             }
         }
         if close >= 0 && close+1 < len(body) {
+            length := body[1:close]
+            bound, issue, ok := rewrite_array_bound(length, locals, aliases, prefix, span)
+            if !ok { return "", issue, false }
             suffix := body[close+1:]
             rewritten_suffix, err_suffix, ok_suffix := rewrite_symbol_text(suffix, locals, aliases, prefix, span)
             if !ok_suffix {
                 return "", err_suffix, false
             }
-            if rewritten_suffix != suffix {
-                return fmt.tprintf("%s%s%s%s", quote_prefix, operator_prefix, body[:close+1], rewritten_suffix), Compile_Error{}, true
+            if bound != length || rewritten_suffix != suffix {
+                return fmt.tprintf("%s%s[%s]%s", quote_prefix, operator_prefix, bound, rewritten_suffix), {}, true
             }
         }
     }
@@ -459,12 +490,17 @@ rewrite_let_symbols :: proc(
     return rewritten, Compile_Error{}, true
 }
 
+core_function_call :: proc(head: string) -> bool {
+    if dot := strings.last_index(head, "."); dot >= 0 { return explicit_core_function(head[dot+1:]) }
+    return explicit_core_function(extension_display_name(head))
+}
+
 // A named transform is referenced as a symbol, never as a call head.
 // Resolve explicit :refer imports before expansion, including in templates.
 transform_reference_position :: proc(form: CST_Form, head: string, i: int, aliases: []Alias_Prefix) -> bool {
     if i == 0 || form.items[i].kind != .Symbol { return false }
     if form.kind == .Vector { return form.items[i-1].text == ":transform" }
-    if EXPERIMENTAL_EXTENSIONS || (CORE_COLLECTIONS && core_callback_name(form.items[i].text)) {
+    if EXPERIMENTAL_EXTENSIONS || core_function_call(head) || (CORE_COLLECTIONS && core_callback_name(form.items[i].text)) {
         // Resolve the winning referral in callback positions, including
         // explicit imports that replace the weak core binding.
         if form.kind == .List && head != "" && !eval_head_is_decl(head) &&
@@ -608,6 +644,12 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
         rewritten.items = make([dynamic]CST_Form, len(form.items), len(form.items))
         head := decl_head_name(form)
         for item, idx in form.items {
+            // The reader represents xs[i].field as (__kvist_field xs[i] field).
+            // Qualify the receiver, but keep its selector in the struct's scope.
+            if idx == 2 && head == "__kvist_field" && item.kind == .Symbol {
+                rewritten.items[idx] = clone_cst_form(item)
+                continue
+            }
             operation := CORE_COLLECTIONS && idx > 0 &&
                 (head == "experimental-protocol" ||
                  (idx == 1 && head == "experimental-result"))
@@ -621,7 +663,7 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
             if !ok_child {
                 return CST_Form{}, err_child, false
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            if EXPERIMENTAL_EXTENSIONS || core_function_call(head) {
                 // Keep the rewritten spelling used by the binding target
                 // (including tuple targets in imported packages). The mark
                 // is for macro queries that must not see a global function.
@@ -814,6 +856,10 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals,
         inner.names = names[:]
         rewritten.items = nil
         for item, idx in form.items {
+            if idx == 2 && head == "__kvist_field" && item.kind == .Symbol {
+                append(&rewritten.items, clone_cst_form(item))
+                continue
+            }
             if form.kind == .List && idx == 0 && quasiquote_type_form_candidate(item) {
                 child, err_child, ok_child := rewrite_quasiquote_type_form_symbols(item, locals, aliases, prefix, evaluator)
                 if !ok_child {

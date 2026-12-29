@@ -1,4 +1,4 @@
-# Installing the composition trial
+# Checking installed function composition
 
 The [ordinary program](main.kvist) computes a score, filters the inputs
 and reuses the calculation in an eager map and a saved transform.
@@ -11,12 +11,11 @@ It prints `6 8 true 18`. A programmer can write this today.
 (def saved (comp (filter inside?) (map score)))
 ```
 
-The [check](verify.py) copies the [trial package](../functions/functions.kvist)
-into an isolated source installation and replaces only the definitions
-of the three procedures. With experimental extensions it can write
+The [check](verify.py) stages the [installed core package](../../../src/kvist/core/functions.kvist)
+and replaces just the three procedures in both builds.
 
 ```clojure
-(import fun "kvist:functions")
+(import fun "kvist:core")
 (def score (fun.comp twice add))
 (def inside? (fun.every-pred positive? small?))
 (def outside? (fun.complement inside?))
@@ -39,13 +38,7 @@ Updating and restoring the operand must agree with cold compilation.
 The [tracked tests](../composition/main.kvist) check single evaluation
 and the order in which predicates stop.
 
-**Keep the package experimental.** Copying the source files into an
-ordinary installation is insufficient. The current macros ask the
-compiler to identify declared procedures, read their unary signatures
-and preserve transform syntax. In a standard build `(fun.comp twice add)`
-can fail inside the macro with
-`comp expects kvist-intrinsic-unary-signature at twice but receives f`.
-Use the typed functions above in standard code. Before publishing helpers,
-decide how library code can request these facts with a useful diagnostic
-at the source operand. This check installs no permanent package and
-reserves no new names.
+The REPL check keeps a working procedure through a failed redefinition
+and a later `comp` shadow. The [supported helpers](../../../docs/packages.md#composing-functions)
+use named unary scalar functions. The wider [functions trial](../functions/functions.kvist)
+still explores other shapes and compiler queries.

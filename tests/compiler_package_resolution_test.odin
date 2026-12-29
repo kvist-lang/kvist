@@ -1178,10 +1178,9 @@ core_collections_are_independent_of_user_protocol_declarations :: proc(t: ^testi
 }
 
 @(test)
-protocol_registration_including_macro_output_needs_opt_in :: proc(t: ^testing.T) {
+internal_protocol_forms_including_macro_output_need_opt_in :: proc(t: ^testing.T) {
     when kvist.EXPERIMENTAL_EXTENSIONS || !kvist.CORE_COLLECTIONS { return }
     for declaration in ([]string{
-        "(defprotocol Sized (size [xs: $Self] -> int))",
         "(def Sized (experimental-protocol :explicit size))",
         "(def Size (experimental-result size))",
         "(def- size (experimental-operation [xs: $Self] -> int))",
@@ -1190,7 +1189,6 @@ protocol_registration_including_macro_output_needs_opt_in :: proc(t: ^testing.T)
         "(defmacro reg [] `(experimental-extend size size-impl)) (reg)",
         "(defmacro declare-protocol [] `(def Sized (experimental-protocol :explicit size))) (declare-protocol)",
     }) {
-        if kvist.PROTOCOL_CANDIDATE && strings.has_prefix(declaration, "(defprotocol ") { continue }
         source := fmt.tprintf("(package coll) %s", declaration)
         output, err, ok := kvist.compile_source(source)
         defer delete(output)
@@ -1209,7 +1207,7 @@ explicit_extension_imports_check_resolved_package_identity :: proc(t: ^testing.T
         output, err, ok := kvist.compile_source(source)
         defer delete(output)
         defer kvist.compile_error_delete(&err)
-        if kvist.PROTOCOL_CANDIDATE && strings.has_prefix(path, "kvist:protocols") {
+        if kvist.STATIC_PROTOCOLS && strings.has_prefix(path, "kvist:protocols") {
             testing.expect(t, ok, err.message)
         } else {
             testing.expect(t, !ok, path)
@@ -1227,7 +1225,7 @@ explicit_extension_imports_check_resolved_package_identity :: proc(t: ^testing.T
         for path in ([]string{dir, file}) {
             resolved, err, ok := kvist.resolve_source_import_form({}, ".", path)
             defer delete(resolved)
-            if kvist.PROTOCOL_CANDIDATE && name == "protocols" {
+            if kvist.STATIC_PROTOCOLS && name == "protocols" {
                 testing.expect(t, ok, path)
             } else {
                 testing.expect(t, !ok && strings.contains(err.message, "KVIST_EXPERIMENTAL_EXTENSIONS=true"), path)
@@ -1256,7 +1254,7 @@ internal_collection_alias_and_eval_do_not_enable_protocols :: proc(t: ^testing.T
     eval_output, failure, evaluated := kvist.compile_eval_source("(package main)", "(defprotocol Sized (size [xs: $Self] -> int))")
     defer delete(eval_output)
     defer kvist.compile_error_delete(&failure)
-    testing.expect(t, !evaluated && strings.contains(failure.message, "KVIST_EXPERIMENTAL_EXTENSIONS=true"), failure.message)
+    testing.expect(t, !evaluated && strings.contains(failure.message, "declare defprotocol in a source file"), failure.message)
 }
 
 @(test)

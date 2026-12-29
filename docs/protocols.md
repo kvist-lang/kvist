@@ -1,27 +1,21 @@
-# A first public contract for static protocols
+# Static protocols
 
-**Opt-in candidate, 29 December 2026.** A dedicated build now enforces the
-subset below. The standard compiler can index these declarations but
-rejects them during compilation.
-The [language reference](language.md) describes the ordinary compiler.
-The [consolidation plan](consolidation-2026-12-29.md) explains the review.
+The standard compiler checks a named operation and selects its implementation
+at compile time. A generic function can use the operation on a type it knows
+only through a protocol. The generated Odin calls a concrete procedure.
 
-Start with one question. Can a library choose the later of two releases
-without knowing how a version is represented? The model should also work
-in programs that never import the ordering library.
-
-## Try the candidate
+Run [a single-file example](../examples/language/protocols.kvist) or the
+[ordering application](../experiments/protocol-candidate/app/main.kvist).
 
 ```sh
 export KVIST_ROOT="$PWD/src/kvist"
-odin build src/cli/kvist -define:KVIST_EXPERIMENTAL_PROTOCOLS=true -out:./kvist-protocols
-./kvist-protocols run experiments/protocol-candidate/app/main.kvist
+odin build src/cli/kvist -out:./kvist
+./kvist run examples/language/protocols.kvist
+./kvist run experiments/protocol-candidate/app/main.kvist
 ```
 
-This enables the standard collection library, `defprotocol` and named
-adapters from `kvist:protocols`. The wider `KVIST_EXPERIMENTAL_EXTENSIONS`
-build includes these capabilities and takes precedence if both switches
-are set. It also allows operations outside this review.
+The first program chooses a job that is ready. The second picks the later
+of two releases without exposing version fields to the ordering library.
 
 ## What a library author writes
 
@@ -133,7 +127,7 @@ an explicit function argument.
 
 ## Where to draw the boundary
 
-| Include in the first review | Keep separate |
+| Standard compiler | Outside this contract |
 |---|---|
 | One named method, a plain Kvist struct passed by value as the first argument and a fixed scalar result | Associated types, multiple requirements, callback protocols and owned or borrowed method results |
 | `defprotocol`, one explicit constraint and ordinary qualified or referred calls | Inferred public constraints, protocol methods as static arguments and overload selection |
@@ -150,22 +144,20 @@ use them. Existing core collection operations retain their own contracts.
 ## How to check a change
 
 Run the [focused check](../experiments/protocol-candidate/verify.py) from
-the repository root. It builds three CLIs with Odin. To reuse binaries,
-pass `--standard-compiler PATH`, `--candidate-compiler PATH` and
-`--compiler PATH` for the ordinary, candidate and wider builds respectively.
+the repository root. It builds standard and wider compilers. To reuse
+binaries, pass `--standard-compiler PATH` and `--compiler PATH` respectively.
 
 ```sh
 python3 experiments/protocol-candidate/verify.py
 ```
 
-All three CLIs must show the declared signatures through `doc` and `lookup`.
-`xref` must locate the method. `references` must separate the two bindings
-and omit the declaration. The ordinary CLI must still reject compilation.
-Inspect the two sides of the call independently with the candidate.
+Both compilers show the declared signatures through `doc` and `lookup`.
+`xref` locates the method. `references` separates the two bindings and
+omits the declaration. Inspect the two sides of the call independently.
 
 ```sh
-./kvist-protocols requirements experiments/core-foundations/ordering/ops/ops.kvist
-./kvist-protocols lifetimes experiments/protocol-candidate/app/main.kvist --calls
+./kvist requirements experiments/core-foundations/ordering/ops/ops.kvist
+./kvist lifetimes experiments/protocol-candidate/app/main.kvist --calls
 ```
 
 `requirements` reports `Comparable` on `T` for `later`. The call report
@@ -186,22 +178,21 @@ for wrong implementations, optimized tests and same-size adapter edits.
 The [broader trials](core-foundations.md#p79p82-choose-the-smallest-useful-contract)
 cover more complex results and constraints.
 
-### What the candidate excludes
+### Limits of standard protocols
 
-The [negative tests](../tests/compiler_protocol_candidate_test.odin) check
+The [negative tests](../tests/compiler_standard_protocols_test.odin) check
 method signatures, receiver storage, inferred constraints, passing a method
 as a value and attempts to register an adapter through internal forms.
 A generic caller forwarding a requirement must declare it too. A local
 binding that shadows a method still has its original meaning.
 
 ```sh
-odin test tests -define:KVIST_EXPERIMENTAL_PROTOCOLS=true -define:ODIN_TEST_THREADS=1 \
-  -define:ODIN_TEST_NAMES=tests.protocol_candidate_admits_explicit_value_calls,tests.protocol_candidate_rejects_wider_contracts
+odin test tests -define:ODIN_TEST_THREADS=1 \
+  -define:ODIN_TEST_NAMES=tests.standard_protocols_admit_explicit_value_calls,tests.standard_protocols_reject_wider_contracts
 ```
 
 The integration check compiles an inline adapter in the wider build and
-requires the candidate to reject it using the same cache. It also checks
-the standard gate again after successful compilations. Before changing
-the default, review whether the single explicit constraint and
-application-wide selection are sufficient for public libraries. The
-ordering and queue examples exercise both choices independently.
+requires the standard build to reject it using the same cache.
+`KVIST_EXPERIMENTAL_EXTENSIONS` enables the wider contracts. The
+standard compiler accepts protocol declarations in source files.
+An interactive session can call operations defined by those files.

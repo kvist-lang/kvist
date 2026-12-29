@@ -624,3 +624,128 @@ compile_path_rejects_cyclic_source_package_imports :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(err.message, "support/alpha"), true)
     testing.expect_value(t, strings.contains(err.message, "support/beta"), true)
 }
+
+@(test)
+imported_postfix_fields_preserve_the_selector :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-postfix-field-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    if !testing.expect(t, os.make_directory_all(fmt.tprintf("%s/model", dir)) == nil) { return }
+    model :: `(package model)
+(defstruct Entry [block: int])
+(defn- block [] -> int 7)
+(defn- select [xs: []Entry] -> Entry xs[0])
+(defmacro- from-template [xs] (quasiquote (select (unquote xs)).block))
+(defn value [xs: []Entry] -> int xs[0].block)
+(defn by-call [xs: []Entry] -> int (select xs).block)
+(defn by-macro [xs: []Entry] -> int (from-template xs))
+(defn write [xs: []Entry] (set! xs[0].block (block)))`
+    entry :: `(package main)
+(import m "./model")
+(defn main []
+  (let [xs ([]m.Entry [(m.Entry 10)])]
+    (m.write xs)
+    (println (m.value xs) (m.by-call xs) (m.by-macro xs))))`
+    path := fmt.tprintf("%s/main.kvist", dir)
+    if !testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/model/model.kvist", dir), model) == nil) { return }
+    if !testing.expect(t, os.write_entire_file_from_string(path, entry) == nil) { return }
+
+    check :: proc(t: ^testing.T, output: string) {
+        testing.expect(t, strings.contains(output, "return (xs)[0].block"), output)
+        testing.expect_value(t, strings.count(output, "return m__select(xs).block"), 2)
+        testing.expect(t, strings.contains(output, "(xs)[0].block = m__block()"), output)
+        testing.expect(t, !strings.contains(output, ".m__block"), output)
+    }
+    flat, issue, ok := kvist.compile_path(path)
+    defer delete(flat)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    check(t, flat)
+
+    packaged, problem, built := kvist.compile_path_with_package_artifacts(path)
+    defer kvist.compile_error_delete(&problem)
+    if !testing.expect(t, built, problem.message) { return }
+    defer kvist.package_emit_result_delete(&packaged)
+    found := false
+    for artifact in packaged.artifacts {
+        if strings.contains(artifact.output, "m__value :: proc") {
+            check(t, artifact.output)
+            found = true
+        }
+    }
+    testing.expect(t, found)
+
+    // The same spelling in an ordinary qualified call still checks visibility.
+    invalid :: `(package main) (import m "./model") (defn main [] (println (m.block)))`
+    if !testing.expect(t, os.write_entire_file_from_string(path, invalid) == nil) { return }
+    output, failure, accepted := kvist.compile_path(path)
+    defer delete(output)
+    defer kvist.compile_error_delete(&failure)
+    testing.expect(t, !accepted && strings.contains(failure.message, "private or undefined: m.block"), failure.message)
+}
+
+@(test)
+compact_array_bounds_resolve_complete_source_names :: proc(t: ^testing.T) {
+    source :: `(package main)
+(def page-size 10)
+(def N 8)
+(def M 2)
+(defstruct Layout [
+  raw: [N-M]byte
+  short: [N-1]byte
+  product: [M*2]byte
+  nested: [2][page-size]byte
+  buf: ^[page-size]byte
+  items: [dynamic]byte
+  view: []byte])
+(defn width [buf: [$N]byte] -> int (len buf))
+(defn main [] (let [buf (zero [page-size]byte)] (println (len buf))))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    for expected in ([]string{
+        "page_size :: 10", "buf := [page_size]byte{}", "nested: [2][page_size]byte",
+        "buf: ^[page_size]byte", "raw: [N-M]byte", "short: [N-1]byte",
+        "product: [M*2]byte", "items: [dynamic]byte", "view: []byte", "buf: [$N]byte",
+    }) {
+        testing.expectf(t, strings.contains(output, expected), "missing %s in %s", expected, output)
+    }
+}
+
+@(test)
+compact_array_bounds_use_the_owning_package :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-array-bound-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    if !testing.expect(t, os.make_directory_all(fmt.tprintf("%s/model", dir)) == nil) { return }
+    model :: `(package model)
+(def page-size 12)
+(def- hidden 2)
+(defn buf [] -> [page-size]byte (zero [page-size]byte))`
+    entry :: `(package main)
+(import m "./model")
+(def page-size 3)
+(defn main []
+  (let [buf (zero [m.page-size]byte) own (zero [page-size]byte)]
+    (println (len buf) (len (m.buf)) (len own))))`
+    path := fmt.tprintf("%s/main.kvist", dir)
+    if !testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/model/model.kvist", dir), model) == nil) { return }
+    if !testing.expect(t, os.write_entire_file_from_string(path, entry) == nil) { return }
+    output, issue, ok := kvist.compile_path(path)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect_value(t, strings.count(output, "[m__page_size]byte"), 3)
+    testing.expect(t, strings.contains(output, "own := [page_size]byte{}"), output)
+    testing.expect(t, !strings.contains(output, "page-size"), output)
+
+    invalid :: `(package main) (import m "./model") (defn main [] (println (len (zero [m.hidden]byte))))`
+    if !testing.expect(t, os.write_entire_file_from_string(path, invalid) == nil) { return }
+    code, failure, accepted := kvist.compile_path(path)
+    defer delete(code)
+    defer kvist.compile_error_delete(&failure)
+    testing.expect(t, !accepted && strings.contains(failure.message, "private or undefined: m.hidden"), failure.message)
+}

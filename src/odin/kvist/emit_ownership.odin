@@ -104,18 +104,7 @@ emit_let_value_binding_assignment :: proc(e: ^Emitter, binding: Binding, returns
                 return err_inner, false
             }
         } else {
-            value: string
-            err_value: Compile_Error
-            ok_value: bool
-            if form_has_nested_owned_value(inner.value, e) {
-                value, err_value, ok_value = emit_expr_with_owned_nested_temps(e, inner.value)
-            } else {
-                err_owned, bad_owned := owned_result_usage_error(inner.value, true, e)
-                if bad_owned {
-                    return err_owned, false
-                }
-                value, err_value, ok_value = emit_expr_for_expected_type(e, inner.value, inner.ty)
-            }
+            value, err_value, ok_value := emit_let_binding_value(e, inner, let_form)
             if !ok_value {
                 return err_value, false
             }

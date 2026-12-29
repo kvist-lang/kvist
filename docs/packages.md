@@ -26,7 +26,8 @@ importing repository for shipped packages.
 
 ## Shipped Language Packages
 
-- `kvist:core` - auto-referred macros, [identity](#identity), basic helpers and [collection operations](#core-collections).
+- `kvist:core` - auto-referred macros, [identity](#identity), basic helpers and [collection operations](#core-collections). Import [function composition](#composing-functions) explicitly.
+- `kvist:protocols` - register a named [static protocol](protocols.md) implementation with `extend-type`.
 - `kvist:data` - traversal and typed access for first-class quoted `Data`.
 - `kvist:edn` - parse and render first-class `Data` as EDN text.
 - `kvist:bit` - bitwise integer operations.
@@ -69,6 +70,49 @@ Passing a native slice through `identity` preserves its storage and
 slice that requires `:defer` still needs it. For a newly mapped dynamic
 array of plain values, `(identity (map f xs))` preserves the inferred
 cleanup. See the [ownership cases](../experiments/core-foundations/automatic-identity/README.md#value-and-ownership-rules).
+
+## Composing functions
+
+Import the [Kvist implementations](../src/kvist/core/functions.kvist)
+under an alias or use `(import "kvist:core" :refer [comp complement every-pred some-fn])`.
+
+```clojure
+(import f "kvist:core")
+(defn add-one [x: int] -> int (+ x 1))
+(defn twice [x: int] -> int (* 2 x))
+(defn positive? [x: int] -> bool (> x 0))
+(defn small? [x: int] -> bool (< x 4))
+
+(def score (f.comp twice add-one))
+(def inside? (f.every-pred positive? small?))
+(def outside? (f.complement inside?))
+(def accepted (comp (filter inside?) (map score)))
+```
+
+`(score 2)` gives `6`. The inner call runs first, just as in
+`(twice (add-one 2))`. For a transform, `comp` keeps the written step
+order. `accepted` filters before it scores. Referring `comp` explicitly
+allows both uses in the same file. A file without that import keeps
+the usual [transform syntax](transforms.md).
+
+| Helper | Contract |
+|---|---|
+| `(f.comp outer inner)` | Apply the rightmost function first. Adjacent input and result types must match. |
+| `(f.complement p)` | Negate the boolean returned by `p`. |
+| `(f.every-pred p q)` | Try predicates from the left and stop at the first false value. |
+| `(f.some-fn p q)` | Try predicates from the left and stop at the first true value. |
+
+Bind the result in an unannotated top-level `def` or a simple `let`.
+Use named unary procedures with explicit scalar input and result types.
+Predicates must accept the same type and return `bool`. The argument is
+evaluated once. `comp`, `every-pred` and `some-fn` accept one or more
+operands. A previously defined top-level composition can serve as an
+operand. A local function value, a generic procedure or a storage-bearing
+signature needs an explicit wrapper with the appropriate lifetime rules.
+
+The compiler supplies signatures during expansion. The resulting
+procedure contains direct calls. There is no runtime chain of closures.
+See the [runnable example](../examples/language/composition.kvist).
 
 ## Core collections
 
@@ -279,10 +323,10 @@ own compile-time collection helpers.
 
 ### Experimental protocols and helpers
 
-Build with `-define:KVIST_EXPERIMENTAL_EXTENSIONS=true` to declare protocols,
-implement adapters or explicitly import [`kvist:coll` and
-`kvist:protocols`](../experiments/static-extensions/README.md#standard-library-trial).
-These imports expose additional helpers and protocol names.
+Standard [static protocols](protocols.md) use `kvist:protocols`.
+Build with `-define:KVIST_EXPERIMENTAL_EXTENSIONS=true` for multiple
+methods, associated types, inline implementations and explicit imports
+of [`kvist:coll`](../experiments/static-extensions/README.md#standard-library-trial).
 
 Three operations stay qualified. `(coll.some? pred xs)` returns a boolean
 and stops at the first match. Keeping it qualified leaves room for a

@@ -64,8 +64,8 @@ lower_program :: proc(program: AST_Program) -> (lowered: IR_Program, err: Compil
             return lowered, link_err, false
         }
         infer_extension_requirements(lowered.decls[:])
-        when PROTOCOL_CANDIDATE {
-            if issue := candidate_requirement_error(lowered.decls[:]); issue.message != "" {
+        when STANDARD_PROTOCOLS {
+            if issue := standard_protocol_requirement_error(lowered.decls[:]); issue.message != "" {
                 return lowered, issue, false
             }
         }
@@ -81,5 +81,6 @@ lower_program :: proc(program: AST_Program) -> (lowered: IR_Program, err: Compil
     if issue, valid := lower_flow_declarations(lowered.decls[:]); !valid {
         return lowered, issue, false
     }
+    lowered.direct_returns = index_direct_returns(lowered.decls[:])
     return lowered, {}, true
 }

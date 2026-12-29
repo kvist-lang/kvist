@@ -100,7 +100,7 @@ lifetimes_calls_path :: proc(path: string) -> (string, Compile_Error, bool) {
         }
     }
     decls := lowered.decls[:]
-    _, emit_err, emitted := emit_selected_decls_with_source_map(decls, decls, flat_collections = true, call_inspection = &report)
+    _, emit_err, emitted := emit_selected_decls_with_source_map(decls, decls, flat_collections = true, call_inspection = &report, direct_returns = lowered.direct_returns)
     if !emitted { return "", clone_compile_error(emit_err, result_allocator), false }
 
     // Nested calls finish first. Sort into source order and coalesce exact
@@ -119,7 +119,7 @@ lifetimes_calls_path :: proc(path: string) -> (string, Compile_Error, bool) {
 
 // An inference-only candidate is not proof that Kvist selected a member.
 // When the generated call still names the group, identify that group.
-inspect_resolved_call :: proc(e: ^Emitter, form: CST_Form, source: string, origin: ^Proc_Decl, symbol: string) {
+inspect_resolved_call :: proc(e: ^Emitter, form: CST_Form, source: string, origin: ^Proc_Decl, symbol: string, result_slot: int) {
     head := form.items[0]
     if head.local_call { return }
     when STATIC_PROTOCOLS {
@@ -139,9 +139,16 @@ inspect_resolved_call :: proc(e: ^Emitter, form: CST_Form, source: string, origi
     } else {
         inspect_call_use(e, head.span, "direct", origin.name, symbol = symbol)
     }
-    if arg, unchanged := unchanged_generic_call_argument(origin, form); unchanged {
+    if result_slot != 0 {
+        arg := form.items[result_slot]
         detail := "result is argument 1"
-        if arg.kind == .Symbol { detail = fmt.tprintf("%s (%s)", detail, arg.text) }
+        // A hoisted argument is a generated symbol with the span of the
+        // whole expression. Show only names written at the source site.
+        if arg.kind == .Symbol {
+            if token, ok := e.call_inspection.heads[arg.span.start]; ok && token.span == arg.span {
+                detail = fmt.tprintf("%s (%s)", detail, token.text)
+            }
+        }
         inspect_call_use(e, head.span, "forward", origin.name, detail, symbol)
     }
     if origin.borrows_result || proc_decl_infers_borrowed_tail_call(e, origin, 0) {

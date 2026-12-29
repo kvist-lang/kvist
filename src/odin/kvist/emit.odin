@@ -559,6 +559,19 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         defer delete(constructor_head_name)
         constructor_args := form.items[1:]
         if struct_decl, ok_struct := find_struct_decl(e, constructor_head_name); ok_struct {
+            // Resolve fields on the original struct, but emit the visible
+            // alias so package builds need only the re-exporting import.
+            visible := struct_decl^
+            if visible.name != constructor_head_name {
+                if len(constructor_args) == 1 {
+                    if ty, known := obvious_form_type(e, constructor_args[0]);
+                       known && resolved_zero_type_text(e, ty) == visible.name {
+                        return emit_type_application_expr(e, head, constructor_args, form.span)
+                    }
+                }
+                visible.name = constructor_head_name
+                struct_decl = &visible
+            }
             if struct_args_use_named_fields(constructor_args) {
                 return emit_struct_named_literal(e, struct_decl, constructor_args, form.span)
             }
@@ -676,11 +689,11 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         }
     }
     if !strings.contains(head_name, ".") || first_keyword_arg_tail_start(form.items[1:]) >= 0 {
-        if call_name, proc_decl, ok_proc := resolve_call_with_args(e, head.text, form.items[1:]); ok_proc {
+        if call_name, proc_decl, result_slot := resolve_source_call(e, head.text, form.items[1:]); proc_decl != nil {
             origin := proc_decl
             emitted_name := &call_name if e.call_inspection != nil else nil
             defer if emitted_name != nil {
-                inspect_resolved_call(e, form, head_name, origin, call_name)
+                inspect_resolved_call(e, form, head_name, origin, call_name, result_slot)
             }
             call := form
             forwarding_map := CORE_COLLECTIONS && len(proc_decl.mapping_requirements) > 0
@@ -976,9 +989,9 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
             return deref_expr_text(map_name(form.text[:len(form.text)-1])), {}, true
         }
         name := map_value_path(form.text)
-        when PROTOCOL_CANDIDATE {
-            if op := operation_contract(e, name); op != nil && op.candidate {
-                return "", Compile_Error{message = "the protocol candidate requires a direct method call", span = form.span}, false
+        when STANDARD_PROTOCOLS {
+            if op := operation_contract(e, name); op != nil && op.user_method {
+                return "", Compile_Error{message = "standard Kvist requires a direct method call", span = form.span}, false
             }
         }
         if _, transform := find_transform_decl(e, name); transform {

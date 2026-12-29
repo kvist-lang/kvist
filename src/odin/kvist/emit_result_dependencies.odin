@@ -56,14 +56,7 @@ native_result_is_measurement :: proc(e: ^Emitter, form: CST_Form) -> bool {
         return false
     }
     if head.text != "len" && head.text != "cap" { return false }
-    if !native_call_is_unshadowed(e, head) { return false }
-    for decl in e.decls {
-        if decl.kind != .Raw || !strings.contains(decl.raw_text, head.text) { continue }
-        names := collect_raw_odin_decl_names_from_source(strings.trim_space(decl.raw_text))
-        defer delete_string_slice(&names)
-        if contains_text(names[:], head.text) { return false }
-    }
-    return true
+    return native_call_is_unshadowed(e, head, check_raw_decls = true)
 }
 
 result_dependency_name :: proc(form: CST_Form, names: []string, projected := false) -> bool {
@@ -375,4 +368,93 @@ call_results_dependency :: proc(e: ^Emitter, form: CST_Form, decl: ^Proc_Decl, n
         }
     }
     return .Independent if len(decl.returns.named) > 0 && !query.uncertain else .Unknown
+}
+
+// A record can store the borrowed descriptor itself. Do not infer that an
+// element read from a slice borrows the slice buffer, or that a new array
+// produced by a higher-order function aliases its input.
+record_result_borrows_input :: proc(e: ^Emitter, fn: ^Proc_Decl, index: int, mask: u64, query: ^Result_Dependency_Query) -> bool {
+    if fn == nil || mask == 0 { return false }
+    ty := result_dependency_type(fn, index)
+    if _, found := find_struct_decl(e, ty); !found {
+        if _, variant := find_union_decl(e, ty); !variant { return false }
+    }
+    return result_dependency_proc(e, fn, index, mask, query, 0)
+}
+
+// Returning a view and consuming its input are separate contracts.
+// Map the actual arguments before asking which result depends on them.
+borrowed_call_inputs :: proc(
+    e: ^Emitter, form: CST_Form, names: []string, query: ^Result_Dependency_Query, include_temporaries := false,
+) -> (^Proc_Decl, u64) {
+    if e == nil || form.kind != .List || len(form.items) < 2 ||
+       form.items[0].kind != .Symbol || form.items[0].local_call { return nil, 0 }
+    _, fn, found := resolve_proc_call_decl(e, form.items[0].text)
+    if !found || fn == nil || len(fn.params) > 64 { return nil, 0 }
+    args := form.items[1:]
+    named := first_keyword_arg_tail_start(args)
+    mask: u64
+    for arg, i in args {
+        slot, known := ownership_ir_call_parameter_index(fn, args, named, i)
+        if !known || !parameter_returns_view(fn.params[slot]) { continue }
+        if (len(names) > 0 && result_dependency_expr(e, arg, names, fn.params[slot].ty, 0, 1, query, 0)) ||
+           (include_temporaries && form_produces_owned_value(arg, e)) {
+            mask |= u64(1) << uint(slot)
+        }
+    }
+    return fn, mask
+}
+
+// A borrowed parameter can be stored in one returned field while another
+// result is independent. Keep cleanup on the caller's allocation and reject
+// letting the dependent result outlive it. This includes anonymous inputs
+// materialized by the nested temporary emitter.
+local_view_result_escape :: proc(e: ^Emitter, bindings: []Binding, body: []CST_Form, returns: Return_Spec) -> (Compile_Error, bool) {
+    if len(body) == 0 || return_spec_is_non_owned_value(e, returns) { return {}, false }
+    owners, views: [dynamic]string
+    defer delete(owners)
+    defer delete(views)
+    query: Result_Dependency_Query
+    defer delete(query.states)
+    for binding in bindings {
+        value := binding.value
+        tuple := binding.is_destructure || binding.is_result_binding
+        results := binding.pattern[:] if tuple else []string{binding.name}
+        callee, mask := borrowed_call_inputs(e, value, owners[:], &query, include_temporaries = true)
+        if callee == nil || len(results) != result_dependency_count(callee) { mask = 0 }
+        for name, i in results {
+            if name == "" || name == "_" { continue }
+            borrowed := record_result_borrows_input(e, callee, i, mask, &query)
+            // A known text view such as trim_space can point into a temporary
+            // string. A string read from []string has a different lifetime
+            // from the array of descriptors, so only follow string inputs.
+            if mask != 0 && callee.returns.kind == .Single && type_text_is_string(callee.returns.single_ty) &&
+               (callee.borrows_result || proc_decl_infers_borrowed_tail_call(e, callee, 0)) {
+                text_inputs := mask
+                for param, slot in callee.params {
+                    if !type_text_is_string(param.ty) { text_inputs &~= u64(1) << uint(slot) }
+                }
+                borrowed = result_dependency_proc(e, callee, i, text_inputs, &query, 0)
+            }
+            if !borrowed && len(views) != 0 {
+                borrowed = result_dependency_expr(e, value, views[:], binding.ty, i, len(results), &query, 0)
+            }
+            if borrowed { binding_names_append_unique(&views, name) }
+        }
+        if !tuple && binding.name != "" &&
+           (binding.deferred_delete || binding.defer_with_cleanup ||
+            (value.kind == .Symbol && result_dependency_name(value, owners[:])) ||
+            form_produces_owned_value(value, e)) {
+            binding_names_append_unique(&owners, binding.name)
+        }
+    }
+    if len(views) == 0 { return {}, false }
+    fn := Proc_Decl{returns = returns}
+    count := result_dependency_count(&fn)
+    for i in 0..<count {
+        if result_dependency_body(e, body, views[:], result_dependency_type(&fn, i), i, count, &query, 0) {
+            return {message = "returned value borrows a call argument cleaned up in this scope. Return an owned copy or keep the value local", span = body[len(body)-1].span}, true
+        }
+    }
+    return {}, false
 }

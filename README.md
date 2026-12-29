@@ -64,6 +64,10 @@ for kvist_item in kvist_source {
   then refine it locally with `let`. [Sample every nth item, collapse
   repeated readings or insert separators](docs/packages.md#sampling-and-adjacent-items)
   with `take-nth`, `dedupe` and `interpose`.
+- **Share behavior across types.** A [static protocol](docs/protocols.md)
+  lets a library ask whether a job is ready without knowing its fields.
+  The application imports an adapter. Kvist selects a concrete procedure
+  at compile time.
 - **Extend the language in Kvist.** [Source macros](docs/macros.md) define
   forms such as [`when` and `->>`](src/kvist/core/core.kvist).
   The [collection library](src/kvist/coll/coll.kvist) uses ordinary
@@ -74,6 +78,32 @@ for kvist_item in kvist_source {
   types and source packages. Kvist keeps Odin's value semantics and
   allocators. It inserts [cleanup](docs/ownership.md) when it can prove
   ownership and lifetime.
+
+## Compose functions and transformations
+
+A function combines calculations on one value. A transform describes
+what to do as values arrive. Here `score` adds one before doubling,
+and `scores` filters each input before scoring it.
+
+```clojure
+(import f "kvist:core")
+
+(defn add-one [x: int] -> int (+ x 1))
+(defn twice [x: int] -> int (* 2 x))
+(defn positive? [x: int] -> bool (> x 0))
+(defn small? [x: int] -> bool (< x 4))
+
+(def score (f.comp twice add-one))
+(def inside? (f.every-pred positive? small?))
+(def scores (comp (filter inside?) (map score)))
+
+(transduce scores + 0 ([]int [-1 0 1 2 3 4])) ; 18
+```
+
+Run the [complete example](examples/language/composition.kvist).
+The [four function helpers](docs/packages.md#composing-functions) are
+written in Kvist and imported explicitly. Ordinary `comp` keeps its
+transform meaning.
 
 ## Data as a language
 
@@ -241,10 +271,8 @@ scripts in `scripts/` require a POSIX-compatible shell.
 The examples above use the standard compiler. Two opt-in experiments
 explore how much more of the language can live in Kvist libraries.
 
-- [Static protocols](docs/protocol-candidate.md) let a library implement
-  an existing operation for another type. The compiler chooses the
-  implementation before the program runs. The [wider experiment](experiments/static-extensions/README.md#protocol-syntax)
-  also explores more complex method signatures.
+- [Wider protocol contracts](experiments/static-extensions/README.md#protocol-syntax)
+  explore multiple requirements, associated types and inline implementations.
 - [Typed macros and `comptime`](docs/macros.md#typed-macro-parameters-and-comptime)
   let eligible ordinary functions compute values during compilation.
   Their syntax and limits may change.

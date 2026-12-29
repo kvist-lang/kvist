@@ -15,8 +15,8 @@ reduce the number of special cases in the compiler and grow the library
 written in Kvist. Keep the [language reference](language.md) and
 [package guide](packages.md) authoritative for supported behavior.
 
-The [first round](#first-consolidation-round) and [second round](#second-consolidation-round)
-record changes after this review. See [what comes next](#what-comes-next)
+The [first](#first-consolidation-round), [second](#second-consolidation-round)
+and [third](#third-consolidation-round) rounds record the changes since this review. See [what comes next](#what-comes-next)
 for the current priorities. The measurements below retain the P82 baseline.
 
 ## Evidence at the review point
@@ -171,9 +171,9 @@ Publication is a separate decision.
 The [findings register](findings-status.md) tracks all 56 original items.
 The [experiment inventory](experiment-status.md) connects the supported
 surface, remaining trials and eight compiler configuration keys. Use
-the [protocol candidate](protocol-candidate.md) as the acceptance test
+the [protocol candidate](protocols.md) as the acceptance test
 for the first public subset. Both compilers can inspect the signatures
-in a source file. The standard build still rejects user protocols.
+in a source file. At this point the standard build still rejected user protocols.
 
 The first shipped function from the trials is [`identity`](packages.md#identity).
 Writing `(def saved (map identity))` was a useful integration test.
@@ -212,7 +212,7 @@ Use the build count as the repeatable result.
 
 ### Priorities after the first round
 
-1. Separate the [proposed protocol subset](protocol-candidate.md#where-to-draw-the-boundary)
+1. Separate the [proposed protocol subset](protocols.md#where-to-draw-the-boundary)
    from the broad extensions switch. Test both admitted and excluded
    forms before deciding whether to change the standard language.
 2. Share the selected procedure, input and result origins for one
@@ -242,7 +242,7 @@ temporary prefix passed the five identity tests under memory tracking.
 From an unrelated directory with `KVIST_ROOT` unset, `lookup` pointed to
 the installed library, a saved step produced `7` and the original growth
 case produced KVO005 at line 6, column 14. Both editor indexes exposed
-the protocol method signature. The [protocol candidate](protocol-candidate.md#how-to-check-a-change)
+the protocol method signature. The [protocol candidate](protocols.md#how-to-check-a-change)
 passed against standard, extensions-only and five-flag builds.
 
 The application checks used isolated source snapshots of Vev, Kimen and
@@ -259,7 +259,7 @@ checks passed in both configurations.
 
 ## Second consolidation round
 
-The [protocol candidate](protocol-candidate.md) now has its own build.
+The [protocol candidate](protocols.md) now has its own build.
 It uses the existing compiler path for selection and specialization.
 A library can require one operation, a model can stay independent of the
 library and a program can import the adapter that connects them. The
@@ -310,9 +310,9 @@ literal. The tests check both orders and count calls to the operand.
   The macros rely on experimental signature queries. Keep the package
   import-only in trials and the meaning of ordinary transform `comp` stable.
 
-### What comes next
+### Priorities after the second round
 
-1. Review the [ordering and queue examples](protocol-candidate.md#a-second-use-case-for-adapter-selection)
+1. Review the [ordering and queue examples](protocols.md#a-second-use-case-for-adapter-selection)
    before changing the default compiler. In both examples the choice of
    adapter is a visible dependency of the application. Decide whether
    this is a sufficient public contract for a first release.
@@ -365,3 +365,153 @@ standard, candidate, extensions-only and five-flag builds in debug and
 optimized modes. Five compiler integration tests covered the package,
 assertions and context reporting. The two operand orders also passed
 against `os.remove` on temporary files.
+
+## Third consolidation round
+
+### What now ships
+
+The [ordering and queue examples](protocols.md) both work with one
+application-wide choice per protocol and concrete type. The application
+makes that choice through a direct import. A transitive dependency cannot
+silently change it. The standard compiler now supports one explicit
+constraint, one named method on a plain struct and a scalar result. The
+separate candidate switch has been retired. The wider extensions trial
+retains grouped adapters, associated types and multiple requirements.
+
+The [composition helpers](packages.md#composing-functions) live in
+[Kvist source](../src/kvist/core/functions.kvist). Import them explicitly.
+In `(f.comp twice add-one)` the first call is `add-one`. A saved transform
+still applies steps in source order. Each predicate receives the same
+argument and stops as soon as the result is known. Restrict operands to
+named unary procedures with scalar input and result while validating
+ownership for wider signatures separately.
+
+The compiler grants the installed helpers access to the signature of
+a named procedure in a definition or simple lexical initializer. User
+macros gain no general reflection operation. A type mismatch points to
+the incompatible operand using its original source name. The
+[installed comparison](../experiments/core-foundations/installed-composition/README.md)
+compares explicit procedures and composed ones across packages, cache
+edits, lookup and a failed redefinition in the REPL.
+
+### One decision for a forwarded result
+
+The [lowered call table](../src/odin/kvist/resolved_calls.odin) records
+the declaration and argument position for a direct unary generic function
+whose entire body returns the parameter. The index uses node identity
+within one lowering. Two calls created from the same macro span can
+therefore refer to different arguments. Named calls remember the value
+slot after the keyword. The live emitter checks lexical shadowing and
+resolves calls created later by rewrites or interactive evaluation.
+
+The [regression](../tests/compiler_resolved_calls_test.odin) checks the
+generated call and its source map, a single cleanup for a fresh array,
+a warning at the stale read of a forwarded view, and the corresponding
+`forward` rows in `lifetimes --calls`. The type signature alone gives
+no evidence that a function returns its input unchanged. Overloads and
+procedures with a different body keep their own analysis.
+
+### What Vev exposed
+
+- Imported field selectors such as `xs[0].block` keep their spelling even
+  when the package declares a private procedure named `block`.
+- A final native `panic` terminates a branch. A local function named
+  `panic` can still return a value.
+- A conditional can supply several [plain results](language.md#multiple-return-values)
+  to one `let` pattern. Only the chosen branch runs. Native storage and
+  managed values require bindings inside the branches.
+- An enum or scalar alias can pass through deferred cleanup. Borrowed
+  storage remains subject to the lifetime checks.
+- A nested collection call now reports the missing adapter and the
+  receiver that needs it. The entry package must still import the adapter.
+- Declared constants in compact array lengths resolve in their owning
+  package. A runtime `def` can alias a preceding plain value or built-in
+  `Data` without repeating initialization. A re-exported struct exposes
+  its constructor and the original fields through the public alias.
+
+One application check needed all these rules at once. On Vev `3e0443a4`,
+a temporary consumer of `tasks/model`, `journal/codec` and a bridge to
+`durable/overlay` aliased `task.open-by-project`, constructed an `Anchor`
+by field name and read a zero `Head`. Both flat and package builds
+printed `1 7 3 0 10` for the rule value, two anchor fields, journal offset
+and array length. The minimal integer alias test alone missed a problem
+with `distinct int` fields in `Rule`. The
+[regression](../tests/compiler_runtime_def_alias_test.odin) now covers that
+case and rejects `distinct []int` as an independent copy.
+
+### Borrowed fields and actual transfers
+
+Vev's session constructor returned a path together with a status flag.
+The explicit `return` had been taken as evidence that the constructor
+consumed the string. This could generate `delete(session.path)` for
+a caller-owned path, including an argument supplied by the operating
+system. The revised [contract](ownership.md#borrowed-fields-in-multiple-results)
+keeps ordinary string and slice parameters borrowed in those returns.
+A clone still gives its field independent cleanup. A real delete,
+consuming call or store still requires the corresponding ownership.
+
+This required a separate caller check. After changing the callee, a
+second call on the same path still produced KVO003 and some owned
+temporaries had lost cleanup. The caller now keeps cleanup and checks
+which result depends on that storage. The independent flag can be
+returned. A returned record that would outlive a local argument is
+rejected in the covered cases. Tests include a borrowed record passed
+on to a consuming store.
+
+A comparison of generated Odin caught two other cases. Returning
+`(wrap (copied text))` through a borrowing wrapper left the caller
+without cleanup for the copy. A direct constructor gives the receiving
+field one cleanup. A trim wrapper could also return a view of a local
+case conversion after its buffer was deleted. The compiler now rejects
+these escapes. The build-time text example returns a fresh string on
+both branches so its ordinary runtime definition is also safe.
+
+On an isolated copy of Vev `d031f2b8`, both `(slice path 0)` workarounds
+were replaced with `path`. Six tracked session tests and the complete
+`release-board` process check passed. The existing conservative KVO008
+at `durable/pages/read.kvist:52` remains. The file handle is stored in
+a reader and needs explicit lifetime management.
+
+### Checked integers
+
+The [range experiment](../experiments/data-integer-ranges/README.md) now
+shares one target-width predicate across validation and decoding. It
+reports the exact nested path, including a bad field in a later sample.
+It checks shape first and reads valid input more than once. Existing
+readers keep their documented native casts and strict key policy.
+
+### What comes next
+
+1. Extend the shared call model to one procedure with multiple results.
+   Use named arguments, a fresh owner and a borrowed slot. Require the
+   same source locations and result origins in code generation, lifetime
+   reports and diagnostics. Keep the independent cleanup verifier.
+2. Compare a checked reader with the shape-first experiment. Test a
+   range failure followed by a malformed field, cleanup after partial
+   work and 32-bit target widths. Choose error order before exposing
+   paired validation and decoding in both open and strict modes.
+3. Evaluate lookup and update helpers against real absent keys, copied
+   values and borrowed storage. Use ordinary Kvist procedures where their
+   signatures suffice. Review any automatic referral separately.
+4. Review constructor patterns against the [native match examples](../experiments/native-match/README.md).
+   Keep dot access for structs. Continue the typed macro and `comptime`
+   comparison on code generation, dependencies and target widths.
+
+### Verification of the third round
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, the standard and
+five-flag builds each passed the full 1,457 compiler tests and 33 CLI
+tests. Inspection of the generated text example then led to the final
+trim-wrapper check. After that change, each build passed the 33 CLI
+tests and a selection of 1,317 compiler tests including the new
+regression. This selection omits most subprocess and REPL tests.
+
+The final standard compiler also passed the 102 tracked ownership tests
+and nine integer range tests. The two language examples printed `23`
+and `6 true 18`. The application checks above were repeated with the
+extensions build. The application sources were private copies.
+
+Earlier runs in this round checked installation, source edits with cold
+and warm caches, the REPL and nREPL, and typed macro consumers in Vev,
+Kimen and Ro Agent Ops. The application checks cover those specific
+programs and revisions. They do not establish general lifetime safety.

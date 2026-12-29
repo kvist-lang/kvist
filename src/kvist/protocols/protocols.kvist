@@ -32,7 +32,10 @@
         :else (error "extend-type expects a named implementation and an optional :source iterator")))))
 
 (defmacro extend-type
-  "Adopt one or more protocols using named procedures or typed methods."
+  "Implement a protocol for a plain struct using a named procedure.
+
+  (extend-type Box Sized (measure box-size)) selects box-size for Box.
+  Import the adapter directly in the application. Selection is static."
   [receiver protocol & methods]
   (if (and (symbol? receiver) (symbol? protocol))
     (extend-groups receiver protocol (forms) methods)

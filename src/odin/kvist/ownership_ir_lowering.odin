@@ -6443,6 +6443,7 @@ ownership_ir_shadow_source :: proc(
     features := Emitter_Features{}
     emitter := Emitter{
         decls = lowered.decls[:],
+        direct_returns = lowered.direct_returns,
         features = &features,
         import_cache = &import_cache,
     }

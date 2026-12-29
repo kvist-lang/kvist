@@ -12,8 +12,9 @@ discussion of [closures](design-review-2026-12-25.md#closures-and-functional-com
 The baseline had 9 verified findings, 2 decisions, 20 partial, 4 trials
 and 21 open. The [first consolidation round](consolidation-2026-12-29.md#first-consolidation-round)
 verified the growth reproducer (10) and advanced storage changes (28)
-and test setup (55). **Current totals are 10 verified, 2 decisions,
-22 partial, 4 trials and 18 open.** Nine of the first ten examples now
+and test setup (55). The third round moved explicit protocol constraints
+(23) into the standard compiler. **Current totals are 10 verified, 2 decisions,
+23 partial, 3 trials and 18 open.** Nine of the first ten examples now
 give the intended result. The two naming fixes have broader work left.
 
 - **Verified** means the standard implementation covers the stated case and has executable evidence.
@@ -25,7 +26,7 @@ give the intended result. The two naming fixes have broader work left.
 ## Where to focus
 
 1. **Decide the remaining reproduction.** Determine whether numeric range checks belong to strict decoding or a checked boundary (8). The documented cast policy affects existing programs. Continue storage tracking beyond the original growth example (28).
-2. **Share compiler decisions as the library grows.** Start with one call's resolved target, type substitutions, result origins and cleanup (11–17, 31). Make the emitter, ownership analysis and tools agree on it. This also gives static protocols (23) a path from trials to understandable errors in ordinary code.
+2. **Share compiler decisions as the library grows.** Start with one call's resolved target, type substitutions, result origins and cleanup (11–17, 31). Make the emitter, ownership analysis and tools agree on it. Apply that model to static protocol calls (23).
 3. **Protect the transition.** Keep the executable regressions (51), add generated pipelines and renamings (52–53), and check clean builds against warm ones (54). Lower the setup cost before widening automatic coverage (55–56).
 
 ## Reproductions and observations
@@ -47,7 +48,7 @@ for the scope of the preceding full run.
 | 5 | Invalid UTF-8 in identifiers | Verified | The original `øk` and `beløp` program printed `3`. [Mapping regressions](../tests/compiler_map_name_test.odin) cover Unicode spelling. Keep collision detection as a separate check (2). |
 | 6 | Extra pulls after `take` | Verified | The observed callback counts were `0, 1, 1`. [Exit tests](../examples/coverage/packages/transform-exit-tests.kvist) check effects as well as output, including quota exhaustion inside an expansion. |
 | 7 | Ignored output bound | Verified | Length and capacity were both `1`. The [bounded output tests](../examples/coverage/packages/transform-exit-tests.kvist) check capacity and allocation for small quotas on large inputs. Other buffered operations need separate measurements (37). |
-| 8 | Strict integer overflow | Open | Strict validation and decoding both accepted `-1` and `256` for `u8`, yielding `255` and `0`. The latter also passed inside `[dynamic]Msg`. An unknown field failed both checks. [Typed boundaries](data.md#typed-boundaries) document native casts and strict unknown-key checks. The [range comparison](../experiments/data-integer-ranges/README.md) checks both signed and unsigned endpoints and nested records. Decide how to expose checked validation and decoding together. |
+| 8 | Strict integer overflow | Open | Strict validation and decoding both accepted `-1` and `256` for `u8`, yielding `255` and `0`. The latter also passed inside `[dynamic]Msg`. An unknown field failed both checks. [Typed boundaries](data.md#typed-boundaries) document native casts and strict unknown-key checks. The [range comparison](../experiments/data-integer-ranges/README.md) uses a target-width predicate and reports matching paths from validation and decoding. Decide error precedence and how to expose both operations together. |
 | 9 | Message changes assertion equality | Verified | The original passed under memory tracking. [Tooling tests](../tests/compiler_tooling_test.odin) cover equality with messages, failure output and single evaluation. Retain both assertion forms. |
 | 10 | Borrowed slice after array growth | Verified | [KVO005 at the stale read](ownership.md#views-across-array-growth) now covers the original `arr.slice` and `arr.push!` example. [Regression tests](../tests/compiler_borrow_growth_test.odin) cover aliases, joins, loops, rebinding and exact generic forwarding. See 28 for other ways to invalidate storage. |
 
@@ -55,7 +56,7 @@ for the scope of the preceding full run.
 
 | # | Finding | Status | Evidence and disposition |
 |---|---|---|---|
-| 11 | Typed semantic representation | Partial | [Declarations](../src/odin/kvist/types.odin) still alias the AST and procedure bodies contain CST forms. [Lowering](../src/odin/kvist/lower.odin) resolves some protocol facts. [Call inspection](tooling.md#inspect-individual-calls) and ownership now share the exact generic return proof. Share the selected target and substitutions across phases next. |
+| 11 | Typed semantic representation | Partial | [Declarations](../src/odin/kvist/types.odin) still alias the AST and procedure bodies contain CST forms. [Lowering](../src/odin/kvist/lower.odin) resolves some protocol facts. [Call inspection](tooling.md#inspect-individual-calls) and ownership now share the exact generic return proof. For exact generic returns the compiler records a target and argument slot per lowered call. Extend this to structural substitutions and more result shapes. |
 | 12 | Stable binding identities | Partial | [Local name tracking](../src/odin/kvist/local_names.odin) records spellings, emitted names and locations. Give each binding one identity shared by captures, references, ownership and code generation even when names shadow. |
 | 13 | Structural types | Partial | [Type inference](../src/odin/kvist/emit_type_inference.odin) still consumes type strings. Share package-qualified type identities and structural substitutions. Keep spelling available for diagnostics. |
 | 14 | Ownership facts on expressions | Partial | [Ownership lowering](../src/odin/kvist/ownership_ir_lowering.odin) tracks supported locals, aliases and exits. [Pointer cleanup](ownership.md#deleting-through-a-pointer) is shared with emission and inspection. Continue tracking origins per result slot, preserving [unknown cases](ownership.md#deliberate-boundaries). |
@@ -72,7 +73,7 @@ for the scope of the preceding full run.
 | 20 | Struct access and sequence bindings | Partial | [Bindings](language.md#bindings-blocks-and-local-flow) keep dot access for structs and `:keys` for Data. Flat native sequence bindings work. Resolve native rest and nested patterns, temporary lifetimes and interaction with exact-arity multiple returns separately. |
 | 21 | `loop` and `recur` | Verified | [Executable cases](../experiments/recur/README.md) exercise standard tail recurrence, simultaneous updates and direct tail self-calls on a small stack. Keep the tail-position restrictions explicit. |
 | 22 | `try` | Verified | [Propagation tests](../experiments/try/README.md) cover ordinary status results and cleanup on early return. Keep explicit handling where the failure contract is unknown. |
-| 23 | Named generic constraints | Trial | Standard collections already use separate capabilities. A [single method](protocol-candidate.md) can now be tested independently. [Generic requirements](../experiments/core-foundations/requirements/README.md) exercise named static protocols and associated types. Test whether reusable type predicates still need a separate form. |
+| 23 | Named generic constraints | Partial | Standard Kvist supports [one explicit constraint](protocols.md) with a named implementation on a plain struct. [Generic requirements](../experiments/core-foundations/requirements/README.md) exercise named static protocols and associated types. Test whether reusable type predicates still need a separate form. |
 | 24 | Hygienic macro bindings | Trial | [Hygiene trials](macro-hygiene.md) explore generated names and definition scope. Standard macros can use explicit `gensym`. Check intentional capture and migration before changing defaults. |
 | 25 | Type-aware derivation | Trial | [Typed macro parameters and comptime](macros.md#typed-macro-parameters-and-comptime) support [generation in Kvist](../experiments/typed-macros/README.md) under experimental settings. Verify scope, target widths and invalidation in warm builds and the REPL before promotion. |
 | 26 | Explicit signatures | Decision | [Function signatures](language.md#functions-and-calling) remain explicit. Omitting a result type declares no result. Keep this contract for callers and tooling. |

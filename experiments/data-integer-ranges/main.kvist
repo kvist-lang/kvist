@@ -1,35 +1,104 @@
 (package tests)
 
+(import intrinsics "base:intrinsics")
+(import bit "kvist:bit")
 (import data "kvist:data")
 (import t "kvist:test")
 
 (defstruct Sample [level: u8, delta: i8])
-(defstruct Batch [samples: [dynamic]Sample])
+(defstruct Batch [samples: [dynamic]Sample, retries: u16 :default 3])
+
+(defenum Failure [None Shape Level Delta Retries])
+(defstruct Problem [path: Data reason: Failure])
+
+;; All Data integers already fit a signed target at least 64 bits wide.
+;; Wider unsigned targets still require a sign check. Narrower targets
+;; have an exclusive upper bound that is itself representable as i64.
+(defn- fits? [$T: typeid, n: i64] -> bool
+  (where (intrinsics.type-is-integer T))
+  (let [unsigned? (intrinsics.type-is-unsigned T)]
+    (when (>= (size-of T) 8)
+      (return (or (not unsigned?) (>= n 0))))
+    (let [bits (* 8 (size-of T))
+          shift (if unsigned? bits (- bits 1))
+          limit (bit.shift-left (i64 1) (uint shift))
+          lower (if unsigned? 0 (- limit))]
+      (and (<= lower n) (< n limit)))))
 
 ;; The shape check proves that the original fields are integer Data.
 ;; Read them before narrowing, while both endpoints are still distinguishable.
-(defn in-range? [sample: Data] -> bool
-  (let [level (data.int (:level sample))
-        delta (data.int (:delta sample))]
-    (and (<= 0 level) (<= level 255)
-         (<= -128 delta) (<= delta 127))))
+(defn- sample-failure [sample: Data] -> Failure
+  (when (not (fits? u8 (data.int (:level sample)))) (return .Level))
+  (when (not (fits? i8 (data.int (:delta sample)))) (return .Delta))
+  .None)
 
-(defn accepts? [source: Data] -> bool
+(defn- accepts? [source: Data] -> bool
   (let [[error valid?] (data.validate-strict Sample source)]
-    (and valid? (in-range? source))))
+    (and valid? (= (sample-failure source) .None))))
 
-(defn checked-sample [source: Data] -> [result: Sample, ok: bool]
+(defn- checked-sample [source: Data] -> [result: Sample, ok: bool]
   (if (accepts? source)
     (let [[sample error decoded?] (data.decode-strict Sample source)]
       (return sample decoded?))
     (return (Sample) false)))
 
-(defn accepts-batch? [source: Data] -> bool
+(defn- validate-batch [source: Data] -> [problem: Problem, ok: bool]
   (let [[error valid?] (data.validate-strict Batch source)]
-    (when (not valid?) (return false))
-    (for [sample (:samples source)]
-      (when (not (in-range? sample)) (return false)))
-    true))
+    (when (not valid?) (return (Problem error.path .Shape) false))
+    (for [sample index (:samples source)]
+      (let [reason (sample-failure sample)]
+        (when (!= reason .None)
+          (let [key: Data (if (= reason .Level) :level :delta)
+                path: Data [:samples (data.from-int (i64 index)) key]]
+            (return (Problem path reason) false)))))
+    (when (and (contains? source :retries)
+               (not (fits? u16 (data.int (:retries source)))))
+      (return (Problem '[:retries] .Retries) false))
+    (return (Problem) true)))
+
+(defn- checked-batch [source: Data] -> [batch: Batch, problem: Problem, ok: bool]
+  (let [[issue valid?] (validate-batch source)]
+    (when (not valid?) (return (Batch) issue false))
+    (let [[value error decoded?] (data.decode-strict Batch source)]
+      (when (not decoded?) (return (Batch) (Problem error.path .Shape) false))
+      (return value (Problem) true))))
+
+(defn- exact-bounds? [$T: typeid, low: i64, high: i64] -> bool
+  (and (not (fits? T (- low 1))) (fits? T low)
+       (fits? T high) (not (fits? T (+ high 1)))))
+
+(t.deftest narrow-targets
+  (t.is (exact-bounds? i8 -128 127))
+  (t.is (exact-bounds? u8 0 255))
+  (t.is (exact-bounds? i16 -32768 32767))
+  (t.is (exact-bounds? u16 0 65535))
+  (t.is (exact-bounds? i32 -2147483648 2147483647))
+  (t.is (exact-bounds? u32 0 4294967295)))
+
+(t.deftest wire-endpoints-and-wide-targets
+  (let [low: i64 -9223372036854775808
+        high: i64 9223372036854775807]
+    (t.is (and (fits? i64 low) (fits? i64 high)))
+    (t.is (and (fits? i128 low) (fits? i128 high)))
+    (t.is (and (not (fits? u64 low)) (not (fits? u64 -1))
+               (fits? u64 0) (fits? u64 high)))
+    (t.is (and (not (fits? u128 low)) (not (fits? u128 -1))
+               (fits? u128 0) (fits? u128 high)))))
+
+(t.deftest target-sized-integers
+  (if (= (size-of int) 4)
+    (t.is (exact-bounds? int -2147483648 2147483647))
+    (do
+      (t.is (= (size-of int) 8))
+      (t.is (fits? int -9223372036854775808))
+      (t.is (fits? int 9223372036854775807))))
+  (if (= (size-of uint) 4)
+    (t.is (exact-bounds? uint 0 4294967295))
+    (do
+      (t.is (= (size-of uint) 8))
+      (t.is (not (fits? uint -1)))
+      (t.is (fits? uint 0))
+      (t.is (fits? uint 9223372036854775807)))))
 
 (t.deftest native-casts-and-a-checked-boundary
   (for [source '[{:level -1 :delta -129} {:level 256 :delta 128}
@@ -73,7 +142,39 @@
     (t.is valid?)
     (t.is decoded?)
     (t.is (= batch.samples[1].level 0))
-    (t.is (not (accepts-batch? source))))
-  (t.is (accepts-batch? '{:samples [{:level 255 :delta 127}]}))
-  (t.is (accepts-batch? '{:samples []}))
-  (t.is (not (accepts-batch? '{:samples [{:level 0 :delta nil}]}))))
+    (let [[issue accepted?] (validate-batch source)]
+      (t.is (not accepted?))
+      (t.is (data.equal? issue.path '[:samples 1 :level])))))
+
+(defn- rejected-at? [source: Data, path: Data, reason: Failure] -> bool
+  (let [[issue valid?] (validate-batch source)
+        [value failure decoded?] (checked-batch source)]
+    (and (not valid?) (not decoded?) (= (len value.samples) 0)
+         (= issue.reason reason) (= failure.reason reason)
+         (data.equal? issue.path path) (data.equal? failure.path path))))
+
+(t.deftest nested-paths-match
+  (t.is (rejected-at? '{:samples [{:level 0 :delta -128} {:level 256 :delta 128}]}
+                      '[:samples 1 :level] .Level))
+  (t.is (rejected-at? '{:samples [{:level 10 :delta 0} {:level 255 :delta -129}]}
+                      '[:samples 1 :delta] .Delta))
+  (t.is (rejected-at? '{:samples [{:level 0 :delta nil}]} '[:samples 0 :delta] .Shape))
+  ;; Strict shape validation runs before the range walk.
+  (t.is (rejected-at? '{:samples [{:level 256 :delta 0} {:level 0 :delta false}]}
+                      '[:samples 1 :delta] .Shape))
+  (t.is (rejected-at? '{:samples [] :retries 65536} '[:retries] .Retries))
+  (t.is (rejected-at? '{:samples [] :retries -1} '[:retries] .Retries))
+  (t.is (rejected-at? '{:samples [] :retries nil} '[:retries] .Shape))
+  (t.is (rejected-at? '{:samples [] :extra true} '[:extra] .Shape)))
+
+(t.deftest checked-batch-preserves-values-and-defaults
+  (let [[batch issue ok] (checked-batch '{:samples [{:level 255 :delta -128}]})]
+    (t.is ok)
+    (t.is (= issue.reason .None))
+    (t.is (= batch.samples[0].level 255))
+    (t.is (= batch.samples[0].delta -128))
+    (t.is (= batch.retries 3)))
+  (let [[batch issue ok] (checked-batch '{:samples [] :retries 65535})]
+    (t.is ok)
+    (t.is (= (len batch.samples) 0))
+    (t.is (= batch.retries 65535))))

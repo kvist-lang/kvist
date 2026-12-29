@@ -117,6 +117,10 @@ proc_named_call_is_viable :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, positional
 }
 
 keyword_args_call_resolution :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: []CST_Form) -> Keyword_Args_Call_Resolution {
+    switch direct_return_argument_slot(e, proc_decl, args) {
+    case 1: return {mode = .Positional, split = -1}
+    case 2: return {mode = .Named, split = 0}
+    }
     positional_ok := proc_positional_call_is_viable(e, proc_decl, args)
     viable_split := -1
     viable_count := 0

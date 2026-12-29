@@ -739,7 +739,13 @@ type_text_has_data_lifecycle :: proc(e: ^Emitter, text: string, depth: int = 0) 
     return false
 }
 
-managed_struct_helper_name :: proc(op, ty: string) -> string {
+managed_struct_helper_name :: proc(op, ty: string, e: ^Emitter = nil) -> string {
+    // Only the defining struct emits lifecycle helpers, even for re-exports.
+    if e != nil {
+        if decl, found := find_struct_decl(e, ty); found {
+            return fmt.tprintf("kvist_managed_%s_%s", op, decl.name)
+        }
+    }
     return fmt.tprintf("kvist_managed_%s_%s", op, ty)
 }
 
@@ -792,7 +798,7 @@ managed_clone_value_text :: proc(e: ^Emitter, ty, value: string) -> string {
             value,
         )
     }
-    return emit_call_text(managed_struct_helper_name("clone", ty), []string{value})
+    return emit_call_text(managed_struct_helper_name("clone", ty, e), []string{value})
 }
 
 // Temporary native buffers own the same elements as named results.
@@ -850,7 +856,7 @@ managed_destroy_value_text :: proc(e: ^Emitter, ty, value: string) -> string {
         // payloads alive until the worker exits instead.
         return emit_call_text(native_delete_target(e), []string{value})
     }
-    return emit_call_text(managed_struct_helper_name("destroy", ty), []string{value})
+    return emit_call_text(managed_struct_helper_name("destroy", ty, e), []string{value})
 }
 
 ownership_type_has_destructor :: proc(e: ^Emitter, ty: string) -> bool {
@@ -945,7 +951,7 @@ managed_assign_helper_name :: proc(e: ^Emitter, ty: string, move: bool) -> strin
     if type_text_is_managed_value(e, ty) {
         return "kvist_data_move_assign" if move else "kvist_data_assign"
     }
-    return managed_struct_helper_name("move_assign" if move else "assign", ty)
+    return managed_struct_helper_name("move_assign" if move else "assign", ty, e)
 }
 
 emit_managed_struct_helpers :: proc(e: ^Emitter, struct_decl: Struct_Decl) {

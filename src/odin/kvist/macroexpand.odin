@@ -235,8 +235,8 @@ macroexpand_cst_form_with_macros :: proc(form: CST_Form, macros: []User_Macro, h
                 i = next_i
                 continue
             }
-            when EXPERIMENTAL_EXTENSIONS {
-                if i == 1 && is_symbol(form.items[0], "let") && item.kind == .Vector && active_macro_lookup_index != nil {
+            if i == 1 && is_symbol(form.items[0], "let") && item.kind == .Vector {
+                if active_macro_lookup_index != nil && active_macro_lookup_index.has_functions {
                     vector, issue, valid := macroexpand_rule_bindings(item, macros)
                     if !valid { delete_cst_form(&expanded); return {}, issue, false }
                     append(&expanded.items, vector)
@@ -816,7 +816,8 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
     begin_compile_time_scope(&stage, forms, macros[:])
     defer end_compile_time_scope(&stage)
     lookup := Macro_Lookup_Index{macros = macros[:], positions = make(map[string]int)}
-    when EXPERIMENTAL_EXTENSIONS { lookup.declarations = forms }
+    lookup.declarations = forms
+    lookup.has_functions = has_function_macros(macros[:])
     for macro_decl, position in macros {
         lookup.positions[macro_decl.name] = position
     }
@@ -906,7 +907,7 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
                 continue
             }
         }
-        when EXPERIMENTAL_EXTENSIONS {
+        if lookup.has_functions {
             lookup.expanded = expanded[:]
             lookup.initializer = function_initializer_span(top.form)
         }
@@ -920,8 +921,8 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
         discover_expanded_members(top, expanded_forms[:])
         for i in 0 ..< len(expanded_forms) {
             rewritten := &expanded_forms[i]
-            when PROTOCOL_CANDIDATE {
-                if issue := candidate_expansion_error(top, rewritten^, macros[:]); issue.message != "" {
+            when STANDARD_PROTOCOLS {
+                if issue := standard_protocol_expansion_error(top, rewritten^, macros[:]); issue.message != "" {
                     delete_cst_form_slice(&expanded_forms)
                     return expanded, macros, issue, false
                 }
@@ -947,6 +948,7 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
                 }
                 // append may move the macro buffer; generated definitions also
                 // shadow earlier names just like the original reverse scan.
+                lookup.has_functions = lookup.has_functions || macro_decl.core_function
                 lookup.macros = macros[:]
                 lookup.positions[macro_decl.name] = len(macros)-1
                 delete_cst_form(rewritten)

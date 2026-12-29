@@ -917,7 +917,7 @@ form_is_native_append :: proc(e: ^Emitter, form: CST_Form) -> bool {
     return head == "append" && native_call_is_unshadowed(e, form.items[0])
 }
 
-native_call_is_unshadowed :: proc(e: ^Emitter, head: CST_Form) -> bool {
+native_call_is_unshadowed :: proc(e: ^Emitter, head: CST_Form, check_raw_decls := false) -> bool {
     if head.local_call { return false }
     if e == nil { return true }
     name := escaped_odin_keyword(head.text)
@@ -925,7 +925,16 @@ native_call_is_unshadowed :: proc(e: ^Emitter, head: CST_Form) -> bool {
     if _, local := lookup_local_type(e, name); local { return false }
     ensure_emitter_indexes(e)
     _, declared := e.decl_indices[name]
-    return !declared
+    if declared { return false }
+    if !check_raw_decls { return true }
+    // Raw Odin declarations do not appear in the Kvist declaration index.
+    for decl in e.decls {
+        if decl.kind != .Raw || !strings.contains(decl.raw_text, head.text) { continue }
+        names := collect_raw_odin_decl_names_from_source(strings.trim_space(decl.raw_text))
+        defer delete_string_slice(&names)
+        if contains_text(names[:], head.text) { return false }
+    }
+    return true
 }
 
 // The reader preserves omitted bounds in attached syntax. Only a full
@@ -1023,7 +1032,8 @@ proc_decl_transfers_param_in_result :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, 
     // Sharing a Data payload is not consumption: managed returns retain a
     // borrowed input at the public return boundary. Explicit consuming
     // parameters are handled separately by the caller.
-    if type_text_has_data_lifecycle(e, proc_decl.params[param_index].ty) {
+    param := proc_decl.params[param_index]
+    if type_text_has_data_lifecycle(e, param.ty) || parameter_returns_view(param) {
         return false
     }
     // A borrowed slice aliases storage. Keeping its descriptor does not
@@ -1097,10 +1107,9 @@ call_arg_transfers_owned_result :: proc(e: ^Emitter, form: CST_Form, arg_index: 
        arg_index <= 0 {
         return false
     }
-    name := map_name(form.items[0].text)
-    defer delete(name)
-    proc_decl, ok := find_proc_decl(e, name)
-    if !ok { proc_decl, _ = resolve_overload_member(e, name, form.items[1:]) }
+    if form.items[0].local_call { return false }
+    name, proc_decl, result_slot := resolve_source_call(e, form.items[0].text, form.items[1:])
+    if result_slot != 0 && arg_index != result_slot { return false }
     if proc_decl != nil {
         if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:]); specialized {
             proc_decl = concrete
@@ -1115,7 +1124,7 @@ call_arg_transfers_owned_result :: proc(e: ^Emitter, form: CST_Form, arg_index: 
         }
         // A named unary argument occupies the second source slot. Its
         // temporary must survive the call just as a positional one does.
-        if arg_index == 2 && len(form.items) == 3 && form.items[1].kind == .Keyword {
+        if result_slot == 2 {
             if _, forwarded := forwarded_native_buffer(e, form); forwarded { return true }
         }
         return proc_decl_transfers_param_in_result(e, proc_decl, arg_index-1)
@@ -1166,14 +1175,14 @@ let_scope_transfers_owned_name :: proc(
     bindings: []Binding,
     body: []CST_Form,
     name: string,
-    can_transfer_final: bool,
+    can_transfer_final: bool, can_transfer_return := true,
 ) -> bool {
     for binding, binding_index in bindings {
         // A binding value is evaluated before its target enters scope, so an
         // explicit delete or return here still refers to the outer binding.
         // A bare final symbol only moves into the new local and is not, by
         // itself, proof that the value is eventually cleaned up.
-        if form_transfers_owned_name(e, binding.value, name, false) {
+        if form_transfers_owned_name(e, binding.value, name, false, can_transfer_return) {
             return true
         }
         if !binding.is_destructure && binding.name != "" &&
@@ -1186,7 +1195,7 @@ let_scope_transfers_owned_name :: proc(
                 bindings[binding_index+1:],
                 body,
                 binding.name,
-                can_transfer_final,
+                can_transfer_final, can_transfer_return,
             ) {
                 return true
             }
@@ -1195,10 +1204,13 @@ let_scope_transfers_owned_name :: proc(
             return false
         }
     }
-    return body_deletes_or_returns_name(e, body, name, can_transfer_final)
+    return body_deletes_or_returns_name(e, body, name, can_transfer_final, can_transfer_return)
 }
 
-type_case_transfers_owned_name :: proc(e: ^Emitter, form: CST_Form, name: string, can_transfer_final: bool) -> bool {
+type_case_transfers_owned_name :: proc(
+    e: ^Emitter, form: CST_Form, name: string,
+    can_transfer_final, can_transfer_return: bool,
+) -> bool {
     if len(form.items) < 5 || len(form.items)%2 == 0 {
         return false
     }
@@ -1208,7 +1220,7 @@ type_case_transfers_owned_name :: proc(e: ^Emitter, form: CST_Form, name: string
         if !ok_pattern || (!ignored && binding == name) {
             return false
         }
-        if !form_transfers_owned_name(e, form.items[i+1], name, can_transfer_final) {
+        if !form_transfers_owned_name(e, form.items[i+1], name, can_transfer_final, can_transfer_return) {
             return false
         }
     }
@@ -1216,17 +1228,23 @@ type_case_transfers_owned_name :: proc(e: ^Emitter, form: CST_Form, name: string
         e,
         form.items[len(form.items)-1],
         name,
-        can_transfer_final,
+        can_transfer_final, can_transfer_return,
     )
 }
 
-form_transfers_owned_name :: proc(e: ^Emitter, form: CST_Form, name: string, can_transfer_final: bool) -> bool {
+// A local owner can move through an explicit return from any position.
+// Parameter inference can still track actual consumption without assuming
+// that a returned view owns its backing storage.
+form_transfers_owned_name :: proc(
+    e: ^Emitter, form: CST_Form, name: string,
+    can_transfer_final: bool, can_transfer_return := true,
+) -> bool {
     if form_is_delete_of_name(form, name) {
         return true
     }
 
     head, ok := form_head_symbol_text(form)
-    if ok && head == "return" {
+    if ok && head == "return" && can_transfer_return {
         for item in form.items[1:] {
             if item.kind == .Symbol && map_name(item.text) == name {
                 return true
@@ -1266,24 +1284,24 @@ form_transfers_owned_name :: proc(e: ^Emitter, form: CST_Form, name: string, can
             bindings[:],
             form.items[2:],
             name,
-            can_transfer_final,
+            can_transfer_final, can_transfer_return,
         )
     }
 
     if ok && head == "do" && len(form.items) >= 2 {
-        return body_deletes_or_returns_name(e, form.items[1:], name, can_transfer_final)
+        return body_deletes_or_returns_name(e, form.items[1:], name, can_transfer_final, can_transfer_return)
     }
 
     if ok && head == "if" {
         if len(form.items) < 4 {
             return false
         }
-        return form_transfers_owned_name(e, form.items[2], name, can_transfer_final) &&
-            form_transfers_owned_name(e, form.items[3], name, can_transfer_final)
+        return form_transfers_owned_name(e, form.items[2], name, can_transfer_final, can_transfer_return) &&
+            form_transfers_owned_name(e, form.items[3], name, can_transfer_final, can_transfer_return)
     }
 
     if ok && head == "type-case" {
-        return type_case_transfers_owned_name(e, form, name, can_transfer_final)
+        return type_case_transfers_owned_name(e, form, name, can_transfer_final, can_transfer_return)
     }
 
     if ok && head == "match" {
@@ -1298,7 +1316,7 @@ form_transfers_owned_name :: proc(e: ^Emitter, form: CST_Form, name: string, can
             if !ok_pattern || shadows_name {
                 return false
             }
-            if !form_transfers_owned_name(e, form.items[i+1], name, can_transfer_final) {
+            if !form_transfers_owned_name(e, form.items[i+1], name, can_transfer_final, can_transfer_return) {
                 return false
             }
         }
@@ -1316,9 +1334,12 @@ form_transfers_owned_name :: proc(e: ^Emitter, form: CST_Form, name: string, can
     return false
 }
 
-body_deletes_or_returns_name :: proc(e: ^Emitter, forms: []CST_Form, name: string, can_transfer_final: bool) -> bool {
+body_deletes_or_returns_name :: proc(
+    e: ^Emitter, forms: []CST_Form, name: string,
+    can_transfer_final: bool, can_transfer_return := true,
+) -> bool {
     for form, idx in forms {
-        if form_transfers_owned_name(e, form, name, can_transfer_final && idx == len(forms)-1) {
+        if form_transfers_owned_name(e, form, name, can_transfer_final && idx == len(forms)-1, can_transfer_return) {
             return true
         }
     }

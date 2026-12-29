@@ -303,13 +303,11 @@ repl_filter_runtime_value_names :: proc(
 ) {
     for i := len(names^)-1; i >= 0; i -= 1 {
         for &decl in program.decls {
-            when EXPERIMENTAL_EXTENSIONS {
-                // A function initializer is regenerated from the retained
-                // declaration. It has no cross-generation value slot.
-                if decl.kind == .Proc && decl.proc_decl.name == names^[i] {
-                    unordered_remove(names, i)
-                    break
-                }
+            // A function initializer is regenerated from the retained
+            // declaration. It has no cross-generation value slot.
+            if decl.kind == .Proc && decl.proc_decl.name == names^[i] {
+                unordered_remove(names, i)
+                break
             }
             if decl.kind != .Const ||
                decl.const_decl.name != names^[i] {

@@ -417,15 +417,8 @@ proc_decl_obvious_call_return_type :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, a
 // Use the same declaration for argument context, generic inference, callback
 // specialization and ownership. A name alone is insufficient for an overload.
 resolve_call_with_args :: proc(e: ^Emitter, head: string, args: []CST_Form) -> (string, ^Proc_Decl, bool) {
-    name, direct, ok := resolve_proc_call_decl(e, head)
-    if ok { return name, direct, true }
-    if member, selected := resolve_overload_member(e, name, args); member != nil {
-        if selected { return member.name, member, true }
-        // Keep Odin's overload group in ordinary calls. A local may shadow
-        // the member name, and Odin still verifies the full signature.
-        return name, member, true
-    }
-    return name, nil, false
+    name, decl, _ := resolve_source_call(e, head, args)
+    return name, decl, decl != nil
 }
 
 Collection_Shape :: enum { Unknown, Data, Array }
@@ -593,6 +586,12 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
         return names, types, true
     }
 
+    if slot := direct_return_argument_slot(e, proc_decl, args); slot != 0 {
+        ty, known := obvious_form_type(e, args[slot-1])
+        if !known { return names, types, false }
+        bound := bind_generic_candidate(&names, &types, candidates[:], proc_decl.params[0].ty, ty)
+        return names, types, bound && len(names) == 1
+    }
     actuals := make([]CST_Form, len(proc_decl.params))
     provided := make([]bool, len(proc_decl.params))
     defer delete(actuals)
@@ -1541,6 +1540,16 @@ bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding) {
             }
         }
         delete(names)
+        return
+    }
+    if binding_is_conditional_tuple(binding) {
+        types, issue := conditional_tuple_types(e, binding.value, len(binding.pattern))
+        defer delete(types)
+        if issue.message == "" {
+            for name, i in binding.pattern {
+                if name != "" { bind_local_type(e, name, types[i]) }
+            }
+        }
         return
     }
     if binding.is_destructure || binding.is_result_binding {

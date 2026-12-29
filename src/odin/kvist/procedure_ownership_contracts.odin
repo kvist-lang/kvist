@@ -92,16 +92,26 @@ procedure_result_ownership_contract :: proc(
     return contract
 }
 
-// A Data return retains its own reference. For native parameters, enabling
-// transfer of the final expression also checks all explicit consumption.
+// A copied descriptor does not give the callee the caller's backing store.
+// Explicit consumption takes precedence when the contract has been inferred.
+parameter_returns_view :: proc(param: Param) -> bool {
+    return param.ownership != .Owned && (type_text_is_string(param.ty) || type_text_is_slice(param.ty))
+}
+
+// A Data return retains its own reference. Native locals and borrowed
+// parameters require separate evidence of ownership transfer.
 procedure_body_consumes_parameter :: proc(
     e: ^Emitter, body: []CST_Form, param: Param, owned_result: bool,
 ) -> bool {
     if type_text_has_data_lifecycle(e, param.ty) {
         return body_consumes_data_parameter(e, body, param.name)
     }
-    transfer_final := owned_result && !type_text_has_managed_lifecycle(e, param.ty)
-    return body_deletes_or_returns_name(e, body, param.name, transfer_final)
+    // Copying a string or slice descriptor into a result does not establish
+    // ownership of its backing storage. Keep looking for actual consumption
+    // (delete, append or a consuming call), including through local aliases.
+    view := parameter_returns_view(param)
+    transfer_final := owned_result && !view && !type_text_has_managed_lifecycle(e, param.ty)
+    return body_deletes_or_returns_name(e, body, param.name, transfer_final, can_transfer_return = !view)
 }
 
 procedure_ownership_contract :: proc(

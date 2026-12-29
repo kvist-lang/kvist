@@ -113,6 +113,72 @@ retain several candidates. Use `--ownership-audit` to include conservative
 diagnostics. The analysis does not prove the lifetime of arbitrary native
 pointers or foreign callbacks.
 
+For a unary generic function whose entire body returns its parameter,
+the compiler can identify the actual argument even when it is named.
+Inference, emitted calls, cleanup and `lifetimes --calls` use the same
+mapping. A forwarded slice still borrows its original storage. Forwarding
+a fresh dynamic array still requires one cleanup. A `$T -> T` signature
+on its own cannot establish either property.
+
+A scalar or enum copied before deferred cleanup can escape the scope
+through a type alias. An alias of a slice or pointer still carries the
+storage dependency. See the [deferred result tests](../tests/compiler_result_dependencies_test.odin).
+
+### Borrowed fields in multiple results
+
+A returned record can hold a view into its caller's storage. Putting
+the view in a record leaves the original owner responsible for cleanup.
+
+```clojure
+(import fmt "core:fmt")
+(defstruct Session [path: string])
+
+(defn open-session [path: string] -> [session: Session ok: bool]
+  (return (Session path) true))
+
+(defn main []
+  (let [path (fmt.aprintf "%s/log" "tmp") :defer
+        [one _] (open-session path)
+        [two _] (open-session path)]
+    (fmt.println one.path two.path path)))
+```
+
+Both fields refer to `path`. The generated code deletes `path` once at
+scope exit. Calling the same procedure with a string literal requires
+no cleanup. With `(Session (strings.clone path))` and a `core:strings`
+import, the result instead owns the cloned field.
+
+Keep a borrowed record inside the owner's lifetime. Returning such a
+record from a scope that frees the argument would leave its field
+dangling. A separate boolean result can still leave that scope. The
+[compiler regressions](../tests/compiler_returned_views_test.odin)
+check repeated calls, forwarded results, explicit consumption and
+temporary inputs. The [tracked tests](../examples/coverage/packages/ownership-transfer-tests.kvist)
+also exercise generated cleanup at runtime.
+
+An allocating argument needs the same care. Given a function
+`wrap` that stores its string parameter in a borrowed field, returning
+`(wrap (strings.clone path))` gives the caller no cleanup contract for
+the anonymous copy. Put the clone in the constructor directly, or have
+the wrapper make the copy itself.
+
+The same lifetime rule applies when the view is a string. If `strip`
+returns a trimmed view, the following version copies the text while
+the temporary is still live.
+
+```clojure
+(import text "core:strings")
+(defn strip [s: string] -> string (text.trim_space s))
+(defn normalized [s: string] -> string
+  (let [trimmed (strip (text.to_lower s))]
+    (text.clone trimmed)))
+```
+
+Returning `trimmed` here would leave the caller with a view into freed
+storage. Reading an element from a `[]string` is different. The lifetime
+of the array of descriptors does not determine the lifetime of each
+string's backing storage.
+
 ### Views into local arrays
 
 A local fixed array owns its storage until the end of its scope. No

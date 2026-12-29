@@ -1,0 +1,19 @@
+(package main)
+(import f "kvist:core")
+
+(defn add-one [x: int] -> int (+ x 1))
+(defn twice [x: int] -> int (* 2 x))
+(defn positive? [x: int] -> bool (> x 0))
+(defn small? [x: int] -> bool (< x 4))
+
+;; score calls add-one first. The predicate stops at the first failure.
+(def score (f.comp twice add-one))
+(def inside? (f.every-pred positive? small?))
+(def outside? (f.complement inside?))
+
+;; A transform visits its steps in the order written.
+(def scores (comp (filter inside?) (map score)))
+
+(defn main []
+  (let [xs ([]int [-1 0 1 2 3 4])]
+    (println (score 2) (outside? 0) (transduce scores + 0 xs))))

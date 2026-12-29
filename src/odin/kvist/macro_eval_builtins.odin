@@ -695,7 +695,11 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
                 macro_value_delete_backing(&value)
                 return result, Compile_Error{}, true
             case .Symbol:
-                result := macro_owned_string_value(strings.clone(value.form.text))
+                name := value.form.text
+                if active_macro_lookup_index != nil && active_macro_lookup_index.in_core_function {
+                    name = function_operand_name(value.form)
+                }
+                result := macro_owned_string_value(strings.clone(name))
                 macro_value_delete_backing(&value)
                 return result, Compile_Error{}, true
             case .Keyword:
@@ -717,9 +721,10 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
         macro_value_delete_backing(&value)
         return Macro_Value{}, Compile_Error{message = "text expects a scalar literal, symbol, or keyword", span = form.items[1].span}, false
     case "error":
+        at_operand := len(form.items) == 3 && active_macro_lookup_index != nil && active_macro_lookup_index.in_core_function
         with_member := len(form.items) == 3 && ((EXPERIMENTAL_DERIVATION && active_derivation != nil) ||
                                                  (EXPERIMENTAL_TYPED_MACROS && active_typed_macro))
-        if len(form.items) != 2 && !with_member {
+        if len(form.items) != 2 && !with_member && !at_operand {
             return Macro_Value{}, Compile_Error{message = "error expects one argument", span = form.span}, false
         }
         value, err_value, ok_value := macro_eval_expr(form.items[1], macros, bindings)
@@ -733,10 +738,14 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
         }
         macro_value_delete_backing(&value)
         rejection := Compile_Error{message = message, span = macro_generated_span(form.items[1].span)}
-        if with_member {
+        if with_member || at_operand {
             member, failure, ok := macro_eval_expr(form.items[2], macros, bindings)
             if !ok { return {}, failure, false }
             defer macro_value_delete_backing(&member)
+            if at_operand && member.kind == .Form {
+                rejection.span = member.form.span
+                return {}, rejection, false
+            }
             if member.kind != .Form || member.form.member_origin == .None {
                 return {}, {message = "error location must come from struct-fields or enum-variants", span = rejection.span}, false
             }

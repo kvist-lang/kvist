@@ -81,3 +81,58 @@ source_import_identity_preserves_aliases_and_distinct_roots :: proc(t: ^testing.
     testing.expect(t, !accepted)
     testing.expect(t, strings.contains(failure.message, "import alias refers to different paths in package: direct"), failure.message)
 }
+
+@(test)
+nested_reduction_requires_a_direct_adapter_import :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    dir, err := os.make_directory_temp("", "kvist-nested-reduction-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    for child in ([]string{"model", "consumer", "other"}) {
+        if !testing.expect(t, os.make_directory_all(fmt.tprintf("%s/%s", dir, child)) == nil) { return }
+    }
+    model :: `(package model)
+(import "kvist:protocols" :refer [extend-type])
+(import coll "kvist:coll")
+(defstruct Facts [n: int])
+(defn facts [n: int] -> Facts (Facts n))
+(defn twice [n: int] -> int (* 2 n))
+(defn- offer [step: (fn [acc: $A x: int] -> [next: A done?: bool]) init: A xs: Facts] -> A
+  (let [[next done?] (step init xs.n)] next))
+(extend-type Facts coll.Reducible (reduce-step offer))`
+    consumer := `(package consumer)
+(import v "../model")
+(defn check [n: int] -> int
+  (let [out (into (make [dynamic]int) (map v.twice (v.facts n))) :defer] out[0]))`
+    for file in ([][2]string{
+        {"model/facts.kvist", model}, {"consumer/check.kvist", consumer}, {"other/facts.kvist", model},
+    }) {
+        if !testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/%s", dir, file[0]), file[1]) == nil) { return }
+    }
+    entry := fmt.tprintf("%s/main.kvist", dir)
+    // Only the same resolved directory activates the adapter, even though
+    // both packages define their own Facts and adopt Reducible themselves.
+    for path in ([]string{"", "other", "model"}) {
+        direct := fmt.tprintf(`(import chosen "./%s")`, path) if path != "" else ""
+        source := fmt.tprintf(`(package main)
+(import c "./consumer")
+%s
+(defn main [] (println (c.check 3)))`, direct)
+        if !testing.expect(t, os.write_entire_file_from_string(entry, source) == nil) { return }
+        output, issue, ok := kvist.compile_path(entry)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if path == "model" {
+            if !testing.expect(t, ok, issue.message) { return }
+            testing.expect_value(t, strings.count(output, "__Facts :: struct"), 1)
+            continue
+        }
+        if !testing.expect(t, !ok, path) { return }
+        testing.expect(t, strings.contains(issue.message, "expected Reducible receiver, got Facts"), issue.message)
+        testing.expect(t, strings.contains(issue.message, "Import the adapter package directly in the entry package"), issue.message)
+        testing.expect(t, strings.has_suffix(issue.message, "/model/facts.kvist"), issue.message)
+        testing.expect(t, strings.has_suffix(issue.source_path, "/consumer/check.kvist"), issue.source_path)
+        testing.expect_value(t, consumer[issue.span.start:issue.span.end], "(v.facts n)")
+    }
+}

@@ -121,8 +121,11 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
     }
     #partial switch form.kind {
     case .List, .Vector, .Brace, .Set:
-        rewritten := clone_cst_form(form)
-        defer delete_cst_form(&rewritten)
+        // Preserve lowered node identities for type and ownership queries.
+        // Only a hoisted argument needs a private, rewritten call.
+        rewritten := form
+        cloned := false
+        defer if cloned { delete_cst_form(&rewritten) }
         temp_types: [dynamic]string
         defer {
             for ty in temp_types { delete(ty) }
@@ -273,6 +276,10 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
                 bind_local_type(e, temp, temp_type)
             }
 
+            if !cloned {
+                rewritten = clone_cst_form(form)
+                cloned = true
+            }
             delete_cst_form(&rewritten.items[idx])
             rewritten.items[idx] = macro_symbol(temp, item.span)
         }

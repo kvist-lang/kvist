@@ -242,7 +242,7 @@ lifetimes_source :: proc(source: string) -> (output: string, err: Compile_Error,
     features := Emitter_Features{}
     import_cache := Emitter_Import_Cache{}
     defer emitter_import_cache_delete(&import_cache)
-    emitter := analyze_lifetime_decls(lowered.decls[:], &features, &import_cache)
+    emitter := analyze_lifetime_decls(lowered.decls[:], &features, &import_cache, lowered.direct_returns)
 
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
@@ -284,7 +284,7 @@ lifetimes_path :: proc(path: string) -> (output: string, err: Compile_Error, ok:
     features := Emitter_Features{}
     import_cache := Emitter_Import_Cache{}
     defer emitter_import_cache_delete(&import_cache)
-    emitter := analyze_lifetime_decls(lowered.decls[:], &features, &import_cache)
+    emitter := analyze_lifetime_decls(lowered.decls[:], &features, &import_cache, lowered.direct_returns)
 
     canonical_path, canonical_err := os.get_absolute_path(path, context.allocator)
     if canonical_err != nil {

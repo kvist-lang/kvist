@@ -1332,3 +1332,42 @@
   (let [values (make [dynamic]int 3)]
     (t.is (= (observe-through-pointer size-of-input (addr values)) 3))
     (t.is (= (len values) 3))))
+
+;; The same result type can carry either a borrowed path or a fresh copy.
+(defstruct Session [path: string])
+
+(defn- open-session [path: string] -> [session: Session ok: bool]
+  (return (Session path) true))
+
+(defn- copy-session [path: string] -> [session: Session ok: bool]
+  (return (Session (strings.clone path)) true))
+
+(defn- checked-session [path: string] -> Session
+  (let [[session ok] (open-session path)]
+    (when (not ok) (panic "open failed"))
+    session))
+
+(defn- read-session [path: string] -> int
+  (let [[session ok] (open-session path)]
+    (if ok (len session.path) 0)))
+
+(t.deftest a-returned-path-can-borrow-the-callers-storage
+  (t.is (= (read-session "tmp") 3))
+  (let [path (clone-text "tmp/log") :defer
+        session (checked-session path)]
+    (t.is (= (read-session path) 7))
+    (t.is (= session.path path))
+    (t.is (= path "tmp/log"))))
+
+(t.deftest a-cloned-path-has-its-own-cleanup
+  (let [[session ok] (copy-session "tmp/log")]
+    (t.is ok)
+    (t.is (= session.path "tmp/log"))))
+
+(t.deftest local-and-temporary-inputs-stay-live-through-the-use
+  (let [path (clone-text "first")
+        [one _] (open-session path)
+        [two _] (open-session path)
+        [three _] (open-session (clone-text "third"))]
+    (t.is (= one.path two.path))
+    (t.is (= three.path "third"))))

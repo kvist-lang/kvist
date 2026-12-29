@@ -769,6 +769,7 @@ proc_literal_emitter :: proc(e: ^Emitter, returns: Return_Spec) -> Emitter {
         indent      = 1,
         decls       = e.decls,
         indexes     = e.indexes,
+        direct_returns = e.direct_returns,
         structs     = e.structs,
         unions      = e.unions,
         enum_case_scope = e.enum_case_scope,
@@ -1861,6 +1862,15 @@ find_struct_decl :: proc(e: ^Emitter, name: string) -> (^Struct_Decl, bool) {
     ensure_emitter_indexes(e)
     if idx, found := e.struct_indices[name]; found {
         return &e.structs[idx], true
+    }
+    // A plain alias can re-export a Kvist struct across packages. Follow
+    // only declared aliases and stop at distinct or parameterized types.
+    if idx, found := e.const_indices[name]; found && e.decls[idx].const_decl.is_type_alias {
+        if _, local := lookup_local_type(e, name); local { return nil, false }
+        target := resolved_zero_type_text(e, name, preserve_distinct = true)
+        if base, known := e.struct_indices[target]; known {
+            return &e.structs[base], true
+        }
     }
     return nil, false
 }

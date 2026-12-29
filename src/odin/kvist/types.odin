@@ -291,6 +291,7 @@ AST_Program :: struct {
 }
 
 IR_Program :: struct {
+    direct_returns: Direct_Return_Calls,
     decls: [dynamic]IR_Decl,
 }
 

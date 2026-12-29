@@ -1576,20 +1576,18 @@ parse_decl :: proc(top_form: CST_Top_Form) -> (decl: AST_Decl, err: Compile_Erro
         if !ok_binding {
             return decl, err_binding, false
         }
-        when EXPERIMENTAL_EXTENSIONS {
-            // A closed, immutable function literal has a declaration identity.
-            // Share defn's signature, lifetime analysis and callback resolution.
-            if !has_ty && decl_head_name(value) == "fn" {
-                literal, issue, parsed := parse_proc_literal_form(value)
-                if !parsed { return decl, issue, false }
-                return AST_Decl{
-                    kind = .Proc, span = form.span, doc_lines = doc_lines,
-                    proc_decl = {
-                        name = name, params = literal.params, returns = literal.returns,
-                        body = literal.body, build_needs_wide_int = top_form.build_needs_wide_int,
-                    },
-                }, {}, true
-            }
+        // A closed, immutable function literal has a declaration identity.
+        // Share defn's signature, lifetime analysis and callback resolution.
+        if !has_ty && decl_head_name(value) == "fn" {
+            literal, issue, parsed := parse_proc_literal_form(value)
+            if !parsed { return decl, issue, false }
+            return AST_Decl{
+                kind = .Proc, span = form.span, doc_lines = doc_lines,
+                proc_decl = {
+                    name = name, params = literal.params, returns = literal.returns,
+                    body = literal.body, build_needs_wide_int = top_form.build_needs_wide_int,
+                },
+            }, {}, true
         }
         when CORE_COLLECTIONS {
             if decl_head_name(value) == "experimental-operation" {
@@ -1884,8 +1882,8 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
             append(&extensions, form)
             continue
         }
-        candidate_method := false
-        when CORE_COLLECTIONS && !EXPERIMENTAL_EXTENSIONS {
+        user_method := false
+        when STANDARD_PROTOCOLS {
             // Check after macro expansion as well as at the import boundary.
             // defprotocol has already lowered into ordinary def forms here.
             if (head == "def" || head == "def-") && len(form.form.items) >= 3 {
@@ -1893,14 +1891,10 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
                 switch value {
                 case "experimental-operation", "experimental-protocol", "experimental-result":
                     if !core_protocol_source(form.source_path, &library) {
-                        when PROTOCOL_CANDIDATE {
-                            if issue := candidate_declaration_error(form); issue.message != "" {
-                                return decls, issue, false
-                            }
-                            candidate_method = value == "experimental-operation"
-                        } else {
-                            return decls, extension_required(form, "declaring a protocol"), false
+                        if issue := standard_protocol_declaration_error(form); issue.message != "" {
+                            return decls, issue, false
                         }
+                        user_method = value == "experimental-operation"
                     }
                 }
             }
@@ -1911,13 +1905,13 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
             err_decl.source_file = form.source_file
             return decls, err_decl, false
         }
-        when PROTOCOL_CANDIDATE {
-            if candidate_method {
+        when STANDARD_PROTOCOLS {
+            if user_method {
                 op := decl.const_decl.operation
                 if op == nil || len(op.inputs) != 0 || op.receiver_index != 0 {
-                    return decls, extension_error(form, "the protocol candidate requires a value method with $Self first"), false
+                    return decls, extension_error(form, "standard Kvist requires a value method with $Self first"), false
                 }
-                op.candidate = true
+                op.user_method = true
             }
         }
         decl.source_path = form.source_path
