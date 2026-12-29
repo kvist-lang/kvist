@@ -394,16 +394,16 @@ resolve_mapping_callback :: proc(
             }
             return {inputs = inputs[0], output = actual}, {}
         }
-        if callback.kind == .Symbol && !bound && !field && !overloaded && len(inputs) == 1 && !named {
-            if fn, found := find_proc_decl(e, name); found {
-                if sig, err, generic := generic_unary_signature(e, fn, inputs[0], callback.span); generic {
-                    if err.message != "" { return {}, err }
-                    actual := sig.output
-                    if fixed && !mapping_result_matches(e, output, actual) {
-                        return {}, {message = fmt.tprintf("callback must return %s, got %s", output, actual), span = callback.span}
-                    }
-                    return {inputs = inputs[0], output = actual}, {}
+    }
+    if callback.kind == .Symbol && !bound && !field && !overloaded && len(inputs) == 1 && !named {
+        if fn, found := find_proc_decl(e, name); found {
+            if sig, err, generic := generic_unary_signature(e, fn, inputs[0], callback.span); generic {
+                if err.message != "" { return {}, err }
+                actual := sig.output
+                if fixed && !mapping_result_matches(e, output, actual) {
+                    return {}, {message = fmt.tprintf("callback must return %s, got %s", output, actual), span = callback.span}
                 }
+                return {inputs = inputs[0], output = actual}, {}
             }
         }
     }

@@ -1,0 +1,5 @@
+(package coll)
+
+(defn identity
+  "Return value unchanged. Native views keep their original storage and lifetime."
+  [value: $T] -> T value)

@@ -687,6 +687,10 @@ ownership_ir_view_sources :: proc(
 ownership_ir_argument_sources :: proc(
     lowering: ^Ownership_IR_Lowering, owner: CST_Form, origins: ^[dynamic]Borrow_Origin, indirect: bool,
 ) {
+    if source, forwarded := forwarded_generic_argument(lowering.emitter, owner); forwarded {
+        ownership_ir_argument_sources(lowering, source, origins, indirect)
+        return
+    }
     if owner.kind == .Symbol {
         ownership_ir_append_origin(lowering, owner.text, origins, indirect)
         return
@@ -865,6 +869,11 @@ ownership_ir_lower_borrow_value :: proc(
     block: int,
     typed_slice := false,
 ) -> int {
+    // Copy the provenance of a proven pass-through, including stale
+    // views. The actual call and argument reads were lowered separately.
+    if source, forwarded := forwarded_generic_argument(lowering.emitter, value); forwarded {
+        return ownership_ir_lower_borrow_value(lowering, target, source, block, typed_slice)
+    }
     if value.kind != .List || len(value.items) != 4 || !is_symbol(value.items[0], "if") {
         if fields, ok := lowering.borrow_fields[target]; ok {
             return ownership_ir_assign_borrow_fields(lowering, target, fields[:], value, block)
@@ -991,15 +1000,26 @@ ownership_ir_lower_discarded_result :: proc(
     )
 }
 
+// An exact parameter return aliases its caller's place. The surrounding
+// expression determines whether it borrows, moves or deletes the buffer.
+ownership_ir_forwarded_local :: proc(lowering: ^Ownership_IR_Lowering, form: CST_Form) -> CST_Form {
+    if source, forwarded := forwarded_native_buffer(lowering.emitter, form); forwarded && source.kind == .Symbol {
+        return source
+    }
+    return form
+}
+
 ownership_ir_lower_binding :: proc(
     lowering: ^Ownership_IR_Lowering,
-    binding: Binding,
+    original: Binding,
     bindings: []Binding,
     binding_index: int,
     body: []CST_Form,
     block: int,
     scope_places: ^[dynamic]int,
 ) -> int {
+    binding := original
+    binding.value = ownership_ir_forwarded_local(lowering, binding.value)
     // Keep the source spelling for diagnostics. Publish the mapped name
     // only after the initializer has resolved outer names.
     borrow_place := -1
@@ -3274,11 +3294,40 @@ ownership_ir_lower_call :: proc(
         resize(events, write)
         append(events, ..pending[:])
     }
+    // All arguments are read before any reallocation, including a
+    // possible read from the old slice in the value being appended.
+    if place, grows := ownership_ir_growth_target(lowering, form); grows {
+        _ = ownership_ir_add_event(&lowering.result.graph, block, {
+            kind = .May_Relocate, place = place, span = form.span,
+        })
+    }
     _ = ownership_ir_add_event(
         &lowering.result.graph,
         block,
         {kind = .Call, span = form.span},
     )
+}
+
+ownership_ir_growth_target :: proc(lowering: ^Ownership_IR_Lowering, form: CST_Form) -> (int, bool) {
+    if len(form.items) < 3 { return -1, false }
+    e := lowering.emitter
+    head := form.items[0]
+    if head.text == "reserve" || head.text == "resize" {
+        if !native_call_is_unshadowed(e, head) { return -1, false }
+    } else if !form_is_native_append(e, form) {
+        return -1, false
+    }
+    target := form.items[1]
+    if target.kind == .List && len(target.items) == 2 &&
+       (is_symbol(target.items[0], "mut") || is_symbol(target.items[0], "addr")) {
+        target = target.items[1]
+    }
+    if target.kind != .Symbol { return -1, false }
+    place, found := ownership_ir_lookup_name(lowering, strings.trim_prefix(target.text, "&"))
+    if !found || place < 0 || !type_text_is_dynamic_array(lowering.result.places[place].ty) {
+        return -1, false
+    }
+    return place, true
 }
 
 ownership_ir_lower_value_uses :: proc(
@@ -3341,6 +3390,9 @@ ownership_ir_deferred_cleanup_arg_place :: proc(
 ) -> (int, bool) {
     if form.kind == .Symbol {
         return ownership_ir_lookup_name(lowering, form.text)
+    }
+    if source := ownership_ir_forwarded_local(lowering, form); source.kind == .Symbol {
+        return ownership_ir_lookup_name(lowering, source.text)
     }
     if form.kind != .List || len(form.items) != 2 ||
        form.items[0].kind != .Symbol {
@@ -3852,6 +3904,11 @@ ownership_ir_lower_form :: proc(
     block: int,
     can_transfer: bool,
 ) -> Ownership_IR_Flow {
+    if form.kind == .List {
+        if source := ownership_ir_forwarded_local(lowering, form); source.kind == .Symbol {
+            return ownership_ir_lower_form(lowering, source, block, can_transfer)
+        }
+    }
     if form.kind == .Symbol {
         if can_transfer {
             ownership_ir_lower_borrow_escapes(lowering, form, block)
@@ -4225,7 +4282,8 @@ ownership_ir_lower_form :: proc(
         }
         return ownership_ir_flow_single(block)
     case "delete":
-        for item in form.items[1:] {
+        for arg in form.items[1:] {
+            item := ownership_ir_forwarded_local(lowering, arg)
             ownership_ir_lower_borrow_delete(lowering, item, block)
             if item.kind != .Symbol {
                 continue
@@ -4662,7 +4720,7 @@ ownership_ir_event_requires_live_value :: proc(
     #partial switch kind {
     case .Borrow, .Copy, .Move, .Store, .Destroy, .Transfer, .Return:
         return true
-    case .Acquire, .Reassign, .Replace_Value, .Schedule_Destroy, .Discard, .Call,
+    case .Acquire, .Reassign, .Replace_Value, .Schedule_Destroy, .Discard, .Call, .May_Relocate,
          .Borrow_Assign, .Borrow_Copy, .Borrow_Clear, .Borrow_Escape,
          .Borrow_Use, .Borrow_Delete, .Borrow_Owner_Exit:
         return false
@@ -4702,9 +4760,9 @@ ownership_ir_append_borrowed_escape_diagnostic :: proc(
     owner: int,
     span: Span,
     definite := false,
-) {
+) -> bool {
     if plan == nil || owner < 0 {
-        return
+        return false
     }
     for place in result.places {
         if place.place != owner ||
@@ -4717,7 +4775,7 @@ ownership_ir_append_borrowed_escape_diagnostic :: proc(
             if diagnostic.kind == kind &&
                diagnostic.subject == place.name &&
                diagnostic.span == span {
-                return
+                return true
             }
         }
         append(&plan.diagnostics, Ownership_IR_Diagnostic_Fact{
@@ -4726,8 +4784,9 @@ ownership_ir_append_borrowed_escape_diagnostic :: proc(
             subject = strings.clone(place.name),
             span = span,
         })
-        return
+        return true
     }
+    return false
 }
 
 ownership_ir_append_borrowed_use_after_destroy_diagnostic :: proc(
@@ -4857,7 +4916,7 @@ ownership_ir_append_borrow_diagnostics :: proc(
                 relation := event.place*place_count+event.target
                 if relation >= 0 && relation < len(owners) &&
                    owners[relation] {
-                    ownership_ir_append_borrowed_escape_diagnostic(
+                    _ = ownership_ir_append_borrowed_escape_diagnostic(
                         result,
                         plan,
                         event.target,
@@ -4865,16 +4924,14 @@ ownership_ir_append_borrow_diagnostics :: proc(
                     )
                 }
             }
-            if event.kind == .Borrow_Use &&
+            // Prefer an invalid lifetime over possible relocation when
+            // the same read is already unsafe due to destruction or escape.
+            invalid_use := false
+            if (event.kind == .Borrow_Use || event.kind == .Borrow_Escape) &&
                event.place >= 0 && event.place < place_count {
-                _ = ownership_ir_append_borrowed_use_after_destroy_diagnostic(
-                    result,
-                    plan,
-                    invalid_owners[:],
-                    invalid_facts[event.place],
-                    event.place,
-                    place_count,
-                    event.span,
+                invalid_use = ownership_ir_append_borrowed_use_after_destroy_diagnostic(
+                    result, plan, invalid_owners[:], invalid_facts[event.place],
+                    event.place, place_count, event.span,
                 )
             }
             if event.kind == .Borrow_Delete &&
@@ -4903,22 +4960,9 @@ ownership_ir_append_borrow_diagnostics :: proc(
                 }
             }
             if event.kind == .Borrow_Escape {
-                invalid_escape := false
-                if event.place >= 0 && event.place < place_count {
-                    invalid_escape =
-                        ownership_ir_append_borrowed_use_after_destroy_diagnostic(
-                            result,
-                            plan,
-                            invalid_owners[:],
-                            invalid_facts[event.place],
-                            event.place,
-                            place_count,
-                            event.span,
-                        )
-                }
                 owner := event.target
                 definite := !event.inferred_owner
-                if event.place >= 0 && !invalid_escape {
+                if event.place >= 0 && !invalid_use {
                     owner, definite = ownership_ir_borrow_origin(
                         result, owners[:], facts[event.place], event.place,
                     )
@@ -4929,10 +4973,22 @@ ownership_ir_append_borrow_diagnostics :: proc(
                     // buffer travels with the returned record.
                     owner = -1
                 }
-                if owner >= 0 && !invalid_escape {
-                    ownership_ir_append_borrowed_escape_diagnostic(
+                if owner >= 0 && !invalid_use {
+                    invalid_use = ownership_ir_append_borrowed_escape_diagnostic(
                         result, plan, owner, event.span, definite,
                     )
+                }
+            }
+            if !invalid_use && (event.kind == .Borrow_Use || event.kind == .Borrow_Escape) &&
+               event.place >= 0 && event.place < place_count {
+                growth := invalid_facts[event.place].growth_owner
+                if growth != 0 {
+                    name := ""
+                    if growth > 0 { name = result.places[growth-1].name }
+                    append(&plan.diagnostics, Ownership_IR_Diagnostic_Fact{
+                        kind = .Borrowed_Use_After_Growth, certainty = .Conservative,
+                        subject = strings.clone(name), span = event.span,
+                    })
                 }
             }
             ownership_ir_apply_borrow_event(

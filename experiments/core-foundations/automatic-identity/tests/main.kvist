@@ -4,7 +4,14 @@
 (import edn "kvist:edn")
 (import k "kvist:core")
 
-(def saved (comp (map identity) (distinct-by identity)))
+(def saved (map identity))
+(deftransform saved-again (map identity))
+
+(defn- fresh [n: int] -> []int (make []int n))
+
+(t.deftest native-owner
+  (let [xs (identity (fresh 3)) :defer]
+    (t.is (= (len xs) 3))))
 
 (t.deftest values-and-views
   (let [xs ([]int [2 2 3])
@@ -16,6 +23,7 @@
     (t.is (= view[0] 1))
     (t.is (= copy[0] 2))
     (t.is (= (transduce saved + 0 xs) 6))
+    (t.is (= (transduce saved-again + 0 xs) 6))
     (t.is (= (transduce (map k.identity) + 0 xs) 6))
     (t.is (data.equal? values same))
     (t.is (data.equal? (identity values) values))))
@@ -28,7 +36,7 @@
   (let [identity 7]
     (t.is (= identity 7))
     (t.is (= (k.identity 4) 4))
-    (t.is (= (transduce saved + 0 ([]int [2 2 3])) 5)))
+    (t.is (= (transduce saved + 0 ([]int [2 2 3])) 7)))
   (t.is (= (apply-local twice) 6))
   (t.is (= (identity 3) 3)))
 
@@ -36,3 +44,36 @@
   (let [query '[:find identity :where (identity 3)]
         rendered (edn.write query) :defer]
     (t.is (= rendered "[:find identity :where (identity 3)]"))))
+
+;; A user's generic function and core identity have the same provenance.
+(defn- unchanged [native-value: $Item] -> Item native-value)
+
+(defn- doubled-buffer [xs: []int] -> [dynamic]int
+  (let [owner (map twice xs)
+        result (unchanged :native-value owner)]
+    result))
+
+(defn- first-of-borrowed [xs: [dynamic]int] -> int
+  (let [view (identity xs)]
+    view[0]))
+
+(t.deftest unchanged-native-buffers
+  (let [xs ([]int [1 2 3])
+        nested (identity :value (unchanged (map twice xs)))
+        result (doubled-buffer xs)
+        alias (identity result)
+        copy (map twice (identity result))]
+    (t.is (= (first-of-borrowed nested) 2))
+    (t.is (= (len (unchanged result)) 3))
+    (t.is (= alias[1] 4))
+    (t.is (= copy[2] 12)))
+  (let [xs ([]int [3 4])
+        owner (map twice xs) :defer
+        alias (unchanged owner)
+        other (identity (map twice xs)) :defer]
+    (t.is (= alias[0] other[0])))
+  (let [owner (map twice ([]int [5]))
+        alias (identity owner) :defer]
+    (t.is (= alias[0] 10)))
+  (let [owner (map twice ([]int [5]))]
+    (delete (unchanged owner))))

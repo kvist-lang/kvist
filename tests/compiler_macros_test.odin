@@ -229,15 +229,28 @@ compiler_test_repo_root :: proc(loc := #caller_location) -> string {
     return root
 }
 
-build_test_kvist_binary :: proc(t: ^testing.T, repo_root, dir: string) -> (path: string, ok: bool) {
-    bin_name := "kvist-test-bin"
-    when ODIN_OS == .Windows {
-        bin_name = "kvist-test-bin.exe"
-    }
-    bin_path, join_err := os.join_path({dir, bin_name}, context.allocator)
-    testing.expect_value(t, join_err == nil, true)
-    if join_err != nil {
-        return "", false
+// Every CLI fixture builds the same standard binary. Keep the executable
+// bytes for this test process only. Each test still installs its own copy,
+// source links and package layout, and can remove them independently.
+test_cli_image: struct {
+    mutex: sync.Mutex,
+    root: string,
+    bytes: []byte,
+}
+
+@(fini)
+release_test_cli_image :: proc "contextless" () {
+    context = runtime.default_context()
+    delete(test_cli_image.root, runtime.heap_allocator())
+    delete(test_cli_image.bytes, runtime.heap_allocator())
+}
+
+install_test_cli :: proc(t: ^testing.T, repo_root, bin_path: string) -> bool {
+    sync.lock(&test_cli_image.mutex)
+    defer sync.unlock(&test_cli_image.mutex)
+    if test_cli_image.root == repo_root && len(test_cli_image.bytes) > 0 {
+        err := os.write_entire_file(bin_path, test_cli_image.bytes, {.Read_User, .Write_User, .Execute_User})
+        return testing.expect_value(t, err, nil)
     }
 
     state, stdout, stderr, exec_err := os.process_exec(
@@ -252,13 +265,35 @@ build_test_kvist_binary :: proc(t: ^testing.T, repo_root, dir: string) -> (path:
 
     testing.expect_value(t, exec_err == nil, true)
     if exec_err != nil {
-        delete(bin_path)
-        return "", false
+        return false
     }
     testing.expect_value(t, state.exited, true)
     testing.expectf(t, state.exit_code == 0, "odin build src/cli/kvist exited with %d\n%s%s",
                     state.exit_code, string(stdout), string(stderr))
     if !state.exited || state.exit_code != 0 {
+        return false
+    }
+    if len(test_cli_image.bytes) == 0 {
+        image, err := os.read_entire_file(bin_path, runtime.heap_allocator())
+        if !testing.expect_value(t, err, nil) { return false }
+        test_cli_image.root = strings.clone(repo_root, runtime.heap_allocator())
+        test_cli_image.bytes = image
+    }
+    return true
+}
+
+build_test_kvist_binary :: proc(t: ^testing.T, repo_root, dir: string) -> (path: string, ok: bool) {
+    bin_name := "kvist-test-bin"
+    when ODIN_OS == .Windows {
+        bin_name = "kvist-test-bin.exe"
+    }
+    bin_path, join_err := os.join_path({dir, bin_name}, context.allocator)
+    testing.expect_value(t, join_err == nil, true)
+    if join_err != nil {
+        return "", false
+    }
+
+    if !install_test_cli(t, repo_root, bin_path) {
         delete(bin_path)
         return "", false
     }

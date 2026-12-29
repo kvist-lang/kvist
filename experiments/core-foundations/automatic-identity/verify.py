@@ -1,4 +1,4 @@
-"""Compare explicit and automatic identity without changing the installed library."""
+"""Check automatic identity in the installed library and a disposable cache."""
 import argparse
 import json
 import os
@@ -12,11 +12,10 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
 
 
-def verify(work, projects):
+def verify(work, projects, compiler=None, baseline=None):
     installed = work / "kvist"
     shutil.copytree(ROOT / "src/kvist", installed)
     candidate = installed / "coll/identity.kvist"
-    shutil.copy(HERE / "identity.kvist", candidate)
     env = dict(os.environ, KVIST_ROOT=str(installed), KVIST_CACHE_DIR=str(work / "cache"))
     env.pop("KVIST_NO_COMPILE_CACHE", None)
 
@@ -27,14 +26,12 @@ def verify(work, projects):
             raise RuntimeError(f"{args}\n{result.stdout}\n{result.stderr[-2000:]}")
         return result.stdout
 
-    baseline, trial = work / "explicit", work / "automatic"
-    for compiler in (baseline, trial):
-        flags = ["-define:KVIST_EXPERIMENTAL_CORE_IDENTITY=true"] if compiler == trial else []
-        run("odin", "build", ROOT / "src/cli/kvist", "-warnings-as-errors",
-            "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true", *flags, "-out:" + str(compiler))
+    if not compiler:
+        compiler = work / "kvist-bin"
+        run("odin", "build", ROOT / "src/cli/kvist", "-warnings-as-errors", "-out:" + str(compiler))
 
     generated = work / "tests.odin"
-    run(trial, "test", HERE / "tests/main.kvist", "--ownership-audit", "--track-memory",
+    run(compiler, "test", HERE / "tests/main.kvist", "--ownership-audit", "--track-memory",
         "--generated", generated)
     run("odin", "test", generated, "-file", "-o:speed", "-warnings-as-errors",
         "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_TRACK_MEMORY=true",
@@ -51,21 +48,22 @@ def verify(work, projects):
     app = work / "app/main.kvist"
     output = work / "program.odin"
 
-    def execute(compiler=trial, packaged=False, cold=False):
+    def execute(packaged=False, cold=False):
         flags = ["--packages"] if packaged else []
         run(compiler, "compile", app, *flags, "--ownership-audit", "-o", output, cold=cold)
         return run("odin", "run", output, "-file", "-warnings-as-errors").strip()
 
-    def locations(compiler):
+    def locations():
         rows = run(compiler, "editor-symbols", app, "identity").splitlines()
         return [Path(row[-1]).resolve() for row in (line.split("\t") for line in rows)
                 if row[1] == "identity" and row[0] in ("kvist package", "proc")]
 
     alias = '(import identity "../lib")'
-    explicit = '(import "kvist:coll" :as c :refer [identity])'
+    explicit = '(import "kvist:core" :as c :refer [identity])'
     local = '(defn identity [n: int] -> int (+ n 2))'
     for imports, owner, expected in (
         (alias, candidate, "8 7 2"),
+        (alias + "\n" + explicit, candidate, "8 7 2"),
         ('(import "../lib" :as identity :refer [identity])', lib, "8 17 12"),
         ('(import helper "../lib")' + "\n" + local, app, "8 9 4"),
     ):
@@ -76,14 +74,9 @@ def verify(work, projects):
         if owner == app:
             body = body.replace("identity.add", "helper.add")
         app.write_text(f"(package main)\n{imports}\n{body}")
-        assert locations(trial) == [owner.resolve()], locations(trial)
-        if owner == candidate:
-            assert not locations(baseline)
+        assert locations() == [owner.resolve()], locations()
         for packaged in (False, True):
             assert execute(packaged=packaged) == expected
-        if owner == candidate:
-            app.write_text(f"(package main)\n{alias}\n{explicit}\n{body}")
-        assert execute(baseline) == expected
     print("Direct calls, callbacks and editor lookup agreed on automatic, referred and local identity.")
 
     # Only the operand names the library. A same-size edit to its body
@@ -110,7 +103,7 @@ def verify(work, projects):
              "(saved 23)", "(identity.add 23)"]
     requests = "".join(json.dumps(dict(id=str(i), op="eval", source=form)) + "\n"
                        for i, form in enumerate(forms))
-    events = [json.loads(line) for line in run(trial, "repl", app, "--protocol", "jsonl",
+    events = [json.loads(line) for line in run(compiler, "repl", app, "--protocol", "jsonl",
                                                stdin=requests).splitlines()]
     done = [e for e in events if e["kind"] == "complete"]
     values = [e["text"].strip() for e in events if e["kind"] == "output"]
@@ -132,17 +125,26 @@ def verify(work, projects):
                 run("odin", "check", target, "-file", "-no-entry-point", cwd=ro)
                 return target.read_text()
 
-            before = module(baseline)
-            assert module(trial) == before, name
+            before = module(compiler)
+            assert call in before and "kvist_core_coll__identity(" not in before, name
+            if baseline:
+                assert module(baseline) == before, name
             path.write_text(path.read_text() + "\n(defn automatic-score [n: int] -> int (identity n))\n")
-            after = module(trial)
+            after = module(compiler)
             assert call in after and "kvist_core_coll__identity(n)" in after, name
-        print("Both Ro meeting modules kept identical Odin. Added calls coexisted with the package alias.")
+        if baseline:
+            print("Both unchanged Ro meeting modules emitted identical Odin with the baseline compiler.")
+        print("Both Ro meeting modules kept their package alias alongside added identity calls.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--projects", type=Path, help="Also check the pinned Ro Agent Ops snapshot.")
+    parser.add_argument("--compiler", type=Path, help="Use an existing compiler instead of building one.")
+    parser.add_argument("--baseline", type=Path, help="Compare both unchanged Ro modules with an earlier compiler.")
     args = parser.parse_args()
+    if args.baseline and not args.projects:
+        parser.error("--baseline requires --projects")
     with tempfile.TemporaryDirectory() as directory:
-        verify(Path(directory), args.projects.resolve() if args.projects else None)
+        verify(Path(directory), args.projects and args.projects.resolve(),
+               args.compiler and args.compiler.resolve(), args.baseline and args.baseline.resolve())

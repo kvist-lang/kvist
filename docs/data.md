@@ -492,6 +492,14 @@ reject unknown keys recursively in native struct maps. For example:
 (data.decode-strict Settings message [:settings])
 ```
 
+Strict mode checks keys. An integer that fits the Data representation
+can still be outside the range of a native field. For example, with
+`(defstruct Msg [n: u8])` both `data.validate-strict` and
+`data.decode-strict` accept `{:n 256}`. The decoded `n` is `0`.
+For `{:n -1}` it is `255`. Validate the original integer before
+decoding when the protocol requires a value between 0 and 255.
+After the cast the original value is lost.
+
 An unknown key sets `error.unknown-key?` and appends the key to the error path:
 `at [:settings :users 1 :typo]: unknown field :typo`. Keys must match declared
 field keywords; a string with the same spelling is an unknown key. The check

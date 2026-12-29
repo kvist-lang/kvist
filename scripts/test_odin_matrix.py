@@ -24,6 +24,13 @@ FOCUSED = (
     "mapcat_uses_the_emitted_callback_scope_for_cleanup",
     "exhaustive_case_never_proves_a_local_type_from_the_package",
     "local_slice_fields_follow_struct_copies_and_replacements",
+    "compile_borrow_growth_warns_at_use", "compile_borrow_growth_preserves_current_views",
+    "compile_borrow_growth_respects_declarations_and_escaping_views",
+    "compile_borrow_growth_follows_unchanged_generic_arguments",
+    "core_identity_is_one_ordinary_function", "core_identity_discovered_in_saved_steps_alone",
+    "core_identity_is_weak_and_does_not_load_for_shadowed_values",
+    "core_identity_eager_inference_also_works_for_user_functions",
+    "unchanged_generic_result_preserves_native_array_owner",
     "set_vector_uses_the_destination_array_type",
     "recur_rejects_invalid_targets_arguments_and_ownership", "recur_emits_a_native_loop_and_maps_updates_to_source",
     "direct_tail_calls_share_recur_lowering_and_keep_source_spans",
@@ -324,7 +331,8 @@ def verify(source, lane, compiler, options):
             "--track-memory", "--ownership-audit")
     for suite in ("exhaustive-case", "native-match", "try/imports", "try/cleanup", "try/ordering",
                   "framed-stream/sink-tests", "try/scopes", "try/retries", "try/files", "try/partials",
-                  "recur/basics", "recur/ordering", "recur/ownership", "transform-bindings", "core-expansion"):
+                  "recur/basics", "recur/ordering", "recur/ownership", "transform-bindings", "core-expansion",
+                  "core-foundations/automatic-identity/tests"):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"experiments/{suite}/main.kvist",
             "--track-memory", "--ownership-audit")

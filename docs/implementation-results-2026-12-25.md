@@ -826,7 +826,9 @@ body restores the original writes and counters. Each edit preserves
 the file size and timestamp.
 
 **P71.** The [automatic identity trial](../experiments/core-foundations/automatic-identity/README.md)
-uses a separate flag and a temporary Kvist library. Three tracked tests
+originally used a separate flag and a temporary Kvist library. See the
+[first consolidation round](consolidation-2026-12-29.md#first-consolidation-round)
+for the installed implementation. Three original tracked tests
 cover values, shadowing and quoted data. Execution and editor lookup
 agree on automatic, explicitly referred and local declarations. An
 operand-only dependency produced `6`, `9` and `6` over an edit and

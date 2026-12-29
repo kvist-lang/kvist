@@ -26,7 +26,7 @@ importing repository for shipped packages.
 
 ## Shipped Language Packages
 
-- `kvist:core` - auto-referred macros, basic helpers and [collection operations](#core-collections).
+- `kvist:core` - auto-referred macros, [identity](#identity), basic helpers and [collection operations](#core-collections).
 - `kvist:data` - traversal and typed access for first-class quoted `Data`.
 - `kvist:edn` - parse and render first-class `Data` as EDN text.
 - `kvist:bit` - bitwise integer operations.
@@ -41,6 +41,34 @@ importing repository for shipped packages.
 
 See [sequences.md](sequences.md), [parallel.md](parallel.md), and
 [testing.md](testing.md) for the larger package surfaces.
+
+## Identity
+
+`identity` returns its argument unchanged. For example, a projection
+such as `.amount` selects a field. Pass `identity` when the whole item
+is already the value you want. No import is required.
+
+```clojure
+(def keep-values (map identity))
+
+(defn total [xs: []int] -> int
+  (transduce keep-values + 0 xs))
+```
+
+The [implementation](../src/kvist/coll/identity.kvist) is a generic
+Kvist function. The standard compiler infers a simple unary callback's
+input from an item of plain value type or Data. The callback can return
+the same type or a fixed scalar. User functions follow the same rule.
+An eager `(map identity xs)` builds a result collection. The saved step
+above runs directly in the reduction.
+
+An explicit `:refer` or a local binding takes precedence. With
+`(import core "kvist:core")`, `core.identity` remains available.
+Passing a native slice through `identity` preserves its storage and
+[lifetime](ownership.md#views-across-array-growth). A fresh native
+slice that requires `:defer` still needs it. For a newly mapped dynamic
+array of plain values, `(identity (map f xs))` preserves the inferred
+cleanup. See the [ownership cases](../experiments/core-foundations/automatic-identity/README.md#value-and-ownership-rules).
 
 ## Core collections
 

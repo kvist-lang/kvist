@@ -357,13 +357,12 @@ rewrite_loop_binder :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []
     return true
 }
 
-// A bare initializer can alias a named transform or function. The
-// identity trial also permits the weak referral in callback positions.
+// A bare initializer can alias a named transform or an ordinary function.
 referred_initializer :: proc(item: CST_Form, aliases: []Alias_Prefix) -> bool {
     if item.kind != .Symbol { return false }
     for alias in aliases {
         if alias.allow_unqualified_exports &&
-           (alias.alias != CORE_COLLECTION_ALIAS || (EXPERIMENTAL_CORE_IDENTITY && item.text == "identity")) &&
+           (alias.alias != CORE_COLLECTION_ALIAS || core_callback_name(item.text)) &&
            contains_text(alias.refer_names[:], item.text) { return true }
     }
     return false
@@ -465,10 +464,9 @@ rewrite_let_symbols :: proc(
 transform_reference_position :: proc(form: CST_Form, head: string, i: int, aliases: []Alias_Prefix) -> bool {
     if i == 0 || form.items[i].kind != .Symbol { return false }
     if form.kind == .Vector { return form.items[i-1].text == ":transform" }
-    when EXPERIMENTAL_EXTENSIONS {
-        // An explicitly imported function can itself be a callback or a
-        // macro operand. Keep automatic core referrals and binding targets
-        // out of this rule. No library-specific operation names are needed.
+    if EXPERIMENTAL_EXTENSIONS || (CORE_COLLECTIONS && core_callback_name(form.items[i].text)) {
+        // Resolve the winning referral in callback positions, including
+        // explicit imports that replace the weak core binding.
         if form.kind == .List && head != "" && !eval_head_is_decl(head) &&
            head != "quote" && head != "quasiquote" && head != "var" &&
            referred_initializer(form.items[i], aliases) { return true }

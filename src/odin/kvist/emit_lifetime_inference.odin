@@ -1112,14 +1112,14 @@ form_is_owned_source_proc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_
     return false
 }
 
-// The receiver of a derived operation can be a local introduced by an
-// earlier binding. Replay its type in declaration order in both ownership
-// queries, so an overload is resolved against the callee's scope.
+// Both a derived operation and a generic forwarder can use a local
+// introduced by an earlier binding. Replay its type in declaration order
+// so ownership queries resolve the callee in its own scope.
 let_infers_owned_result :: proc(
     e: ^Emitter, bindings: []Binding, body: []CST_Form, owned_names: []string,
     kind: Owned_Alloc_Result_Kind, depth: int, all_returns: bool, nil_arity := 0,
 ) -> bool {
-    typed := CORE_COLLECTIONS && e != nil && kind == .Container
+    typed := e != nil && kind == .Container
     if typed { push_local_type_scope(e) }
     defer if typed { pop_local_type_scope(e) }
     scoped_names: [dynamic]string
@@ -1162,6 +1162,11 @@ form_infers_owned_alloc_result :: proc(form: CST_Form, owned_names: []string, ki
     }
     if form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
         return false
+    }
+    if kind == .Container {
+        if source, forwarded := forwarded_native_buffer(e, form); forwarded {
+            return form_infers_owned_alloc_result(source, owned_names, kind, e, depth+1)
+        }
     }
     if form_is_owned_source_proc_call(form, kind, e, depth+1) {
         return true
@@ -1698,6 +1703,48 @@ proc_decl_may_return_owned_result :: proc(
     return false
 }
 
+// A T -> T signature alone does not establish provenance. Follow only
+// direct, unshadowed calls whose entire body returns the input unchanged.
+// Keep emitting the original calls, even through several such wrappers.
+forwarded_generic_argument :: proc(e: ^Emitter, form: CST_Form) -> (source: CST_Form, found: bool) {
+    if e == nil { return }
+    source = form
+    for source.kind == .List && (len(source.items) == 2 || len(source.items) == 3) &&
+        source.items[0].kind == .Symbol && !source.items[0].local_call {
+        named := len(source.items) == 3
+        if named && source.items[1].kind != .Keyword { break }
+        _, fn, ok := resolve_proc_call_decl(e, source.items[0].text)
+        if !ok || len(fn.params) != 1 || len(fn.body) != 1 || !callback_signature_available(fn) { break }
+        param := fn.params[0]
+        if !strings.has_prefix(param.ty, "$") || !valid_odin_decl_name(param.ty[1:]) ||
+           fn.returns.single_ty != param.ty[1:] || fn.body[0].kind != .Symbol { break }
+        // Parameters are mapped at parse time. The body still
+        // uses source spelling such as native-value.
+        returned := map_name(fn.body[0].text)
+        defer delete(returned)
+        if returned != param.name { break }
+        if named {
+            key, matched := brace_key_name(source.items[1])
+            defer delete(key)
+            if !matched || key != param.name { break }
+        }
+        source = source.items[len(source.items)-1]
+        found = true
+    }
+    return
+}
+
+// Native array cleanup can follow this proof for plain elements. Managed
+// payloads and nested array destructors have separate ownership rules.
+forwarded_native_buffer :: proc(e: ^Emitter, form: CST_Form) -> (CST_Form, bool) {
+    source, forwarded := forwarded_generic_argument(e, form)
+    if !forwarded { return {}, false }
+    ty, known := obvious_form_type(e, source)
+    if !known { return {}, false }
+    item, is_dynamic := dynamic_array_element_type(ty)
+    return source, is_dynamic && type_text_is_plain_value(e, item)
+}
+
 proc_decl_owned_result_call :: proc(e: ^Emitter, form: CST_Form) -> bool {
     if e == nil {
         return false
@@ -1707,6 +1754,11 @@ proc_decl_owned_result_call :: proc(e: ^Emitter, form: CST_Form) -> bool {
     proc_decl, ok := find_proc_decl(e, name)
     if !ok { proc_decl, _ = resolve_overload_member(e, name, form.items[1:]) }
     if proc_decl != nil {
+        if len(proc_decl.params) == 1 && len(proc_decl.body) == 1 && proc_decl.body[0].kind == .Symbol {
+            if source, forwarded := forwarded_native_buffer(e, form); forwarded {
+                return form_produces_owned_value(source, e)
+            }
+        }
         when CORE_COLLECTIONS {
             if len(proc_decl.mapping_requirements) > 0 {
                 return mapping_result_owned(e, proc_decl, form.items[1:])

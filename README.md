@@ -68,6 +68,8 @@ for kvist_item in kvist_source {
   forms such as [`when` and `->>`](src/kvist/core/core.kvist).
   The [collection library](src/kvist/coll/coll.kvist) uses ordinary
   Kvist functions to implement operations on native slices and Data.
+  [`identity`](docs/packages.md#identity) is a generic Kvist function
+  you can pass directly to `map` or use in a saved transformation.
 - **Use Odin directly.** Import [Odin packages](docs/odin.md) and share
   types and source packages. Kvist keeps Odin's value semantics and
   allocators. It inserts [cleanup](docs/ownership.md) when it can prove

@@ -1,74 +1,91 @@
-# P71. Try automatic identity in isolation
+# P71. Automatic identity
 
-`identity` is an ordinary generic Kvist procedure. The [candidate](identity.kvist)
-returns its input without copying a slice or allocating a function object.
-The [tests](tests/main.kvist) use it directly, in eager `map`, as a
-qualified call and in a saved transformation.
+The standard compiler now makes [`identity`](../../../src/kvist/coll/identity.kvist)
+available through `kvist:core`. The installed implementation is an ordinary
+generic Kvist function. Direct calls, eager `map` and saved transformations
+all use that declaration.
 
 ```clojure
-(def saved (comp (map identity) (distinct-by identity)))
+(def saved (map identity))
 
-(transduce saved + 0 ([]int [2 2 3]))  ;; 5
+(transduce saved + 0 ([]int [2 2 3]))  ;; 7
 ```
 
-The standard compiler and existing extension builds still require an
-explicit import. The [verifier](verify.py) creates a temporary copy of
-`KVIST_ROOT`, stages the candidate under `coll` and compares two builds
-against that same library. Both enable `KVIST_EXPERIMENTAL_EXTENSIONS`.
-Only the trial adds `-define:KVIST_EXPERIMENTAL_CORE_IDENTITY=true`.
-The installed library is unchanged.
+With `(import k "kvist:core")` you can also write `(k.identity x)` or
+`(map k.identity xs)`. A local declaration, lexical binding or explicit
+`:refer` takes precedence over the automatic binding. A package alias
+can coexist with the function because `(identity x)` and
+`(identity.reserve dir request)` refer to different things. Ordinary
+package rules still disallow declaring a top-level procedure with the
+same name as a package alias. Disabling `KVIST_CORE_COLLECTIONS` also
+disables the automatic referral.
+
+## Value and ownership rules
+
+A slice returned by `identity` still views the original storage. Keep
+its owner alive. A newly allocated native buffer still requires cleanup.
+For example, if `fresh` returns a new slice, use
+`(let [xs (identity (fresh 3)) :defer] ...)`. Do not add `:defer` to a
+borrowed alias.
+
+For dynamic arrays of plain values the compiler can prove that a generic
+function returns its sole argument unchanged when that argument is the
+whole function body. Thus `(identity (map twice xs))` keeps the fresh
+array’s scoped cleanup, while `(identity existing)` shares the original
+owner. The proof also works for a user-defined function with that body.
+The signature alone cannot establish this relationship.
+
+The default compiler infers a simple generic callback's one input from
+the source item. This works for plain values and managed Data, with a
+same-type or fixed scalar result. The rule also applies to user functions.
+For a view such as `[]int` passed as a collection item, use a typed
+callback with an explicit lifetime contract. A direct `(identity xs)`
+can still forward a borrowed slice.
+
+## Verification
 
 ```sh
 python3 experiments/core-foundations/automatic-identity/verify.py
 python3 experiments/core-foundations/automatic-identity/verify.py --projects "$HOME/Projects"
 ```
 
+The [verifier](verify.py) builds the standard compiler unless given
+`--compiler PATH`. It uses a disposable copy of the installed library
+and a separate cache. The [tests](tests/main.kvist) run with tracked
+memory in debug and optimized builds. They cover native views and
+cleanup, managed Data, saved steps, lexical shadowing and a quoted query.
+
+- The editor and both flat and packaged execution must agree on the
+  automatic binding, an explicit core referral, a referral from another
+  package and a local declaration.
+- A program whose only reference is the callback in `(map identity)`
+  must detect a dependency edit. The verifier changes the procedure to
+  add zero, then one, then zero again. These same-size edits retain the
+  timestamp and give 6, 9 and 6 with warm and cold caches.
+- A REPL definition retains its original binding after a user defines
+  `identity`. A failed redefinition keeps the last successful definition.
+
 The second command also checks the [pinned Ro Agent Ops snapshot](../../static-extensions/ro/verify.py)
-using the local `temporal-sdk-odin` checkout. It builds no live client and
-runs no application setup. The two meeting modules call a package named
-`identity`. A bare function and an import alias can coexist because
-`(identity x)` and `(identity.reserve dir request)` refer to different
-things. An explicit referral or a local declaration wins over the weak
-binding. Ordinary package rules still disallow declaring a top-level
-procedure with the same name as a package alias.
+using the local `temporal-sdk-odin` checkout. It runs no application setup.
+Both meeting modules must keep their package alias after adding a bare
+call to a temporary copy. Add `--baseline PATH` to compare generated
+Odin for the original modules byte for byte against an earlier compiler.
+The distinction matters because a local named `identity` can otherwise
+trigger an unnecessary import and change generated procedure numbering.
+Discovery checks lexical scope before loading the library for a bare
+callback.
 
-## What to check
+## Results on 29 December 2026
 
-- A direct call keeps a borrowed slice tied to its source. The tests also
-  cover managed Data, lexical shadowing and a quoted EDN query. An owned
-  native buffer passed through `identity` still needs its own cleanup.
-- The editor should point to the chosen declaration. The automatic,
-  explicitly referred and application-defined versions must agree with
-  execution in both flat and packaged builds.
-- A program whose only use is `(map identity)` in `transduce` should
-  detect a dependency edit. The verifier temporarily changes the procedure
-  to add zero, then one, then zero again. These same-size edits retain
-  the timestamp and give 6, 9 and 6 with both cold and cached builds.
-- A REPL definition made before the user defines `identity` retains
-  its original behavior. A failed redefinition keeps the last successful
-  definition. Explicitly qualified package calls still use the alias.
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, the standard and
+extension builds passed the tracked tests, editor and execution
+checks, dependency edits and REPL checks. The two original meeting
+modules at Ro Agent Ops revision `d786250` produced identical Odin
+with the standard compiler before and after promotion. Both augmented
+modules passed `odin check -no-entry-point`.
 
-For bare callbacks, discovery lets the lexical rewriter try a provisional
-binding before loading the library. A string-valued local named `identity`
-in an imported package otherwise introduced unrelated collection imports
-and changed generated procedure numbering. The optional application check
-compares the generated Odin byte for byte before adding a direct call
-to each temporary module and asking Odin to check it as a library.
-
-## Results on 28 December 2026
-
-With Odin `dev-2026-09:a2fb372b7` on macOS arm64, the three tracked
-tests passed in debug and optimized builds. Execution and editor lookup
-agreed in all three scopes. The cache trial returned 6, 9 and 6.
-REPL calls returned 23, 24 and 26 after successive definitions. The
-rejected edit left 26 in effect, the older function returned 23 and
-the package call returned 24. Both unchanged meeting modules in Ro
-Agent Ops revision `d786250` emitted identical Odin under both builds.
-Both augmented modules passed `odin check -no-entry-point`.
-
-The trial also exposed a problem in ordinary interactive sessions.
-After defining `(defn first [n: int] -> int (+ n 1))`, evaluating
-`(first 41)` previously selected the collection operation and reported
-`expected Reducible receiver, got int`. The [regression test](../../../tests/compiler_package_resolution_test.odin)
-checks that re-expanding the call respects the retained declaration.
-This fix applies to standard and extension builds.
+The earlier isolated trial also exposed a REPL issue. After defining
+`(defn first [n: int] -> int (+ n 1))`, evaluating `(first 41)` previously
+selected the collection operation and reported `expected Reducible
+receiver, got int`. The [regression test](../../../tests/compiler_package_resolution_test.odin)
+checks that re-expansion respects the retained declaration.

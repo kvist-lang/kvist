@@ -914,9 +914,14 @@ form_is_native_append :: proc(e: ^Emitter, form: CST_Form) -> bool {
     head, ok := form_head_symbol_text(form)
     if !ok { return false }
     if head == "kvist.append" { return true }
-    if head != "append" || form.items[0].local_call { return false }
+    return head == "append" && native_call_is_unshadowed(e, form.items[0])
+}
+
+native_call_is_unshadowed :: proc(e: ^Emitter, head: CST_Form) -> bool {
+    if head.local_call { return false }
     if e == nil { return true }
-    name := escaped_odin_keyword("append")
+    name := escaped_odin_keyword(head.text)
+    if name == "" { name = head.text }
     if _, local := lookup_local_type(e, name); local { return false }
     ensure_emitter_indexes(e)
     _, declared := e.decl_indices[name]
@@ -1107,6 +1112,11 @@ call_arg_transfers_owned_result :: proc(e: ^Emitter, form: CST_Form, arg_index: 
         if arg_ty, known := obvious_form_type(e, form.items[arg_index]);
            known && type_text_has_data_lifecycle(e, arg_ty) {
             return false
+        }
+        // A named unary argument occupies the second source slot. Its
+        // temporary must survive the call just as a positional one does.
+        if arg_index == 2 && len(form.items) == 3 && form.items[1].kind == .Keyword {
+            if _, forwarded := forwarded_native_buffer(e, form); forwarded { return true }
         }
         return proc_decl_transfers_param_in_result(e, proc_decl, arg_index-1)
     }

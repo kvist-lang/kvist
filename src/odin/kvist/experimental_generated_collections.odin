@@ -90,10 +90,9 @@ generated_call_changed :: proc(before, after: CST_Form, pending := false) -> boo
        (!pending || strings.has_prefix(after.items[0].text, CORE_COLLECTION_ALIAS + "__")) { return true }
     if len(before.items) != len(after.items) { return false }
     for item, i in before.items {
-        when EXPERIMENTAL_CORE_IDENTITY {
-            if i > 0 && is_symbol(item, "identity") && after.items[i].text != item.text &&
-               (!pending || strings.has_prefix(after.items[i].text, CORE_COLLECTION_ALIAS + "__")) { return true }
-        }
+        if i > 0 && item.kind == .Symbol && core_callback_name(item.text) &&
+           after.items[i].text != item.text &&
+           (!pending || strings.has_prefix(after.items[i].text, CORE_COLLECTION_ALIAS + "__")) { return true }
         if len(item.items) > 0 && generated_call_changed(item, after.items[i], pending) { return true }
     }
     return false

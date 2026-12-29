@@ -95,26 +95,20 @@ transform_binds_the_incoming_type_to_a_generic_parameter :: proc(t: ^testing.T) 
     output, err, ok := kvist.compile_source(source)
     defer delete(output)
     defer kvist.compile_error_delete(&err)
-    when kvist.EXPERIMENTAL_EXTENSIONS {
-        if !testing.expect(t, ok, err.message) { return }
-        testing.expect(t, strings.contains(output, " := twice("), output)
-    } else {
-        testing.expect(t, !ok && strings.contains(err.message, "transform callback expects $Value"), err.message)
-    }
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect(t, strings.contains(output, " := twice("), output)
 }
 
 @(test)
 generic_transform_does_not_infer_borrowed_outputs :: proc(t: ^testing.T) {
-    when kvist.EXPERIMENTAL_EXTENSIONS {
-        source :: `(package main)
+    source :: `(package main)
 (defn unchanged [x: $T] -> T x)
 (defn total [xs: [][]int] -> int
   (transduce (comp (map unchanged) (map (fn [ys: []int] -> int (len ys)))) + 0 xs))`
-        output, err, ok := kvist.compile_source(source)
-        defer delete(output)
-        defer kvist.compile_error_delete(&err)
-        testing.expect(t, !ok && strings.contains(err.message, "generic transform callback needs a plain value or Data, got []int"), err.message)
-    }
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, !ok && strings.contains(err.message, "generic transform callback needs a plain value or Data, got []int"), err.message)
 }
 
 @(test)
@@ -225,4 +219,18 @@ generic_unary_callback_cannot_escape_through_a_forwarder :: proc(t: ^testing.T) 
     defer delete(output)
     defer kvist.compile_error_delete(&err)
     testing.expect(t, !ok && strings.contains(err.message, "cannot be passed to via because callback parameter $f may escape"), err.message)
+}
+
+@(test)
+generic_transform_does_not_guess_an_overloaded_callback :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn a [x: int] -> int x)
+(defn b [x: int] -> int (+ x 1))
+(def ambiguous (overload a b))
+(defn total [xs: []int] -> int (transduce (map ambiguous) + 0 xs))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    expected := "ambiguous callback ambiguous for int" if kvist.EXPERIMENTAL_EXTENSIONS else "transform callback must be a known one-argument function"
+    testing.expect(t, !ok && strings.contains(err.message, expected), err.message)
 }
