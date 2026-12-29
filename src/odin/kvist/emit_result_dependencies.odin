@@ -25,6 +25,10 @@ Result_Dependency_State :: enum { Visiting, Independent, Dependent, Unknown }
 Result_Dependency_Query :: struct {
     states: map[Result_Dependency_Key]Result_Dependency_State,
     uncertain: bool,
+    // Trace how a field gets its backing storage. A fresh container
+    // or an unclassified sibling in a foreign tuple is insufficient
+    // evidence on its own. Independence proofs remain conservative.
+    trace_views: bool,
     // An iterator query can start from a single cursor field. In that
     // case the initial name is a path, while local aliases are names.
     projected: bool,
@@ -109,7 +113,7 @@ result_dependency_native_mutation :: proc(e: ^Emitter, form: CST_Form, names: []
 result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: u64, query: ^Result_Dependency_Query, depth: int) -> bool {
     ty := result_dependency_type(decl, index)
     if mask == 0 || type_text_is_managed_value(e, ty) || type_text_is_plain_value(e, ty) { return false }
-    if element, array := dynamic_array_element_type(ty); array && !type_text_is_plain_value(e, element) && !type_text_is_managed_value(e, element) {
+    if element, array := dynamic_array_element_type(ty); array && !query.trace_views && !type_text_is_plain_value(e, element) && !type_text_is_managed_value(e, element) {
         // Native element containers need element-level borrow provenance;
         // owning their buffer alone does not make their elements independent.
         query.uncertain = true
@@ -162,7 +166,8 @@ result_dependency_body :: proc(e: ^Emitter, forms: []CST_Form, names: []string, 
     for form, i in forms {
         if result_dependency_expr(e, form, scoped[:], ty, index, count, query, depth+1, i == len(forms)-1) { return true }
         if assigned, ok := set_bang_assigned_name(form); ok {
-            dependent := result_dependency_expr(e, form.items[2], scoped[:], "", 0, 1, query, depth+1)
+            target_ty, _ := obvious_form_type(e, form.items[1])
+            dependent := result_dependency_expr(e, form.items[2], scoped[:], target_ty, 0, 1, query, depth+1)
             root := assigned
             for ch, pos in assigned { if ch == '.' || ch == '[' || ch == '^' { root = assigned[:pos]; break } }
             // Writing an alias into one field does not establish that the
@@ -268,7 +273,30 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
         return false
     case "do", "block":
         if value { return result_dependency_body(e, form.items[1:], names, ty, index, count, query, depth+1) }
-    case "if", "when", "while", "for", "case", "type-case", "match", "cond":
+    case "type-case":
+        if len(form.items) < 5 || len(form.items)%2 == 0 { return false }
+        // The subject is evaluated once. Only the selected arm binds its
+        // payload, and the final default has no such binding.
+        subject := result_dependency_expr(e, form.items[1], names, "", 0, 1, query, depth+1)
+        for i := 2; i < len(form.items)-1; i += 2 {
+            payload, name, ignored, _, parsed := case_type_payload_pattern(form.items[i])
+            if !parsed { continue }
+            defer delete(payload)
+            defer delete(name)
+            scoped := make([dynamic]string, len(names))
+            defer delete(scoped)
+            copy(scoped[:], names)
+            push_local_type_scope(e)
+            defer pop_local_type_scope(e)
+            if !ignored {
+                result_dependency_forget(&scoped, name, query)
+                if subject && !type_text_is_plain_value(e, payload) { append(&scoped, name) }
+                bind_local_type(e, name, payload)
+            }
+            if result_dependency_expr(e, form.items[i+1], scoped[:], ty, index, count, query, depth+1, value) { return true }
+        }
+        return result_dependency_expr(e, form.items[len(form.items)-1], names, ty, index, count, query, depth+1, value)
+    case "if", "when", "while", "for", "case", "match", "cond":
         if !value && result_dependency_native_mutation(e, form, names, query, depth+1) {
             query.uncertain = true
         }
@@ -286,7 +314,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
         }
         return false
     }
-    if query.projected && len(form.items) == 2 && form.items[1].kind == .Vector {
+    if (query.projected || query.trace_views) && len(form.items) == 2 && form.items[1].kind == .Vector {
         // A typed native array literal copies its slots. Each descriptor
         // in those slots may still point into a callback's argument.
         if element, array := collection_element_type(head); array {
@@ -308,6 +336,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
     }
     if lifecycle, known := known_foreign_result_lifecycle(e, form, index, count); known {
         defer result_lifecycle_delete(&lifecycle)
+        if query.trace_views && lifecycle.kind == .Borrowed { return true }
         if lifecycle.condition == .Always && lifecycle.kind == .Owned_Delete &&
            strings.trim_space(lifecycle.result_type) == "string" { return false }
     }
@@ -316,7 +345,12 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
     if (form_is_owned_alloc_call(form, .String, e) && !imported_interop_call_matches(e, head, "core:strings", "replace")) ||
        imported_interop_call_matches(e, head, "core:strings", "concatenate") ||
        head == "fmt.tprintf" || head == "fmt/tprintf" || imported_interop_call_matches(e, head, "core:fmt", "tprintf") { return false }
-    if decl, found := find_struct_decl(e, head); found {
+    if query.trace_views && len(form.items) == 3 && form.items[1].kind == .Keyword {
+        if _, found := find_union_decl(e, native_head); found {
+            return result_dependency_expr(e, form.items[2], names, "", 0, 1, query, depth+1)
+        }
+    }
+    if decl, found := find_struct_decl(e, native_head); found {
         named := len(form.items) > 1 && form.items[1].kind == .Keyword
         for field, field_index in decl.fields {
             arg := field_index+1
@@ -347,6 +381,10 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
     if head != "string" && head != "odin-slice" && head != "slice" &&
        head != "__kvist_slice" && head != "addr" && head != "deref" && head != "transmute" {
         query.uncertain = true
+        // An unclassified handle from a foreign (handle, ok, error)
+        // call does not establish a view of the path argument. Known
+        // borrowed contracts above and single results still propagate.
+        if query.trace_views && count > 1 && !form_is_borrowed_interop_view_result(e, form) { return false }
     }
     return result_dependency_name(form, names, query.projected)
 }
@@ -398,7 +436,8 @@ borrowed_call_inputs :: proc(
         slot, known := ownership_ir_call_parameter_index(fn, args, named, i)
         if !known || !parameter_returns_view(fn.params[slot]) { continue }
         if (len(names) > 0 && result_dependency_expr(e, arg, names, fn.params[slot].ty, 0, 1, query, 0)) ||
-           (include_temporaries && form_produces_owned_value(arg, e)) {
+           (include_temporaries && form_produces_owned_value(arg, e) &&
+            fresh_string_constructor_field(e, form, fn, i+1) == nil) {
             mask |= u64(1) << uint(slot)
         }
     }
@@ -415,6 +454,8 @@ local_view_result_escape :: proc(e: ^Emitter, bindings: []Binding, body: []CST_F
     defer delete(owners)
     defer delete(views)
     query: Result_Dependency_Query
+    views_query := Result_Dependency_Query{trace_views = true}
+    defer delete(views_query.states)
     defer delete(query.states)
     for binding in bindings {
         value := binding.value
@@ -424,7 +465,7 @@ local_view_result_escape :: proc(e: ^Emitter, bindings: []Binding, body: []CST_F
         if callee == nil || len(results) != result_dependency_count(callee) { mask = 0 }
         for name, i in results {
             if name == "" || name == "_" { continue }
-            borrowed := record_result_borrows_input(e, callee, i, mask, &query)
+            borrowed := record_result_borrows_input(e, callee, i, mask, &views_query)
             // A known text view such as trim_space can point into a temporary
             // string. A string read from []string has a different lifetime
             // from the array of descriptors, so only follow string inputs.

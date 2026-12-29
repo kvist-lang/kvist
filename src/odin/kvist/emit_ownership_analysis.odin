@@ -1122,6 +1122,7 @@ call_arg_transfers_owned_result :: proc(e: ^Emitter, form: CST_Form, arg_index: 
            known && type_text_has_data_lifecycle(e, arg_ty) {
             return false
         }
+        if fresh_string_constructor_field(e, form, proc_decl, arg_index) != nil { return true }
         // A named unary argument occupies the second source slot. Its
         // temporary must survive the call just as a positional one does.
         if result_slot == 2 {
@@ -2633,11 +2634,16 @@ aggregate_result_owned_fields :: proc(
     if _, called_proc, ok_proc := resolve_proc_call_decl(e, head);
        ok_proc && called_proc != nil {
         called_struct, ok_called_struct := proc_single_struct_return(e, called_proc)
-        if ok_called_struct &&
-           called_struct.name == return_struct.name &&
-           len(called_proc.owned_result_fields) > 0 {
+        if ok_called_struct && called_struct.name == return_struct.name {
             append(&fields, ..called_proc.owned_result_fields[:])
-            return fields, true
+            for _, i in form.items[1:] {
+                if field := fresh_string_constructor_field(e, form, called_proc, i+1); field != nil {
+                    for candidate, index in return_struct.fields {
+                        if candidate.name == field.name { append(&fields, index); break }
+                    }
+                }
+            }
+            if len(fields) > 0 { return fields, true }
         }
         if ok_called_struct &&
            called_struct.name == return_struct.name &&

@@ -1371,3 +1371,42 @@
         [three _] (open-session (clone-text "third"))]
     (t.is (= one.path two.path))
     (t.is (= three.path "third"))))
+
+;; A direct wrapper can place an anonymous allocation in one exact field.
+;; Named inputs stay borrowed, even when a sibling needs cleanup.
+(defn- pair-of [a: string b: string tag: int] -> Owned-Pair
+  (Owned-Pair :marker tag :right b :left a))
+
+(defn- pair-from [s: string] -> Owned-Pair
+  (pair-of (clone-text s) (clone-text "copy") 11))
+
+(t.deftest constructor-uses-the-owner-of-each-actual-input
+  (let [source (clone-text "shared") :defer
+        first (pair-of source (clone-text "right") 7)
+        second (pair-of :tag 9 :b source :a (strings.clone "left"))
+        third (pair-from source)]
+    (t.is (= first.left source))
+    (t.is (= first.right "right"))
+    (t.is (= second.left "left"))
+    (t.is (= second.right source))
+    (t.is (= third.left source))
+    (t.is (= third.right "copy"))
+    (t.is (= third.marker 11))))
+
+(defn- wrap-label [value: string] -> Owned-Value
+  (Owned-Value :value value))
+
+(defn- move-label! [out: ^[dynamic]Owned-Value value: Owned-Value]
+  (append out value))
+
+(t.deftest a-consuming-store-keeps-the-chosen-conditional-input
+  (let [items (make [dynamic]Owned-Value) :defer]
+    (for [take? ([]bool [true false])]
+      (let [values (zero [1]string)]
+        (set! values[0] (clone-text "owned"))
+        (move-label! (addr items) (wrap-label (if take? values[0] (clone-text values[0]))))
+        (when (not take?) (delete values[0]))))
+    (t.is (= (count items) 2))
+    (for [item items]
+      (t.is (= item.value "owned"))
+      (delete item.value))))

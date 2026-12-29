@@ -1,0 +1,115 @@
+(package reader)
+
+(import intrinsics "base:intrinsics")
+(import bit "kvist:bit")
+(import data "kvist:data")
+
+(defstruct Sample [level: u8, delta: i8])
+(defstruct Batch [samples: [dynamic]Sample, retries: u16 :default 3, sequence: int :default 0])
+
+(defenum Keys [Open Strict])
+(defenum Order [Shape-First Traversal])
+(defenum Failure [None Shape Unknown-Key Range])
+(defstruct Problem [path: Data, reason: Failure, expected: Data-Kind, actual: Data-Kind,
+                    target: typeid, value: i64])
+
+;; All Data integers already fit a signed target at least 64 bits wide.
+;; Wider unsigned targets still require a sign check. Narrower targets
+;; have an exclusive upper bound that is itself representable as i64.
+(defn fits? [$T: typeid, n: i64] -> bool
+  (where (intrinsics.type-is-integer T))
+  (let [unsigned? (intrinsics.type-is-unsigned T)]
+    (when (>= (size-of T) 8)
+      (return (or (not unsigned?) (>= n 0))))
+    (let [bits (* 8 (size-of T))
+          shift (if unsigned? bits (- bits 1))
+          limit (bit.shift-left (i64 1) (uint shift))
+          lower (if unsigned? 0 (- limit))]
+      (and (<= lower n) (< n limit)))))
+
+;; Callers supply a path only on failure. This check sees the original
+;; signed payload even when the eventual target is an unsigned integer.
+(defn integer-problem [$T: typeid, value: Data] -> Problem
+  (where (intrinsics.type-is-integer T))
+  (when (not (data.int? value))
+    (return (Problem :reason .Shape :expected .Int :actual (data.kind value))))
+  (let [n (data.int value)]
+    (if (fits? T n)
+      (Problem)
+      (Problem :reason .Range :target T :value n))))
+
+(defn- map-problem [source: Data, keys: Keys, allowed: Data] -> Problem
+  (when (not (data.map? source))
+    (return (Problem :path '[] :reason .Shape :expected .Map :actual (data.kind source))))
+  (when (= keys .Strict)
+    (dotimes [i (count source)]
+      (let [key (data.key-at source i)]
+        (when (not (contains? allowed key))
+          (return (Problem :reason .Unknown-Key :path [key]))))))
+  (Problem))
+
+(defn- at-sample [issue: Problem, index: int, tail: Data] -> Problem
+  (let [result issue
+        prefix: Data [:samples (data.from-int (i64 index))]]
+    (set! result.path (if (= (count tail) 0) prefix (data.conj prefix (data.first tail))))
+    result))
+
+;; Pass nil to validate or a fresh (Batch) to read, including its defaults.
+;; The caller owns any prefix written before failure.
+(defn walk! [source: Data, keys: Keys, dest: ^Batch] -> Problem
+  (let [root (map-problem source keys '{:samples true :retries true :sequence true})]
+    (when (!= root.reason .None) (return root)))
+  (let [samples (:samples source)]
+    (when (not (data.vector? samples))
+      (return (Problem :path '[:samples] :reason .Shape :expected .Vector :actual (data.kind samples))))
+    (for [sample index samples]
+      (let [shape (map-problem sample keys '{:level true :delta true})]
+        (when (!= shape.reason .None)
+          (return (at-sample shape index shape.path))))
+      (let [level (:level sample)
+            issue (integer-problem u8 level)]
+        (when (!= issue.reason .None) (return (at-sample issue index '[:level])))
+        (let [delta (:delta sample)
+              failure (integer-problem i8 delta)]
+          (when (!= failure.reason .None) (return (at-sample failure index '[:delta])))
+          (when (!= dest nil)
+            (append (addr dest.samples) (Sample (u8 (data.int level)) (i8 (data.int delta)))))))))
+  (when (contains? source :retries)
+    (let [retries (:retries source)
+          issue (integer-problem u16 retries)]
+      (when (!= issue.reason .None)
+        (set! issue.path '[:retries])
+        (return issue))
+      (when (!= dest nil) (set! dest.retries (u16 (data.int retries))))))
+  (when (contains? source :sequence)
+    (let [sequence (:sequence source)
+          issue (integer-problem int sequence)]
+      (when (!= issue.reason .None)
+        (set! issue.path '[:sequence])
+        (return issue))
+      (when (!= dest nil) (set! dest.sequence (int (data.int sequence))))))
+  (Problem))
+
+(defn- shape-problem [err: data.Decode-Error] -> Problem
+  (if err.unknown-key?
+    (Problem :path err.path :reason .Unknown-Key)
+    (Problem :path err.path :reason .Shape :expected err.expected :actual err.actual)))
+
+(defn- check! [source: Data, keys: Keys, order: Order, dest: ^Batch] -> Problem
+  (when (= order .Shape-First)
+    (if (= keys .Strict)
+      (let [[err ok] (data.validate-strict Batch source)]
+        (when (not ok) (return (shape-problem err))))
+      (let [[err ok] (data.validate Batch source)]
+        (when (not ok) (return (shape-problem err))))))
+  (walk! source keys dest))
+
+(defn validate [source: Data, keys: Keys, order: Order] -> [problem: Problem, valid?: bool]
+  (let [issue (check! source keys order nil)]
+    (return issue (= issue.reason .None))))
+
+(defn decode [source: Data, keys: Keys, order: Order] -> [value: Batch, problem: Problem, ok: bool]
+  (let [out (Batch)
+        issue (check! source keys order (addr out))]
+    (when (!= issue.reason .None) (return (zero Batch) issue false))
+    (return out (Problem) true)))

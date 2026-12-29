@@ -34,20 +34,57 @@
 (defn login [role: Role active: bool name: string] -> Event
   (Event :login (Account :active active :profile (Profile :role role :name name))))
 
-(t.deftest nested-constraints-and-first-match
+(defn describe-pattern [event: Event] -> string
+  (event-case (observed event)
+    (Event :login (Account :active true
+                           :profile (Profile :role .Admin :name name))) (selected name)
+    (Event :login (Account :active true)) (selected "member")
+    (Event :login _) (selected "inactive")
+    (Event :retry 0) (selected "first")
+    (Event :retry _) (selected "retry")
+    _ (selected "empty")))
+
+;; Compare results while measuring each implementation independently. Keeping
+;; the counter mutations in a single test avoids a race under parallel tests.
+(defn same-behavior? [event: Event expected: string] -> bool
   (set! visits 0)
   (set! selections 0)
+  (let [reference (describe event)
+        once (and (= visits 1) (= selections 1))]
+    (set! visits 0)
+    (set! selections 0)
+    (let [actual (describe-pattern event)]
+      (and once (= reference expected) (= actual reference)
+           (= visits 1) (= selections 1)))))
+
+(t.deftest nested-constraints-and-first-match
   (let [name (s.lower "  ÅSE  ")
         view (s.trim name)]
     (defer (delete name))
-    (t.is (= (describe (login .Admin true view)) "åse"))
-    (t.is (= (describe (login .Admin false view)) "inactive"))
-    (t.is (= (describe (login .Member true view)) "member"))
-    (t.is (= (describe (login .Member false view)) "inactive"))
+    (t.is (same-behavior? (login .Admin true view) "åse"))
+    (t.is (same-behavior? (login .Admin false view) "inactive"))
+    (t.is (same-behavior? (login .Member true view) "member"))
+    (t.is (same-behavior? (login .Member false view) "inactive"))
     (t.is (= name "  åse  ")))
   (let [empty: Event (zero)]
-    (t.is (= (describe (Event :retry 0)) "first"))
-    (t.is (= (describe (Event :retry 2)) "retry"))
-    (t.is (= (describe empty) "empty")))
-  (t.is (= visits 7))
-  (t.is (= selections 7)))
+    (t.is (same-behavior? (Event :retry 0) "first"))
+    (t.is (same-behavior? (Event :retry 2) "retry"))
+    (t.is (same-behavior? empty "empty"))))
+
+;; Put a broad arm first and interleave the tags. The second login arm
+;; must still handle an inactive administrator after the first test fails.
+(defn classify [event: Event] -> int
+  (event-case event
+    (Event :login (Account :active true)) 1
+    (Event :retry 0) 2
+    (Event :login (Account :profile (Profile :role .Admin))) 3
+    (Event :retry attempts) (+ attempts 10)
+    _ 4))
+
+(t.deftest ordered-arms-and-incomplete-payload-coverage
+  (t.is (= (classify (login .Admin true "a")) 1))
+  (t.is (= (classify (login .Admin false "a")) 3))
+  (t.is (= (classify (login .Member false "a")) 4))
+  (t.is (= (classify (Event :retry 0)) 2))
+  (t.is (= (classify (Event :retry 7)) 17))
+  (t.is (= (classify (zero Event)) 4)))

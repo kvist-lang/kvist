@@ -145,3 +145,26 @@
     (t.is (= n 3))
     (t.is (not bad))
     (t.is (= m 0))))
+
+;; The order of the named inputs differs from their declaration. A fresh
+;; result and a borrowed sibling have different cleanup on both exits.
+(defn window-and-buffer [xs: []int limit: int pass?: bool] -> [window: []int scratch: []int ok: bool]
+  (return xs[1:] (make []int limit) pass?))
+
+(defn use-window [items: []int pass?: bool] -> [sum: int ok: bool]
+  (let [[view scratch] (try (window-and-buffer :pass? pass? :limit 3 :xs items))]
+    (return (+ view[0] (len scratch)) true)))
+
+(t.deftest borrowed-first-and-fresh-second-survive-reordered-arguments
+  (let [xs ([]int [7 11 13])
+        [value good] (use-window xs true)
+        [empty bad] (use-window xs false)
+        [view scratch ok] (window-and-buffer xs :pass? true :limit 2)]
+    (t.is good)
+    (t.is (= value 14))
+    (t.is (not bad))
+    (t.is (= empty 0))
+    (t.is ok)
+    (t.is (= view[1] 13))
+    (t.is (= (len scratch) 2))
+    (t.is (= xs[1] 11))))

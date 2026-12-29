@@ -1,0 +1,38 @@
+(package main)
+(import r "../reader")
+(import data "kvist:data")
+
+;; The wire integer is always an i64. Only the receiving int changes size.
+(defn- check [n: i64, fits?: bool]
+  (let [source: Data {:samples [{:level 8 :delta -1}] :sequence (data.from-int n)}
+        [issue valid?] (r.validate source .Strict .Traversal)
+        [value failure ok] (r.decode source .Strict .Traversal)]
+    (assert (= valid? fits?))
+    (assert (= ok fits?))
+    (if fits?
+      (do
+        (assert (= (len value.samples) 1))
+        (assert (= (i64 value.sequence) n)))
+      (do
+        (assert (= (cap value.samples) 0))
+        (assert (= issue.reason .Range))
+        (assert (= failure.reason .Range))
+        (assert (data.equal? issue.path '[:sequence]))
+        (assert (data.equal? failure.path issue.path))
+        (assert (= issue.target int))
+        (assert (= failure.target int))
+        (assert (= issue.value n))
+        (assert (= failure.value n))))))
+
+(defn main []
+  (let [wide? (= (size-of int) 8)]
+    (check -2147483648 true)
+    (check 2147483647 true)
+    (check -2147483649 wide?)
+    (check 2147483648 wide?)
+    (check -9223372036854775808 wide?)
+    (check 9223372036854775807 wide?)
+    (assert (not (r.fits? uint -1)))
+    (assert (r.fits? uint 4294967295))
+    (assert (= (r.fits? uint 4294967296) wide?))
+    (println (size-of int) "checked")))

@@ -1,0 +1,102 @@
+--- a/src/odin/kvist/emit_data_decode.odin
++++ b/src/odin/kvist/emit_data_decode.odin
+@@ -151,12 +151,13 @@
+     return fmt.tprintf("%s = %s", field.name, value)
+ }
+
+-emit_decode_enum_failure_return :: proc(
++emit_decode_value_failure_return :: proc(
+     builder: ^strings.Builder,
+     path_keys: []string,
+     expected_type, actual_value: string,
+     failure_id: int,
+     body_depth: int = 2,
++    integer := false,
+ ) {
+     path_name := fmt.tprintf("kvist_enum_error_path_%d", failure_id)
+     strings.write_byte(builder, '\n')
+@@ -175,14 +176,29 @@
+         )
+     }
+     append_indent(builder, body_depth)
+-    fmt.sbprintf(
+-        builder,
+-        "return {{}}, data__decode_enum_error(%s, %q, %s), false\n",
+-        path_name,
+-        expected_type,
+-        actual_value,
+-    )
++    if integer {
++        fmt.sbprintf(builder, "return {{}}, data__Decode_Error{{path = kvist_data_retain(%s), expected = .Int, actual = .Int, out_of_range_p = true, expected_type = %q, actual_value = kvist_data_retain(%s)}}, false\n", path_name, expected_type, actual_value)
++    } else {
++        fmt.sbprintf(builder, "return {{}}, data__decode_enum_error(%s, %q, %s), false\n", path_name, expected_type, actual_value)
++    }
+     append_indent(builder, body_depth-1)
++}
++
++emit_decode_integer_check :: proc(
++    builder: ^strings.Builder, path: []string, ty, value, guard: string, id, depth: int,
++) {
++    if ty == "i64" { return }
++    n := fmt.tprintf("%s.payload.int_value", value)
++    // Keep target-dependent limits in the generated program. max(u64)
++    // exceeds the signed payload domain, so only the sign needs checking.
++    outside := fmt.tprintf("%s < 0", n)
++    if ty != "u64" {
++        outside = fmt.tprintf("%s < i64(min(%s)) || %s > i64(max(%s))", n, ty, n, ty)
++    }
++    append_indent(builder, depth)
++    fmt.sbprintf(builder, "if %s {{", decode_guarded_condition(guard, outside))
++    emit_decode_value_failure_return(builder, path, ty, value, id, depth+1, integer = true)
++    strings.write_string(builder, "}\n")
+ }
+
+ decode_enum_value_constructor_text :: proc(
+@@ -492,6 +508,9 @@
+             loop_depth+2,
+         )
+         strings.write_string(builder, "}\n")
++        if expected_kind == "Int" {
++            emit_decode_integer_check(builder, item_path[:], elem_ty, item_name, "", field_id, loop_depth+1)
++        }
+         if enum_supported {
+             invalid := strings.builder_make()
+             defer strings.builder_destroy(&invalid)
+@@ -505,7 +524,7 @@
+             }
+             append_indent(builder, loop_depth+1)
+             fmt.sbprintf(builder, "if %s {{", strings.to_string(invalid))
+-            emit_decode_enum_failure_return(
++            emit_decode_value_failure_return(
+                 builder,
+                 item_path[:],
+                 elem_ty,
+@@ -692,6 +711,9 @@
+                 )
+                 strings.write_string(builder, "}\n")
+             }
++            if expected_kind == "Int" {
++                emit_decode_integer_check(builder, field_path[:], field.ty, field_name, field_guard, field_id, 1)
++            }
+             if managed {
+                 decoded_text = emit_call_text("kvist_data_retain", []string{decoded_text})
+             }
+--- a/src/kvist/data/data.kvist
++++ b/src/kvist/data/data.kvist
+@@ -15,6 +15,7 @@
+   expected-type: string
+   actual-value: Data
+   unknown-key?: bool
++  out-of-range?: bool
+ ])
+
+ (defn decode-error
+@@ -68,6 +69,8 @@
+     (when error.unknown-key?
+       (let [key (decode-diagnostic-value error.actual-value) :defer]
+         (return (fmt.aprintf "at %s: unknown field %s" path key))))
++    (when error.out-of-range?
++      (return (fmt.aprintf "at %s: %d outside %s" path (int error.actual-value) error.expected-type)))
+     (if error.enum-value?
+       (let [actual (decode-diagnostic-value error.actual-value) :defer]
+         (fmt.aprintf "at %s: expected keyword for %s, got %s"

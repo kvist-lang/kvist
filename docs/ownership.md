@@ -156,11 +156,27 @@ check repeated calls, forwarded results, explicit consumption and
 temporary inputs. The [tracked tests](../examples/coverage/packages/ownership-transfer-tests.kvist)
 also exercise generated cleanup at runtime.
 
-An allocating argument needs the same care. Given a function
-`wrap` that stores its string parameter in a borrowed field, returning
-`(wrap (strings.clone path))` gives the caller no cleanup contract for
-the anonymous copy. Put the clone in the constructor directly, or have
-the wrapper make the copy itself.
+A wrapper with one direct constructor can store a fresh string in a
+single field. The caller then owns that field. This example reuses
+`Session` above and imports `strings` from `core:strings`.
+
+```clojure
+(import strings "core:strings")
+
+(defn wrap [path: string] -> Session (Session :path path))
+
+(defn show [path: string]
+  (let [view (wrap path)
+        copy (wrap (strings.clone path))]
+    (fmt.println view.path copy.path)))
+```
+
+Here `copy.path` gets one deletion. The input to `view` stays with its
+original owner. The same rule works for a flat record with several
+fields and reordered named arguments. It requires a known allocation
+and a unique destination. If the wrapper also computes other fields
+with calls, or reuses the parameter, keep the allocation in a named
+binding for local use or make the copy inside the constructor.
 
 The same lifetime rule applies when the view is a string. If `strip`
 returns a trimmed view, the following version copies the text while

@@ -198,7 +198,7 @@ native_result_expr_leaves :: proc(
     }
     if _, called, found := resolve_proc_call_decl(e, head); found && called != nil {
         if result_count == 1 && result_index == 0 {
-            return clone_struct_field_slice(called.owned_result_leaf_fields[:])
+            return proc_call_owned_result_fields(e, form)
         }
         return infer_proc_native_result_leaves(e, called, result_index, result_count, depth+1)
     }
@@ -245,4 +245,54 @@ infer_proc_native_result_leaves :: proc(e: ^Emitter, decl: ^Proc_Decl, result_in
         }
     }
     return
+}
+
+// A constructor wrapper normally borrows a string argument. At a particular
+// call it can instead store a fresh anonymous allocation, just like a direct
+// constructor. Require one exact destination, no other uses of the parameter
+// and no intervening calls. A local string always keeps its previous owner.
+string_constructor_field :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, slot: int) -> ^Struct_Field {
+    if fn == nil || fn.returns.kind != .Single || len(fn.body) != 1 ||
+       slot < 1 || slot >= len(form.items) || form.items[0].local_call { return nil }
+    arg := form.items[slot]
+    if arg.kind != .List || len(arg.items) == 0 || arg.items[0].kind != .Symbol || arg.items[0].local_call { return nil }
+    args := form.items[1:]
+    param, matched := ownership_ir_call_parameter_index(fn, args, first_keyword_arg_tail_start(args), slot-1)
+    if !matched || fn.params[param].ty != "string" || fn.params[param].ownership == .Owned { return nil }
+    ctor := fn.body[0]
+    if decl_head_name(ctor) == "return" && len(ctor.items) == 2 { ctor = ctor.items[1] }
+    record, ok := proc_single_struct_return(e, fn)
+    if !ok || ctor.kind != .List || len(ctor.items) < 2 || !result_symbol_maps_to_name(ctor.items[0], record.name) { return nil }
+    field: ^Struct_Field
+    for value, i in ctor.items[1:] {
+        if value.kind == .Keyword { continue }
+        if value.kind == .List || value.kind == .Vector || value.kind == .Brace || value.kind == .Set { return nil }
+        if !result_symbol_maps_to_name(value, fn.params[param].name) { continue }
+        destination, known := ownership_ir_struct_field_for_call_arg(e, ctor, i+1)
+        if field != nil || !known || destination.ty != "string" { return nil }
+        field = destination
+    }
+    if field != nil { record_view_dependency(e, fn.name) }
+    return field
+}
+
+fresh_string_constructor_field :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, slot: int) -> ^Struct_Field {
+    field := string_constructor_field(e, form, fn, slot)
+    if field == nil { return nil }
+    arg := form.items[slot]
+    // Use fixed-point facts for user procedures to avoid re-entering
+    // lifetime inference on a recursive call. A custom allocator or a
+    // conditional foreign result cannot establish the default destructor.
+    producer := decl_head_name(arg)
+    if _, called, found := resolve_proc_call_decl(e, producer); found {
+        if !called.owns_result || called.borrows_result || called.returns.kind != .Single ||
+           called.returns.single_ty != "string" { return nil }
+        record_view_dependency(e, called.name)
+    } else if !(len(arg.items) == 2 &&
+                (imported_interop_call_matches(e, producer, "core:strings", "clone") ||
+                 imported_interop_call_matches(e, producer, "core:strings", "concatenate"))) &&
+              !imported_interop_call_matches(e, producer, "core:fmt", "aprintf") {
+        return nil
+    }
+    return field
 }

@@ -76,46 +76,6 @@ symbols_append_unique_records :: proc(builder: ^strings.Builder, seen: ^map[stri
     }
 }
 
-symbols_append_core_helper_alias_records :: proc(builder: ^strings.Builder, seen: ^map[string]bool, output: string) {
-    lines := strings.split_lines(output, context.allocator)
-    defer delete(lines)
-    for line in lines {
-        if line == "" || line == "kind\tname\tline\tcolumn\tdetail\tsignature\tdoc" || line == "kind\tname\tline\tcolumn\tdetail\tsignature\tdoc\tfile" {
-            continue
-        }
-        fields, ok_fields := symbols_split_record_fields(line)
-        _ = ok_fields
-        if len(fields) < 7 {
-            delete(fields)
-            continue
-        }
-        for len(fields) < 8 {
-            append(&fields, "")
-        }
-        name := fields[1]
-        if !strings.has_prefix(name, "core.") || len(name) <= len("core.") {
-            delete(fields)
-            continue
-        }
-        // The delegated names below get their own bare records with
-        // the underlying declarations and normal shadowing rules.
-        bare_name := name[len("core."):]
-        if explicit_core_function(bare_name) || (CORE_COLLECTIONS && contains_text(core_collection_names, bare_name)) {
-            delete(fields)
-            continue
-        }
-        key := fmt.tprintf("kvist helper\t%s", bare_name)
-        if seen[key] {
-            delete(key)
-            delete(fields)
-            continue
-        }
-        seen[key] = true
-        fmt.sbprintf(builder, "kvist helper\t%s\t%s\t%s\tkvist:core\t%s\t%s\t%s\n", bare_name, fields[2], fields[3], fields[5], fields[6], fields[7])
-        delete(fields)
-    }
-}
-
 symbols_split_record_fields :: proc(line: string) -> (fields: [dynamic]string, ok: bool) {
     rest := line
     for {
@@ -139,7 +99,10 @@ symbols_top_level_kind_exported :: proc(kind: string) -> bool {
     }
 }
 
-symbols_append_source_package_records :: proc(builder: ^strings.Builder, seen: ^map[string]bool, import_path, alias, package_file, output: string, package_kind: string = "", referred: []string = nil, core_exports_only := false) {
+symbols_append_source_package_records :: proc(
+    builder: ^strings.Builder, seen: ^map[string]bool, import_path, alias, package_file, output: string,
+    package_kind: string = "", referred: []string = nil, core_exports_only := false, include_core_helpers := false,
+) {
     lines := strings.split_lines(output, context.allocator)
     defer delete(lines)
     for line in lines {
@@ -187,6 +150,14 @@ symbols_append_source_package_records :: proc(builder: ^strings.Builder, seen: ^
             seen[fmt.tprintf("%s\t%s", kind_text, dot_name)] = true
             fmt.sbprintf(builder, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n",
                          kind_text, dot_name, line_text, column_text, detail, signature, doc, package_file)
+        }
+        // Core loads public macros automatically. Function composition and
+        // ordinary procedures need imports. Keep the original declaration
+        // kind here, before the editor groups all exports as kvist package.
+        if include_core_helpers && import_path == "kvist:core" && kind == "macro" && !core_function_file(package_file) &&
+           !(CORE_COLLECTIONS && contains_text(core_collection_names, name)) {
+            fmt.sbprintf(builder, "kvist helper\t%s\t%s\t%s\tkvist:core\t%s\t%s\t%s\n",
+                         name, line_text, column_text, signature, doc, package_file)
         }
         // Locals and explicit referrals precede automatic core names.
         // Preserve both candidates for ambiguous explicit imports.
@@ -744,13 +715,12 @@ imported_symbols_source :: proc(path, source: string) -> (output: string, err: C
 
 editor_core_package_symbols_append :: proc(builder: ^strings.Builder, seen: ^map[string]bool, result_allocator: runtime.Allocator) {
     context.allocator = result_allocator
-    package_output, ok_package := package_symbols_source("kvist:core", "core", "kvist package")
+    package_output, ok_package := package_symbols_source("kvist:core", "core", "kvist package", include_core_helpers = true)
     context.allocator = context.temp_allocator
     if !ok_package {
         return
     }
     symbols_append_unique_records(builder, seen, package_output)
-    symbols_append_core_helper_alias_records(builder, seen, package_output)
     context.allocator = result_allocator
     delete(package_output)
     context.allocator = context.temp_allocator
@@ -894,7 +864,7 @@ editor_symbols_source :: proc(path, source: string) -> (output: string, err: Com
     return strings.clone(strings.to_string(builder), result_allocator), {}, true
 }
 
-package_symbols_source :: proc(import_path, alias: string, package_kind: string = "") -> (output: string, ok: bool) {
+package_symbols_source :: proc(import_path, alias: string, package_kind: string = "", include_core_helpers := false) -> (output: string, ok: bool) {
     result_allocator := context.allocator
     old_allocator := context.allocator
     temp_scope := runtime.default_temp_allocator_temp_begin()
@@ -948,7 +918,8 @@ package_symbols_source :: proc(import_path, alias: string, package_kind: string 
             _ = package_err
             return "", false
         }
-        symbols_append_source_package_records(&builder, &seen, import_path, resolved_alias, file.path, package_output, package_kind)
+        symbols_append_source_package_records(&builder, &seen, import_path, resolved_alias, file.path, package_output, package_kind,
+                                             include_core_helpers = include_core_helpers)
         context.allocator = result_allocator
         delete(package_output)
         context.allocator = context.temp_allocator

@@ -1,85 +1,137 @@
 # Checking integer ranges at a Data boundary
 
-Run the nine [Kvist tests](main.kvist) with the standard compiler.
+The [experimental reader](reader/reader.kvist) compares two error orders
+using ordinary Kvist. It leaves the [standard readers](../../docs/data.md#typed-boundaries)
+and their native casts unchanged. Run the 16 [tests](main.kvist) with the
+standard compiler.
 
 ```sh
 kvist test experiments/data-integer-ranges/main.kvist --track-memory --ownership-audit
 ```
 
-A sample has an unsigned level and a signed delta. Data stores integers
-as signed 64-bit values. The application needs an exact conversion to
-`u8` and `i8`.
+A batch contains a vector of samples with a `u8` level and an `i8` delta.
+It also has optional `u16` retries and an optional native `int` sequence.
+Data represents an integer as an `i64`. Narrowing it before checking loses
+the information needed to distinguish `0` from `256` in a level.
 
-| Input `level`, `delta` | Current strict reader | Checked example |
+| Input `level`, `delta` | Standard strict reader | Checked reader |
 |---|---|---|
 | `0, -128` or `255, 127` | Preserves both values | Preserves both values |
-| `-1, 128` | Returns `255, -128` | Rejects the sample |
-| `256, -129` | Returns `0, 127` | Rejects the sample |
-| Missing field, extra key or wrong kind | Rejects the sample | Rejects the sample |
+| `-1, 128` | Returns `255, -128` | Reports `-1` outside `u8` |
+| `256, -129` | Returns `0, 127` | Reports `256` outside `u8` |
+| Missing required field or wrong kind | Rejects the sample | Rejects the sample |
 
-## Check the original integer
+## Which failure should win?
 
-`(fits? u8 n)` compares an `i64` payload with the range of an integer
-type before any cast. The generic function uses the target's `size-of T`
-and signedness. For targets narrower than 64 bits it computes an exclusive
-upper bound of 2 raised to the number of value bits. The lower bound is
-zero for unsigned integers and the negative of that limit for signed ones.
-For widths of 64 bits and above, every signed input fits a signed target.
-An unsigned target still rejects negative inputs. This avoids computing
-`2^63` in an `i64` or testing a conversion by casting back from `u64`,
-which would accept `-1`.
-
-The tests check both endpoints and one step outside for 8, 16 and 32 bits.
-At 64 and 128 bits the tests use the limits of the Data representation.
-Native `int` and `uint` have separate expectations for 32-bit and 64-bit
-targets. These are predicate tests. The current typed reader accepts
-`int`, `i8` through `i64` and `u8` through `u64`. The experiment does
-not add `uint`, `i128` or `u128` to its supported field types.
-
-## Keep validation and decoding in agreement
+**Use traversal order for a checked reader.** Check each integer's kind and
+range together when the reader reaches it. This follows the existing field
+and array order and lets the reader stop at the first incompatible value.
+For example, a later malformed sample cannot hide an earlier overflow.
 
 ```clojure
-(let [source: Data {:samples [{:level 8 :delta 0} {:level 256 :delta 1}]}
-      [issue valid?] (validate-batch source)
-      [batch failure decoded?] (checked-batch source)]
-  (assert (not valid?))
-  (assert (not decoded?))
-  (assert (= issue.path '[:samples 1 :level]))
-  (assert (= issue.path failure.path)))
+(import r "./reader")
+(import data "kvist:data")
+
+(defn main []
+  (let [source: Data {:samples [{:level 256 :delta 0} {:level 1 :delta false}]}
+        [issue valid?] (r.validate source .Strict .Traversal)
+        [batch failure ok] (r.decode source .Strict .Traversal)]
+    (assert (not valid?))
+    (assert (not ok))
+    (assert (data.equal? issue.path '[:samples 0 :level]))
+    (assert (data.equal? issue.path failure.path))
+    (assert (= issue.target u8))
+    (assert (= issue.value 256))
+    (assert (= (cap batch.samples) 0))))
 ```
 
-`validate-batch` runs `data.validate-strict` on the complete input before
-reading integer payloads. Shape errors therefore take priority, even if
-an earlier sample is out of range. Given a valid shape, the first failing
-sample wins, with `:level` checked before `:delta`. The optional
-`:retries` field uses its native default of 3 when absent. An explicit
-`nil` fails the shape check and `65536` fails the `u16` range check.
+The comparison mode `.Shape-First` runs the existing typed validator on
+the whole batch before the same checked walk. It reports the wrong kind
+at `[:samples 1 :delta]` in this example. Both orders accept the same
+messages. They differ on error priority and how far they read before
+returning. No public names or switches are proposed here.
 
-`checked-batch` calls that validator before decoding. On failure it returns
-the same path and reason without constructing the sample array. This
-keeps the example small at the cost of walking valid input more than
-once. Its local `Problem` preserves the path of a shape error and omits
-the detailed expected and actual kinds available in `data.Decode-Error`.
+| Conditions, in reader order | `.Traversal` | `.Shape-First` |
+|---|---|---|
+| Overflow in row 0, wrong kind in row 1 | Row 0 range | Row 1 kind |
+| Overflow in level, missing delta in the same row | Level range | Delta kind |
+| Missing level, overflow in delta | Level kind | Level kind |
+| Strict, unknown key and overflow in the same row | Unknown key | Unknown key |
+| Strict, overflow in row 0 and unknown key in row 1 | Row 0 range | Row 1 key |
+| Open, overflow and an extra key | Range | Range |
+
+Key policy is independent of the order. `.Strict` checks each map's keys
+in insertion order on entry, before its declared fields. A string key
+`"level"` differs from the keyword `:level`. `.Open` ignores extra keys at
+every depth. Both modes visit fields in declaration order and rows in
+index order. Absent `:retries` and `:sequence` use 3 and 0. Present `nil`
+fails the kind check.
+
+## Agreement and cleanup
+
+Both entry points call `walk!`. Validation passes a nil destination and
+constructs no native batch. Decoding builds a private batch and moves it
+to the caller only on success. If a late field fails, the generated
+cleanup releases the partial array, and the caller receives a zero batch
+with no backing storage. The tests observe a two-row prefix inside
+`walk!` before checking the public result of the experiment under memory
+tracking. They also read an unknown key from an error path after the
+input and its dynamically allocated key have left scope.
+
+A `Problem` carries the path and reason. A shape failure records the two
+Data kinds. A range failure records the target type and original signed
+integer. A strict key failure preserves the offending key in the path.
+The tests pair eight possible rows in all 64 orders under both key
+policies. For each of these 128 inputs and policies they compare validation
+and decoding in both orders and use the standard typed validator as an
+independent check on the shape-first answer.
+
+## Check the original integer on the target
+
+`(r.fits? u8 n)` uses the target's `size-of T` and signedness. For targets
+narrower than 64 bits it computes an exclusive upper bound of 2 raised to
+the number of value bits. The lower bound is zero for unsigned integers
+and the negative of that limit for signed ones. For widths of 64 bits
+and above, every Data integer fits a signed target. An unsigned target
+still rejects negative input. This avoids computing `2^63` in an `i64` or
+testing a conversion by casting back from `u64`, which would accept `-1`.
+
+The predicate tests include `uint`, `i128` and `u128`. The standard typed
+reader continues to support `int`, `i8` through `i64` and `u8` through
+`u64` for integer fields.
+
+Run the [width probe](width/main.kvist) with Odin, `wasm-ld` and Node
+with WASI support. The script accepts an optional path to the Kvist CLI.
+
+```sh
+experiments/data-integer-ranges/verify-width.sh
+```
+
+The [script](verify-width.sh) compiles one Kvist source, runs its generated
+Odin on the host, checks it for Linux i386 and executes it for WASI wasm32.
+On an arm64 host the outputs are `8 checked` and `4 checked`. It tests the
+32-bit signed endpoints, one step outside each, and both Data endpoints.
+Each case validates and decodes a real `:sequence` field after a valid
+sample. The four out-of-range cases on wasm32 also check the empty
+failure result, the path, the original integer and the target type.
 
 ## Where a production check belongs
 
-Keep the [documented key policy](../../docs/data.md#typed-boundaries)
-independent of integer fidelity. Changing the existing readers would
-turn previously accepted messages into failures. A checked option should
-apply equally to open and strict records.
+A generated reader can keep its current strategy of validating first and
+constructing only after success. **Error priority and allocation strategy
+are separate decisions.** The validator can report the first failure in
+traversal order even if construction occurs in a second pass.
 
-Both readers already generate their checks in
-[emit_data_decode.odin](../../src/odin/kvist/emit_data_decode.odin).
-Use the same integer predicate immediately after the kind check in
+In [emit_data_decode.odin](../../src/odin/kvist/emit_data_decode.odin), place
+the same range check immediately after the kind check in
 `emit_decode_struct_value` for present fields and in
 `emit_decode_dynamic_array_field` for scalar elements. These sites already
 have the field or index path and the guard for an omitted default.
 `decode_field_parts` identifies integer targets, but changing its cast alone
 would miss validation, which discards the constructed expression.
 
-A range failure needs the target type and the source integer alongside
-the path. Reporting an expected and actual kind of `.Int` would hide the
-reason. Keep the unchecked constructors behind successful validation so
-a bad late element cannot leave a partially allocated target. Decide
-whether to preserve shape-first error ordering or report the first error
-in traversal order before choosing a public API.
+The [generator comparison](generated/README.md) exercises both sites on
+private copies of the current compiler. It extends the handwritten example
+to scalar arrays, path prefixes, defaults and records that own nested
+buffers, strings and Data. It also runs native `int` field and array checks
+on a 32-bit target.

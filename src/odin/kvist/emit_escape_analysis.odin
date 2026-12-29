@@ -286,18 +286,15 @@ body_may_escape_deferred_binding :: proc(e: ^Emitter, forms: []CST_Form, name: s
 }
 
 switch_escape_deferred_binding_span_names :: proc(e: ^Emitter, form: CST_Form, names: []string, returns: Return_Spec) -> (Span, bool) {
-    if len(form.items) < 4 {
-        return {}, false
-    }
-    i := 2
-    for i < len(form.items) {
-        if i+1 >= len(form.items) {
-            return {}, false
+    if len(form.items) < 5 || len(form.items)%2 == 0 { return {}, false }
+    query: Result_Dependency_Query
+    defer delete(query.states)
+    fn := Proc_Decl{returns = returns}
+    count := result_dependency_count(&fn)
+    for i in 0..<count {
+        if result_dependency_expr(e, form, names, result_dependency_type(&fn, i), i, count, &query, 0) {
+            return form.span, true
         }
-        if span, ok := form_escape_deferred_binding_span_names(e, form.items[i+1], names, returns); ok {
-            return span, true
-        }
-        i += 2
     }
     return {}, false
 }
@@ -346,6 +343,16 @@ form_returns_independent_call_result :: proc(e: ^Emitter, form: CST_Form) -> boo
         proof := Result_Path_Proof{e = e, seen = make(map[Result_Dependency_Key]bool), allow_copies = true}
         defer delete(proof.seen)
         return result_path_proc(&proof, {decl = proc_decl})
+    }
+    // A new table owns its buckets. Only entries with no borrowed storage
+    // make that sufficient to release the source. Use the concrete call
+    // type so generic producers follow the same rule as handwritten ones.
+    if type_text_is_map(proc_decl.returns.single_ty) && !contract.result_uncertain {
+        for param in proc_decl.params { if param.ownership == .Owned { return false } }
+        if ty, known := obvious_form_type(e, form); known {
+            key, value, table := map_type_parts(ty)
+            return table && type_text_is_plain_value(e, key) && type_text_is_plain_value(e, value)
+        }
     }
     return strings.trim_space(proc_decl.returns.single_ty) == "string" ||
            type_text_has_managed_lifecycle(e, proc_decl.returns.single_ty)
@@ -602,7 +609,7 @@ form_value_carries_deferred_binding_names :: proc(e: ^Emitter, form: CST_Form, n
         }
         // A returned record can carry a borrowed field into a consuming
         // store without the constructor itself consuming that field.
-        query: Result_Dependency_Query
+        query := Result_Dependency_Query{trace_views = true}
         defer delete(query.states)
         called, mask := borrowed_call_inputs(e, form, names, &query)
         if called != nil && called.returns.kind == .Single &&

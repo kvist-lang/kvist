@@ -15,8 +15,9 @@ reduce the number of special cases in the compiler and grow the library
 written in Kvist. Keep the [language reference](language.md) and
 [package guide](packages.md) authoritative for supported behavior.
 
-The [first](#first-consolidation-round), [second](#second-consolidation-round)
-and [third](#third-consolidation-round) rounds record the changes since this review. See [what comes next](#what-comes-next)
+The [first](#first-consolidation-round), [second](#second-consolidation-round),
+[third](#third-consolidation-round) and [fourth](#fourth-consolidation-round)
+rounds record the changes since this review. See [what comes next](#priorities-after-the-fourth-round)
 for the current priorities. The measurements below retain the P82 baseline.
 
 ## Evidence at the review point
@@ -462,8 +463,9 @@ A comparison of generated Odin caught two other cases. Returning
 `(wrap (copied text))` through a borrowing wrapper left the caller
 without cleanup for the copy. A direct constructor gives the receiving
 field one cleanup. A trim wrapper could also return a view of a local
-case conversion after its buffer was deleted. The compiler now rejects
-these escapes. The build-time text example returns a fresh string on
+case conversion after its buffer was deleted. This round rejected both
+escapes. The [fourth round](#application-findings) adds a cleanup contract
+for a direct wrapper with a unique destination. The build-time text example returns a fresh string on
 both branches so its ordinary runtime definition is also safe.
 
 On an isolated copy of Vev `d031f2b8`, both `(slice path 0)` workarounds
@@ -515,3 +517,141 @@ Earlier runs in this round checked installation, source edits with cold
 and warm caches, the REPL and nREPL, and typed macro consumers in Vev,
 Kimen and Ro Agent Ops. The application checks cover those specific
 programs and revisions. They do not establish general lifetime safety.
+
+## Fourth consolidation round
+
+### Following each result separately
+
+[Direct named returns](../src/odin/kvist/direct_named_results.odin) now
+share the selected procedure and source argument positions with lifetime
+analysis and [call inspection](tooling.md#inspect-individual-calls).
+One call can return a borrowed window, a new allocation and a status.
+
+```clojure
+(defn window-and-buffer [xs: []int limit: int pass?: bool]
+  -> [window: []int scratch: []int ok: bool]
+  (return xs[1:] (make []int limit) pass?))
+
+(defn use-window [items: []int pass?: bool] -> [sum: int ok: bool]
+  (let [[view scratch] (try (window-and-buffer :pass? pass? :limit 3 :xs items))]
+    (return (+ view[0] (len scratch)) true)))
+```
+
+The last argument backs the first result. The caller deletes `scratch`
+on either exit. It never deletes `view`. The [tracked program](../experiments/try/partials/main.kvist)
+exercises both exits. The [compiler tests](../tests/compiler_named_origins_test.odin)
+also place a fresh string first and a borrowed slice second. They check
+the source map, KVO005 at the invalid use and the two result descriptions.
+Changing only the body of an imported procedure from returning `b` to
+returning `a` moves the reported origin and updates the cached diagnostic.
+
+The shared rule requires an explicit single return with a complete,
+unambiguous argument list. It recognizes ordinary strings, slices and
+known allocations. Branches, generic substitutions and default arguments
+still use the existing analyses. The cleanup verifier remains independent.
+
+### Application findings
+
+Vev exposed two distinct cases. A wrapper that puts a fresh string
+directly in one field can transfer that allocation. A named string
+passed to the same wrapper can still be borrowed. In the [tracked
+tests](../examples/coverage/packages/ownership-transfer-tests.kvist)
+the field order differs from the argument order. The caller cleans up
+the right field of one pair and the left field of the other. A conditional
+input can pass through a direct constructor to a consuming store. A
+local binding cannot assume both branches own their storage.
+
+A copied array of records can also be independent of a query argument.
+The [dependency analysis](../src/odin/kvist/emit_result_dependencies.odin)
+looks up the mapped constructor name, follows the returned fields and
+examines the construction of a native buffer when tracing a view.
+An unclassified result of a foreign call with multiple outputs cannot by
+itself establish that one particular output borrows from an argument.
+Foreign code still needs accurate lifetime contracts.
+The [regressions](../tests/compiler_returned_views_test.odin) distinguish
+a plain label, a copy, the input itself and a trimmed view. Explicit
+`:defer` and proofs of independence still have conservative cases.
+
+### Two ordinary Kvist procedures
+
+[select-keys and update-vals](packages.md#selecting-keys-and-updating-values)
+ship through explicit `kvist:core` imports. [Both definitions](../src/kvist/core/maps.kvist)
+use native maps and ordinary Kvist signatures. A static callback can
+change the value type. Selection distinguishes absence from a present
+zero. Keys come from the request, so equal strings with different backing
+storage have observable lifetimes. These are shallow copies.
+
+The [inventory checks](../experiments/core-foundations/native-maps/README.md)
+measure two allocations and two releases for the small two-stage example.
+An independent table of plain keys and values can leave a scope that
+releases the original. Single-file emission now skips unused procedures
+in the installed, side-effect-free core package. Local packages named
+`core` keep their own declarations. The reader accepts compact value
+types such as `map[int][]byte`. Nested function types retain their arrow
+when the threading macro is in scope.
+
+### Two design trials
+
+1. The [checked reader comparison](../experiments/data-integer-ranges/README.md)
+   exercises 128 input and key-policy combinations. The
+   [generated version](../experiments/data-integer-ranges/generated/README.md)
+   checks integer bounds at the existing kind checks and constructs
+   values only after validation succeeds. Prefer the first failure in
+   traversal order. Keep key policy separate. The proposed
+   `:integers :checked` option remains a design question. Ordinary readers still
+   use native casts.
+2. The [constructor pattern trial](../experiments/native-match/README.md)
+   runs in the standard compiler through a private Kvist macro. It uses
+   one native `case` and dot access. Overlapping arms respect source
+   order. The empty union still needs a fallback. The macro uses a
+   handwritten schema and reports errors at the call. Public `match`
+   still handles Data. Native payloads now receive better escape checks
+   in ordinary `case`, including aliases, shadowing and the default.
+
+### Priorities after the fourth round
+
+1. Carry the per-result proof through a forwarding procedure and two
+   return paths. Report an uncertain origin when the alternatives
+   disagree. Check local names, cleanup, warm builds and editor output.
+2. Compare both integer policies in one package. Test cache invalidation
+   when only the option changes, preserve existing `Decode-Error`
+   constructors and decide on the public spelling before promotion.
+3. Use the pattern trial to compare schema access through typed macros
+   with compiler support. Require field-level locations, missing-case
+   diagnostics and the same lifetime checks through both paths.
+4. Test a larger native map pipeline in a real consumer. Measure
+   intermediate allocations and review callback order and discoverability
+   before adding any automatic referrals.
+
+### Verification of the fourth round
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, the standard CLI
+passed 104 tracked ownership tests, 10 partial-result tests, nine native
+map tests, 16 range tests and two pattern tests. The pattern driver also
+checked eight diagnostics and two capture lifetimes. Both isolated reader
+builds passed 11 tests each. Their width probes ran on the host and
+WASI wasm32 and compiled for Linux i386. The latter target was checked
+without executing the program. The installed composition comparison
+covered cold and warm compilation, separate packages and REPL recovery.
+
+The [typed macro fixtures](../experiments/buildtime/applications/README.md#typed-macros)
+passed against pinned copies of Vev, Kimen and Ro Agent Ops. Upstream
+code still reports ownership warnings. The checks compare selected
+predicates, expansions, invalid inputs and cache refreshes. In a separate
+copy of Vev `d031f2b8` with both session path workarounds removed, the
+extensions build passed six tracked tests and the `release-board` process
+checks. The previously recorded KVO008 for the file handle remains.
+
+Running the examples in [the package guide](packages.md#selecting-keys-and-updating-values),
+[the ownership guide](ownership.md#borrowed-fields-in-multiple-results)
+and this round's window example gave `2 false false`, `example example`
+and `14 true`. The call report identified `items` as the third argument
+and the source of `window`, with separate deletion of `scratch`.
+
+Clean source archives passed all 1,473 compiler tests and 33 CLI tests
+in each configuration, first with the standard compiler and then with
+derivation, build calls, extensions, hygiene and typed macros enabled
+together. Both runs used warnings as errors and memory tracking. One
+older test had required lookup helpers in a program with no lookups.
+The suite now checks both omission from that program and inclusion
+when `get` and `contains?` are called.

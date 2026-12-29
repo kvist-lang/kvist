@@ -32,6 +32,17 @@ FOCUSED = (
     "core_identity_eager_inference_also_works_for_user_functions",
     "unchanged_generic_result_preserves_native_array_owner",
     "call_inspection_identifies_exact_generic_returns",
+    "named_result_arguments_are_scoped_to_the_selected_call",
+    "named_result_cache_rechecks_body_changes_and_reordered_inputs",
+    "named_call_reports_and_checks_the_same_owner_per_result",
+    "native_case_checks_arm_local_payloads_and_the_default",
+    "returning_a_record_needs_a_path_to_the_input_storage",
+    "conditional_string_in_a_local_wrapper_needs_an_owner",
+    "package_thread_macro_preserves_nested_callback_type_arrows",
+    "native_map_functions_need_an_explicit_import",
+    "native_map_functions_keep_static_callbacks_and_local_shadowing",
+    "fresh_plain_map_can_leave_a_deferred_source_scope",
+    "compact_map_values_preserve_slice_and_array_types",
     "core_functions_compose_across_declarations", "core_function_signatures_reject_ambiguous_operands",
     "deferred_inputs_allow_enum_and_scalar_aliases", "deferred_aliases_do_not_hide_borrowed_storage",
     "native_tail_panic_terminates_without_a_return_value", "shadowed_tail_panic_still_returns_a_value",
@@ -362,7 +373,7 @@ def verify(source, lane, compiler, options):
     for suite in ("exhaustive-case", "native-match", "try/imports", "try/cleanup", "try/ordering",
                   "framed-stream/sink-tests", "try/scopes", "try/retries", "try/files", "try/partials",
                   "recur/basics", "recur/ordering", "recur/ownership", "transform-bindings", "core-expansion",
-                  "core-foundations/automatic-identity/tests", "data-integer-ranges"):
+                  "core-foundations/automatic-identity/tests", "core-foundations/native-maps", "data-integer-ranges"):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"experiments/{suite}/main.kvist",
             "--track-memory", "--ownership-audit")

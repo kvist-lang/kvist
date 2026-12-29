@@ -1,0 +1,98 @@
+(package tests)
+
+;; This private experiment knows the two constructors of Event. The standard
+;; macro evaluator sees syntax, so keep the small schema explicit here.
+(defmacro- field-type [record key]
+  (cond
+    (and (= record 'Account) (= key ':active)) 'bool
+    (and (= record 'Account) (= key ':profile)) 'Profile
+    (and (= record 'Profile) (= key ':role)) 'Role
+    (and (= record 'Profile) (= key ':name)) 'string
+    :else (error (str "unknown " (source record) " field " (source key)))))
+
+(defmacro- fields-plan [record path fields seen plan]
+  (if (= (count fields) 0)
+    plan
+    (let [key (first fields)]
+      (cond
+        (not (keyword? key)) (error (str "expected field keyword in " (source record)))
+        (< (count fields) 2) (error (str "missing pattern for " (source key)))
+        (contains? seen key) (error (str "repeated field " (source key)))
+        :else
+        (let [ty (field-type record key)
+              child (symbol (str (source path) "." (name key)))
+              next (pattern-plan ty child (nth fields 1) plan)]
+          (fields-plan record path (slice fields 2) (forms seen key) next))))))
+
+;; A plan holds all conditions and a flat let vector. Project the captures
+;; only inside the winning arm. Each path starts at a fresh payload name.
+(defmacro- pattern-plan [ty path p plan]
+  (let [tests (first plan)
+        bindings (nth plan 1)]
+    (cond
+      (= p '_) plan
+      (or (and (= ty 'bool) (contains? '[true false] p))
+          (and (= ty 'Role) (contains? '[.Admin .Member] p))
+          (and (= ty 'string) (string? p))
+          (and (= ty 'int) (number? p)))
+      (vector `[~@(slice tests 0) (= ~path ~p)] bindings)
+
+      (and (list? p) (> (count p) 0) (= (first p) ty)
+           (contains? '[Account Profile] ty))
+      (fields-plan ty path (rest p) (forms) plan)
+
+      (and (symbol? p) (not (contains? '[true false nil] p))
+           (not (contains? (source p) ".")))
+      (if (contains? bindings p)
+        (error (str "duplicate capture " (source p)))
+        (vector tests `[~@(slice bindings 0) ~p ~path]))
+
+      :else (error (str "expected " (source ty) " pattern at " (source p))))))
+
+(defmacro- checked-arm [pair]
+  (let [p (first pair)]
+    (cond
+      (not (= (count pair) 2)) (error "expected a result for every pattern")
+      (= p '_) (error "put the wildcard last")
+      (not (and (list? p) (= (count p) 3) (= (first p) 'Event)))
+      (error "expected an Event constructor pattern")
+      (not (contains? '[:login :retry] (nth p 1)))
+      (error (str "unknown Event variant " (source (nth p 1))))
+      :else pair)))
+
+(defmacro- arm-tag [pair] (nth (first pair) 1))
+
+(defmacro- arm-branch [variant ty path pairs fallback]
+  (if (= (count pairs) 0)
+    fallback
+    (let [pair (first pairs)
+          p (first pair)]
+      (if (= (nth p 1) variant)
+        (let [plan (pattern-plan ty path (nth p 2) '[[] []])
+              tests (first plan)
+              bindings (nth plan 1)
+              value (nth pair 1)
+              body (if (= (count bindings) 0) value `(let [~@(slice bindings 0)] ~value))]
+          (cond
+            (= (count tests) 0)
+            (if (contains? (map arm-tag (rest pairs)) variant)
+              (error (str "unreachable arm after unconstrained " (source variant)))
+              body)
+            (= (count tests) 1) `(if ~(first tests) ~body
+                                   ~(arm-branch variant ty path (rest pairs) fallback))
+            :else `(if (and ~@(slice tests 0)) ~body
+                     ~(arm-branch variant ty path (rest pairs) fallback))))
+        (arm-branch variant ty path (rest pairs) fallback)))))
+
+(defmacro- event-case [subject & arms]
+  (let [end (- (count arms) 2)]
+    (if (or (< end 0) (not (= (nth arms end) '_)))
+      (error "event-case needs a final _ arm for the empty Event")
+      (let [pairs (map checked-arm (partition 2 (slice arms 0 end)))
+            fallback (nth arms (+ end 1))
+            account (gensym "account")
+            attempts (gensym "attempts")]
+        `(case ~subject
+           (Account ~account) ~(arm-branch ':login 'Account account pairs fallback)
+           (int ~attempts) ~(arm-branch ':retry 'int attempts pairs fallback)
+           ~fallback)))))

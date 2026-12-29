@@ -165,6 +165,12 @@ scan_compact_map_type :: proc(source: string, start: int) -> (end: int, ok: bool
         return start, false
     }
     i += 1
+    // The value type can itself start with brackets. Require an element
+    // type so that map[k][i] remains two ordinary indexing operations.
+    if i < len(source) && source[i] == '[' {
+        if stop, matched := scan_compact_bracket_type(source, i); matched { return stop, true }
+        return start, false
+    }
     if i >= len(source) || is_symbol_boundary(source[i]) || source[i] == '[' || source[i] == ']' {
         return start, false
     }

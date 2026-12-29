@@ -26,7 +26,7 @@ importing repository for shipped packages.
 
 ## Shipped Language Packages
 
-- `kvist:core` - auto-referred macros, [identity](#identity), basic helpers and [collection operations](#core-collections). Import [function composition](#composing-functions) explicitly.
+- `kvist:core` - auto-referred macros, [identity](#identity), basic helpers and [collection operations](#core-collections). Import [function composition](#composing-functions) and [native map helpers](#selecting-keys-and-updating-values) explicitly.
 - `kvist:protocols` - register a named [static protocol](protocols.md) implementation with `extend-type`.
 - `kvist:data` - traversal and typed access for first-class quoted `Data`.
 - `kvist:edn` - parse and render first-class `Data` as EDN text.
@@ -113,6 +113,51 @@ signature needs an explicit wrapper with the appropriate lifetime rules.
 The compiler supplies signatures during expansion. The resulting
 procedure contains direct calls. There is no runtime chain of closures.
 See the [runnable example](../examples/language/composition.kvist).
+
+## Selecting keys and updating values
+
+Use `select-keys` to keep the requested entries of a native map and
+`update-vals` to apply a function to each remaining value. Both return
+new tables. Import them explicitly or call them through a core alias.
+
+```clojure
+(import "kvist:core" :refer [select-keys update-vals])
+
+(defn available? [n: int] -> bool (> n 0))
+
+(defn main []
+  (let [stock (map[string]int {"ready" 4 "empty" 0 "other" 7})
+        flags (-> stock
+                  (select-keys ["ready" "missing" "empty" "ready"])
+                  (update-vals available?))]
+    (println (count flags)
+             (get flags "empty" true)
+             (contains? flags "missing"))))
+```
+
+This prints `2 false false`. The zero quantity is present. Its flag
+is false, so `get` ignores the fallback. The missing key stays absent.
+Requesting a key twice still gives one entry.
+
+- `(select-keys source keys)` takes a map and a slice of keys. A literal
+  vector in that position uses the map's key type. Kvist probes the map
+  once per request and copies each matching value into the new table.
+- `(update-vals source f)` keeps the original keys. The static callback
+  runs once per entry in native map iteration order. It can change the
+  value type, as in the example from `int` to `bool`. Avoid mutating
+  the table while traversing it.
+
+The [implementations](../src/kvist/core/maps.kvist) copy native values
+by Odin's usual rules. Each table has its own storage. A copied string,
+slice or pointer still refers to its original backing storage. In
+particular, `select-keys` stores keys from the **request**, so keep
+their bytes alive too. The [tracked tests](../experiments/core-foundations/native-maps/README.md)
+show explicit table cleanup for borrowed byte slices.
+
+For managed Data maps use `(data.select-keys source keys)` and
+`(data.update-vals f source)` from [kvist:data](data.md). Note the
+callback position. These operations manage references and preserve
+the distinction between a present nil and a missing key.
 
 ## Core collections
 

@@ -1,0 +1,43 @@
+(package main)
+(import data "kvist:data")
+
+(def checked? false)
+(defstruct Record [sequence: int])
+
+;; Cross-compile the actual generated checks for both lowering sites.
+(defn- check [n: i64, fits32?: bool]
+  (let [value (data.from-int n)
+        record: Data {:sequence value}
+        items: Data [value]
+        [a valid-a?] (data.validate-strict Record record [:packet])
+        [row b ok-b?] (data.decode-strict Record record [:packet])
+        [c valid-c?] (data.validate (dynamic int) items [:numbers])
+        [numbers d ok-d?] (data.decode (dynamic int) items [:numbers])
+        accept? (or (not checked?) fits32? (= (size-of int) 8))]
+    (assert (= valid-a? accept?))
+    (assert (= ok-b? accept?))
+    (assert (= valid-c? accept?))
+    (assert (= ok-d? accept?))
+    (if accept?
+      (do
+        (assert (= row.sequence (int n)))
+        (assert (= numbers[0] (int n))))
+      (do
+        (assert (= (cap numbers) 0))
+        (assert (data.equal? a.path '[:packet :sequence]))
+        (assert (data.equal? b.path a.path))
+        (assert (data.equal? c.path '[:numbers 0]))
+        (assert (data.equal? d.path c.path))
+        (assert (= a.expected-type "int"))
+        (assert (= d.expected-type "int"))
+        (assert (= (data.int b.actual-value) n))
+        (assert (= (data.int c.actual-value) n))))))
+
+(defn main []
+  (check -2147483648 true)
+  (check 2147483647 true)
+  (check -2147483649 false)
+  (check 2147483648 false)
+  (check -9223372036854775808 false)
+  (check 9223372036854775807 false)
+  (println (size-of int) "checked"))
