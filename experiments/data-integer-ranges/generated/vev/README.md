@@ -60,9 +60,9 @@ before building another result.
 
 In the [reduction](fallback/main.kvist), the generated Odin returns the
 first row on success. On failure it deletes the first array before
-constructing a second one. Both returns own the array, yet KVO008
-appears at both calls. A useful proof would follow the first result
-slot and distinguish a return from the continuing path.
+constructing a second one. Both returns own the array. The baseline
+reported KVO008 at both calls. The [second set of checks](fallback/README.md)
+follows the chosen result slot and tests the two paths separately.
 
 ### An unreleased final buffer
 
@@ -79,7 +79,8 @@ These checks need a standard Kvist executable, with no Vev checkout.
 ```sh
 here=experiments/data-integer-ranges/generated/vev
 python3 -B "$here/replacement/verify.py" --compiler ./kvist
-./kvist test "$here/fallback/main.kvist" --ownership-audit --track-memory
+python3 -B "$here/fallback/verify.py" --compiler ./kvist --require-clean
+./kvist lifetimes "$here/fallback/main.kvist" --locals
 ```
 
 The [replacement driver](replacement/verify.py) compiles the invalid
@@ -102,4 +103,19 @@ Explicit and automatic cleanup both pass memory tracking with no KVO003.
 The consume-only control still reports KVO003. The proof needs a fresh
 assignment immediately after each deletion. It cannot yet pair the
 grouped deletions and later assignments in the original column conversion.
-The separate fallback example still gives two conservative KVO008 warnings.
+At `233d5ebe` the separate fallback example still gave two KVO008 warnings.
+
+## After the guarded return changes
+
+Seven positive variants pass without ownership warnings, including two
+attempts inside one guard and a freshly allocated slice. In the original
+reduction, `--locals` reports acquisition at 14:20, transfer at 15:24 and
+deletion at 16:13. Only the miss reaches the deletion. Four negative
+controls still report KVO008. Both invalid returns also report KVO003.
+
+The full application has a harder producer. For example, in
+`query_resident_rule_memo.kvist`, `query-relation-dedupe-typed` can
+return an empty relation, build one through a pointer or delete an
+intermediate relation and then return an empty one. The caller needs
+a contract for every field on every one of those exits. The reduced
+case establishes the caller side with a simpler producer.

@@ -278,3 +278,75 @@
     (t.is (= -1 (find-index paid? ([]Invoice []))))
     (t.is (= -1 (find-index paid? rows[:1])))
     (t.is (= 3 (count rows)))))
+
+(defn payment [row: Invoice] -> [value: int, ok: bool]
+  (return row.amount row.paid))
+
+(t.deftest some-selects-the-first-successful-projection
+  (let [rows ([3]Invoice [(Invoice 50 false) (Invoice 0 true) (Invoice 70 true)])
+        [amount paid] (some payment rows)
+        [miss found] (k.some payment rows[:1])
+        [empty present] (some payment ([]Invoice []))
+        payments (keep payment rows) :defer]
+    (t.is (and paid (= amount 0)))
+    (t.is (and (not found) (= miss 0)))
+    (t.is (and (not present) (= empty 0)))
+    (t.is (= 2 (len payments)))
+    (t.is (= amount payments[0]))))
+
+(t.deftest some-stops-on-false-and-captures-the-search-key
+  (let [rows ([dynamic]Invoice [(Invoice 5 true) (Invoice 8 false) (Invoice 8 true)]) :defer
+        key 8
+        calls 0
+        visits (addr calls)
+        [paid found] (->> rows
+                       (some (fn [row: Invoice] -> [value: bool, ok: bool]
+                               (inc! visits^)
+                               (return row.paid (= row.amount key)))))]
+    (t.is (and found (not paid)))
+    (t.is (= calls 2))
+    (t.is rows[2].paid)))
+
+(defn wrap-second [x: Data] -> [value: Data, ok: bool]
+  (return [x] (= (data.int x) 2)))
+
+(defn projected-row [] -> Data
+  (let [xs: Data [1 2 3]
+        [item _] (some wrap-second xs)]
+    item))
+
+(t.deftest some-preserves-managed-results-and-distinguishes-nil
+  (let [actual (projected-row)
+        expected: Data [2]
+        xs: Data [1 nil 3]
+        [item found] (some (fn [x: Data] -> [value: Data, ok: bool]
+                            (return x (data.nil? x))) xs)
+        misses: Data [1 3]
+        [missing present] (some wrap-second misses)]
+    (t.is (= expected actual))
+    (t.is (and found (data.nil? item)))
+    (t.is (and (not present) (data.nil? missing)))))
+
+(defstruct Payload [items: []int])
+
+(defn nonempty-items [row: Payload] -> [value: []int, ok: bool]
+  (return row.items (> (len row.items) 0)))
+
+(t.deftest some-preserves-a-borrowed-view
+  (let [values ([dynamic]int [2 3]) :defer
+        rows ([]Payload [(Payload) (Payload (slice values))])
+        [items found] (some nonempty-items rows)]
+    (set! values[0] 9)
+    (t.is found)
+    (t.is (= 9 items[0]))))
+
+(defn allocate-pair [x: int] -> [value: [dynamic]int, ok: bool]
+  (if (> x 1)
+    (return ([dynamic]int [x x]) true)
+    (return (zero [dynamic]int) false)))
+
+(t.deftest some-transfers-an-owned-native-result
+  (let [[pair found] (some allocate-pair ([]int [1 2 3]))]
+    (defer (delete pair))
+    (t.is found)
+    (t.is (= 2 pair[1]))))

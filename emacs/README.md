@@ -39,6 +39,12 @@ runs `kvist requirements` on demand with the unsaved buffer, including when
 the view is narrowed. Use a compiler built with `KVIST_EXPERIMENTAL_EXTENSIONS`
 when inspecting code that uses experimental protocols.
 
+`C-c g l` (`M-x kvist-show-local-lifetimes`) uses the unsaved buffer to
+[trace local storage](../docs/tooling.md#trace-local-storage) in the
+enclosing declaration. Each xref row includes the binding location so
+shadowed names remain distinct. Use `C-u C-c g l` for the whole file,
+`RET` to visit an event and `g` to refresh.
+
 Completion includes Kvist forms, current-file declarations, imported package
 members, and compiler-provided package members. When point is inside a
 qualified package prefix such as `map.` or `fmt.`, completion is limited to

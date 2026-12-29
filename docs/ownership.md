@@ -240,6 +240,51 @@ string's backing storage. Putting a named string into a local
 `([]string [name])` or `([1]string [name])` copies its descriptor.
 Keep the owner alive and release the bytes once.
 
+### Returning an owned field from a fast path
+
+A function can try a cheaper operation before building a fallback.
+In this [example](../experiments/data-integer-ranges/generated/vev/fallback/main.kvist),
+each call to `fresh` returns a new array.
+
+```clojure
+(defstruct Row [items: [dynamic]int])
+
+(defn fresh [n: int] -> Row
+  (Row :items (make [dynamic]int n)))
+
+(defn fast [ok: bool] -> [row: Row hit?: bool]
+  (return (fresh 1) ok))
+
+(defn step [ok: bool] -> Row
+  (let [[row hit?] (fast ok)]
+    (when hit? (return row))
+    (delete row.items))
+  (fresh 2))
+```
+
+On a hit, the caller takes ownership of `row.items`. On a miss, `step`
+deletes that array before it constructs another. Either way a caller
+that just reads the result gets one automatic delete. Removing the
+explicit delete above lets Kvist place it on the miss path too.
+
+The proof checks the selected result position, the struct type and
+the individual owned fields. It accepts a direct guarded return of an
+intact binding when the condition is a boolean from the same call.
+This also works for several independent attempts under one guard.
+A computed condition could pass the row to a function that frees a
+field through a pointer. That case keeps the warning.
+A directly constructed `(make []int n)` field owns its allocation. A
+view such as `(slice input 0)` borrows the input. A borrowed result on
+one path and an owned result on another leaves KVO008 in place. An
+early `(return (Job))` followed by `(Job name)` for a borrowed string
+parameter needs no cleanup on either exit.
+
+Use [local lifetime inspection](tooling.md#trace-local-storage) to see
+the transfer and the delete at their source locations. The [executable
+checks](../experiments/data-integer-ranges/generated/vev/fallback/README.md)
+also verify their order in generated Odin and run both branches with
+memory tracking.
+
 ### Views into local arrays
 
 A fixed array in a by-value parameter needs addressable storage before

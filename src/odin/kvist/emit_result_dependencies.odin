@@ -324,7 +324,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
             return false
         }
     }
-    if query.projected && mapcat_string_split(e, form) {
+    if query.projected && native_string_split_call(e, form) {
         return result_dependency_expr(e, form.items[1], names, "string", 0, 1, query, depth+1)
     }
     if query.reduced && head == "reduced" && len(form.items) == 2 {

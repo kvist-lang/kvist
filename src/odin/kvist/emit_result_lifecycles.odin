@@ -211,6 +211,9 @@ known_foreign_result_type :: proc(
        form.items[0].kind != .Symbol {
         return "", false
     }
+    if result_count == 2 && result_index == 0 && native_string_split_call(e, form) {
+        return "[]string", true
+    }
     head := form.items[0].text
     alias, _, ok_parts := imported_interop_call_parts(head)
     if !ok_parts {

@@ -1,0 +1,34 @@
+(package tests)
+(import t "kvist:test")
+
+;; Reduced from the two guarded attempts in query-relation-join.
+(defstruct Row [items: [dynamic]int])
+
+(defn fresh [n: int] -> Row
+  (Row :items (make [dynamic]int n)))
+
+(defn fast [n: int want: int] -> [row: Row hit?: bool]
+  (return (fresh n) (= n want)))
+
+(defn release [row: Row]
+  (delete row.items))
+
+(defn step [want: int] -> Row
+  (when (> want 0)
+    (let [[typed-joined typed-ok] (fast 1 want)]
+      (when typed-ok (return typed-joined))
+      (release typed-joined))
+    (let [[joined ok] (fast 2 want)]
+      (when ok (return joined))
+      (release joined)))
+  (fresh 3))
+
+(t.deftest branches
+  (let [skip (step 0)
+        first-hit (step 1)
+        second-hit (step 2)
+        miss (step 3)]
+    (t.is (= (count skip.items) 3))
+    (t.is (= (count first-hit.items) 1))
+    (t.is (= (count second-hit.items) 2))
+    (t.is (= (count miss.items) 3))))

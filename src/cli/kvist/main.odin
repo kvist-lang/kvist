@@ -34,7 +34,7 @@ print_usage :: proc() {
     fmt.println("  kvist macroexpand <input.kvist> <form> [-o output.kvist] [--map output.map]")
     fmt.println("  kvist symbols <input.kvist>")
     fmt.println("  kvist requirements <input.kvist> [--source PATH]")
-    fmt.println("  kvist lifetimes <input.kvist> [--calls]")
+    fmt.println("  kvist lifetimes <input.kvist> [--calls | --locals [--source PATH]]")
     fmt.println("  kvist explain <diagnostic-code-or-name>")
     fmt.println("  kvist editor-symbols <input.kvist> [identifier]")
     fmt.println("  kvist lookup <input.kvist> <identifier>")
@@ -478,6 +478,15 @@ parse_symbols_command :: proc() {
 }
 
 parse_lifetimes_command :: proc() {
+    if len(os.args) >= 4 && os.args[3] == "--locals" {
+        overlay := len(os.args) == 6 && os.args[4] == "--source"
+        if len(os.args) != 4 && !overlay {
+            print_usage()
+            exit_with_timing(2)
+        }
+        local_lifetimes_command(os.args[2], os.args[5] if overlay else os.args[2])
+        return
+    }
     calls := len(os.args) == 4 && os.args[3] == "--calls"
     if len(os.args) != 3 && !calls {
         print_usage()

@@ -188,3 +188,17 @@
     (t.is (= -1 (coll.find-index (fn [x: int] -> bool true)
                      (Countdown 0 (addr visits)))))
     (t.is (= visits 0))))
+
+(t.deftest some-stops-a-reduction-only-source
+  (let [visits 0
+        xs (Countdown 5 (addr visits))
+        needle 4
+        [value found] (coll.some (fn [x: int] -> [value: bool, ok: bool]
+                                  (return (> x needle) (= x needle))) xs)]
+    (t.is (and found (not value)))
+    (t.is (= visits 2))
+    (set! visits 0)
+    (let [[missing present] (some (fn [x: int] -> [value: int, ok: bool]
+                                   (return x (< x 0))) xs)]
+      (t.is (and (not present) (= missing 0)))
+      (t.is (= visits 5)))))

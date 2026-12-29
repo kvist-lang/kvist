@@ -275,6 +275,7 @@ Emitter :: struct {
     current_source_file: string,
     warning_source_files: map[string]string,
     call_inspection: ^Call_Inspection,
+    local_inspection: ^Local_Inspection,
     mapping_trace: ^Mapping_Trace,
     using indexes: ^Emitter_Indexes,
     import_cache: ^Emitter_Import_Cache,

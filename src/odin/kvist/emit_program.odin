@@ -19,6 +19,7 @@ emit_selected_decls_with_source_map :: proc(
     flat_collections := false,
     call_inspection: ^Call_Inspection = nil,
     direct_returns: Direct_Return_Calls = nil,
+    local_inspection: ^Local_Inspection = nil,
 ) -> (Emit_Result, Compile_Error, bool) {
     total_start: time.Tick
     analysis_before, source_map_before: i64
@@ -56,6 +57,7 @@ emit_selected_decls_with_source_map :: proc(
         warnings = &result.warnings,
         line     = 1,
         call_inspection = call_inspection,
+        local_inspection = local_inspection,
         data_literal_prefix = data_literal_prefix,
         captured_proc_specializations = &captured_specializations,
         import_cache = import_cache,

@@ -10,7 +10,7 @@ CORE_COLLECTION_ALIAS :: "__kvist_core_collections"
 core_collection_names := []string{
     "map", "filter", "remove", "keep", "keep-indexed", "map-indexed", "reduce", "into", "nth", "distinct", "dedupe",
     "first", "second", "last", "take", "drop", "take-while", "drop-while", "take-nth", "interpose",
-    "frequencies", "group-by", "count-if", "every?", "not-every?", "not-any?", "find", "find-index",
+    "frequencies", "group-by", "count-if", "every?", "not-every?", "not-any?", "find", "find-index", "some",
     "identity",
 }
 

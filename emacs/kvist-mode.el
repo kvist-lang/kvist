@@ -897,8 +897,9 @@ With a prefix argument, or without a symbol at point, prompt for a symbol."
                    results))))
         (_ (user-error "Malformed row from kvist requirements"))))))
 
-(defun kvist--requirement-xrefs (location whole-file)
-  "Fetch requirements at LOCATION, or all of them when WHOLE-FILE is set."
+(defun kvist--inspection-xrefs (location whole-file command flags parser label)
+  "Run COMMAND with FLAGS on the buffer at LOCATION and parse with PARSER.
+Restrict to its outer form unless WHOLE-FILE.  LABEL describes the results."
   (unless (marker-buffer location)
     (user-error "The Kvist source buffer has been closed"))
   (with-current-buffer (marker-buffer location)
@@ -913,11 +914,11 @@ With a prefix argument, or without a symbol at point, prompt for a symbol."
           (unwind-protect
               (pcase-let ((`(,status . ,output)
                            (kvist--call-string-in-root
-                            source program (list "requirements" source "--source" temp))))
+                            source program (append (list command source) flags (list "--source" temp)))))
                 (unless (zerop status)
                   (user-error "%s" (string-trim output)))
-                (or (kvist--parse-requirements output (kvist--project-root source) bounds)
-                    (user-error "No protocol requirements in this %s"
+                (or (funcall parser output (kvist--project-root source) bounds)
+                    (user-error "No %s in this %s" label
                                 (if bounds "declaration" "file"))))
             (delete-file temp)))))))
 
@@ -929,7 +930,52 @@ Select a result to visit its evidence.  Refresh with `g' after editing."
   (unless buffer-file-name
     (user-error "Open a Kvist file to inspect protocol requirements"))
   (let ((location (point-marker)))
-    (xref-show-xrefs (lambda () (kvist--requirement-xrefs location whole-file)) nil)))
+    (xref-show-xrefs
+     (lambda ()
+       (kvist--inspection-xrefs location whole-file "requirements" nil
+                                #'kvist--parse-requirements "protocol requirements"))
+     nil)))
+
+(defun kvist--parse-local-lifetimes (output root bounds)
+  "Return local lifetime xrefs from OUTPUT in ROOT, scoped to BOUNDS."
+  (let ((rows (split-string output "\n" t))
+        (current-line 1)
+        results)
+    (unless (equal (pop rows) (concat "file\tline\tcolumn\tdeclaration\tlocal\t"
+                                     "binding_line\tbinding_column\tkind\tdetail"))
+      (user-error "Unexpected output from kvist lifetimes --locals"))
+    ;; The compiler emits only the current source, in order.  Walk the buffer
+    ;; once, including for a file with thousands of lifetime events.
+    (save-excursion
+      (goto-char (point-min))
+      (dolist (row rows (nreverse results))
+        (pcase (split-string row "\t" nil)
+          (`(,source ,line ,column ,name ,local ,bl ,bc ,kind ,detail)
+           (let ((line (string-to-number line)))
+             (forward-line (- line current-line))
+             (setq current-line line)
+             (let ((pos (byte-to-position (+ (position-bytes (point))
+                                             (1- (string-to-number column))))))
+               (when (and pos (or (null bounds) (and (<= (car bounds) pos) (< pos (cdr bounds)))))
+                 (push (xref-make (format "%s  %s (%s:%s)  %s  %s" name local bl bc kind detail)
+                                  (xref-make-file-location (expand-file-name source root)
+                                                           line (- pos (point))))
+                       results)))))
+          (_ (user-error "Malformed row from kvist lifetimes --locals")))))))
+
+(defun kvist-show-local-lifetimes (&optional whole-file)
+  "Show local storage, replacements, uses and exits for the enclosing form.
+With a prefix argument WHOLE-FILE, or between forms, show the entire file.
+Select a result to visit the event.  Refresh with `g' after editing."
+  (interactive "P")
+  (unless buffer-file-name
+    (user-error "Open a Kvist file to inspect local lifetimes"))
+  (let ((location (point-marker)))
+    (xref-show-xrefs
+     (lambda ()
+       (kvist--inspection-xrefs location whole-file "lifetimes" '("--locals")
+                                #'kvist--parse-local-lifetimes "local lifetime events"))
+     nil)))
 
 (defun kvist--completion-bounds ()
   "Return completion bounds for Kvist symbols."
@@ -1376,6 +1422,7 @@ its ordinary indent-then-complete behavior."
 (define-key kvist-mode-map (kbd "M-?") #'xref-find-references)
 (define-key kvist-mode-map (kbd "C-c g u") #'kvist-find-usages)
 (define-key kvist-mode-map (kbd "C-c g r") #'kvist-show-requirements)
+(define-key kvist-mode-map (kbd "C-c g l") #'kvist-show-local-lifetimes)
 (define-key kvist-mode-map (kbd "TAB") #'kvist-indent-or-complete)
 (define-key kvist-mode-map (kbd "<tab>") #'kvist-indent-or-complete)
 (define-key kvist-mode-map (kbd "RET") #'newline-and-indent)

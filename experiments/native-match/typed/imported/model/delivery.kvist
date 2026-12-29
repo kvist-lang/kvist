@@ -1,0 +1,9 @@
+(package model)
+
+(defenum Priority [Normal Urgent])
+(def Alias-Priority Priority)
+(defstruct Policy [priority: Alias-Priority enabled: bool])
+(def Alias-Policy Policy)
+(defstruct Destination [policy: Alias-Policy delay: int])
+(defstruct Retry [destination: Destination attempts: int])
+(defunion Delivery [retry: Retry accepted: int rejected: bool])

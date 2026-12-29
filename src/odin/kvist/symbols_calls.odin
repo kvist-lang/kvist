@@ -13,12 +13,12 @@ Call_Inspection :: struct {
     source_path: string,
     heads: map[int]Token,
     declarations: map[string]CST_Form,
-    rows: [dynamic]Inspected_Call,
+    rows: [dynamic]Inspection_Row,
     source_file: string,
     mapping_calls: [dynamic]Inspected_Mapping,
 }
 
-Inspected_Call :: struct {
+Inspection_Row :: struct {
     offset: int,
     text: string,
 }
@@ -63,7 +63,7 @@ inspect_call_use :: proc(e: ^Emitter, site: Span, label, target: string, detail 
     row := fmt.tprintf("%s\t%d\t%d\t%s\t%s\t%s\t%s\t%d\t%d\t%s\t%s\n",
                        report.path, line, column, head.text, label, name, decl.source_path,
                        target_line, target_column, symbol if symbol != "" else target, detail)
-    append(&report.rows, Inspected_Call{head.span.start, row})
+    append(&report.rows, Inspection_Row{head.span.start, row})
 }
 
 lifetimes_calls_path :: proc(path: string) -> (string, Compile_Error, bool) {
@@ -103,18 +103,23 @@ lifetimes_calls_path :: proc(path: string) -> (string, Compile_Error, bool) {
     _, emit_err, emitted := emit_selected_decls_with_source_map(decls, decls, flat_collections = true, call_inspection = &report, direct_returns = lowered.direct_returns)
     if !emitted { return "", clone_compile_error(emit_err, result_allocator), false }
 
+    header := "file\tline\tcolumn\tcall\tkind\tdeclaration\ttarget_file\ttarget_line\ttarget_column\tsymbol\tdetail\n"
+    return inspection_output(header, report.rows[:], result_allocator), {}, true
+}
+
+inspection_output :: proc(header: string, rows: []Inspection_Row, allocator: runtime.Allocator) -> string {
     // Nested calls finish first. Sort into source order and coalesce exact
     // repeats when several specializations select the same implementation.
-    slice.sort_by(report.rows[:], proc(a, b: Inspected_Call) -> bool {
+    slice.sort_by(rows[:], proc(a, b: Inspection_Row) -> bool {
         if a.offset != b.offset { return a.offset < b.offset }
         return a.text < b.text
     })
     out := strings.builder_make()
-    strings.write_string(&out, "file\tline\tcolumn\tcall\tkind\tdeclaration\ttarget_file\ttarget_line\ttarget_column\tsymbol\tdetail\n")
-    for row, i in report.rows {
-        if i == 0 || row.text != report.rows[i-1].text { strings.write_string(&out, row.text) }
+    strings.write_string(&out, header)
+    for row, i in rows {
+        if i == 0 || row.text != rows[i-1].text { strings.write_string(&out, row.text) }
     }
-    return strings.clone(strings.to_string(out), result_allocator), {}, true
+    return strings.clone(strings.to_string(out), allocator)
 }
 
 // An inference-only candidate is not proof that Kvist selected a member.

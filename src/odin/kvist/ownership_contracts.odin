@@ -300,6 +300,30 @@ OWNERSHIP_CALL_CONTRACTS :: []Ownership_Call_Contract{
         activation = .Always,
         activation_index = -1,
     },
+    // The iterator advances the descriptor. The bytes still belong
+    // to the original string, and neither result requires cleanup.
+    {
+        match_kind = .Imported_Member,
+        path = "core:strings",
+        member = "split_iterator",
+        result_count = 2,
+        result_index = 0,
+        result_type = "string",
+        result_flow = .Borrowed,
+        activation = .Always,
+        activation_index = -1,
+    },
+    {
+        match_kind = .Imported_Member,
+        path = "core:strings",
+        member = "split_iterator",
+        result_count = 2,
+        result_index = 1,
+        result_type = "bool",
+        result_flow = .Borrowed,
+        activation = .Always,
+        activation_index = -1,
+    },
     {
         match_kind = .Imported_Member,
         path = "core:strings",

@@ -12,12 +12,14 @@ Make an ordinary installation the test of what a programmer can rely on.
 The next milestone is a candidate we can evaluate. Versioning and publication
 remain separate decisions.
 
+See [the latest results and next priorities](#second-candidate-work) for progress since the baseline.
+
 ## Why change the order now?
 
 The standard compiler has explicit signatures, native types and field
 access, immutable Data, exhaustive enum cases, `try`, `loop`, `recur` and
 direct self-tail calls. It can fuse a transformation saved with `def` or
-`let`. The [29 automatic operations](packages.md#core-collections) use
+`let`. At the baseline, the [29 automatic operations](packages.md#core-collections) used
 separate capabilities for size, indexing and reduction. Ordinary eager
 calls retain their evaluation order and intermediate results. Keep direct
 iteration, lookup and indexing available alongside reduction. No implicit
@@ -198,7 +200,7 @@ does not cover that shape. Three new conservative KVO008 findings surfaced
 inside scoped argument expressions. Preserve those until the compiler can
 explain every return path.
 
-### What to do next
+### Priorities for the second candidate
 
 1. Use the [fast result and fallback](../experiments/data-integer-ranges/generated/vev/fallback/main.kvist)
    to relate a named result slot to the field it owns on each exit. Verify
@@ -236,3 +238,129 @@ extensions, hygiene and typed macros together.
 
 This run covers one local Odin distribution and one host. The CI pin,
 other targets and publication remain unchanged.
+
+## Second candidate work
+
+29 December 2026 · Compared with `233d5ebe`
+
+### Guarded returns
+
+A fast path can transfer a result to the caller or discard it and try
+again. The [ownership analysis](ownership.md#returning-an-owned-field-from-a-fast-path)
+now follows the selected slot of a named result and checks that it owns
+the same fields as the fallback. Reordering the results or grouping two
+independent attempts under one guard preserves the proof.
+
+The [seven Vev variants](../experiments/data-integer-ranges/generated/vev/fallback/README.md)
+went from 16 KVO008 warnings to zero and pass with memory tracking.
+Generated Odin transfers the array on a hit
+and releases it on a miss. The caller cleans up one array either way.
+Four unsafe examples still warn and generate no caller delete. Both
+stale returns keep the diagnostic at the invalid use. An additional
+compiler test passes the address of the local to a destructive helper
+in the condition. The proof requires a boolean from the same call, so
+that computed condition leaves the warning in place.
+
+The [pinned Vev report](../experiments/data-integer-ranges/generated/vev/README.md)
+is byte-for-byte unchanged from the first candidate. It still contains
+608 findings, including 423 KVO008. The real producer has early exits of
+its own, partial construction and pointer writes. The reduced examples
+establish how to use a proven result from such a producer.
+
+Two related cases have [regression tests](../tests/compiler_result_exits_test.odin).
+
+- In the Ukeverk example an empty record and a record holding a borrowed
+  title both need no cleanup. Cloning the title on only one path still
+  raises KVO008.
+- Changing an imported producer from a fresh `(make []int n)` field to a
+  view of the input removes the caller's delete. The same test restores
+  the first version and verifies cleanup again with a warm cache.
+
+### Following a local through the compiler
+
+[Local lifetime inspection](tooling.md#trace-local-storage) reads the
+ownership plan for a file or unsaved buffer. The CLI and Emacs show the
+same binding, initializer, reassignment, last tracked read, transfers
+and cleanup obligations. The report also shows KVO005 with the storage
+origin used by the error note. Checking or building still rejects a
+definite local escape. Inspection continues so later procedures remain
+visible.
+
+```sh
+kvist lifetimes experiments/data-integer-ranges/generated/vev/fallback/main.kvist --locals
+kvist lifetimes benchmarks/agent_changes/borrow/start.kvist --locals
+```
+
+The first command shows how one binding can have both a transfer and
+a delete in source order. The second pairs the escape at 4:5 with the
+storage at 2:9. A last read in source order does not establish that the
+same read runs on every path.
+
+### First successful result
+
+[Some](packages.md#core-collections) is the thirty-first automatically
+available collection operation. The [Kvist implementation](../src/kvist/coll/algorithms.kvist)
+uses `reduce` and `reduced`. Its callback returns `[value ok]`, just like
+`keep`. It stops at the first success, even for zero, `false` or Data
+`nil`. Use `find` for the element and `find-index` for its position.
+
+In [Ro Agent Ops](../experiments/core-foundations/first-success/README.md)
+the original loop, `find` and `some` passed the same 21 infrastructure
+tests with 33 existing warnings. The original suite leaks under memory
+tracking. Separate tracked probes borrow the first segment of a key.
+All three searches allocated zero times across a hit, a miss and an
+empty input. The loop was shortest for this caller. No production
+application changed.
+
+Type inference now preserves a captured string from `strings.split`
+and the borrowed result of `strings.split_iterator`. Kimen exposed an
+important distinction during testing. Binding `[lines err]` directly
+to a split call requests the slice and its optional allocator error.
+Binding `[first-line _]` to `lines` reads elements of that slice. Both
+uses now work in the same procedure.
+
+### Private pattern comparison
+
+The [imported delivery model](../experiments/native-match/typed/imported/model/delivery.kvist)
+tests an enum inside three nested records with aliases and conflicting
+local names. Editing the enum with unchanged file size and timestamp
+invalidates the caller and points to the affected pattern and field.
+The test runs in the patched comparison compiler. Public `match`
+continues to handle Data.
+
+### Verification of the second candidate
+
+Clean archives passed 1,508 compiler tests and 33 CLI tests each with
+memory tracking and Odin warnings as errors. One used standard settings.
+The other enabled derivation, build calls, extensions, hygiene and typed
+macros together.
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7` and LLVM 22.1.8,
+the [Odin matrix](../scripts/test_odin_matrix.py) passed all 125 focused
+compiler tests, runtime checks and required LLVM discovery. The installed
+CLI passed 67 Data and 21 core tests with memory tracking. Without
+`KVIST_ROOT`, lookup located `some` and `find-index` in the installed
+package. The local report and check agreed on both KVO005 positions.
+All 18 reference tests and nine Emacs tests passed.
+
+The standard compiler passed the 11 native map tests. The combined
+experimental build passed the ten library tests and the typed macro
+checks against isolated Kimen, Ro Agent Ops and Vev sources. The
+[constructor comparison](../experiments/native-match/typed/README.md)
+produced identical Event expansion and Odin in three builds, including
+the private patched compiler. The new imported cases run only in that
+last build. No other operating system or Odin distribution was tested.
+
+### Next priorities
+
+1. Reduce the producer side of Vev's `query-relation-dedupe-typed`.
+   Follow the empty result, pointer writes and failed construction
+   separately. Test grouped replacements only once every exit can
+   account for each field. Keep borrowed and previously released controls.
+2. Give the local report branch context for transfers and cleanup. Start
+   with the two exits of the same binding above. Check the report against
+   generated Odin and the editor after an unsaved edit.
+3. Compare cleanup of temporary input buffers in the original backup
+   search with a borrowed iterator. Test successful and discarded native
+   projections before extending the core library further. In the private
+   pattern trial, move the macro itself across the package boundary.

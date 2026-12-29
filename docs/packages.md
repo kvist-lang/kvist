@@ -189,7 +189,7 @@ the two temporary arrays after their last use.
 | Traversal | `map`, `map-indexed`, `filter`, `remove`, `keep`, `keep-indexed`, `reduce`, `into` |
 | Prefixes and suffixes | `take`, `drop`, `take-while`, `drop-while` |
 | Sampling and adjacent items | `take-nth`, `dedupe`, `interpose` |
-| Queries and grouping | `first`, `second`, `last`, `count-if`, `every?`, `not-every?`, `not-any?`, `find`, `find-index`, `distinct`, `frequencies`, `group-by` |
+| Queries and grouping | `first`, `second`, `last`, `count-if`, `every?`, `not-every?`, `not-any?`, `find`, `find-index`, `some`, `distinct`, `frequencies`, `group-by` |
 
 For qualified access, use `(import core "kvist:core")` and call
 `(core.map f xs)`. An explicit `:refer` wins over the automatic name.
@@ -228,6 +228,34 @@ If the predicate needs the index or you also need the item, use
 `arr.find-indexed` or `data.find-indexed` for `[index value ok]`.
 The [alert router comparison](../experiments/core-foundations/index-search/README.md)
 covers duplicate matches and captured keys.
+
+Use `some` when you want a value computed from the first successful
+item. Its callback returns a value and a boolean, just like native
+`keep`. A search stops on the first `true` and builds no intermediate
+collection. This callback works for both searches and eager selection.
+
+```clojure
+(defstruct Invoice [amount: int paid: bool])
+
+(defn payment [row: Invoice] -> [value: int, ok: bool]
+  (return row.amount row.paid))
+
+(let [rows ([]Invoice [(Invoice 50 false) (Invoice 0 true) (Invoice 70 true)])
+      [amount paid] (some payment rows)
+      payments (keep payment rows) :defer]
+  (when paid (println amount))  ; 0
+  (println payments))           ; [0, 70]
+```
+
+Clojure's `some` tests the truth of each result. Kvist uses the explicit
+flag even for sequential Data. A successful result can be `false`, zero
+or Data `nil`. Check the flag to distinguish these from a miss. A returned
+native view still borrows its backing storage. If the callback creates
+an owned native buffer, transfer it only on success and release it in
+the caller. Clean up any scratch buffers before returning a miss.
+Use `find` when a boolean predicate selects the item itself.
+The [backup check](../experiments/core-foundations/first-success/README.md)
+compares both operations with a direct loop.
 
 The implementation lives in `kvist:coll`. The compiler selects an operation
 from the static type of the source. A two-argument `map` produces a new dynamic
@@ -374,6 +402,7 @@ structural frequency counts, use a sequential Data value as the source.
 | `(last xs)` | Traverse the entire input once and return the final item with `true`. Empty inputs return the item's zero value with `false`. |
 | `(find pred xs)` | Stop at the first match and return two values, the item and `true`. On a miss return the item's zero value and `false`. |
 | `(find-index pred xs)` | Stop at the first match and return its zero-based position, or `-1` if absent. |
+| `(some f xs)` | Stop at the first successful `[value ok]` from `f`. A miss returns the result type's zero value and `false`. |
 | `(take n xs)` | Return up to `n` items. A nonpositive count reads no items. |
 | `(drop n xs)` | Skip up to `n` items and collect the rest. A nonpositive count skips nothing. |
 | `(take-while pred xs)` | Collect the initial run of matching items. Read through the first miss and stop. |

@@ -161,6 +161,9 @@ emit_ownership_plan_diagnostics :: proc(
                 "escapes" if proven else "may escape", diagnostic.subject,
             )
             if proven {
+                // The inspection-only command reports this exact error and
+                // its origin as a row. Continue to inspect later procedures.
+                if inspecting_local_source(e) { continue }
                 err := Compile_Error{code = .Ownership_Borrowed_Escape, message = message, span = diagnostic.span}
                 origin := diagnostic.origin
                 if origin.end > origin.start && origin.end <= len(e.current_source_file) && origin.source == diagnostic.span.source {

@@ -1,6 +1,6 @@
 (package tests)
 (import t "kvist:test")
-(import "kvist:core" :as k :refer [map find-index])
+(import "kvist:core" :as k :refer [map find-index some])
 (import "kvist:arr" :refer [nth first])
 
 (defn twice [x: int] -> int (* 2 x))
@@ -9,9 +9,12 @@
 
 (t.deftest qualified-core
   (let [xs ([]int [3 4])
+        [answer found] (some (fn [n: int] -> [value: int, ok: bool]
+                               (return (twice n) (> n 3))) xs)
         ys (map twice xs) :defer
         zs (k.map twice ys) :defer]
     (t.is (= 1 (find-index (fn [x: int] -> bool (> x 3)) xs)))
+    (t.is (and found (= 8 answer)))
     (t.is (= 10 (reduce 9)))
     (t.is (= 14 (k.reduce + 0 ys)))
     (t.is (= 16 (nth 1 zs)))

@@ -3,7 +3,7 @@ package kvist
 // A split owns a slice of descriptors. The bytes of each part still
 // belong to the first argument, never to the separator or limit.
 // Restrict automatic delete to the default allocator and positional calls.
-mapcat_string_split :: proc(e: ^Emitter, form: CST_Form) -> bool {
+native_string_split_call :: proc(e: ^Emitter, form: CST_Form) -> bool {
     if form.kind != .List || len(form.items) < 2 || form.items[0].kind != .Symbol ||
        form.items[0].local_call { return false }
     head := map_name(form.items[0].text)
@@ -87,7 +87,7 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
         }
     }
     e := frame.proof.e
-    if ty == "[]string" && mapcat_string_split(e, form) {
+    if ty == "[]string" && native_string_split_call(e, form) {
         name := map_name(form.items[0].text)
         defer delete(name)
         alias, _, _ := imported_interop_call_parts(name)
