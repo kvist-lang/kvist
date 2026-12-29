@@ -5,12 +5,19 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 
-// Core and user-defined collections share the same static specializer.
-// The second switch allows a baseline build without either surface.
+// The candidate shares the static specializer with core. Wider extension
+// builds retain their extra syntax, callback and result contracts.
 EXPERIMENTAL_EXTENSIONS :: #config(KVIST_EXPERIMENTAL_EXTENSIONS, false)
-CORE_COLLECTIONS :: EXPERIMENTAL_EXTENSIONS || #config(KVIST_CORE_COLLECTIONS, true)
+STATIC_PROTOCOLS :: EXPERIMENTAL_EXTENSIONS || #config(KVIST_EXPERIMENTAL_PROTOCOLS, false)
+PROTOCOL_CANDIDATE :: STATIC_PROTOCOLS && !EXPERIMENTAL_EXTENSIONS
+CORE_COLLECTIONS :: STATIC_PROTOCOLS || #config(KVIST_CORE_COLLECTIONS, true)
 
 extension_required :: proc(top: CST_Top_Form, name: string) -> Compile_Error {
+    if name == "kvist:protocols" || name == "declaring a protocol" {
+        return extension_error(top, fmt.tprintf(
+            "%s requires -define:KVIST_EXPERIMENTAL_PROTOCOLS=true for a single scalar method or -define:KVIST_EXPERIMENTAL_EXTENSIONS=true for the wider experiment", name,
+        ))
+    }
     return extension_error(top, fmt.tprintf(
         "%s requires a compiler built with -define:KVIST_EXPERIMENTAL_EXTENSIONS=true", name,
     ))
@@ -142,6 +149,11 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
         }
         receiver := params[index].ty
         qualified_odin := strings.contains(receiver, ".") && !strings.contains_any(receiver, "$[]()^ ")
+        when PROTOCOL_CANDIDATE {
+            if group.operation == nil || !group.operation.candidate || structs[receiver] == nil {
+                return extension_error(top, "the protocol candidate requires a user protocol and a concrete Kvist struct receiver"), false
+            }
+        }
         if structs[receiver] == nil && !qualified_odin {
             return extension_error(top, "extension receiver must be a named struct or a qualified Odin type"), false
         }

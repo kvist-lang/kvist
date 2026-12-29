@@ -241,8 +241,10 @@ scripts in `scripts/` require a POSIX-compatible shell.
 The examples above use the standard compiler. Two opt-in experiments
 explore how much more of the language can live in Kvist libraries.
 
-- [Static protocols](experiments/static-extensions/README.md#protocol-syntax)
-  let a library implement an existing operation for another type.
+- [Static protocols](docs/protocol-candidate.md) let a library implement
+  an existing operation for another type. The compiler chooses the
+  implementation before the program runs. The [wider experiment](experiments/static-extensions/README.md#protocol-syntax)
+  also explores more complex method signatures.
 - [Typed macros and `comptime`](docs/macros.md#typed-macro-parameters-and-comptime)
   let eligible ordinary functions compute values during compilation.
   Their syntax and limits may change.

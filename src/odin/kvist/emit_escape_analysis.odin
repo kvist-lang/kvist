@@ -178,6 +178,54 @@ return_spec_is_non_owned_value :: proc(e: ^Emitter, returns: Return_Spec) -> boo
            type_text_is_plain_value(e, returns.single_ty)
 }
 
+// Escape checking precedes ordinary let emission. Preserve the lexical
+// scope here too, including locals whose type is not known yet.
+bind_deferred_local :: proc(e: ^Emitter, binding: Binding) {
+    if binding.is_destructure || binding.is_result_binding {
+        for name in binding.pattern { bind_local_type(e, name, "") }
+    } else if binding.name != "" {
+        ty, _ := obvious_binding_type(e, binding)
+        bind_local_type(e, binding.name, ty)
+    }
+}
+
+// A fresh array can still carry a view stored into one of its elements.
+// Follow direct writes to a local, independently of its allocation size.
+track_deferred_view_stores :: proc(e: ^Emitter, form: CST_Form, names: ^[dynamic]string) {
+    if form.kind != .List || len(form.items) < 2 { return }
+    target := form.items[1]
+    switch decl_head_name(form) {
+    case "do", "block", "if", "when":
+        for item in form.items[1:] { track_deferred_view_stores(e, item, names) }
+        return
+    case "set!":
+        if len(target.items) != 3 || !(is_symbol(target.items[0], "__kvist_index") ||
+           is_symbol(target.items[0], "odin-get")) { return }
+        target = target.items[1]
+    case:
+        if !form_is_native_append(e, form) { return }
+        if len(target.items) == 2 && (is_symbol(target.items[0], "addr") || is_symbol(target.items[0], "mut")) {
+            target = target.items[1]
+        }
+    }
+    if target.kind != .Symbol { return }
+    name := map_name(strings.trim_prefix(target.text, "&"))
+    for value in form.items[2:] {
+        if form_is_inferred_borrowed_view_of_tracked_name(e, value, names[:]) {
+            binding_names_append_unique(names, name)
+            return
+        }
+        if value.kind == .Symbol && form_mentions_any_binding_name(value, names[:]) {
+            ty, _ := lookup_local_type(e, name)
+            if item, array := collection_element_type(ty); array && type_text_is_slice(item) {
+                binding_names_append_unique(names, name)
+                return
+            }
+        }
+    }
+    delete(name)
+}
+
 body_escape_deferred_binding_span_names :: proc(e: ^Emitter, forms: []CST_Form, names: []string, returns: Return_Spec) -> (Span, bool) {
     scoped_names := make([dynamic]string, len(names))
     defer delete(scoped_names)
@@ -189,6 +237,7 @@ body_escape_deferred_binding_span_names :: proc(e: ^Emitter, forms: []CST_Form, 
                 return span, true
             }
         }
+        track_deferred_view_stores(e, form, &scoped_names)
         if assigned_name, ok_assigned := set_bang_assigned_name(form); ok_assigned &&
            form_may_escape_deferred_binding_names(e, form.items[2], scoped_names[:], returns) {
             binding_names_append_unique(&scoped_names, assigned_name)
@@ -245,6 +294,7 @@ form_returns_independent_call_result :: proc(e: ^Emitter, form: CST_Form) -> boo
     if e == nil || form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
         return false
     }
+    if native_result_is_measurement(e, form) { return true }
     // strings.replace can return the original input with was_allocation=false.
     // The other known native text allocators provide independent storage.
     // tprintf uses the caller's temp allocator, independently of its inputs.
@@ -354,7 +404,11 @@ form_escape_deferred_binding_span_names :: proc(e: ^Emitter, form: CST_Form, nam
         }
         switch form.items[0].text {
         case "return":
-            for returned in form.items[1:] {
+            // Only pair explicit values with declared slots when arity
+            // matches. A single forwarded call can supply several results.
+            separate := returns.kind == .Named && len(returns.named) == len(form.items)-1
+            for returned, index in form.items[1:] {
+                if separate && type_text_is_plain_value(e, returns.named[index].ty) { continue }
                 if span, ok := form_escape_deferred_binding_span_names(e, returned, names, returns); ok {
                     return span, true
                 }
@@ -368,6 +422,8 @@ form_escape_deferred_binding_span_names :: proc(e: ^Emitter, form: CST_Form, nam
                 }
                 return {}, false
             }
+            push_local_type_scope(e)
+            defer pop_local_type_scope(e)
             scoped_names := make([dynamic]string, len(names))
             defer delete(scoped_names)
             copy(scoped_names[:], names)
@@ -375,6 +431,7 @@ form_escape_deferred_binding_span_names :: proc(e: ^Emitter, form: CST_Form, nam
                 if binding.name != "" && form_may_escape_deferred_binding_names(e, binding.value, scoped_names[:], returns) {
                     binding_names_append_unique(&scoped_names, binding.name)
                 }
+                bind_deferred_local(e, binding)
             }
             if len(form.items) >= 3 {
                 return body_escape_deferred_binding_span_names(e, form.items[2:], scoped_names[:], returns)
@@ -1125,12 +1182,11 @@ let_defer_return_error :: proc(
         // in scope yet. An unknown type must also hide any outer namesake.
         push_local_type_scope(e)
         defer pop_local_type_scope(e)
-        owner_ty, _ := obvious_binding_type(e, binding)
-        bind_local_type(e, delete_name, owner_ty)
-        for alias_binding in bindings {
-            if alias_binding.name != "" && form_may_escape_deferred_binding_names(e, alias_binding.value, names[:], returns) {
+        for alias_binding, i in bindings {
+            if i > binding_index && alias_binding.name != "" && form_may_escape_deferred_binding_names(e, alias_binding.value, names[:], returns) {
                 binding_names_append_unique(&names, alias_binding.name)
             }
+            bind_deferred_local(e, alias_binding)
         }
         if err_span, ok := body_escape_deferred_binding_span_names(e, body, names[:], returns); ok {
             when CORE_COLLECTIONS {

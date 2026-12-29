@@ -156,6 +156,7 @@ parse_user_macro_decl :: proc(top: CST_Top_Form) -> (macro_decl: User_Macro, err
         append(&body, item)
     }
     return User_Macro{
+        protocol_adapter = candidate_adapter_macro(top),
         package_qualified = form.items[1].source_text != "",
         core_string_op = imported_core_string_operation(top),
         name      = strings.clone(form.items[1].text),

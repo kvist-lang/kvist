@@ -1278,3 +1278,57 @@
         out (generic-doubles xs)]
     (t.is (= (count out) 3))
     (t.is (= out[2] 6))))
+
+(defn- dispose-counts [counts: ^map[int]int]
+  (delete counts^))
+
+(defn- observe-counts [counts: ^map[int]int]
+  (assert (= (len counts^) 1)))
+
+(defn- count-with-late-cleanup [early?: bool] -> int
+  (let [counts (make (map int int))]
+    (set! (get counts 1) 2)
+    (when early? (return 0))
+    (defer (dispose-counts (addr counts)))
+    (len counts)))
+
+(t.deftest native-cleanup-through-an-address
+  (let [counts (make (map int int))]
+    (defer (dispose-counts (addr counts)))
+    (set! (get counts 1) 2))
+  (let [counts (make (map int int))]
+    (defer (observe-counts (addr counts)))
+    (set! (get counts 2) 3))
+  (let [counts (make (map int int))]
+    (set! (get counts 2) 3)
+    (dispose-counts (addr counts)))
+  (t.is (= (count-with-late-cleanup true) 0))
+  (t.is (= (count-with-late-cleanup false) 1)))
+
+(defn- record-status [result: ^int value: int] -> i32
+  (set! result^ (+ (* 10 result^) value))
+  0)
+
+(defn- discard-at-exit [result: ^int]
+  (let [n 1]
+    (defer (discard (record-status result n)
+                    (make [dynamic]int n)
+                    (record-status result 3)))
+    (set! n 2)
+    (assert (= result^ 0))))
+
+(t.deftest deferred-discard-evaluates-at-exit-in-order
+  (let [observed 0]
+    (discard-at-exit (addr observed))
+    (t.is (= observed 23))))
+
+(defn- observe-through-pointer [delete: (fn [xs: [dynamic]int] -> int)
+                               values: ^[dynamic]int] -> int
+  (delete values^))
+
+(defn- size-of-input [xs: [dynamic]int] -> int (len xs))
+
+(t.deftest a-callback-named-delete-can-leave-ownership-with-the-caller
+  (let [values (make [dynamic]int 3)]
+    (t.is (= (observe-through-pointer size-of-input (addr values)) 3))
+    (t.is (= (len values) 3))))

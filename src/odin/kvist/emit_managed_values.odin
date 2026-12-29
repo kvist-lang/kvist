@@ -811,9 +811,19 @@ emit_native_temp_cleanup :: proc(e: ^Emitter, source: CST_Form, ty, temp: string
     }
 }
 
+// Generated cleanup must still reach the native destructor when the
+// program binds its own delete. Source calls keep their original target.
+native_delete_target :: proc(e: ^Emitter) -> string {
+    if e != nil && e.features != nil && !native_call_is_unshadowed(e, {kind = .Symbol, text = "delete"}) {
+        e.features.qualified_delete = true
+        return "kvist_runtime.delete"
+    }
+    return "delete"
+}
+
 managed_destroy_value_text :: proc(e: ^Emitter, ty, value: string) -> string {
     if type_text_is_string(ty) {
-        return emit_call_text("delete", []string{value})
+        return emit_call_text(native_delete_target(e), []string{value})
     }
     if type_text_is_managed_value(e, ty) {
         mark_data_type(e)
@@ -823,13 +833,14 @@ managed_destroy_value_text :: proc(e: ^Emitter, ty, value: string) -> string {
         if type_text_has_managed_lifecycle(e, elem_ty) {
             destroyed_item := managed_destroy_value_text(e, elem_ty, "kvist_item")
             return fmt.tprintf(
-                "(proc(kvist_values: %s) {{ for kvist_item in kvist_values {{ %s }}; delete(kvist_values) }})(%s)",
+                "(proc(kvist_values: %s) {{ for kvist_item in kvist_values {{ %s }}; %s(kvist_values) }})(%s)",
                 ty,
                 destroyed_item,
+                native_delete_target(e),
                 value,
             )
         }
-        return emit_call_text("delete", []string{value})
+        return emit_call_text(native_delete_target(e), []string{value})
     }
     if _, _, ok_map := map_type_parts(ty); ok_map {
         // A live REPL map can be mutated with ordinary Odin map assignment.
@@ -837,7 +848,7 @@ managed_destroy_value_text :: proc(e: ^Emitter, ty, value: string) -> string {
         // descriptors, so recursively destroying entry payloads would be
         // unsound. Reclaim the map backing store and leave cloned entry
         // payloads alive until the worker exits instead.
-        return emit_call_text("delete", []string{value})
+        return emit_call_text(native_delete_target(e), []string{value})
     }
     return emit_call_text(managed_struct_helper_name("destroy", ty), []string{value})
 }
@@ -858,7 +869,7 @@ ownership_destroy_value_text :: proc(e: ^Emitter, ty, value: string) -> string {
        type_text_is_slice(trimmed) ||
        type_text_is_dynamic_soa(trimmed) ||
        type_text_is_map(trimmed) {
-        return emit_call_text("delete", []string{value})
+        return emit_call_text(native_delete_target(e), []string{value})
     }
     return managed_destroy_value_text(e, trimmed, value)
 }

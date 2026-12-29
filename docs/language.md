@@ -2151,8 +2151,11 @@ value with a known builtin destructor is evaluated once and deleted
 immediately. Results with multiple values, an unknown type, or an opaque/custom
 destructor still warn because the compiler cannot select safe cleanup.
 
-`defer` emits Odin `defer`. A single expression defers that expression;
-multiple forms defer a block.
+`defer` emits Odin `defer`. A single expression defers that expression
+and multiple forms defer a block. In `(defer (discard (finalize s)))`,
+Kvist evaluates `s` and calls `finalize` at scope exit. The returned
+status is ignored. A deferred `discard` evaluates multiple expressions
+in order and applies the same cleanup rules as an ordinary `discard`.
 
 Inside `for` or `while`, `defer` still follows Odin scope rules: it runs when
 the surrounding scope exits, not automatically after each iteration. Kvist warns
@@ -2775,6 +2778,8 @@ API retains every warning with separate stable `code`, readable `name`, and
 `confidence` fields so tools can choose their own policy. `kvist explain`
 accepts either the code or name. Explicit deferred destructors whose names
 identify destroy, free, close, or release operations are recognized as cleanup.
+A helper with a single direct [deletion through a pointer](ownership.md#deleting-through-a-pointer)
+can also take over a native local's cleanup.
 
 The ownership analysis is intentionally conservative where a fact holds on
 only some control-flow paths. It recognizes allocating return paths, known

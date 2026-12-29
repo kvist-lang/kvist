@@ -17,7 +17,7 @@ compile_experimental_collection_imports :: proc(t: ^testing.T) {
         output, err, ok := kvist.compile_source(source)
         defer delete(output)
         defer kvist.compile_error_delete(&err)
-        when kvist.EXPERIMENTAL_EXTENSIONS {
+        if kvist.EXPERIMENTAL_EXTENSIONS || (kvist.STATIC_PROTOCOLS && name == "protocols") {
             testing.expect_value(t, ok, true)
             testing.expect_value(t, err.message, "")
         } else {
@@ -1190,6 +1190,7 @@ protocol_registration_including_macro_output_needs_opt_in :: proc(t: ^testing.T)
         "(defmacro reg [] `(experimental-extend size size-impl)) (reg)",
         "(defmacro declare-protocol [] `(def Sized (experimental-protocol :explicit size))) (declare-protocol)",
     }) {
+        if kvist.PROTOCOL_CANDIDATE && strings.has_prefix(declaration, "(defprotocol ") { continue }
         source := fmt.tprintf("(package coll) %s", declaration)
         output, err, ok := kvist.compile_source(source)
         defer delete(output)
@@ -1208,8 +1209,12 @@ explicit_extension_imports_check_resolved_package_identity :: proc(t: ^testing.T
         output, err, ok := kvist.compile_source(source)
         defer delete(output)
         defer kvist.compile_error_delete(&err)
-        testing.expect(t, !ok, path)
-        testing.expect(t, strings.contains(err.message, "KVIST_EXPERIMENTAL_EXTENSIONS=true"), err.message)
+        if kvist.PROTOCOL_CANDIDATE && strings.has_prefix(path, "kvist:protocols") {
+            testing.expect(t, ok, err.message)
+        } else {
+            testing.expect(t, !ok, path)
+            testing.expect(t, strings.contains(err.message, "KVIST_EXPERIMENTAL_EXTENSIONS=true"), err.message)
+        }
     }
     for name in ([]string{"coll", "protocols"}) {
         dir, _, found := kvist.resolve_kvist_source_import_path(".", fmt.tprintf("kvist:%s", name))
@@ -1222,7 +1227,11 @@ explicit_extension_imports_check_resolved_package_identity :: proc(t: ^testing.T
         for path in ([]string{dir, file}) {
             resolved, err, ok := kvist.resolve_source_import_form({}, ".", path)
             defer delete(resolved)
-            testing.expect(t, !ok && strings.contains(err.message, "KVIST_EXPERIMENTAL_EXTENSIONS=true"), path)
+            if kvist.PROTOCOL_CANDIDATE && name == "protocols" {
+                testing.expect(t, ok, path)
+            } else {
+                testing.expect(t, !ok && strings.contains(err.message, "KVIST_EXPERIMENTAL_EXTENSIONS=true"), path)
+            }
         }
     }
     dir, path := core_exports_fixture(t, "(package coll) (defn answer [] -> int 42)")

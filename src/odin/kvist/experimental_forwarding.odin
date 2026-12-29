@@ -129,7 +129,7 @@ collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics
                     callback: CST_Form
                     if len(op.inputs) > 0 { callback = args[0] }
                     site: Mapping_Evidence
-                    when EXPERIMENTAL_EXTENSIONS {
+                    when STATIC_PROTOCOLS {
                         if len(op.inputs) == 0 { site = {owner = caller.name, span = form.items[0].span} }
                     }
                     require_mapping(caller, generics, name, ty, callback, site)

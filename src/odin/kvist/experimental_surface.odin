@@ -70,6 +70,18 @@ normalize_protocol_forms :: proc(forms: ^[dynamic]CST_Top_Form) -> (Compile_Erro
     return {}, true
 }
 
+// normalize_protocol_forms gives generated def heads the entire source
+// span. A handwritten def around the internal forms has its own head token.
+source_protocol_kind :: proc(form: CST_Form) -> string {
+    if len(form.items) == 3 && is_symbol(form.items[0], "def") && form.items[0].span == form.span {
+        switch decl_head_name(form.items[2]) {
+        case "experimental-operation": return "method"
+        case "experimental-protocol":  return "protocol"
+        }
+    }
+    return ""
+}
+
 // Expose just the input and yield types of an existing unary iterator.
 // The expansion-scoped forms already have canonical package names. Looking
 // up the declaration here also permits forward references without retaining

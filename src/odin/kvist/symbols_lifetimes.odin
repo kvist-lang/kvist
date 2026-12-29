@@ -196,7 +196,10 @@ lifetimes_write_proc :: proc(
         if !lifetime_type_is_relevant(param.ty) {
             continue
         }
-        if procedure_ownership_contract_consumes(&contract, idx) {
+        if procedure_deletes_native_pointee(e, decl, param) {
+            fmt.sbprintf(builder, "  %s: borrowed pointer, deletes the native value it points to\n",
+                         unescape_odin_keyword(param.name))
+        } else if procedure_ownership_contract_consumes(&contract, idx) {
             fmt.sbprintf(
                 builder,
                 "  %s: consumed; the body explicitly deletes it or transfers it through an owned result\n",

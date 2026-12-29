@@ -163,7 +163,7 @@ load_path_expanded_forms :: proc(
     if program_gensym_counter != nil { counter = program_gensym_counter^ }
     imports := Root_Imports{dir = imports_dir, key = imports_key, profile = profile, inputs = import_inputs}
     loaded, err_load, ok_load := load_root_file_forms(
-        path, extra_imports, &direct_imports if EXPERIMENTAL_EXTENSIONS else nil, eval_aliases, eval_uses_collections, &imports, &generated, root_source,
+        path, extra_imports, &direct_imports if STATIC_PROTOCOLS else nil, eval_aliases, eval_uses_collections, &imports, &generated, root_source,
     )
     if profile != nil {
         profile.imports_reused = imports.reused
@@ -215,7 +215,7 @@ load_path_expanded_forms :: proc(
                                             eval_uses_collections, required = generated.missing, indirect = indirect, root_source = root_source)
         }
     }
-    when EXPERIMENTAL_EXTENSIONS {
+    when STATIC_PROTOCOLS {
         visible := 0
         for top in expanded_forms {
             if is_extension_registration(decl_head_name(top.form)) && !extension_visible(top, direct_imports[:]) {
@@ -310,7 +310,7 @@ load_path_program :: proc(
         parse_start = time.tick_now()
     }
     program, err, ok := parse_program(expanded[:])
-    when EXPERIMENTAL_EXTENSIONS {
+    when STATIC_PROTOCOLS {
         if ok && len(indirect) > 0 { note_indirect_adapters(program.decls[:], indirect[:]) }
     }
     if profile != nil {
@@ -670,7 +670,7 @@ eval_form_head :: proc(form: CST_Form) -> string {
 
 eval_head_is_decl :: proc(head: string) -> bool {
     if EXPERIMENTAL_DERIVATION && head == "derive" { return true }
-    if EXPERIMENTAL_EXTENSIONS && is_extension_registration(head) { return true }
+    if STATIC_PROTOCOLS && is_extension_registration(head) { return true }
     switch head {
     case "package", "import", "foreign-import", "def", "def-", "defvar", "defvar-", "defstruct", "defstruct-", "defenum", "defenum-", "defunion", "defunion-", "odin", "@exports", "defn", "defn-", "defmacro", "defmacro-", "deftransform", "deftransform-", "defiter", "defiter-":
         return true

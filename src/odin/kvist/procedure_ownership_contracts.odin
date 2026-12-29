@@ -1,5 +1,47 @@
 package kvist
 
+import "core:strings"
+
+// This deletes the storage described by the pointee. It does not take
+// ownership of the pointer itself. A pointer parameter or a cleanup-like
+// name alone cannot establish that relationship.
+procedure_deletes_native_pointee :: proc(e: ^Emitter, decl: ^Proc_Decl, param: Param) -> bool {
+    if len(decl.body) != 1 || !strings.has_prefix(param.ty, "^") ||
+       !type_supports_automatic_native_delete(param.ty[1:]) { return false }
+    call := decl.body[0]
+    if call.kind != .List || len(call.items) != 2 || !is_symbol(call.items[0], "delete") ||
+       call.items[0].local_call { return false }
+    // Resolve the name in the helper. A caller's local bindings are irrelevant.
+    for p in decl.params {
+        if p.name == "delete" { return false }
+    }
+    if e != nil {
+        ensure_emitter_indexes(e)
+        if "delete" in e.decl_indices { return false }
+    }
+    target := call.items[1]
+    if target.kind == .Symbol && strings.has_suffix(target.text, "^") {
+        target.text = target.text[:len(target.text)-1]
+    } else if target.kind == .List && len(target.items) == 2 && is_symbol(target.items[0], "deref") {
+        target = target.items[1]
+    } else {
+        return false
+    }
+    return result_symbol_maps_to_name(target, param.name)
+}
+
+native_cleanup_address :: proc(arg: CST_Form) -> (string, bool) {
+    if arg.kind == .Symbol && len(arg.text) > 1 && arg.text[0] == '&' {
+        return arg.text[1:], true
+    }
+    if arg.kind == .List && len(arg.items) == 2 &&
+       (is_symbol(arg.items[0], "addr") || is_symbol(arg.items[0], "mut")) &&
+       arg.items[1].kind == .Symbol {
+        return arg.items[1].text, true
+    }
+    return "", false
+}
+
 // Procedure ownership contracts are structured compiler facts. Symbol output
 // serializes them for tools, while human-readable lifetime output consumes the
 // fields directly and diagnostics can share the same representation.

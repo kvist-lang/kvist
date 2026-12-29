@@ -15,7 +15,7 @@ build. It does not change an installed binary when passed to a Kvist program.
 | Standard | [Exhaustive enum case](../experiments/exhaustive-case/README.md), [try](../experiments/try/README.md), [loop, recur and direct tail calls](../experiments/recur/README.md) | Keep diagnostics, cleanup and generated control flow covered by ordinary builds. |
 | Standard | [Reusable transforms](../experiments/transform-bindings/README.md), eager [core operations](packages.md#core-collections) and the qualified [expansion helpers](../experiments/core-expansion/README.md#standard-kvist) | Preserve evaluation order, early exit and the distinction between eager output and a saved step. |
 | Standard | [Automatic identity](../experiments/core-foundations/automatic-identity/README.md), direct calls and simple generic unary callbacks | Test installed source, shadowing, borrowed slices, native result cleanup and Data. The P71 compiler switch has been removed. |
-| Candidate | [One explicit protocol constraint and an imported adapter](protocol-candidate.md) from the wider [static extensions](../experiments/static-extensions/README.md) experiment | Enforce the proposed subset separately. Check the rejected cases in a standard build before enabling it. |
+| Candidate | [One explicit protocol constraint and an imported adapter](protocol-candidate.md) from the wider [static extensions](../experiments/static-extensions/README.md) experiment | Review the ordering and queue examples before choosing a public default. Keep negative cases in both the candidate and standard builds. |
 | Candidate | [Typed source macros and bounded comptime](../experiments/typed-macros/README.md), [ordinary helpers](../experiments/buildtime/README.md) and [macro hygiene](../experiments/macro-hygiene/verify.py) | Check scopes, dependency invalidation and target widths independently. Keep source macros available without these switches. |
 | Library trials | [Core foundations](../experiments/core-foundations/README.md) beyond the standard subset, [native distinct keys](../experiments/native-keys/README.md) and reduction-only variants in the expansion and binding trials | Decide names, representation and costs one family at a time. Prefer ordinary Kvist procedures where they express the contract. |
 | Internal mechanisms | [Library transducers](../experiments/library-transducers/README.md), [open steps](../experiments/open-transforms/README.md), [owned groups](../experiments/owned-groups/README.md) and [framed delivery](../experiments/framed-stream/README.md) | Keep step construction private while testing completion, error exits and ownership. The ordinary sink in the delivery example works today. |
@@ -34,8 +34,9 @@ with its smallest required set as well.
 
 | Key | Default | Scope |
 |---|---|---|
-| [KVIST_CORE_COLLECTIONS](../src/odin/kvist/experimental_extensions.odin) | `true` | Core referrals backed by `kvist:coll`, including `identity`. Setting it to false is a comparison build. Extensions force the library on. |
+| [KVIST_CORE_COLLECTIONS](../src/odin/kvist/experimental_extensions.odin) | `true` | Core referrals backed by `kvist:coll`, including `identity`. Setting it to false is a comparison build. Both protocol switches force the library on. |
 | [KVIST_EXPERIMENTAL_EXHAUSTIVE_CASE](../src/odin/kvist/exhaustive_case.odin) | `true` | Legacy comparison switch for the shipped enum check. |
+| [KVIST_EXPERIMENTAL_PROTOCOLS](../src/odin/kvist/protocol_candidate.odin) | `false` | One scalar method on a plain struct, explicit constraints and named adapters. The wider extensions switch takes precedence. |
 | [KVIST_EXPERIMENTAL_EXTENSIONS](../src/odin/kvist/experimental_extensions.odin) | `false` | User protocols, adapters and a wider set of callback, transform and collection trials. |
 | [KVIST_EXPERIMENTAL_TYPED_MACROS](../src/odin/kvist/macro_values.odin) | `false` | Typed macro parameters and `comptime`. Works independently of derivation. |
 | [KVIST_EXPERIMENTAL_HYGIENE](../src/odin/kvist/macro_hygiene.odin) | `false` | Experimental local binding hygiene in templates. |
@@ -53,8 +54,8 @@ python3 scripts/test_odin_matrix.py "$(command -v odin)" --experimental --nrepl
 ```
 
 The first command after setup builds a standard compiler and stages an
-installed source tree. The second compares standard and extensions-only
-compilers. The matrix archives a committed revision and checks the larger
+installed source tree. The second compares standard, protocol-only and
+extensions-only compilers. The matrix archives a committed revision and checks the larger
 configuration. Run the [full compiler tests](odin-compatibility.md) in
-both modes before integration. When a switch changes, update its row,
+all three configurations before integration. When a switch changes, update its row,
 the ordinary-build regression and the appropriate public reference together.

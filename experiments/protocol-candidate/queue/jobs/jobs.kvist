@@ -1,0 +1,3 @@
+(package jobs)
+
+(defstruct Job [id: int, due: int, attempts: int])

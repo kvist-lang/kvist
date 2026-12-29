@@ -25,8 +25,13 @@ ships [`identity`](packages.md#identity), preserves native array ownership
 through exact generic returns and audits [array growth](ownership.md#views-across-array-growth).
 See the [56 findings](findings-status.md), [switch inventory](experiment-status.md)
 and [protocol candidate](protocol-candidate.md) for decisions and evidence.
+The [second round](consolidation-2026-12-29.md#second-consolidation-round)
+isolates the smallest protocol interface, shares a proof for generic
+returns and covers package identity and cleanup in Vev. It also compares
+[integer boundaries](../experiments/data-integer-ranges/README.md) and
+[installed composition](../experiments/core-foundations/installed-composition/README.md).
 The [next priorities](consolidation-2026-12-29.md#what-comes-next)
-start with isolating the smallest protocol interface.
+keep language promotion separate from the implementation work.
 
 ## Core beyond collections
 

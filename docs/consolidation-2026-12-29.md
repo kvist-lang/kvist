@@ -15,8 +15,9 @@ reduce the number of special cases in the compiler and grow the library
 written in Kvist. Keep the [language reference](language.md) and
 [package guide](packages.md) authoritative for supported behavior.
 
-The [first consolidation round](#first-consolidation-round) records what
-changed after this review. The measurements below retain the P82 baseline.
+The [first round](#first-consolidation-round) and [second round](#second-consolidation-round)
+record changes after this review. See [what comes next](#what-comes-next)
+for the current priorities. The measurements below retain the P82 baseline.
 
 ## Evidence at the review point
 
@@ -209,7 +210,7 @@ before and 10.25 s after. Three workers took 7.89 s after. These are
 single runs on macOS arm64, excluding compilation of the test runner.
 Use the build count as the repeatable result.
 
-### What comes next
+### Priorities after the first round
 
 1. Separate the [proposed protocol subset](protocol-candidate.md#where-to-draw-the-boundary)
    from the broad extensions switch. Test both admitted and excluded
@@ -255,3 +256,112 @@ Core integration passed with extensions alone and with all five flags
 under the new limit. The original five-flag invocation also passed on
 a manual repeat. The focused lookup-key, ownership and requirement
 checks passed in both configurations.
+
+## Second consolidation round
+
+The [protocol candidate](protocol-candidate.md) now has its own build.
+It uses the existing compiler path for selection and specialization.
+A library can require one operation, a model can stay independent of the
+library and a program can import the adapter that connects them. The
+candidate enforces an explicit requirement even in a generic wrapper.
+The [switch inventory](experiment-status.md#compiler-switches) now has
+nine entries. Standard source indexing still works without enabling
+protocol compilation.
+
+### What one call tells us
+
+For `(identity xs)`, the [call report](tooling.md#inspect-individual-calls)
+shows both the declaration and `result is argument 1 (xs)`. Ownership
+analysis and inspection check the same procedure body and argument
+mapping. Inspection uses the declaration selected during emission. This
+is useful even when `xs` is a slice in one call and an owned array in
+the next. A signature that returns the input type alone gives no such
+guarantee. M2 remains open because separate passes still resolve calls
+and compute substitutions independently.
+
+### Application regressions
+
+The functional experiments in Vev supplied small programs where the
+source looked correct and the behavior depended on the compiler.
+
+| Case | Change and evidence |
+|---|---|
+| Direct and transitive imports of the same model produced different struct types when the entry path was just `main.kvist`. | [Resolve paths from each importer](../tests/compiler_package_identity_test.odin). Both invocations print `7`. Preserve distinct symlink routes when sibling dependencies differ. |
+| A new buffer sized from a deferred buffer could be rejected on return. | [Native lengths](../tests/compiler_result_dependencies_test.odin) carry no storage. Directly storing a view in the output can still make it escape. |
+| Returning a length alongside another result could be rejected. | Match explicit values to declared result slots. Keep a single call that supplies several values together. |
+| A deferred helper deleting a map through its address could run alongside automatic deletion. | [Prove the direct deletion](ownership.md#deleting-through-a-pointer) for the selected parameter. Keep automatic cleanup on paths that never register it and for a callback that shadows `delete`. |
+| A deferred discard of a native status code could generate an invalid Odin call. | [Lower the discard as a statement](../tests/compiler_deferred_pointee_test.odin) inside the deferred block. Evaluate arguments at exit in source order. |
+
+A later [test library regression](../examples/coverage/packages/test-package-tests.kvist)
+also came from Vev. `(t.is (= nil p))` passed the untyped literal to the
+generic assertion helper first. The [Kvist macro](../src/kvist/test/test.kvist)
+now puts the typed operand first, as it already does for a lone numeric
+literal. The tests check both orders and count calls to the operand.
+
+### Library decisions
+
+- [Checked integers](../experiments/data-integer-ranges/README.md) can
+  be expressed in ordinary Kvist today. Preserve existing casts and the
+  meaning of strict key checking until a checked conversion is designed.
+  Validation and decoding need the same result and failure path.
+- [Composition and predicates](../experiments/core-foundations/installed-composition/README.md)
+  work from a staged installation in an extensions build. The example
+  shows the same calculation with typed functions in standard Kvist.
+  The macros rely on experimental signature queries. Keep the package
+  import-only in trials and the meaning of ordinary transform `comp` stable.
+
+### What comes next
+
+1. Review the [ordering and queue examples](protocol-candidate.md#a-second-use-case-for-adapter-selection)
+   before changing the default compiler. In both examples the choice of
+   adapter is a visible dependency of the application. Decide whether
+   this is a sufficient public contract for a first release.
+2. Carry the selected target, argument mapping and result origin through
+   the compiler for exact generic calls. Check emitted code, ownership
+   warnings and `lifetimes --calls` against the same source locations.
+3. Decide whether checked native conversions should become a supported
+   paired API. Preserve target widths and report nested field paths.
+4. Reduce the signature information needed for the first function helpers.
+   A failed composition should name the incompatible operand and its type.
+   Keep the public name and automatic referral decisions separate.
+
+### Verification of the second round
+
+The compiler runs used macOS arm64 and Odin `dev-2026-09:a2fb372b7`.
+The standard, candidate and five-flag builds each ran 33 CLI tests.
+The protocol candidate and five-flag builds each passed 1,427 optimized
+compiler tests. In the standard run 1,426 passed and
+`cli_repl_attach_proxies_olive_capabilities` failed. That test passed
+in isolation with the same optimized binary and also in a separate
+debug build. The cause is unresolved. The suite uses compile-time
+guards for features outside the selected configuration.
+
+The standard matrix passed 404 memory-tracked tests in 26 suites.
+The five-flag matrix passed 743 in 68 suites. Both include native REPL
+and nREPL integration. One standard run timed out on the initial nREPL
+definition. The complete matrix passed on repeat with the original
+timeout. Three additional builds passed 12 focused tests each with
+`KVIST_CORE_COLLECTIONS=false`, alone, with the protocol switch and with
+both protocol switches. The latter two builds force core collections on.
+
+The [candidate verifier](../experiments/protocol-candidate/verify.py)
+checked ordering and queue selection in flat and package builds. Core
+integration, lookup keys, ownership and requirements passed with extensions
+alone and with five flags. The installed composition check, clean CLI
+installation, symlink and cache checks, tooling and all 125 examples
+passed. Reference and Emacs checks passed in all three primary builds.
+The macro comparison matched generated Odin and diagnostics for 102
+programs. The Vev, Kimen and Ro Agent Ops checks retained their existing
+warnings.
+
+The independent Vev snapshot at `db5ebced` ran 72 functional tests in
+14 suites and 17 storage tests in four suites, each in debug and optimized
+builds. The storage checks also passed 25 file, 18 SQLite and six sidecar
+process stops, including recovery from eight damaged file tails.
+
+The subsequent `kvist:test` change touched only library source and its
+example suite. All six package tests passed with memory tracking in
+standard, candidate, extensions-only and five-flag builds in debug and
+optimized modes. Five compiler integration tests covered the package,
+assertions and context reporting. The two operand orders also passed
+against `os.remove` on temporary files.

@@ -1,0 +1,79 @@
+(package tests)
+
+(import data "kvist:data")
+(import t "kvist:test")
+
+(defstruct Sample [level: u8, delta: i8])
+(defstruct Batch [samples: [dynamic]Sample])
+
+;; The shape check proves that the original fields are integer Data.
+;; Read them before narrowing, while both endpoints are still distinguishable.
+(defn in-range? [sample: Data] -> bool
+  (let [level (data.int (:level sample))
+        delta (data.int (:delta sample))]
+    (and (<= 0 level) (<= level 255)
+         (<= -128 delta) (<= delta 127))))
+
+(defn accepts? [source: Data] -> bool
+  (let [[error valid?] (data.validate-strict Sample source)]
+    (and valid? (in-range? source))))
+
+(defn checked-sample [source: Data] -> [result: Sample, ok: bool]
+  (if (accepts? source)
+    (let [[sample error decoded?] (data.decode-strict Sample source)]
+      (return sample decoded?))
+    (return (Sample) false)))
+
+(defn accepts-batch? [source: Data] -> bool
+  (let [[error valid?] (data.validate-strict Batch source)]
+    (when (not valid?) (return false))
+    (for [sample (:samples source)]
+      (when (not (in-range? sample)) (return false)))
+    true))
+
+(t.deftest native-casts-and-a-checked-boundary
+  (for [source '[{:level -1 :delta -129} {:level 256 :delta 128}
+                 {:level 255 :delta 128} {:level 0 :delta -129}
+                 {:level -1 :delta 0} {:level 256 :delta 0}]]
+    (let [[error valid?] (data.validate-strict Sample source)
+          [value failure decoded?] (data.decode-strict Sample source)
+          [result ok] (checked-sample source)]
+      (t.is valid?)
+      (t.is decoded?)
+      (t.is (not (accepts? source)))
+      (t.is (not ok))))
+  (let [[value failure decoded?] (data.decode-strict Sample {:level 256 :delta -129})]
+    (t.is decoded?)
+    (t.is (= value.level 0))
+    (t.is (= value.delta 127)))
+  (let [[value failure decoded?] (data.decode-strict Sample {:level -1 :delta 128})]
+    (t.is decoded?)
+    (t.is (= value.level 255))
+    (t.is (= value.delta -128))))
+
+(t.deftest signed-and-unsigned-endpoints
+  (for [source '[{:level 0 :delta -128} {:level 255 :delta 127}]]
+    (let [[value ok] (checked-sample source)]
+      (t.is (accepts? source))
+      (t.is ok)
+      (t.is (= (i64 value.level) (data.int (:level source))))
+      (t.is (= (i64 value.delta) (data.int (:delta source)))))))
+
+(t.deftest reject-shape-errors-before-reading-integers
+  (for [source '[{:level "0" :delta 10} {:level 0}
+                 {:level 1 :delta 2 :extra true} nil]]
+    (let [[value ok] (checked-sample source)]
+      (t.is (not (accepts? source)))
+      (t.is (not ok)))))
+
+(t.deftest check-every-element-before-narrowing
+  (let [source: Data {:samples [{:level 0 :delta -128} {:level 256 :delta 1}]}
+        [error valid?] (data.validate-strict Batch source)
+        [batch failure decoded?] (data.decode-strict Batch source)]
+    (t.is valid?)
+    (t.is decoded?)
+    (t.is (= batch.samples[1].level 0))
+    (t.is (not (accepts-batch? source))))
+  (t.is (accepts-batch? '{:samples [{:level 255 :delta 127}]}))
+  (t.is (accepts-batch? '{:samples []}))
+  (t.is (not (accepts-batch? '{:samples [{:level 0 :delta nil}]}))))

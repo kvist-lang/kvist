@@ -332,6 +332,12 @@ relative to the declaring Kvist file:
 (import http "deps/http")
 ```
 
+A direct import of `"model"` and a sibling package's import of `"../model"`
+reach the same declaration when their normalized paths agree. Invoking
+`kvist run app/main.kvist` from the parent or `kvist run main.kvist`
+inside `app` preserves that identity. Different symbolic link paths can
+lead to different relative dependencies and remain distinct.
+
 The compiler does not fetch, register, or recognize these package names.
 Copied directories, Git submodules, and other ways of populating `deps/` have
 the same semantics because a dependency is simply a folder.

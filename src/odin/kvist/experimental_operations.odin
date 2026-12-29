@@ -6,6 +6,7 @@ import "core:strings"
 // A signature relates the receiver, optional callback and result.
 // Only native overloads and selected adapter calls survive emission.
 Operation_Contract :: struct {
+    candidate: bool,
     syntax: CST_Form,
     source_name: string,
     params: []Param,
@@ -220,7 +221,7 @@ operation_member_error :: proc(e: ^Emitter, contract: ^Operation_Contract, impl:
 link_operation_contracts :: proc(decls: []IR_Decl, protocols, result_types: []AST_Decl) -> (Compile_Error, bool) {
     features: Emitter_Features
     e := Emitter{decls = decls, features = &features}
-    when EXPERIMENTAL_EXTENSIONS {
+    when STATIC_PROTOCOLS {
         // Populate the aggregate indexes before inspecting named result
         // storage, including types declared after their protocol.
         defer delete(e.structs)
@@ -255,6 +256,11 @@ link_operation_contracts :: proc(decls: []IR_Decl, protocols, result_types: []AS
                 }
                 member := Operation_Member{name = name, external = set_index == 1}
                 reason := operation_member_error(&e, contract, impl, &member)
+                when PROTOCOL_CANDIDATE {
+                    if contract.candidate && reason == "" && !type_text_is_plain_value(&e, member.receiver) {
+                        reason = "the protocol candidate requires a plain struct receiver"
+                    }
+                }
                 if reason == "" && member.receiver in receivers { reason = "overlapping operation receivers" }
                 if reason != "" {
                     origin := &decls[e.proc_indices[name]]

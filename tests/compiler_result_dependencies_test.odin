@@ -310,3 +310,109 @@ clone_or_literal_result_is_independent_of_deferred_input :: proc(t: ^testing.T) 
 (defn use [input: string] -> int
   (let [[doc label] (describe input)] (count label)))`, "describe", true)
 }
+
+@(test)
+deferred_inputs_supply_lengths_to_fresh_allocations :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn bytes [] -> [dynamic]byte
+  (let [a (make [dynamic]byte 3) :defer
+        b (make [dynamic]byte (len a))]
+    b))
+(defn copied [] -> [dynamic]byte
+  (let [xs (make [dynamic]byte 3) :defer
+        data (make [dynamic]byte (len xs))
+        item xs[0]]
+    (set! data[0] item)
+    data))
+(defn fresh [] -> [dynamic]byte
+  (let [xs (make [dynamic]byte 3) :defer
+        n (count xs)]
+    (make [dynamic]byte n (cap xs))))`
+
+    result, err, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+
+    testing.expect_value(t, len(result.warnings), 0)
+    testing.expect(t, strings.contains(result.output, "b := make([dynamic]byte, len(a))"))
+    testing.expect_value(t, strings.count(result.output, "defer delete(a)"), 1)
+    testing.expect(t, strings.contains(result.output, "return b"))
+    testing.expect(t, strings.contains(result.output, "make([dynamic]byte, n, cap(xs))"))
+}
+
+@(test)
+explicit_return_checks_deferred_inputs_by_slot :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn sizes [] -> [a: int b: int]
+  (let [m (make (map int bool)) :defer]
+    (return (len m) 0)))
+(defn mixed [keep: []int] -> [a: int b: []int]
+  (let [xs (make [dynamic]int 3) :defer]
+    (return xs[0] keep)))
+(defn reversed [keep: []int] -> [a: []int b: int]
+  (let [xs (make [dynamic]int 3) :defer]
+    (return keep xs[0])))`
+
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect_value(t, strings.count(output, "defer delete(m)"), 1)
+    testing.expect(t, strings.contains(output, "return len(m), 0"))
+    testing.expect_value(t, strings.count(output, "defer delete(xs)"), 2)
+}
+
+@(test)
+deferred_measurements_do_not_hide_borrowed_storage :: proc(t: ^testing.T) {
+    for sample in ([]string{
+        `(defn bad [] -> []byte
+  (let [xs (make [dynamic]byte 3) :defer]
+    xs[:(len xs)]))`,
+        `(defn len [xs: [dynamic]byte] -> []byte xs[:])
+(defn bad [] -> []byte
+  (let [xs (make [dynamic]byte 3) :defer] (len xs)))`,
+        `(defn view [xs: [dynamic]byte] -> []byte xs[:])
+(defn bad [] -> []byte
+  (let [len view xs (make [dynamic]byte 3) :defer] (len xs)))`,
+        `(odin "cap :: proc(xs: [dynamic]byte) -> []byte { return xs[:] }")
+(defn bad [] -> []byte
+  (let [xs (make [dynamic]byte 3) :defer] (cap xs)))`,
+        `(defn bad [] -> [length: int view: []byte]
+  (let [xs (make [dynamic]byte 3) :defer v xs[:]]
+    (return (len xs) v)))`,
+        `(defn bad [] -> [view: []byte length: int]
+  (let [xs (make [dynamic]byte 3) :defer]
+    (return xs[:] (len xs))))`,
+        `(defn pair [xs: [dynamic]byte] -> [length: int view: []byte]
+  (return (len xs) xs[:]))
+(defn bad [] -> [length: int view: []byte]
+  (let [xs (make [dynamic]byte 3) :defer] (return (pair xs))))`,
+        `(defn bad [] -> [dynamic][]byte
+  (let [xs (make [dynamic]byte 3) :defer
+        view xs[:]
+        out (make [dynamic][]byte 1)]
+    (when true (set! out[0] view))
+    out))`,
+        `(defn bad [] -> [dynamic][]byte
+  (let [xs (make [dynamic]byte 3) :defer
+        out (make [dynamic][]byte (len xs))]
+    (set! out[0] xs[:])
+    out))`,
+        `(defn bad [] -> [dynamic][]byte
+  (let [xs (make [dynamic]byte 3) :defer
+        out (make [dynamic][]byte 0)]
+    (append (mut out) xs[:])
+    out))`,
+    }) {
+        source := strings.concatenate({"(package main)\n", sample})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, !ok && strings.contains(err.message, "returned value depends on `xs`"),
+                        "%s got %s", sample, err.message)
+    }
+}

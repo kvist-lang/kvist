@@ -31,6 +31,17 @@ FOCUSED = (
     "core_identity_is_weak_and_does_not_load_for_shadowed_values",
     "core_identity_eager_inference_also_works_for_user_functions",
     "unchanged_generic_result_preserves_native_array_owner",
+    "call_inspection_identifies_exact_generic_returns",
+    "protocol_candidate_admits_explicit_value_calls", "protocol_candidate_rejects_wider_contracts",
+    "source_import_identity_uses_the_importer_even_without_a_directory",
+    "source_import_identity_preserves_aliases_and_distinct_roots",
+    "deferred_inputs_supply_lengths_to_fresh_allocations", "explicit_return_checks_deferred_inputs_by_slot",
+    "deferred_measurements_do_not_hide_borrowed_storage",
+    "deferred_native_pointee_cleanup_follows_the_selected_parameter",
+    "deferred_pointer_observer_keeps_automatic_cleanup",
+    "deferred_discard_uses_statement_lowering_at_scope_exit",
+    "native_pointee_cleanup_invalidates_borrows_when_executed",
+    "shadowed_delete_does_not_consume_native_pointee",
     "set_vector_uses_the_destination_array_type",
     "recur_rejects_invalid_targets_arguments_and_ownership", "recur_emits_a_native_loop_and_maps_updates_to_source",
     "direct_tail_calls_share_recur_lowering_and_keep_source_spans",
@@ -332,7 +343,7 @@ def verify(source, lane, compiler, options):
     for suite in ("exhaustive-case", "native-match", "try/imports", "try/cleanup", "try/ordering",
                   "framed-stream/sink-tests", "try/scopes", "try/retries", "try/files", "try/partials",
                   "recur/basics", "recur/ordering", "recur/ownership", "transform-bindings", "core-expansion",
-                  "core-foundations/automatic-identity/tests"):
+                  "core-foundations/automatic-identity/tests", "data-integer-ranges"):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"experiments/{suite}/main.kvist",
             "--track-memory", "--ownership-audit")

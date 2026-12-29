@@ -64,6 +64,11 @@ lower_program :: proc(program: AST_Program) -> (lowered: IR_Program, err: Compil
             return lowered, link_err, false
         }
         infer_extension_requirements(lowered.decls[:])
+        when PROTOCOL_CANDIDATE {
+            if issue := candidate_requirement_error(lowered.decls[:]); issue.message != "" {
+                return lowered, issue, false
+            }
+        }
         if len(result_types) > 0 {
             if link_err, linked := link_associated_results(lowered.decls[:], result_types[:]); !linked {
                 return lowered, link_err, false

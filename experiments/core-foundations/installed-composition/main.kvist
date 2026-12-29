@@ -1,0 +1,17 @@
+(package main)
+
+(defn add [n: int] -> int (+ n 1))
+(defn twice [n: int] -> int (* 2 n))
+(defn positive? [n: int] -> bool (> n 0))
+(defn small? [n: int] -> bool (< n 4))
+
+(defn score [n: int] -> int (twice (add n)))
+(defn inside? [n: int] -> bool (and (positive? n) (small? n)))
+(defn outside? [n: int] -> bool (not (inside? n)))
+
+(def saved (comp (filter inside?) (map score)))
+
+(defn main []
+  (let [xs ([]int [-1 0 1 2 3 4])
+        scores (map score xs) :defer]
+    (println (score 2) scores[4] (outside? 0) (transduce saved + 0 xs))))

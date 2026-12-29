@@ -1817,7 +1817,7 @@ emit_stmt :: proc(
             deferred := form.items[1]
             if deferred.kind == .List && len(deferred.items) > 0 && deferred.items[0].kind == .Symbol {
                 switch deferred.items[0].text {
-                case "if", "cond", "type-case", "let", "do":
+                case "if", "cond", "type-case", "let", "do", "discard":
                 case:
                     expr, err_expr, ok_expr := emit_expr(e, deferred)
                     if !ok_expr {
@@ -1849,11 +1849,7 @@ emit_stmt :: proc(
         }
         emit_line(e, "defer {")
         e.indent += 1
-        body: [dynamic]CST_Form
-        for item in form.items[1:] {
-            append(&body, item)
-        }
-        err_body, ok_body := emit_body_forms(e, body[:], Return_Spec{kind = .None})
+        err_body, ok_body := emit_body_forms(e, form.items[1:], Return_Spec{kind = .None})
         if !ok_body {
             return err_body, false
         }

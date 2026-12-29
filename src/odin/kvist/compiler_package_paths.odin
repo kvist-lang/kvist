@@ -52,19 +52,25 @@ directory_has_kvist_files :: proc(dir: string) -> bool {
     return false
 }
 
-resolve_import_base_path :: proc(importer_path, import_path: string) -> (base: string, owned: bool) {
+// Give a source package one lexical path for both direct and transitive
+// imports. Resolving symlinks here would change the meaning of ../sibling
+// inside a linked package. Keep the link spelling for dependency tracking.
+resolve_import_base_path :: proc(importer_path, import_path: string) -> (base: string, ok: bool) {
+    if import_path == "" { return "", false }
     if os.is_absolute_path(import_path) {
-        return import_path, false
+        cleaned, err := os.clean_path(import_path, context.allocator)
+        return cleaned, err == nil
     }
     base_dir, _ := os.split_path(importer_path)
-    if base_dir == "" {
-        return import_path, false
+    cwd := ""
+    if !os.is_absolute_path(base_dir) {
+        working_dir, err := os.get_working_directory(context.allocator)
+        if err != nil { return "", false }
+        cwd = working_dir
     }
-    joined, join_err := os.join_path({base_dir, import_path}, context.allocator)
-    if join_err != nil {
-        return import_path, false
-    }
-    return joined, true
+    defer delete(cwd)
+    joined, err := os.join_path({cwd, base_dir, import_path}, context.allocator)
+    return joined, err == nil
 }
 
 is_source_import_path_from :: proc(importer_path, path: string) -> bool {
@@ -77,8 +83,9 @@ is_source_import_path_from :: proc(importer_path, path: string) -> bool {
         }
     }
 
-    base, base_owned := resolve_import_base_path(importer_path, path)
-    defer if base_owned { delete(base) }
+    base, ok := resolve_import_base_path(importer_path, path)
+    if !ok { return false }
+    defer delete(base)
     if os.exists(base) {
         if os.is_dir(base) {
             return directory_has_kvist_files(base)
@@ -168,7 +175,7 @@ explicit_extension_import :: proc(path: string, cache: ^Core_Exports_Cache) -> b
         dir, _ = os.split_path(canonical)
         dir = strings.trim_right(dir, "/\\")
     }
-    return dir != "" && (dir == dirs.coll || dir == dirs.protocols)
+    return dir != "" && (dir == dirs.coll || (!STATIC_PROTOCOLS && dir == dirs.protocols))
 }
 
 // Dependency discovery and the implicit core implementation resolve paths
@@ -177,7 +184,7 @@ resolve_source_import_form :: proc(
     top: CST_Top_Form, importer_path, import_path: string, cache: ^Core_Exports_Cache = nil,
 ) -> (string, Compile_Error, bool) {
     when !EXPERIMENTAL_EXTENSIONS {
-        if import_path == "kvist:coll" || import_path == "kvist:protocols" {
+        if import_path == "kvist:coll" || (!STATIC_PROTOCOLS && import_path == "kvist:protocols") {
             return "", extension_required(top, import_path), false
         }
     }
@@ -196,29 +203,23 @@ resolve_source_import_path :: proc(importer_path, import_path: string) -> (strin
     if ok_package || err_package.message != "" {
         return package_path, err_package, ok_package
     }
-    base_dir, _ := os.split_path(importer_path)
-    base := import_path
-    base_owned := false
-    if base_dir != "" && !os.is_absolute_path(import_path) {
-        joined, join_err := os.join_path({base_dir, import_path}, context.allocator)
-        if join_err != nil {
-            return "", Compile_Error{message = fmt.tprintf("could not resolve source import: %s", import_path)}, false
-        }
-        base = joined
-        base_owned = true
+    base, ok := resolve_import_base_path(importer_path, import_path)
+    if !ok {
+        return "", Compile_Error{message = fmt.tprintf("could not resolve source import: %s", import_path)}, false
     }
-    defer if base_owned { delete(base) }
-
-    if os.exists(base) && os.is_dir(base) {
-        return strings.clone(base), Compile_Error{}, true
+    exists := os.exists(base)
+    if exists && os.is_dir(base) {
+        return base, Compile_Error{}, true
     }
 
     file_path := fmt.tprintf("%s.kvist", base)
     if os.exists(file_path) && !os.is_dir(file_path) {
+        delete(base)
         return strings.clone(file_path), Compile_Error{}, true
     }
-    if os.exists(base) && !os.is_dir(base) {
-        return strings.clone(base), Compile_Error{}, true
+    if exists {
+        return base, Compile_Error{}, true
     }
+    delete(base)
     return "", Compile_Error{message = fmt.tprintf("could not resolve source import: %s", import_path)}, false
 }

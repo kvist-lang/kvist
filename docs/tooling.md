@@ -278,17 +278,27 @@ For example, a generated fixture helper points to `t.use-fixtures`.
 | `selected` | The overload member Kvist selected. |
 | `group` | An overload group whose final selection is left to Odin. |
 | `implementation` | The implementation supplied for an operation such as `Reducible`, or an iterator used by a consumer. |
+| `forward` | A unary generic procedure whose whole body returns its argument unchanged. |
 | `borrow` | A procedure or library step that can return a borrowed value. |
 | `cleanup` | The destructor responsible for a nested result, including one forwarded by a wrapper. |
 
-One use can have several rows. For example, a `direct` row can have a
+One use can have several rows. For `(identity xs)` the `direct` row
+locates the procedure. A `forward` row says `result is argument 1 (xs)`.
+An expression such as `(identity (map twice xs))` has no argument name.
+The proof also works for a matching named argument and a user procedure
+with the same body. A `$T -> T` signature alone proves nothing about
+the result’s origin. A forwarded slice can be borrowed and a forwarded
+fresh array can require cleanup.
+
+A `direct` row can also have a
 `borrow` row at the same position with detail such as
 `result may borrow argument 2 (y)`. For a library step, the detail can say
 `[]byte from s.buffer until next feed, finish or close`. If a named transform
 includes this step, each use gets its own row. Library steps and nested
 result cleanup require `KVIST_EXPERIMENTAL_EXTENSIONS`.
 
-With `KVIST_EXPERIMENTAL_EXTENSIONS` a generic call can also report the
+With the [protocol candidate](protocol-candidate.md) or the wider
+`KVIST_EXPERIMENTAL_EXTENSIONS` build, a generic call can also report the
 value protocol methods reached through its specialized body. For example,
 the [combined report](../experiments/core-foundations/combined/README.md#p74-inspect-both-requirements)
 gives one `direct` row for `report.forward` and two `implementation` rows.

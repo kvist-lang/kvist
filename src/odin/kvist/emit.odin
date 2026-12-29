@@ -976,6 +976,11 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
             return deref_expr_text(map_name(form.text[:len(form.text)-1])), {}, true
         }
         name := map_value_path(form.text)
+        when PROTOCOL_CANDIDATE {
+            if op := operation_contract(e, name); op != nil && op.candidate {
+                return "", Compile_Error{message = "the protocol candidate requires a direct method call", span = form.span}, false
+            }
+        }
         if _, transform := find_transform_decl(e, name); transform {
             if _, local := lookup_local_type(e, name); !local {
                 return "", transform_runtime_error(form), false

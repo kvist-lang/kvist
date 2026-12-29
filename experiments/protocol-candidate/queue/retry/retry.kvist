@@ -1,0 +1,9 @@
+(package retry)
+(import jobs "../jobs")
+(import policy "../policy")
+(import "kvist:protocols" :refer [extend-type])
+
+(defn- retryable? [job: jobs.Job now: int] -> bool
+  (and (> job.attempts 0) (< job.attempts 3) (<= job.due now)))
+
+(extend-type jobs.Job policy.Runnable (ready? retryable?))

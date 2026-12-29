@@ -1109,6 +1109,7 @@ emit_named_call_with_defaults :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, named_
             value,
             param.ty,
             ownership,
+            procedure_deletes_native_pointee(e, proc_decl, param^),
         )
         if !ok_value {
             return arg_texts, err_value, false
@@ -1152,10 +1153,22 @@ emit_call_arg_for_expected_type :: proc(
     arg: CST_Form,
     expected_type: string,
     ownership: Ownership_Mode = .Default,
+    deletes_pointee := false,
 ) -> (string, Compile_Error, bool) {
     value, err_value, ok_value := emit_expr_for_expected_type(e, arg, expected_type)
     if !ok_value {
         return "", err_value, false
+    }
+    // Only clear an automatic owner on the path that actually executes
+    // this call. In particular a deferred argument runs at scope exit.
+    if deletes_pointee {
+        if local, addressed := native_cleanup_address(arg); addressed {
+            name := map_name(local)
+            defer delete(name)
+            if flag, tracked := lookup_managed_local_owner(e, name); tracked {
+                return managed_move_local_value_text(e, expected_type, value, flag), {}, true
+            }
+        }
     }
     if ownership == .Owned && arg.kind == .Symbol {
         name := map_name(arg.text)
@@ -1220,6 +1233,7 @@ emit_positional_call_with_defaults :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, a
             arg,
             params[arg_idx].ty,
             ownership,
+            procedure_deletes_native_pointee(e, proc_decl, params[arg_idx]),
         )
         if !ok_arg {
             return arg_texts, err_arg, false
@@ -1321,6 +1335,7 @@ emit_mixed_call_with_defaults :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, positi
             value,
             param.ty,
             param.ownership,
+            procedure_deletes_native_pointee(e, proc_decl, param^),
         )
         if !ok_value {
             return arg_texts, err_value, false
@@ -1332,7 +1347,9 @@ emit_mixed_call_with_defaults :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, positi
 
     for arg, idx in positional_args {
         param := proc_decl.params[idx]
-        arg_text, err_arg, ok_arg := emit_call_arg_for_expected_type(e, arg, param.ty, param.ownership)
+        arg_text, err_arg, ok_arg := emit_call_arg_for_expected_type(
+            e, arg, param.ty, param.ownership, procedure_deletes_native_pointee(e, proc_decl, param),
+        )
         if !ok_arg {
             return arg_texts, err_arg, false
         }

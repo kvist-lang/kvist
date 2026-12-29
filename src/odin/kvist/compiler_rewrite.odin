@@ -181,7 +181,7 @@ rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Al
     if allow_bare_import && quote_prefix == "" && operator_prefix == "" && !strings.contains_any(body, "./") {
         // Entry package declarations have no qualification prefix. Give
         // them the same precedence as declarations in a library package.
-        when EXPERIMENTAL_EXTENSIONS {
+        when STATIC_PROTOCOLS {
             if prefix == "" && rewrite_has_local(locals, body) { return text, {}, true }
         }
         bare_text, matched_bare, err_bare, ok_bare := bare_source_import_symbol_text(body, aliases, span)

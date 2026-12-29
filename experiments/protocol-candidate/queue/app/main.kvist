@@ -1,0 +1,17 @@
+(package main)
+(import jobs "../jobs")
+(import policy "../policy")
+(import rules "../first")
+
+(defn select-id [a: jobs.Job b: jobs.Job tick: int] -> int
+  (let [[job found?] (policy.choose a b tick)]
+    (if found? job.id -1)))
+
+(defn main []
+  (let [fresh (jobs.Job 17 5 0)
+        failed (jobs.Job 23 8 1)
+        exhausted (jobs.Job 42 1 3)]
+    (println (select-id fresh failed 4)
+             (select-id fresh failed 5)
+             (select-id fresh failed 8)
+             (select-id exhausted failed 8))))

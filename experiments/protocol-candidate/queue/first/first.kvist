@@ -1,0 +1,9 @@
+(package first)
+(import jobs "../jobs")
+(import policy "../policy")
+(import "kvist:protocols" :refer [extend-type])
+
+(defn- initial? [job: jobs.Job now: int] -> bool
+  (and (= job.attempts 0) (<= job.due now)))
+
+(extend-type jobs.Job policy.Runnable (ready? initial?))
