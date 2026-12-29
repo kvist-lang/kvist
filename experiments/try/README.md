@@ -21,7 +21,7 @@ the third fails before the counter advances.
 | [records](imports/records.kvist) | A macro returning a single error evaluates its destination once. The outer function skips the success path after a failed reduction. |
 | [ordering](ordering/main.kvist) | Trace digits record exactly which arguments, branches and later bindings run. Only the selected side of a short circuit runs. |
 | [scopes](scopes/main.kvist) | Shadowed status names, expression blocks, a nested function, a loop condition and an error enum imported from another package. |
-| [partials](partials/main.kvist) | Independently owned and borrowed slots, discarded values, transfer of one sibling, a callback, a slice allocation, owned text and Data. |
+| [partials](partials/main.kvist) | Independently owned and borrowed slots, discarded values, transfer of one sibling, a callback, a slice allocation, owned text and Data. A call with reordered named arguments pairs a borrowed window with owned scratch storage on both exits. |
 | [cleanup](cleanup/main.kvist) | Fail at each acquisition or after both. Preserve existing named outputs, forward partials with `:or-return` and run `:errdefer` on failure. |
 | [files](files/main.kvist) | Open and read a real file, then test a missing path. Check the original `os.Error` and the byte count. |
 | [retries](retries/main.kvist) | Keep input order and duplicates. A bad delay after several good ones releases the partially built array. |

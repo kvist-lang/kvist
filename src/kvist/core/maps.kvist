@@ -1,0 +1,28 @@
+(package core)
+
+(defn select-keys
+  "Return a new native map containing the requested keys present in source.
+
+  Each lookup uses the presence flag. Missing keys are skipped and duplicate
+  requests produce one entry. The result copies keys from the request and
+  values from source. Keep the backing storage of borrowed keys and values
+  alive while the result is in use."
+  [source: map[$K]$V keys: []K] -> map[K]V #force_inline
+  (let [out (make map[K]V (min (count keys) (count source)))]
+    (for [key keys]
+      (let [[value present?] (get source key)]
+        (when present?
+          (set! (get out key) value))))
+    out))
+
+(defn update-vals
+  "Return a new native map by applying f once to each value.
+
+  The static callback can change the value type. It runs in native map
+  iteration order. The result copies the original keys. Keep any borrowed
+  storage alive while using the new map."
+  [source: map[$K]$V $f: (fn [x: V] -> $U)] -> map[K]U #force_inline
+  (let [out (make map[K]U (count source))]
+    (for [key value source]
+      (set! (get out key) (f value)))
+    out))

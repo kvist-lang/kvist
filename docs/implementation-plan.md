@@ -33,7 +33,9 @@ returns and covers package identity and cleanup in Vev. It also compares
 The [third round](consolidation-2026-12-29.md#third-consolidation-round)
 ships [static protocols](protocols.md) and [composed functions](packages.md#composing-functions).
 It also records the target and argument of direct generic returns during
-lowering. See [next priorities](consolidation-2026-12-29.md#what-comes-next)
+lowering. The [fourth round](consolidation-2026-12-29.md#fourth-consolidation-round)
+covers direct multiple returns and adds [native map helpers](packages.md#selecting-keys-and-updating-values).
+See [next priorities](consolidation-2026-12-29.md#priorities-after-the-fourth-round)
 for the next call family, library checks and remaining design questions.
 
 ## Core beyond collections

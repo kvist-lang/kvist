@@ -8,12 +8,15 @@ import "core:strings"
 // across compilations or after rebuilding the declaration array.
 Direct_Return_Calls :: map[^CST_Form]Direct_Return_Call
 
-// The result is the sole formal parameter, supplied in form.items[slot].
-// Its type and cleanup obligation still depend on the caller.
+// A unary identity records a single source slot. For a named tuple each
+// formal has its own source slot. The emitter checks storage contracts
+// after imported names and parameter ownership are available.
 Direct_Return_Call :: struct {
     target: int, // Index in the lowered program, not in a selected package.
     slot:   int, // Index in form.items. Named calls include the keyword.
     head:   string,
+    arity:  int, // Number of source forms, including keywords.
+    arguments: []int, // Tuple only. Never treat a tuple as a unary identity.
 }
 
 // A T -> T signature alone does not establish the origin of the result.
@@ -41,7 +44,7 @@ index_direct_returns :: proc(decls: []IR_Decl) -> (calls: Direct_Return_Calls) {
     targets: map[string]int
     defer delete(targets)
     for &decl, index in decls {
-        if decl.kind == .Proc && returns_generic_input(&decl.proc_decl) {
+        if decl.kind == .Proc && (returns_generic_input(&decl.proc_decl) || direct_named_return(&decl.proc_decl)) {
             targets[decl.proc_decl.name] = index
         }
     }
@@ -51,15 +54,19 @@ index_direct_returns :: proc(decls: []IR_Decl) -> (calls: Direct_Return_Calls) {
         if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
             head := form.items[0]
             if head.text == "quote" { return }
-            if !head.local_call && (len(form.items) == 2 ||
-               (len(form.items) == 3 && form.items[1].kind == .Keyword)) {
+            if !head.local_call && len(form.items) > 1 {
                 name := map_name(head.text)
                 defer delete(name)
                 if index, ok := targets[name]; ok {
                     fn := &decls[index].proc_decl
-                    if slot := direct_return_slot(fn, form.items[1:]); slot != 0 {
-                        calls^[&form.items[1]] = {index, slot, head.text}
+                    args := form.items[1:]
+                    call := Direct_Return_Call{target = index, head = head.text, arity = len(args)}
+                    if fn.returns.kind == .Named {
+                        call.arguments = direct_named_arguments(fn, args)
+                    } else {
+                        call.slot = direct_return_slot(fn, args)
                     }
+                    if call.slot != 0 || len(call.arguments) > 0 { calls^[&args[0]] = call }
                 }
             }
         }
@@ -80,7 +87,7 @@ index_direct_returns :: proc(decls: []IR_Decl) -> (calls: Direct_Return_Calls) {
 direct_return_target :: proc(e: ^Emitter, head: string, args: []CST_Form) -> (^Proc_Decl, int) {
     if e == nil || len(e.direct_returns) == 0 || len(args) == 0 { return nil, 0 }
     call, found := e.direct_returns[&args[0]]
-    if !found || len(args) != call.slot || call.head != head { return nil, 0 }
+    if !found || len(args) != call.arity || call.head != head { return nil, 0 }
     ensure_emitter_indexes(e)
     // Preserve normal declaration precedence if two spellings map to one name.
     name := e.decls[call.target].proc_decl.name

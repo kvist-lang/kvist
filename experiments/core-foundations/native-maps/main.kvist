@@ -1,0 +1,136 @@
+(package tests)
+
+(import t "kvist:test")
+(import mem "core:mem")
+(import text "core:strings")
+(import "kvist:core" :as c :refer [select-keys update-vals])
+(import data "kvist:data")
+
+(defstruct Counter [units: int])
+(defn- active? [item: Counter] -> bool (> item.units 0))
+
+(t.deftest present-zero-and-false
+  (let [stock (map[string]Counter {"empty" (Counter 0) "ready" (Counter 3) "other" (Counter 6)})
+        requested ([]string ["empty" "missing" "ready" "empty"])
+        selected (select-keys stock requested)
+        flags (update-vals selected active?)
+        [absent found?] (get flags "missing")]
+    (t.is (= (count flags) 2))
+    (t.is (not (get flags "empty" true)))
+    (t.is (get flags "ready" false))
+    (t.is (not found?))
+    (t.is (not absent))
+    (t.is (not (contains? selected "other")))
+    (set! (get selected "ready") (Counter 12))
+    (t.is (= (get stock "ready").units 3))
+    (t.is (= (get selected "ready").units 12))))
+
+(defn- impossible [item: int] -> int (panic "unexpected callback"))
+
+(t.deftest empty-and-all-missing
+  (let [m (map[int]int {4 10})
+        empty (zero map[int]int)
+        no-keys (c.select-keys m (zero []int))
+        no-entries (c.select-keys empty ([]int [4]))
+        missing (c.select-keys m ([]int [5 5 3]))
+        changed (c.update-vals missing impossible)]
+    (t.is (empty? no-keys))
+    (t.is (empty? no-entries))
+    (t.is (empty? missing))
+    (t.is (empty? changed))))
+
+(defstruct Read [hits: ^int value: int])
+(defn- record [r: Read] -> int
+  (set! r.hits^ (+ r.hits^ 1))
+  r.value)
+
+(t.deftest each-selected-entry-once
+  (let [one 0 two 0 other 0
+        source (map[int]Read {1 (Read (addr one) 0) 2 (Read (addr two) 8) 3 (Read (addr other) 5)})
+        chosen (select-keys source ([]int [2 2 1 4]))
+        observed (update-vals chosen record)]
+    (t.is (= (get observed 1 -1) 0))
+    (t.is (= (get observed 2 -1) 8))
+    (t.is (= one 1))
+    (t.is (= two 1))
+    (t.is (= other 0))))
+
+(defn- tail [bs: []byte] -> []byte (slice bs 1))
+
+(defn- touch-view [bytes: []byte]
+  (let [source (map[int][]byte {1 bytes}) :defer
+        selected (select-keys source [1 2]) :defer
+        views (update-vals selected tail) :defer
+        view (get views 1)]
+    (set! view[0] 9)))
+
+(t.deftest byte-views-keep-their-backing
+  (let [bytes (make []byte 4) :defer]
+    (touch-view bytes)
+    (t.is (= bytes[1] 9))))
+
+(defn- retain [value: Data] -> Data value)
+
+(t.deftest managed-data-keeps-present-nil
+  (let [source: Data {:present nil :ignored false :text (data.from-string "pending")}
+        selected (data.select-keys source [:present :missing :text])
+        kept (data.update-vals retain selected)
+        [present present?] (data.lookup kept :present)
+        [missing missing?] (data.lookup kept :missing)]
+    (t.is present?)
+    (t.is (not missing?))
+    (t.is (data.nil? present))
+    (t.is (data.nil? missing))
+    (t.is (data.equal? kept '{:present nil :text "pending"}))))
+
+(t.deftest a-captured-update-leaves-the-original-map-alone
+  (let [offset 9
+        source (map[int]int {1 0 2 11})
+        result (update-vals source (fn [n: int] -> int (+ offset n)))]
+    (t.is (= (get result 1 -1) 9))
+    (t.is (= (get result 2 -1) 20))
+    (t.is (= (get source 1 -1) 0))
+    (t.is (= (get source 2 -1) 11))))
+
+(defn- copy-counters [] -> map[int]Counter
+  (let [source (map[int]Counter {1 (Counter 4) 2 (Counter 8)}) :defer]
+    (select-keys source ([]int [2 2 3]))))
+
+(t.deftest selected-records-outlive-the-source-table
+  (let [rows (copy-counters)]
+    (t.is (= (count rows) 1))
+    (t.is (= (get rows 2).units 8))))
+
+(defn- ready? [stock: map[string]Counter] -> bool
+  (let [flags (-> stock
+                  (select-keys ["ready" "missing" "empty" "ready"])
+                  (update-vals active?))]
+    (and (get flags "ready" false)
+         (not (get flags "empty" true))
+         (not (contains? flags "missing")))))
+
+(t.deftest two-eager-tables-and-no-live-bytes
+  (let [stock (map[string]Counter {"ready" (Counter 1) "empty" (Counter 0)})
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [ready (ready? stock)
+          allocated track.total-allocation-count
+          freed track.total-free-count
+          live track.current-memory-allocated]
+      (set! context.allocator allocator)
+      (t.is ready)
+      (t.is (= allocated 2))
+      (t.is (= freed 2))
+      (t.is (= live 0)))))
+
+(t.deftest selected-string-key-borrows-the-request
+  (let [key (text.clone "slot") :defer
+        source (map[string]int {"slot" 7})
+        selected (select-keys source [key])]
+    (t.is (= (count selected) 1))
+    (for [stored value selected]
+      (t.is (= value 7))
+      (t.is (= (raw-data stored) (raw-data key))))))

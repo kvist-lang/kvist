@@ -1,0 +1,42 @@
+# Selecting and updating native map entries
+
+The [two core procedures](../../../src/kvist/core/maps.kvist) work
+through an explicit import in the standard compiler. See the
+[package guide](../../../docs/packages.md#selecting-keys-and-updating-values)
+for the complete inventory example.
+
+```sh
+kvist test experiments/core-foundations/native-maps/main.kvist --track-memory --ownership-audit
+```
+
+The [nine tests](main.kvist) check presence, copies and storage.
+
+| Case | Result |
+|---|---|
+| Zero stock and a missing key | The zero survives selection and becomes a present false flag. The missing key never reaches the callback. |
+| Empty source, empty selection or only misses | The result is empty. The callback would panic if called. |
+| Repeated requests | A counter attached to each row records one update per distinct selected key. Native iteration order is unspecified. |
+| New map of records | Changing a copied record leaves the source intact. Another test reads a copy after the source map is gone. |
+| New map of slices | A write to a subslice reaches the original byte allocation. The caller owns that allocation and each table gets its own `:defer`. |
+| Equal string keys with different backing | The selected key has the same data pointer as the requested key. Keep the requested string's bytes live. |
+| Managed Data | `data.select-keys` and `data.update-vals` retain a present nil and a dynamic string. An absent key remains absent. |
+| Local offset | A static callback captures a scalar and the input values remain unchanged. |
+| Threaded selection and update | A tracking allocator observes two allocations and two releases for the small inventory, with zero live bytes on return. |
+
+The allocation measurement starts after building the source. It covers
+two eager tables with a nonallocating predicate. The first table reserves
+at most the smaller of the source count and request count as its capacity
+hint. A miss still costs a lookup. For a single query, `(get m k fallback)`
+avoids constructing either table.
+
+## Lifetime boundaries
+
+The native helpers copy descriptors. Use a separate ownership plan for
+allocated keys or callback results, and use the Data functions for managed
+maps. Neither helper clones string bytes or recursively deletes entries.
+
+In `copy-counters`, `:defer` releases the local source. The caller receives
+an independent table of plain records. The compiler checks that the call
+returns an owned map and that both its key and value are plain after type
+substitution. The same proof applies to `update-vals`. A table containing
+views still needs an owner for the storage behind each descriptor.

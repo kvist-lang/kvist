@@ -1,0 +1,215 @@
+(package tests)
+
+(import data "kvist:data")
+(import t "kvist:test")
+
+;; The driver flips this expectation only in the private checked copy.
+(def checked? false)
+
+(defenum Mode [Low High])
+(defstruct Row [
+  label: string :default "untitled"
+  info: Data :default '{}
+  bytes: [dynamic]u8 :default []
+  delta: i8 :default -1
+  retries: u16 :default 3
+])
+(defstruct Batch [
+  title: string :default "new"
+  rows: [dynamic]Row
+  fallback: Row :default (Row)
+  sequence: int :default 0
+])
+
+(defn- same-error? [a: data.Decode-Error, b: data.Decode-Error] -> bool
+  (and (data.equal? a.path b.path)
+       (= a.expected b.expected) (= a.actual b.actual)
+       (= a.enum-value? b.enum-value?) (= a.unknown-key? b.unknown-key?)
+       (= a.expected-type b.expected-type)
+       (data.equal? a.actual-value b.actual-value)))
+
+(defn- range? [err: data.Decode-Error, path: Data, ty: string, n: i64] -> bool
+  (and (data.equal? err.path path)
+       (= err.expected .Int) (= err.actual .Int)
+       (not err.enum-value?) (not err.unknown-key?)
+       (= err.expected-type ty) (data.int? err.actual-value)
+       (= (data.int err.actual-value) n)))
+
+(t.deftest top-level-scalar-array
+  (let [source: Data [0 255 256]
+        [issue valid?] (data.validate (dynamic u8) source [:packet :bytes])
+        [bytes err ok] (data.decode (dynamic u8) source [:packet :bytes])]
+    (t.is (= ok valid?))
+    (t.is (same-error? issue err))
+    (if checked?
+      (do
+        (t.is (not ok))
+        (t.is (= (cap bytes) 0))
+        (t.is (range? err '[:packet :bytes 2] "u8" 256))
+        (let [message (data.format-decode-error err) :defer]
+          (t.is (= message "at [:packet :bytes 2]: 256 outside u8"))))
+      (do
+        (t.is ok)
+        (t.is (= bytes[2] 0))))))
+
+(t.deftest strict-array-checks-sign-even-at-wire-width
+  (let [source: Data [0 9223372036854775807 -1]
+        [issue valid?] (data.validate-strict (dynamic u64) source)
+        [ids err ok] (data.decode-strict (dynamic u64) source)]
+    (t.is (= ok valid?))
+    (t.is (same-error? issue err))
+    (if checked?
+      (do
+        (t.is (not ok))
+        (t.is (= (cap ids) 0))
+        (t.is (range? err '[2] "u64" -1)))
+      (do
+        (t.is ok)
+        (t.is (= ids[2] 18446744073709551615))))))
+
+(t.deftest defaults-respect-enclosing-presence
+  (let [source: Data {:rows [{} {:bytes [0 255] :delta -128 :retries 65535}]}
+        [issue valid?] (data.validate-strict Batch source)
+        [batch err ok] (data.decode-strict Batch source)]
+    (t.is (and valid? ok))
+    (t.is (same-error? issue err))
+    (t.is (= batch.title "new"))
+    (t.is (= batch.rows[0].label "untitled"))
+    (t.is (= batch.rows[0].delta -1))
+    (t.is (= batch.rows[1].bytes[1] 255))
+    (t.is (= batch.rows[1].retries 65535))
+    (t.is (= batch.fallback.label "untitled"))
+    (t.is (= batch.fallback.retries 3)))
+  (let [source: Data {:rows [] :fallback {:retries nil}}
+        [issue valid?] (data.validate Batch source)
+        [batch err ok] (data.decode Batch source)]
+    (t.is (and (not valid?) (not ok)))
+    (t.is (same-error? issue err))
+    (t.is (= err.actual .Nil))
+    (t.is (data.equal? err.path '[:fallback :retries]))))
+
+(t.deftest scalar-overflow-before-a-later-kind-error
+  (let [source: Data {:rows [{:delta -129 :retries false}]}
+        [issue valid?] (data.validate Batch source [:request])
+        [batch err ok] (data.decode Batch source [:request])]
+    (t.is (and (not valid?) (not ok)))
+    (t.is (same-error? issue err))
+    (t.is (= (cap batch.rows) 0))
+    (if checked?
+      (t.is (range? err '[:request :rows 0 :delta] "i8" -129))
+      (do
+        (t.is (= err.actual .Bool))
+        (t.is (data.equal? err.path '[:request :rows 0 :retries]))))))
+
+(t.deftest earlier-array-element-before-later-malformed-record
+  (let [source: Data {:title "batch"
+                       :rows [{:label "first" :info {:serial 2} :bytes [1 2]}
+                              {:label "second" :bytes [255 -1 false]}
+                              {:typo 17}]}
+        [issue valid?] (data.validate-strict Batch source [:inbox 7])
+        [batch err ok] (data.decode-strict Batch source [:inbox 7])]
+    (t.is (and (not valid?) (not ok)))
+    (t.is (same-error? issue err))
+    (t.is (= (cap batch.rows) 0))
+    (t.is (= (len batch.title) 0))
+    (if checked?
+      (t.is (range? err '[:inbox 7 :rows 1 :bytes 1] "u8" -1))
+      (do
+        (t.is (= err.actual .Bool))
+        (t.is (data.equal? err.path '[:inbox 7 :rows 1 :bytes 2]))))))
+
+(t.deftest key-policy-stays-independent
+  (let [source: Data {:rows [{:bytes [256] :typo 1}]}
+        [strict-issue strict-valid?] (data.validate-strict Batch source)
+        [strict-batch strict-error strict-ok] (data.decode-strict Batch source)
+        [issue valid?] (data.validate Batch source)
+        [batch err ok] (data.decode Batch source)]
+    (t.is (and (not strict-valid?) (not strict-ok)))
+    (t.is (same-error? strict-issue strict-error))
+    (t.is strict-error.unknown-key?)
+    (t.is (data.equal? strict-error.path '[:rows 0 :typo]))
+    (t.is (= ok valid?))
+    (t.is (same-error? issue err))
+    (if checked?
+      (t.is (and (not ok) (range? err '[:rows 0 :bytes 0] "u8" 256)))
+      (t.is (and ok (= batch.rows[0].bytes[0] 0))))))
+
+(t.deftest enum-failures-preserve-their-own-diagnostic
+  (let [source: Data [:low :unknown]
+        [issue valid?] (data.validate (dynamic Mode) source)
+        [values err ok] (data.decode (dynamic Mode) source)]
+    (t.is (and (not valid?) (not ok)))
+    (t.is (same-error? issue err))
+    (t.is err.enum-value?)
+    (t.is (data.equal? err.path '[1]))
+    (t.is (data.equal? err.actual-value ':unknown))))
+
+(defn- owned-batch [] -> Batch
+  (let [name (data.from-string "sensor")
+        info (data.from-string "retained")
+        source: Data {:title name :rows [{:label name :info info :bytes [2 3 255]}]}
+        [batch err ok] (data.decode-strict Batch source)]
+    (assert ok)
+    batch))
+
+(t.deftest nested-owners-outlive-the-input
+  (let [batch (owned-batch)
+        copy batch]
+    (set! copy.rows[0].bytes[1] 10)
+    (t.is (= batch.rows[0].bytes[1] 3))
+    (t.is (= copy.rows[0].bytes[1] 10))
+    (t.is (= batch.title "sensor"))
+    (t.is (= copy.rows[0].label "sensor"))
+    (t.is (data.equal? copy.rows[0].info '"retained"))))
+
+(defn- late-error [] -> data.Decode-Error
+  (let [name (data.from-string "sensor")
+        path: Data [:input name]
+        source: Data {:title name :rows [{:label name :info name :bytes [1 2 3]}]
+                      :fallback {:retries 65536} :sequence false}
+        [issue valid?] (data.validate-strict Batch source path)
+        [batch err ok] (data.decode-strict Batch source path)]
+    (assert (and (not valid?) (not ok)))
+    (assert (same-error? issue err))
+    (assert (= (cap batch.rows) 0))
+    err))
+
+(t.deftest late-error-keeps-a-dynamic-prefix
+  (let [err (late-error)]
+    (if checked?
+      (t.is (range? err '[:input "sensor" :fallback :retries] "u16" 65536))
+      (t.is (data.equal? err.path '[:input "sensor" :sequence])))))
+
+(t.deftest signed-wire-values-have-no-artificial-limit
+  (let [source: Data [-9223372036854775808 9223372036854775807]
+        [issue valid?] (data.validate (dynamic i64) source)
+        [values err ok] (data.decode (dynamic i64) source)]
+    (t.is (and valid? ok))
+    (t.is (= values[0] -9223372036854775808))
+    (t.is (= values[1] 9223372036854775807))))
+
+(defstruct Widths [
+  small: i16 :default 0
+  standard: i32 :default 0
+  counter: u32 :default 0
+])
+
+(t.deftest intermediate-widths-use-both-limits
+  (for [source '[{:small -32768 :standard -2147483648 :counter 0}
+                 {:small 32767 :standard 2147483647 :counter 4294967295}]]
+    (let [[issue valid?] (data.validate Widths source)
+          [value err ok] (data.decode Widths source)]
+      (t.is (and valid? ok))
+      (t.is (= (i64 value.small) (data.int (:small source))))
+      (t.is (= (i64 value.standard) (data.int (:standard source))))
+      (t.is (= (i64 value.counter) (data.int (:counter source))))))
+  (for [source '[{:small -32769} {:small 32768} {:standard -2147483649}
+                 {:standard 2147483648} {:counter -1} {:counter 4294967296}]]
+    (let [[issue valid?] (data.validate Widths source)
+          [value err ok] (data.decode Widths source)]
+      (t.is (= valid? (not checked?)))
+      (t.is (= ok valid?))
+      (t.is (same-error? issue err))
+      (when checked?
+        (t.is (data.equal? err.path (data.keys source)))
+        (t.is (data.equal? err.actual-value (data.value-at source 0)))))))

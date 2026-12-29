@@ -161,3 +161,48 @@ borrowed_text_cannot_escape_the_temporary_used_by_a_trim_wrapper :: proc(t: ^tes
         if !test.valid { testing.expect(t, strings.contains(err.message, "returned value borrows"), test.tail) }
     }
 }
+
+@(test)
+returning_a_record_needs_a_path_to_the_input_storage :: proc(t: ^testing.T) {
+    header :: `(package main)
+(import text "core:strings")
+(defstruct Entry [value: string])
+(defstruct Result-Page [entries: [dynamic]Entry label: string])
+(defn rows [key: string] -> [items: [dynamic]Entry ok: bool]
+  (let [out (make [dynamic]Entry)]
+    (append (addr out) (Entry "independent"))
+    (return out true)))
+(defn read [key: string] -> Result-Page
+  (let [[items _] (rows key)] (Result-Page items `
+    for example in ([]struct { field: string, valid: bool }{
+        {`"ready"`, true},
+        {`key`, false},
+        {`(text.trim_space key)`, false},
+        {`(text.clone key)`, true},
+    }) {
+        source := strings.concatenate({header, example.field, `)))
+(defn result [] -> Result-Page
+  (let [key (text.clone " abc ") page (read key)] page))`})
+        defer delete(source)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expectf(t, ok == example.valid, "%s %s", example.field, issue.message)
+        if !example.valid { testing.expect(t, strings.contains(issue.message, "returned value"), issue.message) }
+    }
+}
+
+@(test)
+conditional_string_in_a_local_wrapper_needs_an_owner :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import strings "core:strings")
+(defstruct Box [text: string])
+(defn wrap [s: string] -> Box (Box s))
+(defn copy [s: string] -> string (strings.clone s))
+(defn demo [flag: bool s: string] -> int
+  (let [x (wrap (if flag s (copy s)))] (count x.text)))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    testing.expect(t, !ok && strings.contains(issue.message, "owned result"), issue.message)
+}

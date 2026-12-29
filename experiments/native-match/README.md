@@ -2,11 +2,14 @@
 
 [main.kvist](main.kvist) runs today. It is a reference for the [open syntax
 decision](../../docs/design-review-2026-12-25.md#19-extend-match-to-native-types).
-The proposed forms below are sketches. The compiler still supports
+The [private macro](patterns.kvist) runs the constructor design under
+the name `event-case`. The two `match` forms below remain proposals.
+The standard language supports
 [`match` on Data](../../docs/language.md#match) and `case` on native payloads.
 
 ```sh
 kvist test experiments/native-match/main.kvist --track-memory --ownership-audit
+python3 experiments/native-match/verify.py "$(command -v kvist)"
 ```
 
 ## What to compare
@@ -63,7 +66,21 @@ constructor default. Plain names would capture and `_` would discard.
 Keep explicit comparisons against existing variables in ordinary code
 until there is a separate decision on guards. Keep `:keys` for Data.
 
-## Checks before adoption
+## What the private macro checks
+
+The macro knows the fields of these records by hand. It expands to one
+`case`, tests the constraints of each matching arm in source order and
+binds captures only inside that arm. It needs a final `_` even if all
+named payloads appear. It catches an arm after a catch-all for the same
+variant. General coverage, guards and schema discovery remain open.
+
+[The driver](verify.py) runs the reference and the macro together and
+compiles eight invalid patterns. Two more probes check returning a
+captured view versus returning a copy. The diagnostics identify the
+macro call. A language feature should identify the offending pattern
+or field within it.
+
+## Review criteria
 
 - Four combinations of role and active status give the name, `"inactive"`,
   `"member"` and `"inactive"`. The first two patterns overlap. The
@@ -76,8 +93,7 @@ until there is a separate decision on guards. Keep `:keys` for Data.
   branches. Arm order must survive lowering to Odin type switches.
 - The login stores a view of a separately owned name. Keep it live through
   comparison and release the owner once. A capture that outlives its owner
-  must follow Kvist's [borrow rules](../../docs/ownership.md). Add a
-  negative escape test before accepting captured results.
+  must follow Kvist's [borrow rules](../../docs/ownership.md).
 - Check invalid field names, repeated fields, type mismatches and duplicate
   captures at the pattern's source span. Compare each accepted program
   with this reference in the CLI and REPL.

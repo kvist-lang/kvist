@@ -101,8 +101,10 @@ each ELF, Mach-O or COFF header to catch a wrong output architecture.
 This exercises code generation without a target linker or SDK. Linking,
 execution and platform-specific library discovery need separate checks.
 
-The native matrix runs the [exhaustive enum case suite](../experiments/exhaustive-case/main.kvist)
-and [native pattern reference](../experiments/native-match/README.md)
+The native matrix runs the [exhaustive enum case suite](../experiments/exhaustive-case/main.kvist),
+[native pattern comparison](../experiments/native-match/README.md),
+[native map tests](../experiments/core-foundations/native-maps/README.md)
+and [integer range examples](../experiments/data-integer-ranges/README.md)
 with memory tracking and ownership checks. It also tests the v9 REPL
 plan and v3 program codecs independently of the REPL worker. Repeat the command with
 `--experimental` to enable typed macros, derivation, build-call, static

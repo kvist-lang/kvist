@@ -9,6 +9,7 @@ import "core:strings"
 Flat_Collections :: struct {
     origins: map[string]string,
     parts: [dynamic]Collection_Part,
+    includes_data_collections: bool,
 }
 
 Collection_Part :: struct {
@@ -18,36 +19,46 @@ Collection_Part :: struct {
     needed: bool,
 }
 
-flat_collection_origins :: proc(decls: []IR_Decl) -> map[string]string {
-    // Avoid probing the installation unless we actually loaded coll.
-    found := false
+// Match the installed directory and check every declaration before
+// admitting a library. A local package or import alias named core stays
+// intact, as does a library with initialization or other side effects.
+add_flat_library :: proc(link: ^Flat_Collections, decls: []IR_Decl, package_name: string) -> bool {
+    installed := installed_collection_root(package_name)
+    defer delete(installed)
+    if installed == "" { return false }
+    group: IR_Package_Group
+    defer delete(group.decls)
+    for decl in decls {
+        path, _ := os.split_path(decl.source_path)
+        if path == installed { append(&group.decls, decl) }
+    }
+    if len(group.decls) == 0 || !collection_group_is_pure(group) { return false }
+    for decl in group.decls {
+        if decl.kind == .Proc { link.origins[decl.proc_decl.name] = decl.source_path }
+        if decl.kind == .Const { link.origins[decl.const_decl.name] = decl.source_path }
+    }
+    return true
+}
+
+flat_collection_origins :: proc(link: ^Flat_Collections, decls: []IR_Decl) {
+    core, coll := false, false
     for decl in decls {
         dir, _ := os.split_path(decl.source_path)
         _, name := os.split_path(dir)
-        if name == "coll" { found = true; break }
+        if name == "core" { core = true }
+        if CORE_COLLECTIONS && name == "coll" { coll = true }
+        if core && coll { break }
     }
-    if !found { return nil }
-    origins := make(map[string]string)
-    for package_name in ([]string{"coll", "data/collections"}) {
-        installed := installed_collection_root(package_name)
-        defer delete(installed)
-        if installed == "" { delete(origins); return nil }
-        group: IR_Package_Group
-        defer delete(group.decls)
-        for decl in decls {
-            path, _ := os.split_path(decl.source_path)
-            if path == installed { append(&group.decls, decl) }
-        }
-        if len(group.decls) == 0 || !collection_group_is_pure(group) {
-            delete(origins)
-            return nil
-        }
-        for decl in group.decls {
-            if decl.kind == .Proc { origins[decl.proc_decl.name] = decl.source_path }
-            if decl.kind == .Const { origins[decl.const_decl.name] = decl.source_path }
-        }
+    if !core && !coll { return }
+    link.origins = make(map[string]string)
+    // The collection implementation and its Data helpers form a pair.
+    // Explicit core procedures can also be imported on their own.
+    if coll {
+        link.includes_data_collections = add_flat_library(link, decls, "coll") &&
+                                         add_flat_library(link, decls, "data/collections")
+        if !link.includes_data_collections { clear(&link.origins) }
     }
-    return origins
+    if core { add_flat_library(link, decls, "core") }
 }
 
 begin_collection_part :: proc(link: ^Flat_Collections, e: ^Emitter, name: string) {
@@ -109,7 +120,7 @@ link_flat_collections :: proc(link: ^Flat_Collections, e: ^Emitter) {
 
     // Some wrappers use raw Odin to call the Data runtime. Check actual
     // identifiers too, even when an individual wrapper sets no features.
-    if !e.features.data_decode && len(e.features.data_literals) == 0 && !collection_uses_data(names) {
+    if link.includes_data_collections && !e.features.data_decode && len(e.features.data_literals) == 0 && !collection_uses_data(names) {
         e.features.data_type = false
         if !names["keyword"] { e.features.keyword_type = false }
     }

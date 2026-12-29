@@ -108,8 +108,10 @@ result_symbol_maps_to_name :: proc(form: CST_Form, name: string) -> bool {
 // Resolve the adapter selected by the same receiver used for emission.
 // Ordinary overload candidates are not evidence for result ownership.
 named_result_call_decl :: proc(e: ^Emitter, form: CST_Form) -> (^Proc_Decl, bool) {
-    name, decl, found := resolve_proc_call_decl(e, form.items[0].text)
+    if form.items[0].local_call { return nil, false }
+    name, decl, _ := resolve_direct_source_call(e, form.items[0].text, form.items[1:])
     when EXPERIMENTAL_EXTENSIONS {
+        found := decl != nil
         if !found {
             contract := operation_contract(e, name)
             if contract == nil || len(contract.named_results) == 0 { return nil, false }
@@ -958,6 +960,9 @@ infer_result_lifecycle :: proc(
         proc_decl = concrete
     }
     result_type := proc_decl.returns.named[result_index].ty
+    if origin := direct_named_result(e, proc_decl, form.items[1:], result_index); origin.kind != .Unknown {
+        return {kind = origin.kind, result_type = strings.clone(result_type), condition = .Always, condition_index = -1}, true
+    }
     if EXPERIMENTAL_EXTENSIONS && nested_array_type(result_type) {
         cleanup, _ := nested_result_slot_cleanup(e, proc_decl, result_index)
         if cleanup != "" {

@@ -280,6 +280,7 @@ For example, a generated fixture helper points to `t.use-fixtures`.
 | `implementation` | The implementation supplied for an operation such as `Reducible`, or an iterator used by a consumer. |
 | `forward` | A unary generic procedure whose whole body returns its argument unchanged. |
 | `borrow` | A procedure or library step that can return a borrowed value. |
+| `owned` | A named result that requires its own deletion. |
 | `cleanup` | The destructor responsible for a nested result, including one forwarded by a wrapper. |
 
 One use can have several rows. For `(identity xs)` the `direct` row
@@ -296,6 +297,14 @@ A `direct` row can also have a
 `[]byte from s.buffer until next feed, finish or close`. If a named transform
 includes this step, each use gets its own row. Library steps and nested
 result cleanup require `KVIST_EXPERIMENTAL_EXTENSIONS`.
+
+For a direct multiple return, read the result name on each row. For
+example, one call can report `result copy requires delete` and
+`result view borrows argument 3 (xs)` at the same source position.
+The number counts argument values as written, including any reordered
+named arguments. A slice of `xs` still points into its storage.
+The [compiler tests](../tests/compiler_named_origins_test.odin) compare
+these rows with the warning location and the generated cleanup.
 
 A generic call can report the [protocol methods](protocols.md) reached
 through its specialized body. The standard build reports the method and

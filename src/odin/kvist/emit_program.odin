@@ -93,9 +93,7 @@ emit_selected_decls_with_source_map :: proc(
     emitted_core_strings_import := false
     emitted_core_fmt_import := false
     link: Flat_Collections
-    when CORE_COLLECTIONS {
-        if flat_collections { link.origins = flat_collection_origins(emitted_decls) }
-    }
+    if flat_collections { flat_collection_origins(&link, emitted_decls) }
     defer delete(link.origins)
     defer delete(link.parts)
     for decl, idx in emitted_decls {
@@ -106,7 +104,7 @@ emit_selected_decls_with_source_map :: proc(
             emit_core_fmt_import(&e, &emitted_core_fmt_import, needs_core_fmt_import)
         }
         part := false
-        when CORE_COLLECTIONS {
+        if len(link.origins) > 0 {
             name := ""
             if decl.kind == .Proc { name = decl.proc_decl.name }
             if decl.kind == .Const { name = decl.const_decl.name }
@@ -160,7 +158,7 @@ emit_selected_decls_with_source_map :: proc(
     if !ok_specializations {
         return result, err_specializations, false
     }
-    when CORE_COLLECTIONS { link_flat_collections(&link, &e) }
+    link_flat_collections(&link, &e)
     if specialized_procedures != nil {
         for spec in captured_specializations {
             if !spec.analysis_only && !contains_text(specialized_procedures^[:], spec.original_name) {

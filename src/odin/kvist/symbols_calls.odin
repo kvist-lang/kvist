@@ -151,7 +151,8 @@ inspect_resolved_call :: proc(e: ^Emitter, form: CST_Form, source: string, origi
         }
         inspect_call_use(e, head.span, "forward", origin.name, detail, symbol)
     }
-    if origin.borrows_result || proc_decl_infers_borrowed_tail_call(e, origin, 0) {
+    if !inspect_named_results(e, form, origin, symbol) &&
+       (origin.borrows_result || proc_decl_infers_borrowed_tail_call(e, origin, 0)) {
         inspect_borrow_arguments(e, form, origin)
     }
     // Describe the obligation attached to the result, even if the caller
@@ -192,4 +193,36 @@ inspect_borrow_arguments :: proc(e: ^Emitter, form: CST_Form, origin: ^Proc_Decl
             break
         }
     }
+}
+
+// Keep the caller's order even when Odin emits named arguments in formal
+// order. Only a source symbol can supply a user-visible name.
+inspect_named_results :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbol: string) -> bool {
+    if !direct_named_return(fn) { return false }
+    args := form.items[1:]
+    named := first_keyword_arg_tail_start(args)
+    complete := true
+    for ret, index in fn.returns.named {
+        if !type_text_is_string(ret.ty) && !type_text_is_slice(ret.ty) { continue }
+        origin := direct_named_result(e, fn, args, index)
+        label := unescape_odin_keyword(ret.name)
+        if origin.kind == .Owned_Delete {
+            inspect_call_use(e, form.items[0].span, "owned", fn.name, fmt.tprintf("result %s requires delete", label), symbol)
+        } else if origin.kind == .Borrowed {
+            position := origin.slot
+            if named >= 0 && position > named { position = named + (position-named)/2 }
+            detail := fmt.tprintf("result %s borrows argument %d", label, position)
+            root := form.items[origin.slot]
+            for decl_head_name(root) == "__kvist_slice" && len(root.items) >= 2 { root = root.items[1] }
+            if root.kind == .Symbol {
+                if token, ok := e.call_inspection.heads[root.span.start]; ok && token.span == root.span {
+                    detail = fmt.tprintf("%s (%s)", detail, token.text)
+                }
+            }
+            inspect_call_use(e, form.items[0].span, "borrow", fn.name, detail, symbol)
+        } else {
+            complete = false
+        }
+    }
+    return complete
 }

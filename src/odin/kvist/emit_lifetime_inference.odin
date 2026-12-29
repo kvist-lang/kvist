@@ -1928,6 +1928,7 @@ owned_result_usage_error :: proc(
     allow_root_owned: bool,
     e: ^Emitter = nil,
     materialize_receivers := false,
+    consuming_argument := false,
 ) -> (Compile_Error, bool) {
     if form_is_owned_result(form, e) {
         _, compiler_managed := owned_managed_form_type(e, form)
@@ -2049,6 +2050,15 @@ owned_result_usage_error :: proc(
             transfers_arg := (form.kind == .List &&
                               ((form_is_native_append(e, form) && absolute_index >= 2) ||
                                call_arg_transfers_owned_result(e, form, absolute_index)))
+            // A constructor passed on to an owner can store either arm
+            // of a conditional. This does not prove unconditional ownership
+            // of a local field, which still requires a fresh allocation.
+            if consuming_argument && !transfers_arg && form.kind == .List && absolute_index > 0 &&
+               form.items[0].kind == .Symbol && decl_head_name(item) == "if" {
+                if _, fn, found := resolve_proc_call_decl(e, form.items[0].text); found {
+                    transfers_arg = string_constructor_field(e, form, fn, absolute_index) != nil
+                }
+            }
             // count lowers to len. Its argument cannot escape, and the
             // nested-temporary emitter deletes a known native temporary.
             counted_temp := form.kind == .List && absolute_index == 2 && len(form.items) == 3 &&
@@ -2061,7 +2071,7 @@ owned_result_usage_error :: proc(
                              mapping_receiver_temporary(e, form, absolute_index)
             nested := materialize_receivers && item.kind == .List && form_has_nested_owned_value(item, e)
             err_item, bad_item := owned_result_usage_error(
-                item, transfers_arg || counted_temp || receiver_temp, e, nested,
+                item, transfers_arg || counted_temp || receiver_temp, e, nested, consuming_argument = transfers_arg,
             )
             if bad_item {
                 return err_item, true

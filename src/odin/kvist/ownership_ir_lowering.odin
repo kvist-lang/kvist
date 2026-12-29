@@ -738,8 +738,13 @@ ownership_ir_append_origin :: proc(
 ownership_ir_bind_borrowed_results :: proc(lowering: ^Ownership_IR_Lowering, binding: Binding, entry: int) -> int {
     call := binding.value
     if call.items[0].local_call { return entry }
-    decl, borrowed := proc_decl_borrowed_view_decl(lowering.emitter, call.items[0].text)
-    if !borrowed || decl.returns.kind != .Named || len(decl.returns.named) != len(binding.pattern) { return entry }
+    e := lowering.emitter
+    _, decl, _ := resolve_direct_source_call(e, call.items[0].text, call.items[1:])
+    if decl == nil || decl.returns.kind != .Named || len(decl.returns.named) != len(binding.pattern) { return entry }
+    // A fresh first result can hide a borrowed sibling of a different type
+    // from the older whole-procedure classification.
+    borrowed := decl.borrows_result || proc_decl_infers_borrowed_tail_call(e, decl, 0)
+    if !borrowed && !direct_named_return(decl) { return entry }
     block := entry
     pending: [dynamic]Ownership_IR_Name_Binding
     defer delete(pending)
@@ -747,8 +752,13 @@ ownership_ir_bind_borrowed_results :: proc(lowering: ^Ownership_IR_Lowering, bin
         if is_discard_binding_name(name) { continue }
         origins: [dynamic]Borrow_Origin
         defer delete(origins)
-        for owner in borrowed_call_arguments(lowering.emitter, decl, call.items[1:], index) {
-            ownership_ir_argument_sources(lowering, owner, &origins, true)
+        origin := direct_named_result(e, decl, call.items[1:], index)
+        if origin.kind == .Borrowed {
+            ownership_ir_argument_sources(lowering, call.items[origin.slot], &origins, true)
+        } else if origin.kind == .Unknown && borrowed {
+            for owner in borrowed_call_arguments(e, decl, call.items[1:], index) {
+                ownership_ir_argument_sources(lowering, owner, &origins, true)
+            }
         }
         if len(origins) == 0 { continue }
         target := ownership_ir_add_borrow_place(lowering, name, binding.target_span)
@@ -1671,10 +1681,15 @@ proc_call_owned_result_fields :: proc(
     // Field ownership is already recorded on the declaration. Computing the
     // whole result-flow contract here re-enters allocation inference through
     // let bindings, resetting its recursion depth for recursive procedures.
-    if len(proc_decl.owned_result_fields) == 0 {
-        return fields
+    if len(proc_decl.owned_result_fields) > 0 {
+        fields = clone_struct_field_slice(proc_decl.owned_result_leaf_fields[:])
     }
-    return clone_struct_field_slice(proc_decl.owned_result_leaf_fields[:])
+    for _, i in form.items[1:] {
+        if field := fresh_string_constructor_field(e, form, proc_decl, i+1); field != nil {
+            append(&fields, native_result_clone_field(field^))
+        }
+    }
+    return fields
 }
 
 proc_call_owned_result_fields_at :: proc(

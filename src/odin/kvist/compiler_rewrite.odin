@@ -998,7 +998,9 @@ rewrite_type_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, alias
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
-        if type_constructor_symbol(form.text) ||
+        // A nested fn type can be parenthesized or split across several
+        // forms. Its arrow is syntax even in a package that defines ->.
+        if form.text == "->" || type_constructor_symbol(form.text) ||
            type_text_is_builtin_odin_scalar(form.text) ||
            form.text == "float" || form.text == "char" ||
            form.text == "Data" || form.text == "Data-Kind" || form.text == "Data-Entry" {

@@ -1,71 +1,12 @@
 (package tests)
 
-(import intrinsics "base:intrinsics")
-(import bit "kvist:bit")
 (import data "kvist:data")
 (import t "kvist:test")
-
-(defstruct Sample [level: u8, delta: i8])
-(defstruct Batch [samples: [dynamic]Sample, retries: u16 :default 3])
-
-(defenum Failure [None Shape Level Delta Retries])
-(defstruct Problem [path: Data reason: Failure])
-
-;; All Data integers already fit a signed target at least 64 bits wide.
-;; Wider unsigned targets still require a sign check. Narrower targets
-;; have an exclusive upper bound that is itself representable as i64.
-(defn- fits? [$T: typeid, n: i64] -> bool
-  (where (intrinsics.type-is-integer T))
-  (let [unsigned? (intrinsics.type-is-unsigned T)]
-    (when (>= (size-of T) 8)
-      (return (or (not unsigned?) (>= n 0))))
-    (let [bits (* 8 (size-of T))
-          shift (if unsigned? bits (- bits 1))
-          limit (bit.shift-left (i64 1) (uint shift))
-          lower (if unsigned? 0 (- limit))]
-      (and (<= lower n) (< n limit)))))
-
-;; The shape check proves that the original fields are integer Data.
-;; Read them before narrowing, while both endpoints are still distinguishable.
-(defn- sample-failure [sample: Data] -> Failure
-  (when (not (fits? u8 (data.int (:level sample)))) (return .Level))
-  (when (not (fits? i8 (data.int (:delta sample)))) (return .Delta))
-  .None)
-
-(defn- accepts? [source: Data] -> bool
-  (let [[error valid?] (data.validate-strict Sample source)]
-    (and valid? (= (sample-failure source) .None))))
-
-(defn- checked-sample [source: Data] -> [result: Sample, ok: bool]
-  (if (accepts? source)
-    (let [[sample error decoded?] (data.decode-strict Sample source)]
-      (return sample decoded?))
-    (return (Sample) false)))
-
-(defn- validate-batch [source: Data] -> [problem: Problem, ok: bool]
-  (let [[error valid?] (data.validate-strict Batch source)]
-    (when (not valid?) (return (Problem error.path .Shape) false))
-    (for [sample index (:samples source)]
-      (let [reason (sample-failure sample)]
-        (when (!= reason .None)
-          (let [key: Data (if (= reason .Level) :level :delta)
-                path: Data [:samples (data.from-int (i64 index)) key]]
-            (return (Problem path reason) false)))))
-    (when (and (contains? source :retries)
-               (not (fits? u16 (data.int (:retries source)))))
-      (return (Problem '[:retries] .Retries) false))
-    (return (Problem) true)))
-
-(defn- checked-batch [source: Data] -> [batch: Batch, problem: Problem, ok: bool]
-  (let [[issue valid?] (validate-batch source)]
-    (when (not valid?) (return (Batch) issue false))
-    (let [[value error decoded?] (data.decode-strict Batch source)]
-      (when (not decoded?) (return (Batch) (Problem error.path .Shape) false))
-      (return value (Problem) true))))
+(import r "./reader")
 
 (defn- exact-bounds? [$T: typeid, low: i64, high: i64] -> bool
-  (and (not (fits? T (- low 1))) (fits? T low)
-       (fits? T high) (not (fits? T (+ high 1)))))
+  (and (not (r.fits? T (- low 1))) (r.fits? T low)
+       (r.fits? T high) (not (r.fits? T (+ high 1)))))
 
 (t.deftest narrow-targets
   (t.is (exact-bounds? i8 -128 127))
@@ -78,103 +19,250 @@
 (t.deftest wire-endpoints-and-wide-targets
   (let [low: i64 -9223372036854775808
         high: i64 9223372036854775807]
-    (t.is (and (fits? i64 low) (fits? i64 high)))
-    (t.is (and (fits? i128 low) (fits? i128 high)))
-    (t.is (and (not (fits? u64 low)) (not (fits? u64 -1))
-               (fits? u64 0) (fits? u64 high)))
-    (t.is (and (not (fits? u128 low)) (not (fits? u128 -1))
-               (fits? u128 0) (fits? u128 high)))))
+    (t.is (and (r.fits? i64 low) (r.fits? i64 high)))
+    (t.is (and (r.fits? i128 low) (r.fits? i128 high)))
+    (t.is (and (not (r.fits? u64 low)) (not (r.fits? u64 -1))
+               (r.fits? u64 0) (r.fits? u64 high)))
+    (t.is (and (not (r.fits? u128 low)) (not (r.fits? u128 -1))
+               (r.fits? u128 0) (r.fits? u128 high)))))
 
 (t.deftest target-sized-integers
   (if (= (size-of int) 4)
     (t.is (exact-bounds? int -2147483648 2147483647))
     (do
       (t.is (= (size-of int) 8))
-      (t.is (fits? int -9223372036854775808))
-      (t.is (fits? int 9223372036854775807))))
+      (t.is (r.fits? int -9223372036854775808))
+      (t.is (r.fits? int 9223372036854775807))))
   (if (= (size-of uint) 4)
     (t.is (exact-bounds? uint 0 4294967295))
     (do
       (t.is (= (size-of uint) 8))
-      (t.is (not (fits? uint -1)))
-      (t.is (fits? uint 0))
-      (t.is (fits? uint 9223372036854775807)))))
+      (t.is (not (r.fits? uint -1)))
+      (t.is (r.fits? uint 0))
+      (t.is (r.fits? uint 9223372036854775807)))))
 
 (t.deftest native-casts-and-a-checked-boundary
   (for [source '[{:level -1 :delta -129} {:level 256 :delta 128}
                  {:level 255 :delta 128} {:level 0 :delta -129}
                  {:level -1 :delta 0} {:level 256 :delta 0}]]
-    (let [[error valid?] (data.validate-strict Sample source)
-          [value failure decoded?] (data.decode-strict Sample source)
-          [result ok] (checked-sample source)]
+    (let [[error valid?] (data.validate-strict r.Sample source)
+          [value failure decoded?] (data.decode-strict r.Sample source)
+          [result issue ok] (r.decode {:samples [source]} .Strict .Traversal)]
       (t.is valid?)
       (t.is decoded?)
-      (t.is (not (accepts? source)))
+      (t.is (= issue.reason .Range))
       (t.is (not ok))))
-  (let [[value failure decoded?] (data.decode-strict Sample {:level 256 :delta -129})]
+  (let [[value failure decoded?] (data.decode-strict r.Sample {:level 256 :delta -129})]
     (t.is decoded?)
     (t.is (= value.level 0))
     (t.is (= value.delta 127)))
-  (let [[value failure decoded?] (data.decode-strict Sample {:level -1 :delta 128})]
+  (let [[value failure decoded?] (data.decode-strict r.Sample {:level -1 :delta 128})]
     (t.is decoded?)
     (t.is (= value.level 255))
     (t.is (= value.delta -128))))
 
 (t.deftest signed-and-unsigned-endpoints
   (for [source '[{:level 0 :delta -128} {:level 255 :delta 127}]]
-    (let [[value ok] (checked-sample source)]
-      (t.is (accepts? source))
+    (let [batch: Data {:samples [source]}
+          [issue valid?] (r.validate batch .Strict .Traversal)
+          [value err ok] (r.decode batch .Strict .Traversal)]
+      (t.is valid?)
       (t.is ok)
-      (t.is (= (i64 value.level) (data.int (:level source))))
-      (t.is (= (i64 value.delta) (data.int (:delta source)))))))
+      (t.is (= (i64 value.samples[0].level) (data.int (:level source))))
+      (t.is (= (i64 value.samples[0].delta) (data.int (:delta source)))))))
 
 (t.deftest reject-shape-errors-before-reading-integers
   (for [source '[{:level "0" :delta 10} {:level 0}
                  {:level 1 :delta 2 :extra true} nil]]
-    (let [[value ok] (checked-sample source)]
-      (t.is (not (accepts? source)))
+    (let [batch: Data {:samples [source]}
+          [issue valid?] (r.validate batch .Strict .Traversal)
+          [value err ok] (r.decode batch .Strict .Traversal)]
+      (t.is (not valid?))
       (t.is (not ok)))))
 
 (t.deftest check-every-element-before-narrowing
   (let [source: Data {:samples [{:level 0 :delta -128} {:level 256 :delta 1}]}
-        [error valid?] (data.validate-strict Batch source)
-        [batch failure decoded?] (data.decode-strict Batch source)]
+        [error valid?] (data.validate-strict r.Batch source)
+        [batch failure decoded?] (data.decode-strict r.Batch source)]
     (t.is valid?)
     (t.is decoded?)
     (t.is (= batch.samples[1].level 0))
-    (let [[issue accepted?] (validate-batch source)]
+    (let [[issue accepted?] (r.validate source .Strict .Traversal)]
       (t.is (not accepted?))
       (t.is (data.equal? issue.path '[:samples 1 :level])))))
 
-(defn- rejected-at? [source: Data, path: Data, reason: Failure] -> bool
-  (let [[issue valid?] (validate-batch source)
-        [value failure decoded?] (checked-batch source)]
-    (and (not valid?) (not decoded?) (= (len value.samples) 0)
-         (= issue.reason reason) (= failure.reason reason)
-         (data.equal? issue.path path) (data.equal? failure.path path))))
+(defn- same-problem? [a: r.Problem, b: r.Problem] -> bool
+  (and (= a.reason b.reason)
+       (data.equal? a.path b.path)
+       (= a.expected b.expected) (= a.actual b.actual)
+       (= a.target b.target) (= a.value b.value)))
 
-(t.deftest nested-paths-match
-  (t.is (rejected-at? '{:samples [{:level 0 :delta -128} {:level 256 :delta 128}]}
-                      '[:samples 1 :level] .Level))
-  (t.is (rejected-at? '{:samples [{:level 10 :delta 0} {:level 255 :delta -129}]}
-                      '[:samples 1 :delta] .Delta))
-  (t.is (rejected-at? '{:samples [{:level 0 :delta nil}]} '[:samples 0 :delta] .Shape))
-  ;; Strict shape validation runs before the range walk.
-  (t.is (rejected-at? '{:samples [{:level 256 :delta 0} {:level 0 :delta false}]}
-                      '[:samples 1 :delta] .Shape))
-  (t.is (rejected-at? '{:samples [] :retries 65536} '[:retries] .Retries))
-  (t.is (rejected-at? '{:samples [] :retries -1} '[:retries] .Retries))
-  (t.is (rejected-at? '{:samples [] :retries nil} '[:retries] .Shape))
-  (t.is (rejected-at? '{:samples [] :extra true} '[:extra] .Shape)))
+(defn- rejected-at? [source: Data, keys: r.Keys, order: r.Order,
+                     path: Data, reason: r.Failure] -> bool
+  (let [[issue valid?] (r.validate source keys order)
+        [value failure decoded?] (r.decode source keys order)]
+    (and (not valid?) (not decoded?)
+         (= (len value.samples) 0) (= (cap value.samples) 0)
+         (= value.retries 0) (= value.sequence 0)
+         (same-problem? issue failure)
+         (= issue.reason reason) (data.equal? issue.path path))))
+
+(t.deftest first-failure-follows-the-selected-order
+  (for [keys ([]r.Keys [.Open .Strict])]
+    (let [source: Data {:samples [{:level 256 :delta 0} {:level 0 :delta false}]}]
+      (t.is (rejected-at? source keys .Traversal '[:samples 0 :level] .Range))
+      (t.is (rejected-at? source keys .Shape-First '[:samples 1 :delta] .Shape)))
+    ;; Within a single map declaration order wins over insertion order.
+    (let [source: Data {:samples [{:delta false :level 256}]}]
+      (t.is (rejected-at? source keys .Traversal '[:samples 0 :level] .Range))
+      (t.is (rejected-at? source keys .Shape-First '[:samples 0 :delta] .Shape)))
+    (let [source: Data {:samples [{:level nil :delta 128}]}]
+      (t.is (rejected-at? source keys .Traversal '[:samples 0 :level] .Shape))
+      (t.is (rejected-at? source keys .Shape-First '[:samples 0 :level] .Shape)))))
+
+(t.deftest strict-key-order-is-local-to-each-map
+  (for [order ([]r.Order [.Traversal .Shape-First])]
+    (let [source: Data {:samples [{:level 256 :delta 0}] :x 1 :extra 2}]
+      (t.is (rejected-at? source .Strict order '[:x] .Unknown-Key))
+      (t.is (rejected-at? source .Open order '[:samples 0 :level] .Range)))
+    (let [source: Data {:samples [{:level 256 :delta 0 "level" 1 :other 2}]}]
+      (t.is (rejected-at? source .Strict order '[:samples 0 "level"] .Unknown-Key))
+      (t.is (rejected-at? source .Open order '[:samples 0 :level] .Range)))
+    (t.is (rejected-at? '{:samples [{nil 1}]} .Strict order '[:samples 0 nil] .Unknown-Key)))
+  (let [source: Data {:samples [{:level -1 :delta 0} {:level 1 :delta 2 :x 3}]}]
+    (t.is (rejected-at? source .Strict .Traversal '[:samples 0 :level] .Range))
+    (t.is (rejected-at? source .Strict .Shape-First '[:samples 1 :x] .Unknown-Key))))
+
+(t.deftest open-keeps-extra-keys-out-of-the-result
+  (let [source: Data {:samples [{:level 12 :delta -1 :tag :x}] :trace true}]
+    (for [order ([]r.Order [.Traversal .Shape-First])]
+      (let [[issue valid?] (r.validate source .Open order)
+            [value failure ok] (r.decode source .Open order)]
+        (t.is (and valid? ok))
+        (t.is (same-problem? issue failure))
+        (t.is (= issue.reason .None))
+        (t.is (= (len value.samples) 1))
+        (t.is (= value.samples[0].level 12))
+        (t.is (= value.samples[0].delta -1))
+        (t.is (= value.retries 3))
+        (t.is (= value.sequence 0)))
+      (t.is (rejected-at? source .Strict order '[:trace] .Unknown-Key)))))
+
+(t.deftest range-diagnostics-keep-the-original-integer-and-target
+  (for [order ([]r.Order [.Traversal .Shape-First])]
+    (let [[issue ok] (r.validate '{:samples [{:level -1 :delta 128}]} .Strict order)]
+      (t.is (not ok))
+      (t.is (= issue.reason .Range))
+      (t.is (= issue.target u8))
+      (t.is (= issue.value -1)))
+    (let [[issue ok] (r.validate '{:samples [{:level 255 :delta -129}]} .Open order)]
+      (t.is (not ok))
+      (t.is (= issue.target i8))
+      (t.is (= issue.value -129)))
+    (let [[issue ok] (r.validate '{:samples [] :retries 65536} .Strict order)]
+      (t.is (not ok))
+      (t.is (= issue.target u16))
+      (t.is (= issue.value 65536)))))
+
+(t.deftest shape-diagnostics-match-the-native-reader
+  (for [source '[nil {} {:samples nil} {:samples [] :retries nil} {:samples [false]}
+                 {:samples [{}]} {:samples [{:level 1 :delta "0"}]}]]
+    (let [[reference valid?] (data.validate-strict r.Batch source)]
+      (t.is (not valid?))
+      (for [order ([]r.Order [.Traversal .Shape-First])]
+        (t.is (rejected-at? source .Strict order reference.path .Shape))
+        (let [[issue ok] (r.validate source .Strict order)]
+          (t.is (not ok))
+          (t.is (= issue.expected reference.expected))
+          (t.is (= issue.actual reference.actual)))))))
 
 (t.deftest checked-batch-preserves-values-and-defaults
-  (let [[batch issue ok] (checked-batch '{:samples [{:level 255 :delta -128}]})]
-    (t.is ok)
-    (t.is (= issue.reason .None))
-    (t.is (= batch.samples[0].level 255))
-    (t.is (= batch.samples[0].delta -128))
-    (t.is (= batch.retries 3)))
-  (let [[batch issue ok] (checked-batch '{:samples [] :retries 65535})]
-    (t.is ok)
-    (t.is (= (len batch.samples) 0))
-    (t.is (= batch.retries 65535))))
+  (for [keys ([]r.Keys [.Open .Strict])]
+    (for [order ([]r.Order [.Traversal .Shape-First])]
+      (let [[batch issue ok] (r.decode '{:samples [{:level 255 :delta -128}]} keys order)]
+        (t.is ok)
+        (t.is (= issue.reason .None))
+        (t.is (= batch.samples[0].level 255))
+        (t.is (= batch.samples[0].delta -128))
+        (t.is (= batch.retries 3)))
+      (let [[batch issue ok] (r.decode '{:samples [] :retries 65535 :sequence -4} keys order)]
+        (t.is ok)
+        (t.is (= (len batch.samples) 0))
+        (t.is (= batch.retries 65535))
+        (t.is (= batch.sequence -4)))
+      (t.is (rejected-at? '{:samples [] :retries -1} keys order '[:retries] .Range))
+      (t.is (rejected-at? '{:samples [] :retries nil} keys order '[:retries] .Shape))
+      (t.is (rejected-at? '{:samples [] :sequence nil} keys order '[:sequence] .Shape)))))
+
+(t.deftest late-failures-discard-an-allocated-prefix
+  (for [source '[{:samples [{:level 1 :delta 0} {:level 2 :delta 3} {:level 4 :delta 128}]}
+                 {:samples [{:level 1 :delta 0} {:level 2 :delta 3} {:level 4 :delta false}]}
+                 {:samples [{:level 1 :delta 0} {:level 2 :delta 3} {:extra true}]}
+                 {:samples [{:level 1 :delta 0} {:level 2 :delta 3}] :retries 65536}]]
+    ;; Observe the partial result inside the walker. Only decode should
+    ;; publish a value, and only if the entire record succeeded.
+    (let [staged (r.Batch)
+          issue (r.walk! source .Strict (addr staged))]
+      (t.is (!= issue.reason .None))
+      (t.is (= (len staged.samples) 2))
+      (t.is (= staged.samples[1].delta 3))
+      (t.is (rejected-at? source .Strict .Traversal issue.path issue.reason))
+      (t.is (rejected-at? source .Strict .Shape-First issue.path issue.reason)))))
+
+(defn- unknown-key-after-scope [order: r.Order] -> r.Problem
+  (let [key (data.from-string "extra")
+        sample (data.assoc '{:level 1 :delta 2} key '3)
+        [value issue ok] (r.decode {:samples [sample]} .Strict order)]
+    issue))
+
+(t.deftest error-path-retains-a-dynamic-key
+  (for [order ([]r.Order [.Traversal .Shape-First])]
+    (let [issue (unknown-key-after-scope order)]
+      (t.is (= issue.reason .Unknown-Key))
+      (t.is (data.equal? issue.path '[:samples 0 "extra"])))))
+
+;; Use the existing typed validator as an independent shape oracle. If
+;; the orders diverge, traversal must have discovered a range error first.
+(defn- agrees-with-shape? [problem: r.Problem, native: data.Decode-Error, accepted?: bool] -> bool
+  (if accepted?
+    (or (= problem.reason .None) (= problem.reason .Range))
+    (and (data.equal? problem.path native.path)
+         (if native.unknown-key?
+           (= problem.reason .Unknown-Key)
+           (and (= problem.reason .Shape)
+                (= problem.expected native.expected)
+                (= problem.actual native.actual))))))
+
+(t.deftest paired-diagnostics-across-two-records
+  (let [cases '[{:level 255 :delta 0} {:level 0 :delta -128 :extra 0}
+                {:level 256 :delta 0} {:level 0 :delta 128}
+                {:level 256 :delta false} {:level -1 :delta -2 :extra true}
+                {:level 7} nil]]
+    (for [first-row cases]
+      (for [second-row cases]
+        (for [keys ([]r.Keys [.Open .Strict])]
+          (let [source: Data {:samples [first-row second-row]}
+                [precheck valid?] (r.validate source keys .Shape-First)
+                [early accepted?] (r.validate source keys .Traversal)
+                [batch err ok] (r.decode source keys .Shape-First)
+                [other failure read?] (r.decode source keys .Traversal)]
+            (if (= keys .Strict)
+              (let [[native matches?] (data.validate-strict r.Batch source)]
+                (t.is (agrees-with-shape? precheck native matches?)))
+              (let [[native matches?] (data.validate r.Batch source)]
+                (t.is (agrees-with-shape? precheck native matches?))))
+            (t.is (and (= valid? accepted?) (= valid? ok) (= valid? read?)))
+            (t.is (same-problem? err precheck))
+            (t.is (same-problem? failure early))
+            (when (not (same-problem? err failure))
+              (t.is (= failure.reason .Range))
+              (t.is (or (= err.reason .Shape) (= err.reason .Unknown-Key))))
+            (if valid?
+              (do
+                (t.is (= (len batch.samples) 2))
+                (t.is (= (len other.samples) 2))
+                (t.is (= batch.samples[0] other.samples[0]))
+                (t.is (= batch.samples[1] other.samples[1])))
+              (do
+                (t.is (= (cap batch.samples) 0))
+                (t.is (= (cap other.samples) 0))))))))))

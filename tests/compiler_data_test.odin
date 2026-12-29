@@ -2323,6 +2323,24 @@ compile_fused_data_collection_transform_owns_intermediates :: proc(t: ^testing.T
     testing.expect_value(t, strings.contains(output, "make([dynamic]Data)"), true)
     testing.expect_value(t, strings.contains(output, "kvist_data_append_retained(&kvist_xform_"), true)
     testing.expect_value(t, strings.contains(output, "return kvist_data_retain((proc(kvist_source: Data) -> Data"), false)
+    // A transform alone has no lookup or membership dependency.
+    testing.expect(t, !strings.contains(output, "kvist_data_get_or :: proc"))
+    testing.expect(t, !strings.contains(output, "kvist_data_contains :: proc"))
+}
+
+@(test)
+compile_data_lookup_links_fallback_and_set_membership :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import data "kvist:data")
+(defn fallback [items: Data key: Data otherwise: Data] -> Data
+  (get items key otherwise))
+(defn present? [items: Data key: Data] -> bool
+  (contains? items key))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect_value(t, strings.count(output, "kvist_data_contains :: proc"), 1)
     testing.expect_value(t, strings.contains(output, "kvist_data_get_or :: proc"), true)
     testing.expect_value(t, strings.contains(output, "if value.kind == .Set { for item in value.payload.items"), true)
     testing.expect_value(t, strings.contains(output, "value.kind == .List || value.kind == .Vector { for item in value.payload.items"), false)

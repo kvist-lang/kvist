@@ -1,0 +1,114 @@
+package tests
+
+import "core:strings"
+import "core:testing"
+import kvist "../src/odin/kvist"
+
+@(test)
+native_map_functions_need_an_explicit_import :: proc(t: ^testing.T) {
+    path, have_path := repo_temp_test_path(".tmp-map-functions.kvist")
+    if !testing.expect(t, have_path) { return }
+    defer delete(path)
+    for source, i in ([]string{
+        `(package main) (defn main [] (println 7))`,
+        `(package main) (import m "kvist:core") (defn select-keys [] -> int 1)`,
+        `(package main) (import "kvist:core" :refer [select-keys update-vals])`,
+    }) {
+        output, issue, ok := kvist.editor_symbols_source(path, source)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, ok, issue.message) { return }
+        defer delete(output)
+        testing.expect(t, strings.contains(output, "kvist helper\tget\t"))
+        testing.expect(t, !strings.contains(output, "kvist helper\tcomp\t"))
+        testing.expect(t, !strings.contains(output, "kvist helper\tselect-keys\t"))
+        testing.expect(t, !strings.contains(output, "kvist helper\tupdate-vals\t"))
+        testing.expect_value(t, strings.contains(output, "kvist package\tselect-keys\t"), i == 2)
+        testing.expect_value(t, strings.contains(output, "kvist package\tupdate-vals\t"), i == 2)
+        if i == 1 {
+            testing.expect(t, strings.contains(output, "proc\tselect-keys\t"))
+            testing.expect(t, strings.contains(output, "kvist package\tm.select-keys\t"))
+            testing.expect(t, strings.contains(output, "kvist package\tm.update-vals\t"))
+        }
+    }
+}
+
+@(test)
+native_map_functions_keep_static_callbacks_and_local_shadowing :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import "kvist:core" :as c :refer [select-keys update-vals])
+(defn zero? [n: int] -> bool (= n 0))
+(defn demo [m: map[int]int] -> bool
+  (let [chosen (select-keys m ([]int [1]))
+        flags (update-vals chosen zero?)
+        select-keys 42
+        other (c.select-keys m ([]int [select-keys]))]
+    (and (get flags 1 false) (empty? other))))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    for text in ([]string{
+        "$f: proc(x: V) -> $U", "chosen := c__select_keys(m, []int{1})",
+        "flags := c__update_vals(chosen, zero_p)", "select_keys := 42",
+        "other := c__select_keys(m, []int{select_keys})",
+    }) {
+        testing.expect(t, strings.contains(output, text), text)
+    }
+}
+
+@(test)
+fresh_plain_map_can_leave_a_deferred_source_scope :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import c "kvist:core")
+(defstruct Item [id: int])
+(defn select-items [] -> map[int]Item
+  (let [m (map[int]Item {1 (Item 4)}) :defer]
+    (c.select-keys m ([]int [1]))))
+(defn zero? [n: int] -> bool (= n 0))
+(defn flags [] -> map[int]bool
+  (let [m (map[int]int {1 0}) :defer]
+    (c.update-vals m zero?)))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect_value(t, strings.count(output, "defer delete(m)"), 2)
+    for invalid in ([]string{
+        `(package main)
+(defn pass [m: map[int]int] -> map[int]int m)
+(defn result [] -> map[int]int (let [m (map[int]int {1 2}) :defer] (pass m)))`,
+        `(package main)
+(import c "kvist:core")
+(import text "core:strings")
+(defn result [m: map[string]int] -> map[string]int
+  (let [name (text.clone "key") :defer] (c.select-keys m ([]string [name]))))`,
+        `(package main)
+(defn wrap [xs: []int] -> map[int][]int (map[int][]int {1 xs}))
+(defn result [] -> map[int][]int (let [xs (make []int 2) :defer] (wrap xs)))`,
+    }) {
+        code, err, accepted := kvist.compile_source(invalid)
+        defer delete(code)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, !accepted && strings.contains(err.message, "returned value depends"), "%s %s", invalid, err.message)
+    }
+}
+
+@(test)
+compact_map_values_preserve_slice_and_array_types :: proc(t: ^testing.T) {
+    for spelling in ([]string{"map[int][]byte", "^map[int][dynamic]int", "map[string][2]int", "map[int][][]byte"}) {
+        end, valid := kvist.scan_compact_map_type(spelling, 0)
+        testing.expect(t, valid && end == len(spelling), spelling)
+    }
+    for expression in ([]string{"map[k][i]", "map[k][i].field", "map[k][i] 3"}) {
+        _, valid := kvist.scan_compact_map_type(expression, 0)
+        testing.expect(t, !valid, expression)
+    }
+    source :: `(package main)
+(defn read [bytes: []byte] -> int
+  (let [m (map[int][]byte {1 bytes}) :defer] (count m)))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.contains(output, "m := map[int][]byte{1 = bytes}"), output)
+}
