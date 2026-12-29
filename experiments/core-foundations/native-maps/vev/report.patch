@@ -1,0 +1,41 @@
+--- a/graph/compiler/main.kvist
++++ b/graph/compiler/main.kvist
+@@ -10,2 +10,3 @@
+ (import w "../workspace")
++(import flags "../flags")
+
+@@ -91,3 +92,3 @@
+
+-(defn- report [catalog: map[string]int db: v.DB rows: []w.Manifest paths: []string]
++(defn- report [catalog: map[string]int db: v.DB rows: []w.Manifest paths: []string suites: []string]
+   (let [selected (make (map int bool)) :defer
+@@ -100,5 +101,18 @@
+         result.coverage (len selected) (len rows) result.visited)
+-      (for [row rows]
+-        (when (mmap.contains? selected row.id)
+-          (println row.path))))))
++      (for [method ([]flags.Method [.Stream .Fused .Projected])]
++        (let [cost (flags.measure method rows catalog suites selected)]
++          (when (or (!= cost.hits (len selected)) (!= cost.live 0) (!= cost.allocations cost.frees))
++            (panic "count or lifetime mismatch"))
++          (fmt.eprintfln "flags %v %d %d %d %d %d %d"
++            method cost.hits cost.allocations cost.frees cost.total cost.peak cost.live)))
++      (let [by-path (flags.projected catalog suites selected) :defer
++            single (flags.fused catalog suites selected) :defer]
++        (when (or (!= (len by-path) (len rows)) (!= (len single) (len rows)))
++          (panic "missing suite path"))
++        (for [row rows]
++          (let [expected (mmap.contains? selected row.id)
++                [run? known?] (get by-path row.path)]
++            (when (or (not known?) (!= run? expected) (!= run? (get single row.path (not expected))))
++              (panic "selection differs from manifest"))
++            (when run? (println row.path))))))))
+
+@@ -131,4 +145,6 @@
+           (len rows) files edges (len changes) work.nodes work.copies cost.allocations cost.extra))
++      (when (= os.args[1] "catalog")
++        (for [path _ catalog^] (println path)))
+       (when (or (> (len changed) 0) (= os.args[1] "affected"))
+-        (report catalog^ next manifest changed))
++        (report catalog^ next manifest changed suites))
+       (return next true))))

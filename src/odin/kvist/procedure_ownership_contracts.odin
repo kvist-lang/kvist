@@ -103,6 +103,8 @@ parameter_returns_view :: proc(param: Param) -> bool {
 procedure_body_consumes_parameter :: proc(
     e: ^Emitter, body: []CST_Form, param: Param, owned_result: bool,
 ) -> bool {
+    // Returning a scalar status copies its bits. It has no destructor to transfer.
+    if type_text_is_plain_value_scalar(param.ty) { return false }
     if type_text_has_data_lifecycle(e, param.ty) {
         return body_consumes_data_parameter(e, body, param.name)
     }

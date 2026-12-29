@@ -208,18 +208,25 @@ inspect_named_results :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbo
         label := unescape_odin_keyword(ret.name)
         if origin.kind == .Owned_Delete {
             inspect_call_use(e, form.items[0].span, "owned", fn.name, fmt.tprintf("result %s requires delete", label), symbol)
-        } else if origin.kind == .Borrowed {
-            position := origin.slot
-            if named >= 0 && position > named { position = named + (position-named)/2 }
-            detail := fmt.tprintf("result %s borrows argument %d", label, position)
-            root := form.items[origin.slot]
-            for decl_head_name(root) == "__kvist_slice" && len(root.items) >= 2 { root = root.items[1] }
-            if root.kind == .Symbol {
-                if token, ok := e.call_inspection.heads[root.span.start]; ok && token.span == root.span {
-                    detail = fmt.tprintf("%s (%s)", detail, token.text)
-                }
+        } else if origin.sources != 0 {
+            if origin.mixed {
+                inspect_call_use(e, form.items[0].span, "uncertain", fn.name, fmt.tprintf("result %s may be owned or borrowed", label), symbol)
             }
-            inspect_call_use(e, form.items[0].span, "borrow", fn.name, detail, symbol)
+            for arg, i in args {
+                if origin.sources & (u128(1) << uint(i)) == 0 { continue }
+                position := i+1
+                if named >= 0 && position > named { position = named + (position-named)/2 }
+                verb := "borrows" if origin.slot != 0 && !origin.mixed else "may borrow"
+                detail := fmt.tprintf("result %s %s argument %d", label, verb, position)
+                root := arg
+                for decl_head_name(root) == "__kvist_slice" && len(root.items) >= 2 { root = root.items[1] }
+                if root.kind == .Symbol {
+                    if token, ok := e.call_inspection.heads[root.span.start]; ok && token.span == root.span {
+                        detail = fmt.tprintf("%s (%s)", detail, token.text)
+                    }
+                }
+                inspect_call_use(e, form.items[0].span, "borrow", fn.name, detail, symbol)
+            }
         } else {
             complete = false
         }

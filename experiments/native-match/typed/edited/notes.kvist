@@ -1,0 +1,11 @@
+(package tests)
+(import t "kvist:test")
+
+(defn note [e: Event] -> string
+  (event-case e
+    (Event :note value) value
+    _ ""))
+
+(t.deftest new-union-payload
+  (t.is (= (note (Event :note "ok")) "ok"))
+  (t.is (= (note (Event :retry 1)) "")))

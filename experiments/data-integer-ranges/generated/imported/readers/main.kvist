@@ -1,0 +1,10 @@
+(package readers)
+(import d "kvist:data")
+(defstruct Counter [level: u8])
+(defn probe []
+  (let [source: Data {:level 256}
+        [a valid?] (d.validate Counter source [:input] :integers :checked)
+        [counter b ok?] (d.decode Counter source [:input] :integers :checked)
+        [c strict-valid?] (d.validate-strict Counter source [:input] :integers :checked)
+        [strict-counter e strict-ok?] (d.decode-strict Counter source [:input] :integers :checked)]
+    (println valid? ok? strict-valid? strict-ok?)))

@@ -9,7 +9,7 @@ for the complete inventory example.
 kvist test experiments/core-foundations/native-maps/main.kvist --track-memory --ownership-audit
 ```
 
-The [nine tests](main.kvist) check presence, copies and storage.
+The [ten tests](main.kvist) check presence, copies and storage.
 
 | Case | Result |
 |---|---|
@@ -22,6 +22,7 @@ The [nine tests](main.kvist) check presence, copies and storage.
 | Managed Data | `data.select-keys` and `data.update-vals` retain a present nil and a dynamic string. An absent key remains absent. |
 | Local offset | A static callback captures a scalar and the input values remain unchanged. |
 | Threaded selection and update | A tracking allocator observes two allocations and two releases for the small inventory, with zero live bytes on return. |
+| Returned pipeline | The caller gets the flags and can still use the stock. The intermediate table is released and a string in the request keeps its original owner. |
 
 The allocation measurement starts after building the source. It covers
 two eager tables with a nonallocating predicate. The first table reserves
@@ -40,3 +41,10 @@ an independent table of plain records. The compiler checks that the call
 returns an owned map and that both its key and value are plain after type
 substitution. The same proof applies to `update-vals`. A table containing
 views still needs an owner for the storage behind each descriptor.
+
+## Application comparison
+
+The [Vev selector](vev/README.md) compares membership checks in a live
+dependency graph with a reusable path index built in one loop or through
+both core procedures. It checks the exact suite order and measures the
+cost of the intermediate map separately from graph discovery.

@@ -1,0 +1,10 @@
+(package tests)
+
+;; The typed compiler can inspect records and enums. Event still needs
+;; a list of payloads until union declarations are readable too.
+(defmacro- payloads [T: Type] '[[login Account] [retry int]])
+(defmacro- record-fields [T: Type] (type.fields T))
+(defmacro- enum-values [T: Type] (type.variants T))
+(defmacro- complain [message token field]
+  (if (= field '_) (error message) (error message field)))
+(defmacro- event-case [subject: Form & arms] (expand-cases 'Event subject arms))

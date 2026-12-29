@@ -113,6 +113,21 @@ retain several candidates. Use `--ownership-audit` to include conservative
 diagnostics. The analysis does not prove the lifetime of arbitrary native
 pointers or foreign callbacks.
 
+A named result can borrow from either input even when another result
+always owns a copy. In the [routed example](../experiments/try/partials/main.kvist),
+`copy` is a fresh string on both branches. One branch forwards a call
+that returns a slice of `left`. The other returns `right`. Keep both
+inputs live while using `view`. `try` can release the copy on failure
+and leave the slice alone. If the **same** result is borrowed on one
+path and allocated on another, `try` cannot choose a cleanup. Give that
+result a consistent ownership rule across the branches.
+
+The [analysis](../tests/compiler_forwarded_origins_test.odin) covers
+complete calls to non-generic procedures with named results, up to 64
+parameters and no defaults. It follows unchanged bindings, early returns
+and a tuple immediately returned in the same order. Recursive calls and
+reassigned descriptors can leave the origin unknown.
+
 For a unary generic function whose entire body returns its parameter,
 the compiler can identify the actual argument even when it is named.
 Inference, emitted calls, cleanup and `lifetimes --calls` use the same
@@ -193,9 +208,25 @@ the temporary is still live.
 Returning `trimmed` here would leave the caller with a view into freed
 storage. Reading an element from a `[]string` is different. The lifetime
 of the array of descriptors does not determine the lifetime of each
-string's backing storage.
+string's backing storage. Putting a named string into a local
+`([]string [name])` or `([1]string [name])` copies its descriptor.
+Keep the owner alive and release the bytes once.
 
 ### Views into local arrays
+
+A fixed array in a by-value parameter needs addressable storage before
+it can be sliced. For example, given `(defstruct Batch [ops: [2]int n: int])`,
+Kvist points to `p.ops` in `(slice p.ops 0 p.n)`. If a local copy is
+appropriate, use the slice inside its scope.
+
+```clojure
+(defn used [p: Batch] -> int
+  (let [ops p.ops]
+    (len (slice ops 0 p.n))))
+```
+
+Pass a pointer to the original storage if callers need to see writes.
+A slice of the local copy cannot outlive the binding.
 
 A local fixed array owns its storage until the end of its scope. No
 destructor runs. A slice still points into that storage when assigned to

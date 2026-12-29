@@ -35,7 +35,10 @@ ships [static protocols](protocols.md) and [composed functions](packages.md#comp
 It also records the target and argument of direct generic returns during
 lowering. The [fourth round](consolidation-2026-12-29.md#fourth-consolidation-round)
 covers direct multiple returns and adds [native map helpers](packages.md#selecting-keys-and-updating-values).
-See [next priorities](consolidation-2026-12-29.md#priorities-after-the-fourth-round)
+The [fifth round](consolidation-2026-12-29.md#fifth-consolidation-round)
+follows named results through branches and imported procedures. It also
+compares integer policies, typed pattern schemas and Vev's suite selector.
+See [next priorities](consolidation-2026-12-29.md#priorities-after-the-fifth-round)
 for the next call family, library checks and remaining design questions.
 
 ## Core beyond collections

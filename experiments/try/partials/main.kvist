@@ -1,5 +1,6 @@
 (package tests)
 (import t "kvist:test")
+(import text "core:strings")
 
 ;; The second slot owns an allocation even when the status is false.
 (defn unpack [pass?: bool] -> [version: int entries: [dynamic]int ok: bool]
@@ -168,3 +169,27 @@
     (t.is (= view[1] 13))
     (t.is (= (len scratch) 2))
     (t.is (= xs[1] 11))))
+
+(defn- labeled-tail [spare: []int source: []int pass?: bool] -> [label: string tail: []int ok: bool]
+  (return (text.clone "left") source[1:] pass?))
+
+(defn- routed [left: []int right: []int first?: bool pass?: bool] -> [copy: string view: []int ok: bool]
+  (if first?
+    (labeled-tail :source left :pass? pass? :spare right)
+    (return (text.clone "right") right pass?)))
+
+(defn- score [a: []int b: []int first?: bool pass?: bool] -> [value: int good: bool]
+  (let [[label items] (try (routed :pass? pass? :right b :left a :first? first?))]
+    (return (+ (count label) items[0]) true)))
+
+(t.deftest forwarded-and-direct-paths-clean-up-each-slot
+  (let [xs ([]int [3 5]) ys ([]int [8 13])]
+    (for [first? ([]bool [true false])]
+      (let [[value ok] (score xs ys first? true)
+            [empty failed] (score xs ys first? false)]
+        (t.is ok)
+        (t.is (= value (if first? 9 13)))
+        (t.is (not failed))
+        (t.is (= empty 0))))
+    (t.is (= xs[1] 5))
+    (t.is (= ys[0] 8))))

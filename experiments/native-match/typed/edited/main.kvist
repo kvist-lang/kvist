@@ -1,0 +1,17 @@
+(package tests)
+(import t "kvist:test")
+
+(defn permitted? [e: Event] -> bool
+  (event-case e
+    (Event :login (Account :badge (Badge :level 7)
+                           :profile (Profile :role .Guest))) true
+    _ false))
+
+(t.deftest new-fields-and-enum-entries
+  (let [guest (Profile .Guest "Ada")
+        member (Profile .Member "Ada")]
+    (t.is (permitted? (Event :login (Account true guest (Badge 7)))))
+    (t.is (not (permitted? (Event :login (Account true member (Badge 7))))))
+    (t.is (not (permitted? (Event :login (Account true guest (Badge 8))))))
+    (t.is (not (permitted? (Event :note "hello"))))
+    (t.is (not (permitted? (zero Event))))))

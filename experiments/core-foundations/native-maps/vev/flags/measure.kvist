@@ -1,0 +1,41 @@
+(package flags)
+
+(import mem "core:mem")
+
+(defenum Method [Stream Fused Projected])
+(defstruct Cost [hits: int allocations: i64 frees: i64 total: i64 peak: i64 live: i64])
+
+;; Count where the selector would print. Keep the output sink outside the
+;; measurement. Manifest rows have a numeric id and an entry path.
+(defn- scan [rows: []$R chosen: map[int]bool] -> int
+  (let [hits 0]
+    (for [row rows]
+      (when (contains? chosen row.id) (inc! hits)))
+    hits))
+
+(defn- read-flags [rows: []$R by-path: map[string]bool] -> int
+  (let [hits 0]
+    (for [row rows]
+      (when (get by-path row.path false) (inc! hits)))
+    hits))
+
+(defn- count-selected [method: Method rows: []$R catalog: map[string]int suites: []string
+                       selected: map[int]bool] -> int
+  (when (= method .Stream) (return (scan rows selected)))
+  (when (= method .Fused)
+    (let [by-path (fused catalog suites selected) :defer]
+      (return (read-flags rows by-path))))
+  (let [by-path (projected catalog suites selected) :defer]
+    (read-flags rows by-path)))
+
+(defn measure [method: Method rows: []$R catalog: map[string]int suites: []string
+               selected: map[int]bool] -> Cost
+  (let [old context.allocator track (mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) old old)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [hits (count-selected method rows catalog suites selected)]
+      (set! context.allocator old)
+      (Cost hits track.total-allocation-count track.total-free-count
+            track.total-memory-allocated track.peak-memory-allocated
+            track.current-memory-allocated))))

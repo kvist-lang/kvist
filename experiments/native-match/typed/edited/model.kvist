@@ -1,0 +1,7 @@
+(package tests)
+
+(defenum Role [Admin Member Guest])
+(defstruct Profile [role: Role name: string])
+(defstruct Badge [level: int])
+(defstruct Account [active: bool profile: Profile badge: Badge])
+(defunion Event [login: Account retry: int note: string])

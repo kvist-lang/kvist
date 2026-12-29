@@ -154,6 +154,12 @@ particular, `select-keys` stores keys from the **request**, so keep
 their bytes alive too. The [tracked tests](../experiments/core-foundations/native-maps/README.md)
 show explicit table cleanup for borrowed byte slices.
 
+A function can return the pipeline directly. With the string keys
+and plain values above, Kvist releases the intermediate table and
+returns the final one to the caller. The [Vev comparison](../experiments/core-foundations/native-maps/vev/README.md)
+measured two allocations for the pipeline. For a single ordered report,
+walk the original list and check membership directly to avoid both.
+
 For managed Data maps use `(data.select-keys source keys)` and
 `(data.update-vals f source)` from [kvist:data](data.md). Note the
 callback position. These operations manage references and preserve

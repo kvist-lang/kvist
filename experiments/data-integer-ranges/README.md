@@ -134,4 +134,7 @@ The [generator comparison](generated/README.md) exercises both sites on
 private copies of the current compiler. It extends the handwritten example
 to scalar arrays, path prefixes, defaults and records that own nested
 buffers, strings and Data. It also runs native `int` field and array checks
-on a 32-bit target.
+on a 32-bit target. The private copy accepts `:integers :checked` per
+call. [Mixed-policy tests](generated/mixed/main.kvist) and
+[cache checks](generated/README.md#diagnostics-and-cache-checks) cover
+independent opt-in, old positional errors and imported readers.

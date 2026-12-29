@@ -548,6 +548,7 @@ symbols_source :: proc(
         analyzed_decls = local_decls[:]
     }
     defer delete(local_decls)
+    origin_emitter := Emitter{decls = analyzed_decls}
     destinations: map[string]int
     if shared_destinations == nil {
         destinations = typed_macro_source_destinations(forms[:])
@@ -732,7 +733,7 @@ symbols_source :: proc(
                     )
                     if ok_analyzed_proc {
                         lifetime_detail = symbols_proc_lifetime_detail(
-                            analyzed_proc,
+                            analyzed_proc, &origin_emitter,
                         )
                     } else {
                         lifetime_detail = symbols_proc_lifetime_detail(

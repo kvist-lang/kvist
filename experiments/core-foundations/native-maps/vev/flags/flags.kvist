@@ -1,0 +1,18 @@
+(package flags)
+
+(import "kvist:core" :refer [select-keys update-vals])
+
+;; A catalog also contains dependencies. Request only the suite entry
+;; points. A false flag is a known suite which need not run this time.
+(defn projected [catalog: map[string]int suites: []string selected: map[int]bool] -> map[string]bool
+  (-> catalog
+      (select-keys suites)
+      (update-vals (fn [id: int] -> bool (contains? selected id)))))
+
+(defn fused [catalog: map[string]int suites: []string selected: map[int]bool] -> map[string]bool
+  (let [out (make map[string]bool (min (count catalog) (count suites)))]
+    (for [path suites]
+      (let [[id present?] (get catalog path)]
+        (when present?
+          (set! (get out path) (contains? selected id)))))
+    out))

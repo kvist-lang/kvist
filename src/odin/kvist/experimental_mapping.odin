@@ -228,6 +228,23 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
     return call, {}
 }
 
+// A new native table can be released after a non-consuming call that
+// produces its own table. String keys copy a descriptor to external bytes.
+// Restrict values to plain copies, excluding pointers into a bucket.
+temporary_map_receiver :: proc(e: ^Emitter, form: CST_Form, ty: string, index: int) -> bool {
+    if index != 1 || form.items[0].local_call { return false }
+    key, value, table := map_type_parts(ty)
+    if !table || (key != "string" && !type_text_is_plain_value(e, key)) || !type_text_is_plain_value(e, value) { return false }
+    _, fn, found := resolve_proc_call_decl(e, form.items[0].text)
+    if !found || len(fn.params) != len(form.items)-1 || !type_text_is_map(fn.params[0].ty) ||
+       fn.returns.kind != .Single || !type_text_is_map(fn.returns.single_ty) || fn.owned_result_uncertain ||
+       call_arg_transfers_owned_result(e, form, index) || !form_is_owned_result(form, e) { return false }
+    out, known := obvious_form_type(e, form)
+    if !known { return false }
+    out_key, out_value, is_table := map_type_parts(out)
+    return is_table && out_key == key && type_text_is_plain_value(e, out_value)
+}
+
 // A reduction can consume an owned native array before its deferred
 // delete. The result must stand alone, never a borrowed view of the input.
 // Match the protocol receiver by contract, independent of aliases and names.
@@ -237,6 +254,7 @@ mapping_receiver_temporary :: proc(e: ^Emitter, form: CST_Form, index: int) -> b
     item := form.items[index]
     if !form_is_owned_result(item, e) { return false }
     ty, known := obvious_form_type(e, item)
+    if known && type_text_is_map(ty) { return temporary_map_receiver(e, form, ty, index) }
     elem, is_dynamic := dynamic_array_element_type(ty)
     if !known || !is_dynamic { return false }
 
