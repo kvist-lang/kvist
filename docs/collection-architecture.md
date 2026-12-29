@@ -25,7 +25,7 @@ include generated code, ownership checks and a callback forwarding issue.
 | A. Static foundation | Built-in operations select explicitly installed implementations. Removing an adapter on a warm build removes that capability. | Public declarations remain experimental. Check new capabilities separately. |
 | B. Reduction | A single reduction can feed all three terminal consumers. Quotas work before, between and after nested expansions. | Share more validation and cleanup facts with direct loops. Ordinary `for` still needs an iterator. |
 | C. Library steps | [Named library rules](../experiments/open-transforms/README.md) accept typed configuration and support checked completion on arrays, reduction-only sources and iterators. | The [second decoder](../experiments/framed-stream/README.md) works. Keep the implementation interface private while evaluating simpler library definitions. |
-| D. Common library | [29 core operations](packages.md#core-collections), including sampling and adjacent values. | [Owned grouping](../experiments/owned-groups/README.md) still relies on a private producer contract. |
+| D. Common library | [30 core operations](packages.md#core-collections), including sampling and adjacent values. | [Owned grouping](../experiments/owned-groups/README.md) still relies on a private producer contract. |
 | E and F | Direct callbacks preserve identity across wrappers. Managed named results and generic collection returns have new lifetime regressions. | Escaping closures and shared compiler queries remain separate work. |
 
 ## Reusable transforms
@@ -365,14 +365,14 @@ Review syntax and the lifetime of buffered values before adoption.
 Keep the automatically available API in `kvist:core`. Implement algorithms
 in [Kvist](../src/kvist/coll/algorithms.kvist) and retain qualified helpers
 that specify representation, borrowing or mutation. The current library has
-[29 automatic collection operations](packages.md#core-collections).
+[30 automatic collection operations](packages.md#core-collections).
 Aim for 50–70 coherent operations if their contracts justify them.
 Count useful algorithms per abstraction and test extension by another
 package. A list of exported names alone cannot establish generality.
 
 | Family | Candidates and decisions |
 |---|---|
-| Queries | first, second and last return a value and a presence flag. Decide how peek, some, min-key and max-key report absence. |
+| Queries | first, second and last return a value and a presence flag. find-index returns a position or -1. Decide how peek, some, min-key and max-key report absence. |
 | Selection | take, take-nth, drop, take-while and drop-while work as eager calls or steps. |
 | Composition | dedupe and interpose work eagerly. Review the mapcat and distinct-by trials before considering flatten, concat and interleave. |
 | Grouping | partition, partition-all, partition-by, split-at and split-with need rules for partial groups and sharing. |

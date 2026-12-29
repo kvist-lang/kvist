@@ -1,0 +1,24 @@
+
+(t.deftest search-keeps-the-first-duplicate-and-borrows-the-input
+  (let [rows ([dynamic]r.Condition
+                [(r.Condition :source "a" :component "west")
+                 (r.Condition :source "b" :component "west")
+                 (r.Condition :source "b" :component "west")]) :defer
+        state (r.State :conditions rows)
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [first-hit (r.condition-index state "a" "west")
+          duplicate (r.condition-index state "b" "west")
+          miss (r.condition-index state "a" "east")
+          empty (r.condition-index (r.State) "a" "west")
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= first-hit 0))
+      (t.is (= duplicate 1))
+      (t.is (= miss -1))
+      (t.is (= empty -1))
+      (t.is (= allocations 0))
+      (t.is (= rows[2].component "west")))))

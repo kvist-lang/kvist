@@ -174,3 +174,17 @@
       (t.is present)
       (t.is (= 1 c))
       (t.is (= 100 visits)))))
+
+(t.deftest find-index-counts-pulls-without-an-indexer
+  (let [visits 0
+        xs (Countdown 5 (addr visits))
+        needle 4]
+    (t.is (= 1 (coll.find-index (fn [x: int] -> bool (= x needle)) xs)))
+    (t.is (= visits 2))
+    (set! visits 0)
+    (t.is (= -1 (coll.find-index (fn [x: int] -> bool (< x 1)) xs)))
+    (t.is (= visits 5))
+    (set! visits 0)
+    (t.is (= -1 (coll.find-index (fn [x: int] -> bool true)
+                     (Countdown 0 (addr visits)))))
+    (t.is (= visits 0))))

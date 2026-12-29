@@ -19,7 +19,7 @@ The [release candidate plan](release-candidate-plan.md) sets the current
 priorities after six consolidation rounds. It records application evidence,
 acceptance criteria and the integration baseline.
 
-The [29 December review](consolidation-2026-12-29.md) sets the order
+The [29 December review](consolidation-2026-12-29.md) recorded the order
 after P82. Consolidate the language and ship proven library functions
 first. Share call and ownership decisions alongside this work. The
 milestones below retain the original acceptance criteria and history.

@@ -50,6 +50,17 @@ FOCUSED = (
     "data_integer_policy_requires_a_literal_pair",
     "tail_let_can_shadow_a_named_result",
     "slice_of_parameter_storage_needs_an_address",
+    "expression_blocks_and_callbacks_cannot_return_local_views",
+    "local_escape_diagnostic_survives_eval_and_package_edits",
+    "borrowed_views_of_local_arrays_expire_without_a_destructor",
+    "local_borrow_audit_preserves_mixed_paths_and_inferred_owners",
+    "local_storage_values_clones_and_caller_views_are_safe",
+    "local_slice_fields_follow_struct_copies_and_replacements",
+    "fresh_native_fields_preserve_cleanup_and_invalidate_old_views",
+    "unproven_native_replacement_keeps_the_consumed_field_diagnostic",
+    "map_intersection_takes_keys_from_the_iterated_table",
+    "map_key_source_invalidates_unchanged_caller_after_import_edit",
+    "map_key_mapping_is_shared_with_generated_calls_and_respects_shadowing",
     "returning_a_map_pipeline_cleans_the_owned_receiver_once",
     "local_string_sequences_copy_descriptors_without_consuming_their_owner",
     "package_let_masks_names_after_their_initializer",
@@ -226,6 +237,30 @@ def check_test_context(run, lane, experimental):
     print("  REPL definition in a test package", flush=True)
 
 
+def check_borrow_diagnostic(run, lane, root):
+    # Check editor-relative ranges and recovery without calling the invalid definition.
+    source = lane / "borrow/main.kvist"
+    source.parent.mkdir()
+    source.write_text("(package main)\n")
+    invalid = (root / "benchmarks/agent_changes/borrow/start.kvist").read_text()
+    requests = [
+        dict(op="eval", id="bad", source=invalid, source_path="editor.kvist", line=13, column=4),
+        dict(op="eval", id="good", source="(+ 1 2)"),
+    ]
+    data = "".join(json.dumps(item) + "\n" for item in requests)
+    response = run("./kvist", "repl", source, "--protocol", "jsonl", stdin=data)
+    events = [json.loads(line) for line in response.splitlines()]
+    diagnostics = [d for e in events if e["kind"] == "diagnostics" for d in e["diagnostics"]]
+    ranges = [(d["severity"], d["source_path"], d["line"], d["column"]) for d in diagnostics]
+    if (ranges != [("error", "editor.kvist", 16, 5), ("note", "editor.kvist", 14, 9)] or
+            diagnostics[0].get("code") != "KVO005" or diagnostics[0].get("confidence") != "definite" or
+            diagnostics[0].get("name") != "invalid-borrow-lifetime" or
+            [e["success"] for e in events if e["kind"] == "complete"] != [False, True] or
+            [e["text"] for e in events if e["kind"] == "output"] != ["3\n"]):
+        raise ValueError(f"REPL local borrow diagnostic or recovery failed\n{response[-3000:]}")
+    print("  REPL local view error, storage origin and recovery", flush=True)
+
+
 def check_native_generations(run, lane):
     # More than eight generations expose accidental sharing of the Odin
     # thread-local cleaner table. A generic context also catches attempts
@@ -358,6 +393,7 @@ def verify(source, lane, compiler, options):
     check_native_generations(run, lane)
     check_test_context(run, lane, options.experimental)
     check_cache(run, source.parent)
+    check_borrow_diagnostic(run, lane, source)
     tests = ["odin", "test", "tests", *defines, "-define:ODIN_TEST_THREADS=1"]
     focused = list(FOCUSED)
     focused.append("requirements_use_the_supplied_buffer_even_when_empty")

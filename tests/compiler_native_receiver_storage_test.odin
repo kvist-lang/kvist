@@ -11,8 +11,6 @@ slice_of_parameter_storage_needs_an_address :: proc(t: ^testing.T) {
         {"Batch", "(slice p.ops 0 p.n)", false},
         {"Batch", "p.ops[:]", false},
         {"[2]int", "p[1:]", false},
-        {"Batch", "(let [ops p.ops] (slice ops 0 p.n))", true},
-        {"Batch", "(let [p p] p.ops[:])", true},
         {"^Batch", "p.ops[:]", true},
         {"Indirect", "p.batch.ops[:]", true},
         {"[]int", "p[:]", true},

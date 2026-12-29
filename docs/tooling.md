@@ -299,6 +299,11 @@ A `direct` row can also have a
 includes this step, each use gets its own row. Library steps and nested
 result cleanup require `KVIST_EXPERIMENTAL_EXTENSIONS`.
 
+A new native map can own its buckets while borrowing string keys.
+For example, `(c.select-keys :keys requests :source scores)` can report
+`result keys borrow argument 1 (requests)`. This identifies the source of
+the key bytes. The map's values may have separate lifetime requirements.
+
 For a direct multiple return, read the result name on each row. For
 example, one call can report `result copy requires delete` and
 `result view borrows argument 3 (xs)` at the same source position.
@@ -350,6 +355,13 @@ ownership warnings that are hidden by default:
 ```sh
 kvist check file.kvist --ownership-audit
 ```
+
+A proven [local array escape](ownership.md#views-into-local-arrays) fails
+`frontend-check` and `check` with `error[KVO005/invalid-borrow-lifetime]`.
+The JSONL REPL reports the code, name, definite confidence and a separate
+note for the storage origin. Editor ranges include the submitted source
+offset. Other KVO005 diagnostics can still be warnings. Read the severity
+alongside the code.
 
 Warnings have stable codes, readable names, and confidence levels. Formatted
 output includes both identifiers plus the relevant source line and caret, for

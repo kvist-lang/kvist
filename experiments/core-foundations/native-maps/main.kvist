@@ -147,3 +147,16 @@
     (t.is (get flags key false))
     (t.is (not (get flags "empty" true)))
     (t.is (= (get stock key).units 2))))
+
+(defn- scores-for [requests: []string] -> map[string]int
+  (let [local (text.clone "ready") :defer
+        scores (map[string]int {local 7}) :defer]
+    (c.select-keys :keys requests :source scores)))
+
+(t.deftest named-selection-keeps-request-bytes-after-local-cleanup
+  (let [key (text.clone "ready") :defer
+        selected (scores-for ([]string [key "absent"]))]
+    (t.is (= (count selected) 1))
+    (for [stored value selected]
+      (t.is (= (raw-data stored) (raw-data key)))
+      (t.is (= value 7)))))

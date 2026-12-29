@@ -75,6 +75,9 @@ format_compile_error :: proc(path, source: string, err: Compile_Error, context_p
         message = "compile error"
     }
 
+    if err.code != .General {
+        message = fmt.tprintf("error[%s/%s]: %s", compile_warning_code_text(err.code), compile_warning_name(err.code), message)
+    }
     line, column, line_start, line_end := source_position(source_text, err.span.start)
     builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
@@ -218,7 +221,7 @@ compile_warning_description :: proc(code: Compile_Warning_Code) -> string {
     case .Ownership_Overwrite:
         return "Assignment can replace a live owned value before its cleanup or ownership transfer."
     case .Ownership_Borrowed_Escape:
-        return "A borrowed value escapes its owner or is used after its storage may have moved or expired."
+        return "A borrowed value escapes its owner or is used after its storage may have moved or expired. Returning a proven view of local array storage is an error. Copy the items or borrow caller-owned storage."
     case .Ownership_Delete_Borrowed:
         return "Cleanup is attempted on a borrowed value; clean up the owner instead or create an owned copy."
     case .Ownership_Defer_In_Loop:

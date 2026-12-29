@@ -359,7 +359,7 @@ compile_program_eval_with_map :: proc(program: AST_Program, eval_source: string,
     if !ok_eval {
         return result, err_eval, false
     }
-    return compile_program_eval_form_with_map(program, eval_form, no_print)
+    return compile_program_eval_form_with_map(program, eval_form, no_print, eval_source = eval_source)
 }
 
 compile_program_eval_form_with_map :: proc(
@@ -383,6 +383,7 @@ compile_program_eval_form_with_map :: proc(
     repl_inspection_page_offset := 0,
     repl_inspection_page_limit := 0,
     repl_debug_capture_values := true,
+    eval_source := "",
 ) -> (result: Emit_Result, err: Compile_Error, ok: bool) {
     result_allocator := context.allocator
     old_allocator := context.allocator
@@ -515,6 +516,7 @@ compile_program_eval_form_with_map :: proc(
             if !ok_decl {
                 return result, clone_compile_error(err_decl, result_allocator), false
             }
+            eval_decl.source_file = eval_source
             temp_result, err_emit, ok_emit = emit_eval_decl_program_with_source_map(lowered, IR_Decl(eval_decl))
     } else {
         temp_result, err_emit, ok_emit = emit_eval_program_with_source_map(
@@ -762,6 +764,7 @@ compile_eval_source_with_map :: proc(source, eval_source: string, no_print: bool
         if !ok_decl {
             return result, clone_compile_error(err_decl, result_allocator), false
         }
+        eval_decl.source_file = eval_source
         temp_result, err_emit, ok_emit = emit_eval_decl_program_with_source_map(lowered, IR_Decl(eval_decl))
     } else {
         temp_result, err_emit, ok_emit = emit_eval_program_with_source_map(lowered, expanded_eval_form, no_print)
@@ -1425,7 +1428,7 @@ compile_eval_path_with_map :: proc(
                 context.allocator = old_allocator
                 return result, clone_compile_error(err_expanded_definition, result_allocator), false
             }
-            append(&expanded_forms, CST_Top_Form{form = expanded_definition})
+            append(&expanded_forms, CST_Top_Form{form = expanded_definition, source_file = eval_source})
         }
     }
 
@@ -1575,6 +1578,7 @@ compile_eval_path_with_map :: proc(
         repl_inspection_page_offset,
         repl_inspection_page_limit,
         repl_debug_capture_values,
+        eval_source,
     )
     if !ok || repl_incremental_program == nil || !repl_generation || len(reads) != 0 ||
        repl_batch.has_runtime || len(repl_batch.definitions) == 0 {

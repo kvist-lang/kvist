@@ -36,8 +36,9 @@ Keep stderr and the submission on failure. The runner exits nonzero.
   looks for one loop and common allocation calls. Review the body and
   callees in both languages before making a performance claim.
 - The borrow task first checks the invalid program without running it.
-  Kvist issues a default `KVO005` warning and still accepts it. Rust
-  rejects the return with `E0515`. The repairs use a shallow copy of
+  Kvist rejects the return with `KVO005` and points to the local array.
+  Rust rejects the return with `E0515`. Earlier Kvist runs accepted the
+  starter with a warning. Keep those runs separate when comparing results. The repairs use a shallow copy of
   integers in `slice.clone` or `to_vec`. Two calls must yield independent
   results. Kvist uses explicit caller cleanup with memory tracking.
   There is no fallible operation after acquisition in this fixture.

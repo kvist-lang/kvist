@@ -189,7 +189,7 @@ the two temporary arrays after their last use.
 | Traversal | `map`, `map-indexed`, `filter`, `remove`, `keep`, `keep-indexed`, `reduce`, `into` |
 | Prefixes and suffixes | `take`, `drop`, `take-while`, `drop-while` |
 | Sampling and adjacent items | `take-nth`, `dedupe`, `interpose` |
-| Queries and grouping | `first`, `second`, `last`, `count-if`, `every?`, `not-every?`, `not-any?`, `find`, `distinct`, `frequencies`, `group-by` |
+| Queries and grouping | `first`, `second`, `last`, `count-if`, `every?`, `not-every?`, `not-any?`, `find`, `find-index`, `distinct`, `frequencies`, `group-by` |
 
 For qualified access, use `(import core "kvist:core")` and call
 `(core.map f xs)`. An explicit `:refer` wins over the automatic name.
@@ -210,6 +210,24 @@ length or an index. They preserve the item's usual ownership rules.
 A selected Data value can outlive its source. A borrowed native view
 still needs its backing storage. The single-result helpers in `kvist:arr`
 and `kvist:data` keep their own contracts.
+
+Use `find-index` when you only need the position of the first match.
+The predicate receives one item at a time. The result counts from zero
+in traversal order. An empty input or a miss returns `-1`.
+
+```clojure
+(defstruct Entry [id: string])
+
+(defn position [entries: []Entry id: string] -> int
+  (find-index (fn [entry: Entry] -> bool (= entry.id id)) entries))
+```
+
+Check that the position is nonnegative before indexing an array. A
+reduction-only source can report a position even when it has no `nth`.
+If the predicate needs the index or you also need the item, use
+`arr.find-indexed` or `data.find-indexed` for `[index value ok]`.
+The [alert router comparison](../experiments/core-foundations/index-search/README.md)
+covers duplicate matches and captured keys.
 
 The implementation lives in `kvist:coll`. The compiler selects an operation
 from the static type of the source. A two-argument `map` produces a new dynamic
@@ -355,6 +373,7 @@ structural frequency counts, use a sequential Data value as the source.
 | `(first xs)`, `(second xs)` | Stop at the requested item and return it with `true`. If missing, return the item's zero value with `false`. |
 | `(last xs)` | Traverse the entire input once and return the final item with `true`. Empty inputs return the item's zero value with `false`. |
 | `(find pred xs)` | Stop at the first match and return two values, the item and `true`. On a miss return the item's zero value and `false`. |
+| `(find-index pred xs)` | Stop at the first match and return its zero-based position, or `-1` if absent. |
 | `(take n xs)` | Return up to `n` items. A nonpositive count reads no items. |
 | `(drop n xs)` | Skip up to `n` items and collect the rest. A nonpositive count skips nothing. |
 | `(take-while pred xs)` | Collect the initial run of matching items. Read through the first miss and stop. |

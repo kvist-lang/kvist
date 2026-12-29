@@ -64,6 +64,7 @@ jobs:
           install_root=$(mktemp -d)
           trap 'rm -rf "$install_root"' EXIT
           ./scripts/install.sh "$install_root"
+          unset KVIST_ROOT
           test -d "$install_root/coll"
           test -d "$install_root/data/collections"
           test -d "$install_root/condition"
@@ -77,3 +78,17 @@ jobs:
           "$install_root/bin/kvist" check examples/reload/reload_step_demo/main.kvist
           cp examples/coverage/packages/ownership-data-api-tests.kvist "$install_root/data-tests.kvist"
           (cd "$install_root" && bin/kvist test data-tests.kvist --track-memory --ownership-audit)
+          mkdir "$install_root/consumer" "$install_root/borrow"
+          cp examples/coverage/packages/core-collection-tests.kvist "$install_root/consumer/main.kvist"
+          cp benchmarks/agent_changes/borrow/start.kvist "$install_root/borrow/invalid.kvist"
+          (
+            cd "$install_root/consumer"
+            ../bin/kvist test main.kvist --track-memory --ownership-audit
+            ../bin/kvist lookup main.kvist find-index | grep -F 'algorithms.kvist'
+            if ../bin/kvist frontend-check ../borrow/invalid.kvist >diagnostic.txt 2>&1; then
+              echo "Installed compiler accepted a view of local storage" >&2
+              exit 1
+            fi
+            grep -F 'error[KVO005/invalid-borrow-lifetime]' diagnostic.txt
+            grep -F 'note: local storage originates here' diagnostic.txt
+          )

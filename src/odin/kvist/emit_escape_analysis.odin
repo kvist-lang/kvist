@@ -326,8 +326,8 @@ form_returns_independent_call_result :: proc(e: ^Emitter, form: CST_Form, names:
        imported_interop_call_matches(e, form.items[0].text, "core:fmt", "tprintf") {
         return true
     }
-    _, proc_decl, ok_proc := resolve_proc_call_decl(e, form.items[0].text)
-    if !ok_proc || proc_decl == nil {
+    _, proc_decl, _ := resolve_direct_source_call(e, form.items[0].text, form.items[1:])
+    if proc_decl == nil {
         return false
     }
     if proc_decl.returns.kind == .Named {
@@ -354,7 +354,7 @@ form_returns_independent_call_result :: proc(e: ^Emitter, form: CST_Form, names:
             if !table || !type_text_is_plain_value(e, value) { return false }
             if type_text_is_plain_value(e, key) { return true }
             if key == "string" && len(names) > 0 {
-                source, proven := map_key_call_source(e, form)
+                source, _, proven := map_key_call_source(e, form, selected = proc_decl)
                 return proven && !result_dependency_name(source, names)
             }
         }

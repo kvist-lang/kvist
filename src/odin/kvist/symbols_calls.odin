@@ -138,6 +138,7 @@ inspect_resolved_call :: proc(e: ^Emitter, form: CST_Form, source: string, origi
         inspect_call_use(e, head.span, "selected", origin.name, symbol = symbol)
     } else {
         inspect_call_use(e, head.span, "direct", origin.name, symbol = symbol)
+        inspect_map_key_borrow(e, form, origin, symbol)
     }
     if result_slot != 0 {
         arg := form.items[result_slot]
@@ -195,12 +196,37 @@ inspect_borrow_arguments :: proc(e: ^Emitter, form: CST_Form, origin: ^Proc_Decl
     }
 }
 
+inspect_map_key_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbol: string) {
+    if !direct_map_return(fn) { return }
+    ty, known := obvious_form_type(e, form)
+    if !known { return }
+    key, _, table := map_type_parts(ty)
+    if !table || key != "string" { return }
+    if _, slot, proven := map_key_call_source(e, form, selected = fn); proven {
+        inspect_result_borrow(e, form, fn, symbol, "result keys borrow", slot)
+    }
+}
+
 // Keep the caller's order even when Odin emits named arguments in formal
 // order. Only a source symbol can supply a user-visible name.
+inspect_result_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbol, label: string, slot: int) {
+    position := slot
+    named := first_keyword_arg_tail_start(form.items[1:])
+    if named >= 0 && position > named { position = named + (position-named)/2 }
+    detail := fmt.tprintf("%s argument %d", label, position)
+    root := form.items[slot]
+    for decl_head_name(root) == "__kvist_slice" && len(root.items) >= 2 { root = root.items[1] }
+    if root.kind == .Symbol {
+        if token, ok := e.call_inspection.heads[root.span.start]; ok && token.span == root.span {
+            detail = fmt.tprintf("%s (%s)", detail, token.text)
+        }
+    }
+    inspect_call_use(e, form.items[0].span, "borrow", fn.name, detail, symbol)
+}
+
 inspect_named_results :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbol: string) -> bool {
     if !direct_named_return(fn) { return false }
     args := form.items[1:]
-    named := first_keyword_arg_tail_start(args)
     complete := true
     for ret, index in fn.returns.named {
         if !type_text_is_string(ret.ty) && !type_text_is_slice(ret.ty) { continue }
@@ -215,20 +241,10 @@ inspect_named_results :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbo
             if origin.mixed {
                 inspect_call_use(e, form.items[0].span, "uncertain", fn.name, fmt.tprintf("result %s may be owned or borrowed", label), symbol)
             }
-            for arg, i in args {
+            for _, i in args {
                 if origin.sources & (u128(1) << uint(i)) == 0 { continue }
-                position := i+1
-                if named >= 0 && position > named { position = named + (position-named)/2 }
                 verb := "borrows" if origin.slot != 0 && !origin.mixed && origin.changed == "" else "may borrow"
-                detail := fmt.tprintf("result %s %s argument %d", label, verb, position)
-                root := arg
-                for decl_head_name(root) == "__kvist_slice" && len(root.items) >= 2 { root = root.items[1] }
-                if root.kind == .Symbol {
-                    if token, ok := e.call_inspection.heads[root.span.start]; ok && token.span == root.span {
-                        detail = fmt.tprintf("%s (%s)", detail, token.text)
-                    }
-                }
-                inspect_call_use(e, form.items[0].span, "borrow", fn.name, detail, symbol)
+                inspect_result_borrow(e, form, fn, symbol, fmt.tprintf("result %s %s", label, verb), i+1)
             }
         } else {
             complete = false

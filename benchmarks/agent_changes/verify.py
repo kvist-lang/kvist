@@ -167,9 +167,9 @@ def verify(work, cli, case, source, encoding):
     else:
         if task == "borrow":
             (work / "start.kvist").write_text(initial)
-            log = invoke(work, [cli, "frontend-check", "start.kvist"])
-            require("warning[KVO005/" in log and "buf" in log, "Wrong initial diagnostic", log)
-            result["initial_diagnostic"] = "warning KVO005"
+            log = invoke(work, [cli, "frontend-check", "start.kvist"], failure=True)
+            require("error[KVO005/" in log and "buf" in log, "Wrong initial diagnostic", log)
+            result["initial_diagnostic"] = "error KVO005"
         (work / "main.kvist").write_text('(package tests)\n(import t "kvist:test")\n' +
                                          candidate + "\n" + check)
         if task == "borrow":

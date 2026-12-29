@@ -29,6 +29,9 @@ Ownership_IR_Event_Kind :: enum {
     // Writing a new aggregate value makes its fields usable again. This
     // does not itself prove that the new fields require automatic cleanup.
     Replace_Value,
+    // A callee releases and replaces a field in place. Its owner still
+    // owes one cleanup, but prior views may now be invalid.
+    Refresh,
     Borrow,
     Copy,
     Move,
@@ -192,6 +195,7 @@ Ownership_IR_Diagnostic_Certainty :: enum {
 // Diagnostics are facts produced by ownership planning, not preformatted
 // compiler messages. This keeps policy and presentation out of dataflow.
 Ownership_IR_Diagnostic_Fact :: struct {
+    origin:    Span, // Storage binding or backing literal when proven.
     kind:      Ownership_IR_Diagnostic_Kind,
     reason:    Ownership_IR_Cleanup_Skip_Reason,
     certainty: Ownership_IR_Diagnostic_Certainty,
@@ -445,7 +449,7 @@ ownership_ir_apply_event :: proc(
     case .Destroy, .Transfer, .Return, .Discard:
         facts[event.place].may_live = false
         facts[event.place].must_live = false
-    case .Borrow, .Call, .May_Relocate, .Borrow_Assign, .Borrow_Copy, .Borrow_Clear,
+    case .Borrow, .Call, .Refresh, .May_Relocate, .Borrow_Assign, .Borrow_Copy, .Borrow_Clear,
          .Borrow_Use, .Borrow_Escape, .Borrow_Delete, .Borrow_Owner_Exit:
         // These operations do not change ownership. The verifier later uses
         // them to diagnose invalid use paths.
@@ -626,13 +630,13 @@ ownership_ir_apply_borrow_event :: proc(
                 fact.growth_owner = ownership_ir_join_growth(fact.growth_owner, event.place+1)
             }
         }
-    case .Destroy:
+    case .Destroy, .Refresh:
         for borrower in 0..<place_count {
             relation := borrower*place_count+event.place
             if !owners[relation] {
                 continue
             }
-            owners[relation] = false
+            if event.kind == .Destroy || !event.conditional { owners[relation] = false }
             invalid_owners[relation] = true
             invalid_facts[borrower].may_invalid = true
             has_valid_owner := false

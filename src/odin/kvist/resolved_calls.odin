@@ -8,7 +8,7 @@ import "core:strings"
 // across compilations or after rebuilding the declaration array.
 Direct_Return_Calls :: map[^CST_Form]Direct_Return_Call
 
-// A unary identity records a single source slot. For a named tuple each
+// A unary identity records a single source slot. For tuples and maps each
 // formal has its own source slot. The emitter checks storage contracts
 // after imported names and parameter ownership are available.
 Direct_Return_Call :: struct {
@@ -16,7 +16,7 @@ Direct_Return_Call :: struct {
     slot:   int, // Index in form.items. Named calls include the keyword.
     head:   string,
     arity:  int, // Number of source forms, including keywords.
-    arguments: []int, // Tuple only. Never treat a tuple as a unary identity.
+    arguments: []int, // Positions for all parameters. A unary identity uses slot instead.
 }
 
 // A T -> T signature alone does not establish the origin of the result.
@@ -40,11 +40,47 @@ direct_return_slot :: proc(fn: ^Proc_Decl, args: []CST_Form) -> int {
     return 0
 }
 
+// One-based value positions in form.items, indexed by formal parameter.
+// Restrict the fast path to unambiguous complete calls. In particular a
+// keyword used as a value needs the normal viability and diagnostic rules.
+direct_argument_slots :: proc(fn: ^Proc_Decl, args: []CST_Form) -> []int {
+    count := len(fn.params)
+    if count == 0 || len(args) < count || len(args) > 2*count { return nil }
+    named := first_keyword_arg_tail_start(args)
+    if named >= 0 && (len(args)-named)%2 != 0 { return nil }
+    if (named < 0 && len(args) != count) || (named >= 0 && named+(len(args)-named)/2 != count) { return nil }
+    positions := make([]int, count)
+    for arg, i in args {
+        if named >= 0 && i >= named && (i-named)%2 == 0 { continue }
+        param, found := ownership_ir_call_parameter_index(fn, args, named, i)
+        if !found || positions[param] != 0 || arg.kind == .Keyword {
+            delete(positions)
+            return nil
+        }
+        positions[param] = i+1
+    }
+    return positions
+}
+
+// The caller owns only fallback. Lowered and generated calls use the
+// same mapping. Never borrow positions for a different specialization.
+direct_call_arguments :: proc(e: ^Emitter, fn: ^Proc_Decl, args: []CST_Form) -> (positions, fallback: []int) {
+    if len(args) == 0 { return }
+    if call, indexed := e.direct_returns[&args[0]]; indexed && len(call.arguments) == len(fn.params) &&
+       call.arity == len(args) && fn == &e.decls[call.target].proc_decl {
+        return call.arguments, nil
+    }
+    fallback = direct_argument_slots(fn, args)
+    return fallback, fallback
+}
+
 index_direct_returns :: proc(decls: []IR_Decl) -> (calls: Direct_Return_Calls) {
     targets: map[string]int
     defer delete(targets)
     for &decl, index in decls {
-        if decl.kind == .Proc && (returns_generic_input(&decl.proc_decl) || direct_named_return(&decl.proc_decl)) {
+        if decl.kind != .Proc { continue }
+        fn := &decl.proc_decl
+        if returns_generic_input(fn) || direct_named_return(fn) || direct_map_return(fn) {
             targets[decl.proc_decl.name] = index
         }
     }
@@ -61,10 +97,10 @@ index_direct_returns :: proc(decls: []IR_Decl) -> (calls: Direct_Return_Calls) {
                     fn := &decls[index].proc_decl
                     args := form.items[1:]
                     call := Direct_Return_Call{target = index, head = head.text, arity = len(args)}
-                    if fn.returns.kind == .Named {
-                        call.arguments = direct_named_arguments(fn, args)
-                    } else {
+                    if fn.returns.kind == .Single && !type_text_is_map(fn.returns.single_ty) {
                         call.slot = direct_return_slot(fn, args)
+                    } else {
+                        call.arguments = direct_argument_slots(fn, args)
                     }
                     if call.slot != 0 || len(call.arguments) > 0 { calls^[&args[0]] = call }
                 }

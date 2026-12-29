@@ -1,6 +1,7 @@
 package kvist
 
 import "core:fmt"
+import "core:strings"
 
 // A value copy of a struct copies its slice descriptors. Keep one borrower
 // per descriptor, independent of the fields tracked for cleanup and transfer.
@@ -8,13 +9,27 @@ ownership_ir_add_borrow_fields :: proc(lowering: ^Ownership_IR_Lowering, root: i
     decl, found := find_struct_decl(lowering.emitter, ty)
     if !found { return }
     fields: [dynamic]Ownership_IR_Name_Binding
+    descriptor_count := 0
     for field in decl.fields {
-        if !type_text_is_slice(field.ty) { continue }
+        // A fixed field is storage in the local record itself. A slice
+        // field is a descriptor whose provenance follows assignments.
+        fixed := type_text_is_fixed_array(field.ty) && !strings.has_prefix(field.ty, "[^]")
+        if !fixed && !type_text_is_slice(field.ty) { continue }
         binding := lowering.result.places[root]
         name := fmt.aprintf("%s.%s", binding.name, field.source_name)
         place := ownership_ir_add_borrow_place(lowering, name, binding.span)
         delete(name)
+        if fixed {
+            lowering.result.places[place].local_array_storage = true
+            append(lowering.current_scope_places, place)
+        }
         append(&fields, Ownership_IR_Name_Binding{name = field.name, place = place})
+        if !fixed {
+            // Keep descriptors together for whole-record assignment.
+            last := len(fields)-1
+            fields[descriptor_count], fields[last] = fields[last], fields[descriptor_count]
+            descriptor_count += 1
+        }
     }
     if len(fields) > 0 { lowering.borrow_fields[root] = fields }
 }
@@ -46,9 +61,14 @@ ownership_ir_add_borrow_boundary_event :: proc(
 }
 
 ownership_ir_assign_borrow_fields :: proc(
-    lowering: ^Ownership_IR_Lowering, target: int, fields: []Ownership_IR_Name_Binding,
+    lowering: ^Ownership_IR_Lowering, target: int, all_fields: []Ownership_IR_Name_Binding,
     value: CST_Form, block: int,
 ) -> int {
+    // The record's fixed arrays belong to the destination even on a copy.
+    count := len(all_fields)
+    for count > 0 && lowering.result.places[all_fields[count-1].place].local_array_storage { count -= 1 }
+    if count == 0 { return block }
+    fields := all_fields[:count]
     if value.kind == .Symbol {
         source, _ := ownership_ir_lookup_borrow_name(lowering, value.text)
         for field in fields {

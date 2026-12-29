@@ -115,3 +115,7 @@ field. The [caller](vev/main.kvist) uses the existing formatter after
 the reader returns and reports `at [:contacts 0 :score]: 256 outside u8`.
 The pinned application has pre-existing ownership warnings. The driver
 rejects warnings in the new files.
+
+Pass `--ownership-report FILE` for a breakdown by warning category,
+confidence and source position. The [Vev triage notes](vev/README.md)
+include two small Kvist tests that run without the application.

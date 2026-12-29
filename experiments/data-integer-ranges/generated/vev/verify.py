@@ -1,8 +1,10 @@
 """Run the repository's Datalog boundary and its formatter with an imported reader."""
 
 import argparse
+import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -12,7 +14,36 @@ ROOT = HERE.parents[3]
 VEV = "2dce405cecddb41ad7b87f5dd9276ca31c97fc1e"
 
 
-def check(work, repo, compiler=None):
+def ownership_report(work, stderr):
+    """Keep field-level warnings separate even when they share a source position."""
+    warnings = []
+    for line in stderr.splitlines():
+        if "warning[KVO" not in line:
+            continue
+        match = re.fullmatch(r"(.+):(\d+):(\d+): warning\[(KVO\d+/[\w-]+)(, conservative)?\]: (.+)", line)
+        if not match:
+            raise RuntimeError(f"unrecognized ownership warning: {line}")
+        name, row, col, category, conservative, message = match.groups()
+        try:
+            source = (work / name).resolve().relative_to(work)
+        except ValueError:
+            raise RuntimeError(f"warning outside staged source: {line}") from None
+        if source.parts[:2] not in (("src", "vev"), ("src", "vev_app")):
+            raise RuntimeError(f"unexpected ownership warning: {line}")
+        warnings.append(dict(location=f"{source.as_posix()}:{row}:{col}", category=category,
+                             conservative=bool(conservative), message=message))
+
+    def counts(entries):
+        return dict(total=len(entries), conservative=sum(w["conservative"] for w in entries),
+                    locations=len({w["location"] for w in entries}))
+
+    categories = sorted({w["category"] for w in warnings})
+    by_category = {c: counts([w for w in warnings if w["category"] == c]) for c in categories}
+    warnings.sort(key=lambda w: (w["location"], w["category"], w["conservative"], w["message"]))
+    return dict(vev_revision=VEV, **counts(warnings), by_category=by_category, warnings=warnings)
+
+
+def check(work, repo, compiler=None, report_path=None):
     env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"), KVIST_CACHE_DIR=str(work / "cache"),
                GIT_NO_LAZY_FETCH="1")
 
@@ -41,11 +72,14 @@ def check(work, repo, compiler=None):
                        text=True, capture_output=True, timeout=240)
     if p.returncode or p.stdout.strip() != "at [:contacts 0 :score]: 256 outside u8":
         raise RuntimeError(p.stdout + p.stderr[-3200:])
-    warnings = [line for line in p.stderr.splitlines() if "warning[KVO" in line]
-    for line in warnings:
-        if "src/vev" not in line:
-            raise RuntimeError(line)
-    print(f"Vev {VEV[:8]} passed, including the original contact boundary ({len(warnings)} upstream warnings).")
+    report = ownership_report(work, p.stderr)
+    if report_path:
+        report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+        print(f"{report['conservative']} conservative warnings, {report['locations']} distinct positions.")
+        for category, counts in report['by_category'].items():
+            print(f"{category} {counts['total']} warnings, {counts['conservative']} conservative, "
+                  f"{counts['locations']} positions")
+    print(f"Vev {VEV[:8]} passed, including the original contact boundary ({report['total']} upstream warnings).")
     print(p.stdout.strip())
 
 
@@ -53,6 +87,8 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vev", type=Path, required=True)
     parser.add_argument("--compiler", type=lambda p: Path(p).resolve())
+    parser.add_argument("--ownership-report", type=Path, metavar="FILE",
+                        help="write ownership counts and staged source locations as JSON")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="kvist-reader-vev-") as work:
-        check(Path(work).resolve(), args.vev.resolve(), args.compiler)
+        check(Path(work).resolve(), args.vev.resolve(), args.compiler, args.ownership_report)

@@ -2837,6 +2837,12 @@ the result type:
   count)
 ```
 
+Returning a known view of a local array is a compilation error
+(`KVO005`). The diagnostic points to the escape and the storage binding.
+Use caller-owned storage or explicitly copy the elements. See
+[views into local arrays](ownership.md#views-into-local-arrays) and
+[replacing an owned field](ownership.md#replacing-an-owned-field-through-a-pointer).
+
 The compiler also has coded ownership warnings for obvious mistakes. Warnings
 are omitted when generated cleanup is proven safe. Remaining warnings identify
 cases where cleanup or transfer is still ambiguous, including opaque resources,

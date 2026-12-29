@@ -251,3 +251,30 @@
     (t.is (data.equal? (data.dedupe xs) '[nil [1] nil]))
     (t.is (data.equal? (k.interpose '[0] (dedupe xs)) '[nil [0] [1] [0] nil]))
     (t.is (data.equal? (interpose 'nil 'nil) '[]))))
+
+(t.deftest find-index-can-match-zero-and-nil
+  (let [xs ([]int [0 1 0])
+        calls 0
+        visits (addr calls)
+        items: Data [1 nil 3 nil]
+        needle: Data nil]
+    (t.is (= 0 (find-index (fn [x: int] -> bool (inc! visits^) (= x 0)) xs)))
+    (t.is (= calls 1))
+    (set! calls 0)
+    (t.is (= 1 (find-index (fn [x: Data] -> bool (inc! visits^) (= x needle)) items)))
+    (t.is (= calls 2))
+    (let [[i item ok] (data.find-indexed (fn [_i: int x: Data] -> bool (= x needle)) items)]
+      (t.is ok)
+      (t.is (= i 1))
+      (t.is (= item needle)))
+    (t.is (= 4 (count items)))))
+
+(t.deftest find-index-stops-on-a-captured-record-match
+  (let [rows ([dynamic]Invoice [(Invoice 9 false) (Invoice 7 true) (Invoice 7 true)]) :defer
+        amount 7
+        fixed ([2]Invoice [(Invoice 0 true) (Invoice 4 false)])]
+    (t.is (= 1 (->> rows (find-index (fn [r: Invoice] -> bool (= r.amount amount))))))
+    (t.is (= 0 (k.find-index paid? fixed)))
+    (t.is (= -1 (find-index paid? ([]Invoice []))))
+    (t.is (= -1 (find-index paid? rows[:1])))
+    (t.is (= 3 (count rows)))))

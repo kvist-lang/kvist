@@ -108,6 +108,19 @@
                  (zero T) xs)]
     (return answer hit)))
 
+(defn find-index
+  "Return the zero-based position of the first match, or -1 when absent."
+  [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> int
+  (let [index -1
+        result (addr index)]
+    (discard
+      (reduce (fn [i: int x: T] -> int
+                (if (pred x)
+                  (do (set! result^ i) (reduced i))
+                  (+ i 1)))
+        0 xs))
+    index))
+
 (defn- native-frequencies [xs: (Reducible $C $T)] -> (map T int)
   (let [counts (make (map T int))]
     (discard
