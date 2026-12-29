@@ -15,6 +15,10 @@ record the experiments. The original planning baseline was `0142e82e`.
 
 ## Current priorities
 
+The [release candidate plan](release-candidate-plan.md) sets the current
+priorities after six consolidation rounds. It records application evidence,
+acceptance criteria and the integration baseline.
+
 The [29 December review](consolidation-2026-12-29.md) sets the order
 after P82. Consolidate the language and ship proven library functions
 first. Share call and ownership decisions alongside this work. The
