@@ -1,0 +1,18 @@
+(package main)
+(import bridge "../bridge")
+(import model "../../core-foundations/model")
+(import "../../core-foundations/ordering/ops" :as ops :refer [compare])
+(import versions "../../core-foundations/ordering/versions")
+
+(defn- by-patch [a: model.Version b: model.Version] -> int
+  (cond (< a.patch b.patch) -1 (> a.patch b.patch) 1 :else 0))
+
+(defn- local-order [compare: (fn [a: model.Version b: model.Version] -> int)
+                    a: model.Version b: model.Version] -> int
+  (compare a b))
+
+(defn main []
+  (let [a (model.Version 1 0 4)
+        b (bridge.release 2)
+        newest (ops.later a b)]
+    (println newest.major (compare a b) (local-order by-patch a b))))

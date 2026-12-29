@@ -96,6 +96,7 @@ generic_unary_callback_value :: proc(
     input, result, unary := unary_callback_types(expected)
     if !unary { return }
     if !found {
+        when !EXPERIMENTAL_EXTENSIONS { return }
         if _, local := lookup_local_type(e, name); local { return }
         if _, group := find_overload_decl(e, name); !group { return }
         selected, issue := resolve_mapping_callback(e, callback, "", []string{input}, result, true)

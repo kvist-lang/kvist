@@ -1,0 +1,8 @@
+(package bridge)
+(import model "../../core-foundations/model")
+(import versions "../../core-foundations/ordering/versions")
+
+;; Loading this package also loads an adapter. An application still has
+;; to import that adapter directly before using its implementation.
+(defn release [major: int] -> model.Version
+  (model.Version major 0 0))

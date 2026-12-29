@@ -1500,3 +1500,29 @@ destructured_managed_assignment_releases_the_previous_value :: proc(t: ^testing.
         testing.expect(t, strings.contains(result.warnings[0].message, "owned local items is overwritten"))
     }
 }
+
+@(test)
+unchanged_generic_result_preserves_native_array_owner :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn same [native-value: $Item] -> Item native-value)
+(defn build [] -> [dynamic]int
+  (let [owner (make [dynamic]int 1)
+        alias (same :native-value owner)]
+    alias))
+(defn probe [xs: [dynamic]int] -> int
+  (let [borrowed (same xs)
+        nested (same :native-value (same (make [dynamic]int 2)))
+        owner (build)
+        alias (same owner)]
+    (+ (len borrowed) (len nested) (len alias))))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect(t, strings.contains(output, "borrowed := same(xs)"))
+    testing.expect(t, strings.contains(output, "alias := same(native_value = owner)"))
+    testing.expect(t, !strings.contains(output, "defer delete(kvist_thread_"))
+    testing.expect_value(t, strings.count(output, "(&nested, &kvist_owner_"), 1)
+    testing.expect_value(t, strings.count(output, "(&owner, &kvist_owner_"), 1)
+    testing.expect_value(t, strings.count(output, "delete(kvist_place^)"), 2)
+}

@@ -7,16 +7,19 @@ import "core:strings"
 // Public core surface backed by kvist:coll. The protocol declarations and
 // adapter helpers stay qualified. count and empty? already have core macros.
 CORE_COLLECTION_ALIAS :: "__kvist_core_collections"
-EXPERIMENTAL_CORE_IDENTITY :: EXPERIMENTAL_EXTENSIONS && #config(KVIST_EXPERIMENTAL_CORE_IDENTITY, false)
-// Only the trial installation supplies the final declaration.
-@(private="file")
-core_collection_candidates := [?]string{
+core_collection_names := []string{
     "map", "filter", "remove", "keep", "keep-indexed", "map-indexed", "reduce", "into", "nth", "distinct", "dedupe",
     "first", "second", "last", "take", "drop", "take-while", "drop-while", "take-nth", "interpose",
     "frequencies", "group-by", "count-if", "every?", "not-every?", "not-any?", "find",
     "identity",
 }
-core_collection_names := core_collection_candidates[:len(core_collection_candidates)-int(!EXPERIMENTAL_CORE_IDENTITY)]
+
+// Ordinary functions can appear in a callback slot without an eager
+// collection call. Discovery, rewriting and macro expansion use this same
+// subset. Eager operations keep their arity and transform-specific rules.
+core_callback_name :: proc(name: string) -> bool {
+    return name == "identity"
+}
 
 // A map type, a distinct type and a transform can all look like a call.
 // Check the surrounding syntax before giving a call head a core binding.
@@ -27,6 +30,9 @@ core_collection_syntax :: proc(form: CST_Form, i: int) -> bool {
     case "quote", "defmacro", "defmacro-":
         return true
     case "def", "def-":
+        // A map type needs two arguments. A saved (map f) is a step
+        // whose callback can itself be an automatic core referral.
+        if decl_head_name(form.items[i]) == "map" && len(form.items[i].items) == 2 { return false }
         if i == len(form.items)-1 && type_alias_candidate_from_forms(form.items[:], i) { return true }
     case "make", "alloc", "zero", "transmute", "into":
         if i == 1 { return true }
@@ -45,10 +51,12 @@ collection_thread_step :: proc(head: string, i: int) -> bool {
     return head == "->>" || head == "->" || head == "doto" || (head == "cond->" && i%2 == 1)
 }
 
-qualified_collection_name :: proc(head: string, aliases: []string, eval: bool) -> bool {
+qualified_collection_name :: proc(head: string, aliases: []string, eval: bool, callback_only := false) -> bool {
     dot := strings.index(head, ".")
-    return dot > 0 && (eval || contains_text(aliases, head[:dot])) &&
-           contains_text(core_collection_names, head[dot+1:])
+    if dot <= 0 || (!eval && !contains_text(aliases, head[:dot])) { return false }
+    member := head[dot+1:]
+    if callback_only { return core_callback_name(member) }
+    return contains_text(core_collection_names, member)
 }
 
 // Both ordinary code and quasiquoted templates have the same type slots
@@ -58,15 +66,21 @@ collection_child_context :: proc(form: CST_Form, i: int, aliases: []Alias_Prefix
         if len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS {
             child := form.items[i]
             if len(child.items) > 0 {
-                // A transform declaration disables automatic referrals
-                // (including the eager distinct macro), but an explicit
-                // :refer still needs the collection package's real prefix.
+                // A transform declaration hides eager operations such as
+                // distinct. Keep ordinary callbacks and the real prefix
+                // needed by explicit :refer imports.
                 head := decl_head_name(form)
                 if head == "deftransform" || head == "deftransform-" {
                     if !aliases[len(aliases)-1].allow_unqualified_exports { return aliases, false }
                     scoped := make([]Alias_Prefix, len(aliases), context.temp_allocator)
                     copy(scoped, aliases)
-                    scoped[len(scoped)-1].allow_unqualified_exports = false
+                    core := &scoped[len(scoped)-1]
+                    names := make([dynamic]string, context.temp_allocator)
+                    for name in core.refer_names {
+                        if core_callback_name(name) { append(&names, name) }
+                    }
+                    core.refer_names = names
+                    core.allow_unqualified_exports = len(names) > 0
                     return scoped, false
                 }
                 if core_collection_syntax(form, i) { return aliases[:len(aliases)-1], false }
@@ -114,13 +128,11 @@ core_collection_call :: proc(
         }
     }
     for item, i in form.items {
-        when EXPERIMENTAL_CORE_IDENTITY {
-            // A callback can be the only reference, even in a saved
-            // transform that never calls an eager operation.
-            if i > 0 && item.kind == .Symbol && head != "" && !eval_head_is_decl(head) {
-                if operands && item.text == "identity" && contains_text(available, item.text) { return true }
-                if strings.has_suffix(item.text, ".identity") && qualified_collection_name(item.text, core_aliases, eval) { return true }
-            }
+        // A callback can be the only reference, even in a saved
+        // transform that never calls an eager operation.
+        if i > 0 && item.kind == .Symbol && head != "" && !eval_head_is_decl(head) {
+            if operands && core_callback_name(item.text) && contains_text(available, item.text) { return true }
+            if qualified_collection_name(item.text, core_aliases, eval, callback_only = true) { return true }
         }
         step := collection_thread_step(head, i)
         if step && item.kind == .Symbol &&

@@ -705,10 +705,8 @@ validate_known_proc_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expec
 }
 
 emit_expr_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expected_type := "") -> (string, Compile_Error, bool) {
-    when EXPERIMENTAL_EXTENSIONS {
-        if text, err, handled := generic_unary_callback_value(e, form, expected_type); handled {
-            return text, err, err.message == ""
-        }
+    if text, err, handled := generic_unary_callback_value(e, form, expected_type); handled {
+        return text, err, err.message == ""
     }
     if err_proc, bad_proc := validate_known_proc_for_expected_type(e, form, expected_type); bad_proc {
         return "", err_proc, false

@@ -46,6 +46,7 @@ Ownership_IR_Event_Kind :: enum {
     Borrow_Escape,
     Borrow_Delete,
     Borrow_Owner_Exit,
+    May_Relocate,
 }
 
 Ownership_IR_Event :: struct {
@@ -110,6 +111,16 @@ Ownership_IR_Borrow_Fact :: struct {
 Ownership_IR_Borrow_Invalid_Fact :: struct {
     may_invalid:  bool,
     must_invalid: bool,
+    // A possible relocation leaves the owner live. Remember the owner
+    // separately so a later destruction still has its original certainty.
+    // Zero means no growth, positive values are place + 1, -1 means several.
+    growth_owner: int,
+}
+
+ownership_ir_join_growth :: proc(a, b: int) -> int {
+    if a == 0 { return b }
+    if b == 0 || a == b { return a }
+    return -1
 }
 
 Ownership_IR_Borrow_Block_Facts :: struct {
@@ -161,6 +172,7 @@ Ownership_IR_Diagnostic_Kind :: enum {
     Borrowed_Escape,
     Local_Storage_Escape,
     Borrowed_Use_After_Destroy,
+    Borrowed_Use_After_Growth,
     Borrowed_Delete_Result,
     Borrowed_Delete_Local,
     Local_Storage_Delete,
@@ -433,7 +445,7 @@ ownership_ir_apply_event :: proc(
     case .Destroy, .Transfer, .Return, .Discard:
         facts[event.place].may_live = false
         facts[event.place].must_live = false
-    case .Borrow, .Call, .Borrow_Assign, .Borrow_Copy, .Borrow_Clear,
+    case .Borrow, .Call, .May_Relocate, .Borrow_Assign, .Borrow_Copy, .Borrow_Clear,
          .Borrow_Use, .Borrow_Escape, .Borrow_Delete, .Borrow_Owner_Exit:
         // These operations do not change ownership. The verifier later uses
         // them to diagnose invalid use paths.
@@ -607,6 +619,13 @@ ownership_ir_apply_borrow_event :: proc(
         )
         facts[event.place] = {}
         invalid_facts[event.place] = {}
+    case .May_Relocate:
+        for borrower in 0..<place_count {
+            if owners[borrower*place_count+event.place] {
+                fact := &invalid_facts[borrower]
+                fact.growth_owner = ownership_ir_join_growth(fact.growth_owner, event.place+1)
+            }
+        }
     case .Destroy:
         for borrower in 0..<place_count {
             relation := borrower*place_count+event.place
@@ -744,6 +763,9 @@ ownership_ir_analyze_borrows :: proc(
                 }
                 for fact, index in block_facts.exit_invalid {
                     joined := Ownership_IR_Borrow_Invalid_Fact{
+                        growth_owner = ownership_ir_join_growth(
+                            successor_facts.entry_invalid[index].growth_owner, fact.growth_owner,
+                        ),
                         may_invalid =
                             successor_facts.entry_invalid[index].may_invalid ||
                             fact.may_invalid,

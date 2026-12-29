@@ -218,7 +218,7 @@ compile_warning_description :: proc(code: Compile_Warning_Code) -> string {
     case .Ownership_Overwrite:
         return "Assignment can replace a live owned value before its cleanup or ownership transfer."
     case .Ownership_Borrowed_Escape:
-        return "A borrowed value escapes its owner or is used after the owner can no longer be live."
+        return "A borrowed value escapes its owner or is used after its storage may have moved or expired."
     case .Ownership_Delete_Borrowed:
         return "Cleanup is attempted on a borrowed value; clean up the owner instead or create an owned copy."
     case .Ownership_Defer_In_Loop:

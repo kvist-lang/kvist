@@ -832,11 +832,9 @@ proc_callback_call :: proc(
     }
     callee := callback
     if proc_decl.name != proc_name { callee.bound_transform = true }
-    when EXPERIMENTAL_EXTENSIONS {
-        if sig, err, inferred := generic_unary_signature(e, proc_decl, input_ty, callback.span); inferred {
-            if err.message != "" { return "", "", err, false }
-            return generic_unary_transform_call(e, callee, proc_decl, sig, input_text)
-        }
+    if sig, err, inferred := generic_unary_signature(e, proc_decl, input_ty, callback.span); inferred {
+        if err.message != "" { return "", "", err, false }
+        return generic_unary_transform_call(e, callee, proc_decl, sig, input_text)
     }
     if proc_decl.params[0].ty != input_ty {
         return "", "", Compile_Error{message = fmt.tprintf("transform callback expects %s but pipeline has %s", proc_decl.params[0].ty, input_ty), span = callback.span}, false

@@ -52,6 +52,7 @@ possible owners.
 | `Borrow_Use` | The value is actually consumed or inspected. An invalid borrow produces KVO005 here. |
 | `Borrow_Escape` | A borrowed value leaves through a return or returned composite. |
 | `Borrow_Delete` | Cleanup is attempted on a borrowed value, producing KVO006. |
+| `May_Relocate` | Mark existing views of a dynamic array as possibly stale. The owner and its cleanup stay live. |
 | `Borrow_Owner_Exit` | A borrowed value crosses a cleanup boundary belonging to its owner. |
 
 When `Destroy` runs, active owner relations move to invalid-owner relations.
@@ -59,6 +60,38 @@ If every incoming path has lost its owner, a later use is definite. If only
 some paths destroyed the owner, the finding is conservative. Reassigning the
 borrower clears the stale relation, and a stale value that is never used does
 not produce a use-after-destroy warning.
+
+### Views across array growth
+
+A dynamic array can move while its owner is still alive. With
+`--ownership-audit`, KVO005 points to the first example's stale read.
+
+```clojure
+(import arr "kvist:arr")
+
+(let [xs (arr.dynamic int [1 2 3]) :defer
+      view (arr.slice xs 0 1)]
+  (arr.push! xs 4)
+  (println view[0]))   ;; the old storage may have moved
+```
+
+Take the view after the last operation that can move the array. If the
+old contents matter, make an independent copy before the mutation.
+
+```clojure
+(let [xs (arr.dynamic int [1 2 3]) :defer]
+  (arr.push! xs 4)
+  (let [view xs[:1]]
+    (println view[0])))
+```
+
+The audit recognizes direct `append` (including `arr.push!`), `reserve`
+and `resize` on tracked local dynamic arrays. It reads the arguments
+before marking existing views and their aliases. A view read only as
+the value to append is safe from that operation. Rebinding the view on
+every path clears the old relation. The warning is conservative because
+the allocation may have enough capacity. The analysis cannot prove
+stability across arbitrary pointer aliases or foreign calls.
 
 ### Which input backs a view?
 

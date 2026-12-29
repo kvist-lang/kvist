@@ -184,6 +184,16 @@ emit_ownership_plan_diagnostics :: proc(
                 .Ownership_Borrowed_Escape,
                 .Conservative,
             )
+        case .Borrowed_Use_After_Growth:
+            owner := "the source array"
+            if diagnostic.subject != "" { owner = fmt.tprintf("`%s`", diagnostic.subject) }
+            emit_coded_warning(
+                e,
+                fmt.tprintf("borrowed view may be invalid after growth of %s. Take a fresh view after growth or copy the data first", owner),
+                diagnostic.span,
+                .Ownership_Borrowed_Escape,
+                .Conservative,
+            )
         case .Borrowed_Use_After_Destroy:
             confidence := Compile_Warning_Confidence.Definite
             qualifier := "has been "

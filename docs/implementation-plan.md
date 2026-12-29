@@ -13,6 +13,21 @@ record the experiments. The original planning baseline was `0142e82e`.
 [Odin](#odin-compatibility) · [Verification](#verification-and-release) ·
 [Coverage](#coverage-of-the-design-review)
 
+## Current priorities
+
+The [29 December review](consolidation-2026-12-29.md) sets the order
+after P82. Consolidate the language and ship proven library functions
+first. Share call and ownership decisions alongside this work. The
+milestones below retain the original acceptance criteria and history.
+
+The [first consolidation round](consolidation-2026-12-29.md#first-consolidation-round)
+ships [`identity`](packages.md#identity), preserves native array ownership
+through exact generic returns and audits [array growth](ownership.md#views-across-array-growth).
+See the [56 findings](findings-status.md), [switch inventory](experiment-status.md)
+and [protocol candidate](protocol-candidate.md) for decisions and evidence.
+The [next priorities](consolidation-2026-12-29.md#what-comes-next)
+start with isolating the smallest protocol interface.
+
 ## Core beyond collections
 
 The [core foundations plan](core-foundations.md) records the agreed
@@ -567,7 +582,7 @@ bind the item type as well. Keep user protocol declarations and adapters behind
 | P68 | [Review an inbox](../experiments/core-foundations/inbox/inbox.kvist) with both collecting and short-circuiting consumers. [Check the names](core-foundations.md#which-names-belong-in-core) against existing applications. |
 | P69 | [Bind computed scalars](../experiments/core-foundations/runtime/README.md) once for local `partial` and `constantly`. Check evaluation order, reuse, discarded Data, REPL edits and rejected escapes. |
 | P70 | [Prove ownership of a native slice](../experiments/core-foundations/native-results/README.md) in a named protocol result. Exercise partial outputs, `try`, aliases, generic forwarding and adapter edits. |
-| P71 | [Try automatic identity](../experiments/core-foundations/automatic-identity/README.md) under a separate flag. Compare editor lookup, REPL sessions, package aliases and unchanged applications. |
+| P71 | [Check automatic identity](../experiments/core-foundations/automatic-identity/README.md) in the installed library. The original separate flag is retired. Compare editor lookup, REPL sessions, package aliases and unchanged applications. |
 | P72 | [Forward unary functions](../experiments/core-foundations/callbacks/README.md) across a package boundary. Check generics, selectors, overloads and local captures with shared declaration checks. |
 | P73 | [Combine comparison and printing](../experiments/core-foundations/combined/README.md) on one type. Compare two ordering policies, forwarding, missing adapters, duplicate adoption and import order. |
 | P74 | [Trace value methods](../experiments/core-foundations/combined/README.md#p74-inspect-both-requirements) to each application call. Report both caller and library locations in the editor and CLI. |

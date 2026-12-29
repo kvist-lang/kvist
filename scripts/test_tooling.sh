@@ -31,6 +31,22 @@ assert_file_nonempty() {
     fi
 }
 
+printf 'tooling: borrowed views after array growth\n'
+cat > "$tmp_dir/growth.kvist" <<'KVIST'
+(import arr "kvist:arr")
+(defn main []
+  (let [xs (arr.dynamic int [1 2 3]) :defer
+        view (arr.slice xs 0 1)]
+    (arr.push! xs 4)
+    (println view[0])))
+KVIST
+# Never execute the stale read. Compare the default and audited diagnostics.
+./kvist check "$tmp_dir/growth.kvist" 2>"$tmp_dir/default.err"
+assert_eq "" "$(cat "$tmp_dir/default.err")" "ordinary check of possible growth"
+./kvist check "$tmp_dir/growth.kvist" --ownership-audit 2>"$tmp_dir/audit.err"
+grep -Fq 'growth.kvist:6:14: warning[KVO005/invalid-borrow-lifetime, conservative]' "$tmp_dir/audit.err"
+grep -Fq 'borrowed view may be invalid after growth of `xs`' "$tmp_dir/audit.err"
+
 printf 'tooling: compile command\n'
 ./kvist compile examples/language/hello.kvist -o "$tmp_dir/hello.odin" --map "$tmp_dir/hello.map"
 assert_file_nonempty "$tmp_dir/hello.odin" "compile output"

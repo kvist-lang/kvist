@@ -478,3 +478,30 @@ A silent Odin failure now prints the exit or signal code. Ten builds
 of the same generated suite passed for each of one thread, eight threads
 and a single module. This is a precaution on the affected host. Recheck
 both symptoms under concurrent load before removing the limit.
+
+### Core integration on 29 December 2026
+
+The five-flag [core integration verifier](../experiments/core-foundations/verify.py)
+hit a second occurrence of `llvm::Value::getName` in
+`lb_llvm_function_pass_per_module`. On macOS 15.5 arm64, Odin
+`dev-2026-09:a2fb372b7` with LLVM 22.1.8 exited on SIGSEGV during
+`odin run flat.odin -file -warnings-as-errors`. The input was the
+[core selection program](../experiments/core-foundations/app/main.kvist).
+The macOS crash report identified the Odin process. The verifier had
+already checked its generated call sites.
+
+Compiling the same Kvist source with and without the cache yielded
+byte-identical Odin. Five subsequent direct runs of that generated file
+each printed `1.3.5`. The original temporary file had already been
+removed when the verifier exited. These repeats establish a working
+control and leave the trigger unresolved.
+
+On Darwin arm64 the verifier now passes `-no-threaded-checker` and
+`-thread-count:1` to direct `odin run` and `odin test` commands, matching
+the precaution in `kvist test`. Other hosts keep their previous settings.
+A failed invocation still fails the verifier. Include repeated parallel
+builds of this program when evaluating the next Odin toolchain.
+
+The original five-flag verifier passed when run again manually. With
+the host-specific settings both the extensions-only and five-flag
+integration suites passed, including the flat and package executions.

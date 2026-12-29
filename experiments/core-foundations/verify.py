@@ -4,6 +4,7 @@ import csv
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 import subprocess
@@ -311,7 +312,13 @@ def verify(work, compiler):
                KVIST_CACHE_DIR=str(work / "cache"), TMPDIR=str(work) + os.sep)
     env.pop("KVIST_NO_COMPILE_CACHE", None)
 
+    # Mirror kvist test on Apple Silicon. Odin can crash in LLVM's
+    # function passes even for a single generated file (odin-compatibility.md).
+    serial_codegen = platform.system() == "Darwin" and platform.machine() == "arm64"
+
     def run(*args, error=None, cold=False, stdin=None):
+        if serial_codegen and args[:2] in (("odin", "run"), ("odin", "test")):
+            args += ("-no-threaded-checker", "-thread-count:1")
         result = subprocess.run(args, cwd=work, text=True, capture_output=True, timeout=240,
                                 input=stdin, env=dict(env, KVIST_NO_COMPILE_CACHE="1") if cold else env)
         if error:

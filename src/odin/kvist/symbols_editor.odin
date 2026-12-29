@@ -132,7 +132,7 @@ symbols_split_record_fields :: proc(line: string) -> (fields: [dynamic]string, o
 
 symbols_top_level_kind_exported :: proc(kind: string) -> bool {
     switch kind {
-    case "const", "var", "struct", "enum", "union", "proc", "macro", "source":
+    case "const", "var", "struct", "enum", "union", "proc", "macro", "source", "protocol", "method":
         return true
     case:
         return false

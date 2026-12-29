@@ -266,7 +266,7 @@ the traversal ends.
 | P59. Key lifetime | [Native distinct-by](../experiments/native-keys/README.md) keeps the first item per key using fresh state for each traversal. | Experimental. Plain keys are copied, Data keys are retained. Borrowed strings, pointers and slices are rejected. Eager callers still own the key lifetime decision. |
 | P60. Protocol results | The [same printer](../experiments/core-foundations/results/README.md) is available with a result record or named outputs, including the accepted byte count on failure. | Experimental value protocols with plain results and checked imported enums. P65 adds Data slots and P70 adds one plain-element slice. P75 derives a plain value from the adapter. Callback operations retain one result. |
 | P61. Integration | [Stream a release manifest](../experiments/core-foundations/README.md#p61-stream-a-release-manifest) applies display policy before key selection, observes the output quota and counts complete lines alongside bytes and errors. | One native map lives for the traversal. The destination and page storage remain caller-owned. |
-| P62. Generic callbacks | A [single identity function](../experiments/core-foundations/README.md#p62-use-a-generic-function-as-a-step) replaces the domain-specific key helper. Direct calls and transform steps share one managed specialization. | Experimental inference from a concrete item for unconstrained `$T -> T` on plain values or Data. Ordinary function composition still needs concrete signatures. |
+| P62. Generic callbacks | A [single identity function](../experiments/core-foundations/README.md#p62-use-a-generic-function-as-a-step) replaces the domain-specific key helper. Direct calls and transform steps share one managed specialization. | Standard inference from a concrete item for unconstrained `$T -> T` on plain values or Data. Native `distinct-by` remains experimental. Ordinary function composition still needs concrete signatures. |
 
 **Decision.** Keep `comp` available by explicit import for the trial.
 The common spelling makes a reusable rule shorter. A reader still needs
@@ -339,9 +339,8 @@ both paths. The receiver type selects the implementation at compile
 time. An implementation that can do either at runtime is rejected.
 Independent `Data` results in the same tuple keep their usual rules.
 
-**P71. Which declaration wins?** A [separate compiler flag and a temporary
-library](../experiments/core-foundations/automatic-identity/README.md)
-let us exercise automatic `identity`. An existing local function,
+**P71. Which declaration wins?** The [original trial](../experiments/core-foundations/automatic-identity/README.md)
+used a temporary library. Its checks now run on the shipped `identity`. An existing local function,
 explicit import or retained REPL definition takes precedence. In the
 same file, `(identity x)` can name a function while `(identity.reserve dir request)`
 uses a package alias. Two existing Ro Agent Ops modules emitted identical
@@ -462,14 +461,17 @@ for verification and limits.
 
 ### Which names belong in core?
 
-`identity` is the strongest first candidate. Its entire implementation
+[`identity`](packages.md#identity) is now automatic. Its entire implementation
 is an ordinary generic Kvist function. A direct slice call preserves a
 view. A directly forwarded fresh native buffer still needs an owner.
 The [application check](implementation-results-2026-12-25.md#local-rules-and-result-ownership)
 found two uses of `identity` as an import alias. Both coexist with an
 explicitly referred function. P71 also verifies automatic
-resolution in those modules. Keep the name behind its own flag pending
-a decision about the standard API.
+resolution in those modules. The separate P71 switch is retired.
+Ordinary unary callbacks now work in eager `map` and saved steps
+for plain values and Data. The compiler follows unchanged generic
+arguments when tracing a borrowed view or an owned dynamic array
+of plain values. A matching signature alone cannot establish this.
 
 Keep `comp` and `mapcat` available by explicit import for now. The
 two directions of composition and the two destination types of expansion
@@ -480,6 +482,10 @@ runtime function representation would require a separate decision.
 The standard set of 29 automatic collection operations is unchanged.
 
 ### Next evidence to collect
+
+The [consolidation plan](consolidation-2026-12-29.md#work-in-priority-order)
+takes precedence after P82. Use these trials to answer concrete library
+questions as they arise.
 
 1. **Forward a selected method.** Pass a lookup operation through
    two ordinary Kvist libraries. Compare selecting it at the outer

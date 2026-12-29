@@ -384,6 +384,20 @@ reference_walk_unquotes :: proc(index: ^Reference_Index, form: CST_Form, depth :
 // Only top-level requests can declare a function. The generator and
 // every other argument remain references at their original locations.
 reference_walk_top :: proc(index: ^Reference_Index, form: CST_Form, slots: map[string]int) {
+    if kind := source_protocol_kind(form); kind != "" {
+        // The generated group repeats the method declarations. Only the
+        // original signatures and optional overloads contain source uses.
+        name := form.items[1]
+        reference_add(index, name, reference_global_key(index.file.namespace, name.text), true)
+        if kind == "method" {
+            op := form.items[2].items
+            scope_start := len(index.bindings)
+            reference_walk_params(index, op[1], false)
+            resize(&index.bindings, scope_start)
+            for item in op[3:] { reference_walk(index, item) }
+        }
+        return
+    }
     when EXPERIMENTAL_TYPED_MACROS {
         slot := slots[decl_head_name(form)]
         if target, ok := typed_macro_generated_target(form, slot); ok {

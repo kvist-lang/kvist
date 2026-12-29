@@ -174,6 +174,38 @@ class ReferencesTest(unittest.TestCase):
         self.write('helpers.kvist', '(package main) (defn helper [] service.answer)')
         self.assertEqual(self.locations(self.query('service.answer'))[0], 'helpers.kvist:1:32')
 
+    def test_protocol_signatures_and_references_preserve_source_declarations(self):
+        self.lib.write_text('''(package lib)
+(def amount 42)
+(defprotocol Sized
+  (size [amount: $Self] -> int (overload size-default))
+  (empty? [x: $Self] -> bool))
+(defn size-default [x: int] -> int x)
+(def Group (experimental-protocol :explicit size))
+(defprotocol Label (label [x: $Self] -> string))
+''')
+        self.main.write_text('''(package main)
+(import "lib" :as api :refer [size])
+(defn run [size: int] (println size))
+(defn main [] (println (size 1) (api.size 1)))
+''')
+        rows = self.query('size', '--line', '4', '--column', '4', file=self.lib)
+        self.assertEqual(self.locations(rows), ['lib/lib.kvist:7:45', 'main.kvist:4:25', 'main.kvist:4:34'])
+        self.assertEqual(self.query('empty?', file=self.lib), [])
+        self.assertEqual(self.locations(self.query('size-default', file=self.lib)), ['lib/lib.kvist:4:42'])
+        self.assertEqual(self.query('amount', file=self.lib), [])
+        self.assertEqual(self.locations(self.query('size', '--line', '3', '--column', '12')),
+                         ['main.kvist:3:32'])
+
+        method = '(size [amount: $Self] -> int)'
+        group = f'(defprotocol Sized {method} (empty? [x: $Self] -> bool))'
+        for name, kind, signature in [('size', 'method', method), ('api.size', 'method', method),
+                                      ('api.Sized', 'protocol', group),
+                                      ('api.Label', 'protocol', '(defprotocol Label (label [x: $Self] -> string))')]:
+            with self.subTest(name=name):
+                rows = self.query(name, command='lookup')
+                self.assertIn((kind, name, signature), [(k, n, rest.split('\t')[3]) for k, n, rest in rows])
+
     def test_deftransform_declaration_is_not_a_usage(self):
         self.main.write_text('''(package main)
 (deftransform positives (filter positive?))

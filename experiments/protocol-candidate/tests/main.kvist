@@ -1,0 +1,21 @@
+(package tests)
+(import t "kvist:test")
+(import model "../../core-foundations/model")
+(import ops "../../core-foundations/ordering/ops")
+(import versions "../../core-foundations/ordering/versions")
+
+(defn- supported [v: model.Version] -> model.Version
+  (ops.later v (model.Version 2 0 0)))
+
+(defn- second-supported [xs: []model.Version] -> model.Version
+  (let [updated (map supported xs) :defer]
+    (when (< (count updated) 2)
+      (return (model.Version 0 0 0)))
+    updated[1]))
+
+(t.deftest release-floor-and-array-cleanup
+  (let [old (model.Version 1 0 4)
+        current (model.Version 2 0 3)]
+    (t.is (= (second-supported ([]model.Version [old])) (model.Version 0 0 0)))
+    (t.is (= (second-supported ([]model.Version [current old])) (model.Version 2 0 0)))
+    (t.is (= (second-supported ([]model.Version [old current])) current))))

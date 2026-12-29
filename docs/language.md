@@ -326,7 +326,7 @@ expose qualified names such as `arr.map`.
 and also keeps the package's default qualified alias available.
 
 In a call, an explicitly referred public function or macro takes precedence
-over an automatic core name. This includes the
+over an automatic core name. This includes [`identity`](packages.md#identity) and the
 [core collection operations](packages.md#core-collections). For example, after
 `(import "kvist:arr" :refer [count])`, `(count xs)` calls `arr.count`.
 To count a string in the same file, import `(import core "kvist:core")`
@@ -2813,6 +2813,11 @@ the use site, while an unused or reassigned view does not:
 If only some paths destroy `xs`, the warning is conservative. Assigning a new
 value to `view` clears the stale provenance. No ownership annotation is
 required for either case.
+
+Growth can also invalidate a view while its owner is alive. With
+`--ownership-audit` a later read after `arr.push!`, `append`, `reserve`
+or `resize` can produce a conservative KVO005. See
+[views across array growth](ownership.md#views-across-array-growth).
 
 Valid local use of the same borrowed view does not warn:
 

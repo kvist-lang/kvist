@@ -137,6 +137,10 @@ kvist builtin-symbols
 
 Machine-oriented symbol commands print tab-separated rows with declaration
 kind, name, location, signature, documentation, and source file.
+For a `defprotocol` declaration, `protocol` identifies the group and `method`
+identifies each callable signature. These rows describe the source even
+when the compiler requires an experimental build to compile the declaration.
+Use `lifetimes --calls` to see which implementation a compiled call selects.
 
 For bare names, `doc` and `lookup` prefer explicit `:refer` imports over
 automatic core helpers. For example, when a file refers to `count` from

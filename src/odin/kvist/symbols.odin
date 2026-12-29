@@ -523,6 +523,18 @@ symbols_package_macro_destinations :: proc(files: []Package_File) -> map[string]
     }
 }
 
+// normalize_protocol_forms gives generated def heads the entire source
+// span. A handwritten def around the internal forms has its own head token.
+source_protocol_kind :: proc(form: CST_Form) -> string {
+    if len(form.items) == 3 && is_symbol(form.items[0], "def") && form.items[0].span == form.span {
+        switch decl_head_name(form.items[2]) {
+        case "experimental-operation": return "method"
+        case "experimental-protocol":  return "protocol"
+        }
+    }
+    return ""
+}
+
 symbols_source :: proc(
     source: string,
     source_path: string = "",
@@ -559,6 +571,8 @@ symbols_source :: proc(
     defer strings.builder_destroy(&builder)
     strings.write_string(&builder, "kind\tname\tline\tcolumn\tdetail\tsignature\tdoc\n")
 
+    // The reader emits each protocol immediately after its methods.
+    method_signatures: [dynamic]string
     for top in forms {
         form := top.form
         if form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
@@ -604,6 +618,19 @@ symbols_source :: proc(
                 detail := ""
                 if head == "def-" || head == "deftransform-" {
                     detail = "private"
+                }
+                if kind := source_protocol_kind(form); kind != "" {
+                    signature := ""
+                    if kind == "method" {
+                        op := form.items[2].items
+                        signature = fmt.tprintf("(%s %s -> %s)", name, symbols_form_text(op[1]), symbols_form_text(op[3]))
+                        append(&method_signatures, signature)
+                    } else {
+                        signature = fmt.tprintf("(defprotocol %s %s)", name, strings.join(method_signatures[:], " "))
+                        clear(&method_signatures)
+                    }
+                    symbols_write_record_doc(&builder, kind, name, source, form.items[1].span, detail, signature, doc_lines[:])
+                    continue
                 }
                 kind := "const"
                 for &decl in analyzed_decls {

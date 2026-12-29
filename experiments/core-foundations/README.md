@@ -272,9 +272,10 @@ The [tests](identity/main.kvist) run one saved transform with integers,
 records and Data. Another function with the same shape doubles its
 argument. Its call remains in generated Odin. Direct calls and the
 `map`, `distinct-by` and `mapcat` steps share one concrete specialization
-for Data. The standard compiler still needs a typed callback such as
-`(map (fn [x: int] -> int (identity x)))` for a locally declared
-generic procedure of this shape.
+for Data. Standard Kvist now accepts `(map identity)` as a step and
+`(map identity xs)` as an eager operation. A local generic function
+of the same shape also works. Native keys and the wider step
+library retain their own experimental boundaries.
 
 Inference covers unconstrained unary procedures of the form `$T -> T`
 and [fixed scalar results](combinators/README.md). The incoming item must be a plain value or Data.
@@ -344,9 +345,9 @@ input representation and default `urgent-count` interface stay the same.
 - The [reader](native-results/README.md) returns a native slice and a
   status. Try the same generic function with a fresh allocation and a
   borrowed input field.
-- The [automatic identity trial](automatic-identity/README.md) compares
-  lookup with and without the proposed automatic name. It stages its
-  own copy of the library and builds both compilers.
+- The [automatic identity check](automatic-identity/README.md) exercises
+  the installed library, shadowing, memory, REPL edits and changes
+  to an imported callback in a warm cache.
 - The [callback examples](callbacks/README.md) pass generic functions,
   selectors and overloads through two library functions. The integration
   verifier also edits the imported implementations without changing their
@@ -405,7 +406,7 @@ python3 experiments/native-keys/verify.py
 python3 experiments/core-expansion/verify.py
 ```
 
-Each verifier except the two-compiler `automatic-identity` trial accepts `--compiler PATH` for an existing extension build.
+Use `--compiler PATH` to reuse an extension build. The `automatic-identity` check also accepts a standard compiler.
 The [integration verifier](verify.py) runs tracked debug and optimized
 tests, compares flat and package output and checks concrete calls in
 generated Odin. It changes a rule's implementation and result type

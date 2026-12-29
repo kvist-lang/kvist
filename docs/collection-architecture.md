@@ -261,7 +261,7 @@ the same non-escaping callback path as a typed `fn`.
 carry the selected adapter's slice lifetime through generic calls and
 use the item type to resolve a forwarded unary function. Both choices
 are static. The [core name review](core-foundations.md#which-names-belong-in-core)
-keeps `identity` explicitly imported outside a separate opt-in trial.
+now includes [`identity`](packages.md#identity) as an ordinary function in standard Kvist.
 
 [P74–P78](core-foundations.md#p74p78-follow-the-types-through-a-call)
 extend the same model beyond traversal. A lookup tells the compiler
@@ -378,7 +378,7 @@ package. A list of exported names alone cannot establish generality.
 | Grouping | partition, partition-all, partition-by, split-at and split-with need rules for partial groups and sharing. |
 | Reduction and ordering | reduce-kv, reductions, sort, sort-by and reverse should expose one-pass and storage requirements. |
 | Lookup and updates | zipmap, get-in, assoc-in, update-in, select-keys, merge and merge-with need clear mutation and ownership semantics. |
-| Functions and sources | identity, constantly, complement, partial, comp, juxt, fnil, predicates, range, repeat, repeatedly and iterate need explicit capture and demand rules. |
+| Functions and sources | `identity` ships. The remaining candidates constantly, complement, partial, comp, juxt, fnil, predicates, range, repeat, repeatedly and iterate need explicit capture and demand rules. |
 
 ## E. Function composition
 
