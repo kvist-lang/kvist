@@ -1,5 +1,7 @@
 # Kvist after P82
 
+For the next stage see the [release candidate plan](release-candidate-plan.md).
+
 29 December 2026 · Reviewed tree `e7013ae4` · [Principles](design-principles.md) ·
 [Original 56 findings](design-review-2026-12-25.md) · [Implementation plan](implementation-plan.md)
 
