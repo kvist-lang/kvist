@@ -177,7 +177,7 @@ native_result_expr_leaves :: proc(
     if type_supports_automatic_native_delete(ty) {
         names := native_result_owned_names(locals)
         defer delete(names)
-        if aggregate_result_value_is_owned(e, form, names[:]) {
+        if aggregate_result_value_contains_owned_for_type(e, form, ty, names[:]) {
             append(&fields, Struct_Field{name=strings.clone(""), source_name=strings.clone(""), ty=strings.clone(ty)})
         }
         return

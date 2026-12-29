@@ -1,0 +1,29 @@
+(package tests)
+(import h "../src/infrastructure_health.kvist")
+(import mem "core:mem")
+(import t "kvist:test")
+
+(t.deftest backup-success-borrows-checks-and-selects-in-order
+  (let [rows ([]h.Check [(h.Check :component "other" :ok true :observed_at 950)
+                         (h.Check :component "backup" :observed_at 950)
+                         (h.Check :component "backup" :ok true :observed_at 900)
+                         (h.Check :component "backup" :ok true :observed_at 1061)
+                         (h.Check :component "backup" :ok true :observed_at 1060)
+                         (h.Check :component "backup" :ok true :observed_at 980)])
+        input (h.Input :now 1000 :checks rows)
+        incident (h.Incident :key "backup:failed" :last_seen 900)
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [hit (h.backup-success input incident)
+          miss (h.backup-success input (h.Incident :key "absent"))
+          empty (h.backup-success (h.Input) incident)
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= hit 1060))
+      (t.is (= miss 0))
+      (t.is (= empty 0))
+      (t.is (= allocations 0))
+      (t.is (= rows[5].observed_at 980)))))

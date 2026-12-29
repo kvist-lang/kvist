@@ -97,6 +97,15 @@ points to the field declaration in the other package. Restoring the
 model recovers the prior cache entry. Internal names such as
 `m__Alias-Level` can still appear in diagnostic text.
 
+The [delivery example](imported/delivery.kvist) follows a second
+[imported union](imported/model/delivery.kvist) through `Retry`,
+`Destination` and an alias for `Policy`. A local `Destination` has a
+different field type, and a local `Priority` has different variants.
+Seven inputs check first-match ordering, a nested capture, the other
+tags and an empty union. Changing `Urgent` to `Prompt` in the model keeps
+file size and modification time unchanged. The stale `.Urgent` must get
+a diagnostic with a note at `Policy.priority`, including on a warm cache.
+
 ## Diagnostics
 
 The [modified declarations](edited/model.kvist) live in a different file

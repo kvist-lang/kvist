@@ -120,6 +120,7 @@ Ownership_IR_Active_Place :: struct {
 }
 
 Ownership_IR_Lowering :: struct {
+    inspected_writes: ^[dynamic]Inspected_Local_Write,
     emitter: ^Emitter,
     result:  Ownership_IR_Shadow_Proc,
     names:   [dynamic]Ownership_IR_Name_Binding,
@@ -1032,6 +1033,9 @@ ownership_ir_lower_binding :: proc(
     block: int,
     scope_places: ^[dynamic]int,
 ) -> int {
+    if lowering.inspected_writes != nil {
+        inspect_local_binding(lowering.inspected_writes, original, block)
+    }
     binding := original
     binding.value = ownership_ir_forwarded_local(lowering, binding.value)
     // Keep the source spelling for diagnostics. Publish the mapped name
@@ -4254,6 +4258,12 @@ ownership_ir_lower_form :: proc(
                         form.items[1].text,
                     )
             }
+            if lowering.inspected_writes != nil && (found_borrow_target || found_target) {
+                append(lowering.inspected_writes, Inspected_Local_Write{
+                    place = borrow_target if found_borrow_target else target,
+                    block = block, value = form.items[2].span,
+                })
+            }
             // Whole-record assignment can replace fields independently of
             // whether the replacement has a known cleanup contract. For
             // tracked sources Store below copies the actual liveness, so
@@ -4423,6 +4433,7 @@ ownership_ir_lower_forms :: proc(
 ownership_ir_lower_proc :: proc(
     e: ^Emitter,
     decl: ^Proc_Decl,
+    inspected_writes: ^[dynamic]Inspected_Local_Write = nil,
 ) -> Ownership_IR_Shadow_Proc {
     return_count := 0
     #partial switch decl.returns.kind {
@@ -4433,6 +4444,7 @@ ownership_ir_lower_proc :: proc(
     case .None:
     }
     lowering := Ownership_IR_Lowering{
+        inspected_writes = inspected_writes,
         emitter = e,
         result = {
             name = strings.clone(decl.name),
@@ -4461,7 +4473,9 @@ ownership_ir_plan_proc :: proc(
     Compile_Error,
     bool,
 ) {
-    shadow := ownership_ir_lower_proc(e, decl)
+    writes: [dynamic]Inspected_Local_Write
+    inspect := e != nil && inspecting_local_source(e)
+    shadow := ownership_ir_lower_proc(e, decl, &writes if inspect else nil)
     analysis := ownership_ir_analyze(shadow.graph)
     ownership_ir_enable_safe_aggregate_reassign_cleanup(&shadow, analysis)
     plan := ownership_ir_build_cleanup_plan(shadow, analysis)
@@ -4504,6 +4518,9 @@ ownership_ir_plan_proc :: proc(
                 verification_message,
             ),
         }, false
+    }
+    if inspect {
+        inspect_local_plan(e.local_inspection, shadow, analysis, plan, writes[:])
     }
     ownership_ir_analysis_delete(&analysis)
     return shadow, plan, {}, true

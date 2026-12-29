@@ -246,6 +246,57 @@ and the location of its definition. A named result such as `rows` gets its
 own line. The compiler follows forwarding functions across imports and
 reports conflicting cleanup paths when it cannot select one destructor.
 
+### Trace local storage
+
+```sh
+kvist lifetimes file.kvist --locals
+kvist lifetimes file.kvist --locals --source /tmp/buffer
+```
+
+Use `--locals` to follow a particular binding through a procedure. For
+example, saving a view before replacing it preserves the original borrow.
+
+```clojure
+(defn saved [input: []int] -> []int
+  (let [items: []int [1 2 3] previous items]
+    (set! items input[:])
+    previous))
+```
+
+The `initializer` for `items` points to the literal. The `copy` for
+`previous` points back to the binding of `items`. The `reassign` changes
+only `items`. The return of `previous` still escapes the literal's storage.
+The report shows a definite KVO005 diagnostic at the return with the same
+origin as the note from `kvist check`. This lets you inspect later functions
+even when a local escape prevents a build. Use `kvist check` for validation.
+
+The command prints one tab-separated row per event in source order. Lines
+and UTF-8 byte columns start at one.
+
+| Columns | Meaning |
+|---|---|
+| `file`, `line`, `column` | The event in the requested file. Writes point to the value expression. |
+| `declaration`, `local` | Procedure and local name, including tracked field paths. |
+| `binding_line`, `binding_column` | The binding, distinguishing shadowed names and siblings in a result pattern. Diagnostic rows point to the storage origin, which may be a literal in a later assignment. |
+| `kind`, `detail` | The operation and a short source excerpt, origin, cleanup obligation or diagnostic. |
+
+`last-use` marks the last tracked read in source order, including a return
+or transfer. Different branches can execute different reads, and a loop can
+repeat them. A `copy` records a value or descriptor copy and can preserve a
+borrow. An `escape` records a value leaving the scope. Check the `diagnostic`
+rows to distinguish proven local storage escapes from possible ones.
+
+`acquire`, `transfer`, `delete`, `defer` and `invalidate` describe ownership
+events. `cleanup-needed` records a verified cleanup obligation for an exit.
+Synthetic exits use the binding location. Inspect generated Odin to see how
+the obligation is discharged. The report covers bindings and fields tracked
+by ownership lowering. It can omit uses, including inside generated code
+and Data destructuring. An empty report gives no safety guarantee.
+
+In Emacs, `C-c g l` inspects the enclosing declaration in the unsaved
+buffer. Use `C-u C-c g l` for the whole file, `RET` to visit an event and
+`g` to refresh after editing.
+
 ### Inspect individual calls
 
 To see which declaration Kvist chose at each use in a file, run

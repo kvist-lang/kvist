@@ -47,6 +47,9 @@ binding_native_sequence_type :: proc(e: ^Emitter, binding: Binding) -> (collecti
     if !binding.is_destructure || binding.is_result_binding || binding.target.kind != .Vector {
         return "", "", false
     }
+    // A split call can return its allocator error. Preserve the Odin
+    // tuple here. Destructuring a local holding the slice still indexes it.
+    if native_string_split_call(e, binding.value) { return "", "", false }
     if binding.value.kind == .List &&
        len(binding.value.items) > 0 &&
        binding.value.items[0].kind == .Symbol {

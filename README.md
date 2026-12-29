@@ -243,6 +243,8 @@ Use [`requirements`](docs/tooling.md#protocol-requirements) to see which
 type needs each protocol in a generic function. Use
 [`lifetimes --calls`](docs/tooling.md#inspect-individual-calls) to trace
 a call to its implementation and see which input a result can borrow.
+Use [`lifetimes --locals`](docs/tooling.md#trace-local-storage) to follow a
+binding from its initializer through copies, reassignment and cleanup.
 
 ```sh
 ./kvist check examples/language/hello.kvist
@@ -253,6 +255,7 @@ a call to its implementation and see which input a result can borrow.
 ./kvist expand examples/collections/higher-order.kvist '(threaded-total)'
 ./kvist lifetimes examples/collections/ownership-warnings.kvist
 ./kvist lifetimes examples/collections/higher-order.kvist --calls
+./kvist lifetimes examples/collections/ownership-warnings.kvist --locals
 ```
 
 Run `./scripts/smoke.sh` for a quick local check.

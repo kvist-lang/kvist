@@ -108,6 +108,19 @@
                  (zero T) xs)]
     (return answer hit)))
 
+(defn some
+  "Return the first successful [value, ok] from f, or the result type's zero value and false."
+  [$f: (fn [x: T] -> [value: $U, ok: bool]), xs: (Reducible $C $T)] -> [value: U, ok: bool]
+  (let [hit false
+        found (addr hit)
+        answer (reduce (fn [prior: U, x: T] -> U
+                         (let [[item ok] (f x)]
+                           (if ok
+                             (do (set! found^ true) (reduced item))
+                             prior)))
+                 (zero U) xs)]
+    (return answer hit)))
+
 (defn find-index
   "Return the zero-based position of the first match, or -1 when absent."
   [$pred: (fn [x: T] -> bool), xs: (Reducible $C $T)] -> int

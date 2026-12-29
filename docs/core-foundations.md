@@ -488,7 +488,10 @@ runtime function representation would require a separate decision.
 At P82 the standard set still had 29 automatic collection operations.
 The later [Ro comparison](../experiments/core-foundations/index-search/README.md)
 qualified `find-index` as the thirtieth. The implementation uses only
-reduction and an ordinary unary predicate.
+reduction and an ordinary unary predicate. The [backup check](../experiments/core-foundations/first-success/README.md)
+adds `some` as the thirty-first. It accepts the same two-result callback
+as native `keep` and stops on the first success. The explicit presence
+flag preserves a successful `false`, zero or Data `nil`.
 
 ### Next evidence to collect
 

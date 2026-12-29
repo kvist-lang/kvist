@@ -1131,6 +1131,9 @@ obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
                 }
             }
         }
+        // A split returns string descriptors. A callback capturing one
+        // indexed part needs the element type even without a binding hint.
+        if native_string_split_call(e, form) { return "[]string", true }
         if head_name == "odin_get" && len(form.items) >= 3 {
             if source_ty, ok_source_ty := obvious_form_type(e, form.items[1]); ok_source_ty && source_ty == "Data" {
                 return "Data", true

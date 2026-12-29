@@ -117,7 +117,7 @@ def imported(cli, env, schema):
     for p in (HERE.parent / "patterns.kvist", schema):
         shutil.copyfile(p, app / p.name)
 
-    tracked(cli, env, app, 1, "miss")
+    tracked(cli, env, app, 2, "miss")
     call = "(payload-case m.Alias-Reply x (m.Alias-Reply :received (m.Alias-Record :value v)) v _ 0)"
     result = run(app, env, cli, "macroexpand", "main.kvist", call)
     if "m__Alias-Record " not in result or ".value" not in result:
@@ -126,7 +126,9 @@ def imported(cli, env, schema):
                model_file="model/model.kvist")
     check_edit(cli, env, app, "main.kvist", "Critical", "Critikal", "pattern at .Critical",
                ".Critical", "level:", model_file="model/model.kvist")
-    tracked(cli, env, app, 1, "hit")
+    check_edit(cli, env, app, "delivery.kvist", "Urgent", "Prompt", "pattern at .Urgent",
+               ".Urgent", "priority:", model_file="model/delivery.kvist")
+    tracked(cli, env, app, 2, "hit")
 
     # A private union is valid in its own package. A public declaration
     # may mention a private type, but matching must not inspect that type.

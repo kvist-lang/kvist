@@ -238,6 +238,48 @@
         (kill-buffer buffer))
       (delete-directory dir t))))
 
+(ert-deftest kvist-lifetimes-unsaved-shadowing-and-utf8 ()
+  (let* ((dir (make-temp-file "kvist-local-lifetime-" t))
+         (file (expand-file-name "main.kvist" dir))
+         (source "(package sample)\n(defn other [s: []int] -> int (let [q s] (len q)))\n")
+         buffer refresh displayed)
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert source))
+          (setq buffer (find-file-noselect file))
+          (with-current-buffer buffer
+            (kvist-mode)
+            (should (eq (key-binding (kbd "C-c g l")) #'kvist-show-local-lifetimes))
+            (kvist-eval-mode 1)
+            (goto-char (point-max))
+            (insert "(defn views [x: []int y: []int] -> int\n"
+                    "  (let [v x]\n"
+                    "    (let [v v] (println \"å\") (set! v y) (println v))\n"
+                    "    (len v)))\n")
+            (search-backward "set!")
+            (let ((xref-show-xrefs-function
+                   (lambda (fetcher _action)
+                     (setq refresh fetcher displayed (funcall fetcher)))))
+              (call-interactively (key-binding (kbd "C-c g l")))
+              (should (equal (length displayed) 6))
+              (let ((row (nth 3 displayed)))
+                (should (equal (xref-item-summary row) "views  v (5:11)  reassign  y"))
+                (should (= (xref-file-location-line (xref-item-location row)) 5))
+                (should (= (xref-file-location-column (xref-item-location row))
+                           (length "    (let [v v] (println \"å\") (set! v "))))
+              (search-forward "v y")
+              (replace-match "v x")
+              (with-temp-buffer
+                (should (equal (xref-item-summary (nth 3 (funcall refresh)))
+                               "views  v (5:11)  reassign  x")))
+              (kvist-show-local-lifetimes t)
+              (should (equal (length displayed) 8))
+              (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string)) source)))))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer))
+      (delete-directory dir t))))
+
 (ert-deftest kvist-requirements-imported-evidence-and-utf8 ()
   (let* ((dir (make-temp-file "kvist-requirements-import-" t))
          (target (expand-file-name "lib.kvist" dir)))

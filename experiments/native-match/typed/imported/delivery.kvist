@@ -1,0 +1,31 @@
+(package tests)
+(import t "kvist:test")
+(import m "./model")
+
+;; The package that declares the field determines its member type.
+(defenum Priority [Local])
+(defstruct Destination [delay: bool])
+(def Delivery m.Delivery)
+
+(defn wait-time [delivery: Delivery] -> int
+  (payload-case Delivery delivery
+    (Delivery :retry (m.Retry :destination
+                       (m.Destination :policy (m.Alias-Policy :priority .Urgent :enabled true)
+                                      :delay n))) n
+    (Delivery :retry (m.Retry :attempts 0)) 10
+    (Delivery :retry _) 30
+    (Delivery :accepted _) 0
+    (Delivery :rejected true) 60
+    _ -1))
+
+(t.deftest nested-imported-members
+  (let [fast (m.Destination (m.Policy .Urgent true) 2)
+        disabled (m.Destination (m.Policy .Urgent false) 2)
+        normal (m.Destination (m.Policy .Normal true) 2)]
+    (t.is (= (wait-time (m.Delivery :retry (m.Retry fast 0))) 2))
+    (t.is (= (wait-time (m.Delivery :retry (m.Retry disabled 0))) 10))
+    (t.is (= (wait-time (m.Delivery :retry (m.Retry normal 1))) 30))
+    (t.is (= (wait-time (m.Delivery :accepted 1)) 0))
+    (t.is (= (wait-time (m.Delivery :rejected true)) 60))
+    (t.is (= (wait-time (m.Delivery :rejected false)) -1))
+    (t.is (= (wait-time (zero Delivery)) -1))))

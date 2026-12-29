@@ -1861,6 +1861,14 @@ aggregate_result_value_contains_owned_for_type :: proc(
         return false
     }
     if type_supports_automatic_native_delete(ty) {
+        // A directly constructed slice owns its buffer. A slice expression
+        // can be an interior view, and an explicit allocator may require a
+        // different release. Neither is covered by this proof.
+        if type_text_is_slice(ty) && decl_head_name(form) == "make" && len(form.items) == 3 {
+            made, _, parsed := parse_type_text(form.items[1])
+            defer delete(made)
+            return parsed && made == ty
+        }
         return aggregate_result_value_is_owned(e, form, owned_names)
     }
     struct_decl, ok_struct := find_struct_decl(e, strings.trim_space(ty))
@@ -2701,14 +2709,19 @@ proc_decl_infer_owned_result_fields_at :: proc(
             append(&owned_names, param.name)
         }
     }
-    for item in proc_decl.body[:len(proc_decl.body)-1] {
+    prefix := proc_decl.body[:len(proc_decl.body)-1]
+    early := false
+    for item in prefix {
         if form_contains_explicit_return(item) {
-            uncertain = true
-            return fields, false, uncertain
+            // A named producer is checked independently for its selected slot.
+            if result_count != 1 { return fields, false, true }
+            early = true
         }
+    }
+    for item in prefix {
         for name in owned_names {
             if form_transfers_owned_name(e, item, name, false) {
-                return fields, false, uncertain
+                return fields, false, early
             }
         }
     }
@@ -2724,6 +2737,20 @@ proc_decl_infer_owned_result_fields_at :: proc(
         result_index = result_index,
         result_count = result_count,
     )
+    if early {
+        agree := inferred && !uncertain
+        if agree && len(inferred_fields) == 0 {
+            agree = borrowed_result_constructor(proc_decl.body[len(prefix)], return_struct, proc_decl)
+        }
+        for item in prefix {
+            if !agree { break }
+            agree = result_exits_match(e, item, proc_decl, return_struct, inferred_fields[:])
+        }
+        if !agree {
+            delete(inferred_fields)
+            return fields, false, true
+        }
+    }
     return inferred_fields, inferred, uncertain
 }
 
@@ -2864,6 +2891,8 @@ infer_proc_lifetime_step :: proc(e: ^Emitter, proc_decl: ^Proc_Decl) -> (changed
         owned_fields, known_owned_fields, uncertain_owned_fields :=
             proc_decl_infer_owned_result_fields(e, proc_decl)
         if known_owned_fields && len(owned_fields) > 0 {
+            // A later inference pass can discharge a previously unknown exit.
+            proc_decl.owned_result_fields_uncertain = false
             append(
                 &proc_decl.owned_result_fields,
                 ..owned_fields[:],

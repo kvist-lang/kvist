@@ -6,6 +6,7 @@
 (defstruct Box [value: int])
 (defn read-value [map: Box] -> int map.value)
 (defn find-index [box: Box] -> int box.value)
+(defn some [box: Box] -> bool (> box.value 0))
 (defn inc1 [x: int] -> int (+ x 1))
 
 ;; The second initializer calls the local function. Loading core for the
@@ -21,6 +22,7 @@
         map (Box 5)]
     (t.is (= "(map map.of map.get)" spelling))
     (t.is (= 5 (find-index map)))
+    (t.is (some map))
     (t.is (= 5 map.value))
     (t.is (= 5 (read-value map)))
     (t.is (= 5 (bumped)))

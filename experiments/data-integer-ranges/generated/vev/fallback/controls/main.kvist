@@ -1,0 +1,54 @@
+(package controls)
+
+;; Compile only. The mixed cases can return borrowed storage.
+;; released and transferred deliberately return a dead field.
+(defstruct Row [items: [dynamic]int])
+
+(defn fresh [n: int] -> Row
+  (Row :items (make [dynamic]int n)))
+
+(defn fast [ok: bool] -> [row: Row hit?: bool]
+  (return (fresh 1) ok))
+
+(defn mixed-fallback [ok: bool input: [dynamic]int] -> Row
+  (let [[row hit?] (fast ok)]
+    (when hit? (return row))
+    (delete row.items))
+  (Row :items input))
+
+(defn mixed-fast [ok: bool input: [dynamic]int] -> [row: Row hit?: bool]
+  (when ok (return (Row :items input) true))
+  (return (fresh 1) false))
+
+(defn mixed-hit [ok: bool input: [dynamic]int] -> Row
+  (let [[row hit?] (mixed-fast ok input)]
+    (when hit? (return row))
+    (delete row.items))
+  (fresh 2))
+
+(defn released [ok: bool] -> Row
+  (let [[row hit?] (fast ok)]
+    (when hit?
+      (delete row.items)
+      (return row))
+    (delete row.items))
+  (fresh 2))
+
+(defn release [row: Row]
+  (delete row.items))
+
+(defn transferred [ok: bool] -> Row
+  (let [[row hit?] (fast ok)]
+    (when hit?
+      (release row)
+      (return row))
+    (delete row.items))
+  (fresh 2))
+
+(defn inspect [input: [dynamic]int ok: bool] -> int
+  (let [fallback (mixed-fallback ok input)
+        early (mixed-hit ok input)
+        dead (released ok)
+        moved (transferred ok)]
+    (+ (count fallback.items) (count early.items)
+       (count dead.items) (count moved.items))))
