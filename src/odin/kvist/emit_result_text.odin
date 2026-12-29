@@ -23,6 +23,7 @@ Result_Path_Proof :: struct {
     optional: ^Optional_Text_Paths,
     buffer: ^Mapcat_Buffer_Paths,
     try_storage: ^Try_Storage_Paths,
+    named: ^Named_Result_Paths,
     library_finish: ^Proc_Decl,
     library_site: Span,
     nested_cleanup: ^Nested_Cleanup_Paths,
@@ -86,6 +87,11 @@ result_path_returns :: proc(frame: Result_Path_Frame, form: CST_Form, tail: bool
         bindings, _, parsed := parse_let_bindings(form.items[1])
         if !parsed { return false }
         defer delete(bindings)
+        if tail && frame.proof.named != nil && len(bindings) == 1 && len(form.items) == 3 &&
+           named_tuple_relay(bindings[0], form.items[2], count) {
+            // Resolve the initializer before introducing the new names.
+            return result_path_returns(next, bindings[0].value, true)
+        }
         locals: [dynamic]Result_Path_Local
         defer delete(locals)
         append(&locals, ..frame.locals)
@@ -106,6 +112,7 @@ result_path_returns :: proc(frame: Result_Path_Frame, form: CST_Form, tail: bool
     case "for", "match", "type-case":
         // The binder may shadow a parameter or local whose value was
         // proven static. A literal in an early return remains safe.
+        if frame.proof.named != nil { return !tail && !result_form_contains_return(form) }
         next.locals = nil
         next.key.parameters = 0
     case "if":
@@ -208,6 +215,7 @@ optional_text_value :: proc(frame: Result_Path_Frame, form: CST_Form) -> bool {
 
 result_path_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, index := 0, count := 1) -> bool {
     if frame.depth > 64 { return false }
+    if frame.proof.named != nil { return named_result_value(frame, form, ty, index, count) }
     if frame.proof.nested_cleanup != nil {
         // Keep visiting other returns after an unknown branch so mixed
         // cleanup contracts are detected in either source order.

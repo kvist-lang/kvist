@@ -1,0 +1,16 @@
+(package tests)
+(import t "kvist:test")
+(defenum Level [Info Critical])
+(defstruct Record [level: Level code: int])
+(defunion Reply [received: Record timed-out: int])
+(defn description [reply: Reply] -> int
+  (payload-case Reply reply
+    (Reply :received (Record :level .Critical :code n)) n
+    (Reply :received _) -1
+    (Reply :timed-out n) (+ n 10)
+    _ 0))
+(t.deftest multiple-schemas
+  (t.is (= (description (Reply :received (Record .Critical 42))) 42))
+  (t.is (= (description (Reply :received (Record .Info 42))) -1))
+  (t.is (= (description (Reply :timed-out 2)) 12))
+  (t.is (= (description (zero Reply)) 0)))

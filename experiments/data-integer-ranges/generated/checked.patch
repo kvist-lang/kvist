@@ -1,6 +1,92 @@
+--- a/src/kvist/data/data.kvist
++++ b/src/kvist/data/data.kvist
+@@ -33,6 +33,11 @@
+     :actual-value actual-value
+   ))
+
++(defn- decode-integer-error
++  [path: Data, expected-type: string, actual-value: Data] -> Decode-Error
++  (Decode-Error :path path :expected .Int :actual .Int
++                :expected-type expected-type :actual-value actual-value))
++
+ (defn- decode-unknown-key-error [path: Data, key: Data] -> Decode-Error
+   (Decode-Error :path path :actual-value key :unknown-key? true))
+
+@@ -57,6 +62,13 @@
+   ;; import cycle. The native boundary returns one caller-owned string.
+   (odin-call "kvist_data_repr" value))
+
++(defn integer-range-error?
++  "True when a typed reader found an integer outside the target type."
++  [error: Decode-Error] -> bool
++  (and (= error.expected .Int) (= error.actual .Int)
++       (not error.enum-value?) (not error.unknown-key?)
++       (> (len error.expected-type) 0) (int? error.actual-value)))
++
+ (defn format-decode-error
+   "Return an owned diagnostic with the failing Data path and expected shape.
+
+@@ -68,6 +80,8 @@
+     (when error.unknown-key?
+       (let [key (decode-diagnostic-value error.actual-value) :defer]
+         (return (fmt.aprintf "at %s: unknown field %s" path key))))
++    (when (integer-range-error? error)
++      (return (fmt.aprintf "at %s: %d outside %s" path (int error.actual-value) error.expected-type)))
+     (if error.enum-value?
+       (let [actual (decode-diagnostic-value error.actual-value) :defer]
+         (fmt.aprintf "at %s: expected keyword for %s, got %s"
+@@ -83,11 +97,7 @@
+   `[decoded err ok]`. An optional third argument supplies the Data path used
+   as the root of path-aware errors."
+   [target-type value & rest]
+-  (if (= (count rest) 0)
+-    `(decode-data ~target-type ~value)
+-    (if (= (count rest) 1)
+-      `(decode-data ~target-type ~value ~(first rest))
+-      (error "data.decode expects type, value, and optional path"))))
++  `(decode-data ~target-type ~value ~@rest))
+
+ (defmacro validate
+   "Validate Data against the shape selected by a native type without decoding.
+@@ -95,11 +105,7 @@
+   `(validate Person value)` returns `[err ok]`. An optional third argument
+   supplies the Data path used as the root of path-aware errors."
+   [target-type value & rest]
+-  (if (= (count rest) 0)
+-    `(validate-data ~target-type ~value)
+-    (if (= (count rest) 1)
+-      `(validate-data ~target-type ~value ~(first rest))
+-      (error "data.validate expects type, value, and optional path"))))
++  `(validate-data ~target-type ~value ~@rest))
+
+ (defmacro decode-strict
+   "Decode like data.decode, rejecting unknown keys in typed struct maps.
+@@ -107,20 +113,12 @@
+   The policy recurses through nested structs and arrays of structs. Data fields
+   retain their unrestricted shape. An optional third argument supplies a path."
+   [target-type value & rest]
+-  (if (= (count rest) 0)
+-    `(decode-data-strict ~target-type ~value)
+-    (if (= (count rest) 1)
+-      `(decode-data-strict ~target-type ~value ~(first rest))
+-      (error "data.decode-strict expects type, value, and optional path"))))
++  `(decode-data-strict ~target-type ~value ~@rest))
+
+ (defmacro validate-strict
+   "Validate like data.validate, rejecting unknown keys in typed struct maps."
+   [target-type value & rest]
+-  (if (= (count rest) 0)
+-    `(validate-data-strict ~target-type ~value)
+-    (if (= (count rest) 1)
+-      `(validate-data-strict ~target-type ~value ~(first rest))
+-      (error "data.validate-strict expects type, value, and optional path"))))
++  `(validate-data-strict ~target-type ~value ~@rest))
+
+ (defn from-nil
+   "Construct nil Data."
 --- a/src/odin/kvist/emit_data_decode.odin
 +++ b/src/odin/kvist/emit_data_decode.odin
-@@ -151,12 +151,13 @@
+@@ -151,14 +151,16 @@
      return fmt.tprintf("%s = %s", field.name, value)
  }
 
@@ -13,24 +99,23 @@
      body_depth: int = 2,
 +    integer := false,
  ) {
-     path_name := fmt.tprintf("kvist_enum_error_path_%d", failure_id)
+-    path_name := fmt.tprintf("kvist_enum_error_path_%d", failure_id)
++    reason := "integer" if integer else "enum"
++    path_name := fmt.tprintf("kvist_%s_error_path_%d", reason, failure_id)
      strings.write_byte(builder, '\n')
-@@ -175,14 +176,29 @@
-         )
-     }
      append_indent(builder, body_depth)
--    fmt.sbprintf(
--        builder,
+     fmt.sbprintf(builder, "%s := kvist_data_retain(kvist_path)\n", path_name)
+@@ -177,12 +179,30 @@
+     append_indent(builder, body_depth)
+     fmt.sbprintf(
+         builder,
 -        "return {{}}, data__decode_enum_error(%s, %q, %s), false\n",
--        path_name,
--        expected_type,
--        actual_value,
--    )
-+    if integer {
-+        fmt.sbprintf(builder, "return {{}}, data__Decode_Error{{path = kvist_data_retain(%s), expected = .Int, actual = .Int, out_of_range_p = true, expected_type = %q, actual_value = kvist_data_retain(%s)}}, false\n", path_name, expected_type, actual_value)
-+    } else {
-+        fmt.sbprintf(builder, "return {{}}, data__decode_enum_error(%s, %q, %s), false\n", path_name, expected_type, actual_value)
-+    }
++        "return {{}}, data__decode_%s_error(%s, %q, %s), false\n",
++        reason,
+         path_name,
+         expected_type,
+         actual_value,
+     )
      append_indent(builder, body_depth-1)
 +}
 +
@@ -52,17 +137,63 @@
  }
 
  decode_enum_value_constructor_text :: proc(
-@@ -492,6 +508,9 @@
+@@ -394,6 +414,36 @@
+     ), {}, true
+ }
+
++// Both key policy and integer policy belong to one expansion. The
++// traversal receives no syntax or runtime option arguments.
++Data_Reader_Policy :: struct {
++    strict: bool,
++    checked: bool,
++}
++
++data_reader_options :: proc(form: CST_Form, strict: bool) -> (policy: Data_Reader_Policy, path: bool, err: Compile_Error, ok: bool) {
++    policy.strict = strict
++    n := len(form.items)
++    if n >= 4 && form.items[n-1].kind == .Keyword && form.items[n-1].text == ":integers" {
++        return {}, false, {message = ":integers requires the literal :checked", span = form.items[n-1].span}, false
++    }
++    if n == 3 || n == 4 {
++        return policy, n == 4, {}, true
++    }
++    if (n != 5 && n != 6) || (n == 6 && form.items[3].kind == .Keyword) {
++        return {}, false, {message = "expected type, value, optional path and optional :integers :checked", span = form.span}, false
++    }
++    key, mode := form.items[n-2], form.items[n-1]
++    if key.kind != .Keyword || key.text != ":integers" {
++        return {}, false, {message = "expected :integers :checked after the value or path", span = key.span}, false
++    }
++    if mode.kind != .Keyword || mode.text != ":checked" {
++        return {}, false, {message = ":integers requires the literal :checked", span = mode.span}, false
++    }
++    policy.checked = true
++    return policy, n == 6, {}, true
++}
++
+ emit_decode_dynamic_array_field :: proc(
+     e: ^Emitter,
+     builder: ^strings.Builder,
+@@ -403,7 +453,7 @@
+     field_id: int,
+     counter: ^int,
+     root_span: Span,
+-    strict := false,
++    policy: Data_Reader_Policy,
+ ) -> (string, Compile_Error, bool) {
+     elem_ty, ok_array := dynamic_array_element_type(field.ty)
+     if !ok_array {
+@@ -492,6 +542,9 @@
              loop_depth+2,
          )
          strings.write_string(builder, "}\n")
-+        if expected_kind == "Int" {
++        if policy.checked && expected_kind == "Int" {
 +            emit_decode_integer_check(builder, item_path[:], elem_ty, item_name, "", field_id, loop_depth+1)
 +        }
          if enum_supported {
              invalid := strings.builder_make()
              defer strings.builder_destroy(&invalid)
-@@ -505,7 +524,7 @@
+@@ -505,7 +558,7 @@
              }
              append_indent(builder, loop_depth+1)
              fmt.sbprintf(builder, "if %s {{", strings.to_string(invalid))
@@ -71,32 +202,146 @@
                  builder,
                  item_path[:],
                  elem_ty,
-@@ -692,6 +711,9 @@
+@@ -526,7 +579,7 @@
+                 item_path[:],
+                 counter,
+                 root_span,
+-                strict = strict,
++                policy = policy,
+             )
+             if !ok_nested {
+                 return "", err_nested, false
+@@ -571,7 +624,7 @@
+     root_span: Span,
+     depth: int = 0,
+     parent_guard: string = "",
+-    strict := false,
++    policy: Data_Reader_Policy,
+ ) -> (string, Compile_Error, bool) {
+     if depth > 16 {
+         return "", Compile_Error{
+@@ -579,7 +632,7 @@
+             span = root_span,
+         }, false
+     }
+-    if strict {
++    if policy.strict {
+         emit_decode_unknown_keys(e, builder, struct_decl, value_name, path_keys, parent_guard, counter)
+     }
+     field_values: [dynamic]string
+@@ -639,7 +692,7 @@
+                 field_id,
+                 counter,
+                 root_span,
+-                strict = strict,
++                policy = policy,
+             )
+             if !ok_array {
+                 return "", err_array, false
+@@ -691,6 +744,9 @@
+                     field_id,
                  )
                  strings.write_string(builder, "}\n")
-             }
-+            if expected_kind == "Int" {
-+                emit_decode_integer_check(builder, field_path[:], field.ty, field_name, field_guard, field_id, 1)
 +            }
++            if policy.checked && expected_kind == "Int" {
++                emit_decode_integer_check(builder, field_path[:], field.ty, field_name, field_guard, field_id, 1)
+             }
              if managed {
                  decoded_text = emit_call_text("kvist_data_retain", []string{decoded_text})
-             }
---- a/src/kvist/data/data.kvist
-+++ b/src/kvist/data/data.kvist
-@@ -15,6 +15,7 @@
-   expected-type: string
-   actual-value: Data
-   unknown-key?: bool
-+  out-of-range?: bool
- ])
+@@ -726,7 +782,7 @@
+                 root_span,
+                 depth+1,
+                 field_guard,
+-                strict = strict,
++                policy = policy,
+             )
+             if !ok_nested {
+                 return "", err_nested, false
+@@ -820,9 +876,8 @@
+ }
 
- (defn decode-error
-@@ -68,6 +69,8 @@
-     (when error.unknown-key?
-       (let [key (decode-diagnostic-value error.actual-value) :defer]
-         (return (fmt.aprintf "at %s: unknown field %s" path key))))
-+    (when error.out-of-range?
-+      (return (fmt.aprintf "at %s: %d outside %s" path (int error.actual-value) error.expected-type)))
-     (if error.enum-value?
-       (let [actual (decode-diagnostic-value error.actual-value) :defer]
-         (fmt.aprintf "at %s: expected keyword for %s, got %s"
+ emit_data_decode_expr :: proc(e: ^Emitter, form: CST_Form, strict := false) -> (string, Compile_Error, bool) {
+-    if len(form.items) != 3 && len(form.items) != 4 {
+-        return "", Compile_Error{message = "data.decode expects type, value, and optional path", span = form.span}, false
+-    }
++    policy, has_path, err_options, ok_options := data_reader_options(form, strict)
++    if !ok_options { return "", err_options, false }
+     target_ty, err_ty, ok_ty := parse_type_text(form.items[1])
+     if !ok_ty {
+         return "", err_ty, false
+@@ -847,7 +902,7 @@
+         return "", err_value, false
+     }
+     path_text := "Data{kind = .Vector}"
+-    if len(form.items) == 4 {
++    if has_path {
+         err_path: Compile_Error
+         ok_path: bool
+         path_text, err_path, ok_path = emit_expr_for_expected_type(
+@@ -885,7 +940,7 @@
+             nil,
+             &counter,
+             form.items[1].span,
+-            strict = strict,
++            policy = policy,
+         )
+     } else {
+         target_field := Struct_Field{
+@@ -906,7 +961,7 @@
+             field_id,
+             &counter,
+             form.items[1].span,
+-            strict = strict,
++            policy = policy,
+         )
+     }
+     if !ok_decoded {
+@@ -923,9 +978,8 @@
+ }
+
+ emit_data_validate_expr :: proc(e: ^Emitter, form: CST_Form, strict := false) -> (string, Compile_Error, bool) {
+-    if len(form.items) != 3 && len(form.items) != 4 {
+-        return "", Compile_Error{message = "data.validate expects type, value, and optional path", span = form.span}, false
+-    }
++    policy, has_path, err_options, ok_options := data_reader_options(form, strict)
++    if !ok_options { return "", err_options, false }
+     target_ty, err_ty, ok_ty := parse_type_text(form.items[1])
+     if !ok_ty {
+         return "", err_ty, false
+@@ -950,7 +1004,7 @@
+         return "", err_value, false
+     }
+     path_text := "Data{kind = .Vector}"
+-    if len(form.items) == 4 {
++    if has_path {
+         err_path: Compile_Error
+         ok_path: bool
+         path_text, err_path, ok_path = emit_expr_for_expected_type(
+@@ -990,7 +1044,7 @@
+             nil,
+             &counter,
+             form.items[1].span,
+-            strict = strict,
++            policy = policy,
+         )
+     } else {
+         target_field := Struct_Field{
+@@ -1011,7 +1065,7 @@
+             field_id,
+             &counter,
+             form.items[1].span,
+-            strict = strict,
++            policy = policy,
+         )
+     }
+     _ = ignored_decoded
+--- a/src/odin/kvist/emit_declarations.odin
++++ b/src/odin/kvist/emit_declarations.odin
+@@ -2134,6 +2134,7 @@
+     emit_line(e, fmt.tprintf("data__Decode_Error :: %s", selected))
+     emit_line(e, fmt.tprintf("data__decode_error :: %sdecode_error", prefix))
+     emit_line(e, fmt.tprintf("data__decode_enum_error :: %sdecode_enum_error", prefix))
++    emit_line(e, fmt.tprintf("data__decode_integer_error :: %sdecode_integer_error", prefix))
+     emit_line(e, fmt.tprintf("data__decode_unknown_key_error :: %sdecode_unknown_key_error", prefix))
+     emit_line(e, fmt.tprintf("kvist_managed_clone_data__Decode_Error :: kvist_managed_clone_%s", selected))
+     emit_line(e, fmt.tprintf("kvist_managed_destroy_data__Decode_Error :: kvist_managed_destroy_%s", selected))

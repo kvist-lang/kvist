@@ -134,3 +134,16 @@
     (for [stored value selected]
       (t.is (= value 7))
       (t.is (= (raw-data stored) (raw-data key))))))
+
+(defn- selected-flags [stock: map[string]Counter requested: []string] -> map[string]bool
+  (-> stock (select-keys requested) (update-vals active?)))
+
+(t.deftest returning-the-pipeline-releases-only-the-intermediate-table
+  (let [key (text.clone "ready") :defer
+        requested ([]string [key "empty" "other"])
+        stock (map[string]Counter {"ready" (Counter 2) "empty" (Counter 0)})
+        flags (selected-flags stock requested)]
+    (t.is (= (count flags) 2))
+    (t.is (get flags key false))
+    (t.is (not (get flags "empty" true)))
+    (t.is (= (get stock key).units 2))))

@@ -1,0 +1,10 @@
+(package tests)
+
+;; Two private compiler operations in the patched comparison only.
+(defmacro- payloads [T: Type] (type.payloads T))
+(defmacro- record-fields [T: Type] (type.fields T))
+(defmacro- enum-values [T: Type] (type.variants T))
+(defmacro- complain [message token field]
+  (if (= field '_) (error-at token message) (error-at token message field)))
+(defmacro- event-case [subject: Form & arms] (expand-cases 'Event subject arms))
+(defmacro- payload-case [T: Type subject: Form & arms] (expand-cases T subject arms))

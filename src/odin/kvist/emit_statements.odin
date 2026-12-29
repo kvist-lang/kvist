@@ -623,6 +623,14 @@ emit_case_stmt :: proc(
     )
 }
 
+let_hides_outer_name :: proc(e: ^Emitter, returns: Return_Spec, name: string) -> bool {
+    if _, exists := lookup_local_type(e, name); exists { return true }
+    for field in returns.named {
+        if field.name == name { return true }
+    }
+    return false
+}
+
 emit_stmt :: proc(
     e: ^Emitter,
     form: CST_Form,
@@ -819,18 +827,20 @@ emit_stmt :: proc(
         push_local_type_scope(e)
         defer pop_local_type_scope(e)
         scoped := !last_in_proc
-        // A tail let can share its enclosing Odin block only while its
-        // declarations are fresh. Nested bindings may hide outer locals.
-        if !scoped && !fresh_block && len(e.local_types) > 0 {
+        // Odin declares named results in the procedure's outer block.
+        // A tail let may share that block only if all its names are fresh.
+        if !scoped && !fresh_block && (len(e.local_types) > 0 || returns.kind == .Named) {
             for b in bindings {
+                // :or-return assigns to the result slots themselves.
+                if b.is_result_binding && b.or_modifier == "or-return" { continue }
                 if b.name != "" {
-                    if _, exists := lookup_local_type(e, b.name); exists { scoped = true; break }
+                    if let_hides_outer_name(e, returns, b.name) { scoped = true; break }
                 } else {
                     names: [dynamic]string
                     binding_declared_names_append(b, &names)
                     defer delete(names)
                     for name in names {
-                        if _, exists := lookup_local_type(e, name); exists { scoped = true; break }
+                        if let_hides_outer_name(e, returns, name) { scoped = true; break }
                     }
                     if scoped { break }
                 }

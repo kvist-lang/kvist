@@ -107,6 +107,7 @@ Param :: struct {
     caller_backed_data: bool,
     static_callback: bool,
     runtime_capture: bool, // Only on lexical locals during emission.
+    value_parameter: bool, // Lexical binding only. Inline array fields have no address.
     mutable:       bool,
     debug_unavailable: bool,
     has_default:   bool,

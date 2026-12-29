@@ -57,10 +57,52 @@ procedure_ownership_contract_detail :: proc(
     return strings.to_string(builder)
 }
 
-symbols_proc_lifetime_detail :: proc(decl: ^Proc_Decl) -> string {
+// Keep declaration indices stable for editors. At a call site, the same
+// proof is instead projected onto the caller's source argument positions.
+named_result_details :: proc(e: ^Emitter, decl: ^Proc_Decl, human := false) -> string {
+    if e == nil || !direct_named_return(decl) { return "" }
+    out: strings.Builder
+    for result, index in decl.returns.named {
+        origin := named_result_origin(e, decl, index)
+        if !origin.allocated && origin.inputs == 0 { continue }
+        label := unescape_odin_keyword(result.name)
+        if origin.allocated {
+            if human {
+                detail := "owned, requires delete" if origin.inputs == 0 else "uncertain, may be owned or borrowed"
+                fmt.sbprintf(&out, "  result %s: %s\n", label, detail)
+            } else {
+                if strings.builder_len(out) > 0 { strings.write_byte(&out, ';') }
+                tag := "result-owned" if origin.inputs == 0 else "result-uncertain"
+                fmt.sbprintf(&out, "%s=%d", tag, index)
+            }
+        }
+        if origin.inputs == 0 { continue }
+        possible := origin.allocated || (origin.inputs & (origin.inputs-1)) != 0
+        for param, i in decl.params {
+            if origin.inputs & (u64(1) << uint(i)) == 0 { continue }
+            if human {
+                verb := "may borrow" if possible else "borrows"
+                fmt.sbprintf(&out, "  result %s: %s %s\n", label, verb, unescape_odin_keyword(param.name))
+            } else {
+                if strings.builder_len(out) > 0 { strings.write_byte(&out, ';') }
+                tag := "result-may-borrow" if possible else "result-borrowed"
+                fmt.sbprintf(&out, "%s=%d:%d", tag, index, i)
+            }
+        }
+    }
+    return strings.to_string(out)
+}
+
+symbols_proc_lifetime_detail :: proc(decl: ^Proc_Decl, e: ^Emitter = nil) -> string {
     contract := procedure_ownership_contract(decl)
     defer procedure_ownership_contract_delete(&contract)
-    return procedure_ownership_contract_detail(&contract)
+    named := named_result_details(e, decl)
+    if named == "" { return procedure_ownership_contract_detail(&contract) }
+    // A whole-procedure label would incorrectly describe all siblings.
+    contract.result_flow = .Unknown
+    other := procedure_ownership_contract_detail(&contract)
+    if other == "" { return named }
+    return fmt.tprintf("%s;%s", named, other)
 }
 
 lifetime_type_is_relevant :: proc(ty: string) -> bool {
@@ -115,7 +157,8 @@ lifetimes_write_proc :: proc(
     contract := procedure_ownership_contract(decl, e)
     defer procedure_ownership_contract_delete(&contract)
     cleanup := lifetimes_nested_cleanup(e, decl)
-    relevant := cleanup != "" || procedure_ownership_contract_has_facts(&contract)
+    named := named_result_details(e, decl, human = true)
+    relevant := named != "" || cleanup != "" || procedure_ownership_contract_has_facts(&contract)
     if !relevant {
         for param in decl.params {
             if lifetime_type_is_relevant(param.ty) {
@@ -157,6 +200,7 @@ lifetimes_write_proc :: proc(
         }
     }
 
+    strings.write_string(builder, named)
     strings.write_string(builder, cleanup)
     if len(contract.owned_result_leaf_fields) > 0 {
         for leaf in contract.owned_result_leaf_fields {

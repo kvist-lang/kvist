@@ -1402,6 +1402,35 @@ lookup_callback_context :: proc(e: ^Emitter, name: string) -> (^Callback_Context
     return nil, false
 }
 
+// Odin cannot take a slice of inline storage in a by-value parameter.
+// A pointer along the path or a local hiding the parameter changes that.
+// Copying the array implicitly could leave an escaping view of a local.
+slice_parameter_error :: proc(e: ^Emitter, target: CST_Form) -> (Compile_Error, bool) {
+    if e == nil || (target.kind != .Symbol && decl_head_name(target) != "__kvist_field") { return {}, false }
+    root, fields, _, field := field_path_place_parts(target)
+    defer {
+        for name in fields { delete(name) }
+        delete(fields)
+    }
+    if !field { root = target }
+    if root.kind != .Symbol { return {}, false }
+    name := map_name(root.text)
+    defer delete(name)
+    param := lookup_local_binding(e, name)
+    if param == nil || !param.value_parameter { return {}, false }
+    ty := param.ty
+    for member in fields {
+        if strings.has_prefix(ty, "^") { return {}, false }
+        decl, known := find_struct_decl(e, ty)
+        if !known { return {}, false }
+        slot, found := find_struct_field(decl, member)
+        if !found { return {}, false }
+        ty = slot.ty
+    }
+    if !type_text_is_fixed_array(ty) || strings.has_prefix(ty, "[^]") { return {}, false }
+    return {span = target.span, message = fmt.tprintf("cannot slice a fixed array in by-value parameter `%s`. Bind the array to a local with let before slicing, or pass a pointer to the original storage", root.text)}, true
+}
+
 known_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
     if form.kind == .Symbol {
         name := form.text

@@ -1,0 +1,177 @@
+"""Compare the Event macro with typed helpers and an isolated compiler patch."""
+
+import json
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import tempfile
+
+
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[2]
+verify_reference = runpy.run_path(str(HERE.parent / "verify.py"))["verify"]
+TYPED = "-define:KVIST_EXPERIMENTAL_TYPED_MACROS=true"
+SCHEMAS = {"standard": HERE.parent, "typed": HERE, "candidate": HERE / "candidate"}
+
+
+def run(folder, env, *args, error=None, stdin=None):
+    r = subprocess.run(args, cwd=folder, env=env, capture_output=True, input=stdin, text=True, timeout=180)
+    log = r.stdout + r.stderr
+    if error is not None:
+        if r.returncode <= 0 or error not in r.stderr:
+            raise AssertionError((args, error, log[-1800:]))
+        return r.stderr
+    if r.returncode or any(s in log for s in ("+++ leak", "[WARN ", "warning[KVO")):
+        raise RuntimeError((args, log[-1800:]))
+    return r.stdout if args[1] in ("compile", "macroexpand", "repl") else log
+
+
+def cli_for(mode, work):
+    folder = work / mode
+    folder.mkdir()
+    env = dict(os.environ, KVIST_ROOT=str(folder / "src/kvist"), KVIST_CACHE_DIR=str(folder / "cache"),
+               TMPDIR=str(folder) + os.sep, GIT_CEILING_DIRECTORIES=str(work))
+    for k in ("KVIST_NO_COMPILE_CACHE", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+        env.pop(k, None)
+    shutil.copytree(ROOT / "src", folder / "src")
+    if mode == "candidate":
+        run(folder, env, "git", "apply", HERE / "candidate/inspect.patch")
+    cli = folder / "kvist"
+    flags = [] if mode == "standard" else [TYPED]
+    run(folder, env, "odin", "build", "src/cli/kvist", "-thread-count:2",
+        "-warnings-as-errors", *flags, "-out:" + str(cli))
+    return cli, env
+
+
+def tracked(cli, env, app, expected, cache):
+    log = run(app, env, cli, "test", "main.kvist", "--track-memory", "--ownership-audit",
+              "--explain-cache")
+    for text in (f"cache: {cache}:", f"Finished {expected} test", "Memory tracking is enabled"):
+        if text not in log:
+            raise AssertionError((text, log[:1200], log[-600:]))
+
+
+def location(path, token):
+    source = path.read_text()
+    i = source.index(token)
+    return f"{path.name}:{1 + source.count(chr(10), 0, i)}:{i - source.rfind(chr(10), 0, i)}:"
+
+
+def check_edit(cli, env, app, filename, old, new, message, token, field=None):
+    # Only the sibling model changes. Preserve its length and mtime, and
+    # compare the package and single-file paths with a cold compilation.
+    model = app / "model.kvist"
+    source = model.read_text()
+    stamp = model.stat()
+    if source.count(old) != 1 or len(old) != len(new):
+        raise AssertionError((old, new))
+
+    def write(s):
+        model.write_text(s)
+        os.utime(model, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+
+    write(source.replace(old, new))
+    try:
+        expected = location(app / filename, token if cli.parent.name == "candidate" else "(event-case")
+        for flags in (("test", "main.kvist", "--explain-cache"), ("compile", "main.kvist")):
+            for e in (env, dict(env, KVIST_NO_COMPILE_CACHE="1")):
+                diagnostic = run(app, e, cli, *flags, error=message)
+                if expected not in diagnostic:
+                    raise AssertionError((expected, diagnostic))
+                if field and location(model, field) + " note: field declared here" not in diagnostic:
+                    raise AssertionError(diagnostic)
+    finally:
+        write(source)
+
+
+def edited(cli, env, schema):
+    mode = cli.parent.name
+    app = cli.parent / "edited"
+    app.mkdir()
+    for p in (HERE / "edited/main.kvist", HERE / "edited/model.kvist",
+              HERE.parent / "patterns.kvist", schema):
+        shutil.copyfile(p, app / p.name)
+    if mode == "standard":
+        run(app, env, cli, "compile", "main.kvist", error="unknown Account field :badge")
+        return
+
+    tracked(cli, env, app, 1, "miss")
+    check_edit(cli, env, app, "main.kvist", "level:", "rankx:", "unknown Badge field :level", ":level")
+    check_edit(cli, env, app, "main.kvist", "Guest", "Other", "expected Role pattern", ".Guest", "role:")
+    tracked(cli, env, app, 1, "hit")
+
+    shutil.copyfile(HERE / "edited/notes.kvist", app / "notes.kvist")
+    if mode == "typed":
+        run(app, env, cli, "compile", "main.kvist", error="unknown Event variant :note")
+        return
+    tracked(cli, env, app, 2, "miss")
+    check_edit(cli, env, app, "notes.kvist", "note:", "text:", "unknown Event variant :note", ":note")
+    tracked(cli, env, app, 2, "hit")
+
+
+def interactive(cli, env, app):
+    forms = ["(classify (Event :retry 7))",
+             "(event-case (Event :retry 7) (Event :retry x) (+ x 10) _ 0)",
+             "(event-case (Event :retry 7) (Event :bad _) 1 _ 0)",
+             "(classify (zero Event))"]
+    req = "".join(json.dumps(dict(id=str(i), op="eval", source=f)) + "\n"
+                  for i, f in enumerate(forms))
+    raw = run(app, env, cli, "repl", "main.kvist", "--protocol", "jsonl", stdin=req)
+    events = [json.loads(line) for line in raw.splitlines()]
+    values = [e["text"].strip() for e in events if e["kind"] == "output"]
+    completed = [e for e in events if e["kind"] == "complete"]
+    if values != ["17", "17", "4"] or [e["success"] for e in completed] != [True, True, False, True]:
+        raise AssertionError((values, completed))
+    column = forms[2].index(":bad") + 1 if cli.parent.name == "candidate" else 1
+    if f":<eval>:1:{column}:" not in completed[2]["message"]:
+        raise AssertionError(completed[2])
+
+
+def compare(work):
+    results = {}
+    for mode, directory in SCHEMAS.items():
+        cli, env = cli_for(mode, work)
+        schema = directory / "schema.kvist"
+        app = cli.parent / "event"
+        app.mkdir()
+        print(mode, flush=True)
+        verify_reference(cli, app, schema, env)
+        odin = run(app, env, cli, "compile", "main.kvist")
+        call = "(event-case (observed e) (Event :login (Account :active true)) 1 _ 0)"
+        expansion = run(app, env, cli, "macroexpand", "main.kvist", call)
+        if expansion.count("(observed e)") != 1 or "describe_pattern :: proc" not in odin:
+            raise AssertionError(expansion)
+        results[mode] = (odin, expansion)
+        interactive(cli, env, app)
+        # Two complementary tests can cover the remaining login arm.
+        # The trial only detects domination by one earlier pattern.
+        overlap = ("(event-case v (Event :login (Account :active true)) 1 "
+                   "(Event :login (Account :active false)) 2 (Event :login _) 3 _ 0)")
+        run(app, env, cli, "macroexpand", "main.kvist", overlap)
+        if mode == "typed":
+            run(app, env, cli, "macroexpand", "main.kvist", "(enum-values Event)",
+                error="type.variants expects a defenum declaration")
+        if mode == "candidate":
+            unreachable = ("(event-case v (Event :login (Account :active true)) 1 "
+                           "(Event :retry _) 2 (Event :login (Account :active true)) 3 _ 0)")
+            diagnostic = run(app, env, cli, "macroexpand", "main.kvist", unreachable, error="unreachable")
+            if f":<eval>:1:{1 + unreachable.rindex('(Event :login')}:" not in diagnostic:
+                raise AssertionError(diagnostic)
+            shutil.copyfile(directory / "second.kvist", app / "second.kvist")
+            tracked(cli, env, app, 3, "miss")
+            (app / "probe.kvist").write_text('''(package tests)
+(defmacro- fabricated [x: Form] (error-at (symbol "wrong") "bad"))
+(defn probe [] -> int (fabricated wrong))''')
+            run(app, env, cli, "compile", "main.kvist", error="error-at needs a caller form")
+        edited(cli, env, schema)
+        print(f"{mode} schema checks passed", flush=True)
+    if len(set(results.values())) != 1:
+        raise AssertionError("The three implementations disagree on expansion or generated Odin")
+    print("Identical Event expansion and generated Odin across all three builds.")
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory(prefix="kvist-patterns-") as tmp:
+        compare(Path(tmp).resolve())

@@ -3,7 +3,7 @@
 (import data "kvist:data")
 (import t "kvist:test")
 
-;; The driver flips this expectation only in the private checked copy.
+;; The driver flips this expectation when adding the explicit integer option.
 (def checked? false)
 
 (defenum Mode [Low High])
@@ -213,3 +213,14 @@
       (when checked?
         (t.is (data.equal? err.path (data.keys source)))
         (t.is (data.equal? err.actual-value (data.value-at source 0)))))))
+
+;; The public seven-field positional constructor must work in both builds.
+(defn- legacy-error [path: Data actual: Data] -> data.Decode-Error
+  (data.Decode-Error path .Int .Bool false "" actual false))
+
+(t.deftest old-positional-error-still-formats
+  (let [source: Data true
+        err (legacy-error '[:legacy] source)
+        message (data.format-decode-error err) :defer]
+    (t.is (= message "at [:legacy]: expected :int, got :bool"))
+    (t.is (data.equal? err.actual-value source))))

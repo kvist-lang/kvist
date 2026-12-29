@@ -1,0 +1,75 @@
+(package tests)
+
+;; Compiled by ../verify.py against the private compiler copy.
+(import wire "kvist:data")
+(import t "kvist:test")
+
+(defstruct Sample [level: u8 :default 5])
+(defstruct Report [samples: [dynamic]Sample])
+
+(t.deftest same-source-same-type-different-policies
+  (let [source: Data {:samples [{} {:level 256}]}
+        [a valid?] (wire.validate Report source)
+        [open-report b ok?] (wire.decode Report source)
+        [c checked-valid?] (wire.validate Report source :integers :checked)
+        [checked-report d checked-ok?] (wire.decode Report source :integers :checked)
+        [e strict-valid?] (wire.validate-strict Report source [:input])
+        [strict-report f strict-ok?] (wire.decode-strict Report source [:input])
+        [g both-valid?] (wire.validate-strict Report source [:input] :integers :checked)
+        [both-report h both-ok?] (wire.decode-strict Report source [:input] :integers :checked)]
+    (t.is (and valid? ok? strict-valid? strict-ok?))
+    (t.is (= open-report.samples[0].level 5))
+    (t.is (= open-report.samples[1].level 0))
+    (t.is (= strict-report.samples[1].level 0))
+    (t.is (not (or checked-valid? checked-ok? both-valid? both-ok?)))
+    (t.is (= (cap checked-report.samples) 0))
+    (t.is (= (cap both-report.samples) 0))
+    (t.is (and (wire.integer-range-error? c) (wire.integer-range-error? d)
+               (wire.integer-range-error? g) (wire.integer-range-error? h)))
+    (t.is (wire.equal? c.path '[:samples 1 :level]))
+    (t.is (wire.equal? c.path d.path))
+    (t.is (wire.equal? g.path '[:input :samples 1 :level]))
+    (t.is (wire.equal? g.path h.path))
+    (t.is (= h.expected-type "u8"))
+    (t.is (= (wire.int h.actual-value) 256))))
+
+(t.deftest a-different-error-can-win-at-the-same-location
+  (let [source: Data {:samples [{:extra 0 :level -1}]}
+        [a valid?] (wire.validate-strict Report source :integers :checked)
+        [strict b ok?] (wire.decode-strict Report source :integers :checked)
+        [c open-valid?] (wire.validate Report source :integers :checked)
+        [open d open-ok?] (wire.decode Report source :integers :checked)]
+    (t.is (not (or valid? ok? open-valid? open-ok?)))
+    (t.is (and a.unknown-key? b.unknown-key?))
+    (t.is (not (wire.integer-range-error? a)))
+    (t.is (wire.equal? a.path '[:samples 0 :extra]))
+    (t.is (wire.equal? a.path b.path))
+    (t.is (and (wire.integer-range-error? c) (wire.integer-range-error? d)))
+    (t.is (wire.equal? c.path '[:samples 0 :level]))
+    (t.is (wire.equal? c.path d.path))))
+
+(t.deftest equal-integer-kinds-do-not-suffice-to-classify-an-error
+  (let [legacy (wire.decode-error '[:legacy] .Int .Int)
+        source: Data {:level nil}
+        [err ok?] (wire.validate Sample source :integers :checked)]
+    (t.is (not ok?))
+    (t.is (not (wire.integer-range-error? legacy)))
+    (t.is (not (wire.integer-range-error? err)))
+    (t.is (= err.actual .Nil))))
+
+(defvar evaluations: int 0)
+
+(defn- observed [item: Data] -> Data
+  (inc! evaluations)
+  item)
+
+(t.deftest each-input-and-prefix-is-evaluated-once
+  (set! evaluations 0)
+  (let [source: Data {:level 256}
+        prefix: Data [:root]
+        [valid-err valid?] (wire.validate Sample (observed source) (observed prefix) :integers :checked)
+        [row err ok?] (wire.decode Sample (observed source) (observed prefix) :integers :checked)]
+    (t.is (= evaluations 4))
+    (t.is (not (or valid? ok?)))
+    (t.is (wire.equal? valid-err.path '[:root :level]))
+    (t.is (wire.equal? valid-err.path err.path))))

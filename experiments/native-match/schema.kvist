@@ -1,0 +1,14 @@
+(package tests)
+
+;; The standard macro evaluator sees syntax. Supply the declarations
+;; needed by this example in the same shape as the typed comparison.
+(defmacro- payloads [T] '[[login Account] [retry int]])
+(defmacro- record-fields [T]
+  (cond
+    (= T 'Account) '[[active bool] [profile Profile]]
+    (= T 'Profile) '[[role Role] [name string]]
+    :else (error (str "expected a record, got " (source T)))))
+(defmacro- enum-values [T]
+  (if (= T 'Role) '[Admin Member] '[]))
+(defmacro- complain [message token field] (error message))
+(defmacro- event-case [subject & arms] (expand-cases 'Event subject arms))

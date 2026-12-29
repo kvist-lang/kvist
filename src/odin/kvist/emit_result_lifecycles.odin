@@ -960,7 +960,9 @@ infer_result_lifecycle :: proc(
         proc_decl = concrete
     }
     result_type := proc_decl.returns.named[result_index].ty
-    if origin := direct_named_result(e, proc_decl, form.items[1:], result_index); origin.kind != .Unknown {
+    origin := direct_named_result(e, proc_decl, form.items[1:], result_index)
+    if origin.mixed { return {}, false }
+    if origin.kind != .Unknown {
         return {kind = origin.kind, result_type = strings.clone(result_type), condition = .Always, condition_index = -1}, true
     }
     if EXPERIMENTAL_EXTENSIONS && nested_array_type(result_type) {

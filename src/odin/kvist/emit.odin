@@ -420,6 +420,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         if len(form.items) < 2 || len(form.items) > 4 {
             return "", Compile_Error{message = "odin-slice expects target, optional start, and optional end", span = form.span}, false
         }
+        if err, invalid := slice_parameter_error(e, form.items[1]); invalid { return "", err, false }
         target, err_target, ok_target := emit_expr(e, form.items[1])
         if !ok_target {
             return "", err_target, false
@@ -1085,6 +1086,7 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
             if !ok_target {
                 return "", err_target, false
             }
+            if err, invalid := slice_parameter_error(e, form.items[1]); invalid { return "", err, false }
             start_omitted := form_is_omitted_slice_bound(form.items[2])
             end_omitted := form_is_omitted_slice_bound(form.items[3])
             if start_omitted && end_omitted {

@@ -1,0 +1,134 @@
+--- a/src/odin/kvist/experimental_derivation.odin
++++ b/src/odin/kvist/experimental_derivation.odin
+@@ -79,13 +79,25 @@
+     fields := op == "struct-fields" || op == "type.fields"
+     valid_kind := (head == "defstruct" || head == "defstruct-") if fields else
+                   (head == "defenum" || head == "defenum-")
++    payloads := op == "type.payloads"
++    if payloads { valid_kind = head == "defunion" || head == "defunion-" }
+     if i >= len(decl.items) || !valid_kind {
+         expected := "defstruct" if fields else "defenum"
++        if payloads { expected = "defunion" }
+         return {}, {message = fmt.tprintf("%s expects a %s declaration", op, expected), span = receiver.span}, false
+     }
+     members := decl.items[i]
+     result := Macro_Value{kind = .Forms, owns_forms = true, owns_form_contents = true}
+-    if fields {
++    if payloads {
++        parsed, err, valid := parse_union_variants(members, &result.forms)
++        defer delete(parsed)
++        if !valid {
++            macro_value_delete_backing(&result)
++            err.note = compile_note("invalid union declaration", declaration, err.span)
++            err.span = macro_generated_span(receiver.span)
++            return {}, err, false
++        }
++    } else if fields {
+         parsed, err, valid := parse_defstruct_fields(members, &result.forms)
+         defer delete(parsed)
+         if !valid {
+--- a/src/odin/kvist/macro_eval.odin
++++ b/src/odin/kvist/macro_eval.odin
+@@ -198,6 +198,9 @@
+ active_macro_call_span_set: bool
+
+ @(thread_local)
++active_macro_call_args: []CST_Form
++
++@(thread_local)
+ active_macro_expr_depth: int
+
+ MACRO_EVAL_SAFE_NESTING_LIMIT :: 160
+@@ -227,6 +230,35 @@
+         }
+     }
+     return User_Macro{}, false
++}
++
++// This private trial accepts only a subform of the current invocation.
++// A declaration member can still be attached as the secondary location.
++macro_argument_contains :: proc(args: []CST_Form, token: CST_Form) -> bool {
++    for arg in args {
++        if arg.span == token.span && arg.kind == token.kind && arg.text == token.text { return true }
++        if macro_argument_contains(arg.items[:], token) { return true }
++    }
++    return false
++}
++
++macro_error_at :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (Macro_Value, Compile_Error, bool) {
++    if len(form.items) < 3 || len(form.items) > 4 {
++        return {}, {message = "error-at needs an argument, message and optional member", span = macro_generated_span(form.span)}, false
++    }
++    at, failure, ok := macro_eval_expr(form.items[1], macros, bindings)
++    if !ok { return {}, failure, false }
++    defer macro_value_delete_backing(&at)
++    if at.kind != .Form || at.form.member_origin != .None || !macro_argument_contains(active_macro_call_args, at.form) {
++        return {}, {message = "error-at needs a caller form", span = macro_generated_span(form.span)}, false
++    }
++    call := CST_Form{kind = .List, span = form.span}
++    defer delete(call.items)
++    append(&call.items, CST_Form{kind = .Symbol, text = "error", span = form.items[0].span})
++    append(&call.items, ..form.items[2:])
++    value, issue, accepted := macro_eval_text_builtin(call, macros, bindings)
++    issue.span = at.form.span
++    return value, issue, accepted
+ }
+
+ macro_error_with_expansion_context :: proc(macro_decl: User_Macro, err: Compile_Error) -> Compile_Error {
+@@ -264,6 +296,9 @@
+     if !ok_bindings {
+         return Macro_Value{}, err_bindings, false
+     }
++    previous_args := active_macro_call_args
++    active_macro_call_args = call.items[1:]
++    defer active_macro_call_args = previous_args
+     previous_call_span := active_macro_call_span
+     previous_call_span_set := active_macro_call_span_set
+     active_macro_call_span = call.span
+@@ -987,7 +1022,7 @@
+             }
+             when EXPERIMENTAL_TYPED_MACROS {
+                 if active_typed_macro && (head.text == "struct-fields" || head.text == "enum-variants" ||
+-                                          head.text == "type.fields" || head.text == "type.variants") {
++                                          head.text == "type.fields" || head.text == "type.variants" || head.text == "type.payloads") {
+                     return macro_declaration_members(form, macros, bindings)
+                 }
+             }
+@@ -1020,6 +1055,8 @@
+                 switch head.text {
+                 case "+", "-", "*", "/", "%":
+                     return typed_macro_arithmetic(form, macros, bindings)
++                case "error-at":
++                    return macro_error_at(form, macros, bindings)
+                 }
+             }
+             // Keep recursive evaluator frames small even in unoptimized
+--- a/src/odin/kvist/parse.odin
++++ b/src/odin/kvist/parse.odin
+@@ -1075,7 +1075,7 @@
+     return fields, {}, true
+ }
+
+-parse_union_variants :: proc(form: CST_Form) -> (variants: [dynamic]Union_Variant, err: Compile_Error, ok: bool) {
++parse_union_variants :: proc(form: CST_Form, syntax: ^[dynamic]CST_Form = nil) -> (variants: [dynamic]Union_Variant, err: Compile_Error, ok: bool) {
+     if form.kind != .Vector {
+         return variants, Compile_Error{message = "union variants use a vector such as [value: Type]", span = form.span}, false
+     }
+@@ -1085,13 +1085,16 @@
+             return variants, Compile_Error{message = "missing union variant type", span = form.span}, false
+         }
+         key := form.items[i]
+-        variant_name, _, type_start, ok_typed := typed_name_parts(form.items[:], i)
++        variant_name, source_name, type_start, ok_typed := typed_name_parts(form.items[:], i)
+         if !ok_typed {
+             return variants, Compile_Error{message = "expected typed union variant such as value: Type", span = key.span}, false
+         }
+         type_text, next_i, err_type, ok_type := parse_type_text_from_forms(form.items[:], type_start)
+         if !ok_type {
+             return variants, err_type, false
++        }
++        if syntax != nil {
++            append(syntax, declaration_field_form(key, source_name, form.items[type_start:next_i]))
+         }
+         append(&variants, Union_Variant{
+             name = variant_name,

@@ -336,6 +336,7 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl, forwarded: []int = nil) -> (Compil
                              !body_may_mutate_name(decl.proc_decl.body[:], name)
             bind_local_type(e, name, param.ty, param.ownership, caller_backed_data = caller_backed,
                             static_callback = static_proc_param(param))
+            e.local_types[len(e.local_types)-1].value_parameter = true
         }
         emit_indent(e)
         fmt.sbprintf(&e.builder, "%s :: ", decl.proc_decl.name)

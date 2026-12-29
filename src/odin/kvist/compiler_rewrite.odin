@@ -49,9 +49,9 @@ bare_source_import_symbol_text :: proc(body: string, aliases: []Alias_Prefix, sp
 }
 
 // Index declarations once for the whole package. Each procedure and
-// macro borrows the same index, masking just its parameter names.
+// macro borrows the same index, masking its parameters and local bindings.
 Rewrite_Locals :: struct {
-    declarations: map[string]bool, // true when the name has indexed enum members
+    declarations: map[string]bool,
     shadowed: []string,
     outer: ^Rewrite_Locals,
 }
@@ -61,19 +61,15 @@ index_rewrite_locals :: proc(names: []string) -> (locals: Rewrite_Locals) {
         locals.declarations = make(map[string]bool, len(names))
         for name in names {
             locals.declarations[name] = false
-            if dot := strings.index(name, "."); dot > 0 && name[:dot] in locals.declarations {
-                locals.declarations[name[:dot]] = true
-            }
         }
     }
     return
 }
 
-rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string, enum_only := false) -> bool {
+rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string) -> bool {
     for current := locals; current != nil; current = current.outer {
         if current.outer == nil {
-            enum_root, found := current.declarations[name]
-            return found && (!enum_only || enum_root)
+            return name in current.declarations
         }
         if contains_text(current.shadowed, name) do return false
         if dot := strings.index(name, "."); dot > 0 && contains_text(current.shadowed, name[:dot]) { return false }
@@ -424,6 +420,7 @@ rewrite_let_symbols :: proc(
     spellings: [dynamic]string
     defer delete(spellings)
     runtime_locals := locals
+    mask_target := false
     for item, i in form.items[1].items {
         binding := bindings[binding_index]
         target := i == 0 || (binding_index > 0 && i == ends[binding_index-1])
@@ -436,10 +433,18 @@ rewrite_let_symbols :: proc(
         child: CST_Form
         err_child: Compile_Error
         ok_child: bool
-        // A local that shadows an enum owns its dotted field references.
-        // Keep its own name and use the package enum only in the initializer.
-        mask_target := binding.target.kind == .Symbol && (loop_binder ||
-            (prefix != "" && rewrite_has_local(locals, strings.trim_suffix(binding.target.text, ":"), enum_only = true)))
+        // Qualifying a local like a package declaration makes it look
+        // like an import when a specialization moves to another package.
+        // Keep source spellings here, before Odin name mapping.
+        if target {
+            mask_target = item.kind == .Symbol && (loop_binder ||
+                (prefix != "" && rewrite_has_local(locals, strings.trim_suffix(item.text, ":"))))
+            if prefix != "" && item.kind == .Vector && !binding.is_data_destructure {
+                for part in item.items {
+                    if rewrite_has_local(locals, part.text) { mask_target = true; break }
+                }
+            }
+        }
         if target && ((EXPERIMENTAL_HYGIENE && template) || mask_target) {
             // Targets declare new names. Only the initializer can refer
             // to a declaration of the same name in the outer scope.
@@ -460,7 +465,11 @@ rewrite_let_symbols :: proc(
         if i == value_at {
             binding_declared_names_append(binding, &shadowed)
             if mask_target && prefix != "" {
-                append(&spellings, strings.trim_suffix(binding.target.text, ":"))
+                if binding.target.kind == .Vector {
+                    for part in binding.target.items { append(&spellings, part.text) }
+                } else {
+                    append(&spellings, strings.trim_suffix(binding.target.text, ":"))
+                }
                 inner_locals.shadowed = spellings[:]
                 runtime_locals = &inner_locals
             }

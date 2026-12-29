@@ -2177,3 +2177,19 @@ case_rejects_incomplete_last_partition_at_the_call_site :: proc(t: ^testing.T) {
         testing.expect_value(t, err.span.start, strings.index(source, "(case x"))
     }
 }
+
+@(test)
+tail_let_can_shadow_a_named_result :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn pair [] -> [value: int ok: bool] (return 3 true))
+(defn single [] -> [value: int ok: bool]
+  (let [value 7] (return value true)))
+(defn tuple [] -> [value: int ok: bool]
+  (let [[value success] (pair)] (return value success)))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.contains(output, "{\n    {\n        value := 7"), output)
+    testing.expect(t, strings.contains(output, "{\n    {\n        value, success := pair()"), output)
+}

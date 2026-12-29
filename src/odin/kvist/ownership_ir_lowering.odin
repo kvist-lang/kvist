@@ -753,8 +753,12 @@ ownership_ir_bind_borrowed_results :: proc(lowering: ^Ownership_IR_Lowering, bin
         origins: [dynamic]Borrow_Origin
         defer delete(origins)
         origin := direct_named_result(e, decl, call.items[1:], index)
-        if origin.kind == .Borrowed {
-            ownership_ir_argument_sources(lowering, call.items[origin.slot], &origins, true)
+        if origin.sources != 0 {
+            for arg, i in call.items[1:] {
+                if origin.sources & (u128(1) << uint(i)) != 0 {
+                    ownership_ir_argument_sources(lowering, arg, &origins, true)
+                }
+            }
         } else if origin.kind == .Unknown && borrowed {
             for owner in borrowed_call_arguments(e, decl, call.items[1:], index) {
                 ownership_ir_argument_sources(lowering, owner, &origins, true)
@@ -1497,10 +1501,10 @@ ownership_ir_lower_binding_value :: proc(
         if type_text, _, ok_type := parse_type_text(value.items[0]); ok_type {
             defer delete(type_text)
             // Neither a local slice nor a fixed array runs element
-            // destructors. The original Data bindings retain ownership,
-            // just as in a contextually typed vector initializer.
+            // destructors. The original Data or string bindings retain
+            // ownership, as in a contextually typed vector initializer.
             elem, sequence := collection_element_type(type_text)
-            if sequence && elem == "Data" && !type_text_is_dynamic_array(type_text) {
+            if sequence && (elem == "Data" || elem == "string") && !type_text_is_dynamic_array(type_text) {
                 ownership_ir_lower_value_uses(lowering, value.items[1], block)
                 return block
             }

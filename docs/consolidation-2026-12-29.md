@@ -16,8 +16,9 @@ written in Kvist. Keep the [language reference](language.md) and
 [package guide](packages.md) authoritative for supported behavior.
 
 The [first](#first-consolidation-round), [second](#second-consolidation-round),
-[third](#third-consolidation-round) and [fourth](#fourth-consolidation-round)
-rounds record the changes since this review. See [what comes next](#priorities-after-the-fourth-round)
+[third](#third-consolidation-round), [fourth](#fourth-consolidation-round)
+and [fifth](#fifth-consolidation-round) rounds record the changes since
+this review. See [what comes next](#priorities-after-the-fifth-round)
 for the current priorities. The measurements below retain the P82 baseline.
 
 ## Evidence at the review point
@@ -655,3 +656,133 @@ together. Both runs used warnings as errors and memory tracking. One
 older test had required lookup helpers in a program with no lookups.
 The suite now checks both omission from that program and inclusion
 when `get` and `contains?` are called.
+
+## Fifth consolidation round
+
+### One cleanup decision for each named result
+
+The standard compiler now follows a result through early returns, both
+arms of an `if` and calls to other procedures, including imported ones.
+A wrapper can also unpack a tuple and return its elements in order.
+The [tracked example](../experiments/try/partials/main.kvist) has a string
+that always needs deletion and a view with two possible owners.
+
+```clojure
+(defn- routed [left: []int right: []int first?: bool pass?: bool] -> [copy: string view: []int ok: bool]
+  (if first?
+    (labeled-tail :source left :pass? pass? :spare right)
+    (return (text.clone "right") right pass?)))
+```
+
+`labeled-tail` clones a label and slices `source`. Both paths give the
+caller responsibility for the copy. Both inputs must stay live while
+the view is in use. `try` cleans up the label on failure. The audit
+reports `KVO005` if either possible owner has been deleted before a
+read. [Call inspection](tooling.md#inspect-individual-calls) shows which
+arguments those are, even when named arguments change order.
+
+If a single result alternates between an allocation and a borrow,
+there is no single correct destructor. The tools report this uncertainty
+and `try` rejects a cleanup it cannot prove. [Regression tests](../tests/compiler_forwarded_origins_test.odin)
+also change a helper behind two wrappers and compare warm diagnostics
+with the new origin. See the [limits](ownership.md#which-input-backs-a-view)
+on generic signatures, assignments and cycles.
+
+### What Vev changed in the compiler
+
+- A local `slot` in a reducer could become a qualified reference to a
+  private procedure with the same name. The initializer still sees the
+  outer declaration. Later bindings and the callback see the local.
+  Leaving the `let` restores the outer meaning. The larger Vev build
+  also exposed a collision with Odin's named results. Kvist gives a
+  shadowing tail `let` its own block. `:or-return` still assigns to
+  the original result slots.
+- Slicing a fixed array field of a by-value parameter now points at the
+  field in Kvist. A [local copy or pointer](ownership.md#views-into-local-arrays)
+  makes the storage choice explicit.
+- Returning `(-> catalog (select-keys suites) (update-vals active?))`
+  directly releases the intermediate table for plain values and the
+  same plain or string key type. A local array of string descriptors
+  keeps the original string owners. The [tracked tests](../experiments/core-foundations/native-maps/README.md)
+  exercise both rules.
+
+The [Vev comparison](../experiments/core-foundations/native-maps/vev/README.md)
+matched 105 ordered reports across 24 suites, 100 files and 829 edges.
+Walking the manifest and testing membership allocated nothing in the
+measured section. A reusable path index took one allocation and 960
+peak bytes in a single loop, or two allocations and 2,112 peak bytes
+through the core procedures. All three left zero live bytes. Keep the
+membership loop for one report. Keep explicit imports while native
+`update-vals` takes the table first and Data takes the callback first.
+These measurements give no timing comparison.
+
+### Two designs under test
+
+- [Checked integers](../experiments/data-integer-ranges/generated/README.md).
+  Prefer `:integers :checked` after the optional path on either validator
+  or decoder. Keep native casts as the default and keep strictness about
+  keys separate. One package can use both modes. A bad `u8` value of
+  `256` fails at the same path during validation and decoding, before
+  constructing the record. Seven-field `Decode-Error` constructors
+  still work. A hand-built error with the same fields is indistinguishable
+  from the range failure in this trial.
+- [Typed constructor patterns](../experiments/native-match/typed/README.md).
+  Keep the pattern planner in Kvist. A handwritten schema, the existing
+  typed macro helpers and a private build with union payload inspection
+  produced identical expansions and Odin for `Event`. A second union
+  used the same planner. The private `error-at` moved the diagnostic
+  from the call at 5:3 to the stale field at 6:42. One earlier arm can
+  rule out a narrower later arm. Two complementary boolean arms still
+  fail to rule out a redundant third arm. The empty union needs an
+  explicit fallback.
+
+Both experiments patch temporary copies. The standard Data readers and
+public `match` syntax are unchanged.
+
+### Priorities after the fifth round
+
+1. Carry the same ownership facts through a concrete generic forwarding
+   example and a protocol implementation. Compare the call report,
+   editor, generated cleanup and audit, including a case where a binding
+   is reassigned. Explain which step lost the proof.
+2. Settle range error identity before making the checked option public.
+   Test an imported reader with an existing consumer that formats or
+   switches on `Decode-Error`. Preserve paths and old constructors.
+3. Check type visibility through imports, aliases and private declarations
+   in the pattern trial. Test combined coverage and specify the empty
+   union before choosing public syntax.
+4. Compare native and Data callback order in existing pipelines. Look
+   for a second consumer that benefits from a reusable projection before
+   changing automatic referrals or adding a fusion rule.
+
+### Verification of the fifth round
+
+On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, memory tracking
+covered 104 ownership tests, 35 tests across all seven `try` suites,
+ten native map tests and 16 range tests. The small reducer returned `3`
+both before and after a package cache hit. The local array example
+printed `1` and the map example printed `2 false false`.
+
+The [application checks](../experiments/buildtime/applications/README.md#typed-macros)
+passed in pinned copies of Vev, Kimen and Ro Agent Ops. They still
+report ownership warnings in the upstream programs. No new fixture
+reported an ownership warning. The larger Vev snapshot caught the
+named result collision after both compiler suites had passed.
+
+The reader driver ran 12 tracked tests in each of three configurations,
+four mixed tests and 28 invalid calls. The width probes ran on the
+host and WASI wasm32. Linux i386 was compile-checked only. The pattern
+driver checked 12 diagnostics and two capture lifetimes in each build.
+Both drivers compared cold and warm builds after same-size edits with
+unchanged modification times.
+
+Clean source archives passed 1,483 compiler tests and 33 CLI tests
+in each configuration, with warnings as errors and memory tracking.
+The second configuration enabled derivation, build calls, extensions,
+hygiene and typed macros together. The 95 focused matrix tests passed
+on the same host. The [installed composition check](../experiments/core-foundations/installed-composition/README.md)
+also verified evaluation order, cache refreshes and REPL recovery.
+The [core driver](../experiments/core-foundations/verify.py) exercised
+21 suites with memory tracking in debug and speed builds. Flat and
+packaged calls agreed through changes to imported implementations,
+rejected edits and restoration.

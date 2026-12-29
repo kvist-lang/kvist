@@ -1,0 +1,68 @@
+(package tests)
+
+(import t "kvist:test")
+(import c "kvist:core")
+(import text "core:strings")
+(import flags "./flags")
+
+(t.deftest present-false-and-unknown-paths
+  (let [catalog (map[string]int {"one" 1 "two" 2 "shared" 3})
+        selected (map[int]bool {1 true})
+        requested ([]string ["two" "one" "missing" "two"])
+        result (flags.projected catalog requested selected) :defer
+        other (flags.fused catalog requested selected) :defer]
+    (t.is (= (count result) 2))
+    (t.is (get result "one" false))
+    (t.is (not (get result "two" true)))
+    (t.is (not (contains? result "shared")))
+    (t.is (not (contains? result "missing")))
+    (t.is (= (count result) (count other)))
+    (for [path run? result]
+      (t.is (= run? (get other path (not run?)))))))
+
+(defstruct Entry [id: int path: string])
+
+(t.deftest measure-the-two-tables
+  (let [catalog (map[string]int {"one" 1 "two" 2 "shared" 3})
+        selected (map[int]bool {2 true})
+        suites ([]string ["one" "two"])
+        rows ([]Entry [(Entry 1 "one") (Entry 2 "two")])
+        scan (flags.measure .Stream rows catalog suites selected)
+        fused (flags.measure .Fused rows catalog suites selected)
+        eager (flags.measure .Projected rows catalog suites selected)]
+    (t.is (= scan.hits 1))
+    (t.is (= scan.allocations 0))
+    (t.is (= fused.allocations 1))
+    (t.is (= eager.allocations 2))
+    (t.is (> eager.peak fused.peak))
+    (for [result ([]flags.Cost [scan fused eager])]
+      (t.is (= result.hits scan.hits))
+      (t.is (= result.allocations result.frees))
+      (t.is (= result.live 0)))))
+
+(t.deftest a-qualified-pipeline-uses-the-requested-path-and-takes-a-snapshot
+  (let [request (text.clone "one") :defer
+        catalog (map[string]int {"one" 1 "two" 2})
+        selected (map[int]bool {1 false})
+        suites ([]string [request "two"])
+        answers (-> catalog
+                    (c.select-keys suites)
+                    (c.update-vals (fn [id: int] -> bool (contains? selected id)))) :defer]
+    ;; Vev checks membership, even if the stored bool happens to be false.
+    (clear (addr selected))
+    (set! (get selected 2) true)
+    (clear (addr catalog))
+    (t.is (get answers "one" false))
+    (t.is (not (get answers "two" true)))
+    (for [key run? answers]
+      (when run?
+        (t.is (= (raw-data suites[0]) (raw-data key)))))))
+
+(t.deftest missing-suite-paths-produce-no-flags
+  (let [catalog (map[string]int {"shared" 3})
+        selected (map[int]bool {3 true})
+        requested ([]string ["absent" "absent"])
+        answers (flags.projected catalog requested selected) :defer
+        other (flags.fused catalog requested selected) :defer]
+    (t.is (empty? answers))
+    (t.is (empty? other))))

@@ -10,7 +10,13 @@ The standard language supports
 ```sh
 kvist test experiments/native-match/main.kvist --track-memory --ownership-audit
 python3 experiments/native-match/verify.py "$(command -v kvist)"
+python3 -B experiments/native-match/typed/verify.py
 ```
+
+The [typed comparison](typed/README.md) builds three compilers in a
+temporary directory. The ordinary and typed builds use unmodified Kvist
+sources. Only the third copy adds experimental union inspection and
+diagnostics at the offending operand.
 
 ## What to compare
 
@@ -68,17 +74,22 @@ until there is a separate decision on guards. Keep `:keys` for Data.
 
 ## What the private macro checks
 
-The macro knows the fields of these records by hand. It expands to one
-`case`, tests the constraints of each matching arm in source order and
-binds captures only inside that arm. It needs a final `_` even if all
-named payloads appear. It catches an arm after a catch-all for the same
-variant. General coverage, guards and schema discovery remain open.
+The standard build uses a [handwritten schema](schema.kvist). The
+[shared expansion](patterns.kvist) emits one `case` and preserves the
+source order of arms within each variant. A capture is bound only inside
+the selected arm. The final `_` covers the empty union and any remaining
+payloads.
 
-[The driver](verify.py) runs the reference and the macro together and
-compiles eight invalid patterns. Two more probes check returning a
-captured view versus returning a copy. The diagnostics identify the
-macro call. A language feature should identify the offending pattern
-or field within it.
+The macro rejects an arm when one earlier pattern on the same variant
+already covers it. This includes nested fields in a different order.
+It does not combine several earlier arms to prove coverage. Guards and
+general exhaustiveness remain open.
+
+[The driver](verify.py) runs the reference and macro together and checks
+12 invalid patterns. Two additional probes distinguish returning a captured
+view from returning a copy. The standard compiler reports errors at the
+macro call. See the [comparison](typed/README.md#diagnostics) for the
+difference between declaration notes and operand locations.
 
 ## Review criteria
 

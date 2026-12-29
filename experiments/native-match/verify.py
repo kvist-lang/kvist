@@ -17,19 +17,27 @@ CASES = [
     ('(Event :retry "bad") 1 _ 2', 'expected int pattern'),
     ('(Event :login _) 1 (Event :login _) 2 _ 3', 'unreachable arm'),
     ('(Event :login _) 1 (Event :retry _) _ 3', 'expected a result'),
+    ('(Event :login _) 1 (Event :retry _) 2', 'needs a final _ arm'),
+    ('(Event :retry 1) 1 (Event :retry 2) 2 (Event :retry 1) 3 _ 0', 'covered by an earlier :retry'),
+    ('(Event :login (Account :active true)) 1 (Event :retry _) 2 '
+     '(Event :login (Account :profile (Profile :role .Member) :active true)) 3 _ 0',
+     'covered by an earlier :login'),
+    ('(Event :login (Account :active true :profile (Profile :role .Member))) 1 '
+     '(Event :login (Account :profile (Profile :role .Member) :active true)) 2 _ 0',
+     'covered by an earlier :login'),
 ]
 
 
-def verify(cli, work):
-    for path in HERE.glob("*.kvist"):
+def verify(cli, work, schema=HERE / "schema.kvist", env=None):
+    for path in (HERE / "main.kvist", HERE / "patterns.kvist", schema):
         shutil.copyfile(path, work / path.name)
     entry = work / "main.kvist"
-    subprocess.run([cli, "test", entry, "--track-memory", "--ownership-audit"], check=True)
+    subprocess.run([cli, "test", entry, "--track-memory", "--ownership-audit"], check=True, env=env)
 
     def check(source, issue=None):
         (work / "probe.kvist").write_text(source, encoding="utf-8")
-        result = subprocess.run([cli, "compile", entry, "-o", work / "check.odin"],
-                                text=True, capture_output=True)
+        result = subprocess.run([cli, "compile", entry],
+                                text=True, capture_output=True, env=env)
         if issue is None:
             result.check_returncode()
         elif not (result.returncode > 0 and issue in result.stderr and "probe.kvist:" in result.stderr):
@@ -45,6 +53,7 @@ def verify(cli, work):
     (event-case event
       (Event :login (Account :profile (Profile :name name))) {body}
       _ "")))''', issue)
+    (work / "probe.kvist").unlink()
     print(f"{len(CASES)} pattern diagnostics and both capture lifetimes checked")
 
 
