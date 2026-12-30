@@ -58,6 +58,19 @@ structural Data keys and the managed result instead.
   (data.count-by data.retain (names)))
 ```
 
+### Imported readers and the package cache
+
+Run the [edit check](verify.py) from the repository root.
+
+```sh
+python3 experiments/collection-contracts/counts/verify.py --compiler ./kvist
+```
+
+The initial reader returns a literal. A second build reuses the package.
+Changing the body to `(data.string x)` preserves the signature, file size
+and modification time. Both flat and package builds reject the unchanged
+caller twice. Restoring the original reader permits the return again.
+
 ## Storage comparison
 
 Run from the repository root with the standard compiler.
