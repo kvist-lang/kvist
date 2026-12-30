@@ -1258,7 +1258,10 @@ and rejects conflicting registrations. The selected method becomes a
 direct procedure call. Pass a function explicitly when different calls
 in the same program need different policies.
 
-Declare the protocol in a source file. The REPL can use its methods.
+A unary scalar method can act as a [static callback](protocols.md#using-a-method-as-a-callback)
+in `map`, `filter` and saved transformations. A function parameter such as
+`$f` can also accept the method when the argument types determine its
+implementation. Declare the protocol in a source file. The REPL can use its methods.
 See the [runnable example](../examples/language/protocols.kvist) and
 [adapter and package rules](protocols.md).
 
@@ -3244,8 +3247,22 @@ on a predicate instead of equality, use an array helper such as `arr.some?`:
 (arr.some? (fn [x: int] -> bool (> x 10)) xs)
 ```
 
-`or-else` expects a `[value, ok]` expression and returns either the value or the
-fallback. `nil?` lowers to a direct `nil` comparison.
+`or-else` uses the presence flag. Stored zero and false are present.
+The fallback runs only on a miss. An ordinary function taking a fallback
+as an argument evaluates it before the call.
+
+```clojure
+(or-else (b.read-at b.terms account) 14)
+(or-else (b.read-at b.active account) false)
+```
+
+For a [typed lookup](../experiments/functional-vev/fields/README.md) the
+attribute supplies the result type. Use a plain result for a generic
+fallback helper. If a reader can return storage that needs cleanup,
+bind both slots and handle the resource even on a miss. See
+[optional results](ownership.md#optional-results-and-defaults).
+
+`nil?` lowers to a direct `nil` comparison.
 
 `tap>` prints a value for inspection and returns that same value unchanged. The
 labeled form requires a string literal label:

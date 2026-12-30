@@ -25,7 +25,7 @@ done
 # Check explicit adapters with only the installed libraries available.
 cp -R "$root/experiments/collection-contracts" readings
 cp -R "$root/experiments/core-foundations/lookup" lookup
-for suite in readings readings/access readings/selection lookup; do
+for suite in readings readings/access readings/selection readings/keyed readings/methods lookup; do
     "$cli" test "$suite/main.kvist" --ownership-audit --track-memory
 done
 

@@ -1,0 +1,84 @@
+(package tests)
+(import t "kvist:test")
+(import mem "core:mem")
+(import f "fold")
+(import s "../signal")
+
+;; Compare an itemized bill with a compressed stream of toll gate IDs.
+(defstruct Charge [gate: int cents: i64])
+(defstruct Trip [visits: int total: i64 last-gate: int])
+
+(defn ticket [x: Charge] -> [gate: int cents: i64]
+  (return x.gate x.cents))
+
+(defn tariff [id: int] -> [gate: int cents: i64]
+  (case id
+    4 (return id 0)
+    7 (return id 15)
+    3 (return id 20)
+    (panic "unknown gate")))
+
+(defn until-limit [a: Trip gate: int cents: i64] -> [next: Trip done?: bool]
+  (let [next (Trip (+ 1 a.visits) (+ a.total cents) gate)]
+    (return next (>= next.total 50))))
+
+(defn reference [charges: []Charge] -> Trip
+  (let [trip (Trip)]
+    (for [charge charges]
+      (inc! trip.visits)
+      (set! trip.total (+ trip.total charge.cents))
+      (set! trip.last-gate charge.gate)
+      (when (>= trip.total 50) (break)))
+    trip))
+
+(t.deftest both-sources-stop-at-the-charge-that-reaches-the-limit
+  (let [bill ([]Charge [(Charge 4 0) (Charge 7 15) (Charge 7 15)
+                        (Charge 3 20) (Charge 3 20)])
+        expected (reference bill)
+        meter (s.Meter)
+        runs ([]s.Run [(s.Run 4 1) (s.Run 7 2) (s.Run 3 1000000)])
+        gates (s.Signal runs (addr meter))]
+    (t.is (= expected (Trip 4 50 3)))
+    (t.is (= expected (f.keyed ticket until-limit (Trip) bill)))
+    (t.is (= expected (f.keyed tariff until-limit (Trip) gates)))
+    (t.is (= 1 meter.starts))
+    (t.is (= 4 meter.offers))))
+
+;; Each gate contributes one digit, including repeated visits and free gates.
+(defn trace [route: int gate: int cents: i64] -> [next: int done?: bool]
+  (return (+ (* route 10) gate) false))
+
+(t.deftest preserve-order-and-duplicates
+  (let [meter (s.Meter)
+        gates (s.Signal ([]s.Run [(s.Run 3 1) (s.Run 7 2) (s.Run 4 1)]) (addr meter))
+        bill ([]Charge [(Charge 3 20) (Charge 7 15) (Charge 7 15) (Charge 4 0)])]
+    (t.is (= 3774 (f.keyed tariff trace 0 gates)))
+    (t.is (= 3774 (f.keyed ticket trace 0 bill)))
+    (t.is (= 4 meter.offers))))
+
+(t.deftest empty-input-preserves-the-seed
+  (let [meter (s.Meter)
+        gates (s.Signal (zero []s.Run) (addr meter))
+        seed (Trip 1 15 7)]
+    (t.is (= seed (f.keyed tariff until-limit seed gates)))
+    (t.is (= seed (f.keyed ticket until-limit seed (zero []Charge))))
+    (t.is (= 0 meter.offers))))
+
+(t.deftest both-folds-and-concrete-loop-allocate-nothing
+  (let [bill ([]Charge [(Charge 7 15) (Charge 7 15)])
+        meter (s.Meter)
+        gates (s.Signal ([]s.Run [(s.Run 7 2)]) (addr meter))
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [expected (reference bill)
+          a (f.keyed ticket until-limit (Trip) bill)
+          b (f.keyed tariff until-limit (Trip) gates)
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= expected (Trip 2 30 7)))
+      (t.is (= a expected))
+      (t.is (= b expected))
+      (t.is (= 0 allocations)))))

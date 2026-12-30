@@ -80,3 +80,24 @@ before adopting a general library API.
 ```sh
 ./kvist test experiments/collection-contracts/selection/main.kvist --track-memory --ownership-audit
 ```
+
+## Reusing methods and keyed reductions
+
+The [method example](methods/main.kvist) defines eligibility and scoring
+separately. One saved transform picks the first two eligible scores
+from jobs or attempts. Run `lifetimes --calls` on the example. At the
+definition of `first-two`, `ready?` selects `unblocked?` for a job and
+`accepted?` for an attempt. The two selections for `score` are `points`
+and `net`. Both uses specialize the same source expression.
+
+The [keyed reduction](keyed/README.md) takes the other approach. The
+caller supplies an ordinary procedure that returns a key and a value.
+It can keep the same pricing policy while changing how a reading
+supplies those values. This is a separate trial from `core.reduce-kv`,
+which iterates a native map in native order.
+
+```sh
+./kvist test experiments/collection-contracts/methods/main.kvist --track-memory --ownership-audit
+./kvist lifetimes experiments/collection-contracts/methods/main.kvist --calls
+./kvist test experiments/collection-contracts/keyed/main.kvist --track-memory --ownership-audit
+```

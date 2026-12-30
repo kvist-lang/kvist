@@ -5,8 +5,8 @@
 [ninth candidate](release-candidate-plan.md#ninth-candidate-work).
 The [design principles](design-principles.md) stand. The
 [experiment inventory](experiment-status.md) and the language guides
-describe what users can rely on today. See the [first milestone](#first-milestone)
-for the results and next decision.
+describe what users can rely on today. See the [first](#first-milestone) and
+[second milestone](#second-milestone) for results and the next decision.
 
 ## What success looks like
 
@@ -176,3 +176,71 @@ protocols, automatic iterator registration, arbitrary associated tuples
 and inline adapters stay experimental. Revisit the other tracks at the
 next application milestone. No Vev rollout, Odin pin or release follows
 automatically from these tests.
+
+## Second milestone
+
+**30 December 2026 · building on `7f83ddaf`.** One saved transform
+can now use unary scalar methods with more than one input type.
+The [billing experiment](../experiments/functional-vev/fields/README.md)
+is a consumer of the Vev package at `9c8d8b90`. It exercises two
+independent ways to select behavior.
+
+* An attribute is the receiver of `read-at`. It determines the type of
+  the result. The entity identifies the snapshot. Presence stays
+  separate from an integer zero or a boolean false.
+* A projected record or draft is the receiver of `eligible?` and
+  `days`. The same saved filter and mapper select two pairs of concrete
+  procedures. Changes to an imported implementation are visible in
+  generated code and `lifetimes --calls`, even after a same-size edit
+  with an unchanged timestamp.
+
+This answers part of the question about callable attributes. A named
+protocol method works in higher-order code. An attribute object still
+needs a reader. The plain projection here materializes an array. It
+does not establish zero-copy navigation or the lifetime of returned
+text. Keep direct reads as the baseline.
+
+### Library decisions
+
+* Use `(or-else (read-at attr entity) fallback)` for a direct optional
+  read. Its fallback runs only on a miss. A [static reader parameter](../experiments/core-foundations/lookup-methods/README.md)
+  lets a library accept independent methods and ordinary procedures
+  when the concrete signature is known. Its arguments are eager. The
+  comparison helper stays outside the automatic core vocabulary.
+* [Keyed reduction](../experiments/collection-contracts/keyed/README.md)
+  worked with an ordinary entry procedure and `Reducible`. Itemized and
+  compressed representations agreed with a handwritten loop, including
+  the charge at the stop point. Keep the native map fast path. A new
+  protocol would need a source whose natural traversal cannot use this
+  representation economically.
+* [Optional reads](ownership.md#optional-results-and-defaults) exposed
+  lost owners on misses and escaping views. The compiler checks known
+  named results and restricts generic static fallback readers to plain
+  results. Bind resource-bearing results explicitly. Keep
+  [conditional DB handles](../experiments/functional-vev/README.md#open-question-about-conditional-writes)
+  separate until both branches have sufficient lifetime evidence.
+
+### Real application check
+
+Vev subsequently committed its [invoice application](../experiments/functional-vev/README.md#invoice-application-and-migration-reports)
+at `d4464453`, pinned to the previous standard Kvist candidate. Its 13
+tests and multi-process checks passed unchanged and with the new direct
+record field access. The small migration report reproducer also works.
+Returning the full report through the reduction still needs path-specific
+evidence. Keep that case alongside the application rather than expanding
+the compiler to recognize one more source spelling.
+
+### Next application milestone
+
+Compare a borrowed invoice projection that is consumed while its
+snapshot is alive with a copied message used after the snapshot closes.
+Start with direct readers and explicit copying. Use a second ordinary
+Kvist source outside Vev. Require accurate diagnostics for returning a
+view of local storage, for dropping an owner on a miss and for taking
+either side of a conditional. Measure copies and cleanup on both
+paths before allowing text in an associated slot. If an ordinary
+library function expresses the operation safely, keep it in Kvist.
+
+The next review should compare the two complete workflows, including
+their costs and errors. Additional convenience syntax, protocols and
+automatic core names can wait for evidence from those programs.

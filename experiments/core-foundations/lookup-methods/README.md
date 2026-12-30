@@ -51,7 +51,12 @@ protocol requirement in the policy. `kvist lifetimes --calls` on the
 application identifies the selected method at each use. The emitted
 Odin passes a procedure constant. There is no runtime method table.
 
-For now, pass methods positionally to static parameters. Every return
+Standard Kvist supports this example. For one read prefer
+`(or-else (s.by-sku prices key) -1)`. Its fallback runs only on a miss.
+The generic policy is useful for comparing readers. Its fallback is
+an ordinary eager argument. See [the Vev comparison](../../functional-vev/fields/README.md).
+
+Pass methods positionally to static parameters. Every return
 slot must be a plain value. For buffers or managed results, see the
 [explicit ownership contracts](../lookup-ownership/README.md).
 

@@ -709,7 +709,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                     }
                 }
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when STATIC_PROTOCOLS {
                 if pass == .Callbacks {
                     mapping, issue := contextual_unary_callback(e, param, actuals[idx], names[:], types[:])
                     if issue.message != "" {

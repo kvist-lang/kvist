@@ -878,6 +878,51 @@ explicitly and branch on the status. The
 [tracked cases](../experiments/try/README.md) exercise both exits,
 including a callback with its own local allocation.
 
+## Optional results and defaults
+
+The flag in a pair such as `[value: []int ok: bool]` tells the caller
+whether the lookup succeeded. It says nothing about who must release
+the first slot. A miss can still return a fresh allocation.
+
+For a plain value use `(or-else (read key) fallback)`. A stored zero or
+false is a hit. For a known Kvist reader returning a slice view and a
+boolean, keep both possible sources alive. For example, this return
+would let a view escape from a local array on the hit path.
+
+```clojure
+(defn read [xs: []int hit: bool] -> [v: []int ok: bool]
+  (return xs hit))
+
+(defn invalid [hit: bool other: []int] -> []int
+  (let [buf ([3]int [1 2 3])]
+    (or-else (read buf[:] hit) other)))  ;; KVO005
+```
+
+Swapping `buf[:]` and `other` makes the miss path unsafe. Using the
+view locally while both sources are alive is fine. When an intermediate
+binding merges several possible owners the audit can report a
+conservative warning.
+
+For a reader returning owned storage, bind both slots. In this example
+the reader always allocates. The same `defer` covers both exits.
+
+```clojure
+(defn allocate [n: int hit: bool] -> [items: []int ok: bool]
+  (return (make []int n) hit))
+
+(defn size [hit: bool] -> int
+  (let [[items ok] (allocate 3 hit)]
+    (defer (delete items))
+    (if ok (len items) 0)))
+```
+
+The compiler rejects discarding a known managed result, an owned text
+result or an owned slice via `or-else`. The [regressions](../tests/compiler_optional_slice_test.odin)
+cover direct named Kvist results. Opaque callbacks and foreign readers
+can require separate checks. In a [generic fallback policy](../experiments/core-foundations/lookup-methods/README.md)
+the reader and fallback share a value type. Use plain values there.
+Keep the lifetime contract explicit for readers that produce storage.
+
 ## Manual Control
 
 Automatic cleanup is optional in the practical sense: writing `delete`,

@@ -723,6 +723,9 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             }
             call_args := call.items[1:]
             resolution := keyword_args_call_resolution(e, proc_decl, call_args)
+            if err := validate_lookup_fallback(e, origin, call_args, resolution); err.message != "" {
+                return "", err, false
+            }
             if err := validate_static_transform_buffers(e, proc_decl, call_args, resolution); err.message != "" {
                 return "", err, false
             }
@@ -999,7 +1002,7 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
         name := map_value_path(form.text)
         when STANDARD_PROTOCOLS {
             if op := operation_contract(e, name); op != nil && op.user_method {
-                return "", Compile_Error{message = "standard Kvist requires a direct method call", span = form.span}, false
+                return "", Compile_Error{message = "use a direct method call or a static callback with a known input type", span = form.span}, false
             }
         }
         if _, transform := find_transform_decl(e, name); transform {

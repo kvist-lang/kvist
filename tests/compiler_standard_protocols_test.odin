@@ -53,7 +53,8 @@ standard_protocols_reject_wider_contracts :: proc(t: ^testing.T) {
         {"(defn size [v: (Sized $T)] -> int (measure v)) (defn inferred [v: $V] -> int (size v))", "explicit constraint"},
         {"(defn two [a: (Sized $A) b: (Sized $B)] -> int (+ (measure a) (measure b)))", "one explicit protocol constraint"},
         {"(defn size [v: (Sized $T)] -> int (measure v)) (def choose (overload get-x size))", "overloaded protocol constraints"},
-        {"(defn via [$f: (fn [v: Box] -> int) v: Box] -> int (f v)) (defn run [] -> int (via measure (Box 1)))", "direct method call"},
+        {"(defn via [f: (fn [v: Box] -> int) v: Box] -> int (f v)) (defn run [] -> int (via measure (Box 1)))", "static callback parameter"},
+        {"(defn run [] (let [f measure] (println (f (Box 1)))))", "direct method call"},
         {"(defstruct Bag [items: []int]) (defn sz [v: Bag] -> int (len v.items)) (p.extend-type Bag Sized (measure sz))", "plain struct"},
         {"(defmacro forge [] `(experimental-extend-protocol Sized Box [measure get-x])) (forge)", "KVIST_EXPERIMENTAL_EXTENSIONS"},
     }) {

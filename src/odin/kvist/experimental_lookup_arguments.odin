@@ -42,7 +42,9 @@ prepare_lookup_callbacks :: proc(e: ^Emitter, original, concrete: ^Proc_Decl, ca
         name := map_name(arg.text)
         defer delete(name)
         group, known := find_overload_decl(e, name)
-        if !known || group.operation == nil || group.operation.item_slot == 0 { continue }
+        if !known || group.operation == nil { continue }
+        scalar := scalar_method_callback(group)
+        if group.operation.item_slot == 0 && !scalar { continue }
         if _, local := lookup_local_type(e, name); local { continue }
         // A generic library may accept just a function. In that case the
         // other arguments supply the signature without a protocol parameter.
@@ -52,7 +54,7 @@ prepare_lookup_callbacks :: proc(e: ^Emitter, original, concrete: ^Proc_Decl, ca
             if original == concrete {
                 valid: bool
                 inferred, _, valid = proc_decl_specialized_signature_for_args(e, original, args)
-                if !valid { return {message = "cannot infer lookup callback signature", span = arg.span} }
+                if !valid { return {message = "cannot infer method callback signature", span = arg.span} }
                 params = inferred[:]
             }
             if len(original.mapping_requirements) == 0 {
@@ -72,6 +74,14 @@ prepare_lookup_callbacks :: proc(e: ^Emitter, original, concrete: ^Proc_Decl, ca
         defer delete(inputs)
         if !valid || len(inputs) != len(op.params) {
             return {message = fmt.tprintf("%s expects %d arguments", op.source_name, len(op.params)), span = args[i].span}
+        }
+        if scalar {
+            output, single := proc_type_single_return_type(p.ty)
+            if !single { return {message = "method requires a single callback result", span = arg.span} }
+            selected, issue := resolve_mapping_callback(e, arg, "", inputs[:], output, true)
+            if issue.message != "" { return issue }
+            call.items[i+1].text = selected.member
+            continue
         }
         // Parsing guarantees one receiver in op.params. The linker
         // verifies identical parameter counts on all its adapters.
@@ -124,6 +134,44 @@ prepare_lookup_callbacks :: proc(e: ^Emitter, original, concrete: ^Proc_Decl, ca
             inspect_call_use(e, args[i].span, "selected", member.name, mapping_method_label(op))
         }
         call.items[i+1].text = member.name
+    }
+    return {}
+}
+
+// A static reader returning (V, bool) can produce a borrowed view or an
+// owner even on a miss. A generic procedure choosing between that slot
+// and a V argument has no transfer contract for either path. Check the
+// actual item type also for ordinary functions, before Odin specializes
+// the wrapper. Protocol methods already enforce this at registration.
+validate_lookup_fallback :: proc(
+    e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, resolution: Keyword_Args_Call_Resolution,
+) -> Compile_Error {
+    if callee.returns.kind != .Single || resolution.mode == .Ambiguous { return {} }
+    result := extension_type_name(callee.returns.single_ty)
+    for &p, i in callee.params {
+        if !static_proc_param(p) || !strings.contains(p.ty, "$") { continue }
+        slots, parsed := proc_type_return_types(p.ty)
+        defer delete(slots)
+        if !parsed || len(slots) != 2 || slots[1] != "bool" || extension_type_name(slots[0]) != result { continue }
+        // A reducing step returns its accumulator. Its seed and stop flag
+        // have a separate contract from a value produced by a reader.
+        inputs, valid := proc_type_param_types(p.ty)
+        defer delete(inputs)
+        if !valid || (len(inputs) > 0 && extension_type_name(inputs[0]) == result) { continue }
+        fallback := false
+        for param in callee.params {
+            if extension_type_name(param.ty) == result { fallback = true; break }
+        }
+        if !fallback { continue }
+        generics := proc_decl_generic_candidates(callee)
+        defer delete(generics)
+        if !generic_param_in_slice(generics[:], result) { continue }
+        params, returns, known := proc_decl_specialized_signature_for_args(e, callee, args)
+        defer delete(params)
+        if known && type_text_is_plain_value(e, returns.single_ty) { continue }
+        positional := resolution.split if resolution.mode == .Named else len(args)
+        arg := static_transform_argument(args, positional, i, &p)
+        return {message = "a generic lookup with a fallback requires a plain result. Bind the reader's value and status directly and handle storage on both paths", span = arg.span}
     }
     return {}
 }

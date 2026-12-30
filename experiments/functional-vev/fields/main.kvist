@@ -1,0 +1,95 @@
+(package tests)
+(import t "kvist:test")
+(import policy "./policy")
+(import v "../vev")
+(import b "./billing")
+
+(defn- sample [memory: ^v.Memory] -> v.DB
+  (let [ops ([]v.Change [(v.assert-fact (v.quantity 42 b.terms.key 0))
+                         (v.assert-fact (v.quantity 42 b.active.key 1))
+                         (v.assert-fact (v.quantity 43 b.terms.key 21))
+                         (v.assert-fact (v.quantity 43 b.active.key 0))
+                         (v.assert-fact (v.quantity 44 b.active.key 1))
+                         (v.assert-fact (v.quantity 45 b.terms.key 30))])
+        [db issue] (v.with (v.empty memory) ops)]
+    (when (!= issue .None) (panic "invalid fixture"))
+    db))
+
+(t.deftest defaults-only-on-absence
+  (let [memory (v.Memory) db (sample (addr memory))
+        a (v.entity db 42) inactive (v.entity db 43)
+        [n has-days] (b.read-at b.terms a)
+        [flag has-flag] (b.read-at b.active inactive)]
+    (defer (v.close (addr memory)))
+    (t.is (and has-days (= n 0) has-flag (not flag)))
+    (t.is (= 0 (policy.get-or b.read-at b.terms a 14)))
+    (t.is (not (policy.get-or b.read-at b.active inactive true)))
+    (t.is (= 14 (policy.get-or b.read-at b.terms (v.entity db 44) 14)))
+    (t.is (policy.get-or b.read-at b.active (v.entity db 45) true))
+    (t.is (= 14 (policy.get-or b.read-at b.terms (v.entity db 99) 14)))))
+
+(defn- default-days [calls: ^int] -> int
+  (inc! calls^)
+  14)
+
+(t.deftest fallback-timing
+  (let [memory (v.Memory) db (sample (addr memory))
+        a (v.entity db 42) missing (v.entity db 44) calls 0]
+    (defer (v.close (addr memory)))
+    (t.is (not (or-else (b.read-at b.active (v.entity db 43)) true)))
+    (t.is (or-else (b.read-at b.active (v.entity db 45)) true))
+    (t.is (= 0 (or-else (b.read-at b.terms a) (default-days (addr calls)))))
+    (t.is (= 0 calls))
+    (t.is (= 14 (or-else (b.read-at b.terms missing) (default-days (addr calls)))))
+    (t.is (= 1 calls))
+    ;; An ordinary function receives an already evaluated fallback.
+    (t.is (= 0 (policy.get-or b.read-at b.terms a (default-days (addr calls)))))
+    (t.is (= 2 calls))))
+
+(t.deftest compare-ordinary-function-across-revisions
+  (let [memory (v.Memory) base (sample (addr memory)) terms b.terms
+        [next issue] (v.with base ([]v.Change [(v.assert-fact (v.quantity 42 b.terms.key 30))]))]
+    (defer (v.close (addr memory)))
+    (t.is (= issue .None))
+    (let [original (v.entity base 42) revised (v.entity next 42)]
+      (t.is (= 0 (policy.get-or b.read-days b.terms original 14)))
+      (t.is (= 0 (policy.get-or b.read-at b.terms original 14)))
+      (t.is (= 30 (policy.get-or b.read-days b.terms revised 14)))
+      (t.is (= 30 (policy.get-or b.read-at b.terms revised 14))))))
+
+(defn- billable? [e: v.Entity] -> bool
+  (policy.get-or b.read-at b.active e false))
+
+(defn- payment-days [e: v.Entity] -> int
+  (policy.get-or b.read-at b.terms e 14))
+
+(def billing-days (comp (filter billable?) (map payment-days)))
+
+(t.deftest explicit-missing-policy-in-a-pipeline
+  (let [memory (v.Memory) db (sample (addr memory))
+        accounts ([]v.Entity [(v.entity db 42) (v.entity db 43)
+                              (v.entity db 44) (v.entity db 45)])
+        days (into [dynamic]int billing-days accounts)]
+    (defer (v.close (addr memory)))
+    (t.is (= 2 (count days)))
+    (t.is (and (= days[0] 0) (= days[1] 14)))))
+
+(def selected-days (comp (filter b.eligible?) (map b.days)))
+
+(t.deftest one-transform-on-projections-and-drafts
+  (let [memory (v.Memory) db (sample (addr memory))
+        accounts ([]v.Entity [(v.entity db 42) (v.entity db 43)
+                              (v.entity db 44) (v.entity db 45)])
+        terms (map b.project accounts)
+        drafts ([]b.Draft [(b.Draft false 7) (b.Draft true 30) (b.Draft false 0)])
+        stored (into [dynamic]int selected-days terms)
+        pending (into [dynamic]int selected-days drafts)]
+    (defer (v.close (addr memory)))
+    (t.is (= 2 (count-if b.eligible? terms)))
+    (t.is (= 2 (count-if b.eligible? drafts)))
+    (t.is (and (= 2 (count stored)) (= 0 stored[0]) (= 14 stored[1])))
+    (t.is (and (= 2 (count pending)) (= 7 pending[0]) (= 0 pending[1])))
+    (let [offered (map b.days (filter b.eligible? drafts))]
+      (t.is (and (= 2 (count offered)) (= 7 offered[0]) (= 0 offered[1]))))
+    (t.is (= 14 (transduce selected-days + 0 terms)))
+    (t.is (= 7 (transduce selected-days + 0 drafts)))))

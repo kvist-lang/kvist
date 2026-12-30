@@ -24,6 +24,29 @@ when set; otherwise it uses the installed `bin/kvist` layout or `src/kvist`
 beside a source-built compiler. It never searches the current directory or an
 importing repository for shipped packages.
 
+## Fields of package bindings
+
+A package can export a record binding. A caller can read a direct field
+when the record type is declared in that package and is visible from
+the binding's type annotation or constructor.
+
+```clojure
+;; In the billing package
+(defstruct Days [key: v.Number])
+(def terms (Days (v.Number 6)))
+
+;; In a consumer
+(import b "./billing")
+(v.quantity 42 b.terms.key 0)
+```
+
+The compiler checks the exported binding and its declared field.
+A private binding, a misspelled field and a field on the type name
+are rejected. Inside the defining package an expression such as
+`org-number.key` also keeps its package qualifier when the record
+constructor comes from another package. A local binding still takes
+precedence. See the [package tests](../tests/compiler_binding_fields_test.odin).
+
 ## Shipped Language Packages
 
 - `kvist:core` - auto-referred macros, [identity](#identity), basic helpers and [collection operations](#core-collections). Import [function composition](#composing-functions) and [native map helpers](#selecting-keys-and-updating-values) explicitly.
