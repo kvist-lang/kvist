@@ -19,7 +19,9 @@ write.
 
 The [journal recovery comparison](recovery/README.md) tests a later
 snapshot with two static callbacks, inferred initial values and explicit
-nonempty seeds. It runs with standard Kvist.
+nonempty seeds. The [history overload comparison](journal/README.md#sharing-history-calls-across-journals-and-explicit-backends)
+checks the same choice across journal and explicit backend calls, including
+the invoice clients. Both comparisons use standard Kvist.
 
 For an independent consumer built on the next API snapshot, see
 [typed attributes, saved transformations and drafts](fields/README.md).
