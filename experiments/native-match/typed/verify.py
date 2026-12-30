@@ -1,5 +1,6 @@
 """Compare the Event macro with typed helpers and an isolated compiler patch."""
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -28,7 +29,7 @@ def run(folder, env, *args, error=None, stdin=None):
     return r.stdout if args[1] in ("compile", "macroexpand", "repl") else log
 
 
-def cli_for(mode, work):
+def cli_for(mode, work, *, constructors=False):
     folder = work / mode
     folder.mkdir()
     env = dict(os.environ, KVIST_ROOT=str(folder / "src/kvist"), KVIST_CACHE_DIR=str(folder / "cache"),
@@ -38,9 +39,16 @@ def cli_for(mode, work):
     shutil.copytree(ROOT / "src", folder / "src")
     if mode == "candidate":
         run(folder, env, "git", "apply", HERE / "candidate/inspect.patch")
+    if constructors:
+        run(folder, env, "git", "apply", HERE / "constructors/dispatch.patch")
+        core = folder / "src/kvist/core"
+        # Stage the planner in a single private helper scope.
+        sources = [HERE.parent / "patterns.kvist", HERE / "candidate/schema.kvist", HERE / "constructors/match.kvist"]
+        body = "".join(p.read_text().split("\n", 1)[1] for p in sources)
+        (core / "native_match.kvist").write_text("(package core)\n" + body)
     cli = folder / "kvist"
     flags = [] if mode == "standard" else [TYPED]
-    run(folder, env, "odin", "build", "src/cli/kvist", "-thread-count:2",
+    run(folder, env, "odin", "build", "src/cli/kvist", "-thread-count:3",
         "-warnings-as-errors", *flags, "-out:" + str(cli))
     return cli, env
 
@@ -281,6 +289,11 @@ def compare(work):
     for mode, directory in SCHEMAS.items():
         cli, env = cli_for(mode, work)
         schema = directory / "schema.kvist"
+        if mode == "candidate":
+            selectors = (directory / "selectors.kvist").read_text().removeprefix("(package tests)")
+            combined = cli.parent / "schema.kvist"
+            combined.write_text(schema.read_text() + selectors)
+            schema = combined
         app = cli.parent / "event"
         app.mkdir()
         print(mode, flush=True)
@@ -328,6 +341,66 @@ def compare(work):
     print("Identical Event expansion and generated Odin across all three builds.")
 
 
+def check_constructors(work):
+    cli, env = cli_for("candidate", work, constructors=True)
+    app = cli.parent / "constructors"
+    app.mkdir()
+    shutil.copyfile(HERE / "constructors/main.kvist", app / "main.kvist")
+    shutil.copytree(HERE / "imported/model", app / "model")
+    shutil.copyfile(HERE / "inferred/private.kvist", app / "model/private.kvist")
+    tracked(cli, env, app, 3, "miss")
+    odin = run(app, env, cli, "compile", "main.kvist")
+    if odin.count("observed(decision, visits)") != 1 or "#assert((type_of(subject_" not in odin:
+        raise AssertionError("expected one evaluation and a static type check")
+    check_edit(cli, env, app, "main.kvist", "Urgent", "Latest",
+               "expected m.Alias-Priority pattern at .Urgent", ".Urgent", "priority:",
+               model_file="model/delivery.kvist")
+    for pattern, message, token in [
+        ("(Decision :delay n) n", "needs a final _ arm", "(match"),
+        ("(Decision :delay n) n (Reply :timed-out n) n _ 0",
+         "expected a constructor pattern for Decision", "(Reply"),
+        ("(m.Alias-Reply :absent _) 1 _ 0", "unknown m.Alias-Reply variant :absent", ":absent"),
+        ("(Decision :delay _) 1 (Decision :delay 2) 2 _ 0", "unreachable arm", "(Decision :delay 2)"),
+        ("(m.Exposed :received _) 1 _ 0", "member type is private or unavailable", "(match"),
+    ]:
+        call = f"(match value {pattern})"
+        diagnostic = run(app, env, cli, "macroexpand", "main.kvist", call, error=message)
+        if f":<eval>:1:{1 + call.index(token)}:" not in diagnostic or "__kvist_patterns" in diagnostic:
+            raise AssertionError(diagnostic)
+    # A bare payload could be assigned to a union. Another union could
+    # even permit the exact same type switch. Neither is the requested type.
+    probe = app / "probe.kvist"
+    for ty in ("int", "Other"):
+        probe.write_text(f"""(package tests)
+(defn bad [value: {ty}] -> int
+  (match value (Reply :timed-out n) n _ 0))
+""")
+        diagnostic = run(app, env, cli, "test", "main.kvist", error="match expects a subject of type Reply")
+        if "probe.kvist:3:" not in diagnostic:
+            raise AssertionError(diagnostic)
+    probe.write_text("""(package tests)
+(defn bad [value: Data] -> int
+  (match value (kind :unknown _) 1 _ 0))
+""")
+    run(app, env, cli, "compile", "main.kvist", error="unknown Data kind in match pattern")
+    probe.unlink()
+    tracked(cli, env, app, 3, "hit")
+    print("Constructor match checked actual subject types, captures, ordering, visibility and Data dispatch.")
+
+
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory(prefix="kvist-patterns-") as tmp:
-        compare(Path(tmp).resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--constructors", type=Path, metavar="DIR",
+                        help="build only the standalone constructor experiment under DIR/candidate")
+    args = parser.parse_args()
+    if args.constructors:
+        work = args.constructors.resolve()
+        work.mkdir(parents=True, exist_ok=True)
+        cli, env = cli_for("candidate", work, constructors=True)
+        print(cli)
+    else:
+        with tempfile.TemporaryDirectory(prefix="kvist-patterns-") as tmp:
+            work = Path(tmp).resolve()
+            compare(work)
+            (work / "native").mkdir()
+            check_constructors(work / "native")

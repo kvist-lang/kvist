@@ -108,6 +108,10 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form, owner: ^Proc_Decl = n
     name, decl, direct := resolve_proc_call_decl(e, head)
     if !direct {
         member, selected := resolve_overload_member(e, name, args)
+        if !selected && !call.items[0].local_call {
+            member = struct_text_reader(e, name, args)
+            selected = member != nil
+        }
         if !selected || member == nil {
             // A constrained procedure is lowered before it is specialized.
             // The operation fixes the tuple shape. Its selected adapter

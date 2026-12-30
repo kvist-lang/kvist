@@ -551,6 +551,35 @@ collection_overload_member :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_
     return nil
 }
 
+// Destructuring fixes the result count. If every viable declaration with
+// that count agrees, callbacks can capture those locals by value. Keep the
+// overload intact for Odin and never infer a result owner from agreement.
+overload_binding_results :: proc(e: ^Emitter, name: string, call: CST_Form, count: int) -> []Named_Return {
+    if count < 2 || call.items[0].local_call { return nil }
+    group, found := find_overload_decl(e, name)
+    if !found || group.operation != nil || group.derived_overload != nil || len(group.extension_members) != 0 { return nil }
+    if _, local := lookup_local_type(e, name); local { return nil }
+    args := call.items[1:]
+    if first_keyword_arg_tail_start(args) >= 0 { return nil }
+    common: []Named_Return
+    for member in group.overload_members {
+        fn, known := find_proc_decl(e, member)
+        if !known { return nil }
+        if !proc_accepts_positional_arg_count(fn, len(args)) || len(fn.returns.named) != count { continue }
+        vars := proc_decl_generic_candidates(fn)
+        defer delete(vars)
+        if len(vars) != 0 { return nil }
+        if common == nil {
+            common = fn.returns.named[:]
+            continue
+        }
+        for result, i in common {
+            if result.ty != fn.returns.named[i].ty { return nil }
+        }
+    }
+    return common
+}
+
 overload_obvious_call_return_type :: proc(e: ^Emitter, overload_name: string, args: []CST_Form) -> (string, bool) {
     overload_decl, ok_overload := find_overload_decl(e, overload_name)
     if !ok_overload {
@@ -1636,14 +1665,18 @@ bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding) {
                     bind_local_type(e, name, result_ty)
                 }
             }
-            if proc_decl, ok := named_result_call_decl(e, binding.value); ok && len(proc_decl.returns.named) == len(binding.pattern) {
+            results: []Named_Return
+            if proc_decl, ok := named_result_call_decl(e, binding.value); ok {
                 if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, binding.value.items[1:]); specialized {
                     proc_decl = concrete
                 }
+                results = proc_decl.returns.named[:]
+            } else {
+                results = overload_binding_results(e, head_name, binding.value, len(binding.pattern))
+            }
+            if len(results) == len(binding.pattern) {
                 for name, idx in binding.pattern {
-                    if name != "" {
-                        bind_local_type(e, name, proc_decl.returns.named[idx].ty)
-                    }
+                    if name != "" { bind_local_type(e, name, results[idx].ty) }
                 }
             }
         }

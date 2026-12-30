@@ -905,6 +905,17 @@ indexed_callback_call :: proc(e: ^Emitter, callback: CST_Form, index_text, input
     return emit_call_text(transform_callee(e, callback, proc_name, proc_decl), []string{index_text, input_text}), proc_decl.returns.single_ty, {}, true
 }
 
+keep_callback_member :: proc(
+    e: ^Emitter, callback: CST_Form, name, input: string, indexed: bool,
+) -> (^Proc_Decl, Compile_Error) {
+    if fn, found := find_proc_decl(e, name); found { return fn, {} }
+    group, found := find_overload_decl(e, name)
+    if !found || input == "" || group.operation != nil ||
+       group.derived_overload != nil || len(group.extension_members) != 0 { return nil, {} }
+    inputs := [?]string{"int", input}
+    return match_callback_overload(e, callback, group, inputs[0 if indexed else 1:])
+}
+
 keep_callback_call :: proc(
     e: ^Emitter, callback: CST_Form, input_text, input_ty, index: string, resolved: ^Proc_Decl,
 ) -> (text, value_ty: string, err: Compile_Error, ok: bool) {
@@ -926,12 +937,13 @@ keep_callback_call :: proc(
         if _, local := lookup_local_type(e, name); local && !callback.bound_transform {
             return "", "", {message = fmt.tprintf("transform callback %s is a local binding. Use a typed fn literal to call it", callback.text), span = callback.span}, false
         }
-        decl, found := find_proc_decl(e, name)
-        if !found || len(decl.params) != len(params)-start {
+        decl, issue := keep_callback_member(e, callback, name, input_ty, index != "")
+        if issue.message != "" { return "", "", issue, false }
+        if decl == nil || len(decl.params) != len(params)-start {
             return "", "", Compile_Error{message = fmt.tprintf("%s transform expects a known function with %d parameters: %s", op, len(params)-start, callback.text), span = callback.span}, false
         }
         for param, i in decl.params {
-            if param.ty != params[start+i].ty {
+            if decl.name == name && param.ty != params[start+i].ty {
                 return "", "", Compile_Error{message = fmt.tprintf("%s transform callback expects %s but pipeline has %s", op, param.ty, params[start+i].ty), span = callback.span}, false
             }
         }
@@ -940,7 +952,15 @@ keep_callback_call :: proc(
         }
         resolved^ = decl^
         returns = decl.returns
-        text = emit_call_text(transform_callee(e, callback, name, decl), args[start:])
+        callee := callback
+        if decl.name != name {
+            callee.bound_transform = true
+            // A saved transform may be declared in a different file.
+            if report := e.call_inspection; report != nil && report.heads[callback.span.start].text == mapping_call_label(callback) {
+                inspect_call_use(e, callback.span, "selected", decl.name, op)
+            }
+        }
+        text = emit_call_text(transform_callee(e, callee, decl.name, decl), args[start:])
     }
     if returns.kind != .Named || len(returns.named) != 2 || returns.named[1].ty != "bool" {
         return "", "", Compile_Error{message = fmt.tprintf("%s transform callback must return [value: T ok: bool]", op), span = callback.span}, false

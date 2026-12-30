@@ -1361,6 +1361,12 @@ signature. See the [two implementations](../examples/coverage/packages/overloado
 and the [calls to `ops.map`](../examples/coverage/packages/ownership-overload-tests.kvist).
 The package prefix avoids emitting `map` as a standalone Odin identifier.
 
+For a binding like `[[name known] (a.company row)]`, an inline function
+can capture either local when the concrete overloads with that argument
+and result count agree on their types. This agreement alone says nothing
+about ownership. See [borrowed results](ownership.md) and
+[overloaded readers in transformations](transforms.md).
+
 Anonymous functions use `fn`:
 
 ```clojure

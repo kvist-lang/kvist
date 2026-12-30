@@ -1,0 +1,15 @@
+(package core)
+
+;; The first constructor supplies the schema. Let Odin infer the actual
+;; subject type after expansion, with all local bindings in scope. A typed
+;; assignment here would silently turn a bare payload into a union.
+(defmacro- constructor-type [T: Type] T)
+
+(defmacro- native-constructor-match [subject: Form & arms]
+  (let [ty (constructor-type (first (first arms)))
+        saved (gensym "subject")
+        body (expand-cases ty saved arms)
+        message (str "match expects a subject of type " (source ty))]
+    `(let [~saved ~subject]
+       (odin-call "#assert" (= (type-of ~saved) ~ty) ~message)
+       ~body)))

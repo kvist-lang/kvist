@@ -133,7 +133,9 @@ relays. A fallback on a miss can borrow from another argument. See
 [the invoice consumer](../../functional-vev/borrowed/README.md).
 
 An attribute can select the result type while a different argument
-supplies the bytes. The standard compiler still rejects associated
+supplies the bytes. The [ordinary overload comparison](../../collection-contracts/text/README.md#change-only-the-reader)
+now follows the source through a concrete struct key, including a cached
+implementation edit. The standard compiler still rejects associated
 text. A concrete trace of a database read cannot by itself express
 the lifetime of an opaque handle.
 

@@ -516,6 +516,44 @@ resolve_mapping_callback :: proc(
         return {inputs = signature, output = op.result, member = member.name}, {}
     }
 
+    selected, issue := match_callback_overload(e, callback, group, inputs, .Named if named else .Single, output)
+    if issue.message != "" { return {}, issue }
+    actual := selected.returns.single_ty
+    if named { actual = strings.trim_prefix(return_spec_text(selected.returns), " -> ") }
+    if fixed && !mapping_result_matches(e, output, actual) {
+        return {}, Compile_Error{message = fmt.tprintf("callback %s must return %s, got %s", callback.text, output, actual), span = callback.span}
+    }
+    return {inputs = signature, output = actual, member = selected.name}, {}
+}
+
+// Mapping can constrain the result shape before selection. With no
+// result constraint, keep selects by inputs alone and validates the
+// chosen procedure's value/presence pair afterwards.
+match_callback_overload :: proc(
+    e: ^Emitter, callback: CST_Form, group: ^Const_Decl, inputs: []string,
+    result: Return_Kind = .None, output := "",
+) -> (^Proc_Decl, Compile_Error) {
+    ambiguous := false
+    selected: ^Proc_Decl
+    members: for member in group.overload_members {
+        candidate, known := find_proc_decl(e, member)
+        if !known { return nil, Compile_Error{message = fmt.tprintf("cannot inspect callback overload %s", mapping_call_label(callback)), span = callback.span} }
+        if len(candidate.params) != len(inputs) { continue }
+        if result == .Named {
+            if candidate.returns.kind != .Named { continue }
+            if matches, _ := named_callback_returns_match_expected(e, output, candidate.returns.named[:]); !matches { continue }
+        } else if result == .Single && candidate.returns.kind != .Single { continue }
+        for input, i in inputs {
+            if !callback_type_texts_equivalent(e, candidate.params[i].ty, input) { continue members }
+        }
+        if selected != nil {
+            ambiguous = true
+            break
+        }
+        selected = candidate
+    }
+    if selected != nil && !ambiguous { return selected, {} }
+
     display := strings.builder_make()
     defer strings.builder_destroy(&display)
     if len(inputs) > 1 { strings.write_byte(&display, '(') }
@@ -524,32 +562,8 @@ resolve_mapping_callback :: proc(
         strings.write_string(&display, extension_display_name(input))
     }
     if len(inputs) > 1 { strings.write_byte(&display, ')') }
-    selected: ^Proc_Decl
-    members: for member in group.overload_members {
-        candidate, known := find_proc_decl(e, member)
-        if !known { return {}, Compile_Error{message = "cannot inspect mapping callback overload", span = callback.span} }
-        if len(candidate.params) != len(inputs) { continue }
-        if named {
-            if candidate.returns.kind != .Named { continue }
-            if matches, _ := named_callback_returns_match_expected(e, output, candidate.returns.named[:]); !matches { continue }
-        } else if candidate.returns.kind != .Single { continue }
-        for input, i in inputs {
-            if !callback_type_texts_equivalent(e, candidate.params[i].ty, input) { continue members }
-        }
-        if selected != nil {
-            return {}, Compile_Error{message = fmt.tprintf("ambiguous callback %s for %s", callback.text, strings.to_string(display)), span = callback.span}
-        }
-        selected = candidate
-    }
-    if selected == nil {
-        return {}, Compile_Error{message = fmt.tprintf("no overload of %s accepts %s", callback.text, strings.to_string(display)), span = callback.span}
-    }
-    actual := selected.returns.single_ty
-    if named { actual = strings.trim_prefix(return_spec_text(selected.returns), " -> ") }
-    if fixed && !mapping_result_matches(e, output, actual) {
-        return {}, Compile_Error{message = fmt.tprintf("callback %s must return %s, got %s", callback.text, output, actual), span = callback.span}
-    }
-    return {inputs = signature, output = actual, member = selected.name}, {}
+    message := "ambiguous callback %s for %s" if ambiguous else "no overload of %s accepts %s"
+    return nil, {message = fmt.tprintf(message, mapping_call_label(callback), strings.to_string(display)), span = callback.span}
 }
 
 // Restrict conversion to synchronous eager mapping. Captured and field

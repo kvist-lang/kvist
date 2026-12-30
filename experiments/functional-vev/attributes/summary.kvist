@@ -1,0 +1,29 @@
+(package tests)
+
+;; The same names also construct slots for writes when passed integer IDs.
+(def- stored-days (keep b.payment-days))
+(def- companies (comp (keep a.company) (take 1)))
+
+(defn- add-term [n: int days: int] -> int (+ n 1))
+
+(t.deftest reuse-attribute-readers-while-the-snapshot-lives
+  (let [memory (v.Memory) data (current (addr memory))
+        rows ([]v.Entity [(v.entity data 999) (v.entity data 101)
+                          (v.entity data 102) (v.entity data 100)])
+        [name known] (a.company rows[1])
+        allocator context.allocator track (mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [sum (transduce stored-days + 0 rows)
+          present (transduce stored-days add-term 0 rows)
+          same (transduce companies
+                 (fn [prior: bool x: string] -> bool
+                   (and (= x "Syd") (= (raw-data x) (raw-data name))))
+                 false rows)
+          missing (transduce stored-days add-term 0 (slice rows 0 1))]
+      (set! context.allocator allocator)
+      (v.close (addr memory))
+      (t.is (= 0 track.total-allocation-count))
+      (t.is (and known same))
+      (t.is (and (= sum 30) (= present 2) (= missing 0))))))

@@ -1,0 +1,41 @@
+(package tests)
+
+;; Present a single decision to the caller. An empty union means no request.
+(defunion Decision [send: b.InvoiceRecipient hold: b.Problem])
+
+(defn- decide [row: books.Row] -> Decision
+  (if (= row.issue .None)
+    (Decision :send row.recipient)
+    (Decision :hold row.issue)))
+
+(defn- ordinary [result: Decision] -> int
+  (case result
+    (b.InvoiceRecipient recipient) (if (= recipient.days 0) 0 recipient.days)
+    (b.Problem issue) (if (= issue .UnknownAccount) -1 -2)
+    -3))
+
+(defn- observed [result: Decision visits: ^int] -> Decision
+  (inc! visits^)
+  result)
+
+(defn- classify [result: Decision visits: ^int] -> int
+  (match (observed result visits)
+    (Decision :send (b.InvoiceRecipient :days 0)) 0
+    (Decision :hold .UnknownAccount) -1
+    (Decision :send (b.InvoiceRecipient :days n)) n
+    (Decision :hold _) -2
+    _ -3))
+
+(t.deftest compare-constructor-patterns-on-invoice-decisions
+  (let [memory (v.Memory) base (current (addr memory))
+        invalid (change base (f.assertion (b.payment-days 100) -1))
+        decisions ([]Decision [(decide (requested base 101)) (decide (requested base 999))
+                               (decide (requested base 100)) (decide (requested invalid 100))
+                               (zero Decision) (decide (requested base 102))])
+        expected ([]int [0 -1 30 -2 -3 14]) visits 0]
+    (defer (v.close (addr memory)))
+    (for [result i decisions]
+      (let [value (classify result (addr visits))]
+        (t.is (= (ordinary result) value))
+        (t.is (= expected[i] value))
+        (t.is (= (+ 1 i) visits))))))

@@ -936,11 +936,19 @@ audit follows both inputs when a call binds its type variable to
 `string`. A result with several possible owners can produce a
 conservative warning.
 
-**Limit.** Passing the reader itself as a static procedure argument
-can still [lose the warning](../experiments/collection-contracts/text/README.md#change-only-the-reader).
-Use a direct call and keep both inputs alive, or clone the result while
-the sources are live. An opaque database handle still requires an
-application lifetime rule.
+A [named static reader](../experiments/collection-contracts/text/README.md#change-only-the-reader)
+can be passed through another function. For a concrete `[string bool]`
+signature, the audit follows the selected Kvist body through `or-else`.
+It also checks the fallback. Bind temporary owned arguments and
+fallbacks separately. A reader that can allocate even on a miss needs
+explicit handling of both results.
+
+A positional struct key can select the reader while another argument
+owns the bytes. The compiler needs a known local or constructor at one
+position where distinct struct types rule out all other candidates.
+It keeps Odin's ordinary overload call. Unknown callbacks, implicit
+conversions and a database's internal ownership remain outside this
+proof. Keep the snapshot live or clone the text before closing it.
 
 For a reader returning owned storage, bind both slots. In this example
 the reader always allocates. The same `defer` covers both exits.

@@ -18,6 +18,7 @@ Result_Dependency_Key :: struct {
     decl: ^Proc_Decl,
     result_index: int,
     parameters: u64,
+    readers: ^Optional_Text_Reader,
 }
 
 Result_Dependency_State :: enum { Visiting, Independent, Dependent, Unknown }
@@ -35,6 +36,7 @@ Result_Dependency_Query :: struct {
     // A caller auditing a scalar wrapper can request evidence that an
     // optional result actually participated in the returned expression.
     optional_view: ^bool,
+    readers: ^Optional_Text_Reader,
     reduced: bool, // transduce reducers can return an item through (reduced value).
 }
 
@@ -113,7 +115,7 @@ result_dependency_native_mutation :: proc(e: ^Emitter, form: CST_Form, names: []
     return false
 }
 
-result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: u64, query: ^Result_Dependency_Query, depth: int) -> bool {
+result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: u64, query: ^Result_Dependency_Query, depth: int, args: []CST_Form = nil) -> bool {
     ty := result_dependency_type(decl, index)
     if mask == 0 || type_text_is_managed_value(e, ty) || type_text_is_plain_value(e, ty) { return false }
     if element, array := dynamic_array_element_type(ty); array && !query.trace_views && !type_text_is_plain_value(e, element) && !type_text_is_managed_value(e, element) {
@@ -125,7 +127,18 @@ result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: 
     if depth > 48 || len(decl.body) == 0 || len(decl.params) > 64 {
         query.uncertain = true; return true
     }
-    key := Result_Dependency_Key{decl, index, mask}
+    // Two calls can have the same parameter mask and different static
+    // readers. Resolve each selection before entering the callee scope.
+    outer := query.readers
+    if query.optional_view != nil { query.readers = optional_text_readers(e, decl, args, outer) }
+    defer { query.readers = outer }
+    key := Result_Dependency_Key{decl, index, mask, query.readers}
+    if query.readers != nil {
+        for prior in query.states {
+            if prior.decl == decl && prior.result_index == index && prior.parameters == mask &&
+               same_optional_text_readers(prior.readers, query.readers) { key = prior; break }
+        }
+    }
     if state, found := query.states[key]; found {
         // Recursive calls are independent if every concrete return/constructor
         // on the cycle is independent. Visiting is a coinductive assumption;
@@ -139,6 +152,10 @@ result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: 
     push_local_type_scope(e)
     defer pop_local_type_scope(e)
     for param, i in decl.params {
+        if query.optional_view != nil && static_proc_param(param) {
+            bind_local_type(e, param.name[1:], param.ty, static_callback = true)
+            continue
+        }
         bind_local_type(e, param.name, param.ty)
         if mask & (u64(1) << uint(i)) != 0 {
             if type_text_is_plain_value(e, param.ty) { continue }
@@ -259,6 +276,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
                     dependent := result_dependency_expr(e, binding.value, scoped[:], "", result_index, len(binding.pattern), query, depth+1)
                     result_dependency_forget(&scoped, name, query)
                     if dependent { binding_names_append_unique(&scoped, name) }
+                    if query.readers != nil { bind_local_type(e, name, "") }
                 }
             } else {
                 binding_ty := binding.ty
@@ -266,7 +284,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
                 dependent := result_dependency_expr(e, binding.value, scoped[:], binding_ty, 0, 1, query, depth+1)
                 result_dependency_forget(&scoped, binding.name, query)
                 if dependent { binding_names_append_unique(&scoped, binding.name) }
-                if binding_ty != "" { bind_local_type(e, binding.name, binding_ty) }
+                if binding_ty != "" || query.readers != nil { bind_local_type(e, binding.name, binding_ty) }
             }
         }
         if value { return result_dependency_body(e, form.items[2:], scoped[:], ty, index, count, query, depth+1) }
@@ -317,12 +335,28 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
         }
         return false
     }
-    if query.optional_view != nil && head == "odin-infix" && optional_value_reader(e, form) != nil {
-        // Only the first result supplies storage. The status selects an
-        // arm, and the fallback has its own lifetime.
-        query.optional_view^ = true
-        return result_dependency_expr(e, form.items[2], names, ty, 0, 2, query, depth+1) ||
-               result_dependency_expr(e, form.items[3], names, ty, 0, 1, query, depth+1)
+    if query.optional_view != nil && head == "odin-infix" {
+        if call := optional_value_call(form); call != nil {
+            // Only the first result supplies storage. A static parameter
+            // resolves to its selected body, never to a namesake helper.
+            selected := optional_text_selected(e, query.readers, call.items[0])
+            if selected == nil {
+                direct := optional_value_reader(e, form)
+                if direct == nil { return false }
+                if direct.returns.named[0].ty == "string" && !result_symbol_maps_to_name(call.items[0], direct.name) { selected = direct }
+            }
+            query.optional_view^ = true
+            if selected != nil {
+                origin := named_result_origin(e, selected, 0)
+                positions, scratch := direct_call_arguments(e, selected, call.items[1:])
+                defer delete(scratch)
+                for slot, i in positions {
+                    if slot != 0 && origin.inputs & (u64(1) << uint(i)) != 0 &&
+                       result_dependency_expr(e, call.items[slot], names, "", 0, 1, query, depth+1) { return true }
+                }
+            } else if result_dependency_expr(e, call^, names, ty, 0, 2, query, depth+1) { return true }
+            return result_dependency_expr(e, form.items[3], names, ty, 0, 1, query, depth+1)
+        }
     }
     if (query.projected || query.trace_views) && len(form.items) == 2 && form.items[1].kind == .Vector {
         // A typed native array literal copies its slots. Each descriptor
@@ -387,7 +421,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
             parameter_index, found := call_parameter_index(params, arg_index)
             if found && result_dependency_expr(e, arg, names, "", 0, 1, query, depth+1) { mask |= u64(1) << uint(parameter_index) }
         }
-        return result_dependency_proc(e, called, index, mask, query, depth+1)
+        return result_dependency_proc(e, called, index, mask, query, depth+1, args)
     }
     if head != "string" && head != "odin-slice" && head != "slice" &&
        head != "__kvist_slice" && head != "addr" && head != "deref" && head != "transmute" {

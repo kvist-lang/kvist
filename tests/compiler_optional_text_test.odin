@@ -164,3 +164,41 @@ optional_text_follows_concrete_and_generic_wrappers :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+struct_key_selects_the_reader_but_does_not_own_the_text :: proc(t: ^testing.T) {
+    header :: `(package main)
+(import strings "core:strings")
+(defstruct Title [id: int])
+(defstruct Cost [id: int])
+(defn title [key: Title a: string b: string hit: bool] -> [v: string ok: bool] (return a hit))
+(defn cost [key: Cost a: string b: string hit: bool] -> [v: int ok: bool] (return key.id hit))
+(def field (overload cost title))
+(defn relay [key: Title a: string b: string hit: bool other: string] -> string
+  (or-else (field key a b hit) other))
+`
+    for sample in ([]struct{binding: string, warnings: int}{
+        {`[v found] (field key s "b" true)`, 1},
+        {`v (try (field key s "b" true))`, 1},
+        {`v (or-else (field (Title 0) s "b" true) "")`, 1},
+        {`v (relay key s "b" true "")`, 1},
+        {`v (relay key "a" s true "")`, 0},
+        {`v (relay key "a" "b" false s)`, 1},
+    }) {
+        source := fmt.tprintf(`%s(defn probe [] -> [n: int ok: bool]
+  (let [s (strings.clone "abc") key (Title 0) %s]
+    (delete s)
+    (return (len v) true)))`, header, sample.binding)
+        result, issue, ok := kvist.compile_source_with_map(source)
+        defer kvist.compile_error_delete(&issue)
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        if !testing.expectf(t, ok && len(result.warnings) == sample.warnings, "%s %s %v", sample.binding, issue.message, result.warnings) { continue }
+        testing.expect(t, !strings.contains(result.output, "delete(v)"), result.output)
+        for warning in result.warnings {
+            testing.expect_value(t, warning.code, kvist.Compile_Warning_Code.Ownership_Borrowed_Escape)
+            testing.expect_value(t, source[warning.span.start:warning.span.end], "v")
+        }
+    }
+}

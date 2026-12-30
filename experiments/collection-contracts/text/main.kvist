@@ -61,3 +61,34 @@
         (t.is (= (i64 (len expected)) live))
         (t.is (= 3 track.total-allocation-count))
         (t.is (= 0 track.current-memory-allocated))))))
+
+(defn- select-label [$reader: (fn [station: Station id: int] -> [label: string ok: bool])
+                     station: Station id: int other: string] -> string
+  (or-else (reader station id) other))
+
+(defn- copy-label [id: int] -> string
+  (let [name (strings.clone "Bryggen") :defer
+        other (strings.clone "Away") :defer
+        station (Station 0 name)
+        selected (select-label label-at station id other)]
+    (strings.clone selected)))
+
+(t.deftest static-reader-keeps-the-selected-buffer
+  (for [expected id ([]string ["Bryggen" "Away"])]
+    (let [name (strings.clone "Bryggen") :defer
+          other (strings.clone "Away") :defer
+          source (if (= id 0) name other)
+          allocator context.allocator track (zero mem.Tracking-Allocator)]
+      (mem.tracking-allocator-init (addr track) allocator allocator)
+      (defer (mem.tracking-allocator-destroy (addr track)))
+      (set! context.allocator (mem.tracking-allocator (addr track)))
+      (let [selected (select-label label-at (Station 0 name) id other)
+            reads track.total-allocation-count
+            saved (copy-label id) :defer]
+        (t.is (= (raw-data selected) (raw-data source)))
+        (t.is (= reads 0))
+        (t.is (= saved expected))
+        (t.is (= 3 track.total-allocation-count))
+        (t.is (= (i64 (len expected)) track.current-memory-allocated)))
+      (set! context.allocator allocator)
+      (t.is (= 0 track.current-memory-allocated)))))

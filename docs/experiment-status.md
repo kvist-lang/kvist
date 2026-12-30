@@ -1,6 +1,6 @@
 # What ships in Kvist
 
-29 December 2026 · [Consolidation plan](consolidation-2026-12-29.md) ·
+30 December 2026 · [Consolidation plan](consolidation-2026-12-29.md) ·
 [Language](language.md) · [Packages](packages.md) · [Static protocols](protocols.md)
 
 An experiment directory can contain both a regression for shipped behavior
@@ -15,6 +15,7 @@ build. It does not change an installed binary when passed to a Kvist program.
 | Standard | [Exhaustive enum case](../experiments/exhaustive-case/README.md), [try](../experiments/try/README.md), [loop, recur and direct tail calls](../experiments/recur/README.md) | Keep diagnostics, cleanup and generated control flow covered by ordinary builds. |
 | Standard | [Reusable transforms](../experiments/transform-bindings/README.md), eager [core operations](packages.md#core-collections) and the qualified [expansion helpers](../experiments/core-expansion/README.md#standard-kvist) | Preserve evaluation order, early exit and the distinction between eager output and a saved step. |
 | Standard | [Automatic identity](../experiments/core-foundations/automatic-identity/README.md), direct calls and simple generic unary callbacks | Test installed source, shadowing, borrowed slices, native result cleanup and Data. The P71 compiler switch has been removed. |
+| Standard | [Overloaded attribute readers](../experiments/functional-vev/attributes/README.md) and [borrowed text](../experiments/collection-contracts/text/README.md) | Select `keep` and `keep-indexed` from input types. Follow named static text readers and concrete struct keys. Associated results still require plain values. |
 | Standard | [Static method callbacks](protocols.md#using-a-method-as-a-callback) | Check the same saved pipeline on jobs and attempts, then [Vev terms and drafts](../experiments/functional-vev/fields/README.md). Keep the [keyed reduction](../experiments/collection-contracts/keyed/README.md) and generic fallback policy as explicit trials. |
 | Standard | [Collection adapters, lookup and record projections](protocols.md#collection-contracts) | Check the [independent sources](../experiments/collection-contracts/README.md) and [functional Vev](../experiments/functional-vev/README.md) with memory tracking. |
 | Standard | [One explicit protocol constraint and a named adapter](protocols.md) | Keep ordering, queue policy, direct imports and rejected contracts covered in ordinary builds. |
@@ -25,7 +26,7 @@ build. It does not change an installed binary when passed to a Kvist program.
 | Library trials | [Core foundations](../experiments/core-foundations/README.md) beyond the standard subset, [native distinct keys](../experiments/native-keys/README.md) and reduction-only variants in the expansion and binding trials | Decide names, representation and costs one family at a time. Prefer ordinary Kvist procedures where they express the contract. |
 | Internal mechanisms | [Library transducers](../experiments/library-transducers/README.md), [open steps](../experiments/open-transforms/README.md), [owned groups](../experiments/owned-groups/README.md) and [framed delivery](../experiments/framed-stream/README.md) | Keep step construction private while testing completion, error exits and ownership. The ordinary sink in the delivery example works today. |
 | Comparison controls | [Derivation](../experiments/derivation/README.md) and `build-call` in the [build-time comparison](../experiments/buildtime/README.md#comparing-typed-macros-with-the-earlier-generators) | Retain reproducible comparisons until typed macros cover the useful cases. Teach typed macros for generation and `comptime` for values in experimental builds. |
-| Open design | [Native constructor patterns](../experiments/native-match/README.md) | [Three schema strategies](../experiments/native-match/typed/README.md) emit identical Odin for Event. The private build follows imported types and checks combined boolean coverage. Keep a fallback for empty unions. |
+| Open design | [Native constructor patterns](../experiments/native-match/README.md) | [Three schema strategies](../experiments/native-match/typed/README.md) emit identical Odin for Event. The private build follows imported types and checks combined boolean coverage. A [fourth build](../experiments/native-match/typed/README.md#matching-an-expression) checks the subject type of an expression. Keep a fallback for empty unions. |
 
 The [application comparison](../experiments/compare_applications.py) and
 [Odin matrix](../scripts/test_odin_matrix.py) are verification tools.

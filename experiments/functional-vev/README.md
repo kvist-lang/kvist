@@ -11,6 +11,10 @@ For an independent consumer built on the next API snapshot, see
 That fixture has its own command and test counts. The
 [borrowed invoice consumer](borrowed/README.md) measures a live read,
 an independent message and scalar protocol methods on full invoice rows.
+The [attribute comparison](attributes/README.md) calls the public
+overload from `keep`, makes the generated readers private and compares
+the generated client with the explicit calls. An optional second run
+compares invoice decisions using `case` and native constructor patterns.
 
 ## Run the comparison
 

@@ -204,9 +204,13 @@ scratch_check_proc :: proc(
     return {}
 }
 
-scratch_callback :: proc(e: ^Emitter, arg: CST_Form, check_result := false, reduced := false) -> Compile_Error {
+scratch_callback :: proc(
+    e: ^Emitter, arg: CST_Form, check_result := false, reduced := false, selected: ^Proc_Decl = nil,
+) -> Compile_Error {
     fn: Proc_Literal
-    if arg.kind == .Symbol {
+    if selected != nil {
+        fn = {params = selected.params, body = selected.body, returns = selected.returns}
+    } else if arg.kind == .Symbol {
         name := map_name(arg.text)
         defer delete(name)
         decl, ok := find_proc_decl(e, name)
@@ -222,11 +226,12 @@ scratch_callback :: proc(e: ^Emitter, arg: CST_Form, check_result := false, redu
     budget := 1024
     if issue := scratch_check_proc(e, &frame, fn.body[:], len(fn.params)-1, &budget, 0); issue.message != "" {
         if arg.kind != .Symbol { return issue }
+        if selected != nil { return scratch_diagnostic(e, selected.name, issue) }
         name := map_name(arg.text)
         defer delete(name)
         return scratch_diagnostic(e, name, issue)
     }
-    if check_result && reduction_callback_borrows(e, arg, len(fn.params), 2 if fn.returns.kind == .Named else 1, reduced) {
+    if check_result && reduction_callback_borrows(e, arg, len(fn.params), 2 if fn.returns.kind == .Named else 1, reduced, selected = selected) {
         return scratch_escape(arg)
     }
     return {}
@@ -303,27 +308,14 @@ scratch_transform_error :: proc(
     e: ^Emitter, member: ^Operation_Member, steps: []Transform_Step, sink: Reduction_Consumer, transform: CST_Form,
 ) -> Compile_Error {
     if !scratch_reduction(e, member) { return {} }
-    return borrowed_transform_error(e, steps, sink, transform)
+    return borrowed_transform_error(e, steps, sink, transform, member.item)
 }
 
 borrowed_transform_error :: proc(
-    e: ^Emitter, steps: []Transform_Step, sink: Reduction_Consumer, transform: CST_Form,
+    e: ^Emitter, steps: []Transform_Step, sink: Reduction_Consumer, transform: CST_Form, item: string,
 ) -> Compile_Error {
-    for step in steps {
-        // A library boundary accepts only plain input. The stage checks
-        // its input type and any borrowed output independently.
-        if step.kind == .Library { return {} }
-        if transform_count_step(step.kind) || step.kind == .Distinct { continue }
-        if err := scratch_callback(e, step.callback); err.message != "" { return err }
-        #partial switch step.kind {
-        case .Map, .Keep, .Map_Indexed, .Keep_Indexed:
-            indexed := step.kind == .Map_Indexed || step.kind == .Keep_Indexed
-            keep := step.kind == .Keep || step.kind == .Keep_Indexed
-            if !reduction_callback_borrows(e, step.callback, 2 if indexed else 1, 2 if keep else 1) { return {} }
-        case .Mapcat:
-            if !reduction_callback_borrows(e, step.callback, 1, 1, flatten = true) { return {} }
-        }
-    }
+    passes, issue := transform_borrow_chain(e, steps, item, check_stores = true)
+    if !passes { return issue }
     if sink.kind != .Fold { return scratch_escape(transform) }
     return scratch_callback(e, sink.reducer, true, true)
 }

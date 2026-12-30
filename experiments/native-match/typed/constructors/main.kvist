@@ -1,0 +1,86 @@
+(package tests)
+(import t "kvist:test")
+(import m "./model")
+
+;; Private planner helpers must resolve before these caller declarations.
+(defmacro- branches [rows pairs fallback] (error "caller branches used"))
+(defmacro- field-row [record key rows] (error "caller field-row used"))
+
+(def Reply m.Alias-Reply)
+(defunion Other [received: m.Alias-Record timed-out: int])
+(defunion- Decision [retry: m.Retry delay: int])
+
+(defn- observed [decision: Decision visits: ^int] -> Decision
+  (inc! visits^)
+  decision)
+
+(defn- wait-time [decision: Decision visits: ^int] -> int
+  (match (observed decision visits)
+    (Decision :retry
+      (m.Retry :destination (m.Destination :policy (m.Alias-Policy :priority .Urgent :enabled true)
+                                           :delay delay)
+               :attempts attempts)) (+ delay attempts)
+    (Decision :delay 0) 60
+    (Decision :retry (m.Retry :attempts 0)) 10
+    (Decision :delay n) n
+    _ -1))
+
+;; A wrapper replaces the parameter with another union in the inner scope.
+(defmacro- replace-value [name form]
+  `(let [~name (m.Reply :timed-out 73)] ~form))
+
+(defn- replaced [value: Decision] -> int
+  (replace-value value
+    (match value (Reply :timed-out n) n _ -1)))
+
+(defn- copied [value: m.Reply] -> int
+  (let [local value]
+    (match local
+      (m.Alias-Reply :received (m.Alias-Record :level .Critical :value n)) n
+      _ -1)))
+
+(defn- nested [value: Decision] -> int
+  (let [read (fn [value: m.Exposed] -> int
+               (match value (m.Exposed :timed-out n) n _ -1))]
+    (read (m.hidden-value))))
+
+(defn- expression [value: Decision] -> int
+  (+ 1 (match value (Decision :delay n) n _ -1)))
+
+(t.deftest infer-the-actual-binding
+  (t.is (= (expression (Decision :delay 7)) 8))
+  (t.is (= (expression (zero Decision)) 0))
+  (t.is (= (replaced (Decision :delay 1)) 73))
+  (t.is (= (copied (m.Reply :received (m.Record .Critical 42))) 42))
+  (t.is (= (nested (Decision :delay 1)) -1)))
+
+(t.deftest observe-once-and-select-the-first-matching-arm
+  (let [fast (m.Destination (m.Policy .Urgent true) 2)
+        slow (m.Destination (m.Policy .Urgent false) 2)
+        inputs ([]Decision [(Decision :retry (m.Retry fast 0))
+                            (Decision :retry (m.Retry fast 5))
+                            (Decision :retry (m.Retry slow 0))
+                            (Decision :delay 0)
+                            (Decision :delay 3)
+                            (Decision :retry (m.Retry slow 3))
+                            (zero Decision)])
+        expected ([]int [2 7 10 60 3 -1 -1])
+        visits 0]
+    (for [value i inputs]
+      (t.is (= (wait-time value (addr visits)) expected[i]))
+      (t.is (= visits (+ 1 i))))))
+
+(defn- data-kind [value: Data] -> int
+  (match value
+    (kind :int n) (int (data.int n))
+    (as whole {:id 7}) 7
+    :else -1))
+
+(defn- data-as [value: Data] -> int
+  (match value (as whole [42]) 1 _ 0))
+
+(t.deftest data-match-still-uses-the-same-grammar
+  (t.is (= (data-kind 11) 11))
+  (t.is (= (data-kind {:id 7}) 7))
+  (t.is (= (data-kind false) -1))
+  (t.is (= (data-as [42]) 1)))
