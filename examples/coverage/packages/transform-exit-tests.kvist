@@ -417,3 +417,81 @@
     (t.is (= (len words) 3))
     (t.is (= words[0] "one"))
     (t.is (= words[2] "two"))))
+
+;; Even a miss owns a buffer. The consumer gets only the rows that
+;; survive the pipeline, including when it stops after the first hit.
+(defn project-row [x: int] -> [row: [dynamic]int, ok: bool]
+  (when (= x 0) (return nil false))
+  (return ([dynamic]int [x]) (> x 0)))
+
+(def positive-rows (keep project-row))
+
+(defn above-one? [row: [dynamic]int] -> bool (> row[0] 1))
+(defn below-three? [row: [dynamic]int] -> bool (< row[0] 3))
+(defn first-slot [row: [dynamic]int] -> int row[0])
+(defn all-slots [row: [dynamic]int] -> []int (slice row 0))
+
+(t.deftest projection-owners-follow-surviving-rows
+  (let [xs ([]int [-2 1 2 3 4])
+        threshold 0
+        indexed (keep-indexed (fn [i: int, x: int] -> [v: [dynamic]int, ok: bool]
+                                (return ([dynamic]int [x i]) (> x threshold))))
+        rows (into [dynamic][dynamic]int (comp indexed (filter above-one?) (drop 1) (take 1)) xs) :defer
+        small (into [dynamic][dynamic]int (comp positive-rows (take-while below-three?)) xs) :defer
+        target (make [dynamic][dynamic]int 0) :defer
+        seen 0]
+    (arr.into! target (comp positive-rows (take 1)) xs)
+    (t.is (= 1 (count target)))
+    (t.is (= 1 target[0][0]))
+    (t.is (= 2 (count small)))
+    (t.is (= 2 small[1][0]))
+    (t.is (= 1 (count rows)))
+    (t.is (= 3 rows[0][0]))
+    (t.is (= 3 rows[0][1]))
+    (for [row target] (delete row))
+    (for [row small] (delete row))
+    (for [row rows] (delete row))
+    (for [row xs :transform (comp positive-rows (filter above-one?))]
+      (set! seen row[0])
+      (delete row)
+      (break))
+    (t.is (= 2 seen))))
+
+(t.deftest scalar-consumers-borrow-projected-rows
+  (reset-traces!)
+  (let [xs ([]int [-2 0 1 2 3 4])
+        first-val (transduce (comp positive-rows (filter above-one?))
+                    (fn [sum: int, row: [dynamic]int] -> int (reduced (+ sum row[0]))) 0 xs)
+        total (transduce (comp positive-rows (map first-slot)) + 0 xs)
+        flattened (into [dynamic]int (comp positive-rows (mapcat all-slots) (take 2)) xs) :defer
+        direct (transduce (keep (fn [x: int] -> [v: [dynamic]int, ok: bool]
+                                  (return ([dynamic]int [x]) (> x 1))))
+                 (fn [sum: int, row: [dynamic]int] -> int (reduced (+ sum row[0]))) 0 (numbers))]
+    (t.is (= 2 first-val))
+    (t.is (= 2 (count flattened)))
+    (t.is (= 2 flattened[1]))
+    (t.is (= 10 total))
+    (t.is (= 2 direct))
+    (t.is (= 2 pulls))
+    (t.is (= 1 disposals)))
+  (reset-traces!))
+
+(defstruct Source-Row [items: [dynamic]int, accepted: bool])
+(defn view-row [row: Source-Row] -> [value: [dynamic]int, ok: bool]
+  (return row.items row.accepted))
+(defn copy-selected [row: Source-Row] -> [value: [dynamic]int, ok: bool]
+  (if row.accepted (return ([dynamic]int [row.items[0]]) true)
+                   (return row.items false)))
+
+(t.deftest rejected-views-stay-with-the-source
+  (let [items ([dynamic]int [2]) :defer
+        xs ([]Source-Row [(Source-Row items false) (Source-Row items true)])
+        views (into [dynamic][dynamic]int (keep view-row) xs) :defer
+        copies (into [dynamic][dynamic]int (keep copy-selected) xs) :defer
+        total (transduce (keep view-row)
+                (fn [sum: int, row: [dynamic]int] -> int (+ sum row[0])) 0 xs)]
+    (set! items[0] 7)
+    (t.is (= 2 total))
+    (t.is (= 7 views[0][0]))
+    (t.is (= 2 copies[0][0]))
+    (for [row copies] (delete row))))

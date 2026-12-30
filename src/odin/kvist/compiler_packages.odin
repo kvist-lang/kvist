@@ -28,8 +28,11 @@ package_file_slice_delete :: proc(files: []Package_File) {
     delete(files)
 }
 
-read_package_files :: proc(dir: string, cache: ^Core_Exports_Cache = nil) -> ([]Package_File, Compile_Error, bool) {
-    if strings.has_suffix(dir, ".kvist") {
+read_package_files :: proc(
+    dir: string, cache: ^Core_Exports_Cache = nil,
+    input_path := "", overlay: ^Root_Source = nil,
+) -> ([]Package_File, Compile_Error, bool) {
+    if overlay == nil && strings.has_suffix(dir, ".kvist") {
         return read_root_package_files(dir, cache)
     }
 
@@ -40,7 +43,21 @@ read_package_files :: proc(dir: string, cache: ^Core_Exports_Cache = nil) -> ([]
     defer os.file_info_slice_delete(entries, context.allocator)
 
     paths: [dynamic]string
+    input_name, replacement := "", ""
+    if overlay != nil {
+        _, input_name = os.split_path(input_path)
+        if !strings.has_suffix(input_name, ".kvist") {
+            return nil, {message = "directory inspection expects a .kvist file"}, false
+        }
+        // Sort a new, unsaved buffer with the same spelling as its siblings.
+        // Keep the caller's spelling in locations and declarations.
+        joined, problem := os.join_path({dir, input_name}, context.allocator)
+        if problem != nil { return nil, {message = "could not resolve buffer path"}, false }
+        replacement = joined
+        append(&paths, replacement)
+    }
     for entry in entries {
+        if overlay != nil && entry.name == input_name { continue }
         if entry.type != .Regular {
             continue
         }
@@ -61,12 +78,19 @@ read_package_files :: proc(dir: string, cache: ^Core_Exports_Cache = nil) -> ([]
     defer delete(sorted)
 
     files: [dynamic]Package_File
-    for path in sorted {
-        data, read_err := os.read_entire_file_from_path(path, context.allocator)
-        if read_err != nil {
-            return nil, Compile_Error{message = fmt.tprintf("could not read file: %s", path)}, false
+    for candidate in sorted {
+        path := candidate
+        source: string
+        if overlay != nil && candidate == replacement {
+            path = input_path
+            source = overlay.text
+        } else {
+            data, read_err := os.read_entire_file_from_path(path, context.allocator)
+            if read_err != nil {
+                return nil, Compile_Error{message = fmt.tprintf("could not read file: %s", path)}, false
+            }
+            source = string(data)
         }
-        source := string(data)
         forms, err_forms, ok_forms := read_kvist_top_forms(source, path)
         if !ok_forms {
             return nil, err_forms, false
@@ -89,7 +113,7 @@ read_package_files :: proc(dir: string, cache: ^Core_Exports_Cache = nil) -> ([]
         if package_count > 1 {
             return nil, Compile_Error{message = fmt.tprintf("source package file has duplicate package declarations: %s", path)}, false
         }
-        append(&files, Package_File{path = path, path_owned = true, source = source, package_name = package_name, forms = forms})
+        append(&files, Package_File{path = path, path_owned = candidate != replacement, source = source, package_name = package_name, forms = forms})
     }
     return files[:], Compile_Error{}, true
 }
@@ -851,7 +875,7 @@ load_root_file_forms :: proc(
     eval_uses_collections := false,
     imports: ^Root_Imports = nil,
     generated: ^Generated_Collections = nil,
-    root_source: ^string = nil,
+    root_source: ^Root_Source = nil,
 ) -> (Loaded_Forms, Compile_Error, bool) {
     core_exports_cache := Core_Exports_Cache{generated = generated, imports = imports}
     defer core_exports_cache_delete(&core_exports_cache)

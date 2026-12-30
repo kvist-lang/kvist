@@ -335,3 +335,22 @@
     (t.is (= pulls 2))
     (t.is (data.equal? out[0] '[[1]]))
     (t.is (data.equal? out[1] '[[2]]))))
+
+(defn select-buffer [x: int] -> [row: [dynamic]int, ok: bool]
+  (return ([dynamic]int [x]) (> x 1)))
+
+(def later-buffers (comp (keep select-buffer) (drop 1)))
+
+(t.deftest reduction-stops-after-first-surviving-buffer
+  (let [pulls 0
+        xs (interval.Interval 1 8 (addr pulls))
+        total (transduce later-buffers
+                (fn [sum: int, row: [dynamic]int] -> int (reduced (+ sum row[0]))) 0 xs)]
+    (t.is (= 3 total))
+    (t.is (= 3 pulls))
+    (set! pulls 0)
+    (let [out (into [dynamic][dynamic]int (comp later-buffers (take 1)) xs) :defer]
+      (t.is (= 1 (count out)))
+      (t.is (= 3 out[0][0]))
+      (t.is (= 3 pulls))
+      (for [row out] (delete row)))))

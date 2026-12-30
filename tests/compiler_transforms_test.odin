@@ -3205,3 +3205,100 @@ mapcat_rejects_fresh_slices_with_unproven_element_cleanup :: proc(t: ^testing.T)
     defer kvist.compile_error_delete(&err)
     testing.expectf(t, !ok && strings.contains(err.message, "mapcat cannot release this fresh buffer safely"), "%s", err.message)
 }
+
+@(test)
+keep_transform_cleanup_follows_the_emitted_callback :: proc(t: ^testing.T) {
+    prefix :: `(package main)
+(defn project [x: int] -> [v: [dynamic]int ok: bool]
+  (return ([dynamic]int [x]) (> x 0)))
+(def selected (keep project))
+(defn run [project: (fn [x: int] -> [v: [dynamic]int ok: bool]), xs: []int] -> [dynamic][dynamic]int
+  (into [dynamic][dynamic]int `
+    suffix :: ` xs))`
+    source :: prefix + "selected" + suffix
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.contains(output, "return project(kvist_a)"))
+    testing.expect_value(t, strings.count(output, "delete(kvist_xform_"), 1)
+    testing.expect(t, strings.contains(output, "if !kvist_xform_"))
+    direct := prefix + "(keep project)" + suffix
+    invalid, err, accepted := kvist.compile_source(direct)
+    defer delete(invalid)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, !accepted && strings.contains(err.message, "local binding"), err.message)
+    if !accepted { testing.expect_value(t, direct[err.span.start:err.span.end], "project") }
+
+    wrapped :: prefix + "(keep (fn [x: int] -> [v: [dynamic]int ok: bool] (project x)))" + suffix
+    opaque, problem, valid := kvist.compile_source(wrapped)
+    defer delete(opaque)
+    defer kvist.compile_error_delete(&problem)
+    if !testing.expect(t, valid, problem.message) { return }
+    testing.expect(t, strings.contains(opaque, "return project(x)"))
+    testing.expect(t, !strings.contains(opaque, "delete(kvist_xform_"))
+}
+
+@(test)
+saved_keep_rechecks_private_allocation_after_import_edit :: proc(t: ^testing.T) {
+    dir, problem := os.make_directory_temp("", "kvist-keep-*", context.allocator)
+    if !testing.expect(t, problem == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path := fmt.tprintf("%s/main.kvist", dir)
+    cache := fmt.tprintf("%s/cache", dir)
+    lib := fmt.tprintf("%s/lib", dir)
+    testing.expect(t, os.make_directory(lib) == nil)
+    testing.expect(t, os.make_directory(cache) == nil)
+    source :: `(package main)
+(import lib "./lib")
+(def selected (keep lib.project))
+(defn run [xs: [][dynamic]int] -> [dynamic][dynamic]int
+  (into [dynamic][dynamic]int selected xs))`
+    testing.expect(t, os.write_entire_file_from_string(path, source) == nil)
+    for fresh, i in ([]bool{true, true, false, true}) {
+        code := fmt.tprintf(`(package lib)
+(defn- scratch [xs: [dynamic]int] -> [dynamic]int %s)
+(defn project [xs: [dynamic]int] -> [v: [dynamic]int, ok: bool]
+  (return (scratch xs) (> (len xs) 0)))`, fresh ? "(make [dynamic]int 3)" : "xs")
+        testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/lib.kvist", lib), code) == nil)
+        graph, issue, ok := kvist.compile_path_with_package_artifacts(path, cache_dir = cache)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, ok, issue.message) { return }
+        defer kvist.package_emit_result_delete(&graph)
+        if i == 1 { testing.expect(t, graph.packages_reused >= 2) }
+        testing.expectf(t, strings.count(graph.root.output, "delete(kvist_xform_") == (fresh ? 1 : 0),
+                        "step %d: %s", i, graph.root.output)
+    }
+}
+
+@(test)
+projected_native_buffers_cannot_be_consumed_through_aliases :: proc(t: ^testing.T) {
+    for c in ([][2]string{
+        {"(comp (keep project) (map score)) +", "(delete row) 1"},
+        {"(comp (keep project) (map score)) +", "(let [a row b a] (delete b) 1)"},
+        {"(keep project) (fn [n: int row: [dynamic]int] -> int (let [a row] (delete a) n))", "1"},
+        {"(keep project) (fn [n: int row: [dynamic]int] -> int (let [a row :defer] n))", "1"},
+    }) {
+        source := fmt.tprintf(`(package main)
+(defn project [x: int] -> [row: [dynamic]int ok: bool] (return ([dynamic]int [x]) true))
+(defn score [row: [dynamic]int] -> int %s)
+(defn run [xs: []int] -> int (transduce %s 0 xs))`, c[1], c[0])
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, !ok && strings.contains(err.message, "callback consumes parameter row"), "%s: %s", source, err.message)
+    }
+    // A new inner owner can have the same name as the borrowed descriptor.
+    safe :: `(package main)
+(defn project [x: int] -> [row: [dynamic]int ok: bool] (return ([dynamic]int [x]) true))
+(defn score [row: [dynamic]int] -> int
+  (let [a row]
+    (let [a (make [dynamic]int 1)] (delete a))
+    a[0]))
+(defn run [xs: []int] -> int (transduce (comp (keep project) (map score)) + 0 xs))`
+    generated, issue, valid := kvist.compile_source(safe)
+    defer delete(generated)
+    defer kvist.compile_error_delete(&issue)
+    testing.expect(t, valid, issue.message)
+}

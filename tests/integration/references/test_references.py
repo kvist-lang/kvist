@@ -230,6 +230,75 @@ class ReferencesTest(unittest.TestCase):
 ''')
         self.assertEqual(self.locations(self.query('answer')), ['main.kvist:3:38'])
 
+    def inspect(self, command, file, *args, status=0):
+        p = subprocess.run([CLI, command, file, *args], cwd=self.root, text=True,
+                           capture_output=True, timeout=30)
+        self.assertEqual(p.returncode, status, p.stderr + p.stdout[:200])
+        if status:
+            return p.stderr
+        return [row.split('\t') for row in p.stdout.splitlines()]
+
+    def test_package_context_matches_directory_consumer(self):
+        core = self.write('widgets/core.kvist', '(package widgets)\n(import arr "kvist:arr")\n')
+        rows = self.write('widgets/rows.kvist', '''(package widgets)
+(defstruct Row [deps: [dynamic]string])
+(defn deps [] -> [dynamic]string (make [dynamic]string))
+(defn rows [] -> [dynamic]Row
+  (let [out (make [dynamic]Row)]
+    (arr.push! out (Row :deps (deps)))
+    out))
+''')
+        plain = self.inspect('package-context', rows)
+        self.assertEqual(plain[0], 'file line column package selection kind detail'.split())
+        self.assertEqual(plain[1][4:], ['single', 'file', 'input'])
+        self.assertEqual(plain[3], [str(core), '2', '1', 'widgets', 'excluded', 'import',
+                                    '(import arr "kvist:arr")'])
+        self.assertIn('deps returns an owned result',
+                      self.inspect('lifetimes', rows, '--locals', status=1))
+        directory = self.inspect('package-context', rows, '--directory')
+        self.assertTrue(all(r[4] == 'directory' for r in directory[1:]))
+        trace = self.inspect('lifetimes', rows, '--locals', '--directory')
+        self.assertTrue(all(len(r) == 9 for r in trace))
+        self.assertTrue(any(r[0] == str(rows) and r[7] == 'invalidate' for r in trace))
+        consumer = self.write('caller/main.kvist', '''(package main)
+(import w "../widgets")
+(defn main [] (let [rows (w.rows)] (println (len rows))))
+''')
+        self.inspect('frontend-check', consumer)
+        anchor = self.write('widgets/widgets.kvist', '(package widgets)')
+        anchored = self.inspect('package-context', rows)
+        self.assertIn([str(anchor), '1', '1', 'widgets', 'anchored', 'file', 'anchor'], anchored)
+        self.assertEqual(trace, self.inspect('lifetimes', rows, '--locals'))
+        self.write('widgets/unrelated.kvist', '(package other)')
+        self.assertEqual(anchored, self.inspect('package-context', rows))
+        self.assertIn('must declare the same package',
+                      self.inspect('lifetimes', rows, '--locals', '--directory', status=1))
+
+    def test_directory_inspection_preserves_overlay_and_relative_locations(self):
+        self.write('modules/defs.kvist', '(package modules)\n(defn fetch [xs: $S] -> int (let [[_ ok] (first xs)] (if ok 2 1)))')
+        overlay = self.write('changed.tmp', '''(package modules)
+(import
+  arr "kvist:arr")
+(defn view [xs: $X] -> int (fetch xs))
+''')
+        new = 'modules/new.kvist'
+        context = self.inspect('package-context', new, '--source', overlay, '--directory')
+        self.assertEqual(context[-1], [new, '2', '1', 'modules', 'directory', 'import',
+                                       '(import arr "kvist:arr")'])
+        self.assertEqual(sum(r[0] == new and r[5] == 'file' for r in context), 1)
+        self.assertFalse((self.root / new).exists())
+        self.write(new, '(package stale) (')
+        self.assertEqual(context, self.inspect('package-context', new, '--directory', '--source', overlay))
+        self.assertEqual((self.root / new).read_text(), '(package stale) (')
+        report = self.inspect('requirements', new, '--directory', '--source', overlay)
+        self.assertTrue(any(r[0] == new and r[3] == 'view' and r[7] == 'modules/defs.kvist'
+                            for r in report), report)
+        overlay.write_text('(package other)')
+        self.assertIn('must declare the same package',
+                      self.inspect('requirements', new, '--source', overlay, '--directory', status=1))
+        self.inspect('lifetimes', new, '--calls', '--directory', status=2)
+        self.inspect('package-context', new, '--directory', '--directory', status=2)
+
 
 if __name__ == '__main__':
     unittest.main()

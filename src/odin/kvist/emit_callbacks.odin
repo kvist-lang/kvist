@@ -822,14 +822,57 @@ validate_callback_decl :: proc(e: ^Emitter, decl: ^Proc_Decl, span: Span) -> (Co
     return validate_procedure_value_ownership(e, decl.params[:], decl.returns, decl.body[:], span, true)
 }
 
+// A native array alias copies the descriptor, not the storage. Follow
+// sequential let bindings before a consuming callback can invalidate
+// the pipeline's pending delete. Managed Data aliases retain separately.
+callback_consumes_buffer :: proc(e: ^Emitter, body: []CST_Form, names: []string) -> bool {
+    for form in body {
+        head, known := form_head_symbol_text(form)
+        if !known || head == "quote" || head == "quasiquote" || head == "fn" { continue }
+        if head == "let" && len(form.items) >= 3 {
+            bindings, _, parsed := parse_let_bindings(form.items[1])
+            defer delete(bindings)
+            if !parsed { continue }
+            active: [dynamic]string
+            defer delete(active)
+            append(&active, ..names)
+            for b in bindings {
+                if callback_consumes_buffer(e, []CST_Form{b.value}, active[:]) { return true }
+                alias := false
+                for name in active {
+                    if result_symbol_maps_to_name(b.value, name) { alias = true; break }
+                }
+                for i := len(active)-1; i >= 0; i -= 1 {
+                    if binding_declares_mapped_name(b, active[i]) { unordered_remove(&active, i) }
+                }
+                if alias && b.name != "" {
+                    if b.deferred_delete || b.err_deferred_delete || b.defer_with_cleanup { return true }
+                    append(&active, b.name)
+                }
+            }
+            if callback_consumes_buffer(e, form.items[2:], active[:]) { return true }
+            continue
+        }
+        for name in names {
+            if form_is_delete_of_name(e, form, name) { return true }
+            for arg, i in form.items[1:] {
+                if result_symbol_maps_to_name(arg, name) && call_arg_targets_owned_param(e, form, i+1) { return true }
+            }
+        }
+        if callback_consumes_buffer(e, form.items[1:], names) { return true }
+    }
+    return false
+}
+
 validate_procedure_value_ownership :: proc(
     e: ^Emitter, params: []Param, returns: Return_Spec,
     body: []CST_Form, span: Span, named: bool,
 ) -> (Compile_Error, bool) {
     for param in params {
-        if named && param.ownership != .Owned { continue }
+        buffer := type_text_is_dynamic_array(param.ty)
+        if named && param.ownership != .Owned && !buffer { continue }
         if !callback_input_can_own_storage(e, param.ty) { continue }
-        if !named || returns.kind != .None {
+        if !named || returns.kind != .None || (buffer && param.ownership != .Owned) {
             // Returning an alias can also mark a parameter as owned.
             // Check destruction and consuming calls in the callback's
             // own scope. Only literals can see the caller's locals.
@@ -838,7 +881,9 @@ validate_procedure_value_ownership :: proc(
             if !named { append(&scope.local_types, ..e.local_types[:]) }
             defer delete(scope.local_types)
             for p in params { bind_local_type(&scope, p.name, p.ty, p.ownership) }
-            if !body_consumes_data_parameter(&scope, body, param.name) { continue }
+            if buffer {
+                if !callback_consumes_buffer(&scope, body, []string{param.name}) { continue }
+            } else if !body_consumes_data_parameter(&scope, body, param.name) { continue }
         }
         return consuming_callback_error(param, span), false
     }

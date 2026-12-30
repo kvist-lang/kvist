@@ -263,7 +263,8 @@ emit_reduction_segment :: proc(
     if level > 0 { stop = fmt.tprintf("%s.stopped = %d; %s", ctx, level, stop) }
     quota := transform_quota_condition(steps[:])
     next := reduction_segment_return(ctx, quota, stop, level)
-    value, ty, close, err, emitted := emit_transform_pipeline_body(e, b, steps[:], item, input, 2, stop, next)
+    fold_ty := result_ty if boundary == nil && sink.kind == .Fold else ""
+    value, ty, close, err, emitted := emit_transform_pipeline_body(e, b, steps[:], item, input, 2, stop, next, fold_ty)
     if !emitted { return err }
     result := fmt.tprintf("%s.result^", ctx)
     if boundary != nil {

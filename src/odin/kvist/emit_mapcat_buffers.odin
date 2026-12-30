@@ -170,6 +170,16 @@ callback_buffer_paths :: proc(e: ^Emitter, decl: ^Proc_Decl) -> (paths: Mapcat_B
     return
 }
 
+// Only an independent dynamic buffer with plain elements can be discarded
+// by a projection. Borrowed or mixed results remain the callback's concern.
+projection_owns_buffer :: proc(e: ^Emitter, decl: ^Proc_Decl) -> bool {
+    if decl == nil || len(decl.returns.named) != 2 || decl.returns.named[1].ty != "bool" { return false }
+    element, is_dyn := dynamic_array_element_type(decl.returns.named[0].ty)
+    if !is_dyn || !type_text_is_plain_value(e, element) { return false }
+    paths, complete := callback_buffer_paths(e, decl)
+    return complete && paths.allocated && !paths.unknown && !paths.unsupported_element
+}
+
 // Two callbacks with the same signature can disagree about ownership.
 // Adapt the static callback at this use, never the shared reduction body.
 projection_callback_text :: proc(
@@ -189,14 +199,9 @@ projection_callback_text :: proc(
         literal = {params = fn.params, returns = fn.returns, body = fn.body}
         decl = &literal
     }
-    if decl == nil || len(decl.returns.named) != 2 || decl.returns.named[1].ty != "bool" ||
-       len(decl.params) != 1 + int(short == "native_keep_indexed") { return text }
+    if decl == nil || len(decl.params) != 1 + int(short == "native_keep_indexed") ||
+       reduction_collection_operation(e, origin.name) != short || !projection_owns_buffer(e, decl) { return text }
     ty := decl.returns.named[0].ty
-    element, is_dyn := dynamic_array_element_type(ty)
-    if !is_dyn || !type_text_is_plain_value(e, element) ||
-       reduction_collection_operation(e, origin.name) != short { return text }
-    paths, complete := callback_buffer_paths(e, decl)
-    if !complete || !paths.allocated || paths.unknown || paths.unsupported_element { return text }
 
     // Captured values precede the ordinary callback parameters in Odin.
     params, args: strings.Builder

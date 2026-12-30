@@ -218,13 +218,13 @@ propagate_interface_facts :: proc(functions: []Interface_Proc) {
     }
 }
 
-requirements_source :: proc(path, source: string) -> (string, Compile_Error, bool) {
+requirements_source :: proc(path, source: string, directory := false) -> (string, Compile_Error, bool) {
     result_allocator := context.allocator
     scope := runtime.default_temp_allocator_temp_begin()
     defer runtime.default_temp_allocator_temp_end(scope)
     context.allocator = context.temp_allocator
     expanded: []CST_Top_Form
-    buffer := source
+    buffer := Root_Source{text = source, directory = directory}
     program, problem, ok := load_path_program(path, expanded_out = &expanded, root_source = &buffer)
     if !ok { return "", clone_compile_error(problem, result_allocator), false }
     lowered, err, valid := lower_program(program)

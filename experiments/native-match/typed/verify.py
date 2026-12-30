@@ -164,14 +164,7 @@ def imported(cli, env, schema, packaged):
 
     # A private union is valid in its own package. A public declaration
     # may mention a private type, but matching must not inspect that type.
-    (app / "model/private.kvist").write_text("""(package model)
-(defstruct- Hidden [secret: int])
-(defunion- Private [received: Hidden timed-out: int])
-(def Alias-Private Private)
-(defunion Exposed [received: Hidden timed-out: int])
-(def Hidden-Alias Hidden)
-(defunion Wrapped [received: Hidden-Alias timed-out: int])
-""")
+    shutil.copyfile(HERE / "inferred/private.kvist", app / "model/private.kvist")
     for ty, error in [
         ("m.Private", "private or undefined"),
         ("m__Private", "requires a visible type"),
@@ -234,6 +227,48 @@ def interactive(cli, env, app):
         raise AssertionError(completed[2])
 
 
+def inferred(cli, env, schema, packaged):
+    app = cli.parent / ("inferred-planner" if packaged else "inferred-local")
+    app.mkdir()
+    shutil.copytree(HERE / "imported/model", app / "model")
+    shutil.copyfile(HERE / "inferred/private.kvist", app / "model/private.kvist")
+    shutil.copytree(HERE / "inferred/api", app / "api")
+    subject = (HERE / "inferred/subjects.kvist").read_text()
+    planner = app
+    if packaged:
+        planner = app / "planner"
+        planner.mkdir()
+        subject = subject.replace("(package tests)", '(package tests)\n(import p "./planner")')
+        subject = subject.replace("(subject-case ", "(p.subject-case ").replace("(payload-case ", "(p.payload-case ")
+    for path in (HERE.parent / "patterns.kvist", schema):
+        source = path.read_text()
+        if packaged:
+            source = source.replace("(package tests)", "(package planner)")
+            for name in ("payload-case", "subject-case"):
+                source = source.replace(f"(defmacro- {name} ", f"(defmacro {name} ")
+        (planner / path.name).write_text(source)
+
+    entry = app / "main.kvist"
+    entry.write_text(subject)
+    tracked(cli, env, app, 2, "miss")
+    code = run(app, env, cli, "compile", "main.kvist")
+    body = code.split("visible_only :: proc", 1)[1].split("\n}", 1)[0]
+    if "case int:" not in body or "Hidden" in body or "secret" in body:
+        raise AssertionError(body)
+    macro = "p.subject-case" if packaged else "subject-case"
+    for form, error in [
+        ("(let [value 1] (MACRO value _ 0))", "type.subject needs a direct parameter"),
+        ("(MACRO (m.hidden-value) _ 0)", "type.subject needs a direct parameter"),
+        ("(MACRO value (m.Exposed :received data) 1 _ 0)", "member type is private or unavailable"),
+        ("(MACRO value (m.Exposed :missing _) 1 _ 0)", "unknown m.Exposed variant"),
+    ]:
+        entry.write_text(subject + "\n(defn bad [value: m.Exposed] -> int " + form.replace("MACRO", macro) + ")\n")
+        run(app, env, cli, "compile", "main.kvist", error=error)
+    entry.write_text(subject)
+    tracked(cli, env, app, 2, "hit")
+    print(f"{app.name} inferred a re-exported alias and left a private payload opaque.")
+
+
 def compare(work):
     results = {}
     for mode, directory in SCHEMAS.items():
@@ -270,6 +305,8 @@ def compare(work):
             tracked(cli, env, app, 4, "miss")
             local = imported(cli, env, schema, packaged=False)
             remote = imported(cli, env, schema, packaged=True)
+            for packaged in (False, True):
+                inferred(cli, env, schema, packaged)
             if local != remote:
                 raise AssertionError("Moving the planner changed expansion or generated Odin")
             print("Identical expansion and Odin for the local and imported pattern macro.")

@@ -1,0 +1,32 @@
+(package tests)
+(import api "./api")
+(import m "./model")
+(import t "kvist:test")
+
+(defn- delayed [value: api.Answer] -> int
+  (subject-case value
+    (api.Answer :timed-out n) n
+    _ 0))
+
+(defn- visible-only [value: m.Exposed] -> int
+  (subject-case value
+    (m.Exposed :timed-out n) n
+    _ -1))
+
+(t.deftest inferred-subjects
+  (t.is (= (delayed (m.Reply :timed-out 42)) 42))
+  (t.is (= (delayed (zero api.Answer)) 0))
+  (t.is (= (visible-only (m.Exposed :timed-out 17)) 17))
+  (t.is (= (visible-only (m.hidden-value)) -1))
+  (t.is (= (visible-only (zero m.Exposed)) -1)))
+
+(defvar evaluations: int 0)
+
+(defn- observed-secret [] -> m.Exposed
+  (inc! evaluations)
+  (m.hidden-value))
+
+(t.deftest ignored-subject-still-runs
+  (set! evaluations 0)
+  (t.is (= (payload-case m.Exposed (observed-secret) _ 99) 99))
+  (t.is (= evaluations 1)))

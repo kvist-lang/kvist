@@ -12,7 +12,7 @@ Make an ordinary installation the test of what a programmer can rely on.
 The next milestone is a candidate we can evaluate. Versioning and publication
 remain separate decisions.
 
-See [the latest results and next priorities](#third-candidate-work) for progress since the baseline.
+See [the latest results and next priorities](#fourth-candidate-work) for progress since the baseline.
 
 ## Why change the order now?
 
@@ -481,7 +481,7 @@ Ops sources with existing warnings. The private pattern trial generated
 identical Odin for the local and imported macro. No application checkout
 or system installation was modified.
 
-### Next priorities
+### Priorities for the fourth candidate
 
 1. Follow the populated local buffer through the real Vev column
    conversion. Prove the move and invalidate old views before extending
@@ -499,3 +499,155 @@ or system installation was modified.
    elements explicit. In the separate constructor trial, check subject
    inference through a re-exported alias, and whether a wildcard can
    safely ignore a private payload.
+
+## Fourth candidate work
+
+30 December 2026 · Compared with `ee112298`
+
+### Moving a column into an existing record
+
+Vev converts a column by building an array, populating it with a loop,
+then replacing the old fields as a group. The compiler now recognizes
+the move of that one local. It checks the allocation, the fill, the
+destination and the absence of later uses. A borrowed, captured, shared,
+deferred or previously released buffer does not qualify. Reading the old
+view after replacement still produces a diagnostic.
+
+The [reduced conversion](../experiments/data-integer-ranges/generated/vev/replacement/moved/main.kvist)
+went from 14 warnings and 64 leaked bytes to zero of each. The separate
+[nested test](../experiments/data-integer-ranges/generated/vev/producer/nested/main.kvist)
+checks the explicit destructor after a failed append, on success and
+when construction is skipped. The compiler still needs that destructor
+to release each inner array before its container.
+
+Tracking the reader of the old column also exposed a compiler crash.
+The list of declarations consulted during emission could outlive the
+temporary allocator used by an individual proof. The compiler now keeps
+those names alive until it copies them to the package cache.
+
+### Which argument is consumed?
+
+The [mixed helper](../experiments/data-integer-ranges/generated/vev/mixed/main.kvist)
+writes an element of one buffer and deletes another. Positional calls
+previously lost the first buffer's automatic cleanup. The old compiler
+leaked two 16-byte arrays across the three calls. Only the fully named
+call preserved the first buffer's cleanup. All three pass under tracking
+with the new compiler.
+
+All three call styles now select the actual parameter before using a
+cleanup name as evidence. The compiler reports the second buffer as
+deleted and releases the first at the caller. Tests check the emitted
+cleanup, the local report, an edit to the imported function body and
+passing the same buffer to both parameters. This proof covers direct
+writes to elements of scalar slices and dynamic arrays.
+
+### Inspecting an imported directory
+
+```sh
+kvist package-context src/vev/query_resident_rule_memo.kvist
+kvist lifetimes src/vev/query_resident_rule_memo.kvist --locals --directory
+```
+
+The first command explains why checking the file directly misses the
+`kvist:arr` import in `core.kvist`. The second uses the directory's
+package context. It requires all Kvist files there to declare the same
+package. The [Vev driver](../experiments/data-integer-ranges/generated/vev/verify.py)
+can now verify the five deletes and five transfers on the original
+files without writing an entry point. Inserting two lines in an unsaved
+buffer moved the binding, the guard and both sets of operations by two
+lines. All 1,209 events kept the original source path.
+
+[Emacs](tooling.md#inspect-package-context) shows package context with
+`C-c g p`. Use `M-x kvist-directory-inspection-mode` for that buffer.
+The flag also works with `requirements`. Compilation, lookup and the
+call report keep their existing file selection.
+
+### Saved transformations and borrowed callback inputs
+
+A saved `(def positive-rows (keep project-row))` previously leaked
+eight bytes on a rejected allocation before `(take 1)`. Both inline
+and saved [native projections](transforms.md#native-buffers-returned-by-keep)
+now release rejected fresh buffers. The tests also cover downstream
+rejection, scalar reduction, early termination and iterator disposal.
+
+The caller owns successful buffers delivered to a collection or a
+transformed loop. A scalar reducer borrows its input. Deleting it
+through a local alias previously passed validation and could cause a
+double delete. The compiler now rejects direct and sequential `let`
+aliases that are consumed. Pointer aliases, mixed ownership and
+non-scalar mappings that may retain a view still need explicit care.
+
+### Private constructor trial
+
+The [patched compiler](../experiments/native-match/typed/README.md#inferring-a-declared-subject-in-the-private-compiler)
+can infer a direct parameter's type through a re-exported union alias.
+The Kvist planner only inspects variants explicitly named by the
+caller. A final wildcard can therefore handle a private payload without
+revealing it. A wildcard-only match still evaluates the subject once.
+The trial rejects a shadowed subject and explicit access to a private
+payload. The public language and Data `match` are unchanged.
+
+### What changed in the application report
+
+The [pinned Vev comparison](../experiments/data-integer-ranges/generated/vev/README.md#after-transferring-a-populated-column)
+uses the same source and contact boundary as the previous candidate.
+Matching each location, message, category and conservative flag found
+48 removed warnings and no additions. All changes were at three
+locations each in `query_input.kvist` and `query_relation.kvist`.
+
+| Diagnostic | Previous | Current |
+|---|---:|---:|
+| KVO002 unreleased local | 5 | 5 |
+| KVO003 use after transfer | 164 | 128 |
+| KVO004 overwritten before cleanup | 16 | 16 |
+| KVO008 automatic cleanup unproven | 423 | 411 |
+| Total | 608 | 560 |
+| Conservative subset | 473 | 437 |
+| Distinct source positions | 399 | 393 |
+
+One remaining KVO002 at `query_input.kvist:268:22` merits attention.
+A [loop reduction](../experiments/data-integer-ranges/generated/vev/README.md#a-remaining-warning-about-the-final-work-array)
+leaked the last work array with both zero and two iterations. Deleting
+the final array after copying its elements fixed both cases. Retain this
+diagnostic. The original application was neither changed nor measured
+for this specific leak.
+
+### Verification of the fourth candidate
+
+Clean standard and combined experimental builds each passed 1,528
+compiler tests and 33 CLI tests with memory tracking and Odin warnings
+as errors. The combined build enabled derivation, build calls,
+extensions, hygiene and typed macros together.
+
+The [Odin matrix](../scripts/test_odin_matrix.py) passed 145 focused
+compiler tests, the runtime checks and LLVM discovery. This covered one
+macOS arm64 host with Odin `dev-2026-09:a2fb372b7` and LLVM 22.1.8.
+The optimized installation passed 67 Data and 24 core tests plus the
+mixed buffer test. Package selection and the directory lifetime report
+also worked there. All 20 reference and 11 Emacs tests passed.
+
+Both builds passed the 22 tracked transform exit tests. The combined
+build passed 33 reduction-only and ten extension library tests. The
+standard build passed 11 native map tests. Isolated Vev, Kimen and Ro
+Agent Ops application checks passed with existing warnings. The patched
+pattern trial passed both local and imported subject tests and the
+three builds agreed on Event expansion and generated Odin.
+
+### Next priorities
+
+1. Investigate the 40 remaining KVO003 warnings on `after` at just
+   three sites in Vev's `transaction_validate.kvist` (178, 831 and
+   987). A connection stores the database and the transaction report
+   also refers to it. Distinguish a borrowed snapshot from a second
+   owner. Check the replacement and listener lifetimes before changing
+   the compiler or suggesting an application edit.
+2. Trace repeated assignments in the local report. Show which
+   allocation survives the final iteration and where a reported
+   transfer went. Compare the five outstanding KVO002 sites and the
+   empty arrays overwritten in `pull.kvist` with tracked reductions.
+   Preserve the difference between inspecting a file and its directory.
+3. Follow a projected row through a non-scalar mapping. Compare a
+   borrowed slice, a structure that retains a view and a fresh copy,
+   including early exit. Keep the public collection API stable until
+   callers can tell which results they own. In the separate constructor
+   trial, test lexical shadowing before extending subject inference.

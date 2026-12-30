@@ -1,5 +1,6 @@
 package kvist
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -86,9 +87,17 @@ emit_selected_decls_with_source_map :: proc(
             return result, err_classify, false
         }
     }
+    // Field proofs can run inside nested temporary allocator scopes.
+    // Retain their dependencies until we return to the package scope.
+    checked: [dynamic]string
     if specialized_procedures != nil {
         ensure_emitter_indexes(&e)
-        e.checked_bodies = specialized_procedures
+        checked.allocator = runtime.heap_allocator()
+        e.checked_bodies = &checked
+    }
+    defer {
+        for name in checked { delete(name, checked.allocator) }
+        delete(checked)
     }
     needs_core_strings_import := decls_need_core_strings_import(emitted_decls)
     needs_core_fmt_import := decls_need_core_fmt_import(emitted_decls)
@@ -162,6 +171,7 @@ emit_selected_decls_with_source_map :: proc(
     }
     link_flat_collections(&link, &e)
     if specialized_procedures != nil {
+        for name in checked { append(specialized_procedures, strings.clone(name)) }
         for spec in captured_specializations {
             if !spec.analysis_only && !contains_text(specialized_procedures^[:], spec.original_name) {
                 append(specialized_procedures, strings.clone(spec.original_name))

@@ -347,3 +347,42 @@
             (should (= (xref-file-location-column location) (length "(def label \"å\") ")))
             (should-not (find-buffer-visiting target))))
       (delete-directory dir t))))
+
+(ert-deftest kvist-inspects-directory-imports-and-unsaved-source-together ()
+  (let* ((dir (make-temp-file "kvist-package-context-" t))
+         (file (expand-file-name "rows.kvist" dir))
+         (sibling (expand-file-name "core.kvist" dir))
+         buffer refresh displayed)
+    (unwind-protect
+        (progn
+          (with-temp-file sibling (insert "(package rows)\n(import arr \"kvist:arr\")\n"))
+          (setq buffer (find-file-noselect file))
+          (with-current-buffer buffer
+            (kvist-mode)
+            (insert "(package rows)\n(defstruct Row [deps: [dynamic]string])\n"
+                    "(defn deps [] -> [dynamic]string (make [dynamic]string))\n"
+                    "(defn rows [] -> [dynamic]Row (let [out (make [dynamic]Row)]\n"
+                    "  (arr.push! out (Row :deps (deps))) out))\n")
+            (let ((xref-show-xrefs-function
+                   (lambda (fetcher _action)
+                     (setq refresh fetcher displayed (funcall fetcher)))))
+              (should-not kvist-directory-inspection-mode)
+              (call-interactively (key-binding (kbd "C-c g p")))
+              (should (equal (xref-item-summary (car (last displayed)))
+                             "excluded  rows  (import arr \"kvist:arr\")"))
+              (kvist-directory-inspection-mode 1)
+              (let* ((updated (with-temp-buffer (funcall refresh)))
+                     (row (nth 1 updated))
+                     (location (xref-item-location row)))
+                (should (equal (xref-item-summary row) "directory  rows  (import arr \"kvist:arr\")"))
+                (should (= (xref-file-location-line location) 2))
+                (should (file-equal-p (xref-file-location-file location) sibling)))
+              (kvist-show-local-lifetimes t)
+              (should (seq-some (lambda (x) (string-match-p "invalidate" (xref-item-summary x)))
+                                displayed))
+              (should-not (file-exists-p file))
+              (should-not (find-buffer-visiting sibling)))))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer))
+      (delete-directory dir t))))

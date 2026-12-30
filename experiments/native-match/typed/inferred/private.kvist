@@ -1,0 +1,8 @@
+(package model)
+(defstruct- Hidden [secret: int])
+(defunion- Private [received: Hidden timed-out: int])
+(def Alias-Private Private)
+(defunion Exposed [received: Hidden timed-out: int])
+(def Hidden-Alias Hidden)
+(defunion Wrapped [received: Hidden-Alias timed-out: int])
+(defn hidden-value [] -> Exposed (Exposed :received (Hidden 7)))

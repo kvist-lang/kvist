@@ -145,11 +145,13 @@ include stale views, incomplete writes and a private helper that changes
 from a scalar store to a destructive operation.
 
 The optional trace runs **after** collecting the ordinary Vev report.
-It creates an empty package entry point `src/vev/vev.kvist` in the staged
-copy so the directly inspected file sees the same imports as the package
-consumer. Without that context, `arr.push!` at 940:8 lacks its macro
-definition and checking its nested result fails at 940:62. The original
-file remains unchanged. For each of five fields of `deduped` at 697:9,
+It compares [package context](../../../../docs/tooling.md#inspect-package-context)
+for `query_resident_rule_memo.kvist` under direct file inspection and
+`--directory`. The former excludes the import in `core.kvist` at 3:1.
+This leaves `arr.push!` at 940:8 without a macro definition and checking
+its nested result fails at 940:62. The trace uses `--directory` to
+include that import without creating an entry point or changing any
+source file. For each of five fields of `deduped` at 697:9,
 the test checks deletion at 701:30 on failed append and transfer at
 703:13 on success. The earlier skip at 695:9 reaches neither operation.
 
@@ -157,3 +159,73 @@ The ordinary report is identical to the one at `7e5aa159` with 608
 warnings at 399 positions. Vev's actual column conversion moves an
 already populated buffer, and its typed columns contain further owned
 storage. Neither is covered by the shallow grouped reset.
+
+## After transferring a populated column
+
+Run the producer driver above to check two additional cases. The
+[moved buffer](replacement/moved/main.kvist) starts with the existing
+row count as capacity. A loop fills the fresh array before the old
+fields are deleted. The pointer helper moves that local into one of
+the fields and allocates the others directly. At `ee112298` this
+reduction produced six KVO008 and eight KVO003 warnings and leaked
+64 bytes on macOS arm64. The new compiler releases the three live
+fields at the caller and leaves the transferred local alone. The
+[controls](../../../../tests/compiler_replacement_buffers_test.odin)
+check that a view of the original buffer becomes stale and that
+aliased, previously released, borrowed or deferred locals cannot
+establish a replacement.
+
+The [nested example](producer/nested/main.kvist) builds two columns
+and then fails. The explicit destructor frees the items of each column
+before freeing their container. Skipping the operation and completing
+it successfully also run under memory tracking. This test keeps the
+destructor explicit because the compiler cannot infer arbitrary deep
+cleanup from an array of records.
+
+Against Vev `2dce405c` the same report now contains 560 warnings at
+393 positions, including 437 conservative warnings. The only differences
+from `ee112298` were 36 fewer KVO003 and 12 fewer KVO008 warnings at
+`query_input.kvist:458–462` and `query_relation.kvist:563–567`. Each
+site reads, destroys or transfers the column after the conditional
+conversion in `relation-column-add!`.
+
+## A remaining warning about the final work array
+
+At `query_input.kvist:268:22`, KVO002 names `current`. The loop releases
+the previous work array before each reassignment. The final loop copies
+the elements into `out`. The work array itself still has an owner.
+
+Save this reduction as `main.kvist` and run
+`kvist test main.kvist --ownership-audit --track-memory`.
+
+```clojure
+(package tests)
+(import arr "kvist:arr")
+(import t "kvist:test")
+(defstruct Binding [n: int])
+(defn bind [steps: []int] -> [dynamic]Binding
+  (let [out (make [dynamic]Binding)
+        current (make [dynamic]Binding)]
+    (arr.push! current (Binding 42))
+    (for [i steps]
+      (let [next-current (make [dynamic]Binding)]
+        (for [candidate current]
+          (arr.push! next-current candidate))
+        (delete current)
+        (set! current next-current)))
+    (for [candidate current]
+      (arr.push! out candidate))
+    out))
+(t.deftest buffers
+  (let [a (bind ([]int [])) :defer b (bind ([]int [1 2])) :defer]
+    (t.is (= a[0].n 42))
+    (t.is (= b[0].n 42))))
+```
+
+On macOS arm64 the test above intentionally fails with one KVO002
+and two leaks of 64 bytes each. With zero iterations the allocation
+comes from the initial append. With two iterations it comes from the
+last append to `next-current`. Adding `(delete current)` immediately
+before the final `out` clears the warning and both leaks. This measures
+a reduction with plain elements. Verify the real binding payloads and
+all exits before drawing conclusions about the full Vev function.

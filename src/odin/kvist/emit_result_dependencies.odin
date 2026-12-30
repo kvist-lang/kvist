@@ -7,7 +7,7 @@ import "core:strings"
 // the package cache's existing implementation dependency list.
 record_view_dependency :: proc(e: ^Emitter, name: string) {
     if e != nil && e.indexes != nil && e.checked_bodies != nil && !contains_text(e.checked_bodies^[:], name) {
-        append(e.checked_bodies, strings.clone(name))
+        append(e.checked_bodies, strings.clone(name, e.checked_bodies.allocator))
     }
 }
 

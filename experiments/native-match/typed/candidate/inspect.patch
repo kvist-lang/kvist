@@ -1,9 +1,34 @@
 --- a/src/odin/kvist/experimental_derivation.odin
 +++ b/src/odin/kvist/experimental_derivation.odin
-@@ -55,6 +55,30 @@
+@@ -55,6 +55,55 @@
      arg, failure, ok := macro_eval_expr(form.items[1], macros, bindings)
      if !ok { return {}, failure, false }
      defer macro_value_delete_backing(&arg)
++    if typed && op == "type.subject" {
++        // Retain the spelling of the declared type, including a local
++        // alias. Only an actual operand can request this information.
++        value := arg.form
++        params := direct_macro_body.params.items[:]
++        if arg.kind == .Form && value.kind == .Symbol && active_macro_call_span_set &&
++           direct_macro_body.call == active_macro_call_span &&
++           macro_argument_contains(active_macro_call_args, value) {
++            for i := 0; i < len(params); {
++                mapped, source, start, annotated := typed_name_parts(params, i)
++                defer delete(mapped)
++                if !annotated || start >= len(params) || params[start].kind != .Symbol { break }
++                if source == value.text {
++                    ty := params[start]
++                    if id, found := typed_macro_resolve_type(ty, true); found {
++                        ty.typed_declaration = id
++                        return macro_owned_form_value(clone_cst_form(ty)), {}, true
++                    }
++                    break
++                }
++                i = start+1
++            }
++        }
++        return {}, {message = "type.subject needs a direct parameter with a visible declared type", span = macro_generated_span(form.span)}, false
++    }
 +    if typed && op == "type.member-type" {
 +        // Resolve a field or payload in the same environment as its
 +        // declaration. Preserve import qualification and source spelling.
@@ -31,7 +56,7 @@
      if typed && arg.kind == .Form && arg.form.member_origin == .None && arg.form.typed_declaration != 0 {
          declaration, _ := typed_macro_origin(arg.form)
          return macro_inspect_members(op, arg.form, declaration)
-@@ -79,13 +103,25 @@
+@@ -79,13 +128,25 @@
      fields := op == "struct-fields" || op == "type.fields"
      valid_kind := (head == "defstruct" || head == "defstruct-") if fields else
                    (head == "defenum" || head == "defenum-")
@@ -60,17 +85,20 @@
          if !valid {
 --- a/src/odin/kvist/macro_eval.odin
 +++ b/src/odin/kvist/macro_eval.odin
-@@ -198,6 +198,9 @@
+@@ -198,6 +198,12 @@
  active_macro_call_span_set: bool
 
  @(thread_local)
 +active_macro_call_args: []CST_Form
 +
 +@(thread_local)
++direct_macro_body: struct { call: Span, params: CST_Form }
++
++@(thread_local)
  active_macro_expr_depth: int
 
  MACRO_EVAL_SAFE_NESTING_LIMIT :: 160
-@@ -227,6 +230,35 @@
+@@ -227,6 +233,35 @@
          }
      }
      return User_Macro{}, false
@@ -106,7 +134,7 @@
  }
 
  macro_error_with_expansion_context :: proc(macro_decl: User_Macro, err: Compile_Error) -> Compile_Error {
-@@ -264,6 +296,9 @@
+@@ -264,6 +299,9 @@
      if !ok_bindings {
          return Macro_Value{}, err_bindings, false
      }
@@ -116,17 +144,17 @@
      previous_call_span := active_macro_call_span
      previous_call_span_set := active_macro_call_span_set
      active_macro_call_span = call.span
-@@ -987,7 +1022,8 @@
+@@ -987,7 +1025,8 @@
              }
              when EXPERIMENTAL_TYPED_MACROS {
                  if active_typed_macro && (head.text == "struct-fields" || head.text == "enum-variants" ||
 -                                          head.text == "type.fields" || head.text == "type.variants") {
 +                                          head.text == "type.fields" || head.text == "type.variants" || head.text == "type.payloads" ||
-+                                          head.text == "type.member-type") {
++                                          head.text == "type.member-type" || head.text == "type.subject") {
                      return macro_declaration_members(form, macros, bindings)
                  }
              }
-@@ -1020,6 +1056,8 @@
+@@ -1020,6 +1059,8 @@
                  switch head.text {
                  case "+", "-", "*", "/", "%":
                      return typed_macro_arithmetic(form, macros, bindings)
@@ -137,7 +165,7 @@
              // Keep recursive evaluator frames small even in unoptimized
 --- a/src/odin/kvist/macro_eval_builtins.odin
 +++ b/src/odin/kvist/macro_eval_builtins.odin
-@@ -608,6 +608,16 @@
+@@ -608,6 +608,17 @@
          if !ok_single {
              macro_value_delete_backing(&value)
              return Macro_Value{}, err_single, false
@@ -147,13 +175,28 @@
 +        when EXPERIMENTAL_TYPED_MACROS {
 +            if active_typed_macro && single.kind == .Symbol && single.source_text != "" &&
 +               single.member_origin == .None && single.typed_declaration != 0 {
-+                result := macro_owned_string_value(strings.clone(display_head_name(single.text)))
++                spelling := single.source_text if strings.contains(single.source_text, ".") else display_head_name(single.text)
++                result := macro_owned_string_value(strings.clone(spelling))
 +                macro_value_delete_backing(&value)
 +                return result, {}, true
 +            }
          }
          result := macro_owned_string_value(macro_form_text(single))
          macro_value_delete_backing(&value)
+--- a/src/odin/kvist/macroexpand.odin
++++ b/src/odin/kvist/macroexpand.odin
+@@ -434,6 +434,11 @@
+         if i <= params_index {
+             append(&expanded.items, clone_cst_form(item))
+         } else {
++            // Expose a signature only to a direct body call. A nested
++            // expansion can sit under a shadowing let or another fn.
++            old := direct_macro_body
++            direct_macro_body = {call = item.span, params = form.items[params_index]}
++            defer direct_macro_body = old
+             if err_child, ok_child := macroexpand_append_forms(&expanded.items, item, macros); !ok_child {
+                 delete_cst_form(&expanded)
+                 return CST_Form{}, err_child, false
 --- a/src/odin/kvist/parse.odin
 +++ b/src/odin/kvist/parse.odin
 @@ -1075,7 +1075,7 @@
@@ -165,7 +208,7 @@
      if form.kind != .Vector {
          return variants, Compile_Error{message = "union variants use a vector such as [value: Type]", span = form.span}, false
      }
-@@ -1085,7 +1085,7 @@
+@@ -1085,13 +1085,16 @@
              return variants, Compile_Error{message = "missing union variant type", span = form.span}, false
          }
          key := form.items[i]
@@ -174,16 +217,15 @@
          if !ok_typed {
              return variants, Compile_Error{message = "expected typed union variant such as value: Type", span = key.span}, false
          }
-@@ -1093,6 +1093,9 @@
+         type_text, next_i, err_type, ok_type := parse_type_text_from_forms(form.items[:], type_start)
          if !ok_type {
              return variants, err_type, false
-         }
++        }
 +        if syntax != nil {
 +            append(syntax, declaration_field_form(key, source_name, form.items[type_start:next_i]))
-+        }
+         }
          append(&variants, Union_Variant{
              name = variant_name,
-             ty   = type_text,
 --- a/src/odin/kvist/typed_macro_types.odin
 +++ b/src/odin/kvist/typed_macro_types.odin
 @@ -68,10 +68,10 @@

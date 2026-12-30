@@ -129,7 +129,8 @@ emit_direct_iterator_transform :: proc(
     item := transform_item_name(e, nil, body)
     ok := transform_item_name(e, nil, body, "source_ok")
     emit_iterator_pull_loop(&b, iterator.source, name, item, ok, transform_pull_guard(steps))
-    value, ty, close, issue, emitted := emit_transform_pipeline_body(e, &b, steps, item, item_ty, 2, stop)
+    fold_ty := sink.result_ty if sink.kind == .Fold else ""
+    value, ty, close, issue, emitted := emit_transform_pipeline_body(e, &b, steps, item, item_ty, 2, stop, fold_ty = fold_ty)
     if !emitted { return "", issue, false }
     if sink.kind == .Fold {
         update, err, ok := transform_reduce_update_text(e, sink.reducer, out, sink.result_ty, value, ty)
