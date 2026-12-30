@@ -181,6 +181,49 @@ and [journal recovery](../experiments/functional-vev/journal/README.md)
 for two different validation policies. For a slice or an existing
 `for` source, use `coll.reduce-slice` or `coll.reduce-source` directly.
 
+### Resuming at a change of key
+
+A run groups consecutive items with equal keys. For temperatures
+`[-5 -3 0 -7]`, the first frost spell lasts two days. The reader
+knows that only after seeing day three. `kvist:runs` keeps that
+third day's key, so the next call starts with the warm day.
+
+```clojure
+(import runs "kvist:runs")
+
+(defstruct History [days: []int position: int state: runs.State pending: bool])
+(defn frost? [temperature: int] -> bool (< temperature 0))
+
+(defn read! [c: ^History] -> [temperature: int status: runs.Read]
+  (when (= c^.position (len c^.days)) (return 0 .End))
+  (let [day c^.days[c^.position]]
+    (inc! c^.position)
+    (return day .Item)))
+
+(let [c (History :days ([]int [-5 -3 0 -7]))
+      [frozen days] (runs.next! read! frost? (addr c) (addr c.state) (addr c.pending))]
+  (println frozen days c.position))  ; true 2 3
+```
+
+Keep the same cursor, state and key slot for subsequent calls.
+The reader returns `.Item`, `.End` or `.Fail`. Only items call the
+classifier. The key must stay valid across reads, including buffer
+refills. Keep a stable value such as an integer in the slot.
+
+* A positive length delivers one complete run. In `.Pending` the
+  first key of the next run is already stored.
+* `.Done` can accompany a final positive length. A zero length ends
+  traversal. Further calls make no reads.
+* `.Failed` discards an incomplete run and ends traversal. The caller
+  decides whether previously delivered runs are still useful.
+
+The [frost example](../examples/collections/frost-spells.kvist) exposes
+each run as an ordinary record through `coll.reduce-cursor`. A consumer
+takes one record and a second consumer resumes on the same source.
+The [file](../experiments/collection-contracts/runs/README.md#resuming-at-the-next-run)
+and [database](../experiments/functional-vev/summaries/README.md) examples
+exercise errors and cancellation.
+
 ## Using a method as a callback
 
 A unary method with a fixed scalar result can be a predicate or mapper.

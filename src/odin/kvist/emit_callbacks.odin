@@ -1126,7 +1126,25 @@ collect_proc_literal_captures_from_form :: proc(
             collect_proc_literal_captures_from_form(e, &form.items[1], bound_names, captures, uses, true)
             return
         }
-        if len(form.items) > 0 && (is_symbol(form.items[0], "fn") || is_symbol(form.items[0], "quote")) {
+        if len(form.items) > 0 && is_symbol(form.items[0], "quote") { return }
+        if len(form.items) > 0 && is_symbol(form.items[0], "fn") {
+            // A callback inside another callback can use an outer local.
+            // Forward that local through the enclosing procedure too.
+            // Expression capture rewrites stop at the nested procedure.
+            if uses != nil || form.bound_transform { return }
+            nested, _, ok := parse_proc_literal_form(form^)
+            if !ok { return }
+            defer delete(nested.body)
+            defer delete(nested.params)
+            defer delete(nested.returns.named)
+            names: [dynamic]string
+            defer delete(names)
+            append(&names, ..bound_names)
+            for param in nested.params { append(&names, param.name) }
+            for result in nested.returns.named { append(&names, result.name) }
+            for &item in nested.body {
+                collect_proc_literal_captures_from_form(e, &item, names[:], captures)
+            }
             return
         }
         if len(form.items) >= 3 &&

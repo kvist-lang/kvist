@@ -1,0 +1,30 @@
+(package runs)
+
+(defenum Read [Item End Fail])
+(defenum State [Empty Pending Done Failed])
+
+(defn next!
+  "Return the next adjacent key and its run length. A zero length ends
+  traversal. Check for Failed before using the result of a scan.
+  Keep the same cursor, state and pending key through every call.
+  A key must stay valid across reads."
+  [$pull!: (fn [cursor: ^$C] -> [item: $T status: Read])
+   $classify: (fn [item: T] -> $K)
+   cursor: ^C state: ^State pending: ^K] -> [key: K size: int]
+  (when (or (= state^ .Done) (= state^ .Failed))
+    (return (zero K) 0))
+  (let [current pending^ n (if (= state^ .Pending) 1 0)]
+    (while (!= state^ .Done)
+      (let [[item status] (pull! cursor)]
+        (case status
+          .Fail (do (set! state^ .Failed) (return (zero K) 0))
+          .End (set! state^ .Done)
+          .Item
+          (let [k (classify item)]
+            (when (and (> n 0) (!= current k))
+              (set! pending^ k)
+              (set! state^ .Pending)
+              (return current n))
+            (when (= n 0) (set! current k))
+            (inc! n)))))
+    (return current n)))

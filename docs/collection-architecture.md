@@ -103,6 +103,16 @@ step description and the checked consumer interface remain private.
 
 ## Groups and completion
 
+**Standard library.** A saved transform can feed
+[`batch.transduce!`](transforms.md#sending-transformed-items-in-batches)
+through an ordinary typed reducer. The writer borrows caller-supplied
+storage. The caller validates the input and decides whether to finish.
+A resumable [run reader](protocols.md#resuming-at-a-change-of-key)
+preserves a pending key across reductions. These operations require no
+extension flag. The following experiments cover the more general case
+of a library step in the middle of a pipeline.
+
+
 **A temporary group needs a clear end to its lifetime.** A [runtime
 window](../experiments/open-transforms/views.md) owns one buffer per run.
 The next step must immediately read the slice into a plain value using
@@ -375,7 +385,7 @@ package. A list of exported names alone cannot establish generality.
 | Queries | first, second and last return a value and a presence flag. find-index returns a position or -1. some returns a projected value and a presence flag. The [shared ranking rule](../experiments/collection-contracts/extrema/README.md) uses the same presence flag for min-by and max-by. Keep peek open. |
 | Selection | take, take-nth, drop, take-while and drop-while work as eager calls or steps. |
 | Composition | dedupe and interpose work eagerly. Review the mapcat and distinct-by trials before considering flatten, concat and interleave. |
-| Grouping | Use [bounded writes](packages.md#writing-bounded-batches) for a fixed buffer. The [run length trial](../experiments/collection-contracts/runs/README.md) counts adjacent keys with one item of lookahead. Materialized partitions still need sharing and cleanup rules. |
+| Grouping | Use [bounded writes](packages.md#writing-bounded-batches) for a fixed buffer. [Resumable runs](protocols.md#resuming-at-a-change-of-key) keep one key across calls. [Count by key](packages.md#counting-by-a-key) combines nonadjacent items. Materialized partitions still need sharing and cleanup rules. |
 | Reduction and ordering | [reductions](packages.md#a-final-value-a-history-or-an-effect) keeps one result per item plus the seed. run! needs no output collection. Keep traversal and storage costs visible for sort, sort-by and reverse. |
 | Lookup and updates | zipmap, get-in, assoc-in, update-in, select-keys, merge and merge-with need clear mutation and ownership semantics. |
 | Functions and sources | `identity` ships. The remaining candidates constantly, complement, partial, comp, juxt, fnil, predicates, range, repeat, repeatedly and iterate need explicit capture and demand rules. |

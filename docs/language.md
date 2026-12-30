@@ -930,6 +930,17 @@ Each `Data` binding retains its own reference. For native storage such
 as strings and dynamic arrays, use the original binding and keep its
 lifetime explicit.
 
+A top-level slice literal may refer directly to earlier plain runtime
+values, including imported records. Kvist initializes the elements in
+package storage that remains valid after initialization.
+
+```clojure
+(defn default-id [] -> int 7)
+(def n (default-id))
+(def ids: []int ([]int [n]))
+(def more ([]int [n 9]))
+```
+
 A declared constant can supply a fixed array bound. After `(def page-size 10)`,
 `(zero [page-size]byte)` creates ten zero bytes. A qualified declaration
 such as `[settings.page-size]byte` resolves in the imported package.

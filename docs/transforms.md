@@ -621,6 +621,43 @@ error slot before returning the previous total. Each unpacked result,
 including a discarded slot, must be safe to copy without cleanup. Handle
 managed values, owned buffers and cleanup modifiers in a helper.
 
+## Sending transformed items in batches
+
+A saved rule can feed a synchronous writer directly. The following
+example selects even values and doubles them. The writer receives
+`[4 8]` during traversal and `[12]` when the caller finishes.
+
+```clojure
+(import batch "kvist:batch")
+
+(defn even? [x: int] -> bool (= (% x 2) 0))
+(defn twice [x: int] -> int (* x 2))
+(def doubled (comp (filter even?) (map twice)))
+
+(defn add! [out: ^int items: []int] -> batch.Decision
+  (mut! out^ += (reduce + 0 items))
+  .More)
+
+(let [buffer (zero [2]int) scratch (slice buffer 0) total 0
+      xs ([]int [1 2 3 4 5 6])
+      r (batch.transduce! int add! (addr total) scratch doubled xs)]
+  (println total r.pending)  ; 12 1
+  (batch.finish! add! (addr total) scratch (addr r))
+  (println total))           ; 24
+```
+
+The first argument names the type **after** transformation. The
+[macro](../src/kvist/batch/batch.kvist) supplies a typed reducer to
+`transduce`. A writer returning `.Stop` or `.Fail` ends the reduction
+immediately, even partway through a `mapcat`. An empty buffer returns
+`.NoSpace` before entering `transduce`.
+
+A quota such as `(take 3)` can leave unread input and a short group
+in the buffer. Check the reader and [finish the group](packages.md#writing-bounded-batches)
+according to the application policy. In the [Vev example](../experiments/functional-vev/journal/transformed.kvist),
+a damaged frame after the third edit prevents delivery of the final
+group. Each callback borrows the buffer only until it returns.
+
 ## Ownership
 
 `into` returns an owned collection. `arr.into!` mutates its target.

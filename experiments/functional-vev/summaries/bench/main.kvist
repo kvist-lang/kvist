@@ -1,0 +1,63 @@
+(package main)
+(import v "../../../vev")
+(import task "../../model")
+(import q "../queries")
+(import fmt "core:fmt")
+(import mem "core:mem")
+(import time "core:time")
+
+;; Task i requires its parent i/2. One DB has a single large project,
+;; the other 64 distinct projects. Build both outside timing.
+(defn- seed [owner: ^v.Memory width: int] -> v.DB
+  (let [ops (make [dynamic]v.Change) :defer]
+    (dotimes [i 1024]
+      (let [id (+ i 1)]
+        (append (addr ops) (v.assert-fact (v.label id task.title "Build packages")))
+        (append (addr ops) (v.assert-fact (v.quantity id task.project (+ 1 (/ i width)))))
+        (append (addr ops) (v.assert-fact (v.quantity id task.status task.open)))
+        (append (addr ops) (v.assert-fact (v.quantity id task.priority id)))
+        (when (> id 1)
+          (append (addr ops) (v.assert-fact (v.link id task.requires (/ id 2)))))))
+    (let [[db err] (v.with (v.empty owner) (slice ops 0))]
+      (when (or (!= err .None) (!= 5119 (count (v.facts db)))) (panic "invalid fixture"))
+      db)))
+
+(defenum Plan [direct counted projected])
+
+(defn- query [plan: Plan db: v.DB scopes: []int] -> q.Result
+  (case plan
+    .direct (q.direct db scopes)
+    .counted (q.counted db scopes)
+    .projected (q.projected db scopes)))
+
+(defn- measure [run: int db: v.DB width: int scopes: []int plan: Plan]
+  (let [old context.allocator track (mem.Tracking-Allocator)
+        n (len scopes)
+        ;; The first ID wins even when all candidates have score zero.
+        expected (q.Result (if (= width 16) (+ n (* 8 n (- n 1))) n) n)
+        start (time.tick-now)
+        result (query plan db scopes)
+        ns (i64 (time.duration-nanoseconds (time.tick-since start)))]
+    (when (!= result expected) (panic "wrong winner"))
+    (mem.tracking-allocator-init (addr track) old old)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [again (query plan db scopes)]
+      (set! context.allocator old)
+      (when (!= again expected) (panic "wrong tracked winner"))
+      (when (!= track.current-memory-allocated 0) (panic "query leaked"))
+      (when (and (= plan .direct) (!= track.total-allocation-count 0)) (panic "direct query allocated"))
+      (fmt.printfln "%d,%d,%d,%v,%d,%d,%d" run width n plan
+                    ns track.peak-memory-allocated track.total-allocation-count))))
+
+(defn main []
+  (println "run,width,queries,plan,ns,peak_bytes,allocations")
+  (for [width ([]int [1024 16])]
+    (let [owner (v.Memory) db (seed (addr owner) width) scopes (zero [64]int)]
+      (defer (v.close (addr owner)))
+      (dotimes [i 64] (set! scopes[i] (if (= width 16) (+ 1 i) 1)))
+      (dotimes [run 11]
+        (for [n ([]int [1 8 64])]
+          (let [plans ([]Plan [.direct .counted .projected])]
+            (dotimes [i 3]
+              (measure run db width scopes[:n] plans[(% (+ run i) 3)]))))))))

@@ -1595,11 +1595,8 @@ emit_reduced_body_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, acc
                 return "", err_value, false
             }
             if binding.is_destructure {
-                for name, i in binding.pattern {
-                    if i > 0 { strings.write_string(&builder, ", ") }
-                    strings.write_string(&builder, binding_output_name(name))
-                }
-                fmt.sbprintf(&builder, " := %s\n", value_text)
+                write_result_binding_prefix(&builder, binding.pattern[:])
+                fmt.sbprintf(&builder, "%s\n", value_text)
             } else if is_discard_binding_name(binding.name) {
                 fmt.sbprintf(&builder, "_ = %s\n", value_text)
             } else {

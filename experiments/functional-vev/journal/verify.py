@@ -13,6 +13,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 VEV = "42f40548d6db36fd2272478993c494bfe6d60e6a"
 BUFFERED = "9c697dbe558ce9b72ed685eedb510f8a4fe32419"
+TRANSFORMED = "5954b49630d399eb539eef09267d9d9368474bda"
 SESSIONS = Path("experiments/functional/durable/session-tests")
 
 # Use the same tracked builds and ownership warning policy as the open-view probe.
@@ -44,6 +45,13 @@ def check_batches(work, env, cli):
     check(work, env, cli, suite, "buffered", 25)
     shutil.copyfile(HERE / "batches.kvist", work / SESSIONS / "batches.kvist")
     check(work, env, cli, suite, "batches", 28)
+
+
+def check_transformed(work, env, cli):
+    suite = SESSIONS / "main.kvist"
+    check(work, env, cli, suite, "actors", 28)
+    shutil.copyfile(HERE / "transformed.kvist", work / SESSIONS / "transformed.kvist")
+    check(work, env, cli, suite, "transformed", 29)
 
 
 def unpack(work, env, vev, revision):
@@ -80,11 +88,12 @@ def main():
             raise AssertionError("expected one load, cursor reduction into IDs and a tail resume")
         check_ids(work, env, cli)
 
-        buffered = work / "buffered"
-        buffered.mkdir()
-        env["PWD"] = str(buffered)
-        unpack(buffered, env, args.vev, BUFFERED)
-        check_batches(buffered, env, cli)
+        for revision, probe in ((BUFFERED, check_batches), (TRANSFORMED, check_transformed)):
+            snapshot = work / revision[:8]
+            snapshot.mkdir()
+            env["PWD"] = str(snapshot)
+            unpack(snapshot, env, args.vev, revision)
+            probe(snapshot, env, cli)
 
 
 if __name__ == "__main__":

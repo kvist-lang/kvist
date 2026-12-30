@@ -1,0 +1,16 @@
+(package tally)
+
+(defn- increment! [dst: (ptr (map $K int)) key: K]
+  (mut! (deref dst)[key] += 1))
+
+(defmacro into!
+  "Count transformed keys in an existing native map. Return the number
+  of outputs received, including duplicates."
+  [key-type target xf xs]
+  (let [dst (gensym "dst") key (gensym "key") n (gensym "n")]
+    `(let [~dst ~target]
+       (transduce ~xf
+         (fn [~n : int ~key : ~key-type] -> int
+           (increment! ~dst ~key)
+           (+ ~n 1))
+         0 ~xs))))

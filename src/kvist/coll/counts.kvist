@@ -1,0 +1,19 @@
+(package coll)
+
+(defn count-into!
+  "Increment one count per item in a caller-owned map. Keep the backing
+  storage for any borrowed keys alive until the map's last use."
+  [key: (fn [item: T] -> $K) counts: (ptr (map K int)) xs: (Reducible $C $T)]
+  (discard
+    (reduce (fn [dst: (ptr (map K int)) item: T] -> (ptr (map K int))
+              (mut! (deref dst)[(key item)] += 1)
+              dst)
+      counts xs)))
+
+(defn count-by
+  "Count items by native key in one pass. The caller owns the map.
+  String keys borrow their bytes. Use data.count-by for Data keys."
+  [key: (fn [item: T] -> $K) xs: (Reducible $C $T)] -> (map K int)
+  (let [counts (make (map K int))]
+    (count-into! key (addr counts) xs)
+    counts))

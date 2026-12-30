@@ -24,9 +24,10 @@ runtime_def_alias_reads_the_imported_binding :: proc(t: ^testing.T) {
 (import d "./dep")
 (def item d.item)
 (def next-item: int item)
+(def imported ([]int [d.item]))
 (def fixed d.fixed)
 (def Size d.Size)
-(defn main [] (println next-item fixed (Size 3)))`) == nil) { return }
+(defn main [] (println next-item fixed (Size 3) imported[0]))`) == nil) { return }
 
     output, failure, ok := kvist.compile_path(entry)
     defer delete(output)
@@ -37,13 +38,25 @@ runtime_def_alias_reads_the_imported_binding :: proc(t: ^testing.T) {
     testing.expect(t, strings.contains(output, "item: int\n"), output)
     testing.expect(t, strings.contains(output, "d__item = d__value()\n    item = d__item\n    next_item = item"), output)
     testing.expect_value(t, strings.count(output, "= d__value()"), 1)
+    testing.expect(t, strings.contains(output, "__kvist_storage_imported = [1]int{d__item}"), output)
 
     graph, issue, packaged := kvist.compile_path_with_package_artifacts(entry)
     defer kvist.compile_error_delete(&issue)
     if !testing.expect(t, packaged, issue.message) { return }
     defer kvist.package_emit_result_delete(&graph)
     testing.expect(t, strings.contains(graph.root.output, "item = kvp_"), graph.root.output)
+    testing.expect(t, strings.contains(graph.root.output, "__kvist_storage_imported = [1]int{kvp_"), graph.root.output)
+    testing.expect(t, strings.contains(graph.root.output, ".d__item}\n    imported = __kvist_storage_imported[:]"), graph.root.output)
     testing.expect(t, strings.contains(graph.root.output, ".d__item\n    next_item = item"), graph.root.output)
+
+    generation, problem, compiled := kvist.compile_eval_path_with_map(entry, "imported[0]", repl_generation = true)
+    defer kvist.compile_error_delete(&problem)
+    if !testing.expect(t, compiled, problem.message) { return }
+    defer delete(generation.output)
+    defer kvist.source_map_slice_delete(generation.source_map)
+    defer kvist.compile_warning_slice_delete(generation.warnings)
+    testing.expect(t, strings.contains(generation.output, "__kvist_storage_imported: [1]int"), generation.output)
+    testing.expect(t, strings.contains(generation.output, "imported__repl_storage = __kvist_storage_imported[:]"), generation.output)
 }
 
 @(test)
@@ -111,4 +124,35 @@ runtime_def_alias_keeps_distinct_scalar_fields :: proc(t: ^testing.T) {
     testing.expect(t, strings.contains(output, "field: Attribute"), output)
     testing.expect(t, strings.contains(output, "rule = by_project"), output)
     testing.expect_value(t, strings.count(output, "= make_rule()"), 1)
+}
+
+@(test)
+runtime_def_slice_literals_keep_package_storage :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn make-value [] -> int 7)
+(def n (make-value))
+(def ids: []int ([]int [n]))
+(def more ([]int [n 9]))
+(def contextual: []int [n])
+(def fixed 3)
+(def constants ([]int [fixed 8]))
+(defn main [] (println ids[0] more[0] contextual[0] constants[0]))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    init := strings.index(output, "@(init)")
+    seed := strings.index(output, "n = make_value()")
+    testing.expect(t, init >= 0 && seed > init, output)
+    testing.expect_value(t, strings.count(output, "= make_value()"), 1)
+    testing.expect(t, strings.contains(output, "constants :: []int{fixed, 8}"), output)
+    storage := strings.index(output, "__kvist_storage_ids: [1]int")
+    testing.expect(t, storage >= 0 && storage < init, output)
+    for assignment in ([]string{
+        "__kvist_storage_ids = [1]int{n}\n    ids = __kvist_storage_ids[:]",
+        "__kvist_storage_more = [2]int{n, 9}\n    more = __kvist_storage_more[:]",
+        "__kvist_storage_contextual = [1]int{n}\n    contextual = __kvist_storage_contextual[:]",
+    }) {
+        testing.expect(t, strings.index(output, assignment) > seed, output)
+    }
 }

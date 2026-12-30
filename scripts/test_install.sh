@@ -16,7 +16,7 @@ cli="$prefix/bin/kvist"
 mkdir "$work/consumer"
 cd "$work/consumer"
 test "$("$cli" root)" = "$prefix"
-for package in batch coll data/collections condition debug odin/kvist_condition odin/kvist_repl; do
+for package in batch runs coll data/collections condition debug odin/kvist_condition odin/kvist_repl; do
     test -d "$prefix/$package"
 done
 "$cli" check "$root/examples/language/conditions.kvist"
@@ -26,7 +26,8 @@ done
 cp -R "$root/experiments/collection-contracts" readings
 cp -R "$root/experiments/core-foundations/lookup" lookup
 for suite in readings readings/access readings/selection readings/keyed readings/methods readings/text readings/cursor readings/rows \
-             readings/batches readings/extrema readings/extrema/compat readings/extrema/compat/coll lookup; do
+             readings/runs readings/runs/cursor readings/counts readings/batches \
+             readings/extrema readings/extrema/compat readings/extrema/compat/coll lookup; do
     "$cli" test "$suite/main.kvist" --ownership-audit --track-memory
 done
 

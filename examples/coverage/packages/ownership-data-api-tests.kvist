@@ -502,3 +502,25 @@
     (t.is (= "last" (data.string scratch[2])))
     (set! scratch[1] (data.from-string "again"))
     (t.is (= "again" (data.string scratch[1])))))
+
+;; A Data literal takes its own references. Returning it must release the
+;; original local even when it appears twice or supplies a text view.
+(defn names-vector [] -> Data
+  (let [v (data.from-string "one")] [v]))
+
+(defn names-set [] -> Data
+  (let [v (data.from-string "two")] (return #{v})))
+
+(defn names-pair [] -> [ok: bool names: Data]
+  (let [v (data.from-string "three")] (return true [v v])))
+
+(defn names-map [] -> Data
+  (let [v (data.from-string "four") text (data.string v)] {:name text}))
+
+(t.deftest returned-data-literals-retain-members-and-copy-text
+  (let [xs (names-vector) ys (names-set) [ok zs] (names-pair) m (names-map)]
+    (t.is (data.equal? xs '["one"]))
+    (t.is (data.equal? ys '#{"two"}))
+    (t.is ok)
+    (t.is (data.equal? zs '["three" "three"]))
+    (t.is (data.equal? m '{:name "four"}))))

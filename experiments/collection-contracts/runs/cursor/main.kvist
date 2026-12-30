@@ -1,0 +1,178 @@
+(package tests)
+(import runs "kvist:runs")
+(import t "kvist:test")
+(import bit "kvist:bit")
+(import arr "kvist:arr")
+(import mem "core:mem")
+(import data "kvist:data")
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+(import bufio "core:bufio")
+(import os "core:os")
+(import str "kvist:str")
+
+;; Count reads and classifications independently, including the item
+;; consumed to detect a change. A key of false is a legitimate first key.
+(defstruct Day [temperature: int visits: ^int])
+(defstruct History [days: []int pulls: int visits: int])
+
+(defn pull! [c: ^History] -> [item: Day status: runs.Read]
+  (let [i c^.pulls]
+    (inc! c^.pulls)
+    (when (= i (len c^.days)) (return (Day) .End))
+    (return (Day c^.days[i] (addr c^.visits)) .Item)))
+
+(defn frost? [temperature: int] -> bool (< temperature 0))
+(defn classify! [x: Day] -> bool
+  (inc! x.visits^)
+  (frost? x.temperature))
+
+(t.deftest stop-and-resume-after-every-run
+  (let [buffer (zero [8]int)]
+    (dotimes [n 9]
+      (dotimes [bits (bit.shift-left 1 (uint n))]
+        (let [days buffer[:n] c (History :days days)
+              state (zero runs.State) pending false consumed 0]
+          (dotimes [i n]
+            (set! days[i] (if (bit.test bits i) (- -1 i) i)))
+          (let [groups (arr.partition-by frost? days)]
+            (for [group groups]
+              (let [[key size] (runs.next! pull! classify! (addr c) (addr state) (addr pending))]
+                (t.is (= size (len group)))
+                (t.is (= key (frost? group[0])))
+                (mut! consumed += size)
+                (t.is (= c.pulls (+ consumed 1)))
+                (if (< consumed n)
+                  (do (t.is (= state .Pending))
+                      (t.is (= pending (frost? days[consumed])))
+                      (t.is (= c.visits (+ consumed 1))))
+                  (t.is (= state .Done))))))
+          (dotimes [_ 2]
+            (let [[_ size] (runs.next! pull! classify! (addr c) (addr state) (addr pending))]
+              (t.is (= size 0))
+              (t.is (= c.pulls (+ n 1)))
+              (t.is (= c.visits n))
+              (t.is (= state .Done)))))))))
+
+;; A file of single-byte weather codes. Switch between independent
+;; consumers without reopening or seeking. The caller owns the file.
+(defstruct Log [reader: ^bufio.Reader pulls: int state: runs.State pending: bool])
+(defstruct Spell [frozen: bool days: int])
+(defstruct Spells [log: ^Log])
+
+(defn read-day! [log: ^Log] -> [code: byte status: runs.Read]
+  (inc! log^.pulls)
+  (let [[code err] (bufio.reader-read-byte log^.reader)]
+    (when (= err .EOF) (return 0 .End))
+    (when (!= err nil) (return 0 .Fail))
+    (when (and (!= code 48) (!= code 49)) (return 0 .Fail))
+    (return code .Item)))
+
+(defn frozen? [code: byte] -> bool (= code 49))
+
+(defn next-spell! [log: ^Log] -> [item: Spell ok: bool]
+  (let [[key size] (runs.next! read-day! frozen? log (addr log^.state) (addr log^.pending))]
+    (return (Spell key size) (> size 0))))
+
+(defn reduce-spells [step: (fn [acc: $A item: Spell] -> [value: A done?: bool])
+                     init: A xs: Spells] -> A
+  (coll.reduce-cursor step init next-spell! xs.log))
+
+(extend-type Spells coll.Reducible (reduce-step reduce-spells))
+
+(defn cold-days [x: Spell] -> int (if x.frozen x.days 0))
+(def one-spell (comp (map cold-days) (take 1)))
+
+(defmacro- with-log [name contents & body]
+  (let [dir (gensym "dir") err (gensym "error") path (gensym "path")
+        file (gensym "file") open-err (gensym "open_error")
+        reader (gensym "reader") buffer (gensym "buffer")]
+    `(let [[~dir ~err] (os.make-directory-temp "" "kvist-spells-*" context.allocator) :defer]
+       (t.is (= ~err nil))
+       (when (= ~err nil)
+         (defer (os.remove-all ~dir))
+         (let [~path (str.join ([]string [~dir "days"]) "/") :defer]
+           (t.is (= (os.write-entire-file-from-string ~path ~contents) nil))
+           (let [[~file ~open-err] (os.open ~path)]
+             (t.is (= ~open-err nil))
+             (when (= ~open-err nil)
+               (defer (os.close ~file))
+               (let [~reader (bufio.Reader) ~buffer (zero [3]byte)
+                     ~name (Log :reader (addr ~reader))]
+                 (bufio.reader-init-with-buf (addr ~reader) (os.to-reader ~file) (slice ~buffer 0))
+                 ~@body))))))))
+
+(t.deftest resume-after-lookahead-across-buffer-refills
+  (with-log log "1110000000011111011"
+    (let [xs (Spells (addr log))]
+      (t.is (= 9 (transduce (comp (map cold-days) (take 0)) + 9 xs)))
+      (t.is (= log.pulls 0))
+      (t.is (= 3 (transduce one-spell + 0 xs)))
+      (t.is (= log.pulls 4))
+      (t.is (= log.state .Pending))
+      (let [[warm ok] (next-spell! (addr log))]
+        (t.is ok)
+        (t.is (= warm (Spell false 8))))
+      (t.is (= log.pulls 12))
+      (t.is (= 5 (transduce one-spell + 0 xs)))
+      (t.is (= log.pulls 17))
+      (t.is (= 2 (transduce (map cold-days) + 0 xs)))
+      (t.is (= log.state .Done))
+      (t.is (= 0 (transduce one-spell + 0 xs)))
+      (t.is (= log.pulls 20)))))
+
+(t.deftest malformed-tail-never-completes-a-pending-spell
+  (with-log log "001111?0"
+    (let [xs (Spells (addr log))]
+      (t.is (= 0 (transduce one-spell + 0 xs)))
+      (t.is (= log.pulls 3))
+      (t.is (= log.state .Pending))
+      (dotimes [_ 2]
+        (t.is (= 10 (transduce (map cold-days) + 10 xs)))
+        (t.is (= log.pulls 7))
+        (t.is (= log.state .Failed))))))
+
+(t.deftest first-read-can-fail
+  (with-log log "?111"
+    (dotimes [_ 2]
+      (let [[_ ok] (next-spell! (addr log))]
+        (t.is (not ok))
+        (t.is (= log.state .Failed))
+        (t.is (= log.pulls 1))))))
+
+;; The reader owns its item even on the final unsuccessful pull. Only a
+;; scalar classification survives the call.
+(defn managed! [n: ^int] -> [item: Data status: runs.Read]
+  (inc! n^)
+  (when (> n^ 3) (return (data.from-string "end") .End))
+  (return (data.from-string "same") .Item))
+
+(defn width [item: Data] -> int (len (data.string item)))
+
+(t.deftest managed-reads-release-the-terminal-item
+  (let [n 0 state (zero runs.State) pending 0
+        [w size] (runs.next! managed! width (addr n) (addr state) (addr pending))]
+    (t.is (= size 3))
+    (t.is (= w 4))
+    (t.is (= state .Done))))
+
+(defn signal! [remaining: ^int] -> [item: int status: runs.Read]
+  (when (= remaining^ 0) (return 0 .End))
+  (dec! remaining^)
+  (return (% remaining^ 2) .Item))
+
+(defn level [sample: int] -> int (if (< sample 2) 1 2))
+
+(t.deftest constant-storage-for-a-million-readings
+  (let [remaining 1000000 pending 0 state (zero runs.State)
+        allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [[key size] (runs.next! signal! level (addr remaining) (addr state) (addr pending))]
+      (set! context.allocator allocator)
+      (t.is (= track.total-allocation-count 0))
+      (t.is (= key 1))
+      (t.is (= size 1000000))
+      (t.is (= remaining 0))
+      (t.is (= state .Done)))))

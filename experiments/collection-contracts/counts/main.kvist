@@ -1,0 +1,88 @@
+(package tests)
+(import arr "kvist:arr")
+(import coll "kvist:coll")
+(import data "kvist:data")
+(import t "kvist:test")
+(import s "../signal")
+
+(defn odd? [x: int] -> bool (!= 0 (% x 2)))
+
+(t.deftest agree-with-arr
+  (let [xs ([]int [1 2 3 -1 4])
+        ref (arr.count-by odd? xs) :defer
+        counts (coll.count-by odd? xs) :defer]
+    (t.is (= (len counts) 2))
+    (t.is (= counts[true] ref[true]))
+    (t.is (= counts[false] ref[false]))))
+
+(t.deftest empty-input-never-calls-the-key
+  (let [calls 0 counter (addr calls)
+        counts (coll.count-by (fn [x: int] -> int (inc! counter^) x) ([]int [])) :defer]
+    (t.is (= 0 calls))
+    (t.is (= 0 (len counts)))))
+
+(t.deftest accumulate-across-a-slice-and-a-signal
+  (let [meter (s.Meter)
+        xs (s.Signal ([]s.Run [(s.Run 1 2) (s.Run -2 7) (s.Run 1 1)]) (addr meter))
+        counts (coll.count-by odd? ([]int [3 5 7])) :defer
+        calls 0 counter (addr calls)]
+    (coll.count-into! (fn [x: int] -> bool (inc! counter^) (odd? x)) (addr counts) xs)
+    (t.is (= 6 counts[true]))
+    (t.is (= 7 counts[false]))
+    (t.is (= 10 calls))
+    (t.is (= meter (s.Meter 1 10)))))
+
+(defn readings [starts: ^int] -> Data
+  (inc! starts^)
+  [[1] [2 3] [4] []])
+
+(t.deftest native-keys-can-outlive-temporary-data
+  (let [calls 0 counter (addr calls) starts 0
+        counts (coll.count-by (fn [x: Data] -> int (inc! counter^) (count x))
+                 (readings (addr starts))) :defer]
+    (t.is (= 1 starts))
+    (t.is (= 4 calls))
+    (t.is (= 3 (len counts)))
+    (t.is (= 1 counts[0]))
+    (t.is (= 2 counts[1]))
+    (t.is (= 1 counts[2]))))
+
+(t.deftest borrow-text-only-while-its-storage-is-alive
+  (let [left (data.from-string "same") right (data.from-string "same")
+        other (data.from-string "other")
+        rows: Data [left other right]
+        counts (coll.count-by data.string rows) :defer]
+    (t.is (= 2 (len counts)))
+    (t.is (= 2 counts["same"]))
+    (t.is (= 1 counts["other"]))))
+
+(defn names [] -> Data
+  (let [left (data.from-string "same") right (data.from-string "same")
+        result: Data [left right]]
+    result))
+
+(defn labels [] -> Data
+  (data.count-by data.retain (names)))
+
+(t.deftest use-structural-keys-when-source-storage-expires
+  (let [counts (labels)]
+    (t.is (data.equal? counts '{"same" 2}))))
+
+(defstruct Event [code: int])
+
+(t.deftest field-keys
+  (let [xs ([]Event [(Event 1) (Event 1) (Event 3)])
+        ref (arr.count-by .code xs) :defer
+        counts (coll.count-by .code xs) :defer]
+    (t.is (= 2 (len counts)))
+    (t.is (= counts[1] ref[1]))
+    (t.is (= counts[3] ref[3]))))
+
+(defn native-counts [source: Data] -> (map string int)
+  (coll.count-by data.string source))
+
+(t.deftest caller-holds-the-owner-across-the-last-lookup
+  (let [source (names)
+        counts (native-counts source) :defer]
+    (t.is (= 2 counts["same"]))
+    (t.is (= 1 (len counts)))))

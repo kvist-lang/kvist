@@ -70,3 +70,58 @@ qualified_enum_paths_respect_package_exports_and_shadowing :: proc(t: ^testing.T
         testing.expect_value(t, issue.message, fmt.tprintf("source package member is private or undefined: c.%s", member))
     }
 }
+
+@(test)
+qualified_enum_aliases_follow_only_public_members :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-enum-alias-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    for name in ([]string{"a", "b", "cache"}) {
+        if !testing.expect(t, os.make_directory(fmt.tprintf("%s/%s", dir, name)) == nil) { return }
+    }
+    entry := fmt.tprintf("%s/main.kvist", dir)
+    cache := fmt.tprintf("%s/cache", dir)
+    origin := fmt.tprintf("%s/a/model.kvist", dir)
+    facade := fmt.tprintf("%s/b/api.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(origin, `(package a)
+(defenum State [Ready Failed])
+(defenum Code {:Not-Found 404})
+(defenum- Private [Hidden])
+(defstruct Row [Ready: int])
+(def row (Row 1))`) == nil)
+    testing.expect(t, os.write_entire_file_from_string(facade, `(package b)
+(import a "../a")
+(def State a.State)
+(def LookupStatus a.Code)
+(def- Internal a.State)
+(def copy-row a.row)`) == nil)
+    prefix :: `(package main)
+(import a "./a")
+(import b "./b")
+`
+    source :: prefix + `(defn initial [] -> b.State b.State.Ready)
+(defn main [] (println (= (initial) a.State.Ready) b.LookupStatus.Not-Found))`
+    testing.expect(t, os.write_entire_file_from_string(entry, source) == nil)
+    flat, failure, ok := kvist.compile_path(entry)
+    defer delete(flat)
+    defer kvist.compile_error_delete(&failure)
+    if !testing.expect(t, ok, failure.message) { return }
+    testing.expect(t, strings.contains(flat, "b__State :: a__State"), flat)
+    testing.expect(t, strings.contains(flat, "return b__State.Ready"), flat)
+    testing.expect(t, strings.contains(flat, "b__LookupStatus.Not_Found"), flat)
+    graph, issue, valid := kvist.compile_path_with_package_artifacts(entry, cache_dir = cache)
+    defer kvist.package_emit_result_delete(&graph)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, valid, issue.message) { return }
+    testing.expect(t, strings.contains(graph.root.output, ".b__State.Ready"), graph.root.output)
+    for member in ([]string{"Internal.Ready", "State.Unknown", "State.Ready.extra", "LookupStatus.Not_Found", "copy-row.Ready", "Private.Hidden"}) {
+        bad := fmt.tprintf("%s(defn main [] (println b.%s))", prefix, member)
+        testing.expect(t, os.write_entire_file_from_string(entry, bad) == nil)
+        result, problem, accepted := kvist.compile_path(entry)
+        defer delete(result)
+        defer kvist.compile_error_delete(&problem)
+        testing.expect(t, !accepted, member)
+        testing.expect_value(t, problem.message, fmt.tprintf("source package member is private or undefined: b.%s", member))
+    }
+}
