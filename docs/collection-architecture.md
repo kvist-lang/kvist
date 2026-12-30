@@ -372,11 +372,11 @@ package. A list of exported names alone cannot establish generality.
 
 | Family | Candidates and decisions |
 |---|---|
-| Queries | first, second and last return a value and a presence flag. find-index returns a position or -1. some returns a projected value and a presence flag. Decide how peek, min-key and max-key report absence. |
+| Queries | first, second and last return a value and a presence flag. find-index returns a position or -1. some returns a projected value and a presence flag. The [ranking trial](../experiments/collection-contracts/extrema/README.md) uses the same presence flag for min-by and max-by. Keep peek open. |
 | Selection | take, take-nth, drop, take-while and drop-while work as eager calls or steps. |
 | Composition | dedupe and interpose work eagerly. Review the mapcat and distinct-by trials before considering flatten, concat and interleave. |
 | Grouping | partition, partition-all, partition-by, split-at and split-with need rules for partial groups and sharing. |
-| Reduction and ordering | reduce-kv, reductions, sort, sort-by and reverse should expose one-pass and storage requirements. |
+| Reduction and ordering | [reductions](packages.md#a-final-value-a-history-or-an-effect) keeps one result per item plus the seed. run! needs no output collection. Keep traversal and storage costs visible for sort, sort-by and reverse. |
 | Lookup and updates | zipmap, get-in, assoc-in, update-in, select-keys, merge and merge-with need clear mutation and ownership semantics. |
 | Functions and sources | `identity` ships. The remaining candidates constantly, complement, partial, comp, juxt, fnil, predicates, range, repeat, repeatedly and iterate need explicit capture and demand rules. |
 

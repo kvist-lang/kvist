@@ -41,6 +41,19 @@
   [step: (fn [acc: $A, x: $T] -> [value: A, done?: bool]), init: A, xs: []T] -> A
   (reduce-source step init xs))
 
+(defn reduce-cursor
+  "Reduce items from a caller-owned cursor. next! returns [item ok?].
+  Stop on a missing item or immediately after the step signals done.
+  The caller owns cleanup and any error or validation state on the cursor."
+  [step: (fn [acc: $A x: $T] -> [value: A done?: bool])
+   init: A $next!: (fn [cursor: ^$C] -> [item: T ok?: bool]) cursor: ^C] -> A
+  (loop [acc init]
+    (let [[item ok?] (next! cursor)]
+      (if ok?
+        (let [[value done?] (step acc item)]
+          (if done? value (recur value)))
+        acc))))
+
 (defn- reduce-data [step: (fn [acc: $A, x: Data] -> [value: A, done?: bool]), init: A, xs: Data] -> A
   (when (not (data.sequential? xs))
     (panic "reduce expects nil, list, vector, or set Data"))

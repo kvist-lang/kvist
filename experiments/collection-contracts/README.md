@@ -48,6 +48,20 @@ Run from the Kvist repository root with a standard compiler.
 Look for `reduce-signal` at `transduce` and `into`, `sample-count`
 at `count` and `empty?` on the header, and `timestamp` at `nth`.
 
+## Reading a cursor once
+
+The [ledger](cursor/main.kvist) uses `coll.reduce-cursor` to resume after
+an early exit. The same source supports an eager `reductions` history
+and an ordered `run!` visitor. The [weather package](rows/README.md)
+reads an actual file. Compare its prefix query with
+[Vev's journal](../functional-vev/journal/README.md), where opening a
+writer requires validation through the final frame.
+
+```sh
+./kvist test experiments/collection-contracts/cursor/main.kvist --track-memory --ownership-audit
+./kvist test experiments/collection-contracts/rows/main.kvist --track-memory --ownership-audit
+```
+
 ## Asking for exactly one item
 
 The [cardinality package](cardinality/cardinality.kvist) is a library
@@ -101,3 +115,10 @@ which iterates a native map in native order.
 ./kvist lifetimes experiments/collection-contracts/methods/main.kvist --calls
 ./kvist test experiments/collection-contracts/keyed/main.kvist --track-memory --ownership-audit
 ```
+
+## Selecting by a key
+
+The [rank trial](extrema/README.md) compares `min-by` and `max-by` on
+arrays, Data, a compressed signal and Vev indexes. A tie keeps the
+first item. A separate flag distinguishes an empty source from a
+winner whose value is zero or nil.

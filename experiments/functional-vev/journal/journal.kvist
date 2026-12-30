@@ -1,0 +1,54 @@
+(package tests)
+(import arr "kvist:arr")
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+
+;; The rotating DB stays private to replay. A revision is a value that
+;; can outlive the window and can safely be passed to any reducer.
+(defstruct- Trace [starts: int pulls: int offers: int resumes: int discarded: int])
+(defstruct- Replay [bytes: []byte rules: []v.Rule window: ^j.Window cursor: s.Cursor ended: bool trace: ^Trace])
+(defstruct- Revisions [replay: ^Replay])
+
+(defn- next-revision! [r: ^Replay] -> [item: j.Stamp ok: bool]
+  (inc! r^.trace^.pulls)
+  (let [status (s.read-frame! (addr r^.cursor) nil r^.window r^.bytes r^.rules)]
+    (when (!= status .Ok)
+      (set! r^.ended true)
+      (return (j.Stamp) false))
+    (inc! r^.trace^.offers)
+    (return r^.cursor.head.stamp true)))
+
+(defn- reduce-revisions [step: (fn [acc: $A stamp: j.Stamp] -> [value: A done?: bool])
+                         init: A source: Revisions] -> A
+  (inc! source.replay^.trace^.starts)
+  (coll.reduce-cursor step init next-revision! source.replay))
+
+(extend-type Revisions coll.Reducible (reduce-step reduce-revisions))
+
+(defn- edit? [stamp: j.Stamp] -> bool (> stamp.parent 0))
+(defn- editor [stamp: j.Stamp] -> int stamp.actor)
+(def- editors (comp (filter edit?) (map editor)))
+
+(defstruct- Editors [ids: [dynamic]int])
+(defn- open-editors [owner: ^v.Memory path: string backend: s.Backend rules: []v.Rule
+                     limit: int seed: Editors trace: ^Trace]
+    -> [session: db.Session selected: Editors status: db.Result]
+  (let [[data loaded] (backend.load path) window (j.Window)
+        replay (Replay :bytes (slice data 0) :rules rules :window (addr window) :trace trace)
+        out seed]
+    (defer (delete data) (v.close (addr window.memory)))
+    (when loaded
+      (arr.into! out.ids (comp editors (take limit)) (Revisions (addr replay)))
+      ;; The consumer may have stopped before the next frame, or never
+      ;; started. Resume without calling it again. An observed end or
+      ;; failure is terminal even if the last frame was incomplete.
+      (when (not replay.ended)
+        (inc! trace^.resumes)
+        (let [[tip _] (s.resume (addr window) replay.bytes rules replay.cursor (j.Stamp))]
+          (set! replay.cursor tip))))
+    (when (or (!= replay.cursor.state .Ready) (= replay.cursor.head.stamp.id 0))
+      (set! trace^.discarded (len out.ids))
+      (delete out.ids)
+      (return (db.Session) (Editors) .Failed))
+    (set! replay.cursor.head.db (v.fork owner replay.cursor.head.db))
+    (return (db.Session path backend replay.cursor false) out .Ready)))

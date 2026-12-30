@@ -1,0 +1,108 @@
+(package tests)
+
+(defn- previous-editors [] -> Editors
+  (let [prior (Editors)]
+    (append (addr prior.ids) 9)
+    prior))
+
+(t.deftest stop-offering-but-finish-recovery
+  (let [dir (directory) path (fmt.aprintf "%s/log" dir) :defer
+        owner (v.Memory) seed (seed! (addr owner) path)
+        trace (Trace)]
+    (defer (cleanup dir) (v.close (addr owner)))
+    (t.is (= .Committed (db.commit! (addr seed) initial ([]v.Change [(explain "Two")]) 12)))
+    (t.is (= .Committed (db.commit! (addr seed) built ([]v.Change [(explain "Three")]) 13)))
+    (let [[writer log status] (open-editors (addr owner) path db.files nil 1 (previous-editors) (addr trace))]
+      (defer (delete log.ids))
+      (t.is (and (= status .Ready) (= (db.revision writer) (db.revision seed))))
+      (t.is (and (= 2 (len log.ids)) (= log.ids[0] 9) (= log.ids[1] 12)))
+      (t.is (= trace (Trace 1 2 2 1 0)))
+      (t.is (= .Committed (db.commit! (addr writer) (db.revision seed) ([]v.Change [(explain "Four")]) 14))))))
+
+(defn- discarded? [bytes: []byte rules: []v.Rule limit: int expected: Trace] -> bool
+  (let [owner (v.Memory) prior (v.empty (addr owner)) trace (Trace)
+        [writer log status] (open-editors (addr owner) (string bytes) (s.Backend load-bytes nil)
+                                          rules limit (previous-editors) (addr trace))]
+    (defer (v.close (addr owner)))
+    (and (= status .Failed) (= trace expected) (= prior owner.head)
+         (= (len log.ids) 0) (= (db.value writer) (zero v.DB))
+         (= .Failed (db.commit! (addr writer) (db.revision writer) nil 14)))))
+
+;; Beyond two replay-window rotations, compare the writer with an ordinary
+;; open and the selected prefix with the same transform on an array.
+(t.deftest recover-the-same-writer-at-every-demand
+  (let [source (v.Memory) base (v.empty (addr source)) head (j.Head)
+        data (make [dynamic]byte) :defer stamps (make [dynamic]j.Stamp) :defer id 1]
+    (while (<= id 132)
+      (let [stamp (j.Stamp 7 id (- id 1) (+ 10 id))
+            ops ([]v.Change [(v.assert-fact (v.quantity 1 (v.Number 901) id))])]
+        (record! (addr head) (addr data) base ops stamp)
+        (append (addr stamps) stamp)
+        (set! base head.db)
+        (inc! id)))
+    (v.close (addr source))
+    ;; The final byte is missing after the seed has grown across two rotations.
+    (t.is (discarded? (slice data 0 (- (len data) 1)) nil 130 (Trace 1 131 131 1 131)))
+    (let [path (string (slice data 0)) backend (s.Backend load-bytes nil) reference (v.Memory)
+          [writer status] (db.open (addr reference) path backend nil)]
+      (defer (v.close (addr reference)))
+      (t.is (= status .Ready))
+      (for [limit ([]int [0 3 131 132])]
+        (let [owner (v.Memory) trace (Trace)
+              [actual log opened] (open-editors (addr owner) path backend nil limit (previous-editors) (addr trace))
+              expected (into [dynamic]int (comp editors (take limit)) (slice stamps 0))]
+          (defer (delete log.ids))
+          (t.is (and (= opened .Ready) (= (db.revision actual) (db.revision writer))
+                     (= actual.cursor.token writer.cursor.token)
+                     (= actual.cursor.head.offset (len data))
+                     (v.verify (db.value actual))))
+          (let [[quantity found] (v.get (db.value actual) 1 (v.Number 901))]
+            (t.is (and found (= quantity 132))))
+          (v.close (addr owner))
+          (t.is (and (= (len log.ids) (+ 1 (len expected))) (= log.ids[0] 9)))
+          (for [actor i expected] (t.is (= log.ids[(+ 1 i)] actor)))
+          (cond
+            (= limit 0) (t.is (= trace (Trace 0 0 0 1 0)))
+            (= limit 3) (t.is (= trace (Trace 1 4 4 1 0)))
+            (= limit 131) (t.is (= trace (Trace 1 132 132 1 0)))
+            :else (t.is (= trace (Trace 1 133 132 0 0)))))))))
+
+(t.deftest never-publish-a-prefix-of-a-damaged-journal
+  (let [owner (v.Memory) head (j.Head) data (make [dynamic]byte) :defer]
+    (defer (v.close (addr owner)))
+    (t.is (discarded? nil nil 1 (Trace 1 1 0 0 1)))
+    (record! (addr head) (addr data) (v.empty (addr owner)) ([]v.Change [(explain "One")]) initial)
+    (record! (addr head) (addr data) head.db ([]v.Change [(explain "Two")]) built)
+    (let [end head.offset]
+      (record! (addr head) (addr data) head.db
+               ([]v.Change [(v.assert-fact (v.label 2 reason "Two"))]) (j.Stamp 7 3 2 13))
+      ;; Intact bytes can still violate the uniqueness rule on the last frame.
+      (t.is (discarded? (slice data 0) ([]v.Rule [(v.unique reason)]) 1 (Trace 1 2 2 1 2)))
+      (let [short (slice data 0 (- (len data) 1))]
+        (t.is (discarded? short nil 0 (Trace 0 0 0 1 1)))
+        (t.is (discarded? short nil 1 (Trace 1 2 2 1 2)))
+        (t.is (discarded? short nil 3 (Trace 1 3 2 0 2))))
+      (set! data[end] 0)
+      (t.is (discarded? (slice data 0) nil 1 (Trace 1 2 2 1 2))))))
+
+(t.deftest unavailable-journal-releases-the-unstarted-seed
+  (let [owner (v.Memory) prior (v.empty (addr owner)) trace (Trace)
+        [writer log status] (open-editors (addr owner) "" db.files nil 2 (previous-editors) (addr trace))]
+    (defer (v.close (addr owner)))
+    (t.is (and (= status .Failed) (= trace (Trace 0 0 0 0 1))
+               (= owner.head prior) (= (db.value writer) (zero v.DB)) (= (len log.ids) 0)))))
+
+(defn- count-edits [n: int revision: j.Stamp] -> int
+  (if (edit? revision) (+ 1 n) n))
+
+(t.deftest count-edits-at-every-revision
+  (let [owner (v.Memory) head (j.Head) data (make [dynamic]byte) :defer
+        trace (Trace) window (j.Window)]
+    (defer (v.close (addr owner)) (v.close (addr window.memory)))
+    (record! (addr head) (addr data) (v.empty (addr owner)) ([]v.Change [(explain "One")]) initial)
+    (record! (addr head) (addr data) head.db ([]v.Change [(explain "Two")]) built)
+    (record! (addr head) (addr data) head.db ([]v.Change [(explain "Three")]) (j.Stamp 7 3 2 13))
+    (let [r (Replay :bytes (slice data 0) :window (addr window) :trace (addr trace))
+          counts (coll.reductions count-edits 0 (Revisions (addr r)))]
+      (t.is (and (= .Ready r.cursor.state) r.ended (= trace (Trace 1 4 3 0 0))))
+      (t.is (and (= (len counts) 4) (= 0 counts[0]) (= 0 counts[1]) (= 1 counts[2]) (= 2 counts[3]))))))

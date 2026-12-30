@@ -143,7 +143,7 @@ show the typed procedures, imports and runtime checks.
 
 | Contract | Promise | Consumers |
 | --- | --- | --- |
-| `Reducible` | Offer each item in order. Keep the accumulator returned by the step and stop immediately on `done?`. | `reduce`, `find`, `some`, `transduce`, `into` |
+| `Reducible` | Offer each item in order. Keep the accumulator returned by the step and stop immediately on `done?`. | `reduce`, `reductions`, `run!`, `find`, `some`, `transduce`, `into` |
 | `Counted` | Supply the number of items as an `int`. | `count`, `empty?` |
 | `Indexed` | Read a concrete plain item at a valid zero-based index. | `nth`, `coll.first-item` |
 
@@ -152,6 +152,34 @@ can stop halfway through a run. A saved transform with `take` starts with
 a fresh quota each time. With `take 0` the source expression is evaluated
 and the reducer is never called. A `for` loop still needs an iterable
 source. See [transform sources](transforms.md#sources).
+
+### Reading from a cursor
+
+When a reader already has a next operation, use `coll.reduce-cursor`
+inside its adapter. Here `Changes` holds a pointer to a ledger, and
+`next!` takes that pointer and returns an `Entry` and a presence flag.
+
+```clojure
+(defn reduce-changes [step: (fn [acc: $A item: Entry] -> [value: A done?: bool])
+                      init: A xs: Changes] -> A
+  (coll.reduce-cursor step init next! xs.ledger))
+
+(extend-type Changes coll.Reducible (reduce-step reduce-changes))
+```
+
+The [ledger tests](../experiments/collection-contracts/cursor/main.kvist)
+reuse a saved transform on the same cursor. After the second accepted
+entry the loop returns the latest accumulator immediately. The next
+call starts with the following entry. A missing item ends the loop
+without invoking the step.
+
+The cursor owner opens and closes resources, records the reason for
+stopping and decides whether a prefix is sufficient. Parse views into
+a reusable buffer before the next read if the result must outlive it.
+See the [file reader](../experiments/collection-contracts/rows/README.md)
+and [journal recovery](../experiments/functional-vev/journal/README.md)
+for two different validation policies. For a slice or an existing
+`for` source, use `coll.reduce-slice` or `coll.reduce-source` directly.
 
 ## Using a method as a callback
 

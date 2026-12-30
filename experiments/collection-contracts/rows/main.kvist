@@ -1,0 +1,166 @@
+(package tests)
+(import t "kvist:test")
+(import arr "kvist:arr")
+(import coll "kvist:coll")
+(import mem "core:mem")
+(import os "core:os")
+(import str "kvist:str")
+(import w "weather")
+
+;; Heating demand in tenths of a degree below the 18 °C baseline.
+(defn cold? [tenths: int] -> bool (< tenths 180))
+(defn deficit [tenths: int] -> int (- 180 tenths))
+(def first-two-cold (comp (filter cold?) (map deficit) (take 2)))
+
+(defmacro- with-file [path contents & body]
+  (let [dir (gensym "dir") err (gensym "error")]
+    `(let [[~dir ~err] (os.make-directory-temp "" "kvist-rows-*" context.allocator) :defer]
+       (t.is (= ~err nil))
+       (when (= ~err nil)
+         (defer (os.remove-all ~dir))
+         (let [~path (str.join ([]string [~dir "readings"]) "/") :defer]
+           (t.is (= (os.write-entire-file-from-string ~path ~contents) nil))
+           ~@body)))))
+
+(t.deftest zero-demand-does-not-open
+  (with-file path ""
+    (t.is (= (os.remove path) nil))
+    (let [report (w.Report) file (w.File path (addr report))]
+      (t.is (= 9 (transduce (take 0) + 9 file)))
+      (t.is (= report.status .Idle))
+      (t.is (= 0 report.opens))
+      (t.is (= 9 (reduce + 9 file)))
+      (t.is (= report.status .OpenError))
+      (t.is (= 1 report.opens))
+      (t.is (= 0 report.pulls))
+      (t.is (= 0 report.closes)))))
+
+(t.deftest a-prefix-can-succeed-before-a-bad-row
+  (with-file path "210\n170\n-10\nbad\n"
+    (let [report (w.Report)
+          file (w.File path (addr report))
+          expected (transduce first-two-cold + 0 ([]int [210 170 -10]))]
+      (t.is (= 200 expected))
+      (t.is (= expected (transduce first-two-cold + 0 file)))
+      (t.is (= report.status .Stopped))
+      (t.is (= 3 report.pulls))
+      (t.is (= 3 report.rows))
+      (t.is (= 1 report.opens))
+      (t.is (= 1 report.closes))
+      (let [out (into [dynamic]int first-two-cold file)]
+        (t.is (= 2 (count out)))
+        (t.is (= 10 out[0]))
+        (t.is (= 190 out[1]))
+        (t.is (= 6 report.pulls))
+        (t.is (= 2 report.closes))))))
+
+(t.deftest empty-input-preserves-the-seed
+  (with-file path ""
+    (let [report (w.Report) file (w.File path (addr report))]
+      (t.is (= 13 (transduce first-two-cold + 13 file)))
+      (t.is (= report.status .End))
+      (t.is (= 0 report.rows))
+      (t.is (= 1 report.pulls))
+      (t.is (= 1 report.closes)))))
+
+(t.deftest a-final-row-needs-no-line-break
+  (with-file path "210\r\n0"
+    (let [report (w.Report) file (w.File path (addr report))]
+      (t.is (= 180 (transduce first-two-cold + 0 file)))
+      (t.is (= report.status .End))
+      (t.is (= 2 report.rows))
+      (t.is (= 3 report.pulls))
+      (t.is (= 1 report.closes)))))
+
+(t.deftest reject-overlong-row-instead-of-parsing-its-suffix
+  (with-file path "1\n000000000000000000000000000000000000000000000000000000000000000099\n2\n"
+    (let [report (w.Report) file (w.File path (addr report))]
+      (t.is (= 1 (reduce + 0 file)))
+      (t.is (= report.status .TooLong))
+      (t.is (= 1 report.rows))
+      (t.is (= 2 report.pulls))
+      (t.is (= 1 report.closes)))))
+
+;; A bad row invalidates the whole import, including its owned seed.
+;; On success the caller still owns the extended history.
+(defstruct History [values: [dynamic]int])
+(defn extend! [history: ^History file: w.File] -> bool
+  (arr.into! history^.values first-two-cold file)
+  (when (or (= file.report^.status .End) (= file.report^.status .Stopped))
+    (return true))
+  (delete history^.values)
+  (set! history^ (History))
+  false)
+
+(t.deftest malformed-input-releases-the-owned-prefix
+  (with-file path "170\nbad\n150\n"
+    (let [report (w.Report) file (w.File path (addr report))
+          history (History)
+          allocator context.allocator track (zero mem.Tracking-Allocator)]
+      (mem.tracking-allocator-init (addr track) allocator allocator)
+      (defer (mem.tracking-allocator-destroy (addr track)))
+      (set! context.allocator (mem.tracking-allocator (addr track)))
+      (append (addr history.values) 31)
+      (let [initial track.current-memory-allocated
+            success (extend! (addr history) file)
+            live track.current-memory-allocated]
+        (set! context.allocator allocator)
+        (t.is (> initial 0))
+        (t.is (not success))
+        (t.is (= 0 live))
+        (t.is (= 0 (len history.values)))
+        (t.is (= report.status .Invalid))
+        (t.is (= 1 report.rows))
+        (t.is (= 2 report.pulls))
+        (t.is (= 1 report.closes))))))
+
+(t.deftest retain-history-on-success
+  (with-file path "170\n185\n172\n"
+    (let [report (w.Report) history (History)]
+      (append (addr history.values) 31)
+      (t.is (extend! (addr history) (w.File path (addr report))))
+      (defer (delete history.values))
+      (t.is (= 3 (len history.values)))
+      (t.is (= 31 history.values[0]))
+      (t.is (= 10 history.values[1]))
+      (t.is (= 8 history.values[2]))
+      (t.is (= report.status .Stopped))
+      (t.is (= 1 report.closes)))))
+
+(defn add-day [total: int tenths: int] -> int
+  (if (cold? tenths) (+ total (deficit tenths)) total))
+
+(t.deftest running-heating-totals-include-the-prior-balance
+  (with-file path "210\n170\n-10\n"
+    (let [report (w.Report)
+          file (w.File path (addr report))
+          totals (coll.reductions add-day 31 file) :defer]
+      (t.is (= report.status .End))
+      (t.is (= 4 (count totals)))
+      (t.is (= 31 totals[0]))
+      (t.is (= 31 totals[1]))
+      (t.is (= 41 totals[2]))
+      (t.is (= 231 totals[3]))
+      (t.is (= 1 report.closes)))))
+
+(t.deftest malformed-or-out-of-range-rows-end-the-import
+  (for [row ([]string ["\n" "+" "-" "1001" "-1001" "1_7" "18446744073709551616" "2x\n"])]
+    (with-file path row
+      (let [report (w.Report) file (w.File path (addr report))]
+        (t.is (= 9 (reduce + 9 file)))
+        (t.is (= report.status .Invalid))
+        (t.is (= 0 report.rows))
+        (t.is (= 1 report.pulls))
+        (t.is (= 1 report.closes))))))
+
+(t.deftest read-a-record-across-a-buffer-boundary
+  ;; Fifteen four-byte rows followed by a six-byte row across byte 64.
+  (with-file path "180\n180\n180\n180\n180\n180\n180\n180\n180\n180\n180\n180\n180\n180\n180\n-1000\n0\nbad\n"
+    (let [report (w.Report)
+          file (w.File path (addr report))
+          total (transduce first-two-cold + 0 file)]
+      (t.is (= 1360 total))
+      (t.is (= report.status .Stopped))
+      (t.is (= 17 report.rows))
+      (t.is (= 17 report.pulls))
+      (t.is (= 1 report.closes)))))

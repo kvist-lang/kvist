@@ -1,0 +1,22 @@
+(package rank)
+(import coll "kvist:coll")
+
+;; The reducer carries the selected item so normal Kvist ownership
+;; applies to it. Only the key and the presence bit live beside it.
+(defn- select-by [$score: (fn [x: T] -> $K) largest: bool xs: (coll.Reducible $C $T)]
+    -> [item: T ok: bool]
+  (let [seen false found (addr seen)
+        key (zero K) best (addr key)
+        winner (reduce (fn [prior: T x: T] -> T
+                         (let [k (score x)]
+                           (if (or (not found^) (if largest (> k best^) (< k best^)))
+                             (do (set! best^ k) (set! found^ true) x)
+                             prior)))
+                 (zero T) xs)]
+    (return winner seen)))
+
+(defn min-by [$score: (fn [x: T] -> $K) xs: (coll.Reducible $C $T)] -> [item: T ok: bool]
+  (select-by score false xs))
+
+(defn max-by [$score: (fn [x: T] -> $K) xs: (coll.Reducible $C $T)] -> [item: T ok: bool]
+  (select-by score true xs))

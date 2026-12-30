@@ -408,3 +408,42 @@
     (defer (delete a))
     (defer (delete b))
     (t.is (and found ok (= a[0] 1) (= b[0] 2)))))
+
+(defn add-data [acc: i64 x: Data] -> i64 (+ acc (data.int x)))
+(defn pair-data [acc: Data x: Data] -> Data [acc x])
+(defn keep-prior [acc: Data x: Data] -> Data acc)
+
+(t.deftest reductions-preserve-the-seed-and-source-order
+  (let [xs ([]int [4 -1 0])
+        fee 2
+        sums (reductions + 10 xs)
+        plus-fee (->> xs (k.reductions (fn [a: int x: int] -> int (+ a x fee)) 10))
+        empty (reductions + 0 ([]int []))]
+    (t.is (= 4 (len sums)))
+    (t.is (and (= 10 sums[0]) (= 14 sums[1]) (= 13 sums[2]) (= 13 sums[3])))
+    (t.is (= 19 plus-fee[3]))
+    (t.is (and (= 1 (len empty)) (= 0 empty[0])))))
+
+(t.deftest run-visits-all-native-and-data-items-once
+  (let [digits 0 result (addr digits)
+        xs: Data [3 0 5]]
+    (run! (fn [x: int] (set! result^ (+ (* 10 result^) x))) ([2]int [1 2]))
+    (k.run! (fn [x: Data] (set! result^ (+ (* 10 result^) (int (data.int x))))) xs)
+    (run! (fn [x: int] (inc! result^)) ([]int []))
+    (t.is (= 12305 digits))))
+
+(defn nested-history [] -> [dynamic]Data
+  (let [values: Data [[1] [2]] seed: Data [0]]
+    (reductions pair-data seed values)))
+
+(t.deftest reductions-retain-data-across-the-source-scope
+  (let [numbers: Data [1 2 3]
+        seed: Data [42]
+        counts (reductions add-data (i64 10) numbers)
+        repeats (reductions keep-prior seed numbers)
+        nested (nested-history)
+        expected: Data [[[0] [1]] [2]]]
+    (t.is (= 16 counts[3]))
+    (t.is (= seed repeats[0]))
+    (t.is (= seed repeats[3]))
+    (t.is (= expected nested[2]))))

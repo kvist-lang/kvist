@@ -1,0 +1,62 @@
+(package tests)
+(import arr "kvist:arr")
+(import data "kvist:data")
+(import t "kvist:test")
+(import s "../signal")
+(import rank "rank")
+
+(defstruct Offer [id: int cost: int])
+(defn cost [offer: Offer] -> int offer.cost)
+
+(t.deftest first-tie-wins
+  (let [offers ([]Offer [(Offer 1 5) (Offer 2 0) (Offer 3 0) (Offer 4 5)])
+        [cheap a] (rank.min-by cost offers)
+        [dear b] (rank.max-by cost offers)
+        [lo c] (arr.min-by cost offers)
+        [hi d] (arr.max-by cost offers)]
+    (t.is (and a b c d (= lo cheap) (= hi dear)))
+    (t.is (and (= cheap.id 2) (= dear.id 1)))))
+
+(t.deftest score-once-even-on-ties
+  (let [meter (s.Meter)
+        xs (s.Signal ([]s.Run [(s.Run 6 2) (s.Run -1 3) (s.Run 8 1)]) (addr meter))
+        calls 0 counter (addr calls)
+        [item ok] (rank.min-by (fn [x: int] -> int (inc! counter^) (* x x)) xs)]
+    (t.is (and ok (= item -1)))
+    (t.is (and (= calls 6) (= meter.offers 6) (= meter.starts 1)))))
+
+(defn length [x: Data] -> int (data.count x))
+
+(defn longest [] -> [item: Data ok: bool]
+  (let [xs: Data [[1] [2 3] [4 5]]]
+    (rank.max-by length xs)))
+
+(t.deftest selected-data-outlives-the-source
+  (let [[item ok] (longest)
+        expected: Data [2 3]]
+    (t.is (and ok (= item expected)))))
+
+(t.deftest empty-input-never-calls-score
+  (let [calls 0 counter (addr calls)
+        [item ok] (rank.max-by (fn [x: int] -> int (inc! counter^) x) ([]int []))]
+    (t.is (and (not ok) (= item 0) (= calls 0)))))
+
+(t.deftest nil-and-absence-are-distinct
+  (let [values: Data [nil [] [2] [3]] nothing: Data []
+        [low a] (rank.min-by length values)
+        [high b] (rank.max-by length values)
+        [lo c] (data.min-by length values)
+        [hi d] (data.max-by length values)
+        [missing present] (rank.min-by length nothing)]
+    (t.is (and a b c d (data.nil? low)))
+    (t.is (and (= lo low) (= hi high) (= high '[2])))
+    (t.is (and (not present) (data.nil? missing)))))
+
+(defn shortest-name [] -> [name: Data ok: bool]
+  (let [first (data.from-string "longer") second (data.from-string "a")
+        values: Data [first second first]]
+    (rank.min-by (fn [x: Data] -> int (len (data.string x))) values)))
+
+(t.deftest owned-string-survives-selection
+  (let [[item ok] (shortest-name)]
+    (t.is (and ok (= "a" (data.string item))))))

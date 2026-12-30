@@ -66,7 +66,9 @@ for kvist_item in kvist_source {
   [Name a rule once](docs/transforms.md#name-a-rule-once) with `def`,
   then refine it locally with `let`. [Sample every nth item, collapse
   repeated readings or insert separators](docs/packages.md#sampling-and-adjacent-items)
-  with `take-nth`, `dedupe` and `interpose`.
+  with `take-nth`, `dedupe` and `interpose`. Use the same step for
+  [a final balance or its history](examples/collections/running-balances.kvist)
+  with `reduce` and `reductions`.
 - **Share behavior across types.** A [static protocol](docs/protocols.md)
   lets a library ask whether a job is ready without knowing its fields.
   One [reduction adapter](experiments/collection-contracts/README.md)
