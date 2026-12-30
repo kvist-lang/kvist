@@ -8,7 +8,9 @@ in the same operations as built-in collections.
 
 The [task comparison](summaries/README.md) resumes two ordered indexes
 and measures when counting incoming links once pays off across queries
-on the same snapshot.
+on the same snapshot. A [link preview](summaries/README.md#preview-a-shared-prerequisite)
+uses one rule to scan existing links and check a proposed link. It
+identifies both tasks that would share a prerequisite.
 
 The [journal reader](journal/README.md) uses the same Kvist cursor loop as
 a [weather file](../collection-contracts/rows/README.md). A consumer can
