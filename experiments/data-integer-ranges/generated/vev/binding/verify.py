@@ -73,19 +73,41 @@ def run(work, compiler, label, expected, count):
     return warnings
 
 
-def inspect_tuple(work, compiler, path, *, fixed):
+def storage_rows(work, compiler, path):
     env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"), KVIST_CACHE_DIR=str(work / "cache"))
     text = subprocess.check_output([compiler, "lifetimes", path, "--locals", "--directory"],
                                    cwd=work, env=env, text=True, timeout=300)
-    actual = Counter()
     for line in text.splitlines()[1:]:
         _, site, _, proc, local, binding, _, kind, detail = line.split("\t")
-        if (proc, local, binding) != ("bind-input-pattern", "current", "268"):
-            continue
         if kind in ("element-storage", "diagnostic"):
-            actual[site, detail.split(" [", 1)[0]] += 1
+            yield proc, local, binding, site, detail.split(" [", 1)[0]
+
+
+def inspect_owned(work, compiler):
+    path = work / "src/vev/db_read_source_binding.kvist"
+    actual = Counter((site, detail) for proc, local, _, site, detail in storage_rows(work, compiler, path)
+                     if proc == "db-read-source-bind-input-pattern-owned"
+                     and (local, site) in {("current", "37"), ("owned-value", "29")})
+    arms = " in .Vector, .Map, .Set arms, fallback returns input"
+    expected = Counter({
+        ("37", "current[].items rebuilt by db-read-source-clone-binding-owned from binding.items"): 1,
+        ("37", "current[].items[].value.items rebuilt by value-owned from binding.items[].value.items" + arms): 1,
+        ("29", "owned-value.items rebuilt by value-owned from value.items" + arms): 1,
+    })
+    if actual != expected:
+        raise RuntimeError(f"unexpected owned payloads: {actual}, expected {expected}")
+    print("Verified the separate storage of vector, map and set containers and the fallback.")
+
+
+def inspect_tuple(work, compiler, path, *, fixed):
+    actual = Counter((site, detail) for proc, local, binding, site, detail in storage_rows(work, compiler, path)
+                     if (proc, local, binding) == ("bind-input-pattern", "current", "268"))
     outer = "delete of current does not release current[].items"
-    expected = Counter({("279", "out[].items shares storage with current[].items"): 1})
+    expected = Counter({
+        ("269", "current[].items rebuilt by clone-binding from binding.items"): 1,
+        ("269", "current[].items[].value.items shares storage with binding.items[].value.items"): 1,
+        ("279", "out[].items shares storage with current[].items"): 1,
+    })
     if fixed:
         expected["276", "delete-bindings-shallow deletes current[].items before current"] += 1
         expected["276", "delete of current[].items does not release current[].items[].value.items"] += 1
@@ -115,6 +137,7 @@ def verify(work, compiler, repo, nested, inspect):
     source = path.read_text()
     if inspect:
         inspect_tuple(work, compiler, path, fixed=False)
+        inspect_owned(work, compiler)
     before = run(work, compiler, "Original", original, count)
 
     # Preserve source line numbers so all unrelated diagnostics must match exactly.

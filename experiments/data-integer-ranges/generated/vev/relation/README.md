@@ -70,3 +70,9 @@ twice in isolation. The direct import dropped from 539 to 495 warnings.
 The driver checks the exact removed fields at both locations, every
 other warning and the generated Odin byte for byte. This is a compiler
 comparison. The memory measurements above apply to the reduction.
+
+Since `7a14237a` the same comparison also checks the
+[conditional cleanup notes](../reference-count/README.md) for 21
+snapshot fields. Twelve KVO003 became conservative in the direct Vev
+import. The driver verifies each changed location, code and message
+before comparing the remaining warnings.

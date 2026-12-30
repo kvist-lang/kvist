@@ -160,3 +160,118 @@
     (for [stored value selected]
       (t.is (= (raw-data stored) (raw-data key)))
       (t.is (= value 7)))))
+
+(defn- delta [a: int b: int] -> int (- a b))
+(defn- sum-stock [total: int sku: string units: int] -> int
+  (+ total units (count sku)))
+
+(t.deftest merge-present-zero-and-reduce-keys
+  (let [left (map[string]int {"a" 0 "b" 4 "c" 3})
+        right (map[string]int {"a" 3 "b" 0 "d" 1})
+        result (c.merge-with delta left right)
+        total (c.reduce-kv sum-stock 7 result)]
+    (t.is (= total 16))
+    (t.is (= (count result) 4))
+    (t.is (= (get result "a") -3))
+    (t.is (= (get result "b") 4))
+    (t.is (= (get result "c") 3))
+    (t.is (= (get result "d") 1))
+    (set! (get result "c") 8)
+    (t.is (= (get left "c") 3))
+    (t.is (= (get right "a") 3))))
+
+(defn- no-collision [a: int b: int] -> int
+  (panic "unexpected collision"))
+
+(defn- no-entry [acc: int key: int n: int] -> int
+  (panic "unexpected entry"))
+
+(t.deftest empty-and-disjoint-maps
+  (let [empty (zero map[int]int)
+        left (map[int]int {0 0})
+        right (map[int]int {1 9})
+        none (c.merge-with no-collision empty empty)
+        only (c.merge-with no-collision empty left)
+        both (c.merge-with no-collision left right)]
+    (t.is (= (c.reduce-kv no-entry 87 none) 87))
+    (t.is (= (get only 0 -1) 0))
+    (t.is (= (get both 0 -1) 0))
+    (t.is (= (get both 1 -1) 9))))
+
+(t.deftest collision-keeps-left-key-and-calls-once
+  (let [first-key (text.clone "slot") :defer
+        second-key (text.clone "slot") :defer
+        left (map[string]int {first-key 1 "other" 7})
+        right (map[string]int {second-key 2})
+        offset 4
+        hits 0
+        p (addr hits)
+        merged (c.merge-with (fn [a: int b: int] -> int
+                               (set! p^ (+ p^ 1))
+                               (+ offset (- a b)))
+                             left right)]
+    (t.is (= hits 1))
+    (for [key value merged]
+      (when (= key "slot")
+        (t.is (= (raw-data key) (raw-data first-key)))
+        (t.is (= value 3))))))
+
+(defstruct Totals [n: int balance: int])
+(defn- totals [s: Totals key: int n: int] -> Totals
+  (Totals (+ s.n 1) (+ s.balance (* key n))))
+
+(t.deftest fold-with-distinct-accumulator-and-same-source
+  (let [items (map[int]int {2 4 3 5})
+        zeroed (c.merge-with delta items items)
+        full (c.reduce-kv totals (Totals 0 1) items)
+        folded (c.reduce-kv totals (Totals 0 1) zeroed)]
+    (t.is (= full.n 2))
+    (t.is (= full.balance 24))
+    (t.is (= folded.n 2))
+    (t.is (= folded.balance 1))))
+
+(defn- fold-only [source: map[string]int] -> int
+  (let [factor 3]
+    (c.reduce-kv (fn [n: int key: string value: int] -> int
+                   (+ n (* factor value) (count key))) 0 source)))
+
+(t.deftest native-fold-does-not-allocate
+  (let [source (map[string]int {"first" 2 "last" 7})
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [amount (fold-only source)
+          allocated track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= amount 36))
+      (t.is (= allocated 0)))))
+
+(defn- combined-total [stock: map[string]int sold: map[string]int] -> int
+  (->> (c.merge-with delta stock sold)
+       (c.reduce-kv sum-stock 0)))
+
+(t.deftest reduce-temporary-map
+  (let [left (map[string]int {"x" 8 "bb" 2})
+        right (map[string]int {"x" 1 "abc" 4})]
+    (t.is (= (combined-total left right) 19))
+    (t.is (= (get left "x") 8))
+    (t.is (= (get right "x") 1))))
+
+(defn- add-counts [a: int b: int] -> int (+ a b))
+(defn- sum-counts [n: int k: string v: int] -> int (+ n v))
+(defn- add-managed [a: Data b: Data] -> Data
+  (data.from-int (+ (data.int a) (data.int b))))
+(defn- sum-managed [n: i64 k: Data v: Data] -> i64 (+ n (data.int v)))
+
+(t.deftest native-and-managed-maps-agree-on-presence-and-collisions
+  (let [a (map[string]int {"a" 0 "b" 5})
+        b (map[string]int {"a" 3 "c" 7})
+        result (c.merge-with add-counts a b)
+        total (c.reduce-kv sum-counts 0 result)
+        managed (data.merge-with add-managed '{:a 0 :b 5} '{:a 3 :c 7})
+        both (data.reduce-kv sum-managed (i64 0) managed)]
+    (t.is (= total 15))
+    (t.is (data.equal? managed '{:a 3 :b 5 :c 7}))
+    (t.is (= both (i64 total)))))

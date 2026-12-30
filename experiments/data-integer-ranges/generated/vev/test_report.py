@@ -28,6 +28,21 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(result["by_category"][uncertain], dict(total=1, conservative=1, locations=1))
         self.assertEqual(result["warnings"][0]["location"], "src/vev/a.kvist:5:2")
 
+    def test_guard_locations_do_not_collapse_field_diagnostics(self):
+        warning = "src/vev/a.kvist:5:2: warning[KVO008/automatic-cleanup-not-proven, conservative]: "
+        note = "src/vev/b.kvist:12:9: note: one cleanup path in close requires this condition to be "
+        log = [warning + "field x", "    (close m)", "     ^", note + "true",
+               warning + "field y", note + "false", warning + "field z"]
+        report = ownership_report(HERE, "\n".join(log))
+        self.assertEqual((report["total"], report["guarded_fields"], report["guard_locations"]), (3, 2, 1))
+        x, y, z = report["warnings"]
+        self.assertEqual(x["cleanup_guard"], dict(location="src/vev/b.kvist:12:9", procedure="close", required=True))
+        self.assertFalse(y["cleanup_guard"]["required"])
+        self.assertNotIn("cleanup_guard", z)
+        for prefix in ([], [warning + "field x", "a:1:1: error: invalid"], log[:4]):
+            with self.assertRaises(RuntimeError):
+                ownership_report(HERE, "\n".join(prefix + [note + "true"]))
+
     def test_clean(self):
         result = ownership_report(HERE, "")
         self.assertEqual(result["total"], 0)

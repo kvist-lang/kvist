@@ -383,3 +383,14 @@
     (t.is (= pulls 1))
     (t.is (= (fold-first choose-state xs) 9))
     (t.is (= pulls 2))))
+
+(defn- saved-projection [test?: (fn [x: int] -> bool) project: (fn [x: int] -> i64) xs: interval.Interval] -> i64
+  (let [xf (comp (filter test?) (map project) (take 1))
+        out (into [dynamic]i64 xf xs) :defer]
+    (arr.into! out xf xs)
+    (+ (transduce xf + (i64 0) xs) out[0] out[1])))
+
+(t.deftest saved-parameters-on-static-adapter
+  (let [pulls 0 xs (interval.Interval 1 6 (addr pulls))]
+    (t.is (= (saved-projection over-one? widen xs) 6))
+    (t.is (= pulls 6))))

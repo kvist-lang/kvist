@@ -382,6 +382,21 @@ whose results might be different rows. The report cannot decide which
 side of a copy should own a shared payload. It adds no cleanup. Compare
 the [tracked tuple tests](../experiments/data-integer-ranges/generated/vev/binding/README.md#inspect-the-two-deletes).
 
+A fresh array can still contain old descriptors. When the compiler can
+see a builder, look for a pair of observations like these.
+
+```text
+current[].items rebuilt by clone-binding from binding.items
+current[].items[].value.items shares storage with binding.items[].value.items
+```
+
+The new item array is independent. Releasing the inner payload through
+one copy can invalidate the other. If a visible helper rebuilds the
+payload in only some branches, the report names those branches and
+describes the fallback. See [two builders with the same signature](../experiments/data-integer-ranges/generated/vev/binding/README.md#compare-the-two-builders).
+These observations describe individual writes. They do not establish
+exclusive ownership of the entire result.
+
 ### Inspect individual calls
 
 To see which declaration Kvist chose at each use in a file, run

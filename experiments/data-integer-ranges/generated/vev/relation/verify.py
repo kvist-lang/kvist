@@ -30,7 +30,51 @@ def invoke(work, compiler, command, baseline=False, leaks=False):
                     raise RuntimeError(log[-3000:])
         if log.count("+++ leak") != (4 if leaks else 0):
             raise RuntimeError(log[-3000:])
+    if command[0] == "compile" and not baseline:
+        check_guards(log)
     return Counter(line for line in log.splitlines() if "warning[KVO" in line)
+
+
+def check_guards(log):
+    # The caller and the actual cleanup conditions live in different files.
+    expected = {}
+    for child in ("datoms", *("indexes." + i for i in
+                              ("current", "current_avet", "eavt", "aevt", "avet", "vaet"))):
+        for leaf in ("chunks", "chunk_starts", "refs"):
+            expected[f"snapshot.{child}.{leaf}"] = (
+                ("824", "delete-shared-datom-log", "log") if child == "datoms"
+                else ("88", "delete-shared-int-index", "index"))
+    hits = re.findall(
+        r"index_storage\.kvist:2824:34: warning\[KVO008/[^\]]+, conservative\]: "
+        r"explicit cleanup of aggregate field `([^`]+)`[^\n]*\n[^\n]*\n[^\n]*\n"
+        r"[^\n]*shared_index_log\.kvist:(\d+):9: note: one cleanup path in (\S+) "
+        r"requires this condition to be true\n +\(when \(= (\w+)\.refs\[0\] 0\)", log)
+    if len(hits) != len(expected) or {field: (line, proc, param) for field, line, proc, param in hits} != expected:
+        raise RuntimeError(f"unexpected reference-count guards: {hits}")
+    print("Traced 21 snapshot fields to both reference-count conditions.")
+
+
+def account_for_confidence(before, after):
+    # Since 7a14237a, a conditional destroy keeps a possible live path for
+    # value diagnostics. Require the exact edits and no message changes.
+    expected = {
+        **{f"query_dispatch.kvist:{i}:15": f"empty.{name}" for i, name in
+           enumerate(("current", "current_avet", "eavt", "aevt", "avet", "vaet"), 445)},
+        **{f"query_source_stream.kvist:{line}:{col}": "out_stream.run_page" for line, col in
+           ((1316, 17), (1318, 45), (1412, 17), (1414, 45))},
+        "shared_index_log.kvist:210:5": "out.chunks",
+        "shared_index_log.kvist:580:5": "out.chunks",
+    }
+    for site, field in expected.items():
+        suffix = (f"{site}: warning[KVO003/use-after-ownership-transfer]: "
+                  f"owned local {field} is used after ownership transfer")
+        [old] = [line for line in before if line.endswith(suffix)]
+        new = old.replace("transfer]:", "transfer, conservative]:")
+        if before[old] != 1 or after[new] != 1:
+            raise RuntimeError(f"expected one confidence change at {site}")
+        before[old] -= 1
+        before[new] += 1
+    print("Verified 12 KVO003 confidence changes after conditional cleanup.")
 
 
 def reduced(work, compiler, baseline=False):
@@ -85,6 +129,7 @@ def pinned(work, compiler, baseline, repo):
                 grounds input_specs inputs not_groups or_groups predicates pulls relation_inputs
                 return_map_keys rule_call_plans rule_calls rules tuple_inputs where_steps with"""
     expected = Counter((line, field) for line in ("686", "870") for field in fields.split())
+    account_for_confidence(before, after)
     removed = Counter()
     for line in (before - after).elements():
         hit = re.search(r"db_read_source_query\.kvist:(\d+):\d+: warning\[KVO008/[^]]+\]: "

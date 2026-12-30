@@ -1093,6 +1093,9 @@ ownership_ir_lower_binding :: proc(
         binding_ty, has_binding_ty = obvious_binding_type(lowering.emitter, binding)
         if has_binding_ty {
             ownership_ir_add_borrow_fields(lowering, borrow_place, binding_ty)
+            if lowering.inspection != nil {
+                inspect_local_builder(lowering, original.value, borrow_place, binding_ty, block)
+            }
         }
     }
     current_block := ownership_ir_lower_binding_value(
@@ -2468,6 +2471,7 @@ ownership_ir_call_parameter_index :: proc(
 
 ownership_ir_append_conditional_aggregate_cleanup_diagnostic :: proc(
     lowering: ^Ownership_IR_Lowering,
+    guard: Parameter_Cleanup_Guard,
     subject: string,
     span: Span,
 ) {
@@ -2481,6 +2485,7 @@ ownership_ir_append_conditional_aggregate_cleanup_diagnostic :: proc(
         &lowering.result.diagnostic_candidates,
         Ownership_IR_Diagnostic_Fact{
             kind = .Explicit_Aggregate_Cleanup_Conditional,
+            cleanup_guard = guard,
             certainty = .Conservative,
             subject = strings.clone(subject),
             span = span,
@@ -2527,11 +2532,9 @@ ownership_ir_add_aggregate_cleanup_events :: proc(
                 continue
             }
             field_name := place.projection.path
+            witness: Parameter_Cleanup_Guard
             if !procedure_may_clean_parameter_field(
-                   called_proc,
-                   parameter_index,
-                   field_name,
-                   lowering.emitter,
+                   called_proc, parameter_index, field_name, lowering.emitter, witness = &witness,
                ) {
                 continue
             }
@@ -2551,7 +2554,7 @@ ownership_ir_add_aggregate_cleanup_events :: proc(
             }
             if !definite {
                 ownership_ir_append_conditional_aggregate_cleanup_diagnostic(
-                    lowering,
+                    lowering, witness,
                     place.name,
                     item.span,
                 )
@@ -2562,7 +2565,7 @@ ownership_ir_add_aggregate_cleanup_events :: proc(
                 {
                     kind = kind,
                     place = place.place,
-                    conditional = conditional,
+                    conditional = conditional || (kind == .Destroy && !definite),
                     span = item.span,
                 },
             )
@@ -2906,7 +2909,7 @@ ownership_ir_lower_call :: proc(
     defer procedure_ownership_contract_delete(&called_contract)
     args := form.items[1:]
     if lowering.inspection != nil {
-        inspect_local_array_cleanup(lowering, form, called_proc, block, false)
+        inspect_local_array_call(lowering, form, called_proc, block, false)
     }
     named_start := first_keyword_arg_tail_start(args)
     if place, found := ownership_ir_lookup_name(
@@ -3560,7 +3563,7 @@ ownership_ir_schedule_deferred_form :: proc(
     }
     args := form.items[1:]
     if lowering.inspection != nil {
-        inspect_local_array_cleanup(lowering, form, called_proc, block, true)
+        inspect_local_array_call(lowering, form, called_proc, block, true)
     }
     named_start := first_keyword_arg_tail_start(args)
     for item, item_index in args {
@@ -4410,7 +4413,7 @@ ownership_ir_lower_form :: proc(
         }
         return ownership_ir_flow_single(block)
     case "delete":
-        if lowering.inspection != nil { inspect_local_array_cleanup(lowering, form, nil, block) }
+        if lowering.inspection != nil { inspect_local_array_call(lowering, form, nil, block) }
         for arg in form.items[1:] {
             item := ownership_ir_forwarded_local(lowering, arg)
             ownership_ir_lower_borrow_delete(lowering, item, block)
@@ -5266,6 +5269,7 @@ ownership_ir_build_cleanup_plan :: proc(
     for diagnostic in result.diagnostic_candidates {
         append(&plan.diagnostics, Ownership_IR_Diagnostic_Fact{
             kind = diagnostic.kind,
+            cleanup_guard = diagnostic.cleanup_guard,
             reason = diagnostic.reason,
             certainty = diagnostic.certainty,
             supports_scoped_cleanup =

@@ -400,3 +400,89 @@ local_lifetimes_do_not_infer_element_cleanup_through_conditional_code :: proc(t:
     testing.expect(t, strings.contains(rows, "delete of dst does not release dst[].children"), rows)
     testing.expect(t, !strings.contains(rows, "src[].children"), rows)
 }
+
+@(test)
+local_lifetimes_explain_nested_storage_from_visible_builders :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import arr "kvist:arr")
+(defenum Kind [Empty Vector Set])
+(defstruct Value [kind: Kind entries: [dynamic]Value])
+(defstruct Item [payload: Value])
+(defstruct Row [row-items: [dynamic]Item])
+(defn shallow [row: Row] -> Row
+  (let [items (arr.into [dynamic]Item (slice row.row-items 0))]
+    (Row :row-items items)))
+(defn rebuild [row: Row] -> Row
+  (let [items (make [dynamic]Item 0 (count row.row-items))]
+    (for [item row.row-items]
+      (arr.push! items (Item :payload (copy-value item.payload))))
+    (Row :row-items items)))
+(defn make-vector [xs: [dynamic]Value] -> Value (Value :kind .Vector :entries xs))
+(defn copy-value [v: Value] -> Value
+  (case v.kind
+    .Vector (let [items (make [dynamic]Value 0 (count v.entries))]
+              (for [item v.entries] (arr.push! items (copy-value item)))
+              (make-vector items))
+    .Set v
+    v))
+(defn both [row: Row input: Value] -> [dynamic]Row
+  (let [out (make [dynamic]Row) owned (copy-value input)]
+    (discard owned)
+    (arr.push! out (shallow row))
+    (arr.push! out (rebuild row))
+    out))`
+    rows, issue, ok := kvist.lifetimes_locals_source("builders.kvist", source)
+    defer kvist.compile_error_delete(&issue)
+    defer delete(rows)
+    if !testing.expect(t, ok, issue.message) { return }
+    for detail in ([]string{
+        "out[].row-items rebuilt by shallow from row.row-items",
+        "out[].row-items[].payload.entries shares storage with row.row-items[].payload.entries",
+        "out[].row-items rebuilt by rebuild from row.row-items",
+        "out[].row-items[].payload.entries rebuilt by copy-value from row.row-items[].payload.entries in .Vector arm, fallback returns input",
+        "owned.entries rebuilt by copy-value from input.entries in .Vector arm, fallback returns input",
+    }) { testing.expect(t, strings.contains(rows, detail), rows) }
+    testing.expect_value(t, strings.count(rows, "\telement-storage\tout[]"), 4)
+
+    // Keep the helper's signature and every caller intact in an editor overlay.
+    edited, _ := strings.replace_all(source, `(case v.kind
+    .Vector (let [items (make [dynamic]Value 0 (count v.entries))]
+              (for [item v.entries] (arr.push! items (copy-value item)))
+              (make-vector items))
+    .Set v
+    v)`, "v", context.temp_allocator)
+    updated, problem, valid := kvist.lifetimes_locals_source("builders.kvist", edited)
+    defer kvist.compile_error_delete(&problem)
+    defer delete(updated)
+    if !testing.expect(t, valid, problem.message) { return }
+    testing.expect(t, !strings.contains(updated, "rebuilt by copy-value"), updated)
+    testing.expect(t, strings.contains(updated, "owned.entries shares storage with input.entries via copy-value"), updated)
+    testing.expect(t, strings.contains(updated, "out[].row-items[].payload.entries shares storage with row.row-items[].payload.entries via copy-value"), updated)
+}
+
+@(test)
+local_lifetimes_require_the_actual_returned_array_and_visible_callback :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import arr "kvist:arr")
+(defstruct Item [values: [dynamic]int])
+(defstruct Row [items: [dynamic]Item])
+(defn clone-row [r: Row] -> Row
+  (let [items (arr.into [dynamic]Item (slice r.items 0))]
+    (Row :items items)))
+(defn ignore-copy [r: Row] -> Row
+  (let [items (make [dynamic]Item)]
+    (for [x r.items] (arr.push! items x))
+    (Row :items r.items)))
+(defn call [r: Row clone-row: (fn [r: Row] -> Row)] -> [dynamic]Row
+  (let [out (make [dynamic]Row) indirect (clone-row r)]
+    (arr.push! out (clone-row r))
+    (arr.push! out (ignore-copy r))
+    (arr.push! out indirect)
+    out))`
+    rows, issue, ok := kvist.lifetimes_locals_source("builders.kvist", source)
+    defer kvist.compile_error_delete(&issue)
+    defer delete(rows)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, !strings.contains(rows, "rebuilt by"), rows)
+    testing.expect(t, !strings.contains(rows, "shares storage with"), rows)
+}

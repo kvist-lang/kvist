@@ -163,3 +163,37 @@ so the final delete must leave their item buffers intact.
 The driver checks those operations and KVO002 independently. The
 memory tracker and address comparisons establish what happens to the
 payloads in the tests. A shared address alone cannot identify its owner.
+
+## Compare the two builders
+
+Run the driver with both `--inspect` and `--nested` to check the
+compiler's observations against tracked allocations and the address
+comparisons in the seven tests.
+
+At `query_input.kvist:269` the tuple starts with the following operations.
+
+```text
+current[].items rebuilt by clone-binding from binding.items
+current[].items[].value.items shares storage with binding.items[].value.items
+```
+
+The expansion of `arr.into` fills a new array one whole item at a time.
+An item contains a `Value` by value. Its inner array descriptor still
+refers to the seed's storage.
+
+At `db_read_source_binding.kvist:37` the corresponding append rebuilds
+the inner array for certain tags. The same evidence applies to the
+incoming variable value at line 29.
+
+```text
+current[].items rebuilt by db-read-source-clone-binding-owned from binding.items
+current[].items[].value.items rebuilt by value-owned from binding.items[].value.items in .Vector, .Map, .Set arms, fallback returns input
+owned-value.items rebuilt by value-owned from value.items in .Vector, .Map, .Set arms, fallback returns input
+```
+
+These observations cover the individual initializer or append. They
+describe a fresh outer buffer, shared descriptors and the specific
+branches of a helper that rebuild a nested buffer. They leave other
+fields, recursive calls and the final cleanup obligation open. For
+example, both versions can share variable names. An opaque callback
+or an unfamiliar builder shape may produce no observation.

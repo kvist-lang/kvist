@@ -577,6 +577,7 @@ emit_coded_warning :: proc(
     span: Span,
     code := Compile_Warning_Code.General,
     confidence := Compile_Warning_Confidence.Definite,
+    note: ^Compile_Note = nil,
 ) {
     if e.warnings == nil {
         return
@@ -604,6 +605,7 @@ emit_coded_warning :: proc(
     }
     line, column, _, _ := source_position(source_file, span.start)
     append(e.warnings, Compile_Warning{
+        note = note^ if note != nil else Compile_Note{},
         message = strings.clone(message),
         span = span,
         source_path = e.current_source_path,

@@ -146,7 +146,7 @@ argument_may_be_cleanup :: proc(e: ^Emitter, form: CST_Form, arg_index: int) -> 
     param := decl.params[slot]
     if param.ownership == .Owned { return true }
     if record, known := find_struct_decl(e, param.ty); known {
-        return !observes_record_buffers(e, decl, slot, record)
+        return !observes_parameter_buffers(e, decl, slot, record)
     }
     if !type_text_is_slice(param.ty) && !type_text_is_dynamic_array(param.ty) { return true }
     elem, ok := collection_element_type(param.ty)
@@ -167,10 +167,10 @@ argument_may_be_cleanup :: proc(e: ^Emitter, form: CST_Form, arg_index: int) -> 
     return !writes
 }
 
-// A domain name such as track-release can look like a destructor. Prove
-// that a by-value parameter only lends its array descriptors for reads.
-// An indexed element can be used independently of the enclosing buffer.
-Record_Buffer_Reader :: struct {
+// Prove that a by-value parameter only lends storage for reads. A record
+// can lend its array fields. A native map can lend its entries to a loop
+// binding copies of both the key and the value.
+Parameter_Buffer_Reader :: struct {
     e: ^Emitter,
     record: ^Struct_Decl,
     param: Param,
@@ -178,20 +178,21 @@ Record_Buffer_Reader :: struct {
     allow_predicate, observed: bool,
 }
 
-observes_record_buffers :: proc(
+observes_parameter_buffers :: proc(
     e: ^Emitter, decl: ^Proc_Decl, index: int, record: ^Struct_Decl, allow_predicate := true,
 ) -> bool {
     if len(decl.body) == 0 || decl.params[index].ownership == .Owned { return false }
+    if record == nil && !type_text_is_map(decl.params[index].ty) { return false }
     record_view_dependency(e, decl.name)
-    reader := Record_Buffer_Reader{e = e, record = record, param = decl.params[index], allow_predicate = allow_predicate}
+    reader := Parameter_Buffer_Reader{e = e, record = record, param = decl.params[index], allow_predicate = record != nil && allow_predicate}
     defer delete(reader.locals)
     for param in decl.params { append(&reader.locals, param.name) }
     for result in decl.returns.named { append(&reader.locals, result.name) }
-    for stmt in decl.body { if !record_buffer_reads(&reader, stmt) { return false } }
+    for stmt in decl.body { if !parameter_buffer_reads(&reader, stmt) { return false } }
     return reader.observed
 }
 
-record_buffer_read_source :: proc(reader: ^Record_Buffer_Reader, form: CST_Form) -> (CST_Form, int) {
+parameter_buffer_read_source :: proc(reader: ^Parameter_Buffer_Reader, form: CST_Form) -> (CST_Form, int) {
     head := decl_head_name(form)
     if head == "__kvist_index" && len(form.items) == 3 { return form.items[1], 1 }
     if head == "for" && len(form.items) >= 3 && form.items[1].kind == .Vector {
@@ -206,7 +207,7 @@ record_buffer_read_source :: proc(reader: ^Record_Buffer_Reader, form: CST_Form)
     return {}, -1
 }
 
-record_buffer_reads :: proc(reader: ^Record_Buffer_Reader, form: CST_Form) -> bool {
+parameter_buffer_reads :: proc(reader: ^Parameter_Buffer_Reader, form: CST_Form) -> bool {
     param := reader.param
     if form.kind == .Symbol { return !record_mentions(form, param.name) }
     if len(form.items) == 0 { return true }
@@ -229,8 +230,20 @@ record_buffer_reads :: proc(reader: ^Record_Buffer_Reader, form: CST_Form) -> bo
     case "set!", "delete", "mut", "addr", "mut!":
         if record_mentions(form, param.name) { return false }
     }
-    source, read := record_buffer_read_source(reader, form)
-    if read >= 0 {
+    source, read := parameter_buffer_read_source(reader, form)
+    if reader.record == nil {
+        // For a map only admit direct iteration. In particular, an
+        // indexed value can be the target of a write or address-taking.
+        if head == "for" && read == 1 && result_symbol_maps_to_name(source, param.name) {
+            header := form.items[1].items
+            if len(header) != 3 { return false }
+            for binding in header[:2] {
+                if binding.kind != .Symbol || strings.has_prefix(binding.text, "&") ||
+                   record_mentions(binding, param.name) { return false }
+            }
+            reader.observed = true
+        } else { read = -1 }
+    } else if read >= 0 {
         root, fields, _, direct := field_path_place_parts(source)
         defer delete(fields)
         if direct && len(fields) == 1 && result_symbol_maps_to_name(root, param.name) {
@@ -253,11 +266,11 @@ record_buffer_reads :: proc(reader: ^Record_Buffer_Reader, form: CST_Form) -> bo
             args := form.items[1:]
             slot, mapped := ownership_ir_call_parameter_index(helper, args, first_keyword_arg_tail_start(args), i-1)
             if !mapped || helper.params[slot].ty != param.ty ||
-               !observes_record_buffers(reader.e, helper, slot, reader.record, false) { return false }
+               !observes_parameter_buffers(reader.e, helper, slot, reader.record, false) { return false }
             reader.observed = true
             continue
         }
-        if !record_buffer_reads(reader, item) { return false }
+        if !parameter_buffer_reads(reader, item) { return false }
     }
     return true
 }
@@ -306,6 +319,7 @@ Parameter_Field_Cleanup_Key :: struct {
 Parameter_Field_Cleanup_Query :: struct {
     definite: map[Parameter_Field_Cleanup_Key]bool,
     visited: map[Parameter_Field_Cleanup_Key]int,
+    witness: ^Parameter_Cleanup_Guard,
 }
 
 // Follow a forwarded aggregate argument using the callee's field contract.
@@ -363,7 +377,16 @@ call_cleans_parameter_field :: proc(
 // A parameter can be forwarded through many procedures, even recursively.
 // Index only syntax. Resolution, lexical lookup, dependency recording and
 // the current parameter contracts still run at each point of use.
+// This is one syntactic path to a cleanup, never a proof that no other
+// path exists. Keep the predicate in its own declaration's source space.
+Parameter_Cleanup_Guard :: struct {
+    span: Span,
+    when_false: bool,
+    decl_index: int,
+}
+
 Parameter_Cleanup_Site :: struct {
+    guard: Parameter_Cleanup_Guard,
     form: CST_Form,
     depth: int,
     replacements: []CST_Form,
@@ -381,9 +404,11 @@ Parameter_Cleanup_Sites :: map[Parameter_Cleanup_Key][dynamic]Parameter_Cleanup_
 // Never search past an intervening statement or across a branch boundary.
 collect_parameter_cleanup_body :: proc(
     sites: ^[dynamic]Parameter_Cleanup_Site, body: []CST_Form, name: string, depth: int,
+    guard: Parameter_Cleanup_Guard = {},
 ) {
     end := 0
     group: []CST_Form
+    path := guard
     for form, i in body {
         if i >= end {
             group = nil
@@ -400,12 +425,21 @@ collect_parameter_cleanup_body :: proc(
                 group = body[i:end+(end-i)]
             }
         }
-        collect_parameter_cleanup_sites(sites, form, name, depth, group)
+        collect_parameter_cleanup_sites(sites, form, name, depth, path, group)
+        // A direct return guards later siblings with the opposite arm.
+        if len(form.items) >= 3 && (decl_head_name(form) == "when" || decl_head_name(form) == "if") {
+            then_exits := decl_head_name(form.items[2]) == "return"
+            else_exits := len(form.items) == 4 && decl_head_name(form) == "if" && decl_head_name(form.items[3]) == "return"
+            if then_exits != else_exits {
+                path = {span = form.items[1].span, when_false = then_exits}
+            }
+        }
     }
 }
 
 collect_parameter_cleanup_sites :: proc(
     sites: ^[dynamic]Parameter_Cleanup_Site, form: CST_Form, name: string, depth: int,
+    guard: Parameter_Cleanup_Guard,
     replacements: []CST_Form = nil,
 ) {
     head, ok := form_head_symbol_text(form)
@@ -424,7 +458,7 @@ collect_parameter_cleanup_sites :: proc(
         mapped := map_name(root)
         defer delete(mapped)
         if mapped == name {
-            append(sites, Parameter_Cleanup_Site{form, depth, replacements})
+            append(sites, Parameter_Cleanup_Site{guard, form, depth, replacements})
             break
         }
     }
@@ -434,17 +468,21 @@ collect_parameter_cleanup_sites :: proc(
         defer delete(bindings)
         if !valid { return }
         for binding in bindings {
-            collect_parameter_cleanup_sites(sites, binding.value, name, depth+1)
+            collect_parameter_cleanup_sites(sites, binding.value, name, depth+1, guard)
             if binding_declares_mapped_name(binding, name) { return }
         }
         start = 2
     }
     if start == 2 || head == "do" || head == "block" {
-        collect_parameter_cleanup_body(sites, form.items[start:], name, depth+1)
+        collect_parameter_cleanup_body(sites, form.items[start:], name, depth+1, guard)
         return
     }
-    for item in form.items[start:] {
-        collect_parameter_cleanup_sites(sites, item, name, depth+1)
+    for item, i in form.items[start:] {
+        branch := guard
+        if i > 0 && (head == "when" || head == "if") {
+            branch = {span = form.items[1].span, when_false = head == "if" && i == 2}
+        }
+        collect_parameter_cleanup_sites(sites, item, name, depth+1, branch)
     }
 }
 
@@ -825,6 +863,20 @@ procedure_definitely_cleans_parameter_field :: proc(
     return cleaned
 }
 
+// Record the innermost visible guard while unwinding the successful
+// may-clean path. The lookup uses the actual declaration, including when
+// a wrapper forwarded a sub-record from another source file.
+parameter_cleanup_witness :: proc(
+    e: ^Emitter, decl: ^Proc_Decl, site: Parameter_Cleanup_Site, cache: ^Parameter_Field_Cleanup_Query,
+) {
+    if cache.witness == nil || cache.witness.span.end != 0 || e == nil ||
+       site.guard.span.end <= site.guard.span.start { return }
+    i, known := e.proc_indices[decl.name]
+    if !known || &e.decls[i].proc_decl != decl || site.guard.span.end > len(e.decls[i].source_file) { return }
+    cache.witness^ = site.guard
+    cache.witness.decl_index = i
+}
+
 procedure_may_clean_parameter_field :: proc(
     decl: ^Proc_Decl,
     parameter_index: int,
@@ -832,6 +884,7 @@ procedure_may_clean_parameter_field :: proc(
     e: ^Emitter = nil,
     depth: int = 0,
     cache: ^Parameter_Field_Cleanup_Query = nil,
+    witness: ^Parameter_Cleanup_Guard = nil,
 ) -> bool {
     if depth > 32 || decl == nil || parameter_index < 0 ||
        parameter_index >= len(decl.params) || field_name == "" {
@@ -847,7 +900,9 @@ procedure_may_clean_parameter_field :: proc(
         previous_allocator := context.allocator
         context.allocator = context.temp_allocator
         defer context.allocator = previous_allocator
-        query_cache := Parameter_Field_Cleanup_Query{visited = make(map[Parameter_Field_Cleanup_Key]int)}
+        query_cache := Parameter_Field_Cleanup_Query{
+            visited = make(map[Parameter_Field_Cleanup_Key]int), witness = witness,
+        }
         defer delete(query_cache.visited)
         return procedure_may_clean_parameter_field(
             decl, parameter_index, field_name, e, depth, &query_cache,
@@ -867,10 +922,14 @@ procedure_may_clean_parameter_field :: proc(
         if head == "delete" || cleanup_name_hint(head) {
             for item, i in site.form.items[1:] {
                 if cleanup_arg_names_direct_field(item, name, field_name) &&
-                   (head == "delete" || argument_may_be_cleanup(e, site.form, i)) { return true }
+                   (head == "delete" || argument_may_be_cleanup(e, site.form, i)) {
+                    parameter_cleanup_witness(e, decl, site, cache)
+                    return true
+                }
             }
         }
         if call_cleans_parameter_field(e, site.form, name, field_name, false, depth+site.depth, cache) {
+            parameter_cleanup_witness(e, decl, site, cache)
             return true
         }
     }
@@ -1256,7 +1315,9 @@ proc_decl_transfers_param_in_result :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, 
     name := map_name(proc_decl.params[param_index].name)
     defer delete(name)
     final := proc_decl.body[len(proc_decl.body)-1]
-    if form_transfers_owned_name(e, final, name, true) { return true }
+    if form_transfers_owned_name(e, final, name, true) {
+        return !record_forward_can_be_skipped(e, proc_decl.body[:], param)
+    }
     // Refine container adoption through wrappers. Borrowed text and native
     // aggregate siblings retain their existing parameter contracts.
     ty := proc_decl.params[param_index].ty

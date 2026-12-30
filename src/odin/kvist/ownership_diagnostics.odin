@@ -58,6 +58,22 @@ emit_ownership_plan_diagnostics :: proc(
                 .Conservative,
             )
         case .Explicit_Aggregate_Cleanup_Conditional:
+            note: ^Compile_Note
+            guard := diagnostic.cleanup_guard
+            if guard.span.end > guard.span.start {
+                decl := &e.decls[guard.decl_index]
+                name := decl.proc_decl.name_span
+                procedure := ""
+                if name.end > name.start && name.start >= 0 && name.end <= len(decl.source_file) &&
+                   name.end <= guard.span.start && name.source == guard.span.source {
+                    procedure = fmt.tprintf(" in %s", decl.source_file[name.start:name.end])
+                }
+                note = compile_note(
+                    fmt.tprintf("one cleanup path%s requires this condition to be %s",
+                                procedure, "false" if guard.when_false else "true"),
+                    {source_path = decl.source_path, source_file = decl.source_file}, guard.span,
+                )
+            }
             emit_coded_warning(
                 e,
                 fmt.tprintf(
@@ -67,6 +83,7 @@ emit_ownership_plan_diagnostics :: proc(
                 diagnostic.span,
                 .Ownership_Automatic_Cleanup_Skipped,
                 .Conservative,
+                note,
             )
         case .Automatic_Cleanup_Skipped:
             reason := ownership_cleanup_skip_reason_text(

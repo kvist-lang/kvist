@@ -48,6 +48,18 @@ compile_note :: proc(message: string, decl: CST_Top_Form, span: Span) -> ^Compil
     return note
 }
 
+write_compile_note :: proc(builder: ^strings.Builder, note: Compile_Note, label: string) {
+    origin := note.source_path
+    if origin == "" {
+        origin = label
+        if note.span.source == .Eval { origin = "<eval>" }
+    }
+    fmt.sbprintf(builder, "%s:%d:%d: note: %s\n", origin, note.line, note.column, note.message)
+    fmt.sbprintf(builder, "  %s\n  ", note.source_line)
+    for _ in 1..<note.column { strings.write_byte(builder, ' ') }
+    strings.write_string(builder, "^\n")
+}
+
 format_compile_error :: proc(path, source: string, err: Compile_Error, context_path := "") -> string {
     label := path
     if err.source_path != "" {
@@ -91,17 +103,7 @@ format_compile_error :: proc(path, source: string, err: Compile_Error, context_p
         }
         strings.write_string(&builder, "^\n")
     }
-    if note := err.note; note != nil {
-        origin := note.source_path
-        if origin == "" {
-            origin = context_path if context_path != "" else label
-            if note.span.source == .Eval { origin = "<eval>" }
-        }
-        fmt.sbprintf(&builder, "%s:%d:%d: note: %s\n", origin, note.line, note.column, note.message)
-        fmt.sbprintf(&builder, "  %s\n  ", note.source_line)
-        for _ in 1..<note.column { strings.write_byte(&builder, ' ') }
-        strings.write_string(&builder, "^\n")
-    }
+    if err.note != nil { write_compile_note(&builder, err.note^, context_path if context_path != "" else label) }
     return strings.clone(strings.to_string(builder))
 }
 
@@ -179,6 +181,7 @@ format_compile_warning :: proc(path, source: string, warning: Compile_Warning) -
         }
         strings.write_string(&builder, "^\n")
     }
+    if warning.note.message != "" { write_compile_note(&builder, warning.note, label) }
     return strings.clone(strings.to_string(builder))
 }
 
@@ -299,6 +302,20 @@ format_eval_compile_warning :: proc(path, source, eval_source: string, warning: 
     return format_compile_warning(path, source, warning)
 }
 
+clone_compile_note :: proc(note: Compile_Note, allocator: runtime.Allocator) -> Compile_Note {
+    cloned := note
+    cloned.message = strings.clone(note.message, allocator)
+    cloned.source_path = strings.clone(note.source_path, allocator)
+    cloned.source_line = strings.clone(note.source_line, allocator)
+    return cloned
+}
+
+compile_note_delete :: proc(note: Compile_Note, allocator: runtime.Allocator) {
+    delete(note.message, allocator)
+    delete(note.source_path, allocator)
+    delete(note.source_line, allocator)
+}
+
 clone_compile_error :: proc(err: Compile_Error, allocator := context.allocator) -> Compile_Error {
     cloned := err
     if cloned.message != "" {
@@ -310,12 +327,9 @@ clone_compile_error :: proc(err: Compile_Error, allocator := context.allocator) 
     // Package source text is borrowed and can belong to a temporary arena.
     // Keep the path and reload the file when formatting after compilation.
     cloned.source_file = ""
-    if note := err.note; note != nil {
+    if err.note != nil {
         cloned.note = new(Compile_Note, allocator)
-        cloned.note^ = note^
-        cloned.note.message = strings.clone(note.message, allocator)
-        cloned.note.source_path = strings.clone(note.source_path, allocator)
-        cloned.note.source_line = strings.clone(note.source_line, allocator)
+        cloned.note^ = clone_compile_note(err.note^, allocator)
     }
     return cloned
 }
@@ -327,11 +341,9 @@ compile_error_delete :: proc(err: ^Compile_Error, allocator := context.allocator
     if err.source_path != "" {
         delete(err.source_path, allocator)
     }
-    if note := err.note; note != nil {
-        delete(note.message, allocator)
-        delete(note.source_path, allocator)
-        delete(note.source_line, allocator)
-        free(note, allocator)
+    if err.note != nil {
+        compile_note_delete(err.note^, allocator)
+        free(err.note, allocator)
     }
     err^ = {}
 }
@@ -355,6 +367,7 @@ source_map_slice_delete :: proc(entries: [dynamic]Source_Map_Entry, allocator :=
 
 clone_compile_warning :: proc(warning: Compile_Warning, allocator := context.allocator) -> Compile_Warning {
     cloned := warning
+    if warning.note.message != "" { cloned.note = clone_compile_note(warning.note, allocator) }
     if cloned.message != "" {
         cloned.message = strings.clone(cloned.message, allocator)
     }
@@ -366,6 +379,7 @@ clone_compile_warning :: proc(warning: Compile_Warning, allocator := context.all
 
 compile_warning_slice_delete :: proc(warnings: [dynamic]Compile_Warning, allocator := context.allocator) {
     for warning in warnings {
+        compile_note_delete(warning.note, allocator)
         if warning.message != "" {
             delete(warning.message, allocator)
         }

@@ -15,6 +15,16 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "a_guarded_return_can_bypass_forwarded_record_cleanup",
+    "temporary_table_requires_an_observing_consumer",
+    "temporary_table_rechecks_imported_iteration",
+    "local_lifetimes_explain_nested_storage_from_visible_builders",
+    "local_lifetimes_require_the_actual_returned_array_and_visible_callback",
+    "conditional_cleanup_notes_follow_the_field_into_the_guarding_procedure",
+    "conditional_cleanup_note_distinguishes_false_arms_and_unguarded_sites",
+    "possible_field_delete_invalidates_views_without_scheduling_a_second_delete",
+    "scalar_transform_callbacks_capture_lexical_values_once",
+    "scalar_transform_callbacks_require_the_lexical_signature",
     "transduce_uses_the_local_scalar_reducer_signature",
     "local_lifetimes_distinguish_row_copies_from_container_cleanup",
     "local_lifetimes_do_not_infer_element_cleanup_through_conditional_code",
@@ -390,6 +400,10 @@ def verify(source, lane, compiler, options):
     if options.cross_only:
         return
 
+    if options.installed:
+        print("  isolated standard installation", flush=True)
+        print(run("./scripts/test_install.sh"), flush=True)
+
     trace = Path(env["ODIN_TRACE"])
     trace.write_text("")
     for name, expected in EXAMPLES.items():
@@ -436,7 +450,7 @@ def verify(source, lane, compiler, options):
     check_test_context(run, lane, options.experimental)
     check_cache(run, source.parent)
     check_borrow_diagnostic(run, lane, source)
-    tests = ["odin", "test", "tests", *defines, "-define:ODIN_TEST_THREADS=1"]
+    tests = ["odin", "test", "tests", *defines, "-warnings-as-errors", "-define:ODIN_TEST_THREADS=1"]
     focused = list(FOCUSED)
     focused.append("requirements_use_the_supplied_buffer_even_when_empty")
     if options.experimental:
@@ -461,7 +475,7 @@ def verify(source, lane, compiler, options):
     run(*tests)
     print("  CLI tests", flush=True)
     # Odin's default test binary for this package would overwrite ./kvist.
-    run("odin", "test", "src/cli/kvist", *defines, "-out:./cli-tests",
+    run("odin", "test", "src/cli/kvist", *defines, "-warnings-as-errors", "-out:./cli-tests",
         "-define:ODIN_TEST_THREADS=1")
     for suite in SUITES:
         print(f"  tracked suite {suite}", flush=True)
@@ -470,7 +484,8 @@ def verify(source, lane, compiler, options):
     for suite in ("exhaustive-case", "native-match", "try/imports", "try/cleanup", "try/ordering",
                   "framed-stream/sink-tests", "try/scopes", "try/retries", "try/files", "try/partials",
                   "recur/basics", "recur/ordering", "recur/ownership", "transform-bindings", "core-expansion",
-                  "core-foundations/automatic-identity/tests", "core-foundations/native-maps", "data-integer-ranges"):
+                  "core-foundations/automatic-identity/tests", "core-foundations/native-maps", "data-integer-ranges",
+                  "data-integer-ranges/generated/vev/reference-count"):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"experiments/{suite}/main.kvist",
             "--track-memory", "--ownership-audit")
@@ -498,6 +513,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("odin", nargs="+", type=Path, help="explicit path to each trusted executable")
     parser.add_argument("--revision", default="HEAD", help="committed Kvist revision to archive")
+    parser.add_argument("--installed", action="store_true",
+                        help="also test the optimized standard installation outside the archive")
     parser.add_argument("--full", action="store_true", help="run all compiler tests")
     parser.add_argument("--release", action="store_true", help="build the CLI with -o:speed")
     parser.add_argument("--nrepl", action="store_true", help="also exercise the nREPL adapter")
@@ -508,6 +525,8 @@ def main():
     parser.add_argument("--cross-only", action="store_true",
                         help="build the host CLI and check targets, skipping native test suites")
     options = parser.parse_args()
+    if options.installed and (options.cross_only or options.experimental):
+        parser.error("--installed requires a native standard build")
     if options.cross_only and not options.target:
         parser.error("--cross-only requires at least one --target")
     if options.cross_only and (options.full or options.nrepl):

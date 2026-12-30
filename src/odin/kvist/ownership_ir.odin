@@ -199,6 +199,7 @@ Ownership_IR_Diagnostic_Certainty :: enum {
 // Diagnostics are facts produced by ownership planning, not preformatted
 // compiler messages. This keeps policy and presentation out of dataflow.
 Ownership_IR_Diagnostic_Fact :: struct {
+    cleanup_guard: Parameter_Cleanup_Guard,
     origin:    Span, // Storage binding or backing literal when proven.
     kind:      Ownership_IR_Diagnostic_Kind,
     reason:    Ownership_IR_Cleanup_Skip_Reason,
@@ -465,7 +466,11 @@ ownership_ir_apply_event :: proc(
             facts[event.place].must_live = false
         }
     case .Destroy, .Transfer, .Return, .Discard:
-        facts[event.place].may_live = false
+        // Possible destruction blocks automatic cleanup just like a definite
+        // delete. Only the value analysis keeps the path where it survived.
+        if !value_liveness || event.kind != .Destroy || !event.conditional {
+            facts[event.place].may_live = false
+        }
         facts[event.place].must_live = false
     case .Borrow, .Call, .Refresh, .May_Relocate, .Borrow_Assign, .Borrow_Copy, .Borrow_Clear,
          .Borrow_Use, .Borrow_Escape, .Borrow_Delete, .Borrow_Owner_Exit:
@@ -654,7 +659,7 @@ ownership_ir_apply_borrow_event :: proc(
             if !owners[relation] {
                 continue
             }
-            if event.kind == .Destroy || !event.conditional { owners[relation] = false }
+            if !event.conditional { owners[relation] = false }
             invalid_owners[relation] = true
             invalid_facts[borrower].may_invalid = true
             has_valid_owner := false

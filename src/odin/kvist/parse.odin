@@ -1264,6 +1264,7 @@ parse_proc_decl :: proc(form: CST_Form, source: string = "") -> (decl: Proc_Decl
     }
     return Proc_Decl{
         name              = map_name(name_form.text),
+        name_span         = name_form.span,
         calling_convention = calling_convention,
         params            = params,
         returns           = returns,

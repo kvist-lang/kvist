@@ -196,9 +196,19 @@ resolve_bound_transform :: proc(s: ^Transform_Scope, form: CST_Form, config: ^Tr
                 result.items[1] = rule
                 return result
             }
-            // Keep the parameter lexical. Marking it as a package symbol
-            // would bypass a later shadowing local at the use site.
-            if s.e.local_types[slot].static_callback && unary_transform_callback(kind) { return result }
+            if s.e.local_types[slot].static_callback && unary_transform_callback(kind) {
+                // A static parameter has no runtime slot. A later local
+                // of the same type must not silently replace it.
+                result.items[1].bound_static_callback = true
+                return result
+            }
+            if scalar_transform_step(kind) {
+                // Save the actual value before any consumer can shadow
+                // it. Let inference will know its signature at emission.
+                result.items[1] = transform_local_symbol(s, arg, config)
+                result.items[1].source_text = arg.text
+                return result
+            }
             s.error = {message = fmt.tprintf("transform callback %s is a local binding. Use a typed fn literal to call it", arg.text), span = arg.span}
         }
         result.items[1].bound_transform = true
