@@ -561,12 +561,12 @@ package_symbols_command :: proc(import_path, alias: string) {
     fmt.print(output)
 }
 
-parse_references_command :: proc() {
+parse_references_command :: proc(definitions := false) {
     if len(os.args) < 4 {
         print_usage()
         exit_with_timing(2)
     }
-    options := kvist.Reference_Options{}
+    options := kvist.Reference_Options{definitions = definitions}
     for i := 4; i < len(os.args); i += 2 {
         if i+1 >= len(os.args) {
             fmt.eprintln("missing value for reference option: ", os.args[i])
@@ -588,8 +588,8 @@ parse_references_command :: proc() {
             exit_with_timing(2)
         }
     }
-    if (options.line == 0) != (options.column == 0) {
-        fmt.eprintln("references requires both --line and --column")
+    if (options.line == 0) != (options.column == 0) || (definitions && options.line == 0) {
+        fmt.eprintln(os.args[1], "requires both --line and --column")
         exit_with_timing(2)
     }
     output, err, ok := kvist.references_path(os.args[2], os.args[3], options)
@@ -598,5 +598,9 @@ parse_references_command :: proc() {
         exit_with_timing(1)
     }
     defer delete(output)
+    if definitions && output == "" {
+        fmt.eprintln("no source definitions found for: ", os.args[3])
+        exit_with_timing(1)
+    }
     fmt.print(output)
 }

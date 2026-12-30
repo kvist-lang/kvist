@@ -1433,6 +1433,34 @@ positional argument already supplied. Their order does not matter: the compiler
 matches each keyword to the declared parameter and emits the call in declaration
 order.
 
+A static callback can supply the type of a missing argument. Here the
+parameter of `visit` determines `A`, so the default constructs a zero
+`Log`. The caller can still supply an initial value explicitly.
+
+```clojure
+(defstruct Log [n: int])
+
+(defn visit [x: ^Log] -> bool
+  (inc! x^.n)
+  true)
+
+(defn build [$step: (fn [x: ^$A] -> bool)
+             initial: A :default (zero A)] -> A
+  (let [a initial]
+    (discard (step (addr a)))
+    a))
+
+(build visit)          ;; Log with n = 1
+(build visit (Log 7))  ;; Log with n = 8
+```
+
+When forwarding several static functions with the same input type,
+introduce it once, as in `$step: (fn [x: ^$A] -> bool)`. A second
+function can then use `$drop: (fn [x: ^A])`. The [execution
+test](../tests/compiler_static_forwarding_test.odin) covers forwarding
+both parameters through another generic function and giving its type
+variable a different name.
+
 A map literal is always one positional value, even when its keys have the same
 names as parameters:
 

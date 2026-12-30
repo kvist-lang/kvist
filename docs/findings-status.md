@@ -1,6 +1,6 @@
 # Status of the 56 design review findings
 
-30 December 2026 · Baseline `e7013ae4` · Updated after the [fifth milestone](abstractions-plan.md#fifth-milestone) · [Original review](design-review-2026-12-25.md) · [Consolidation plan](consolidation-2026-12-29.md#work-in-priority-order)
+30 December 2026 · Baseline `e7013ae4` · Updated after the [sixth milestone](abstractions-plan.md#sixth-milestone) · [Original review](design-review-2026-12-25.md) · [Consolidation plan](consolidation-2026-12-29.md#work-in-priority-order)
 
 The numbers follow the original review. This snapshot separates the behavior
 people can rely on from the work still needed to generalize it. For later
@@ -117,7 +117,7 @@ the availability of commands in this snapshot.
 | 39 | `kvist lint` | Open | [Ownership warnings](tooling.md#ownership-warnings) already have codes. Add selectable lint rules with stable locations and a distinct policy for advisory findings. |
 | 40 | `kvist type` | Open | [Requirements queries](tooling.md#protocol-requirements) explain specific operations. Expose the inferred type and substitutions at an arbitrary source position using shared call facts (11). |
 | 41 | `kvist doctor` | Open | Turn [toolchain checks](odin-compatibility.md) into an installation report covering the selected executable, version, root, package layout, cache, LLVM and REPL. |
-| 42 | Language Server Protocol | Open | [Reference queries](../src/odin/kvist/references.odin) provide a starting point. Share overlays and binding identities for navigation, hover, completion and diagnostics. Preserve the existing REPL protocols. |
+| 42 | Language Server Protocol | Open | [Reference queries](../src/odin/kvist/references.odin) now resolve pattern captures and constructor members from buffer positions. Share overlays and binding identities for navigation, hover, completion and diagnostics. Preserve the existing REPL protocols. |
 | 43 | Macro expansion diagnostics | Partial | [Manual expansion](macros.md#inspecting-expansions) and [compiler diagnostics](../src/odin/kvist/compiler_diagnostics.odin) provide separate views. Connect call, intermediate expansions and failing expression while retaining argument spans. |
 | 44 | Multiline terminal REPL | Open | The [terminal loop](../src/cli/kvist/repl.odin) accepts one line at a time. Use reader completeness for continuation and recover from mismatches, cancellation and EOF without dropping session state. |
 | 45 | Machine-readable diagnostics | Open | [Source maps](tooling.md#generated-files-and-source-maps) and [diagnostic formatting](../src/odin/kvist/compiler_diagnostics.odin) supply components. KVO005 local escapes carry a code and origin in the [JSONL REPL](tooling.md). Define a shared, versioned diagnostic record for CLI, REPL and editor use. |

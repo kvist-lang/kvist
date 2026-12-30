@@ -139,16 +139,12 @@ implementation edit. The standard compiler still rejects associated
 text. A concrete trace of a database read cannot by itself express
 the lifetime of an opaque handle.
 
-A [private comparison](text/README.md) now tests the same pair of
-adapters behind an ordinary overload and a protocol. It follows
-direct input strings through a constrained wrapper and a cached
-implementation change. A projected field still loses information
-through the wrapper and remains rejected in the trial.
-
-The [associated reader comparison](text/README.md) now checks direct
-string arguments and literals against this baseline. It also records
-a counterexample when the adapter returns a field of its receiver.
-Keep the following checks for any future extension.
+The [private comparison](text/README.md) follows direct inputs and
+a single projected string field through a constrained wrapper. It
+reorders the fields of a new key, uses a second field as the fallback
+and changes the imported implementation without changing its signature.
+Standard Kvist still requires a plain associated result. Keep these
+checks for any future extension.
 
 1. Prove each exit of the selected implementation. Start with literals
    and unchanged input text. Then add a direct field projected from

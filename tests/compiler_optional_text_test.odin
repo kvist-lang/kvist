@@ -56,12 +56,10 @@ optional_text_keeps_input_and_fallback_live :: proc(t: ^testing.T) {
         defer delete(result.output)
         defer kvist.source_map_slice_delete(result.source_map)
         defer kvist.compile_warning_slice_delete(result.warnings)
-        // Storing an owner in the inline aggregate also diagnoses the
-        // explicit delete after transfer, before the read of v.
-        n := 2 if strings.contains(expr, "(Entry") else 1
-        if !testing.expectf(t, ok && len(result.warnings) == n, "%s %s %v", expr, issue.message, result.warnings) { continue }
-        if n == 2 { testing.expect_value(t, result.warnings[0].code, kvist.Compile_Warning_Code.Ownership_Use_After_Transfer) }
-        problem := result.warnings[n-1]
+        // An inline record only lends s to this reader. The delete is
+        // valid, but reading the returned descriptor afterwards is not.
+        if !testing.expectf(t, ok && len(result.warnings) == 1, "%s %s %v", expr, issue.message, result.warnings) { continue }
+        problem := result.warnings[0]
         testing.expect_value(t, problem.code, kvist.Compile_Warning_Code.Ownership_Borrowed_Escape)
         testing.expect_value(t, source[problem.span.start:problem.span.end], "v")
         testing.expect(t, strings.contains(problem.message, "s"), problem.message)
@@ -264,4 +262,114 @@ struct_reader_reports_odin_group_and_source_argument :: proc(t: ^testing.T) {
     testing.expect(t, strings.contains(report, "\tfield\tborrow\ttitle\t"), report)
     testing.expect(t, strings.contains(report, "\tfield\tresult v borrows argument 2 (name)"), report)
     testing.expect(t, !strings.contains(report, "\tfield\tselected\t"), report)
+}
+
+PROJECTED_READERS :: `(package main)
+(import strings "core:strings")
+(defstruct Caption [left: string right: string])
+(defstruct Cost [n: int])
+(defn from-caption [c: Caption] -> [v: string ok: bool] (return c.left true))
+(defn from-cost [c: Cost] -> [v: int ok: bool] (return c.n true))
+(def field (overload from-caption from-cost))
+(defn pick [c: Caption] -> string c.left)
+(defn relay [c: Caption] -> string (or-else (field c) ""))
+(defn alias [c: Caption] -> string (let [d c] (relay d)))
+(defn swapped [c: Caption] -> string (relay (Caption :right c.left :left c.right)))
+(defn rebuild [l: string r: string] -> string (relay (Caption r l)))
+(defn both [c: Caption] -> string (or-else (field c) c.right))
+`
+
+@(test)
+optional_text_tracks_rebuilt_keys_aliases_and_fallbacks :: proc(t: ^testing.T) {
+    for row in ([]struct{expr, owner: string}{
+        {"(pick key)", "l"}, {"(relay key)", "l"}, {"(alias key)", "l"},
+        {"(swapped key)", "r"}, {"(rebuild key.left key.right)", "r"}, {"(both key)", "lr"},
+    }) {
+        for released in ([]string{"l", "r"}) {
+            source := fmt.tprintf(`%s(defn main []
+  (let [l (strings.clone "L") r (strings.clone "R") key (Caption l r)
+        v %s]
+    (delete %s)
+    (println v)))`, PROJECTED_READERS, row.expr, released)
+            result, issue, ok := kvist.compile_source_with_map(source)
+            defer kvist.compile_error_delete(&issue)
+            defer delete(result.output)
+            defer kvist.source_map_slice_delete(result.source_map)
+            defer kvist.compile_warning_slice_delete(result.warnings)
+            n := 2 if strings.contains(row.owner, released) else 1
+            if !testing.expectf(t, ok && len(result.warnings) == n, "%s %s %s %v", row.expr, released, issue.message, result.warnings) { continue }
+            // The binding takes ownership of both strings. Only the
+            // selected descriptor also has a stale read at v.
+            testing.expect_value(t, result.warnings[0].code, kvist.Compile_Warning_Code.Ownership_Use_After_Transfer)
+            if n == 2 {
+                w := result.warnings[1]
+                testing.expect_value(t, w.code, kvist.Compile_Warning_Code.Ownership_Borrowed_Escape)
+                testing.expect_value(t, source[w.span.start:w.span.end], "v")
+            }
+        }
+    }
+}
+
+@(test)
+inline_text_read_preserves_caller_cleanup :: proc(t: ^testing.T) {
+    for expr in ([]string{"(pick (Caption l r))", "(relay :c (Caption :right r :left l))", "(or-else (field (Caption l r)) r)"}) {
+        source := fmt.tprintf(`%s(defn main []
+  (let [l (strings.clone "L") r (strings.clone "R") v %s] (println v)))`, PROJECTED_READERS, expr)
+        result, issue, ok := kvist.compile_source_with_map(source)
+        defer kvist.compile_error_delete(&issue)
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        if !testing.expectf(t, ok && len(result.warnings) == 0, "%s %s %v", expr, issue.message, result.warnings) { continue }
+        for name in ([]string{"l", "r"}) {
+            testing.expect(t, strings.contains(result.output, fmt.tprintf("(&%s, &kvist_owner_", name)) ||
+                strings.contains(result.output, fmt.tprintf("defer delete(%s)", name)), result.output)
+        }
+        testing.expect(t, !strings.contains(result.output, "kvist_owner^ = false"), result.output)
+        testing.expect(t, !strings.contains(result.output, "delete(v)"), result.output)
+    }
+}
+
+@(test)
+inline_text_read_does_not_borrow_a_consumed_sibling :: proc(t: ^testing.T) {
+    source :: PROJECTED_READERS + `
+(defn consume [c: Caption] -> string (do (delete c.right) c.left))
+(defn main []
+  (let [l (strings.clone "L") r (strings.clone "R") v (consume (Caption l r))]
+    (delete r)
+    (println v)))`
+    result, issue, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&issue)
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    if testing.expectf(t, ok && len(result.warnings) > 0, "%s %v", issue.message, result.warnings) {
+        testing.expect_value(t, result.warnings[0].code, kvist.Compile_Warning_Code.Ownership_Use_After_Transfer)
+    }
+}
+
+@(test)
+inline_text_input_rejects_ownerless_fresh_fields :: proc(t: ^testing.T) {
+    for expr in ([]string{
+        `(pick (Caption (strings.clone "L") "R"))`,
+        `(relay :c (Caption :right (strings.clone "R") :left "L"))`,
+        `(field (Caption "L" (strings.clone "R")))`,
+    }) {
+        source := fmt.tprintf(`%s(defn main [] (println %s))`, PROJECTED_READERS, expr)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if testing.expectf(t, !ok && strings.contains(issue.message, "Bind the record separately"), "%s %s", expr, issue.message) {
+            testing.expect(t, strings.has_prefix(source[issue.span.start:issue.span.end], "(strings.clone"))
+        }
+    }
+    source :: PROJECTED_READERS + `
+(defn main []
+  (let [key (Caption (strings.clone "L") (strings.clone "R"))]
+    (println (pick key))))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    testing.expect(t, ok && strings.contains(output, "defer delete(key.left)") &&
+        strings.contains(output, "defer delete(key.right)"), output)
 }

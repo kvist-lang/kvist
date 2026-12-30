@@ -340,6 +340,17 @@ emit_struct_field_value_text :: proc(e: ^Emitter, field: Struct_Field, value: CS
     moved_local := false
     if value.kind == .Symbol && ownership_type_has_destructor(e, field.ty) {
         name := map_name(value.text)
+        // An inline record can lend an existing descriptor to a
+        // reader. Preserve the same cleanup decision as the IR. A
+        // store wins if an expansion shared the source span.
+        if field.ty == "string" && !field.owns_string {
+            if _, read := ownership_ir_active_event_place(e, name, value.span, .Borrow, inline_read = true); read {
+                if _, stored := ownership_ir_active_event_place(e, name, value.span, .Store); !stored {
+                    delete(name)
+                    return value_text, {}, true
+                }
+            }
+        }
         owner_flag, ok_owner := lookup_managed_local_owner(e, name)
         if !ok_owner {
             owner_flag, ok_owner = ownership_ir_active_event_owner_flag(

@@ -61,19 +61,65 @@ the adapter edit. The tracked tests verify buffer identity on hit and
 miss, zero allocations during the reads and a retained copy after all
 three owners have been released.
 
+## Follow the field through a wrapper
+
+The second set uses two independently allocated strings. The adapter
+returns one of them, with the same signature for both builds.
+
+```clojure
+(defstruct Caption [left: string right: string])
+
+(defn read-caption [key: Caption a: string b: string hit: bool]
+  -> [v: string ok: bool]
+  (return key.left hit))
+```
+
+A mask of input positions can identify `key` but loses the choice of
+field. Previously a named key could implicate both fields and an inline
+constructor neither. The standard dependency walk now carries a
+projection through a copied record and translates it back to the
+initializer when a wrapper constructs another record. The private patch
+adds the concrete receiver type before the same walk.
+
+For each adapter edit the driver compiles 48 unsafe probes in each
+mode. The first 40 cover two APIs, five ways to call them, bound and
+inline keys and the choice of which string to delete. Eight more pass
+an alias, swap fields, reconstruct the record from separate arguments
+or use the right field as a fallback.
+
+| Selected field | Package cache | KVO005 in each mode | KVO003 in each mode |
+| --- | --- | ---: | ---: |
+| left | miss | 25 | 28 |
+| left | hit | 25 | 28 |
+| right | miss | 24 | 28 |
+| right | hit | 24 | 28 |
+| left | hit | 25 | 28 |
+
+The extra KVO005 for the left reader comes from the right fallback.
+When the reader also returns the right field the two sources coincide.
+Each of the 28 bound keys takes ownership of both strings. Deleting
+either local after that transfer is KVO003. An inline key lends its
+fields to a proven reader, leaving cleanup with the two original owners.
+The driver checks exact locations, both inspection commands, the
+absence of result cleanup and the presence of both named field cleanups.
+
+The four safe tests run separately for each selected field. They cover
+hit and miss buffer identity, zero allocations while reading, cleanup of
+a named record and automatic cleanup when the record exists only as a
+call argument. See the [standard memory tests](../../../collection-contracts/text/main.kvist)
+for the same rule with a direct reader and a conditional return.
+
 ## Where the proof stops
 
-The trial accepts literals and direct string inputs. It rejects fresh
-allocations, paths that mix an allocation with a borrow, unknown
-expressions, reassigned descriptors and projections from records.
+The trial accepts literals, direct string inputs and a single known
+borrowed string field. It rejects a changed descriptor, a fresh
+allocation, unknown storage and a choice between two different fields
+inside the adapter. That last restriction is narrower than the
+analysis of a wrapper's fallback, which is an explicit second input.
 It only examines the first result of a pair ending in `bool`.
 
-The field restriction follows a concrete failure. Give a `Caption` a
-`text: string` field and return `key.text` from the adapter. Before the
-restriction, passing `(Caption s)` to a constrained wrapper preserved
-KVO003 at `(delete s)` but lost KVO005 at the later use of the text.
-The direct call reported both. An input mask can name the record while
-losing the field containing the actual owner. Preserve that projection
-across specialization and compare both diagnostics before admitting
-this case. The trial also leaves arbitrary wrappers and opaque handle
-lifetimes unproven. Keep the standard rejection in place.
+The trial has no contract for invalidation through an opaque handle,
+an escaping callback or arbitrary mutation through another alias.
+Keep standard associated results restricted to plain values. Use an
+ordinary function or overload for borrowed text and keep its owner
+alive.

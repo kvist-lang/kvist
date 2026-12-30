@@ -83,6 +83,34 @@ static_callback_arguments :: proc(
     return
 }
 
+// Odin cannot always infer the parameter of a partially polymorphic
+// procedure when a second static callback depends on it. Bind the type
+// before those procedures in the private forwarding signature. The tags
+// still distinguish callbacks that happen to share a signature.
+forwarded_callback_types :: proc(params: []Param, slots: []int) -> (names: [dynamic]string) {
+    context.allocator = context.temp_allocator
+    for slot in slots { append_proc_generic_candidates(&names, params[slot].ty) }
+    return
+}
+
+append_forwarded_callback_types :: proc(e: ^Emitter, tags: ^[dynamic]string, params: []Param, slots: []int, args: []CST_Form) {
+    candidates := forwarded_callback_types(params, slots)
+    if len(candidates) == 0 { return }
+    context.allocator = context.temp_allocator
+    names, types: [dynamic]string
+    for slot in slots {
+        local := lookup_local_binding(e, map_name(args[slot].text))
+        actual, _ := strings.replace_all(local.ty, "$", "", context.temp_allocator)
+        _ = bind_generic_candidates_from_types(&names, &types, candidates[:], params[slot].ty, actual)
+    }
+    for candidate in candidates {
+        // Inference omits the identity substitution A -> A.
+        ty := candidate
+        for name, i in names { if candidate == name { ty = types[i]; break } }
+        append(tags, ty)
+    }
+}
+
 static_callback_forward :: proc(
     e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, emitted: []string, emitted_name: ^string,
 ) -> (string, bool) {
@@ -103,6 +131,7 @@ static_callback_forward :: proc(
         }
     }
     if !found { append(e.captured_proc_specializations, spec) }
+    append_forwarded_callback_types(e, &tags, callee.params[:], slots[:], args)
     append(&tags, ..emitted)
     if emitted_name != nil { emitted_name^ = name }
     return emit_call_text(name, tags[:]), true

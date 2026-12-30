@@ -16,7 +16,9 @@ indentation for Kvist source. `TAB` explicitly runs mode indentation and `RET`
 inserts an indented newline, including inside `(comment ...)`.
 
 It also registers an xref backend and completion-at-point function. `M-.`
-jumps to definitions indexed by `kvist symbols`, including current-file
+looks up the symbol at point in the unsaved buffer first. In a pattern like
+`(Parcel :city city)`, the keyword leads to the field in `Parcel`. A use of
+`city` in the arm leads back to the capture. Other targets include current-file
 declarations, compiler-provided Kvist package members such as `arr.push!`, and
 imported Odin package definitions such as `fmt.println`. Dot package access is
 canonical, and editor completion emits `pkg.member` candidates. For Kvist

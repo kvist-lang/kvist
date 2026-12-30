@@ -5,15 +5,19 @@
   (read-field [key: $Self a: string b: string hit: bool] -> [v: (result Self) ok: bool]))
 
 (defstruct Title [id: int])
+(defstruct Caption [left: string right: string])
 (defstruct Cost [id: int])
 (defn read-title [key: Title a: string b: string hit: bool] -> [v: string ok: bool]
   (return a hit))
+(defn read-caption [key: Caption a: string b: string hit: bool] -> [v: string ok: bool]
+  (return key.left hit))
 (defn read-cost [key: Cost a: string b: string hit: bool] -> [v: int ok: bool]
   (return key.id hit))
 
 (extend-type Title Field (read-field read-title))
+(extend-type Caption Field (read-field read-caption))
 (extend-type Cost Field (read-field read-cost))
-(def read-ordinary (overload read-title read-cost))
+(def read-ordinary (overload read-title read-caption read-cost))
 
 (defn relay [key: (Field $K $V) a: string b: string hit: bool fallback: V] -> V
   (or-else (read-field key a b hit) fallback))
@@ -24,3 +28,23 @@
 
 (defn named [key: Title a: string b: string hit: bool fallback: string] -> string
   (relay key a b hit fallback))
+
+(defn ordinary-caption [key: Caption a: string b: string hit: bool fallback: string] -> string
+  (or-else (read-ordinary key a b hit) fallback))
+
+(defn named-caption [key: Caption a: string b: string hit: bool fallback: string] -> string
+  (relay key a b hit fallback))
+
+;; These calls must preserve the initializer of each field even when the
+;; wrapper changes the order of the fields, parameters or both.
+(defn swapped [key: Caption] -> string
+  (relay (Caption :right key.left :left key.right) "" "" true ""))
+
+(defn rebuilt [left: string right: string] -> string
+  (relay (Caption right left) "" "" true ""))
+
+(defn via-alias [key: Caption] -> string
+  (let [copy key] (relay copy "" "" true "")))
+
+(defn via-fallback [key: Caption] -> string
+  (relay key "" "" true key.right))

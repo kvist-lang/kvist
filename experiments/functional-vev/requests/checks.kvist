@@ -1,0 +1,46 @@
+(package main)
+(import t "kvist:test")
+(import mem "core:mem")
+
+(t.deftest approvals-borrow-the-submitted-receipt
+  (let [expected (fmt.aprintf "issued-%d" 7) :defer
+        submitted (fmt.aprintf "issued-%d" 7) :defer
+        allocator context.allocator track (mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [missing (decide (zero Request) expected)
+          empty (decide (Request :approve "") expected)
+          stale (decide (Request :approve "issued-6") expected)
+          preview (decide preview-request expected)
+          exact (decide (Request :approve submitted) expected)]
+      (set! context.allocator allocator)
+      (t.is (= 0 track.total-allocation-count))
+      (t.is (!= (raw-data submitted) (raw-data expected)))
+      (t.is (and (= missing .Stale) (= empty .Stale) (= stale .Stale)))
+      (t.is (and (= preview .Preview) (= exact .Publish))))))
+
+(t.deftest reject-invalid-requests-before-changing-the-selected-revision
+  (let [memory (v.Memory) writer (db.memory (books.original (addr memory)) 1 11)]
+    (defer (v.close (addr memory)))
+    (t.is (= 0 (migrate! (addr writer))))
+    (let [selected (db.revision writer) before (db.value writer)
+          invoice (receipt selected 100 300 12500) :defer
+          change (fmt.aprintf "transfer-%d-%d-%d-%d-100-201"
+                              selected.stream selected.id selected.parent selected.actor) :defer]
+      (for [request ([]Request [(zero Request) (Request :approve "") (Request :approve "stale")])]
+        (t.is (= 1 (decide! (addr writer) 100 300 12500 request)))
+        (t.is (= 1 (transfer! (addr writer) 100 201 request))))
+      (t.is (= 1 (decide! (addr writer) 100 300 12500 (Request :approve change))))
+      (t.is (= 1 (transfer! (addr writer) 100 201 (Request :approve invoice))))
+      (t.is (= 0 (decide! (addr writer) 100 300 12500 preview-request)))
+      (t.is (= 0 (transfer! (addr writer) 100 201 preview-request)))
+      (t.is (and (= selected (db.revision writer)) (= before (db.value writer))))
+      (t.is (= 0 (transfer! (addr writer) 100 201 (Request :approve change))))
+      (t.is (= (+ 1 selected.id) (db.revision writer).id))
+      (t.is (= 1 (decide! (addr writer) 100 300 12500 (Request :approve invoice))))
+      (let [fresh (receipt (db.revision writer) 100 300 12500) :defer]
+        (t.is (= 0 (decide! (addr writer) 100 300 12500 (Request :approve fresh))))
+        (let [[issued found] (b.invoice (db.value writer) 300)]
+          (t.is (and found (= issued.recipient.email "bo@example.org"))))
+        (t.is (= (+ 2 selected.id) (db.revision writer).id))))))

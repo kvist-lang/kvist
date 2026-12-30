@@ -92,3 +92,19 @@
         (t.is (= (i64 (len expected)) track.current-memory-allocated)))
       (set! context.allocator allocator)
       (t.is (= 0 track.current-memory-allocated)))))
+
+(defstruct Caption [left: string right: string])
+
+(defn- first-caption [key: Caption] -> string key.left)
+
+(t.deftest temporary-records-lend-existing-text
+  (let [left (strings.clone "first")
+        right (strings.clone "second")
+        selected (first-caption (Caption left right))
+        station (or-else (label-at (Station 1 left) 1) right)]
+    (t.is (= (raw-data selected) (raw-data left)))
+    (t.is (= (raw-data station) (raw-data left)))))
+
+(t.deftest named-record-owns-fresh-text
+  (let [key (Caption (strings.clone "first") (strings.clone "second"))]
+    (t.is (= "first" (first-caption key)))))

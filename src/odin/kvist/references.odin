@@ -10,6 +10,7 @@ import "core:strings"
 // remain useful even when a source file cannot be compiled yet.
 Reference_Options :: struct {
     root: string,
+    definitions: bool, // Positional xref uses the same symbol identities as references.
     line, column: int, // One-based byte column, as in compiler diagnostics.
     source_path: string, // Optional read-only overlay for the input file.
 }
@@ -26,10 +27,11 @@ Reference_Occurrence :: struct {
     file: ^Reference_File,
     name, key: string,
     span: Span,
-    declaration: bool,
+    declaration: string, // Empty on uses, otherwise the kind shown by xref.
 }
 Reference_Index :: struct {
     globals: map[string]bool,
+    constructors: map[string]string, // Declared type or simple alias -> next type key.
     imports, referred: map[string]string,
     occurrences: [dynamic]Reference_Occurrence,
     bindings: [dynamic]Reference_Binding,
@@ -117,7 +119,7 @@ reference_name :: proc(text: string) -> string {
 }
 
 reference_query_name :: proc(text: string) -> string {
-    name := reference_name(text)
+    name := strings.trim_prefix(reference_name(text), ":")
     separator := strings.index_any(name, "./")
     if separator > 0 { return fmt.tprintf("%s/%s", name[:separator], name[separator+1:]) }
     return name
@@ -127,15 +129,17 @@ reference_global_key :: proc(namespace, name: string) -> string {
     return fmt.tprintf("%s\t%s", namespace, reference_name(name))
 }
 
-reference_decl_head :: proc(head: string) -> bool {
+reference_decl_kind :: proc(head: string) -> string {
     switch head {
-    case "def", "def-", "defvar", "defvar-", "defconst", "defconst-",
-         "defn", "defn-", "defmacro", "defmacro-", "defstruct", "defstruct-",
-         "defenum", "defenum-", "defunion", "defunion-", "defiter", "defiter-",
+    case "def", "def-", "defconst", "defconst-": return "const"
+    case "defn", "defn-": return "proc"
+    case "defiter", "defiter-": return "iterator"
+    case "defvar", "defvar-", "defmacro", "defmacro-", "defstruct", "defstruct-",
+         "defenum", "defenum-", "defunion", "defunion-",
          "deftransform", "deftransform-":
-        return true
+        return strings.trim_suffix(head[3:], "-")
     }
-    return false
+    return ""
 }
 
 reference_prepare_imports :: proc(file: ^Reference_File, imported_dirs: ^map[string]bool) {
@@ -181,7 +185,7 @@ reference_prepare_file :: proc(index: ^Reference_Index, file: ^Reference_File, i
     }
     for top in file.forms {
         form := top.form
-        if reference_decl_head(decl_head_name(form)) && len(form.items) > 1 {
+        if reference_decl_kind(decl_head_name(form)) != "" && len(form.items) > 1 {
             index.globals[reference_global_key(file.namespace, form.items[1].text)] = true
         }
     }
@@ -241,7 +245,7 @@ reference_resolve :: proc(index: ^Reference_Index, text: string) -> string {
     return fmt.tprintf("builtin\t%s", name)
 }
 
-reference_add :: proc(index: ^Reference_Index, form: CST_Form, key: string, declaration := false) {
+reference_add :: proc(index: ^Reference_Index, form: CST_Form, key: string, declaration := "") {
     if form.kind != .Symbol || form.text == "" || form.text == "_" || form.text == "&" { return }
     append(&index.occurrences, Reference_Occurrence{
         file = index.file, name = reference_name(form.text), key = key,
@@ -255,7 +259,7 @@ reference_bind :: proc(index: ^Reference_Index, form: CST_Form) {
         if name == "_" || name == "&" { return }
         key := fmt.tprintf("%s\t%d\t%s", index.file.path, form.span.start, name)
         append(&index.bindings, Reference_Binding{name, key})
-        reference_add(index, form, key, true)
+        reference_add(index, form, key, "local")
     } else if form.kind == .Vector {
         for item in form.items { reference_bind(index, item) }
     } else if form.kind == .Brace {
@@ -388,7 +392,7 @@ reference_walk_top :: proc(index: ^Reference_Index, form: CST_Form, slots: map[s
         // The generated group repeats the method declarations. Only the
         // original signatures and optional overloads contain source uses.
         name := form.items[1]
-        reference_add(index, name, reference_global_key(index.file.namespace, name.text), true)
+        reference_add(index, name, reference_global_key(index.file.namespace, name.text), kind)
         if kind == "method" {
             op := form.items[2].items
             scope_start := len(index.bindings)
@@ -403,7 +407,7 @@ reference_walk_top :: proc(index: ^Reference_Index, form: CST_Form, slots: map[s
         if target, ok := typed_macro_generated_target(form, slot); ok {
             for item, i in form.items {
                 if i == slot {
-                    reference_add(index, target, reference_global_key(index.file.namespace, target.text), true)
+                    reference_add(index, target, reference_global_key(index.file.namespace, target.text), "proc")
                 } else {
                     reference_walk(index, item)
                 }
@@ -443,10 +447,14 @@ reference_walk :: proc(index: ^Reference_Index, form: CST_Form) {
     scope_start := len(index.bindings)
     defer resize(&index.bindings, scope_start)
     start := 0
-    if reference_decl_head(head) && len(form.items) > 1 {
+    if kind := reference_decl_kind(head); kind != "" && len(form.items) > 1 {
         reference_add(index, form.items[0], reference_resolve(index, head))
-        reference_add(index, form.items[1], reference_global_key(index.file.namespace, form.items[1].text), true)
+        reference_add(index, form.items[1], reference_global_key(index.file.namespace, form.items[1].text), kind)
         start = 2
+    }
+    if head == "match" && len(form.items) >= 3 && reference_resolve(index, head) == "builtin\tmatch" {
+        reference_walk_match(index, form)
+        return
     }
     if head == "defn" || head == "defn-" || head == "defmacro" || head == "defmacro-" || head == "defiter" || head == "defiter-" || head == "fn" {
         if head == "fn" { reference_walk(index, form.items[0]); start = 1 }
@@ -496,6 +504,12 @@ reference_walk :: proc(index: ^Reference_Index, form: CST_Form) {
                 for i < len(vector.items) {
                     _, _, type_start, typed := typed_name_parts(vector.items[:], i)
                     if typed {
+                        if len(form.items) > 1 && head != "defenum" && head != "defenum-" {
+                            owner := reference_global_key(index.file.namespace, form.items[1].text)
+                            kind := "variant" if strings.has_prefix(head, "defunion") else "field"
+                            key := reference_member_key(owner, reference_name(vector.items[i].text))
+                            reference_add(index, vector.items[i], key, kind)
+                        }
                         _, next, _, parsed := parse_type_text_from_forms(vector.items[:], type_start)
                         if !parsed { next = min(type_start+1, len(vector.items)) }
                         for item in vector.items[type_start:next] { reference_walk(index, item) }
@@ -507,7 +521,26 @@ reference_walk :: proc(index: ^Reference_Index, form: CST_Form) {
         }
         return
     }
+    // Ordinary named constructors and match patterns name the same fields.
+    if start == 0 && len(form.items) > 1 && form.items[1].kind == .Keyword {
+        reference_walk_members(index, form)
+    }
     for item in form.items[start:] { reference_walk(index, item) }
+}
+
+// Use the exact same project boundary and exclusions in both directions.
+// A definition can only come from this directory or one of its imports.
+// Avoid parsing the whole project on every jump from the editor.
+reference_enqueue_package :: proc(available: ^map[string][dynamic]string, paths: ^[dynamic]string, target: string) {
+    dir := target
+    if strings.has_suffix(target, ".kvist") && !(target in available^) {
+        parent, _ := os.split_path(target)
+        dir = strings.trim_right(parent, "/\\")
+    }
+    if files, found := available^[dir]; found {
+        append(paths, ..files[:])
+        delete_key(available, dir)
+    }
 }
 
 // Output uses the same location prefix as `kvist xref`, followed by the actual
@@ -527,8 +560,24 @@ references_path :: proc(path, identifier: string, options := Reference_Options{}
     }
     if !contains_text(paths[:], input) { append(&paths, input) }
     sort.quick_sort(paths[:])
+    // Without a package anchor only a caller importing the directory
+    // establishes that siblings belong together. Include callers then.
+    available: map[string][dynamic]string
+    if options.definitions && reference_namespace(input) != input {
+        for file_path in paths {
+            dir, _ := os.split_path(file_path)
+            dir = strings.trim_right(dir, "/\\")
+            group := available[dir]
+            append(&group, file_path)
+            available[dir] = group
+        }
+        clear(&paths)
+        reference_enqueue_package(&available, &paths, input)
+    }
     files: [dynamic]Reference_File
-    for file_path in paths {
+    imported_dirs: map[string]bool
+    for i := 0; i < len(paths); i += 1 {
+        file_path := paths[i]
         read_path := file_path
         if file_path == input && options.source_path != "" { read_path = options.source_path }
         data, read_err := os.read_entire_file_from_path(read_path, context.allocator)
@@ -542,17 +591,21 @@ references_path :: proc(path, identifier: string, options := Reference_Options{}
             if file_path == input { return "", clone_compile_error(err, result_allocator), false }
             continue // Unfinished unrelated files shouldn't disable navigation.
         }
-        append(&files, Reference_File{path = file_path, source = source, forms = forms, namespace = reference_namespace(file_path, reference_package_name(forms[:]))})
+        file := Reference_File{path = file_path, source = source, forms = forms, namespace = reference_namespace(file_path, reference_package_name(forms[:]))}
+        reference_prepare_imports(&file, &imported_dirs)
+        if len(available) != 0 {
+            for _, target in file.imports { reference_enqueue_package(&available, &paths, target) }
+        }
+        append(&files, file)
     }
     index := Reference_Index{
         globals = make(map[string]bool),
         imports = make(map[string]string),
         referred = make(map[string]string),
     }
-    imported_dirs: map[string]bool
-    for &file in files { reference_prepare_imports(&file, &imported_dirs) }
     for &file in files { reference_prepare_file(&index, &file, imported_dirs) }
     generators := reference_prepare_generators(&index, files[:])
+    reference_prepare_constructors(&index, files[:])
     input_file: ^Reference_File
     for &file in files {
         index.file = &file
@@ -567,11 +620,11 @@ references_path :: proc(path, identifier: string, options := Reference_Options{}
     if options.line > 0 {
         clear(&keys)
         found := false
+        wanted := reference_query_name(identifier)
         for occurrence in index.occurrences {
-            if occurrence.file != input_file { continue }
+            if occurrence.file != input_file || reference_query_name(occurrence.name) != wanted { continue }
             line, column, _, _ := source_position(input_file.source, occurrence.span.start)
-            if line == options.line && column <= options.column && options.column < column+occurrence.span.end-occurrence.span.start &&
-               reference_query_name(occurrence.name) == reference_query_name(identifier) {
+            if line == options.line && column <= options.column && options.column < column+occurrence.span.end-occurrence.span.start {
                 keys[occurrence.key] = true
                 found = true
             }
@@ -588,11 +641,15 @@ references_path :: proc(path, identifier: string, options := Reference_Options{}
     })
     seen := make(map[string]bool)
     for occurrence in index.occurrences {
-        if occurrence.declaration || !keys[occurrence.key] { continue }
+        if (occurrence.declaration != "") != options.definitions || !keys[occurrence.key] { continue }
         location_key := fmt.tprintf("%s:%d", occurrence.file.path, occurrence.span.start)
         if seen[location_key] { continue }
         seen[location_key] = true
         line, column, start, end := source_position(occurrence.file.source, occurrence.span.start)
+        if options.definitions {
+            fmt.sbprintf(&builder, "%s:%d:%d\t%s\t%s\n", occurrence.file.path, line, column, occurrence.declaration, occurrence.name)
+            continue
+        }
         text := strings.trim_space(occurrence.file.source[start:end])
         fmt.sbprintf(&builder, "%s:%d:%d\t%s\t%s\n", occurrence.file.path, line, column, occurrence.name, text)
     }

@@ -1,5 +1,7 @@
 package tests
 
+import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import kvist "../src/odin/kvist"
@@ -90,4 +92,52 @@ static_callback_capture_rejects_either_escape :: proc(t: ^testing.T) {
         defer kvist.compile_error_delete(&err)
         testing.expect(t, !ok && strings.contains(err.message, message), err.message)
     }
+}
+
+// Both failures were in Odin's instantiation of otherwise valid Kvist.
+// Running the generated program also detects reuse of the wrong callback.
+@(test)
+static_callback_supplies_zero_default_and_forwards_dependent_types :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defstruct Log [n: int])
+(defstruct Other [n: int])
+(defn visit [x: ^Log] -> bool (set! x^.n (+ x^.n 7)) true)
+(defn reject [x: ^Log] -> bool false)
+(defn release [x: ^Log] (set! x^.n 17))
+(defn reset [x: ^Log] (set! x^.n 31))
+(defn other [x: ^Other] -> bool (set! x^.n 42) true)
+(defn fresh [$step: (fn [x: ^$A] -> bool) initial: A :default (zero A) limit: int :default 0] -> A
+  (let [a initial] (discard (step (addr a))) a))
+(defn build [$step: (fn [x: ^$A] -> bool) $drop: (fn [x: ^A]) initial: A :default (zero A)] -> A
+  (let [a initial] (when (not (step (addr a))) (drop (addr a))) a))
+(defn start [$step: (fn [x: ^$A] -> bool) $drop: (fn [x: ^A])] -> A
+  (build step drop (zero A)))
+(defn renamed [$step: (fn [x: ^$T] -> bool) $drop: (fn [x: ^T])] -> T
+  (build step drop))
+(defn main []
+  (println (fresh visit).n (fresh other :limit 2).n (fresh visit (Log 2)).n)
+  (println (start visit release).n (start reject release).n (start reject reset).n)
+  (println (renamed visit reset).n (renamed reject reset).n))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.contains(output, "fresh(visit, Log{}, 0)"), output)
+    testing.expect(t, strings.contains(output, "fresh(other, initial = Other{}, limit = 2)"), output)
+    testing.expect_value(t, strings.count(output, "build__kvist_forward_0_1 :: proc("), 1)
+
+    dir, err := os.make_directory_temp("", "kvist-forward-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path := fmt.tprintf("%s/main.odin", dir)
+    if !testing.expect(t, os.write_entire_file_from_string(path, output) == nil) { return }
+    state, stdout, stderr, exec_err := os.process_exec(
+        {command = {"odin", "run", dir, "-warnings-as-errors", fmt.tprintf("-out:%s/app", dir)}},
+        context.allocator,
+    )
+    defer delete(stdout)
+    defer delete(stderr)
+    if !testing.expect(t, exec_err == nil && state.exited && state.exit_code == 0, string(stderr)) { return }
+    testing.expect_value(t, string(stdout), "7 42 9\n7 17 31\n7 31\n")
 }

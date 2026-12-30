@@ -1,5 +1,6 @@
 package kvist
 
+import "core:fmt"
 import "core:strings"
 
 // An unchanged signature does not imply an unchanged borrowing contract.
@@ -18,6 +19,8 @@ Result_Dependency_Key :: struct {
     decl: ^Proc_Decl,
     result_index: int,
     parameters: u64,
+    projected_parameters: u64,
+    field: string,
     readers: ^Optional_Text_Reader,
 }
 
@@ -36,6 +39,9 @@ Result_Dependency_Query :: struct {
     // A caller auditing a scalar wrapper can request evidence that an
     // optional result actually participated in the returned expression.
     optional_view: ^bool,
+    // One field per optional view query. A record passed on intact
+    // carries the projection, a string copied out of it does not.
+    optional_field: string,
     readers: ^Optional_Text_Reader,
     reduced: bool, // transduce reducers can return an item through (reduced value).
 }
@@ -68,7 +74,7 @@ native_result_is_measurement :: proc(e: ^Emitter, form: CST_Form) -> bool {
     return native_call_is_unshadowed(e, head, check_raw_decls = true)
 }
 
-result_dependency_name :: proc(form: CST_Form, names: []string, projected := false) -> bool {
+result_dependency_name :: proc(form: CST_Form, names: []string, projected := false, field := "") -> bool {
     if form.kind == .Symbol {
         text := form.text
         for ch, i in text {
@@ -81,12 +87,29 @@ result_dependency_name :: proc(form: CST_Form, names: []string, projected := fal
         }
         mapped := map_name(text)
         defer delete(mapped)
-        return binding_names_contain(names, mapped)
+        if binding_names_contain(names, mapped) { return true }
+        // Passing the record itself can forward a selected descriptor.
+        return field != "" && text == form.text && projected_record_name(names, mapped, field)
     }
     for item in form.items {
-        if result_dependency_name(item, names, projected) { return true }
+        if result_dependency_name(item, names, projected, field) { return true }
     }
     return false
+}
+
+projected_record_name :: proc(names: []string, root, field: string) -> bool {
+    for path in names {
+        if len(path) == len(root)+1+len(field) && path[len(root)] == '.' &&
+           path[:len(root)] == root && path[len(root)+1:] == field { return true }
+    }
+    return false
+}
+
+projected_record_alias :: proc(form: CST_Form, names: []string, field: string) -> bool {
+    if field == "" || form.kind != .Symbol { return false }
+    root := map_name(form.text)
+    defer delete(root)
+    return projected_record_name(names, root, field)
 }
 
 // A local shadow hides projections of the old binding as well.
@@ -115,7 +138,7 @@ result_dependency_native_mutation :: proc(e: ^Emitter, form: CST_Form, names: []
     return false
 }
 
-result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: u64, query: ^Result_Dependency_Query, depth: int, args: []CST_Form = nil) -> bool {
+result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: u64, query: ^Result_Dependency_Query, depth: int, args: []CST_Form = nil, projections: u64 = 0) -> bool {
     ty := result_dependency_type(decl, index)
     if mask == 0 || type_text_is_managed_value(e, ty) || type_text_is_plain_value(e, ty) { return false }
     if element, array := dynamic_array_element_type(ty); array && !query.trace_views && !type_text_is_plain_value(e, element) && !type_text_is_managed_value(e, element) {
@@ -132,10 +155,11 @@ result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: 
     outer := query.readers
     if query.optional_view != nil { query.readers = optional_text_readers(e, decl, args, outer) }
     defer { query.readers = outer }
-    key := Result_Dependency_Key{decl, index, mask, query.readers}
+    key := Result_Dependency_Key{decl, index, mask, projections, query.optional_field, query.readers}
     if query.readers != nil {
         for prior in query.states {
             if prior.decl == decl && prior.result_index == index && prior.parameters == mask &&
+               prior.projected_parameters == projections && prior.field == query.optional_field &&
                same_optional_text_readers(prior.readers, query.readers) { key = prior; break }
         }
     }
@@ -166,7 +190,11 @@ result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: 
                 query.states[key] = .Dependent
                 return true
             }
-            append(&names, param.name)
+            if projections & (u64(1) << uint(i)) != 0 {
+                append(&names, fmt.tprintf("%s.%s", param.name, query.optional_field))
+            } else {
+                append(&names, param.name)
+            }
         }
     }
     dependent := result_dependency_body(e, decl.body[:], names[:], ty, index, result_dependency_count(decl), query, depth+1)
@@ -222,7 +250,7 @@ result_dependency_body :: proc(e: ^Emitter, forms: []CST_Form, names: []string, 
 result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty: string, index, count: int, query: ^Result_Dependency_Query, depth: int, value := true) -> bool {
     if depth > 96 { query.uncertain = true; return true }
     if value && (type_text_is_managed_value(e, ty) || type_text_is_plain_value(e, ty)) { return false }
-    if !result_dependency_name(form, names, query.projected) { return false }
+    if !result_dependency_name(form, names, query.projected, query.optional_field) { return false }
     if value && ty == "" {
         if inferred, known := obvious_form_type(e, form); known && type_text_is_plain_value(e, inferred) { return false }
     }
@@ -282,8 +310,13 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
                 binding_ty := binding.ty
                 if !binding.is_typed { binding_ty, _ = obvious_form_type(e, binding.value) }
                 dependent := result_dependency_expr(e, binding.value, scoped[:], binding_ty, 0, 1, query, depth+1)
+                field := projected_record_alias(binding.value, scoped[:], query.optional_field)
                 result_dependency_forget(&scoped, binding.name, query)
-                if dependent { binding_names_append_unique(&scoped, binding.name) }
+                if dependent {
+                    name := binding.name
+                    if field { name = fmt.tprintf("%s.%s", name, query.optional_field) }
+                    binding_names_append_unique(&scoped, name)
+                }
                 if binding_ty != "" || query.readers != nil { bind_local_type(e, binding.name, binding_ty) }
             }
         }
@@ -351,8 +384,13 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
                 positions, scratch := direct_call_arguments(e, selected, call.items[1:])
                 defer delete(scratch)
                 for slot, i in positions {
-                    if slot != 0 && origin.inputs & (u64(1) << uint(i)) != 0 &&
-                       result_dependency_expr(e, call.items[slot], names, "", 0, 1, query, depth+1) { return true }
+                    if slot == 0 || origin.inputs & (u64(1) << uint(i)) == 0 { continue }
+                    arg := call.items[slot]
+                    if origin.field != "" {
+                        if origin.field != query.optional_field && projected_record_alias(arg, names, query.optional_field) { continue }
+                        if member, ok := projected_constructor_arg(e, arg, origin.field); ok { arg = member }
+                    }
+                    if result_dependency_expr(e, arg, names, "", 0, 1, query, depth+1) { return true }
                 }
             } else if result_dependency_expr(e, call^, names, ty, 0, 2, query, depth+1) { return true }
             return result_dependency_expr(e, form.items[3], names, ty, 0, 1, query, depth+1)
@@ -413,15 +451,36 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
         return false
     }
     if _, called, found := resolve_proc_call_decl(e, head); found && called != nil {
-        mask: u64
+        mask, projections: u64
         if len(called.params) > 64 { return true }
         args := form.items[1:]
         params := selected_arguments(called, args)
         for arg, arg_index in args {
             parameter_index, found := call_parameter_index(params, arg_index)
-            if found && result_dependency_expr(e, arg, names, "", 0, 1, query, depth+1) { mask |= u64(1) << uint(parameter_index) }
+            if !found { continue }
+            bit := u64(1) << uint(parameter_index)
+            // A wrapper can rebuild the key with its fields reordered.
+            // Substitute each dependent initializer into the corresponding
+            // field of the callee instead of tainting the entire record.
+            if query.optional_view != nil && arg.kind == .List && len(arg.items) > 1 {
+                if _, record := ownership_ir_struct_field_for_call_arg(e, arg, len(arg.items)-1); record {
+                    for member, i in arg.items[1:] {
+                        field, ok := ownership_ir_struct_field_for_call_arg(e, arg, i+1)
+                        if !ok || !result_dependency_expr(e, member, names, field.ty, 0, 1, query, depth+1) { continue }
+                        outer := query.optional_field
+                        query.optional_field = field.name
+                        dependent := result_dependency_proc(e, called, index, bit, query, depth+1, args, bit)
+                        query.optional_field = outer
+                        if dependent { return true }
+                    }
+                    continue
+                }
+            }
+            if !result_dependency_expr(e, arg, names, "", 0, 1, query, depth+1) { continue }
+            mask |= bit
+            if projected_record_alias(arg, names, query.optional_field) { projections |= bit }
         }
-        return result_dependency_proc(e, called, index, mask, query, depth+1, args)
+        return result_dependency_proc(e, called, index, mask, query, depth+1, args, projections)
     }
     if head != "string" && head != "odin-slice" && head != "slice" &&
        head != "__kvist_slice" && head != "addr" && head != "deref" && head != "transmute" {
@@ -431,7 +490,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
         // borrowed contracts above and single results still propagate.
         if query.trace_views && count > 1 && !form_is_borrowed_interop_view_result(e, form) { return false }
     }
-    return result_dependency_name(form, names, query.projected)
+    return result_dependency_name(form, names, query.projected, query.optional_field)
 }
 
 call_results_dependency :: proc(e: ^Emitter, form: CST_Form, decl: ^Proc_Decl, names: []string) -> Result_Dependency_State {

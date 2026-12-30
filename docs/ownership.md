@@ -954,6 +954,45 @@ It keeps Odin's ordinary overload call. Unknown callbacks, implicit
 conversions and a database's internal ownership remain outside this
 proof. Keep the snapshot live or clone the text before closing it.
 
+### Reading a text field
+
+A record can carry strings from different owners. A reader returning
+`key.left` borrows the bytes of that field. A wrapper using
+`(or-else (read key) key.right)` can borrow either one. Keep both alive
+until the last read if both are possible. `kvist lifetimes --locals`
+shows the candidate sources of the result.
+
+```clojure
+(defstruct Caption [left: string right: string])
+(defn pick [key: Caption] -> string key.left)
+
+(let [left (strings.clone "L")
+      right (strings.clone "R")
+      selected (pick (Caption left right))]
+  (println selected))
+
+(let [key (Caption (strings.clone "L") (strings.clone "R"))]
+  (println (pick key)))
+```
+
+In the first example, the temporary record lends two existing
+descriptors to a read-only procedure. The local strings retain their
+cleanup. In the second, the named record owns both fresh allocations.
+Putting both `strings.clone` calls inside an unnamed constructor passed
+to `pick` would leave no binding to release them. The compiler points
+at the allocation and asks for a separate binding.
+
+The [tracked examples](../experiments/collection-contracts/text/main.kvist)
+cover direct field reads and an optional reader with an early return.
+The compiler checks visible read-only bodies and simple forwarders.
+A procedure that consumes the record, deletes a sibling field or hides
+its effects behind an opaque call does not qualify. This analysis does
+not make every record field borrowed. Do not return a selected string
+past the cleanup of its owner. Use `strings.clone` for an independent
+result.
+
+### Owned reader results
+
 For a reader returning owned storage, bind both slots. In this example
 the reader always allocates. The same `defer` covers both exits.
 

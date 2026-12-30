@@ -1,0 +1,7 @@
+;; A different type parameter name exposes accidental use of the
+;; callee's generic type at the forwarding site.
+(defn recover [owner: ^v.Memory path: string backend: s.Backend rules: []v.Rule
+               $visit: (fn [view: ^$T value: v.DB stamp: j.Stamp] -> bool)
+               $release: (fn [view: ^T])]
+    -> [session: Session view: T status: Result]
+  (open-view owner path backend rules visit release))

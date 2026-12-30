@@ -426,3 +426,50 @@
         (with-current-buffer buffer (set-buffer-modified-p nil))
         (kill-buffer buffer))
       (delete-directory dir t))))
+
+(ert-deftest kvist-match-navigation-distinguishes-keyword-capture-and-global ()
+  (let* ((dir (make-temp-file "kvist-match-xref-" t))
+         (file (expand-file-name "main.kvist" dir))
+         (source "(package main)\n(def city \"other\")\n")
+         (prefix "    (Event :arrived (Parcel :note \"å\" :city ")
+         buffer)
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert source))
+          (setq buffer (find-file-noselect file))
+          (with-current-buffer buffer
+            (kvist-mode)
+            (goto-char (point-max))
+            (insert "(defstruct Parcel [city: string note: string])\n"
+                    "(defunion Event [arrived: Parcel])\n"
+                    "(defn destination [event: Event] -> string\n"
+                    "  (match event\n" prefix "city)) city\n"
+                    "    _ city))\n")
+            (search-backward ")) city")
+            (forward-char 3)
+            (save-restriction
+              (narrow-to-region (line-beginning-position) (line-end-position))
+              (let* ((refs (xref-backend-definitions 'kvist "city"))
+                     (location (xref-item-location (car refs))))
+                (should (= (length refs) 1))
+                (should (equal (xref-item-summary (car refs)) "local city"))
+                (should (file-equal-p (xref-file-location-file location) file))
+                (should (= (xref-file-location-line location) 7))
+                (should (= (xref-file-location-column location) (length prefix)))))
+            (search-backward ":city")
+            (let* ((refs (xref-backend-definitions 'kvist (kvist--identifier-at-point)))
+                   (location (xref-item-location (car refs))))
+              (should (= (length refs) 1))
+              (should (equal (xref-item-summary (car refs)) "field city"))
+              (should (= (xref-file-location-line location) 3))
+              (should (= (xref-file-location-column location) (length "(defstruct Parcel ["))))
+            (search-backward "city:")
+            (let ((uses (xref-backend-references 'kvist "city")))
+              (should (= (length uses) 1))
+              (should (= (xref-file-location-column (xref-item-location (car uses)))
+                         (string-match ":city" prefix))))
+            (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string)) source))))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer))
+      (delete-directory dir t))))

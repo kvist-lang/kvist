@@ -6,6 +6,10 @@ still covers Data conversion, diagnostics and resource ownership.
 Here the question is whether application-defined types can participate
 in the same operations as built-in collections.
 
+The [journal recovery comparison](recovery/README.md) tests a later
+snapshot with two static callbacks, inferred initial values and explicit
+nonempty seeds. It runs with standard Kvist.
+
 For an independent consumer built on the next API snapshot, see
 [typed attributes, saved transformations and drafts](fields/README.md).
 That fixture has its own command and test counts. The
@@ -13,8 +17,10 @@ That fixture has its own command and test counts. The
 an independent message and scalar protocol methods on full invoice rows.
 The [attribute comparison](attributes/README.md) calls the public
 overload from `keep`, makes the generated readers private and compares
-the generated client with the explicit calls. An optional second run
-compares invoice decisions using `case` and native constructor patterns.
+the generated client with the explicit calls. It also compares invoice
+decisions using `case` and native constructor patterns. The separate
+[request comparison](requests/README.md) tries one union for preview
+and approval in the two real CLI handlers and checks the journal.
 
 ## Run the comparison
 

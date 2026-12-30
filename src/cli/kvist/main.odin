@@ -41,7 +41,7 @@ print_usage :: proc() {
     fmt.println("  kvist lookup <input.kvist> <identifier>")
     fmt.println("  kvist complete <input.kvist> [prefix]")
     fmt.println("  kvist doc <input.kvist> <identifier>")
-    fmt.println("  kvist xref <input.kvist> <identifier>")
+    fmt.println("  kvist xref <input.kvist> <identifier> [--line N --column N [--root dir] [--source overlay]]")
     fmt.println("  kvist references <input.kvist> <identifier> [--root dir] [--line N --column N] [--source overlay]")
     fmt.println("  kvist builtin-symbols")
     fmt.println("  kvist imported-symbols <input.kvist>")
@@ -534,14 +534,6 @@ parse_doc_command :: proc() {
     doc_command(os.args[2], os.args[3])
 }
 
-parse_xref_command :: proc() {
-    if len(os.args) != 4 {
-        print_usage()
-        exit_with_timing(2)
-    }
-    xref_command(os.args[2], os.args[3])
-}
-
 parse_builtin_symbols_command :: proc() {
     if len(os.args) != 2 {
         print_usage()
@@ -629,7 +621,8 @@ main :: proc() {
     case "doc":
         parse_doc_command()
     case "xref":
-        parse_xref_command()
+        if len(os.args) == 4 { xref_command(os.args[2], os.args[3]) }
+        else { parse_references_command(definitions = true) }
     case "references", "usages":
         parse_references_command()
     case "builtin-symbols":

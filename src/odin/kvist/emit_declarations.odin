@@ -351,6 +351,8 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl, forwarded: []int = nil) -> (Compil
         for origin in origins {
             if origin.inherited { fmt.sbprintf(&e.builder, "$%s: typeid, ", origin.tag) }
         }
+        forwarded_types := forwarded_callback_types(decl.proc_decl.params[:], forwarded)
+        for ty in forwarded_types { fmt.sbprintf(&e.builder, "$%s: typeid, ", ty) }
         idx := 0
         for idx < len(decl.proc_decl.params) {
             if idx > 0 {
@@ -381,6 +383,10 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl, forwarded: []int = nil) -> (Compil
                   default_is_odin_caller_intrinsic(decl.proc_decl.params[next_idx].default_value)) {
                 fmt.sbprintf(&e.builder, ", %s", decl.proc_decl.params[next_idx].name)
                 next_idx += 1
+            }
+            if len(forwarded_types) > 0 && type_text_is_proc(ty) {
+                context.allocator = context.temp_allocator
+                ty = substitute_type_names(ty, forwarded_types[:], forwarded_types[:])
             }
             fmt.sbprintf(&e.builder, ": %s", ty)
             idx = next_idx
