@@ -685,3 +685,22 @@
     (t.is (= total 9))
     (t.is (= visits 3)))
   (reset-traces!))
+
+(defn counted-results! [calls: ^int] -> [value: int success: bool]
+  (inc! calls^)
+  (return calls^ true))
+
+(defn owned-results [] -> [value: Data success: bool]
+  (return (data.from-string "discarded") true))
+
+(t.deftest discarding-all-results-still-evaluates-the-call-once
+  (let [calls 0 counter (addr calls)
+        [_ _] (counted-results! counter)
+        [_ _] (owned-results)
+        first-value (transduce (take 2)
+                      (fn [total: int x: int] -> int
+                        (let [[_ _] (counted-results! counter)]
+                          (reduced (+ total x))))
+                      2 ([]int [4 5]))]
+    (t.is (= first-value 6))
+    (t.is (= calls 2))))

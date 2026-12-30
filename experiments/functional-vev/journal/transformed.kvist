@@ -1,0 +1,48 @@
+(package tests)
+
+;; Include the first three edits only. The initial checkpoint has an
+;; actor as well, but must never appear in the staged report.
+(def- first-editors (comp (filter edit?) (map actor) (take 3)))
+(defstruct- ActorPages [trace: int calls: int])
+
+(defn- stage-actors! [out: ^ActorPages ids: []int] -> batch.Decision
+  (inc! out^.calls)
+  (for [id ids] (set! out^.trace (+ (* 100 out^.trace) id)))
+  .More)
+
+(t.deftest validate-unselected-frames-before-finishing-the-actor-page
+  (let [dir (directory) path (fmt.aprintf "%s/log" dir) :defer
+        owner (v.Memory) head (j.Head) data (make [dynamic]byte) :defer
+        fourth (j.Stamp 7 4 3 14) fifth (j.Stamp 7 5 4 15)]
+    (defer (cleanup dir) (v.close (addr owner)))
+    (record! (addr head) (addr data) (v.empty (addr owner)) ([]v.Change [(explain "First")]) initial)
+    (record! (addr head) (addr data) head.db ([]v.Change [(explain "Second")]) built)
+    (let [short (len data)]
+      (record! (addr head) (addr data) head.db ([]v.Change [(explain "Third")]) (j.Stamp 7 3 2 13))
+      (record! (addr head) (addr data) head.db ([]v.Change [(explain "Fourth")]) fourth)
+      (record! (addr head) (addr data) head.db ([]v.Change [(explain "Last")]) fifth)
+      (for [size i ([]int [short (len data) (len data)])]
+        (when (= i 2)
+          (let [last (- size 1)]
+            (set! data[last] (if (= data[last] 0) 1 0))))
+        (write-journal! path data[:size])
+        (let [stats (s.ReadStats) scan (s.scan path (s.Chunked 29 (addr stats)))
+              pages (ActorPages) buf (zero [2]int) scratch (slice buf 0)
+              r (batch.transduce! int stage-actors! (addr pages) scratch first-editors (Stamps (addr scan)))]
+          (defer (s.close-scan! (addr scan)))
+          (t.is (= r (batch.Report .Drained 1)))
+          (if (= i 0)
+            (t.is (and (= scan.cursor.state .Ready) (= pages.calls 0) (= scratch[0] 12)))
+            (do
+              (t.is (and (= scan.cursor.head.stamp fourth) (< stats.bytes size)))
+              (t.is (and (= pages (ActorPages 1213 1)) (= scratch[0] 14)))))
+          (let [status (s.through! (addr scan) nil (j.Stamp))]
+            (t.is (= stats.bytes size))
+            (when (= status .Ready)
+              (batch.finish! stage-actors! (addr pages) scratch (addr r)))
+            (cond
+              (= i 0) (t.is (and (= status .Ready) (= pages (ActorPages 12 1)) (= r.pending 0)))
+              (= i 1) (t.is (and (= status .Ready) (= scan.cursor.head.stamp fifth)
+                                 (= pages (ActorPages 121314 2)) (= r.pending 0)))
+              :else (t.is (and (= status .Corrupt) (= pages (ActorPages 1213 1))
+                               (= r.pending 1))))))))))

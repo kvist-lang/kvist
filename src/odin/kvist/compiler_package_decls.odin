@@ -76,6 +76,45 @@ append_enum_member_paths :: proc(names: ^[dynamic]string, form: CST_Form, name: 
     }
 }
 
+// Remember which exported paths belong to an enum. A public record
+// binding can have dotted exports too, but it is not a type alias.
+collect_exported_enum_types :: proc(
+    forms: []CST_Top_Form, aliases: []Alias_Prefix, packages: []Loaded_Source_Package, exports: ^[dynamic]string,
+) -> (types: [dynamic]string) {
+    for top in forms {
+        form := top.form
+        head := decl_head_name(form)
+        if head != "defenum" && head != "def" { continue }
+        name, valid := decl_symbol_name(form)
+        if !valid { continue }
+        if head == "defenum" {
+            append(&types, strings.clone(name))
+            continue
+        }
+        if len(form.items) != 3 && !(len(form.items) == 4 && form.items[2].kind == .String) { continue }
+        target := form.items[len(form.items)-1]
+        if target.kind != .Symbol { continue }
+        dot := strings.index(target.text, ".")
+        if dot <= 0 { continue }
+        source := target.text[dot+1:]
+        for alias in aliases {
+            if alias.alias != target.text[:dot] { continue }
+            for pkg in packages {
+                if pkg.prefix != alias.prefix || !contains_text(pkg.enum_types[:], source) { continue }
+                append(&types, strings.clone(name))
+                for path in pkg.exports {
+                    if len(path) > len(source) && path[len(source)] == '.' && strings.has_prefix(path, source) {
+                        append(exports, fmt.aprintf("%s%s", name, path[len(source):]))
+                    }
+                }
+                break
+            }
+            break
+        }
+    }
+    return
+}
+
 // Keep export checks exact. A public binding can select the declared
 // fields of a known record. Its type itself grants no such access.
 append_binding_field_paths :: proc(

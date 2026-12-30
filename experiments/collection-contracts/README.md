@@ -130,8 +130,16 @@ caller supplies the storage, checks for reader errors and decides
 whether to offer a final short group. The same library works on a
 compressed signal and a buffered Vev journal.
 
+## Counting by key
+
+[Count without storing groups](counts/README.md) on a slice or a
+compressed signal. The measurement compares fresh counts, reusing a
+map and counting the contents of each `group-by` bucket.
+
 ## Counting consecutive items
 
 [Find the longest frost period](runs/README.md) by reducing each run
 to its key and length. The first different key ends the previous run,
-so stopping at a boundary consumes one extra item.
+so stopping at a boundary consumes one extra item. The
+[resumable cursor](runs/README.md#resuming-at-the-next-run) saves its
+key and resumes without rereading or dropping that item.

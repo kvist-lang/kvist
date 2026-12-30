@@ -583,6 +583,7 @@ validate_package_conflicts :: proc(files: []Package_File) -> (Compile_Error, boo
 Loaded_Source_Package :: struct {
     generators: map[string]int,
     protocols: [dynamic]string,
+    enum_types: [dynamic]string,
     dir: string,
     prefix: string,
     exports: [dynamic]string,
@@ -595,6 +596,7 @@ loaded_source_package_slice_delete :: proc(packages: ^[dynamic]Loaded_Source_Pac
         for name in packages^[idx].generators { delete(name) }
         delete(packages^[idx].generators)
         delete_string_slice(&packages^[idx].protocols)
+        delete_string_slice(&packages^[idx].enum_types)
         delete(packages^[idx].dir)
         delete(packages^[idx].prefix)
         delete_string_slice(&packages^[idx].exports)
@@ -855,8 +857,10 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
             public_generators[fmt.aprintf("%s__%s", canonical_prefix, name)] = slot
         }
     }
+    enum_types := collect_exported_enum_types(all_forms[:], aliases[:], loaded_packages[:], &result.exports)
     append(loaded_packages, Loaded_Source_Package{
         generators = public_generators,
+        enum_types = enum_types,
         protocols = protocols,
         dir = strings.clone(dir),
         prefix = strings.clone(canonical_prefix),

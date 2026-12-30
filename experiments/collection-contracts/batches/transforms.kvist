@@ -1,0 +1,146 @@
+(package tests)
+(import b "kvist:batch")
+(import data "kvist:data")
+(import t "kvist:test")
+(import s "../signal")
+(import w "../rows/weather")
+
+(defn even? [x: int] -> bool (= (% x 2) 0))
+(defn twice [x: int] -> int (* x 2))
+(def doubled (comp (filter even?) (map twice)))
+(defn pair [x: int] -> [2]int ([2]int [x (+ 1 x)]))
+
+(t.deftest saved-rule-shares-a-writer-with-untransformed-input
+  (let [buffer (zero [2]int) scratch (slice buffer 0)
+        xs ([]int [1 2 3 4 5 6]) sink (Sink)
+        r (b.transduce! int write! (addr sink) scratch doubled xs)]
+    (t.is (= sink.sum 12))
+    (t.is (= r (b.Report .Drained 1)))
+    (b.finish! write! (addr sink) scratch (addr r))
+    (b.finish! write! (addr sink) scratch (addr r))
+    (t.is (= sink (Sink 2 3 (transduce doubled + 0 xs) 1 0 0)))))
+
+(t.deftest stop-inside-one-expansion
+  (for [fail? ([]bool [false true])]
+    (let [meter (s.Meter) xs (s.Signal ([]s.Run [(s.Run 7 1000000)]) (addr meter))
+          buffer (zero [3]int) scratch (slice buffer 0)
+          sink (if fail? (Sink :fail-at 2) (Sink :stop-at 1))
+          r (b.transduce! int write! (addr sink) scratch (mapcat pair) xs)]
+      (t.is (= meter (s.Meter 1 2)))
+      (t.is (= r.status (if fail? b.Status.Failed b.Status.Stopped)))
+      (t.is (= r.pending 0))
+      (b.finish! write! (addr sink) scratch (addr r))
+      (t.is (= sink.calls 1))
+      (t.is (= sink.sum (if fail? 15 22))))))
+
+(t.deftest zero-space-and-zero-quota-skip-reduction
+  (let [meter (s.Meter) xs (s.Signal ([]s.Run [(s.Run 6 1000000)]) (addr meter))
+        buffer (zero [2]int) scratch (slice buffer 0) sink (Sink)
+        none (b.transduce! int write! (addr sink) scratch[:0] doubled xs)
+        quota (b.transduce! int write! (addr sink) scratch (comp doubled (take 0)) xs)]
+    (t.is (= none (b.Report .NoSpace 0)))
+    (t.is (= quota (b.Report .Drained 0)))
+    (t.is (= meter (s.Meter)))
+    (t.is (= sink (Sink)))))
+
+(defn rows [x: Data] -> Data [[x] [x x]])
+
+(t.deftest transformed-tail-outlives-source-and-mapcat
+  (let [slots (make [dynamic]Data 2) scratch (slice slots 0)
+        out 0 r (b.Report)]
+    (let [xs: Data [1 2 3]]
+      (set! r (b.transduce! Data take-count! (addr out) scratch
+                (comp (mapcat rows) (take 3)) xs)))
+    (t.is (= r (b.Report .Drained 1)))
+    (t.is (= out 3))
+    (t.is (data.equal? scratch[0] '[2]))
+    (b.finish! take-count! (addr out) scratch (addr r))
+    (t.is (= out 4))))
+
+(t.deftest check-the-reader-before-publishing-a-transformed-tail
+  (with-file path "2\n3\n4\n6\nbad\n"
+    (let [input (w.Report) file (w.File path (addr input))
+          buf (zero [2]int) scratch (slice buf 0) sink (Sink)
+          r (b.transduce! int write! (addr sink) scratch doubled file)]
+      (when (= input.status .End)
+        (b.finish! write! (addr sink) scratch (addr r)))
+      (t.is (= input (w.Report .Invalid 1 1 5 4)))
+      (t.is (= r (b.Report .Drained 1)))
+      (t.is (= scratch[0] 12))
+      (t.is (= sink.calls 1))
+      (t.is (= sink.sum 12)))))
+
+(defn sink! [out: ^Sink calls: ^int] -> ^Sink
+  (inc! calls^)
+  out)
+
+(defn buffer! [items: []int calls: ^int] -> []int
+  (inc! calls^)
+  items)
+
+(t.deftest arguments-once-and-a-fresh-quota-per-consumer
+  (let [meter (s.Meter) xs (s.Signal ([]s.Run [(s.Run 4 1000000)]) (addr meter))
+        buffer (zero [2]int) scratch (slice buffer 0) sink (Sink)
+        out-calls 0 buf-calls 0 n 3 rule (comp doubled (take n))]
+    (dotimes [_ 2]
+      (let [r (b.transduce! int write!
+                (sink! (addr sink) (addr out-calls))
+                (buffer! scratch (addr buf-calls))
+                rule xs)]
+        (t.is (= r (b.Report .Drained 1)))
+        (b.finish! write! (addr sink) scratch (addr r))))
+    (t.is (= meter (s.Meter 2 6)))
+    (t.is (= out-calls 2))
+    (t.is (= buf-calls 2))
+    (t.is (= sink.sum 48))))
+
+(t.deftest the-writer-can-capture-a-local-through-the-reducer
+  (let [buffer (zero [2]int) total 0 factor 3
+        r (b.transduce! int
+            (fn [out: ^int items: []int] -> b.Decision
+              (mut! out^ += (* factor (reduce + 0 items)))
+              .More)
+            (addr total) (slice buffer 0) (map twice) ([]int [1 2]))]
+    (t.is (= r (b.Report .Drained 0)))
+    (t.is (= total 18))))
+
+;; Each input expands to [6 7]. A quota or writer can stop between
+;; those two values. A stop index of zero accepts every group.
+(defstruct Ordered [remaining: int calls: int written: int fail: bool])
+(defn accept! [out: ^Ordered items: []int] -> b.Decision
+  (for [x items]
+    (when (!= x (if (= (% out^.written 2) 0) 6 7)) (panic "out of order"))
+    (inc! out^.written))
+  (inc! out^.calls)
+  (dec! out^.remaining)
+  (when (= out^.remaining 0)
+    (return (if out^.fail .Fail .Stop)))
+  .More)
+(defn triple [x: int] -> int (* x 3))
+(def expand (comp (map triple) (mapcat pair)))
+
+(t.deftest expansion-quota-and-writer-must-agree-on-demand
+  (let [buffer (zero [7]int)]
+    (dotimes [n 10]
+      (dotimes [limit 21]
+        (dotimes [width 8]
+          (dotimes [stop 8]
+            (for [fail? ([]bool [true false])]
+              (let [meter (s.Meter) xs (s.Signal ([]s.Run [(s.Run 2 n)]) (addr meter))
+                    dst (Ordered :remaining stop :fail fail?)
+                    scratch buffer[:width] quota (comp expand (take limit))
+                    r (b.transduce! int accept! (addr dst) scratch quota xs)
+                    available (min (* 2 n) limit)
+                    cap (if (= stop 0) available (min available (* width stop)))
+                    count (if (= width 0) 0 cap)
+                    calls (if (= width 0) 0 (/ (+ count (- width 1)) width))]
+                (b.finish! accept! (addr dst) scratch (addr r))
+                (b.finish! accept! (addr dst) scratch (addr r))
+                (t.is (= meter.offers (/ (+ count 1) 2)))
+                (t.is (= dst.written count))
+                (t.is (= dst.calls calls))
+                (t.is (= r.pending 0))
+                (t.is (= r.status (cond (= width 0) b.Status.NoSpace
+                                        (or (= stop 0) (< calls stop)) b.Status.Drained
+                                        fail? b.Status.Failed
+                                        :else b.Status.Stopped)))))))))))

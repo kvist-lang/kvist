@@ -75,8 +75,8 @@ for kvist_item in kvist_source {
   lets `find`, `some`, `transduce` and `into` read a compressed signal
   without expanding it first. [One saved transformation](docs/protocols.md#using-a-method-as-a-callback)
   can use the same predicates and mappers on different record types.
-  [Process a file in bounded groups](docs/packages.md#writing-bounded-batches)
-  with `kvist:batch`. Kvist selects concrete procedures at compile time.
+  [Resume the same reader](examples/collections/frost-spells.kvist) after
+  a `take` and feed the rest to a writer in bounded groups. Kvist selects concrete procedures at compile time.
 - **Extend the language in Kvist.** [Source macros](docs/macros.md) define
   forms such as [`when` and `->>`](src/kvist/core/core.kvist).
   The [collection library](src/kvist/coll/coll.kvist) uses ordinary

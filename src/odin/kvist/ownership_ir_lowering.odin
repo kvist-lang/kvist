@@ -121,6 +121,7 @@ Ownership_IR_Active_Place :: struct {
 }
 
 Ownership_IR_Lowering :: struct {
+    decl: ^Proc_Decl,
     unscanned_body: []CST_Form,
     exposed_addresses: map[string]bool,
     inspection: ^Inspected_Local_Flow,
@@ -2162,6 +2163,15 @@ ownership_ir_add_aggregate_return_events :: proc(
     }
 }
 
+// Contextual Data literals retain each Data member and copy native text.
+// Their elements are read here, unlike fields moved into a native result.
+ownership_ir_returns_data_literal :: proc(lowering: ^Ownership_IR_Lowering, form: CST_Form, slot: int) -> bool {
+    if lowering.decl == nil || (form.kind != .Vector && form.kind != .Brace && form.kind != .Set) {
+        return false
+    }
+    return type_text_is_managed_value(lowering.emitter, result_dependency_type(lowering.decl, slot))
+}
+
 ownership_ir_add_composite_return_events :: proc(
     lowering: ^Ownership_IR_Lowering,
     form: CST_Form,
@@ -4002,7 +4012,9 @@ ownership_ir_lower_form :: proc(
         return ownership_ir_tail_flow(block, form, can_transfer)
     }
     if form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
-        if can_transfer {
+        if can_transfer && ownership_ir_returns_data_literal(lowering, form, 0) {
+            ownership_ir_lower_value_uses(lowering, form, block)
+        } else if can_transfer {
             ownership_ir_lower_borrow_escapes(lowering, form, block)
             ownership_ir_add_composite_return_events(lowering, form, block)
         } else {
@@ -4191,8 +4203,10 @@ ownership_ir_lower_form :: proc(
             is_for = true,
         )
     case "return":
-        for item in form.items[1:] {
-            ownership_ir_lower_borrow_escapes(lowering, item, block)
+        for item, slot in form.items[1:] {
+            if !ownership_ir_returns_data_literal(lowering, item, slot) {
+                ownership_ir_lower_borrow_escapes(lowering, item, block)
+            }
             if item.kind != .Symbol {
                 ownership_ir_lower_value_uses(lowering, item, block)
             }
@@ -4200,7 +4214,8 @@ ownership_ir_lower_form :: proc(
         // Return operands are all evaluated before their values leave the
         // procedure. Record their reads first so a value returned in an early
         // slot may still be used to compute a later slot.
-        for item in form.items[1:] {
+        for item, slot in form.items[1:] {
+            if ownership_ir_returns_data_literal(lowering, item, slot) { continue }
             if item.kind != .Symbol {
                 ownership_ir_add_composite_return_events(
                     lowering,
@@ -4468,6 +4483,7 @@ ownership_ir_lower_proc :: proc(
     case .None:
     }
     lowering := Ownership_IR_Lowering{
+        decl = decl,
         unscanned_body = decl.body[:],
         inspection = inspection,
         emitter = e,

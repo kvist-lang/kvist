@@ -121,3 +121,14 @@ A successful caller owns the index. A failure releases it inside
   the file after opening it causes an actual short read. Both failures
   discard the index without sending a short page, even when the
   consumer had already requested a stop.
+
+## Finishing a transformed page
+
+Vev `5954b496` already uses `batch.consume!` on `Stamps`. The
+[actor test](transformed.kvist) reuses the same source and saves
+`(comp (filter edit?) (map actor) (take 3))` for `batch.transduce!`.
+A two-frame journal ends cleanly with one actor pending. On five
+frames the quota stops at frame four. The reader must still validate
+frame five before sending the last actor. Corrupting its final byte
+leaves that actor pending and the earlier page private. The driver runs
+28 original and 29 extended session tests in both build modes.

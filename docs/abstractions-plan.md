@@ -6,8 +6,8 @@
 The [design principles](design-principles.md) stand. The
 [experiment inventory](experiment-status.md) and the language guides
 describe what users can rely on today. See the
-[eighth milestone](#eighth-milestone) for current results and
-[the next decision](#after-bounded-batches). The earlier milestones
+[ninth milestone](#ninth-milestone) for current results and
+[the next decision](#after-resumable-runs). The earlier milestones
 record how the standard contracts were opened and tested with Vev.
 
 ## What success looks like
@@ -813,3 +813,118 @@ is byte-for-byte unchanged.
    guarantees a reusable transformation needs for completion, early
    termination and failed input. Defer new syntax and protocol methods
    until an application demonstrates a missing guarantee.
+
+## Ninth milestone
+
+**30 December 2026 · standard library following `5776dc4c`.**
+The [frost example](../examples/collections/frost-spells.kvist) takes
+one spell, then resumes the reader with the same saved rule. A run
+ends when the key changes. That means reading one day ahead, including
+when the consumer asks for only one run. A cursor, a state and one
+key slot suffice. The example emits no dynamic array or Data runtime.
+
+### How to choose a consumer
+
+| Question | Library operation | What stays live |
+| --- | --- | --- |
+| How long did each uninterrupted spell last? | [`runs.next!`](protocols.md#resuming-at-a-change-of-key) | One pending key, the cursor and its status |
+| How many readings had each key, regardless of order? | [`coll.count-by`](packages.md#counting-by-a-key) | One native map entry per distinct key and the storage behind any borrowed keys |
+| Can another input add to the same totals? | `coll.count-into!` | The caller's existing map |
+| Can the output of a saved transform go directly to a writer? | [`batch.transduce!`](transforms.md#sending-transformed-items-in-batches) | The writer state and a caller-sized buffer |
+
+Each operation is written in Kvist. Keep these names qualified. They
+ask the caller to choose a representation, manage a cursor or own a
+buffer. The ordinary `Reducible` contract still suffices for traversal.
+
+### What the comparisons settled
+
+* [Pausing on files](../experiments/collection-contracts/runs/README.md#resuming-at-the-next-run)
+  and [on two Vev indexes](../experiments/functional-vev/summaries/README.md)
+  requires saving the first key of the next run. Each item is classified
+  once. Clean end returns the last run. Failed input suppresses it.
+  Neither terminal state reads again.
+* On [8,192 readings](../experiments/collection-contracts/counts/README.md)
+  with four keys, ten passes used 370 allocations for grouping, ten
+  for fresh count tables and one for a reused table. In Vev a single
+  narrow query favored direct lookup. Repeated broad queries favored
+  counting once on the same snapshot, at 37,120 bytes of peak storage.
+  Keep both plans available. One lookup and a full scan have different
+  costs even if their results agree.
+* A [saved transformation on journal stamps](../experiments/functional-vev/journal/transformed.kvist)
+  can stop before the last frame. A corrupt frame beyond the quota
+  still prevents publishing the final group. A consumer deciding
+  to stop, an input finishing successfully and a writer committing
+  are three separate events. Keep completion explicit.
+
+### A saved rule can replace a source adapter
+
+The [third Vev plan](../experiments/functional-vev/summaries/README.md)
+replaces a dedicated source type, a reducer and a registration with
+`(comp (filter requirement?) (map target))`. An [ordinary Kvist macro](../experiments/collection-contracts/counts/tally/tally.kvist)
+supplies the typed reducer to `transduce`. Both counting plans matched
+the direct results and used the same eight allocations. A second use
+on a [weather file](../experiments/collection-contracts/rows/counts.kvist)
+checks the accepted count separately from the number of distinct keys.
+Keep this consumer local while its relationship to `frequencies` and
+the ownership of keys remain open.
+
+### Compiler findings from the applications
+
+Vev `5954b496` pinned `5776dc4c` and adopted `kvist:batch` in its session
+tests. Follow-up reports led to three small reproductions. A top-level
+slice containing an earlier runtime rule needs package storage.
+Discarding all plain results in `[_ _]` must evaluate the call once.
+A public enum alias must expose its members across package boundaries.
+The candidate covers typed and inferred slices, discarded owned results
+and private or misspelled enum members.
+
+Two more cases came from library code. A writer inside a reducer can
+capture a local from the enclosing function. A returned Data literal
+such as `[v]` retains its members, so the original binding still needs
+cleanup. The latter also affects named return slots and sets.
+
+**Open lifetime gap.** A native map owns its buckets. A borrowed
+string key still needs its original bytes. The ownership audit accepts
+a [map returned from a temporary](../experiments/collection-contracts/counts/README.md#who-owns-the-keys)
+whose keys would dangle. The issue also affects the older array API.
+Keep the owner visible through the last use or choose managed keys.
+
+### Verification of the ninth milestone
+
+Standard and expanded builds each passed 1,601 compiler tests and
+33 CLI tests. December Odin passed the isolated installation, 222
+focused tests, 33 CLI tests and nREPL. The [batch demand check](../experiments/collection-contracts/batches/transforms.kvist)
+covers 26,880 cases. The file, batch, count and run suites passed 50
+tests with memory tracking in both debug and optimized builds.
+The same suites also passed with the experimental switches enabled.
+
+Vev `5954b496` passed all 216 functional tests and 41 invoice tests
+per build. The journal comparison passed 28 original and 29 extended
+session tests per build. The [three task queries](../experiments/functional-vev/summaries/README.md)
+matched on both snapshots. Vev development revision `a1ffb3c7` passed
+123 durability tests per build and the recovery checks with 77 process
+stops and eight damaged tails. These suites overlap. The only ownership
+warning in these two application checks remains KVO008 at
+`durable/pages/read.kvist:52`. The older `2dce405c` comparison still
+produced the same ownership report.
+
+### After resumable runs
+
+1. **Make borrowed map keys visible.** Start with a function returning
+   counts over temporary Data, then the same function taking a live
+   caller-owned source. Track the key's owner through a projection,
+   a reducer and a returned map. Distinguish copied numbers, static
+   strings and borrowed text. Verify both diagnostics and `lifetimes`
+   before widening the public counting API.
+2. **Consolidate counting.** Compare the tally trial with
+   `frequencies` and `coll.count-into!`. Test a single library reducer
+   on untransformed items and projected keys, including duplicate keys,
+   map reuse, zero demand and a failed reader. Keep the three measured
+   Vev plans as checks on work and storage. Prefer an existing name
+   if the ownership and output contracts agree.
+3. **Keep general transformation steps experimental.** A bounded writer
+   can already be the final consumer. Test a buffered step *between*
+   a projection and a second consumer against the same cancellation,
+   reader failure and cleanup cases. Decide whether one ordinary Kvist
+   interface can replace any of the private descriptors. Preserve
+   existing `def`, `comp` and `transduce` syntax.

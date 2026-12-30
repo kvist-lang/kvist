@@ -198,6 +198,7 @@ emit_decl :: proc(e: ^Emitter, decl: IR_Decl, forwarded: []int = nil) -> (Compil
             return Compile_Error{}, true
         }
         if decl.const_decl.init_kind == .Runtime {
+            emit_runtime_def_storage(e, decl.const_decl)
             emit_line(e, fmt.tprintf("%s: %s", decl.const_decl.name, decl.const_decl.ty))
             return Compile_Error{}, true
         }
@@ -2057,6 +2058,26 @@ shift_source_map_lines :: proc(entries: ^[dynamic]Source_Map_Entry, delta: int) 
     }
 }
 
+// A slice literal constructed inside @(init) would keep a pointer into
+// its stack frame. Give it package storage, populated in declaration order.
+emit_runtime_def_storage :: proc(e: ^Emitter, binding: Const_Decl) {
+    if items, elem, literal := runtime_def_slice_literal(binding); literal {
+        emit_line(e, fmt.tprintf("__kvist_storage_%s: [%d]%s", binding.name, len(items.items), elem))
+    }
+}
+
+emit_runtime_def_value :: proc(e: ^Emitter, binding: Const_Decl) -> (string, Compile_Error, bool) {
+    if items, elem, literal := runtime_def_slice_literal(binding); literal {
+        ty := fmt.tprintf("[%d]%s", len(items.items), elem)
+        value, err, ok := emit_vector_literal(e, ty, items)
+        if !ok { return "", err, false }
+        emit_prefixed_expr_mapped(e, fmt.tprintf("__kvist_storage_%s = ", binding.name), value, binding.value.span)
+        delete(value)
+        return fmt.aprintf("__kvist_storage_%s[:]", binding.name), {}, true
+    }
+    return emit_expr_for_expected_type(e, binding.value, binding.ty)
+}
+
 emit_runtime_def_lifecycle :: proc(e: ^Emitter, emitted_decls: []IR_Decl = nil) -> (Compile_Error, bool) {
     lifecycle_decls := emitted_decls
     if lifecycle_decls == nil {
@@ -2086,7 +2107,7 @@ emit_runtime_def_lifecycle :: proc(e: ^Emitter, emitted_decls: []IR_Decl = nil) 
         if decl.kind != .Const || decl.const_decl.init_kind != .Runtime {
             continue
         }
-        value, err_value, ok_value := emit_expr_for_expected_type(e, decl.const_decl.value, decl.const_decl.ty)
+        value, err_value, ok_value := emit_runtime_def_value(e, decl.const_decl)
         if !ok_value {
             return err_value, false
         }

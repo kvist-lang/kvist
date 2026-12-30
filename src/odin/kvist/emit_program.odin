@@ -458,6 +458,7 @@ emit_eval_decls_with_source_map :: proc(
                   is_current_repl_value ||
                   is_package_once_value {
             const_decl := decl.const_decl
+            if is_package_once_value { emit_runtime_def_storage(&e, const_decl) }
             adapter := repl_value_adapter_text(&e, &const_decl)
             if is_current_repl_value || is_package_once_value {
                 delete(adapter)
@@ -1068,8 +1069,7 @@ kvist_repl_stabilize_result :: proc "c" (occupied: [^]rawptr, occupied_count: in
             ),
         )
         e.indent += 1
-        value, err_value, ok_value :=
-            emit_expr_for_expected_type(&e, const_decl.value, const_decl.ty)
+        value, err_value, ok_value := emit_runtime_def_value(&e, const_decl^)
         if !ok_value {
             delete(signature)
             return result, err_value, false

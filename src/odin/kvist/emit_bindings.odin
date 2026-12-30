@@ -974,6 +974,18 @@ is_discard_binding_name :: proc(name: string) -> bool {
     return name == "" || name == "_"
 }
 
+// Choose after introducing any cleanup temporaries. Odin needs at
+// least one actual name for :=, even when the call has many results.
+write_result_binding_prefix :: proc(builder: ^strings.Builder, names: []string) {
+    declares := false
+    for name, i in names {
+        if i > 0 { strings.write_string(builder, ", ") }
+        strings.write_string(builder, binding_output_name(name))
+        if !is_discard_binding_name(name) { declares = true }
+    }
+    strings.write_string(builder, " := " if declares else " = ")
+}
+
 emit_loop_binding_assignment :: proc(e: ^Emitter, name, value: string) {
     if is_discard_binding_name(name) {
         emit_line(e, fmt.tprintf("_ = %s", value))

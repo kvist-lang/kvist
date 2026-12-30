@@ -766,6 +766,13 @@ descriptor. Keep the bytes alive and arrange cleanup after the final
 lookup. The [runtime examples](../examples/coverage/packages/ownership-transfer-tests.kvist)
 cover ordinary use, discards and a key that outlives its producer.
 
+For [counts by key](packages.md#counting-by-a-key), a native map can
+outlive the owner of its text. In particular, returning
+`(coll.count-by data.string (names))` is unsafe when `names` constructs
+a fresh Data collection. The ownership audit can miss this escape.
+Keep the source alive through the last lookup or use
+`(data.count-by data.retain (names))` for an independent Data map.
+
 ### Returning a decoded record
 
 A native record from `data.decode-strict` can own strings and dynamic

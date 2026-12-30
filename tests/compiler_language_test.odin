@@ -1056,7 +1056,8 @@ compile_flat_multi_return_binding :: proc(t: ^testing.T) {
 
 (defn main []
   (let [[value ok] (query)
-        [_, still-ok] (query)]
+        [_, still-ok] (query)
+        [_ _] (query)]
     (when (and ok still-ok)
       (return))))`
 
@@ -1077,6 +1078,7 @@ query :: proc() -> (value: int, ok: bool) {
 main :: proc() {
     value, ok := query()
     _, still_ok := query()
+    _, _ = query()
     if (ok) && (still_ok) {
         return
     }

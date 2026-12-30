@@ -43,6 +43,19 @@ A buffer too small to hold the pending items sets `.NoSpace` and leaves
 the count intact. Keep the original buffer and report together. The
 count alone cannot identify the storage.
 
+## Transform before writing
+
+A [saved transform](../../../docs/transforms.md#sending-transformed-items-in-batches)
+feeds the same writer through `batch.transduce!`. The [tests](transforms.kvist)
+cover a fresh quota on each use, a stop inside `mapcat`, a failed file
+read, a captured writer and a buffered Data item that outlives the
+source. A demand check exercises 26,880 combinations of source length,
+expansion quota, buffer width, stop index and writer outcome. Each item
+expands into a pair. The reference calculation checks the number of
+inputs needed even when only the first half of a pair is accepted.
+The [application comparison](../../functional-vev/journal/transformed.kvist)
+also checks for corruption beyond a selected prefix.
+
 ## Ownership and progress
 
 The writer borrows each slice until it returns. Copy any values you need

@@ -6,6 +6,10 @@ still covers Data conversion, diagnostics and resource ownership.
 Here the question is whether application-defined types can participate
 in the same operations as built-in collections.
 
+The [task comparison](summaries/README.md) resumes two ordered indexes
+and measures when counting incoming links once pays off across queries
+on the same snapshot.
+
 The [journal reader](journal/README.md) uses the same Kvist cursor loop as
 a [weather file](../collection-contracts/rows/README.md). A consumer can
 stop after two edits while a writer still validates every frame.

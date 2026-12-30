@@ -48,3 +48,51 @@ with `arr.partition-by`. A 16-day spell crosses a file buffer refill.
 One million consecutive frozen days in a [compressed signal](../signal/signal.kvist)
 take one traversal and zero allocations through `context.allocator`.
 The early-stop check reads four values to identify a first run of three.
+
+## Resuming at the next run
+
+When a reader can pause, [`kvist:runs`](../../../src/kvist/runs/runs.kvist)
+saves the first key of the next run. Keep the cursor, state and one key
+slot together. A caller may put them in one record as the
+[file example](cursor/main.kvist) does.
+
+```clojure
+(import runs "kvist:runs")
+
+;; pull! returns a Day and runs.Read. classify! computes a bool.
+(let [c (History :days ([]int [-5 -3 0 -7]))
+      state (zero runs.State) pending false
+      [frozen days] (runs.next! pull! classify! (addr c) (addr state) (addr pending))]
+  (println frozen days c.pulls)  ; true 2 3
+  (let [[cold n] (runs.next! pull! classify! (addr c) (addr state) (addr pending))]
+    (println cold n c.pulls)))  ; false 1 4
+```
+
+The reader returns `.Item`, `.End` or `.Fail`. Only `.Item` calls the
+classifier. A positive length means one complete run. After each call
+the state tells the owner how far the scan has progressed.
+
+| State | Meaning |
+| --- | --- |
+| `.Empty` | Initial state. No reads yet. |
+| `.Pending` | The first different key is already counted for the next call. Resume with the same reader and classifier. |
+| `.Done` | Clean end. This call can still return the final run. |
+| `.Failed` | The unfinished run was discarded. Inspect the reader for the cause. |
+
+A zero length ends iteration. Both terminal states stay terminal and
+further calls return zero length without touching the reader. For
+atomic output, stage earlier results until the scan succeeds. Callers
+own closing the file on every path. Use native keys that remain valid
+across reads. A view into a reusable buffer or a temporary Data item
+cannot serve as a saved string key.
+
+The file adapter supplies `coll.reduce-cursor` with one spell at a
+time. A saved `(comp (map cold-days) (take 1))` can alternate with
+direct reads across refills of the same three-byte buffer. The tests
+also check all 511 patterns at every boundary, one classifier call
+per item, terminal errors, owned Data reads and a million samples
+with zero allocations through `context.allocator`.
+
+```sh
+./kvist test experiments/collection-contracts/runs/cursor/main.kvist --ownership-audit --track-memory
+```

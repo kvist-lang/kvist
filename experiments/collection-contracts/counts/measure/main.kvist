@@ -1,0 +1,55 @@
+(package main)
+(import mem "core:mem")
+(import coll "kvist:coll")
+
+(defn sensor [reading: int] -> int reading)
+
+(defn checksum [counts: (map int int)] -> int
+  (let [total 0]
+    (for [key n counts] (mut! total += (* (+ 1 key) n)))
+    total))
+
+(defn direct [xs: []int] -> int
+  (let [counts (coll.count-by sensor xs) :defer]
+    (checksum counts)))
+
+(defn grouped [xs: []int] -> int
+  (let [groups (group-by sensor xs)]
+    (defer (for [_ bucket groups] (delete bucket)) (delete groups))
+    (let [total 0]
+      (for [key bucket groups] (mut! total += (* (+ 1 key) (len bucket))))
+      total)))
+
+(defenum Method [Direct Grouped Reuse])
+
+(defn run [method: Method xs: []int passes: int] -> int
+  (let [total 0]
+    (case method
+      .Direct (dotimes [_ passes] (mut! total += (direct xs)))
+      .Grouped (dotimes [_ passes] (mut! total += (grouped xs)))
+      .Reuse (let [counts (make (map int int)) :defer]
+               (dotimes [_ passes]
+                 (clear (addr counts))
+                 (coll.count-into! sensor (addr counts) xs)
+                 (mut! total += (checksum counts)))))
+    total))
+
+(defn measure [method: Method xs: []int keys: int passes: int]
+  (let [allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [result (run method xs passes)]
+      (set! context.allocator allocator)
+      (when (!= result (* passes (/ (* (len xs) (+ 1 keys)) 2))) (panic "incorrect count"))
+      (when (!= track.current-memory-allocated 0) (panic "unreleased storage"))
+      (println method keys passes track.total-allocation-count track.peak-memory-allocated))))
+
+(defn main []
+  (println "method keys passes allocations peak-bytes")
+  (let [xs (make []int 8192) :defer]
+    (for [keys ([]int [4 1024])]
+      (dotimes [i (len xs)] (set! xs[i] (% i keys)))
+      (for [passes ([]int [1 10])]
+        (for [method ([]Method [.Direct .Grouped .Reuse])]
+          (measure method xs keys passes))))))

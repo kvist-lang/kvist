@@ -47,6 +47,14 @@ are rejected. Inside the defining package an expression such as
 constructor comes from another package. A local binding still takes
 precedence. See the [package tests](../tests/compiler_binding_fields_test.odin).
 
+### Re-exporting an enum
+
+Given a public `(defenum State [Ready Failed])` in package `a`, another
+package can import it and write `(def State a.State)`. A caller importing
+that second package as `b` can use `b.State.Ready`. The alias carries
+only the public enum members. A private alias and a misspelled member
+are still rejected.
+
 ## Shipped Language Packages
 
 - `kvist:core` - auto-referred macros, [identity](#identity), basic helpers and [collection operations](#core-collections). Import [function composition](#composing-functions) and [native map helpers](#selecting-keys-and-updating-values) explicitly.
@@ -55,7 +63,8 @@ precedence. See the [package tests](../tests/compiler_binding_fields_test.odin).
 - `kvist:edn` - parse and render first-class `Data` as EDN text.
 - `kvist:bit` - bitwise integer operations.
 - `kvist:arr` - concrete array, slice, transform, and sorting helpers.
-- `kvist:coll` - [collection protocols](#collection-protocols-and-helpers), cursor adapters and [selection by key](#selecting-by-a-key).
+- `kvist:coll` - [collection protocols](#collection-protocols-and-helpers), cursor adapters, [counting](#counting-by-a-key) and [selection by key](#selecting-by-a-key).
+- `kvist:runs` - [resume a scan of consecutive keys](protocols.md#resuming-at-a-change-of-key).
 - `kvist:batch` - [write bounded batches](#writing-bounded-batches) with caller-owned storage.
 - `kvist:map` - map construction and update helpers.
 - `kvist:set` - set operations over map-backed storage.
@@ -569,6 +578,34 @@ leaves the compiler without a reduction for `Belt`. If it can identify
 the indirect registration, the diagnostic points to the file that
 provides the adapter.
 
+### Counting by a key
+
+Use `coll.count-by` for a native map of counts. It computes one key per
+item of a `Reducible` and keeps one entry per distinct key. To accumulate
+counts from more than one source, pass the same map to `coll.count-into!`.
+
+```clojure
+(import coll "kvist:coll")
+
+(defstruct Event [code: int])
+(let [morning ([]Event [(Event 3) (Event 2)])
+      evening ([]Event [(Event 3) (Event 3)])
+      counts (coll.count-by .code morning) :defer]
+  (coll.count-into! .code (addr counts) evening)
+  (println counts[2] counts[3]))  ; 1 3
+```
+
+The caller owns the map. A reader error can leave partial counts.
+Use a separate map when a failed update must leave earlier totals intact.
+Use `group-by` if you need the actual items in each bucket. For adjacent
+keys in input order, see [runs](protocols.md#resuming-at-a-change-of-key).
+
+**Keep borrowed keys alive.** A native string key copies a descriptor.
+Its bytes must remain valid and unchanged through the last map access.
+Kvist cannot always diagnose a returned map borrowing from a temporary.
+For counts that must outlive a Data source, use `(data.count-by data.retain xs)`
+on Data keys. See [examples and storage measurements](../experiments/collection-contracts/counts/README.md).
+
 ### Selecting by a key
 
 `coll.min-by` and `coll.max-by` work with any `Reducible`. They evaluate
@@ -632,6 +669,11 @@ after a clean end should the caller pass the same buffer, output and
 report to `finish!`. It offers any pending items once and updates the
 status. Check that status too. If the output must be atomic, stage
 earlier writes until the whole operation succeeds.
+
+To filter or project items before writing, use
+[`batch.transduce!`](transforms.md#sending-transformed-items-in-batches).
+It takes the output item type and a transform in addition to the
+usual writer arguments. Both paths use the same buffer and final call.
 
 Each batch is borrowed during the call. Copy values that must survive
 the next batch. For managed items see [Data buffers](data.md#reusing-a-data-buffer).

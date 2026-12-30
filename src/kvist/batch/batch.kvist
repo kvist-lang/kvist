@@ -11,6 +11,17 @@
     .Stop (Report .Stopped 0)
     .Fail (Report .Failed 0)))
 
+(defn- offer!
+  [write!: (fn [out: ^$S items: []$T] -> Decision)
+   out: ^S scratch: []T r: Report item: T] -> Report
+  (set! scratch[r.pending] item)
+  (let [n (+ r.pending 1)]
+    (if (< n (len scratch))
+      (Report .Drained n)
+      (result (write! out scratch)))))
+
+(defn- more? [r: Report] -> bool (= r.status .Drained))
+
 (defn consume!
   "Offer full batches synchronously using caller-owned storage. Inspect the reader
   after Drained before finishing the pending items in scratch."
@@ -19,12 +30,24 @@
   (when (= (len scratch) 0) (return (Report .NoSpace 0)))
   (coll.reduce-step
     (fn [r: Report item: T] -> [next: Report done?: bool]
-      (set! scratch[r.pending] item)
-      (let [n (+ r.pending 1)]
-        (when (< n (len scratch)) (return (Report .Drained n) false))
-        (let [action (write! out scratch)]
-          (return (result action) (!= action .More)))))
+      (let [next (offer! write! out scratch r item)]
+        (return next (not (more? next)))))
     (Report) xs))
+
+(defmacro transduce!
+  "Send the output of a transform to the same bounded writer as consume!.
+  The first argument names the item type after transformation."
+  [item-type write! out scratch xf xs]
+  (let [target (gensym "target") buf (gensym "buf")
+        prior (gensym "prior") item (gensym "item") next (gensym "next")]
+    `(let [~target ~out ~buf ~scratch]
+       (if (= (len ~buf) 0)
+         (Report .NoSpace 0)
+         (transduce ~xf
+           (fn [~prior : Report ~item : ~item-type] -> Report
+             (let [~next (offer! ~write! ~target ~buf ~prior ~item)]
+               (if (more? ~next) ~next (reduced ~next))))
+           (Report) ~xs)))))
 
 (defn finish!
   "Offer the final short batch once. Use the same scratch as consume!."

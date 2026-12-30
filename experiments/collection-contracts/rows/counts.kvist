@@ -1,0 +1,32 @@
+(package tests)
+(import tally "../counts/tally")
+
+;; The reader supplies temperatures in tenths of a degree. Count only
+;; whole degrees of heating demand, with one entry per distinct deficit.
+(defn whole-degrees [tenths: int] -> int (/ tenths 10))
+(def demand (comp (filter cold?) (map deficit) (map whole-degrees)))
+
+(t.deftest count-transformed-keys-from-a-file
+  (with-file path "200\n179\n161\n160\n165\n180\n"
+    (let [input (w.Report) file (w.File path (addr input))
+          counts (make (map int int)) :defer
+          n (tally.into! int (addr counts) demand file)]
+      (t.is (= input (w.Report .End 1 1 7 6)))
+      (t.is (= n 4))
+      (t.is (= (len counts) 3))
+      (t.is (= counts[0] 1))
+      (t.is (= counts[1] 2))
+      (t.is (= counts[2] 1)))))
+
+(t.deftest counting-honors-demand-and-keeps-partial-progress-visible
+  (with-file path "165\n160\nbad\n"
+    (let [input (w.Report) file (w.File path (addr input))
+          counts (make (map int int)) :defer]
+      (t.is (= 0 (tally.into! int (addr counts) (comp demand (take 0)) file)))
+      (t.is (= input (w.Report)))
+      (t.is (= 1 (tally.into! int (addr counts) (comp demand (take 1)) file)))
+      (t.is (= input (w.Report .Stopped 1 1 1 1)))
+      (t.is (= 2 (tally.into! int (addr counts) demand file)))
+      (t.is (= input (w.Report .Invalid 2 2 4 3)))
+      (t.is (= counts[1] 2))
+      (t.is (= counts[2] 1)))))

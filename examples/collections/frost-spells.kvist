@@ -1,0 +1,49 @@
+(package main)
+(import runs "kvist:runs")
+(import coll "kvist:coll")
+(import batch "kvist:batch")
+(import "kvist:protocols" :refer [extend-type])
+
+;; Keep the next day's classification alongside the cursor.
+(defstruct History [days: []int position: int state: runs.State pending: bool])
+(defstruct Spell [frozen: bool days: int])
+(defstruct Spells [cursor: ^History])
+
+(defn read! [c: ^History] -> [temperature: int status: runs.Read]
+  (when (= c^.position (len c^.days)) (return 0 .End))
+  (let [day c^.days[c^.position]]
+    (inc! c^.position)
+    (return day .Item)))
+
+(defn frost? [temperature: int] -> bool (< temperature 0))
+
+(defn next-spell! [c: ^History] -> [item: Spell ok: bool]
+  (let [[frozen days] (runs.next! read! frost? c (addr c^.state) (addr c^.pending))]
+    (return (Spell frozen days) (> days 0))))
+
+(defn reduce-spells [step: (fn [acc: $A x: Spell] -> [value: A done?: bool])
+                     init: A spells: Spells] -> A
+  (coll.reduce-cursor step init next-spell! spells.cursor))
+
+(extend-type Spells coll.Reducible (reduce-step reduce-spells))
+
+(def frost-days (comp (filter .frozen) (map .days)))
+
+(defn report! [total: ^int days: []int] -> batch.Decision
+  (println "Frost spells in days" days)
+  (mut! total^ += (reduce + 0 days))
+  .More)
+
+(defn main []
+  (let [history (History :days ([]int [-5 -3 0 -7 2 -4 -1 -3 1 -8]))
+        spells (Spells (addr history))
+        first-days (transduce (comp frost-days (take 1)) + 0 spells)
+        buffer (zero [2]int) scratch (slice buffer 0)]
+    (println "First spell" first-days "days after reading" history.position "days")
+    ;; Resume from the day at zero. Its key is already in history.pending.
+    (let [total first-days
+          r (batch.transduce! int report! (addr total) scratch frost-days spells)]
+      (when (= history.state .Done)
+        (batch.finish! report! (addr total) scratch (addr r)))
+      (when (and (= history.state .Done) (= r.status .Drained))
+        (println "Total frost days" total)))))

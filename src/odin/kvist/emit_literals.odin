@@ -1090,11 +1090,48 @@ runtime_def_alias_source :: proc(e: ^Emitter, binding: ^Const_Decl) -> ^Const_De
         target = map_name(binding.value.text)
     }
     defer if !binding.is_type_alias { delete(target) }
+    return runtime_def_source(e, target)
+}
+
+runtime_def_source :: proc(e: ^Emitter, target: string) -> ^Const_Decl {
     ensure_emitter_indexes(e)
     index, found := e.const_indices[target]
     if !found { return nil }
     source := &e.decls[index].const_decl
     return source if source.init_kind == .Runtime else nil
+}
+
+runtime_def_slice_literal :: proc(binding: Const_Decl) -> (CST_Form, string, bool) {
+    form := binding.value
+    if form.kind == .Vector && type_text_is_slice(binding.ty) {
+        return form, binding.ty[2:], true
+    }
+    if form.kind == .List && len(form.items) == 2 && form.items[1].kind == .Vector &&
+       form.items[0].kind == .Symbol && type_text_is_slice(form.items[0].text) {
+        // Preserve an explicit literal type even if the annotation disagrees.
+        ty, _, ok := parse_type_text(form.items[0])
+        if ok {
+            defer delete(ty)
+            return form.items[1], strings.clone(ty[2:], context.temp_allocator), true
+        }
+    }
+    return {}, "", false
+}
+
+// A direct reference to an earlier runtime def makes the whole slice
+// nonconstant. Only copy plain items, as for a standalone runtime alias.
+runtime_def_slice_uses_value :: proc(e: ^Emitter, binding: ^Const_Decl) -> bool {
+    items, _, literal := runtime_def_slice_literal(binding^)
+    if !literal { return false }
+    for item in items.items {
+        if item.kind != .Symbol { continue }
+        name := map_name(item.text)
+        defer delete(name)
+        if source := runtime_def_source(e, name); source != nil && type_text_is_plain_value(e, source.ty) {
+            return true
+        }
+    }
+    return false
 }
 
 classify_def_initializers :: proc(e: ^Emitter) -> (Compile_Error, bool) {
@@ -1125,7 +1162,7 @@ classify_def_initializers :: proc(e: ^Emitter) -> (Compile_Error, bool) {
             continue
         }
         if binding.is_type_alias { continue }
-        if def_value_requires_runtime_init(e, decl.const_decl.value) {
+        if def_value_requires_runtime_init(e, binding.value) || runtime_def_slice_uses_value(e, binding) {
             if !decl.const_decl.has_ty {
                 inferred_ty, inferred := runtime_def_value_type(e, decl.const_decl.value)
                 if !inferred {

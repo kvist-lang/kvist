@@ -316,13 +316,8 @@ emit_binding_assignment :: proc(e: ^Emitter, binding: Binding, value: string) {
         }
         line_builder := strings.builder_make()
         defer strings.builder_destroy(&line_builder)
-        for name, idx in output_names {
-            if idx > 0 {
-                strings.write_string(&line_builder, ", ")
-            }
-            strings.write_string(&line_builder, binding_output_name(name))
-        }
-        fmt.sbprintf(&line_builder, " := %s", value)
+        write_result_binding_prefix(&line_builder, output_names[:])
+        strings.write_string(&line_builder, value)
         emit_prefixed_expr_mapped(e, "", strings.clone(strings.to_string(line_builder)), binding.value.span)
         for should_cleanup, idx in cleanup_discard {
             if !should_cleanup {
@@ -1481,13 +1476,7 @@ emit_result_lifecycle_discard_cleanup :: proc(
 
     line_builder := strings.builder_make()
     defer strings.builder_destroy(&line_builder)
-    for name, idx in output_names {
-        if idx > 0 {
-            strings.write_string(&line_builder, ", ")
-        }
-        strings.write_string(&line_builder, binding_output_name(name))
-    }
-    strings.write_string(&line_builder, " := ")
+    write_result_binding_prefix(&line_builder, output_names[:])
     emit_prefixed_expr_mapped(
         e,
         strings.clone(strings.to_string(line_builder)),

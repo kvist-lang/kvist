@@ -1,0 +1,64 @@
+(package queries)
+(import v "../../../vev")
+(import task "../../model")
+(import coll "kvist:coll")
+(import tally "../tally")
+(import "kvist:protocols" :refer [extend-type])
+
+;; A dependency's target can lie in a different project. Include all
+;; incoming requirements in its score, just as v.referrers does.
+(defstruct- Requirements [db: v.DB])
+
+(defn- requirement? [fact: v.Fact] -> bool
+  (and (= fact.kind .Reference) (= fact.a (int task.requires))))
+
+(defn- reduce-links
+  [step: (fn [acc: $A fact: v.Fact] -> [value: A done?: bool])
+   init: A source: Requirements] -> A
+  (coll.reduce-step
+    (fn [acc: A fact: v.Fact] -> [value: A done?: bool]
+      (when (requirement? fact)
+        (return (step acc fact)))
+      (return acc false))
+    init (v.facts source.db)))
+
+(extend-type Requirements coll.Reducible (reduce-step reduce-links))
+
+(defn- target [fact: v.Fact] -> int fact.n)
+
+;; All plans visit the requested project indexes in the same order.
+;; Keep a checksum so each query contributes to an observable result.
+(defstruct Result [sum: int hits: int])
+
+(defn direct [db: v.DB scopes: []int] -> Result
+  (let [out (Result)]
+    (for [scope scopes]
+      (let [[id ok] (coll.max-by
+                      (fn [candidate: int] -> int
+                        (reduce (fn [n: int dependent: int] -> int (+ n 1))
+                          0 (v.referrers db task.requires candidate)))
+                      (v.index db task.project scope))]
+        (when ok (mut! out.sum += id) (inc! out.hits))))
+    out))
+
+(defn- rank [db: v.DB scopes: []int counts: (map int int)] -> Result
+  (let [out (Result)]
+    (for [scope scopes]
+      (let [[id ok] (coll.max-by (fn [candidate: int] -> int counts[candidate])
+                      (v.index db task.project scope))]
+        (when ok (mut! out.sum += id) (inc! out.hits))))
+    out))
+
+(defn counted [db: v.DB scopes: []int] -> Result
+  (when (= (len scopes) 0) (return (Result)))
+  (let [counts (coll.count-by target (Requirements db)) :defer]
+    (rank db scopes counts)))
+
+;; The same scan with a saved rule on the existing fact source.
+(def- targets (comp (filter requirement?) (map target)))
+
+(defn projected [db: v.DB scopes: []int] -> Result
+  (when (= (len scopes) 0) (return (Result)))
+  (let [counts (make (map int int)) :defer]
+    (discard (tally.into! int (addr counts) targets (v.facts db)))
+    (rank db scopes counts)))
