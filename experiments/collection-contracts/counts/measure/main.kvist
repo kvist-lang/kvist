@@ -1,17 +1,28 @@
 (package main)
 (import mem "core:mem")
 (import coll "kvist:coll")
+(import tally "kvist:coll/tally")
 
 (defn sensor [reading: int] -> int reading)
+
+(defn valid? [reading: int] -> bool (>= reading 0))
+(def sensors (comp (filter valid?) (map sensor)))
 
 (defn checksum [counts: (map int int)] -> int
   (let [total 0]
     (for [key n counts] (mut! total += (* (+ 1 key) n)))
     total))
 
+(defn raw [xs: []int] -> int
+  (let [counts (frequencies xs) :defer]
+    (checksum counts)))
+
 (defn direct [xs: []int] -> int
   (let [counts (coll.count-by sensor xs) :defer]
     (checksum counts)))
+
+(defn transformed [counts: (ptr (map int int)) xs: []int] -> int
+  (tally.into! int counts sensors xs))
 
 (defn grouped [xs: []int] -> int
   (let [groups (group-by sensor xs)]
@@ -20,13 +31,21 @@
       (for [key bucket groups] (mut! total += (* (+ 1 key) (len bucket))))
       total)))
 
-(defenum Method [Direct Grouped Reuse])
+(defenum Method [Raw Direct Grouped Reuse Transformed])
 
 (defn run [method: Method xs: []int passes: int] -> int
   (let [total 0]
     (case method
+      .Raw (dotimes [_ passes] (mut! total += (raw xs)))
       .Direct (dotimes [_ passes] (mut! total += (direct xs)))
       .Grouped (dotimes [_ passes] (mut! total += (grouped xs)))
+      .Transformed
+      (let [counts (make (map int int)) :defer]
+        (dotimes [_ passes]
+          (clear (addr counts))
+          (when (!= (transformed (addr counts) xs) (len xs))
+            (panic "incorrect number of outputs"))
+          (mut! total += (checksum counts))))
       .Reuse (let [counts (make (map int int)) :defer]
                (dotimes [_ passes]
                  (clear (addr counts))
@@ -51,5 +70,5 @@
     (for [keys ([]int [4 1024])]
       (dotimes [i (len xs)] (set! xs[i] (% i keys)))
       (for [passes ([]int [1 10])]
-        (for [method ([]Method [.Direct .Grouped .Reuse])]
+        (for [method ([]Method [.Raw .Direct .Grouped .Reuse .Transformed])]
           (measure method xs keys passes))))))
