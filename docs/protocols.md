@@ -153,6 +153,51 @@ a fresh quota each time. With `take 0` the source expression is evaluated
 and the reducer is never called. A `for` loop still needs an iterable
 source. See [transform sources](transforms.md#sources).
 
+## Using a method as a callback
+
+A unary method with a fixed scalar result can be a predicate or mapper.
+Use its name directly. Each call supplies the input type that determines
+which procedure runs. Here two independent protocols describe eligibility
+and a score.
+
+```clojure
+(defprotocol Ready (ready? [x: $Self] -> bool))
+(defprotocol Scored (score [x: $Self] -> int))
+
+(def first-two (comp (filter ready?) (map score) (take 2)))
+
+(into [dynamic]int first-two jobs)
+(transduce first-two + 0 attempts)
+(count-if ready? jobs)
+(map score (filter ready? attempts))
+```
+
+In the [complete example](../experiments/collection-contracts/methods/main.kvist)
+a job is ready when unblocked. An attempt qualifies when earnings cover
+its penalty. Jobs use their stored points. Attempts use the difference.
+The same saved transformation gives `[0 7]` for jobs and `[2 5]` for
+attempts. Both calls start with a fresh quota.
+
+A library can also ask for a static function of a known signature.
+
+```clojure
+(defn apply-to [$f: (fn [x: $T] -> $U) x: T] -> U (f x))
+(apply-to score (Attempt 5 3))  ;; 2
+```
+
+Here the argument determines `T`, the selected method determines `U`
+and the generated call passes the concrete procedure. Use a positional
+argument with a static parameter such as `$f`. A method name by itself
+has no runtime value. The compiler rejects a missing implementation,
+a hidden adapter procedure or a predicate that returns an integer.
+Use `kvist lifetimes FILE --calls` to see the selected targets.
+
+The [Vev consumer](../experiments/functional-vev/fields/README.md) applies
+this idiom to a projection of stored payment terms and to unsaved drafts.
+It also shows a second supported case. A static reader may return a
+plain associated item followed by a boolean. Its receiver, key and
+result must agree with the concrete signature at the call.
+
 ## A value and a presence flag
 
 A lookup can associate a value type with each receiver. The first
@@ -204,8 +249,9 @@ string in an associated result came from.
 |---|---|
 | One user method with a fixed scalar result on a plain struct, a record projection or a plain associated value and flag | Arbitrary result tuples, multiple requirements, custom callback protocols and managed or borrowed results |
 | Independent named adapters for `Counted`, `Indexed` and `Reducible` on Kvist structs | Automatic iterator registration and qualified Odin receivers |
-| `defprotocol`, one explicit constraint and ordinary qualified or referred calls | Inferred public constraints, protocol methods as static arguments and overload selection |
+| `defprotocol`, one explicit constraint and ordinary qualified or referred calls | Inferred public constraints and overloads of constrained procedures |
 | `extend-type` with a named, typed procedure, including a private one | Inline method bodies, grouped adoptions and `:source` iterators |
+| Unary scalar methods in typed pipelines and plain lookup methods as static readers | Runtime method values, arbitrary callback results and dispatch on attribute objects |
 | One application-wide choice per pair, made at compile time | Runtime dispatch and per-call adapter selection |
 
 Use an ordinary function argument when the caller already knows which
@@ -256,7 +302,7 @@ cover more complex results and constraints.
 
 The [negative tests](../tests/compiler_standard_protocols_test.odin) check
 method signatures, receiver storage, inferred constraints, passing a method
-as a value and attempts to register an adapter through internal forms.
+as a runtime value and attempts to register an adapter through internal forms.
 [Collection tests](../tests/compiler_collection_contracts_test.odin) also
 check the status slot, the item type and the shape of record projections.
 A generic caller forwarding a requirement must declare it too. A local
@@ -264,7 +310,7 @@ binding that shadows a method still has its original meaning.
 
 ```sh
 odin test tests -define:ODIN_TEST_THREADS=1 \
-  -define:ODIN_TEST_NAMES=tests.standard_protocols_admit_explicit_value_calls,tests.standard_protocols_reject_wider_contracts,tests.standard_collection_projections,tests.standard_collection_boundaries
+  -define:ODIN_TEST_NAMES=tests.standard_protocols_admit_explicit_value_calls,tests.standard_protocols_reject_wider_contracts,tests.standard_collection_projections,tests.standard_collection_boundaries,tests.scalar_protocol_methods_as_static_callbacks,tests.scalar_protocol_callback_errors,tests.static_lookup_fallback_requires_plain_result
 ```
 
 The integration check compiles an inline adapter in the wider build and

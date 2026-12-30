@@ -1240,6 +1240,7 @@ let_defer_return_error :: proc(
             bind_deferred_local(e, alias_binding)
         }
         if err_span, ok := body_escape_deferred_binding_span_names(e, body, names[:], returns); ok {
+            if deferred_record_inputs_independent(e, bindings, binding_index, body) { continue }
             when CORE_COLLECTIONS {
                 if deferred_buffer_only_yields_items(e, bindings, binding_index, body) { continue }
             }

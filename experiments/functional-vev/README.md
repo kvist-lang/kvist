@@ -6,6 +6,10 @@ still covers Data conversion, diagnostics and resource ownership.
 Here the question is whether application-defined types can participate
 in the same operations as built-in collections.
 
+For an independent consumer built on the next API snapshot, see
+[typed attributes, saved transformations and drafts](fields/README.md).
+That fixture has its own command and test counts.
+
 ## Run the comparison
 
 Use Odin on `PATH` and local Git checkouts containing the pinned revisions.
@@ -120,3 +124,111 @@ python3 -Bu experiments/functional-vev/verify.py --vev ~/Projects/vev --compare 
 
 Report the trial separately from the unchanged application. Tests repeated
 in the trial are already part of the 172 original tests.
+
+## Package boundaries reported by Vev
+
+Two reads used to fail in different places at Kvist `7f83ddaf`.
+A consumer reading `b.terms.key` got
+`source package member is private or undefined`. Separately, a package
+that defined `org-number` with an imported constructor and passed
+`org-number.key` to another global initializer emitted an unqualified
+`org_number.key`. Odin reported `Undeclared name: org_number`. A
+function with a local binding for the record provided a workaround.
+
+The [regressions](../../tests/compiler_binding_fields_test.odin) check
+both namespace boundaries, private and unknown names, shadowing and
+same-size edits of the declared field. The [billing fixture](fields/README.md)
+uses direct field reads in the consumer.
+
+### Open question about conditional writes
+
+Vev also reported a case where both branches return a database handle
+and a status. This smaller example reproduces the same boundary.
+
+```clojure
+(def DB (distinct rawptr))
+(defenum Status [Ok Missing])
+(defn clear [db: DB] -> [after: DB issue: Status] (return db .Ok))
+(defn write [db: DB n: int] -> [after: DB issue: Status] (return db .Ok))
+(defn edit [db: DB remove: bool] -> Status
+  (let [[after error] (if remove (clear db) (write db 42))] error))
+```
+
+The diagnostic is `conditional destructuring requires plain values,
+result 1 is DB. Bind the results inside each branch`. Vev uses the
+per-branch binding. Keep this restriction until the compiler can tell
+whether the two returned views share a live source. Identical handle
+types alone establish no lifetime. Preserve the existing
+[conditional tuple checks](../../tests/compiler_conditional_binding_test.odin)
+for incompatible branches.
+
+## Invoice application and migration reports
+
+Vev `d4464453` contains an invoice application and pins standard Kvist
+`7f83ddaf`. This is a separate check from the 29 functional suites and
+the five tests in the [attribute consumer](fields/README.md). From the
+root of a committed Kvist checkout, run Vev's own script on an archive.
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  git -C ~/Projects/vev archive d4464453a933eab3af161da06b8f95c85d904c96 \
+    examples/invoicing experiments/functional | tar -xf - -C "$work"
+  KVIST_ROOT="$PWD" KVIST_REVISION_OVERRIDE=$(git rev-parse HEAD) \
+    bash "$work/experiments/functional/check.sh" invoicing
+)
+```
+
+This script compiles from Git, runs 13 tests with memory tracking in
+debug and optimized modes and checks multiple processes reading and
+writing a temporary journal. On 30 December 2026 the unchanged app
+passed, including migration, rejection of stale previews, issue,
+historical reads and ordered batch output. The existing file-handle
+warning at `durable/pages/read.kvist:52:43` remained.
+
+We repeated the checks in a second archive, replacing the `unique-org`
+function in `accounts/accounts.kvist` with the following binding and
+using `a.unique-org` at its four call sites. This variant passed too.
+
+```clojure
+(def unique-org (v.unique org-number.key))
+```
+
+### What the compiler knows about returned text
+
+The [small regression](../../tests/compiler_deferred_record_inputs_test.odin)
+below used to report that the returned report depended on `ops`.
+The procedure uses `ops` as scratch space. Its text comes from a
+separate argument. The compiler now accepts this and still emits the
+deferred deletion.
+
+```clojure
+(defstruct Report [text: string converted: int])
+(defn migrate [text: string ops: ^[dynamic]int] -> Report
+  (append ops 1)
+  (Report text 1))
+
+(defn install [text: string] -> Report
+  (let [ops (make [dynamic]int) :defer
+        report (migrate text (addr ops))]
+    report))
+```
+
+This check requires a fresh temporary array, a direct call as the
+result or final binding and a direct record constructor. The callee
+can append simple values to the array. Each string field must come
+from a literal or a separate string parameter. A returned view of the
+array, another deferred string owner, reassignment and unresolved
+origins still require the existing checks. Editing the body of an
+imported producer invalidates the caller's proof.
+
+**The full migration has a wider contract.** In a third archive,
+replacing the final success expression of `billing/schema.kvist` with
+`(return after report)` still reported a dependency on `ops` at
+line 55. That producer reduces facts and can return text
+from a fact on failure. Keep the explicit success record in Vev.
+A future change must distinguish the success path with no text from
+a failure that borrows text from the database, while continuing to
+reject text derived from a temporary buffer.

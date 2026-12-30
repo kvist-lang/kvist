@@ -70,7 +70,18 @@ index_rewrite_locals :: proc(names: []string) -> (locals: Rewrite_Locals) {
 rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string) -> bool {
     for current := locals; current != nil; current = current.outer {
         if current.outer == nil {
-            return name in current.declarations
+            if name in current.declarations { return true }
+            // Qualify a package binding at the root of a local field path.
+            // Its concrete type may come from a different package.
+            dot := strings.index(name, ".")
+            if dot <= 0 || name[:dot] not_in current.declarations { return false }
+            for top in current.forms {
+                switch decl_head_name(top.form) {
+                case "def", "def-", "defvar", "defvar-":
+                    if binding, ok := decl_symbol_name(top.form); ok && binding == name[:dot] { return true }
+                }
+            }
+            return false
         }
         if contains_text(current.shadowed, name) do return false
         if dot := strings.index(name, "."); dot > 0 && contains_text(current.shadowed, name[:dot]) { return false }

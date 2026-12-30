@@ -436,6 +436,25 @@ A reducer's `reduced` ends the whole reduction. A `break` in a transformed
 `for` exits that loop, including all generated `mapcat` loops. A nested
 user-written `for` or `while` keeps its own `break` target.
 
+## Static predicates and mappers
+
+The input type selects a [protocol method](protocols.md#using-a-method-as-a-callback)
+at each use of the saved transformation. In the [billing example](../experiments/functional-vev/fields/README.md)
+the types of `terms` and `drafts` select different implementations of
+both operations.
+
+```clojure
+(def selected-days (comp (filter b.eligible?) (map b.days)))
+
+(into [dynamic]int selected-days terms)
+(transduce selected-days + 0 drafts)
+```
+
+Use separate protocols when eligibility and the number of days have
+different meanings. Each method takes one argument and returns a fixed
+scalar. An attribute value such as `b.terms` still needs an explicit
+reader.
+
 ## Sources
 
 Transforms accept:

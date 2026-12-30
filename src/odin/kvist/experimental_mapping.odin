@@ -418,6 +418,16 @@ mapping_result_matches :: proc(e: ^Emitter, expected, actual: string) -> bool {
     return callback_type_texts_equivalent(e, expected, actual)
 }
 
+// Only a value method with a fixed scalar result can stand for a
+// unary function. Its input type must be known before choosing the
+// member. Keep native overload families on their ordinary path.
+scalar_method_callback :: proc(group: ^Const_Decl) -> bool {
+    if group == nil || group.operation == nil || len(group.overload_members) != 0 { return false }
+    op := group.operation
+    return len(op.protocols) > 0 && len(op.params) == 1 && op.receiver_index == 0 &&
+           type_text_is_plain_value_scalar(op.result)
+}
+
 resolve_mapping_callback :: proc(
     e: ^Emitter, callback: CST_Form, collection: string, inputs: []string, output: string, validate_result: bool,
 ) -> (Mapping_Callback, Compile_Error) {
@@ -481,6 +491,29 @@ resolve_mapping_callback :: proc(
             return {}, Compile_Error{message = fmt.tprintf("callback %s must return %s, got %s", callback.text, output, ty), span = callback.span}
         }
         return {inputs = signature, output = ty, field = true}, {}
+    }
+
+    if scalar_method_callback(group) {
+        op := group.operation
+        if len(inputs) != 1 || named {
+            return {}, {message = fmt.tprintf("%s requires a unary callback with a single result", op.source_name), span = callback.span}
+        }
+        member, _ := operation_member_for_type(e, group, inputs[0])
+        if member == nil {
+            return {}, {message = fmt.tprintf("no implementation of %s for %s", op.source_name,
+                       extension_display_name(inputs[0])), span = callback.span}
+        }
+        if fixed && !mapping_result_matches(e, output, op.result) {
+            return {}, {message = fmt.tprintf("callback %s must return %s, got %s", op.source_name, output, op.result), span = callback.span}
+        }
+        if err, ok := validate_callback_decl(e, member, callback.span); !ok { return {}, err }
+        if _, hidden := lookup_local_type(e, member.name); hidden {
+            return {}, {message = fmt.tprintf("a local hides the selected implementation of %s", op.source_name), span = callback.span}
+        }
+        if e.call_inspection != nil {
+            inspect_call_use(e, callback.span, "selected", member.name, mapping_method_label(op))
+        }
+        return {inputs = signature, output = op.result, member = member.name}, {}
     }
 
     display := strings.builder_make()

@@ -1,0 +1,11 @@
+(package fold)
+(import coll "kvist:coll")
+
+(defn keyed
+  [$entry: (fn [x: T] -> [key: $K value: $V])
+   $step: (fn [a: $A k: K v: V] -> [next: A done?: bool])
+   init: A xs: (coll.Reducible $C $T)] -> A
+  (coll.reduce-step
+    (fn [a: A x: T] -> [next: A done?: bool]
+      (let [[k v] (entry x)] (step a k v)))
+    init xs))

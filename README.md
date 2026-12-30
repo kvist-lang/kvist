@@ -68,7 +68,9 @@ for kvist_item in kvist_source {
   lets a library ask whether a job is ready without knowing its fields.
   One [reduction adapter](experiments/collection-contracts/README.md)
   lets `find`, `some`, `transduce` and `into` read a compressed signal
-  without expanding it first. Kvist selects concrete procedures at compile time.
+  without expanding it first. [One saved transformation](docs/protocols.md#using-a-method-as-a-callback)
+  can use the same predicates and mappers on different record types.
+  Kvist selects concrete procedures at compile time.
 - **Extend the language in Kvist.** [Source macros](docs/macros.md) define
   forms such as [`when` and `->>`](src/kvist/core/core.kvist).
   The [collection library](src/kvist/coll/coll.kvist) uses ordinary

@@ -686,6 +686,10 @@ Borrow_Origin :: struct {
 ownership_ir_view_sources :: proc(
     lowering: ^Ownership_IR_Lowering, form: CST_Form, origins: ^[dynamic]Borrow_Origin, inferred := false,
 ) {
+    if decl := optional_value_reader(lowering.emitter, form); decl != nil && type_text_is_slice(decl.returns.named[0].ty) {
+        optional_slice_sources(lowering, form, decl, origins, inferred)
+        return
+    }
     owners := form_borrow_owner_args(form, lowering.emitter)
     if len(owners) == 0 { return }
     indirect := inferred || (!is_symbol(form.items[0], "__kvist_slice") && !is_symbol(form.items[0], "odin-slice"))

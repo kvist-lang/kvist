@@ -1,0 +1,42 @@
+(package tests)
+(import t "kvist:test")
+(import "kvist:protocols" :refer [extend-type])
+
+(defprotocol Ready (ready? [x: $Self] -> bool))
+(defprotocol Scored (score [x: $Self] -> int))
+
+(defstruct Job [points: int blocked: bool])
+(defn- unblocked? [x: Job] -> bool (not x.blocked))
+(defn- points [x: Job] -> int x.points)
+(extend-type Job Ready (ready? unblocked?))
+(extend-type Job Scored (score points))
+
+(defstruct Attempt [earned: int penalty: int])
+(defn- accepted? [x: Attempt] -> bool (>= x.earned x.penalty))
+(defn- net [x: Attempt] -> int (- x.earned x.penalty))
+(extend-type Attempt Ready (ready? accepted?))
+(extend-type Attempt Scored (score net))
+
+(def first-two (comp (filter ready?) (map score) (take 2)))
+
+(t.deftest one-plan-selects-two-pairs-of-methods
+  (let [jobs ([]Job [(Job 99 true) (Job 0 false) (Job 7 false) (Job 9 false)])
+        attempts ([]Attempt [(Attempt 3 4) (Attempt 5 3) (Attempt 7 2)])
+        values (into [dynamic]int first-two jobs)
+        other (into [dynamic]int first-two attempts)]
+    (t.is (and (= 2 (count values)) (= values[0] 0) (= values[1] 7)))
+    (t.is (and (= 2 (count other)) (= other[0] 2) (= other[1] 5)))
+    (t.is (= 7 (transduce first-two + 0 jobs)))
+    (t.is (= 7 (transduce first-two + 0 attempts)))
+    (t.is (= 3 (count-if ready? jobs)))
+    (t.is (= 2 (count-if ready? attempts)))
+    (t.is (not (every? ready? jobs)))))
+
+(defn apply-to [$f: (fn [x: $T] -> $U) x: T] -> U (f x))
+
+(t.deftest eager-and-static-callers
+  (let [xs ([]Attempt [(Attempt 0 1) (Attempt 5 3) (Attempt 3 3)])
+        scores (map score (filter ready? xs))]
+    (t.is (and (= (count scores) 2) (= 2 scores[0]) (= 0 scores[1])))
+    (t.is (= 2 (apply-to score xs[1])))
+    (t.is (not (apply-to ready? xs[0])))))

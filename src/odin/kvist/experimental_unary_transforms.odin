@@ -123,8 +123,11 @@ transform_unary_member :: proc(
     e: ^Emitter, callback: CST_Form, name, input: string,
 ) -> (selected: ^Proc_Decl, err: Compile_Error) {
     if fn, ok := find_proc_decl(e, name); ok { return fn, {} }
-    when !EXPERIMENTAL_EXTENSIONS { return }
-    if _, ok := find_overload_decl(e, name); !ok || input == "" { return }
+    group, found := find_overload_decl(e, name)
+    if !found || input == "" { return }
+    when !EXPERIMENTAL_EXTENSIONS {
+        if !scalar_method_callback(group) { return }
+    }
     member, issue := resolve_mapping_callback(e, callback, "", []string{input}, "", false)
     if issue.message != "" { return nil, issue }
     selected, _ = find_proc_decl(e, member.member)
@@ -137,6 +140,11 @@ contextual_unary_callback :: proc(
     e: ^Emitter, param: Param, callback: CST_Form, names, types: []string,
 ) -> (Mapping_Callback, Compile_Error) {
     if !static_proc_param(param) || (callback.kind != .Symbol && !callback.captured_constant) { return {}, {} }
+    when !EXPERIMENTAL_EXTENSIONS {
+        if callback.kind != .Symbol { return {}, {} }
+        group, found := find_overload_decl(e, map_name(callback.text))
+        if !found || !scalar_method_callback(group) { return {}, {} }
+    }
     item, result, unary := unary_callback_types(param.ty)
     if !unary { return {}, {} }
     input := substitute_type_names(item, names, types)

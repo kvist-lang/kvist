@@ -1648,6 +1648,9 @@ emit_odin_infix_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Er
     if len(form.items) < 4 || form.items[1].kind != .String {
         return "", Compile_Error{message = "odin-infix expects an operator string and at least two arguments", span = form.span}, false
     }
+    if decl := optional_value_reader(e, form); decl != nil {
+        if err := optional_value_error(e, form, decl); err.message != "" { return "", err, false }
+    }
     op := unquote_string(form.items[1].text)
     defer delete(op)
     arg_texts, err_args, ok_args := emit_odin_operator_arg_texts(e, form, 2)

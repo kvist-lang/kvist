@@ -76,6 +76,32 @@ append_enum_member_paths :: proc(names: ^[dynamic]string, form: CST_Form, name: 
     }
 }
 
+// Keep export checks exact. A public binding can select the declared
+// fields of a known record. Its type itself grants no such access.
+append_binding_field_paths :: proc(
+    names: ^[dynamic]string, records: map[string]CST_Form, form: CST_Form, name: string,
+) {
+    if len(records) == 0 || len(form.items) < 3 { return }
+    i := 2
+    if len(form.items) > 3 && form.items[i].kind == .String { i += 1 }
+    ty := ""
+    if strings.has_suffix(form.items[1].text, ":") {
+        ty = form.items[i].text
+    } else if is_type_separator_form(form.items[i]) && i+1 < len(form.items) {
+        ty = form.items[i+1].text
+    } else {
+        ty = decl_head_name(form.items[i])
+    }
+    vector, known := records[ty]
+    if !known { return }
+    fields, _, valid := parse_defstruct_fields(vector)
+    defer delete(fields)
+    if !valid { return }
+    for field in fields {
+        append(names, fmt.tprintf("%s.%s", name, field.source_name))
+    }
+}
+
 collect_local_decl_names :: proc(forms: []CST_Top_Form) -> (names: [dynamic]string) {
     for top in forms {
         form := top.form
@@ -107,6 +133,15 @@ collect_private_macro_decl_names :: proc(forms: []CST_Top_Form) -> (names: [dyna
 }
 
 collect_public_decl_names :: proc(forms: []CST_Top_Form) -> (names: [dynamic]string) {
+    // A binding may precede its record declaration or live in a sibling file.
+    records: map[string]CST_Form
+    defer delete(records)
+    for top in forms {
+        if i, ok := symbols_defstruct_field_index(top.form); ok {
+            if records == nil { records = make(map[string]CST_Form) }
+            records[top.form.items[1].text] = top.form.items[i]
+        }
+    }
     for top in forms {
         form := top.form
         if form.kind != .List || len(form.items) == 0 {
@@ -130,6 +165,7 @@ collect_public_decl_names :: proc(forms: []CST_Top_Form) -> (names: [dynamic]str
         if is_public_decl_head(head) || derivation_request(form) {
             append(&names, name)
             if head == "defenum" { append_enum_member_paths(&names, form, name) }
+            if head == "def" || head == "defvar" { append_binding_field_paths(&names, records, form, name) }
         }
     }
     return names

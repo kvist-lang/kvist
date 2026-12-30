@@ -1,0 +1,46 @@
+(package billing)
+(import v "../../vev")
+(import "kvist:protocols" :refer [extend-type])
+
+;; The attribute selects the result type. The entity selects the revision.
+(defstruct Days [key: v.Number])
+(defstruct Active [key: v.Number])
+(def terms (Days (v.Number 6)))
+(def active (Active (v.Number 7)))
+
+(defprotocol Field
+  (read-at [attr: $Self e: v.Entity] -> [value: (result Self) ok: bool]))
+
+(defn read-days [attr: Days e: v.Entity] -> [n: int found: bool]
+  (v.get e.db e.id attr.key))
+
+;; This Vev revision has numeric storage. The fixture uses 0 and 1.
+(defn- read-active [attr: Active e: v.Entity] -> [enabled: bool present: bool]
+  (let [[n found] (v.get e.db e.id attr.key)]
+    (when (and found (!= n 0) (!= n 1)) (panic "invalid active flag"))
+    (return (= n 1) found)))
+
+(extend-type Days Field (read-at read-days))
+(extend-type Active Field (read-at read-active))
+
+;; A native projection keeps each presence bit until the policy selects a default.
+(defstruct Terms [enabled: bool has-flag: bool period: int has-days: bool])
+(defstruct Draft [on-hold: bool credit: int])
+
+(defn project [e: v.Entity] -> Terms
+  (let [[enabled has-flag] (read-at active e)
+        [period has-days] (read-at terms e)]
+    (Terms enabled has-flag period has-days)))
+
+(defprotocol Billable (eligible? [x: $Self] -> bool))
+(defprotocol PaymentPeriod (days [x: $Self] -> int))
+
+(defn- eligible-terms? [x: Terms] -> bool (and x.has-flag x.enabled))
+(defn- eligible-draft? [x: Draft] -> bool (not x.on-hold))
+(defn- term-days [x: Terms] -> int (if x.has-days x.period 14))
+(defn- draft-days [x: Draft] -> int x.credit)
+
+(extend-type Terms Billable (eligible? eligible-terms?))
+(extend-type Draft Billable (eligible? eligible-draft?))
+(extend-type Terms PaymentPeriod (days term-days))
+(extend-type Draft PaymentPeriod (days draft-days))
