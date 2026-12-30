@@ -12,7 +12,7 @@ Make an ordinary installation the test of what a programmer can rely on.
 The next milestone is a candidate we can evaluate. Versioning and publication
 remain separate decisions.
 
-See [the latest results and next priorities](#fourth-candidate-work) for progress since the baseline.
+See [the latest results and next priorities](#fifth-candidate-work) for progress since the baseline.
 
 ## Why change the order now?
 
@@ -633,7 +633,7 @@ Agent Ops application checks passed with existing warnings. The patched
 pattern trial passed both local and imported subject tests and the
 three builds agreed on Event expansion and generated Odin.
 
-### Next priorities
+### Priorities for the fifth candidate
 
 1. Investigate the 40 remaining KVO003 warnings on `after` at just
    three sites in Vev's `transaction_validate.kvist` (178, 831 and
@@ -651,3 +651,140 @@ three builds agreed on Event expansion and generated Odin.
    including early exit. Keep the public collection API stable until
    callers can tell which results they own. In the separate constructor
    trial, test lexical shadowing before extending subject inference.
+
+## Fifth candidate work
+
+30 December 2026 · Comparison with `8e1e8668` and pinned Vev `2dce405c`
+
+### What the application actually owns
+
+The [transaction experiment](../experiments/data-integer-ranges/generated/vev/snapshot/README.md)
+reproduces all 40 KVO003 warnings on `after`. The connection holds the
+new database. The live report refers to it. In the temporary copy,
+installing the value first and reading it through `conn^.db` removed
+exactly the 40 warnings. Resetting a populated connection still leaked
+nine allocations. Moving the old DB directly into the report instead
+of cloning it removed those leaks on the same-data test. The second
+change left the diagnostic report identical.
+
+The lifetime of a report depends on what it contains. A later report
+can release the containers a previous report still references. A
+queued listener has independent containers. In the [unrelated data
+test](../experiments/data-integer-ranges/generated/vev/snapshot/README.md#reset-to-unrelated-data)
+the listener and the connection shared payloads with the input, including
+a vector and a string inside that vector. The test compared live addresses
+before cleanup. A deep copy of the log allowed the original input to be
+fully released before reading the new state. That cost and the handling
+of overlapping histories belong in the application contract. A compiler
+exemption for storing and then returning the same value would also
+silence the test where both parties claim ownership.
+
+The [tuple experiment](../experiments/data-integer-ranges/generated/vev/binding/README.md)
+found a second layer of ownership in `bind-input-pattern`. Across five
+tests the original leaked seven allocations. Freeing only the final
+`current` descriptor cleared KVO002 and left four leaks. Releasing the
+old candidates' items inside the loop with `delete-bindings-shallow`
+cleared those four. The final rows still own the arrays they take from
+the last iteration. These are controlled edits to temporary archives.
+The Vev checkout is unchanged.
+
+### Following a local through a loop
+
+[Local inspection](tooling.md) now traces possible origins through
+back edges and reports a destination when the source identifies one.
+In Vev, `current` starts at 268:30 or comes from 271:39 through the
+assignment at 277:36. The transfer of `next-current` points to
+`current` at 277:28. KVO002 appears on the binding and KVO004 at the
+write. Both come from the same cleanup plan as the compiler warnings.
+The CLI keeps its nine columns. Emacs can inspect an unsaved edit with
+the directory package in scope.
+
+A new [storage fact](ownership.md#reassigning-a-dynamic-array)
+distinguishes a fresh zero-capacity descriptor from a buffer with
+reserved space. It leaves liveness and scheduled cleanup intact.
+The compiler also recognizes deferred helpers that unconditionally
+delete a selected array parameter after an element loop. A cache check
+switched the released parameter of an imported helper without changing
+file length or modification time. The warning followed the other
+argument on both cold and warm runs.
+
+| Vev contact report | Previous | Current |
+| --- | ---: | ---: |
+| KVO002 unreleased local | 5 | 1 |
+| KVO003 use after transfer | 128 | 128 |
+| KVO004 overwritten before cleanup | 16 | 2 |
+| KVO008 automatic cleanup unproven | 411 | 411 |
+| Total | 560 | 542 |
+| Conservative subset | 437 | 439 |
+| Distinct positions | 393 | 375 |
+
+Comparing each location, code, message and confidence found 18 removals
+and two changes to conservative KVO004 at `pull.kvist:230` and `:233`.
+Separate `when` conditions make the earlier write uncertain. The sole
+remaining KVO002 points to the tuple code above. See the [four
+reassignment tests](../experiments/data-integer-ranges/generated/vev/README.md#reassignment-and-live-reports).
+
+### Borrowed rows and independent copies
+
+[Saved transformations](transforms.md#mapping-a-temporary-row) now carry
+the owner through a borrowed slice or a record with one slice and plain
+fields. A proven independent copy can replace it. The pipeline frees the
+previous buffer and any rejected copy. The caller takes the copies that
+reach the collection. A loop can read a borrowed view during the
+iteration. Collecting the view after its temporary owner would disappear
+produces a diagnostic. The first two new tests leaked nine and eleven
+allocations respectively at the baseline. They now pass with tracking,
+including early exit. Mixed returns and opaque calls still need explicit
+lifetime management.
+
+The [private constructor trial](../experiments/native-match/typed/README.md#inferring-a-declared-subject-in-the-private-compiler)
+can follow an annotated parameter into nested simple bindings. It checks
+the source call and declines inference across shadowing, another function,
+a loop or a local alias. Both local and imported planners pass. This
+adds no public form or dispatch mechanism.
+
+### Verification of the fifth candidate
+
+The standard and combined experimental builds each passed 1,534
+compiler tests and 33 CLI tests with warnings as errors and memory
+tracking. Each also passed 25 tracked transform exit tests and the four
+array cases. The combined build enabled derivation, build calls,
+extensions, hygiene and typed macros. Its reduction-only and extension
+library runs passed 33 and ten tests respectively.
+
+The [Odin matrix](../scripts/test_odin_matrix.py) passed 151 focused
+compiler tests, native runtime checks and LLVM discovery on macOS arm64
+with Odin `dev-2026-09:a2fb372b7` and LLVM 22.1.8. The ownership property
+suite passed 750 checks across 15 properties with no discards.
+The optimized installation passed 67 Data tests, 24 core tests, the
+mixed buffer case and four reassignment tests. It printed both origins
+of the work array and the transfer destination. All 21 CLI reference
+tests and 12 Emacs tests passed.
+
+The isolated Vev, Kimen and Ro Agent Ops checks passed with existing
+warnings. The binding and snapshot comparisons also verified the
+expected failures in the original application code. All three pattern
+builds agreed on the Event expansion and generated Odin.
+
+### Next priorities
+
+1. Use the five binding cases to test whether the compiler can distinguish
+   the array, each row's own buffer and borrowed payloads. Start with an
+   inspection that shows what a shallow delete leaves behind. Check
+   nested tuples and collection patterns before trying to automate any
+   element cleanup. An element moved into the result must survive.
+2. Investigate the 44 KVO008 warnings at `db_read_source_query.kvist`
+   lines 686 and 870. Both calls return a relation, statistics and a
+   flag. Compare the fallback and successful exits. Determine which
+   fields can really require cleanup and how many distinct decisions
+   the programmer must make. Keep a report per field available for tools.
+3. Exercise saved transforms whose final reducer keeps a view in its
+   accumulator. Compare a caller-owned input, a temporary projection and
+   an explicit copy through direct iteration and a static reduction
+   adapter. Keep the rules shared across consumers. In the private
+   pattern trial, test a parameter's identity across generated bindings
+   before admitting more subject expressions.
+
+A change to Vev's reset or listener contract needs an application-level
+decision on whether payloads move, remain borrowed or are copied. Keep
+the isolated comparisons available while that decision is open.

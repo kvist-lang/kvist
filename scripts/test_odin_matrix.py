@@ -15,6 +15,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "empty_buffer_evidence_stops_at_growth_aliases_and_joins",
+    "deferred_cleanup_follows_the_selected_array_parameter",
+    "local_lifetimes_trace_loop_carried_owners_and_final_release",
+    "local_lifetimes_stop_at_replacement_and_skip_dead_paths",
+    "local_lifetimes_show_untracked_store_and_consuming_call_destinations",
+    "projected_view_escape_requires_an_owner",
     "compile_hello_program", "compile_defstruct_program", "repl_unquote_odin_string",
     "compile_repl_semantic_plan_uses_expanded_and_typed_forms",
     "compile_soa_column_helpers", "compile_arr_sort_by_supports_captured_callbacks",

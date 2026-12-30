@@ -1,0 +1,74 @@
+(package tests)
+(import t "kvist:test")
+
+;; One nonempty buffer stands in for the DB's independently owned containers.
+(defstruct DB [rows: [dynamic]int])
+(defstruct Conn [db: DB])
+(defstruct Report [ok: bool before: DB after: DB owns-after: bool])
+
+(defn fresh [n: int] -> DB
+  (let [rows (make [dynamic]int 1)]
+    (set! rows[0] n)
+    (DB :rows rows)))
+
+(defn copy-db [db: DB] -> DB
+  (fresh db.rows[0]))
+
+(defn close-report [report: Report]
+  (when report.ok
+    (delete report.before.rows)
+    (when report.owns-after
+      (delete report.after.rows))))
+
+(defn for-listener [report: Report] -> Report
+  (Report :ok true :before (copy-db report.before)
+          :after (copy-db report.after) :owns-after true))
+
+(defn reset! [conn: ^Conn next-db: DB] -> Report
+  (let [before conn^.db
+        after (copy-db next-db)]
+    (set! conn^.db after)
+    (Report :ok true :before before :after conn^.db)))
+
+(defn from-apply [before: DB db: DB] -> Report
+  (Report :ok true :before before :after db))
+
+(defn transact! [conn: ^Conn n: int] -> Report
+  (let [before conn^.db
+        after (fresh n)]
+    (set! conn^.db after)
+    (from-apply before conn^.db)))
+
+(defn transact-datoms! [conn: ^Conn n: int] -> Report
+  (let [before conn^.db
+        after (fresh n)]
+    (set! conn^.db after)
+    (let [report (Report :ok true :before before :after conn^.db)]
+      report)))
+
+(t.deftest successive-snapshots
+  (let [conn (Conn :db (fresh 1))
+        target (fresh 2)
+        live (reset! (addr conn) target)
+        a (for-listener live)
+        b (for-listener live)]
+    (delete target.rows)
+    (t.is (= live.before.rows[0] 1))
+    (t.is (= live.after.rows[0] 2))
+    (close-report a)
+    (let [second (transact! (addr conn) 3)]
+      (t.is (= live.after.rows[0] second.before.rows[0]))
+      (close-report second)
+      ;; The old after view expired with second.before. Closing live
+      ;; releases only its before buffer. Both listener copies are separate.
+      (close-report live)
+      (t.is (= b.before.rows[0] 1))
+      (t.is (= b.after.rows[0] 2))
+      (close-report b))
+    (let [third (transact-datoms! (addr conn) 4)]
+      (t.is (= third.before.rows[0] 3))
+      (close-report third))
+    (let [failed (Report :ok false :before conn.db :after conn.db)]
+      (close-report failed))
+    (t.is (= conn.db.rows[0] 4))
+    (delete conn.db.rows)))

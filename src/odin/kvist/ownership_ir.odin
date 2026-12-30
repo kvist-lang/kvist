@@ -58,6 +58,7 @@ Ownership_IR_Event :: struct {
     target:      int,
     conditional: bool,
     inferred_owner: bool,
+    known_empty_buffer: bool,
     // Whole-record operations can carry a complete native buffer through
     // a field. Reading just the field still produces a borrow.
     record_transfer: bool,
@@ -80,6 +81,9 @@ Ownership_IR_Proc :: struct {
 // The scheduled flags remember a deferred cleanup separately from the current
 // value, so a later reassignment remains covered by the same scope defer.
 Ownership_IR_Live_Fact :: struct {
+    // Diagnostic evidence only. Keep the descriptor live and preserve
+    // scheduled cleanup even when it has no backing allocation yet.
+    buffer_storage:         enum { Unknown, Empty, Maybe_Empty },
     may_live:               bool,
     must_live:              bool,
     may_cleanup_scheduled:  bool,
@@ -322,7 +326,10 @@ ownership_ir_join_facts :: proc(
 ) -> bool {
     changed := false
     for fact, index in incoming {
+        storage := fact.buffer_storage
+        if storage != target[index].buffer_storage { storage = .Maybe_Empty }
         joined := Ownership_IR_Live_Fact{
+            buffer_storage = storage,
             may_live = target[index].may_live || fact.may_live,
             must_live = target[index].must_live && fact.must_live,
             may_cleanup_scheduled =
@@ -373,6 +380,17 @@ ownership_ir_apply_event :: proc(
     if !ownership_ir_event_place_valid(event, len(facts^)) {
         valid^ = false
         return
+    }
+    // Stop relying on the initializer after a use, including a possible
+    // mutation through a helper. Schedule_Destroy is deferred, not a use.
+    #partial switch event.kind {
+    case .Acquire, .Reassign:
+        facts[event.place].buffer_storage = .Empty if event.known_empty_buffer else .Unknown
+    case .Borrow, .Refresh, .Replace_Value, .May_Relocate, .Destroy, .Transfer, .Return, .Discard:
+        facts[event.place].buffer_storage = .Unknown
+    case .Move, .Copy, .Store:
+        facts[event.place].buffer_storage = .Unknown
+        if event.target >= 0 { facts[event.target].buffer_storage = .Unknown }
     }
     #partial switch event.kind {
     case .Replace_Value:

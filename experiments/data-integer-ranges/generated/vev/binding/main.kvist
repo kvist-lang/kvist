@@ -1,0 +1,47 @@
+(package tests)
+(import t "kvist:test")
+(import v "./src/vev")
+
+(defn check-tuple [parts: []v.Input-Binding values: []v.Value success: bool] -> bool
+  (let [seed (v.Binding)
+        payload (v.value-vector ([]v.Value [(v.value-int 7)]))
+        pattern (v.input-binding-tuple parts)
+        value (v.value-vector values)]
+    (v.binding-store! &seed "?seed" payload)
+    (let [rows (v.bind-input-pattern seed pattern value)
+          ok (= (count rows) (if success 1 0))]
+      (when (and ok success)
+        (set! ok (and (= (count rows[0].items) (+ 1 (count parts)))
+                      (= rows[0].items[0].name "?seed")
+                      (= rows[0].items[0].value.items[0].int-value 7)
+                      (= (addr rows[0].items[0].value.items[0]) (addr payload.items[0]))
+                      (not (= (addr rows[0].items[0]) (addr seed.items[0])))))
+        (for [part index parts]
+          (let [[got found] (v.binding-lookup rows[0] part.name)]
+            (set! ok (and ok found (= got.int-value values[index].int-value))))))
+      (v.delete-bindings-shallow rows)
+      (set! ok (and ok (= (count seed.items) 1) (= seed.items[0].value.items[0].int-value 7)))
+      (delete seed.items)
+      (delete payload.items)
+      (v.delete-input-binding-shallow pattern)
+      (delete value.items)
+      ok)))
+
+(t.deftest empty-tuple
+  (t.is (check-tuple ([]v.Input-Binding []) ([]v.Value []) true)))
+
+(t.deftest one-variable
+  (t.is (check-tuple ([]v.Input-Binding [(v.input-binding-var "?x")])
+                     ([]v.Value [(v.value-int 1)]) true)))
+
+(t.deftest two-variables
+  (t.is (check-tuple ([]v.Input-Binding [(v.input-binding-var "?x") (v.input-binding-var "?y")])
+                     ([]v.Value [(v.value-int 1) (v.value-int 2)]) true)))
+
+(t.deftest conflicting-variable
+  (t.is (check-tuple ([]v.Input-Binding [(v.input-binding-var "?seed")])
+                     ([]v.Value [(v.value-int 8)]) false)))
+
+(t.deftest mismatched-width
+  (t.is (check-tuple ([]v.Input-Binding [(v.input-binding-var "?x")])
+                     ([]v.Value []) false)))

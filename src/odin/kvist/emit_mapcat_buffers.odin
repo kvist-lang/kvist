@@ -174,10 +174,40 @@ callback_buffer_paths :: proc(e: ^Emitter, decl: ^Proc_Decl) -> (paths: Mapcat_B
 // by a projection. Borrowed or mixed results remain the callback's concern.
 projection_owns_buffer :: proc(e: ^Emitter, decl: ^Proc_Decl) -> bool {
     if decl == nil || len(decl.returns.named) != 2 || decl.returns.named[1].ty != "bool" { return false }
-    element, is_dyn := dynamic_array_element_type(decl.returns.named[0].ty)
-    if !is_dyn || !type_text_is_plain_value(e, element) { return false }
+    ty := decl.returns.named[0].ty
+    return type_text_is_dynamic_array(ty) && mapped_projection_owns_buffer(e, decl, ty)
+}
+
+// A mapped copy can be a fresh dynamic array or a whole make([]T, n).
+// A slice of the input is never a new owner, even if it starts at zero.
+mapped_projection_owns_buffer :: proc(e: ^Emitter, decl: ^Proc_Decl, ty: string) -> bool {
+    if decl == nil || len(decl.body) == 0 || (!type_text_is_dynamic_array(ty) && !type_text_is_slice(ty)) { return false }
+    element, array := collection_element_type(ty)
+    if !array || !type_text_is_plain_value(e, element) { return false }
     paths, complete := callback_buffer_paths(e, decl)
     return complete && paths.allocated && !paths.unknown && !paths.unsupported_element
+}
+
+// Only a slice or a record carrying one slice and otherwise plain
+// values is known to lose the original owner. A record with its own
+// dynamic-array field may explicitly transfer ownership instead.
+mapped_projection_view :: proc(e: ^Emitter, decl: ^Proc_Decl, ty: string, callback: CST_Form) -> bool {
+    if !type_text_is_slice(ty) {
+        record, known := find_struct_decl(e, ty)
+        if !known { return false }
+        slices := 0
+        for field in record.fields {
+            if type_text_is_slice(field.ty) { slices += 1 }
+            else if !type_text_is_plain_value(e, field.ty) { return false }
+        }
+        if slices != 1 { return false }
+    }
+    if _, selector := field_from_selector(callback); selector { return true }
+    if decl == nil || len(decl.params) == 0 || len(decl.params) > 64 { return false }
+    query := Result_Dependency_Query{states = make(map[Result_Dependency_Key]Result_Dependency_State), projected = true, trace_views = true}
+    defer delete(query.states)
+    mask := u64(1) << uint(len(decl.params)-1)
+    return result_dependency_proc(e, decl, 0, mask, &query, 0) && !query.uncertain
 }
 
 // Two callbacks with the same signature can disagree about ownership.

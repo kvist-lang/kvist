@@ -386,3 +386,43 @@
         (with-current-buffer buffer (set-buffer-modified-p nil))
         (kill-buffer buffer))
       (delete-directory dir t))))
+
+(ert-deftest kvist-lifetimes-traces-loop-origins-to-directory-consumer ()
+  (let* ((dir (make-temp-file "kvist-loop-" t))
+         (file (expand-file-name "items.kvist" dir))
+         (sibling (expand-file-name "consumer.kvist" dir))
+         buffer refresh displayed)
+    (unwind-protect
+        (progn
+          (with-temp-file sibling
+            (insert "(package screen) (defn accept [x: [dynamic]int] (delete x))"))
+          (setq buffer (find-file-noselect file))
+          (with-current-buffer buffer
+            (kvist-mode)
+            (insert "(package screen)\n(defn pending [steps: []int]\n"
+                    "  (let [current (make [dynamic]int 1)]\n"
+                    "    (for [step steps]\n"
+                    "      (let [next (make [dynamic]int step)]\n"
+                    "        (delete current)\n"
+                    "        (set! current next)))\n"
+                    "    (accept current)))\n")
+            (search-backward "accept")
+            (let ((xref-show-xrefs-function
+                   (lambda (fetcher _action)
+                     (setq refresh fetcher displayed (funcall fetcher)))))
+              (kvist-show-local-lifetimes nil)
+              (should (seq-some (lambda (x) (string-match-p "KVO002" (xref-item-summary x)))
+                                displayed))
+              (kvist-directory-inspection-mode 1)
+              (let* ((updated (with-temp-buffer (funcall refresh)))
+                     (transfer (car (last updated)))
+                     (location (xref-item-location transfer)))
+                (should (equal (xref-item-summary transfer)
+                               "pending  current (3:9)  transfer  Transfer to accept at 8:6 (from 3:17 or 5:18 via 7:23)"))
+                (should (= (xref-file-location-line location) 8))
+                (should (= (xref-file-location-column location) 12))
+                (should-not (file-exists-p file))))))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer))
+      (delete-directory dir t))))

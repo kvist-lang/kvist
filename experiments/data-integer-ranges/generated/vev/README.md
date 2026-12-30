@@ -229,3 +229,37 @@ last append to `next-current`. Adding `(delete current)` immediately
 before the final `out` clears the warning and both leaks. This measures
 a reduction with plain elements. Verify the real binding payloads and
 all exits before drawing conclusions about the full Vev function.
+
+## Reassignment and live reports
+
+Run the [four small tests](reassignment/main.kvist) from the repository root.
+
+```sh
+kvist test experiments/data-integer-ranges/generated/vev/reassignment/main.kvist --ownership-audit --track-memory
+kvist lifetimes experiments/data-integer-ranges/generated/vev/reassignment/main.kvist --locals
+```
+
+`bind` includes the missing final delete. Its origins cover zero
+iterations and the last assignment. `choose` replaces an untouched
+descriptor. `take-first` passes two arrays by name to a helper that
+deletes the unclaimed strings before the containers. The last test
+resets a released array to an empty descriptor. These cases produced
+one KVO004 and two KVO002 on `8e1e8668`. All four now pass with no
+ownership warnings. The generated code for `take-first` can defer
+`finish-columns` directly, with no extra cleanup guard for `moved`.
+
+For Vev `2dce405c`, comparing the full contact report by location, code,
+message and confidence gives 542 warnings at 375 positions. Four KVO002
+and 14 KVO004 disappeared. There are two confidence changes and no
+other differences from the 560-warning report.
+
+| Site | Evidence |
+| --- | --- |
+| `pull.kvist` and `query_input.kvist` | Six and eight first writes respectively replace empty descriptors. Two later writes in `pull` at 230 and 233 follow an independent `when`. The compiler keeps them under `--ownership-audit`. |
+| `transaction_validate.kvist` at 918 and 953 | After handing the array to a builder the code resets `out` to zero capacity. The reset has no storage of its own. |
+| `storage_sqlite_db_snapshot.kvist` at 224 and 225 | `attrs` and `value-texts` are both released by deferred helpers. A moved flag controls individual string cleanup. Both helpers delete the array unconditionally. |
+
+The [pinned binding test](binding/README.md) separates the final buffer
+from allocations inside old candidates. The [transaction report test](snapshot/README.md)
+separates 40 warnings about `after` from a leak of nine allocations
+when resetting a populated connection. Both use isolated archives.

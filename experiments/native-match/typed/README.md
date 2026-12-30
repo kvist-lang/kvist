@@ -69,12 +69,15 @@ patched build the macro can read the annotation of a direct parameter.
     _ 0))
 ```
 
-The private `type.subject` operation looks at the current function's
-parameter vector only when the macro call is a direct body form. It
-requires the actual argument and a visible named type. A nested
-`let` could shadow the parameter. Both that case and an arbitrary
-call expression are rejected. The explicit `payload-case` form is
-still available in this trial. Neither form is a standard Kvist macro.
+The private `type.subject` operation reads the current function's
+parameter vector at a direct call site. It can follow the same parameter
+through `do` and the bodies of simple `let` forms. For example, `nested`
+binds a fallback and still matches the original `value`. The trial checks
+the actual argument and its visible named type in the original source.
+A binding that shadows `value`, a local copy, a nested function, a loop,
+destructuring or an arbitrary call expression stops inference. Use
+`payload-case` with an explicit type for other expressions in this trial.
+Both macros remain private experiments.
 
 The model also exports a union with a [private payload](inferred/private.kvist).
 A final `_` covers that variant as well as the empty union. The caller

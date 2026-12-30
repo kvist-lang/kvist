@@ -260,3 +260,86 @@ visible_element_writes_override_cleanup_name_hints :: proc(t: ^testing.T) {
     defer kvist.compile_error_delete(&failure)
     testing.expect(t, !accepted && strings.contains(failure.message, "ownership is transferred before scope exit"), failure.message)
 }
+
+@(test)
+local_lifetimes_trace_loop_carried_owners_and_final_release :: proc(t: ^testing.T) {
+    source :: `(package screen)
+(defn pending [steps: []int] -> int
+  (let [current (make [dynamic]int 1)]
+    (for [step steps]
+      (let [next (make [dynamic]int step)]
+        (delete current)
+        (set! current next)))
+    (len current)))`
+    rows, issue, ok := kvist.lifetimes_locals_source("pending.kvist", source)
+    defer delete(rows)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    for expected in ([]string{
+        "\t3\t9\tpending\tcurrent\t3\t9\tdiagnostic\tKVO002 unreleased local\n",
+        "\tcleanup-needed\tAlways on Return (Synthetic) (from 3:17 or 5:18 via 7:23)\n",
+        "\tdelete\tcurrent (from 3:17 or 5:18 via 7:23) [[step steps] at 4:10 iteration]\n",
+        "\t7\t23\tpending\tnext\t5\t13\ttransfer\tStore to current at 7:15 [[step steps] at 4:10 iteration]\n",
+    }) { testing.expect(t, strings.contains(rows, expected), rows) }
+    testing.expect(t, !strings.contains(rows, "KVO004"), rows)
+
+    fixed, _ := strings.replace_all(source, "(len current)", "(delete current) 0")
+    defer delete(fixed)
+    released, err, valid := kvist.lifetimes_locals_source("pending.kvist", fixed)
+    defer delete(released)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, valid, err.message) { return }
+    testing.expect(t, strings.contains(released, "\t8\t13\tpending\tcurrent\t3\t9\tdelete\tcurrent (from 3:17 or 5:18 via 7:23)\n"), released)
+    testing.expect(t, !strings.contains(released, "KVO") && !strings.contains(released, "cleanup-needed"), released)
+}
+
+@(test)
+local_lifetimes_stop_at_replacement_and_skip_dead_paths :: proc(t: ^testing.T) {
+    source :: `(package screen)
+(defn straight []
+  (let [buf (make [dynamic]int 2)]
+    (set! buf (make [dynamic]int 3))
+    (delete buf)))
+(defn joined [flag: bool]
+  (let [buf (make [dynamic]int 1)]
+    (delete buf)
+    (if flag
+      (set! buf (make [dynamic]int 2))
+      (set! buf (make [dynamic]int 3)))
+    (delete buf)))
+(defn partial [flag: bool]
+  (let [buf (make [dynamic]int 4)]
+    (when flag (delete buf))
+    (set! buf (make [dynamic]int 5))
+    (delete buf)))`
+    rows, issue, ok := kvist.lifetimes_locals_source("writes.kvist", source)
+    defer delete(rows)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    for expected in ([]string{
+        "\t4\t11\tstraight\tbuf\t3\t9\tdiagnostic\tKVO004 definite overwrite (from 3:13)\n",
+        "\t5\t13\tstraight\tbuf\t3\t9\tdelete\tbuf (from 4:15)\n",
+        "\t12\t13\tjoined\tbuf\t7\t9\tdelete\tbuf (from 10:17 or 11:17)\n",
+        "\t16\t11\tpartial\tbuf\t14\t9\tdiagnostic\tKVO004 possible overwrite (from 14:13)\n",
+    }) { testing.expect(t, strings.contains(rows, expected), rows) }
+    testing.expect_value(t, strings.count(rows, "KVO004"), 2)
+}
+
+@(test)
+local_lifetimes_show_untracked_store_and_consuming_call_destinations :: proc(t: ^testing.T) {
+    source :: `(package screen)
+(defstruct Conn [items: [dynamic]int])
+(defn replace [conn: ^Conn]
+  (let [buf (make [dynamic]int 2)]
+    (set! conn^.items buf)))
+(defn consume [x: [dynamic]int] (delete x))
+(defn send []
+  (let [buf (make [dynamic]int 2)]
+    (consume buf)))`
+    rows, issue, ok := kvist.lifetimes_locals_source("moves.kvist", source)
+    defer delete(rows)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.contains(rows, "\ttransfer\tStore to conn^.items at 5:11\n"), rows)
+    testing.expect(t, strings.contains(rows, "\ttransfer\tTransfer to consume at 9:6\n"), rows)
+}

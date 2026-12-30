@@ -258,6 +258,11 @@ def inferred(cli, env, schema, packaged):
     macro = "p.subject-case" if packaged else "subject-case"
     for form, error in [
         ("(let [value 1] (MACRO value _ 0))", "type.subject needs a direct parameter"),
+        ("(let [value: int 1] (let [a 2] (MACRO value _ 0)))", "type.subject needs a direct parameter"),
+        ("(let [a 1] (let [value a] (MACRO value _ 0)))", "type.subject needs a direct parameter"),
+        ("(let [local value] (MACRO local _ 0))", "type.subject needs a direct parameter"),
+        ("(let [f (fn [value: int] -> int (MACRO value _ 0))] (f 2))", "type.subject needs a direct parameter"),
+        ("(loop [value 1] (MACRO value _ 0))", "type.subject needs a direct parameter"),
         ("(MACRO (m.hidden-value) _ 0)", "type.subject needs a direct parameter"),
         ("(MACRO value (m.Exposed :received data) 1 _ 0)", "member type is private or unavailable"),
         ("(MACRO value (m.Exposed :missing _) 1 _ 0)", "unknown m.Exposed variant"),

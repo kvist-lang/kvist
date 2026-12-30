@@ -1,0 +1,47 @@
+(package tests)
+(import t "kvist:test")
+(import v "./src/vev")
+
+(t.deftest listener-retains-a-snapshot
+  (let [conn (v.create-conn)
+        queue (make [dynamic]v.Tx-Report)
+        row (v.Datom :e 1 :a "rank" :v (v.value-int 42) :tx 1 :added true)]
+    (t.is (v.listen! &conn "sink" &queue))
+    (let [first (v.transact-datoms &conn ([]v.Datom [row]))]
+      (t.is first.ok)
+      (t.is (not first.owns-db-after))
+      (t.is (= (addr first.db-after.datoms[0]) (addr conn.db.datoms[0])))
+      (t.is (= (count queue) 1))
+      (t.is queue[0].owns-db-after)
+      (t.is (not (= (addr first.db-after.datoms[0]) (addr queue[0].db-after.datoms[0]))))
+      (t.is (v.unlisten! &conn "sink"))
+      (let [second (v.transact-ops &conn ([]v.Tx-Op []))]
+        (t.is second.ok)
+        (t.is (not second.owns-db-after))
+        (t.is (= (count queue) 1))
+        (t.is (= (addr first.db-after.datoms[0]) (addr second.db-before.datoms[0])))
+        (t.is (= (addr second.db-after.datoms[0]) (addr conn.db.datoms[0])))
+        (t.is (= first.db-after.datoms[0].e 1))
+        (t.is (= second.db-before.datoms[0].e 1))
+        (v.delete-tx-report-shallow second)
+        ;; Only the listener's copy and current connection are still readable.
+        (t.is (= queue[0].db-after.datoms[0].e 1))
+        (v.delete-tx-report-shallow first)))
+    (v.delete-tx-report-shallow queue[0])
+    (delete queue)
+    (delete conn.listeners)
+    (v.delete-resident-db conn.db)))
+
+(t.deftest reset-populated
+  (let [conn (v.create-conn)
+        row (v.Datom :e 1 :a "rank" :v (v.value-int 42) :tx 1 :added true)
+        first (v.transact-datoms &conn ([]v.Datom [row]))]
+    (t.is first.ok)
+    (v.delete-tx-report-shallow first)
+    ;; Reset to the same state. The final log still owns all datom payloads.
+    (let [live (v.reset-conn &conn conn.db)]
+      (t.is live.ok)
+      (t.is (not live.owns-db-after))
+      (t.is (= live.db-before.datoms[0].e 1))
+      (v.delete-tx-report-shallow live))
+    (v.delete-resident-db conn.db)))

@@ -1,0 +1,74 @@
+(package tests)
+(import arr "kvist:arr")
+(import t "kvist:test")
+(import strings "core:strings")
+
+(defstruct Binding [n: int])
+(defn bind [steps: []int] -> [dynamic]Binding
+  (let [out (make [dynamic]Binding)
+        current (make [dynamic]Binding)]
+    (arr.push! current (Binding 42))
+    (for [i steps]
+      (let [next-current (make [dynamic]Binding)]
+        (for [candidate current]
+          (arr.push! next-current candidate))
+        (delete current)
+        (set! current next-current)))
+    (for [candidate current]
+      (arr.push! out candidate))
+    (delete current)
+    out))
+(t.deftest buffers
+  (let [a (bind ([]int [])) :defer b (bind ([]int [1 2])) :defer]
+    (t.is (= a[0].n 42))
+    (t.is (= b[0].n 42))))
+
+;; The two branches either return an untouched descriptor or replace it
+;; with a fresh array. The old descriptor has no backing allocation.
+(defn choose [present: bool] -> [dynamic]int
+  (let [children (make [dynamic]int)]
+    (when present (set! children (make [dynamic]int 3)))
+    children))
+
+(t.deftest first-write
+  (let [a (choose true) :defer b (choose false) :defer]
+    (t.is (= (count a) 3))
+    (t.is (= (count b) 0))))
+
+(defn copy-text [value: string] -> string
+  (let [[text error] (strings.clone value)]
+    (assert (= error nil))
+    text))
+
+(defn finish-columns [values: [dynamic]string moved: [dynamic]bool]
+  (for [value index values]
+    (when (or (>= index (count moved)) (not moved[index]))
+      (delete value)))
+  (delete values)
+  (delete moved))
+
+(defn take-first [flag: bool] -> string
+  (let [attrs (make [dynamic]string)
+        moved (make [dynamic]bool 2)]
+    (delete attrs)
+    (if flag
+      (set! attrs (make [dynamic]string 2))
+      (set! attrs (make [dynamic]string 2 4)))
+    (defer (finish-columns :moved moved :values attrs))
+    (set! attrs[0] (copy-text "kept"))
+    (set! attrs[1] (copy-text "released"))
+    (set! moved[0] true)
+    attrs[0]))
+
+(t.deftest element-and-descriptor-cleanup
+  (let [a (take-first true) b (take-first false)]
+    (t.is (= a "kept"))
+    (t.is (= b "kept"))
+    (delete a)
+    (delete b)))
+
+(t.deftest reset-after-release
+  (let [out (make [dynamic]int 2)]
+    (t.is (= (count out) 2))
+    (delete out)
+    (set! out (make [dynamic]int 0 0))))

@@ -8,6 +8,13 @@
     (api.Answer :timed-out n) n
     _ 0))
 
+(defn- nested [value: api.Answer] -> int
+  (let [fallback: int 19]
+    (let [default-value fallback]
+      (subject-case value
+        (api.Answer :timed-out n) n
+        _ default-value))))
+
 (defn- visible-only [value: m.Exposed] -> int
   (subject-case value
     (m.Exposed :timed-out n) n
@@ -17,6 +24,8 @@
   (t.is (= (delayed (m.Reply :timed-out 42)) 42))
   (t.is (= (delayed (zero api.Answer)) 0))
   (t.is (= (visible-only (m.Exposed :timed-out 17)) 17))
+  (t.is (= (nested (m.Reply :timed-out 31)) 31))
+  (t.is (= (nested (zero api.Answer)) 19))
   (t.is (= (visible-only (m.hidden-value)) -1))
   (t.is (= (visible-only (zero m.Exposed)) -1)))
 

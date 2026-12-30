@@ -146,6 +146,13 @@ scratch_stores :: proc(
         }
         return {}
     }
+    // In a transformed for body, a return exits the enclosing function.
+    // Called helpers have their own frame and may return a view locally.
+    if frame == nil && head == "return" {
+        for value in form.items[1:] {
+            if scratch_depends(e, value, names) { return scratch_escape(value) }
+        }
+    }
     if len(form.items) >= 3 && (head == "set!" || form_is_native_append(e, form)) {
         place := form.items[1]
         if decl_head_name(place) == "addr" && len(place.items) == 2 { place = place.items[1] }
