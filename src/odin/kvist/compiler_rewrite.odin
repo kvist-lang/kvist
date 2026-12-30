@@ -51,7 +51,7 @@ bare_source_import_symbol_text :: proc(body: string, aliases: []Alias_Prefix, sp
 // Index declarations once for the whole package. Each procedure and
 // macro borrows the same index, masking its parameters and local bindings.
 Rewrite_Locals :: struct {
-    declarations: map[string]bool,
+    declarations: map[string]bool, // True for a known binding root without a source signature.
     forms: []CST_Top_Form, // Borrowed package signatures for ambiguous scalar names.
     shadowed: []string,
     outer: ^Rewrite_Locals,
@@ -75,6 +75,7 @@ rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string) -> bool {
             // Its concrete type may come from a different package.
             dot := strings.index(name, ".")
             if dot <= 0 || name[:dot] not_in current.declarations { return false }
+            if current.declarations[name[:dot]] { return true }
             for top in current.forms {
                 switch decl_head_name(top.form) {
                 case "def", "def-", "defvar", "defvar-":

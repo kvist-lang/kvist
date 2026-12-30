@@ -114,22 +114,28 @@ the protocol dispatch and the concrete overload in separate calls.
 The trial used Kvist throughout. It does not establish that the
 associated result carries the required lifetime proof.
 
-An ordinary named return can already convey some of the necessary
-information. Comparing `lifetimes --calls` for four direct functions
-returning `[value: string found: bool]` gave the following results.
+An ordinary reader with named results now distinguishes these cases.
+Use `kvist lifetimes FILE` for the definition and `kvist lifetimes FILE --calls`
+for the corresponding caller arguments.
 
-| First result | Current lifetime detail | Required interpretation |
+| First result | Lifetime detail | Caller obligation |
 | --- | --- | --- |
-| `"title"` | No additional row | Static bytes |
-| `text`, a string parameter | Borrows argument 1 | Keep the backing allocation live |
-| `a.text`, a field of the receiver | No additional row | Identify the field and its owner |
-| `(s.clone a.text)` | Requires delete | The caller owns a new allocation |
+| `"title"` | Static storage | No cleanup |
+| `text`, a string parameter | Borrows the argument | Keep the backing allocation live |
+| `a.text`, a direct string field | Borrows the argument's field | Keep the field's backing allocation live |
+| `(s.clone a.text)` | Requires delete | Release the independent allocation |
 
-A missing row cannot prove static storage. The
+A missing row still cannot prove static storage. The
 [named result analysis](../../../src/odin/kvist/direct_named_results.odin)
-needs to distinguish a proven literal from an unknown origin and retain
-the field path of an input borrow. An attribute may select the type
-while the bytes come from a different argument, the entity view.
+follows a direct field through unchanged arguments and complete tuple
+relays. A fallback on a miss can borrow from another argument. See
+[the independent reader](../../collection-contracts/text/README.md) and
+[the invoice consumer](../../functional-vev/borrowed/README.md).
+
+An attribute can select the result type while a different argument
+supplies the bytes. The standard compiler still rejects associated
+text. A concrete trace of a database read cannot by itself express
+the lifetime of an opaque handle.
 
 The following checks would qualify a future extension.
 

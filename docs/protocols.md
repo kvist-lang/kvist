@@ -178,6 +178,31 @@ its penalty. Jobs use their stored points. Attempts use the difference.
 The same saved transformation gives `[0 7]` for jobs and `[2 5]` for
 attempts. Both calls start with a fresh quota.
 
+A fixed scalar method can read a record that contains borrowed strings,
+including a nested record such as an invoice recipient. The result
+cannot carry those strings away. In the [invoice example](../experiments/functional-vev/borrowed/README.md)
+the predicate checks an issue code and the mapper reads a number.
+
+```clojure
+(defprotocol Availability (available? [row: $Self] -> bool))
+(defprotocol Terms (days [row: $Self] -> int))
+
+(defn- ready? [row: books.Row] -> bool (= row.issue .None))
+(defn- row-days [row: books.Row] -> int row.recipient.days)
+(extend-type books.Row Availability (available? ready?))
+(extend-type books.Row Terms (days row-days))
+
+(def available-days (comp (filter available?) (map days)))
+(transduce available-days + 0 rows)
+(count-if available? rows)
+```
+
+The application keeps the snapshot alive during traversal. Both calls
+use the original rows. Only the totals need to survive the snapshot.
+Fields that require cleanup, slices and pointers are outside this
+extension to scalar methods. Associated lookup results still require
+plain values.
+
 A library can also ask for a static function of a known signature.
 
 ```clojure
@@ -247,7 +272,7 @@ string in an associated result came from.
 
 | Standard compiler | Outside this contract |
 |---|---|
-| One user method with a fixed scalar result on a plain struct, a record projection or a plain associated value and flag | Arbitrary result tuples, multiple requirements, custom callback protocols and managed or borrowed results |
+| One user method with a fixed scalar result on a plain struct or one containing borrowed text, a record projection or a plain associated value and flag | Arbitrary result tuples, multiple requirements, custom callback protocols and managed or borrowed results |
 | Independent named adapters for `Counted`, `Indexed` and `Reducible` on Kvist structs | Automatic iterator registration and qualified Odin receivers |
 | `defprotocol`, one explicit constraint and ordinary qualified or referred calls | Inferred public constraints and overloads of constrained procedures |
 | `extend-type` with a named, typed procedure, including a private one | Inline method bodies, grouped adoptions and `:source` iterators |
@@ -310,7 +335,7 @@ binding that shadows a method still has its original meaning.
 
 ```sh
 odin test tests -define:ODIN_TEST_THREADS=1 \
-  -define:ODIN_TEST_NAMES=tests.standard_protocols_admit_explicit_value_calls,tests.standard_protocols_reject_wider_contracts,tests.standard_collection_projections,tests.standard_collection_boundaries,tests.scalar_protocol_methods_as_static_callbacks,tests.scalar_protocol_callback_errors,tests.static_lookup_fallback_requires_plain_result
+  -define:ODIN_TEST_NAMES=tests.standard_protocols_admit_explicit_value_calls,tests.standard_protocols_reject_wider_contracts,tests.standard_collection_projections,tests.standard_collection_boundaries,tests.scalar_protocol_methods_as_static_callbacks,tests.scalar_protocol_accepts_borrowed_text_in_nested_rows,tests.scalar_protocol_callback_errors,tests.static_lookup_fallback_requires_plain_result
 ```
 
 The integration check compiles an inline adapter in the wider build and

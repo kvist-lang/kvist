@@ -221,7 +221,7 @@ inspect_map_key_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symb
 
 // Keep the caller's order even when Odin emits named arguments in formal
 // order. Only a source symbol can supply a user-visible name.
-inspect_result_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbol, label: string, slot: int) {
+inspect_result_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbol, label: string, slot: int, field := "") {
     position := slot
     named := first_keyword_arg_tail_start(form.items[1:])
     if named >= 0 && position > named { position = named + (position-named)/2 }
@@ -233,6 +233,7 @@ inspect_result_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbo
             detail = fmt.tprintf("%s (%s)", detail, token.text)
         }
     }
+    if field != "" { detail = fmt.tprintf("%s field %s", detail, field) }
     inspect_call_use(e, form.items[0].span, "borrow", fn.name, detail, symbol)
 }
 
@@ -249,14 +250,18 @@ inspect_named_results :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbo
         }
         if origin.kind == .Owned_Delete {
             inspect_call_use(e, form.items[0].span, "owned", fn.name, fmt.tprintf("result %s requires delete", label), symbol)
+        } else if origin.sources == 0 && origin.mixed {
+            inspect_call_use(e, form.items[0].span, "uncertain", fn.name, fmt.tprintf("result %s may be owned or static", label), symbol)
+        } else if origin.sources == 0 && origin.kind == .Borrowed {
+            inspect_call_use(e, form.items[0].span, "static", fn.name, fmt.tprintf("result %s has static storage", label), symbol)
         } else if origin.sources != 0 {
             if origin.mixed {
                 inspect_call_use(e, form.items[0].span, "uncertain", fn.name, fmt.tprintf("result %s may be owned or borrowed", label), symbol)
             }
             for _, i in args {
                 if origin.sources & (u128(1) << uint(i)) == 0 { continue }
-                verb := "borrows" if origin.slot != 0 && !origin.mixed && origin.changed == "" else "may borrow"
-                inspect_result_borrow(e, form, fn, symbol, fmt.tprintf("result %s %s", label, verb), i+1)
+                verb := "borrows" if origin.slot != 0 && !origin.alternative && !origin.mixed && origin.changed == "" else "may borrow"
+                inspect_result_borrow(e, form, fn, symbol, fmt.tprintf("result %s %s", label, verb), i+1, origin.field)
             }
         } else {
             complete = false

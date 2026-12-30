@@ -8,7 +8,9 @@ in the same operations as built-in collections.
 
 For an independent consumer built on the next API snapshot, see
 [typed attributes, saved transformations and drafts](fields/README.md).
-That fixture has its own command and test counts.
+That fixture has its own command and test counts. The
+[borrowed invoice consumer](borrowed/README.md) measures a live read,
+an independent message and scalar protocol methods on full invoice rows.
 
 ## Run the comparison
 

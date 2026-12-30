@@ -1,5 +1,6 @@
 package tests
 
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 import kvist "../src/odin/kvist"
@@ -65,5 +66,40 @@ standard_protocols_reject_wider_contracts :: proc(t: ^testing.T) {
         defer kvist.compile_error_delete(&err)
         testing.expectf(t, !ok && strings.contains(err.message, example[1]), "%s: %s", example[0], err.message)
         testing.expect(t, err.span.start >= len(PROTOCOL_MODEL + PROTOCOL_REGISTRATION), example[0])
+    }
+}
+
+@(test)
+scalar_protocol_accepts_borrowed_text_in_nested_rows :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import p "kvist:protocols")
+(defstruct Person [name: string days: int])
+(defenum Status [Ready Missing])
+(defstruct Row [person: Person status: Status])
+(defprotocol Available (available? [row: $Self] -> bool))
+(defprotocol Terms (days [row: $Self] -> int))
+(defn ready? [row: Row] -> bool (= row.status .Ready))
+(defn term [row: Row] -> int row.person.days)
+(p.extend-type Row Available (available? ready?))
+(p.extend-type Row Terms (days term))
+(def selected (comp (filter available?) (map days)))
+(defn total [rows: []Row] -> int (transduce selected + 0 rows))
+(defn count-ready [rows: []Row] -> int (count-if available? rows))
+(defn check [row: (Available $T)] -> bool (available? row))
+(defn main [] (println (check (Row (Person "A" 0) .Ready))))`
+    out, issue, ok := kvist.compile_source(source)
+    defer delete(out)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.count(out, "ready_p(") >= 2 && strings.contains(out, "term("), out)
+    testing.expect(t, !strings.contains(out, "delete(") && !strings.contains(out, "clone("), out)
+    when !kvist.STANDARD_PROTOCOLS { return }
+    for ty in ([]string{"[]byte", "Data", "^int", "[dynamic]int"}) {
+        invalid, _ := strings.replace_all(source, "name: string", fmt.tprintf("name: %s", ty))
+        defer delete(invalid)
+        result, err, valid := kvist.compile_source(invalid)
+        defer delete(result)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, !valid && strings.contains(err.message, "plain struct"), "%s %s", ty, err.message)
     }
 }

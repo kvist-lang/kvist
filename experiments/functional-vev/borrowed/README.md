@@ -1,0 +1,108 @@
+# Borrow an invoice, keep a message
+
+An invoice can outlive edits to the account, but its text still belongs
+to Vev's memory. [This consumer](main.kvist) calls the real
+`billing.issue` and `billing.invoice` on an in-memory database. It reads
+the invoice while the owner is live. When a caller needs text after
+`v.close`, `message` renders the three strings and the numeric fields
+into one independent string. The caller deletes that string on success.
+A missing invoice returns `""` and `false` with nothing to release.
+
+## Run
+
+With Odin on `PATH` and a local Vev checkout containing
+`d4464453a933eab3af161da06b8f95c85d904c96`, run from the Kvist root.
+
+```sh
+python3 -Bu experiments/functional-vev/borrowed/verify.py --vev ~/Projects/vev
+```
+
+The [verifier](verify.py) builds standard Kvist by default. To reuse a
+build, append `--compiler /path/to/kvist --library /path/to/src/kvist`.
+It uses `git archive` to stage the functional engine and invoice example.
+All three tests run with memory tracking under `kvist test --ownership-audit` and again with Odin
+`-o:speed` on the same generated code. The checkout and pins stay intact.
+
+Importing `books.Row` also compiles the page reader. The verifier permits
+the existing conservative KVO008 for its file handle at
+`durable/pages/read.kvist:52:43` and rejects other ownership warnings.
+
+## What the checks establish
+
+| Operation | Evidence from the nested tracking allocator |
+| --- | --- |
+| Read invoice 300 and request a message for absent invoice 301 | No allocation calls through `context.allocator` across the two reads. |
+| Inspect the projected company, organization number and email | Each pointer is a live allocation and matches a fact of invoice 300. Equal literal text would fail this test. |
+| Render invoice 300 | One additional live allocation. Formatting can grow its buffer, so this measures retained storage. |
+| Close all revisions | Only the rendered string remains. Its address is still tracked and its contents match the expected invoice. |
+| Delete the message | Zero live allocations and zero bytes. |
+
+A separate test verifies that a missing term yields 14 days without
+writing a fact, an explicit zero stays zero, and a present empty email
+rejects issuance with `.EmptyEmail` and leaves the database unchanged.
+
+## Reduce rows with borrowed text
+
+The third test constructs real `books.Row` values with `billing.recipient`
+while two revisions share a memory owner. It verifies that the company
+points into a stored account fact. Two local protocols expose a boolean
+and a number for each row.
+
+```clojure
+(def available-days (comp (filter available?) (map days)))
+(transduce available-days + 0 rows)
+(count-if available? rows)
+```
+
+The first account appears twice with the 14-day default and once after
+an edit to zero. An unknown account contributes no row to the summary.
+The three valid rows total 28 days. Both operations together allocate
+nothing through `context.allocator`. The verifier checks the concrete
+predicate and mapper calls in generated Odin. Only the scalar results
+are needed after close.
+
+These checks cover in-memory reads, explicit rendering and a summary.
+They do not measure file I/O, send mail, establish a static lifetime
+guarantee for Vev's opaque DB handle or extend generic protocol results.
+The [application suite](../README.md#invoice-application-and-migration-reports)
+covers migration and publication.
+
+## Remove the temporary row projection
+
+A newer application revision, Vev `d81decd5dc0cc75f67e01cfdfd805ff8103d7837`,
+pins Kvist `5398c314`. In `examples/invoicing/periods/periods.kvist` it
+introduces `Requested` and projects each row with `(map request)`. The old
+compiler rejected a direct implementation with
+`invalid implementation ready_p of available?: standard Kvist requires a plain struct receiver`.
+
+Compare two copies with the same candidate from the Kvist repository.
+The commands use a disposable directory and require a committed candidate.
+
+```sh
+work=$(mktemp -d)
+git -C ~/Projects/vev archive d81decd5dc0cc75f67e01cfdfd805ff8103d7837 \
+  examples/invoicing examples/release-board experiments/functional | tar -xf - -C "$work"
+run_vev_check() {
+  KVIST_ROOT="$PWD" KVIST_REVISION_OVERRIDE="$(git rev-parse HEAD)" \
+    bash "$work/experiments/functional/check.sh" "$1"
+}
+run_vev_check invoicing
+run_vev_check board-check
+```
+
+In the temporary copy remove `Requested` and `request`. Change both of
+their adapter registrations and both parameter types to `books.Row`.
+Read `x.recipient.days` in `row-days`. Leave `Captured` and the invoice
+lookup alone. The recipient summary now uses the saved transformation
+directly.
+
+```clojure
+(defn recipients [rows: []books.Row] -> Summary
+  (transduce selected tally (Summary) rows))
+```
+
+Repeat `run_vev_check invoicing`. Both versions passed all 15 tracked
+tests in debug and optimized builds and the process checks. The board
+also passed its command and interactive checks. The comparison removes
+a source-level projection. It makes no claim about elapsed time or
+the number of record copies after optimization.

@@ -903,6 +903,45 @@ view locally while both sources are alive is fine. When an intermediate
 binding merges several possible owners the audit can report a
 conservative warning.
 
+A named reader can also borrow a string. This [station example](../experiments/collection-contracts/text/main.kvist)
+uses a presence flag so a station with an empty label still counts as a hit.
+
+```clojure
+(defstruct Station [id: int label: string])
+
+(defn label-at [station: Station id: int] -> [label: string ok: bool]
+  (when (= id station.id) (return station.label true))
+  (return "" false))
+
+(let [name (strings.clone "Bryggen") :defer
+      other (strings.clone "Away") :defer
+      selected (or-else (label-at (Station 0 name) id) other)]
+  (strings.clone selected))
+```
+
+Reading `selected` in this scope needs no copy. The final clone lets
+the caller keep the bytes after both owners are released. The caller
+must release that copy. A newly allocated fallback such as
+`(or-else (label-at station id) (strings.clone "Away"))` can lose an
+owner. Bind the fallback with cleanup as above, or branch on the flag
+explicitly when the allocation should happen only on a miss.
+
+Run `kvist lifetimes FILE` to see `result label: may borrow station.label`.
+Add `--calls` to see the corresponding argument at each call. A literal
+has static storage. An unknown origin is no guarantee of safety.
+The [text tests](../tests/compiler_optional_text_test.odin) cover
+forwarding, keyword arguments, `try`, and reads after deleting either
+source. An ordinary wrapper can also return the selected text. The
+audit follows both inputs when a call binds its type variable to
+`string`. A result with several possible owners can produce a
+conservative warning.
+
+**Limit.** Passing the reader itself as a static procedure argument
+can still [lose the warning](../experiments/collection-contracts/text/README.md#change-only-the-reader).
+Use a direct call and keep both inputs alive, or clone the result while
+the sources are live. An opaque database handle still requires an
+application lifetime rule.
+
 For a reader returning owned storage, bind both slots. In this example
 the reader always allocates. The same `defer` covers both exits.
 
