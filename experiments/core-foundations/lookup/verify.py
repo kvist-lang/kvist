@@ -30,7 +30,7 @@ def verify(work, compiler):
     if not compiler:
         compiler = work / "kvist"
         run("odin", "build", ROOT / "src/cli/kvist", "-warnings-as-errors",
-            "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true", "-out:" + str(compiler))
+            "-out:" + str(compiler))
 
     tests = work / "tests.odin"
     run(compiler, "test", HERE / "main.kvist", "--ownership-audit", "--track-memory",

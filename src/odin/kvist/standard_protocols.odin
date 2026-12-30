@@ -2,6 +2,8 @@ package kvist
 
 import "core:fmt"
 
+STANDARD_PROTOCOL_RESULT_ERROR :: "standard Kvist requires a fixed scalar, a projected record or [value: (result Self) ok: bool]"
+
 // Check the source form before expansion loses the distinction
 // between a named adapter, an inline body and several adoptions.
 standard_protocol_adapter_macro :: proc(top: CST_Top_Form) -> bool {
@@ -49,8 +51,10 @@ standard_protocol_declaration_error :: proc(top: CST_Top_Form) -> Compile_Error 
         if len(value.items) != 4 {
             return extension_error(top, "standard Kvist requires a method without an overload")
         }
-        if !type_text_is_plain_value_scalar(value.items[3].text) {
-            err := extension_error(top, "standard Kvist requires a fixed scalar method result")
+        // Named results are checked after parsing, when the associated
+        // slot and the type of its presence flag are known.
+        if !vector_is_named_returns(value.items[3]) && value.items[3].kind != .Symbol {
+            err := extension_error(top, STANDARD_PROTOCOL_RESULT_ERROR)
             err.span = value.items[3].span
             return err
         }
@@ -90,4 +94,42 @@ standard_protocol_requirement_error :: proc(decls: []IR_Decl) -> Compile_Error {
         }
     }
     return {}
+}
+
+// A fixed record result can expose an existing view without manufacturing
+// an owner. Opaque handles (distinct rawptr) keep their application-defined
+// lifetime. This is deliberately separate from the plain-value proof used
+// by generic lookups, which must never infer that a pointer is a scalar.
+standard_protocol_record :: proc(e: ^Emitter, ty: string, depth := 0) -> bool {
+    if depth > 16 { return false }
+    record, known := find_struct_decl(e, ty)
+    if !known { return false }
+    for field in record.fields {
+        if field.owns_string || field.owns_dynamic_array { return false }
+        if type_text_is_plain_value(e, field.ty) { continue }
+        if index, found := e.const_indices[field.ty]; found {
+            alias := e.decls[index].const_decl
+            if alias.is_type_alias && alias.type_alias == "distinct rawptr" { continue }
+        }
+        if !standard_protocol_record(e, field.ty, depth+1) { return false }
+    }
+    return true
+}
+
+// Only identity and direct field projection establish this relationship.
+// The implementation must have no other effects or alternate exits.
+standard_protocol_projection :: proc(e: ^Emitter, impl: ^Proc_Decl, result: string) -> bool {
+    if len(impl.params) != 1 || len(impl.body) != 1 { return false }
+    receiver := impl.params[0]
+    if !standard_protocol_record(e, receiver.ty) { return false }
+    value := impl.body[0]
+    if decl_head_name(value) == "return" && len(value.items) == 2 { value = value.items[1] }
+    if result_symbol_maps_to_name(value, receiver.name) { return receiver.ty == result }
+    root, path, _, direct := field_path_place_parts(value)
+    defer delete(path)
+    if !direct || len(path) != 1 || !result_symbol_maps_to_name(root, receiver.name) { return false }
+    record, known := find_struct_decl(e, receiver.ty)
+    if !known { return false }
+    field, found := find_struct_field(record, path[0])
+    return found && field.ty == result
 }

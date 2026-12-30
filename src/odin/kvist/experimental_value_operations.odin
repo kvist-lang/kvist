@@ -31,9 +31,6 @@ parse_value_operation :: proc(
     contract^ = {syntax = form, source_name = extension_display_name(source_name), params = params, receiver_index = index}
     ret := form.items[3]
     if vector_is_named_returns(ret) {
-        when !EXPERIMENTAL_EXTENSIONS {
-            return {}, Compile_Error{message = "named operation results require experimental extensions", span = ret.span}, false
-        }
         fields, err, ok := parse_named_returns(ret)
         if !ok {
             err.message = fmt.tprintf("invalid named results of %s: %s", contract.source_name, err.message)
@@ -53,6 +50,14 @@ parse_value_operation :: proc(
                 if prior.name == field.name {
                     return {}, Compile_Error{message = fmt.tprintf("duplicate result name %s in %s", field.name, contract.source_name), span = ret.span}, false
                 }
+            }
+        }
+        when STANDARD_PROTOCOLS {
+            if len(fields) != 2 || contract.item_slot != 1 || fields[1].ty != "bool" {
+                return {}, Compile_Error{
+                    message = STANDARD_PROTOCOL_RESULT_ERROR,
+                    span = ret.span,
+                }, false
             }
         }
         contract.named_results = fields[:]

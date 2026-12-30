@@ -1,0 +1,32 @@
+(package tests)
+(import t "kvist:test")
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+(import s "../signal")
+
+;; A header describes the reading count without expanding the data.
+(defstruct Header [runs: []s.Run])
+(defn- sample-count [header: Header] -> int
+  (let [n 0]
+    (for [run header.runs] (set! n (+ n run.copies)))
+    n))
+
+(extend-type Header coll.Counted (count sample-count))
+
+;; The clock supplies a timestamp at any valid index. No length is needed.
+(defstruct Clock [start: int period: int])
+(defn- timestamp [clock: Clock i: int] -> int
+  (+ clock.start (* clock.period i)))
+
+(extend-type Clock coll.Indexed (nth timestamp))
+
+(t.deftest size-counts-readings-instead-of-runs
+  (let [runs ([]s.Run [(s.Run 8 3) (s.Run 7 1)])]
+    (t.is (= 2 (count runs)))
+    (t.is (= 4 (count (Header runs))))
+    (t.is (empty? (Header ([]s.Run []))))))
+
+(t.deftest direct-indexing-needs-no-length
+  (let [clock (Clock 10 5)]
+    (t.is (= 10 (nth clock 0)))
+    (t.is (= 5010 (nth clock 1000)))))

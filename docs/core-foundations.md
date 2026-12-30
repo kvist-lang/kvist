@@ -6,6 +6,10 @@ functions and resources. The [language reference](language.md) and
 [package guide](packages.md) describe what ships. The interfaces below
 are proposals until their individual trials have passed review.
 
+**30 December update.** The [abstractions plan](abstractions-plan.md) now
+guides the work. Standard Kvist supports [collection adapters, plain
+lookup values and fixed record projections](protocols.md#collection-contracts).
+
 **29 December update.** [Static protocols](protocols.md) support a single
 scalar method. [Function composition](packages.md#composing-functions)
 ships as an explicit import from `kvist:core` for named scalar functions.

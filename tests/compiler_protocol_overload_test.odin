@@ -28,7 +28,8 @@ protocol_overload_ranks_each_receiver_independently :: proc(t: ^testing.T) {
         defer delete(output)
         defer kvist.compile_error_delete(&err)
         when !kvist.EXPERIMENTAL_EXTENSIONS {
-            testing.expect(t, !ok && strings.contains(err.message, "KVIST_EXPERIMENTAL_EXTENSIONS=true"), err.message)
+            // The import is standard. The overload still has two protocol receivers.
+            testing.expect(t, !ok && strings.contains(err.message, "a protocol overload requires one protocol receiver"), err.message)
         } else {
             if !testing.expect(t, ok, err.message) { return }
             for call in ([]string{"generic__kvist_mapping_", "left__kvist_mapping_", "right__kvist_mapping_",

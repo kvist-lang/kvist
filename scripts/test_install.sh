@@ -2,7 +2,8 @@
 # Exercise the installed CLI and standard packages outside the source tree.
 set -eu
 
-root=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+"$root/scripts/test_install_upgrade.sh"
 work=$(mktemp -d "${TMPDIR:-/tmp}/kvist-install.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 trap 'exit 1' HUP INT TERM
@@ -20,6 +21,13 @@ for package in coll data/collections condition debug odin/kvist_condition odin/k
 done
 "$cli" check "$root/examples/language/conditions.kvist"
 "$cli" check "$root/examples/reload/reload_step_demo/main.kvist"
+
+# Check explicit adapters with only the installed libraries available.
+cp -R "$root/experiments/collection-contracts" readings
+cp -R "$root/experiments/core-foundations/lookup" lookup
+for suite in readings readings/access readings/selection lookup; do
+    "$cli" test "$suite/main.kvist" --ownership-audit --track-memory
+done
 
 run_suite() {
     cp "$root/$1" main.kvist

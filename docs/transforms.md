@@ -446,7 +446,7 @@ Transforms accept:
 - `defiter` calls;
 - bounded array producers such as `arr.range` and `arr.repeat`.
 
-With experimental extensions, a type can also implement
+A [user-defined type](../experiments/collection-contracts/README.md) can implement
 [`coll.Reducible`](../experiments/static-extensions/reduction-only/interval/interval.kvist)
 without exposing a cursor. These calls work unchanged on a slice or on
 an Interval that supplies the integers 1, 2 and 3.
@@ -455,14 +455,16 @@ an Interval that supplies the integers 1, 2 and 3.
 (defn over-one? [x: int] -> bool (> x 1))
 (defn twice [x: int] -> int (* 2 x))
 
-(transduce (comp (filter over-one?) (map twice)) + 0 xs)             ;; 10
-(into [dynamic]int (comp (filter over-one?) (map twice)) xs)        ;; [4, 6]
+(def selected (comp (filter over-one?) (map twice)))
+
+(transduce selected + 0 xs)         ;; 10
+(into [dynamic]int selected xs)     ;; [4, 6]
 ```
 
 `transduce`, transformed `into` and `arr.into!` give the source a typed
 callback. The source must stop when the callback returns true in its
 second result. A zero quota evaluates the source expression without
-calling its reducer. If the adapter also registers an iterator, the
+calling its reducer. In the extensions build, if the adapter also registers an iterator, the
 iterator takes precedence and is opened and closed even for a zero quota.
 Both ordinary and transformed `for` require an iterable source.
 

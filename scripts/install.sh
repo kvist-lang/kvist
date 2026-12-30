@@ -6,15 +6,27 @@ if [ "$#" -ne 1 ]; then
   exit 2
 fi
 
-script_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+script_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 repo_root=$(dirname -- "$script_dir")
-destination=$1
-staging="$destination/.kvist-install-$$"
 
-cleanup() {
-  rm -rf "$staging"
+refuse() {
+  echo "Cannot safely replace $1. Keep this directory and install Kvist in a new, empty directory." >&2
+  exit 1
 }
-trap cleanup EXIT HUP INT TERM
+
+case "$1" in ""|/|.|..) refuse "$1" ;; esac
+name=$(basename -- "$1")
+case "$name" in /|.|..) refuse "$1" ;; esac
+parent=$(dirname -- "$1")
+mkdir -p -- "$parent"
+destination=$(CDPATH='' cd -- "$parent" && pwd -P)/$name
+[ ! -L "$destination" ] || refuse "$destination"
+mkdir -p "$destination"
+work=$(mktemp -d "$destination/.kvist-install.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' HUP INT TERM
+staging="$work/new"
+marker=.kvist-install-v1
 
 relocate_odin_imports() {
   for source_file in "$1"/*.kvist; do
@@ -27,6 +39,7 @@ relocate_odin_imports() {
 
 mkdir -p "$staging/bin" "$staging/odin"
 odin build "$repo_root/src/cli/kvist" -o:speed -out:"$staging/bin/kvist"
+test -x "$staging/bin/kvist"
 
 for package_dir in "$repo_root"/src/kvist/*; do
   [ -d "$package_dir" ] || continue
@@ -43,25 +56,61 @@ for runtime_dir in "$repo_root"/src/odin/*; do
   cp -R "$runtime_dir" "$staging/odin/$runtime"
 done
 
-mkdir -p "$destination/bin" "$destination/odin"
-rm -f "$destination/bin/kvist"
-mv "$staging/bin/kvist" "$destination/bin/kvist"
+# Track only shipped files. A user may keep other packages, commands
+# or local notes alongside them, including packages Kvist used to ship.
+(cd "$staging" && find . -type f -exec cksum {} +) >"$work/next"
+cd "$destination"
 
-for package_dir in "$repo_root"/src/kvist/*; do
-  [ -d "$package_dir" ] || continue
-  package=${package_dir##*/}
-  rm -rf "$destination/$package"
-  mv "$staging/$package" "$destination/$package"
-done
-for runtime_dir in "$repo_root"/src/odin/*; do
-  [ -d "$runtime_dir" ] || continue
-  runtime=${runtime_dir##*/}
-  [ "$runtime" = kvist ] && continue
-  rm -rf "$destination/odin/$runtime"
-  mv "$staging/odin/$runtime" "$destination/odin/$runtime"
-done
+# Install paths come from this checkout or a previous Kvist inventory.
+# Walk each path from the root before reading or replacing the leaf.
+check_path() {
+  case "$1" in ./bin/kvist|./*/*.kvist|./*/*.odin) ;; *) refuse "$1" ;; esac
+  rest=${1#./}
+  case "$rest" in .*|*/.*|*//*|*[!a-zA-Z0-9_./-]*) refuse "$1" ;; esac
+  dir=.
+  while [ "$rest" != "${rest#*/}" ]; do
+    dir="$dir/${rest%%/*}"
+    if [ -L "$dir" ] || { [ -e "$dir" ] && [ ! -d "$dir" ]; }; then refuse "$dir"; fi
+    rest=${rest#*/}
+  done
+  if [ -L "$1" ] || { [ -e "$1" ] && [ ! -f "$1" ]; }; then refuse "$1"; fi
+}
 
-# Remove packages that are no longer bundled.
-for package in hot live io json cli html http; do
-  rm -rf "$destination/$package"
-done
+# Check all conflicts before publishing any files. A byte-identical
+# unmarked installation may be adopted without running its binary.
+[ ! -L "$marker" ] || refuse "$marker"
+if [ -e "$marker" ]; then
+  [ -f "$marker" ] || refuse "$marker"
+  grep -q ' [.]/bin/kvist$' "$marker" || refuse "$marker"
+  while read -r sum size path; do
+    check_path "$path"
+    [ -f "$path" ] || refuse "$path"
+    [ "$(cksum "$path")" = "$sum $size $path" ] || refuse "$path"
+  done <"$marker"
+fi
+matching=0
+total=0
+while read -r sum size path; do
+  total=$((total+1))
+  check_path "$path"
+  if [ -e "$path" ]; then
+    if [ -f "$marker" ]; then
+      grep -Fxq "$(cksum "$path")" "$marker" || refuse "$path"
+    else
+      cmp -s "$path" "$staging/$path" || refuse "$path"
+      matching=$((matching+1))
+    fi
+  fi
+done <"$work/next"
+if [ "$matching" -gt 0 ] && [ "$matching" -ne "$total" ]; then refuse "$destination"; fi
+
+if [ -f "$marker" ]; then
+  while read -r sum size path; do
+    if [ ! -f "$staging/$path" ]; then rm -f "$path"; fi
+  done <"$marker"
+fi
+while read -r sum size path; do
+  mkdir -p "${path%/*}"
+  mv "$staging/$path" "$path"
+done <"$work/next"
+mv "$work/next" "$marker"

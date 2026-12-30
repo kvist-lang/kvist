@@ -243,6 +243,15 @@ link_operation_contracts :: proc(decls: []IR_Decl, protocols, result_types: []AS
             return Compile_Error{message = issue, span = contract.syntax.items[3].span,
                                  source_path = decl.source_path, source_file = decl.source_file}, false
         }
+        when STANDARD_PROTOCOLS {
+            if contract.user_method && contract.item_slot == 0 && !type_text_is_plain_value_scalar(contract.result) &&
+               !standard_protocol_record(&e, contract.result) {
+                return Compile_Error{
+                    message = STANDARD_PROTOCOL_RESULT_ERROR,
+                    span = contract.syntax.items[3].span, source_path = decl.source_path, source_file = decl.source_file,
+                }, false
+            }
+        }
         receivers := make(map[string]bool)
         defer delete(receivers)
         sets := [2][]string{group.overload_members[:], group.extension_members[:]}
@@ -257,8 +266,21 @@ link_operation_contracts :: proc(decls: []IR_Decl, protocols, result_types: []AS
                 member := Operation_Member{name = name, external = set_index == 1}
                 reason := operation_member_error(&e, contract, impl, &member)
                 when STANDARD_PROTOCOLS {
-                    if contract.user_method && reason == "" && !type_text_is_plain_value(&e, member.receiver) {
-                        reason = "standard Kvist requires a plain struct receiver"
+                    if contract.user_method && contract.item_slot == 0 && reason == "" {
+                        if type_text_is_plain_value_scalar(contract.result) {
+                            if !type_text_is_plain_value(&e, member.receiver) {
+                                reason = "standard Kvist requires a plain struct receiver"
+                            }
+                        } else if !standard_protocol_projection(&e, impl, contract.result) {
+                            reason = "return the receiver or one of its record fields directly"
+                        }
+                    }
+                    // Indexed supplies an associated value directly, without a
+                    // separate storage contract. Only external adapters need
+                    // this check. Built-in array and Data handling is unchanged.
+                    if member.external && contract.associated && reason == "" &&
+                       !type_text_is_plain_value(&e, member.item) {
+                        reason = "standard Kvist requires a concrete plain indexed item"
                     }
                 }
                 if reason == "" && member.receiver in receivers { reason = "overlapping operation receivers" }

@@ -1,0 +1,27 @@
+(package tests)
+(import t "kvist:test")
+(import s "../signal")
+(import c "../cardinality")
+
+(defstruct Job [id: int])
+
+(t.deftest a-single-zero-is-present
+  (let [[a empty] (c.single ([]int []))
+        [b one] (c.single ([]int [0]))
+        [d many] (c.single ([]int [9 9]))]
+    (t.is (and (= a 0) (= empty .Empty)))
+    (t.is (and (= b 0) (= one .One)))
+    (t.is (and (= d 0) (= many .Many)))))
+
+(t.deftest a-single-record-keeps-its-type
+  (let [[job result] (c.single ([]Job [(Job 42)]))]
+    (t.is (and (= result .One) (= job.id 42)))))
+
+(t.deftest ambiguous-stops-at-the-second-offer
+  (let [meter (s.Meter)
+        runs ([]s.Run [(s.Run 8 1000000)])
+        xs (s.Signal runs (addr meter))
+        [value status] (c.single xs)]
+    (t.is (and (= status .Many) (= value 0)))
+    (t.is (= 1 meter.starts))
+    (t.is (= 2 meter.offers))))

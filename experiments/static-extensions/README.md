@@ -4,6 +4,10 @@
 and [M6 mapping](../../docs/implementation-plan.md#m6--validate-generic-collections-with-map)
 
 The standard build includes [core collection operations](#collections-without-imports).
+It also accepts explicit imports of `kvist:coll` and [named collection
+adapters](../../docs/protocols.md#collection-contracts), including the
+[reduction-only suite](reduction-only/main.kvist). The wider experiments
+below still use the extensions flag.
 Build with `-define:KVIST_CORE_COLLECTIONS=false` to compare a program
 with implicit collection operations disabled. Enabling experimental
 extensions always enables the core operations too.
