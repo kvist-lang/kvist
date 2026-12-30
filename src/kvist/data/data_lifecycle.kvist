@@ -17,6 +17,13 @@
   [value: Data] #force_inline
   (ops.release value))
 
+(defn clear-slots!
+  "Release each owned Data reference in a mutable slice and set the slot to nil.
+  The caller keeps the storage. Never clear a borrowed view of immutable Data."
+  [slots: []Data]
+  (dotimes [i (len slots)]
+    (set! slots[i] 'nil)))
+
 (defn delete-owned-array!
   "Release every element in an owned native Data array and delete its storage.
 

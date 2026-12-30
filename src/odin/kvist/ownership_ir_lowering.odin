@@ -708,6 +708,14 @@ ownership_ir_argument_sources :: proc(
         ownership_ir_argument_sources(lowering, source, origins, indirect)
         return
     }
+    // An inline array lives as long as a named local.
+    if ownership_ir_nonempty_slice_literal(owner, false) {
+        storage := ownership_ir_add_borrow_place(lowering, "slice literal", owner.span)
+        lowering.result.places[storage].local_array_storage = true
+        if lowering.current_scope_places != nil { append(lowering.current_scope_places, storage) }
+        append(origins, Borrow_Origin{storage, true, indirect})
+        return
+    }
     if owner.kind == .Symbol {
         ownership_ir_append_origin(lowering, owner.text, origins, indirect)
         return

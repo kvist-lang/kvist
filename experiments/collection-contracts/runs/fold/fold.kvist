@@ -1,0 +1,29 @@
+(package fold)
+(import coll "kvist:coll")
+
+;; Reduce consecutive equal keys to (key, length) pairs. Detecting the
+;; end of a run consumes the first item of the next one, even on stop.
+(defn runs
+  [$classify: (fn [x: T] -> $K)
+   $step: (fn [a: $A key: K size: int] -> [next: A done?: bool])
+   init: A xs: (coll.Reducible $C $T)] -> A
+  (let [key (zero K) current (addr key)
+        size 0 n (addr size)
+        acc (coll.reduce-step
+              (fn [a: A x: T] -> [next: A done?: bool]
+                (let [k (classify x)]
+                  (when (= n^ 0)
+                    (set! current^ k)
+                    (set! n^ 1)
+                    (return a false))
+                  (when (= k current^)
+                    (inc! n^)
+                    (return a false))
+                  (let [[next stop?] (step a current^ n^)]
+                    (set! current^ k)
+                    (set! n^ (if stop? 0 1))
+                    (return next stop?))))
+              init xs)]
+    (when (= size 0) (return acc))
+    (let [[result _] (step acc key size)]
+      result)))

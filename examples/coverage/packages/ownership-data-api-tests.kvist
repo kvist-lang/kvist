@@ -488,3 +488,17 @@
        [failed failure bad-ok] (data.decode Decoded [value])]
   (t.is ok) (t.is (not bad-ok))
   (t.is (data.equal? decoded.value value))))
+
+(t.deftest clear-owned-slots-and-reuse-fixed-storage
+  (let [scratch (zero [3]Data) item (data.from-string "shared")]
+    (defer (data.clear-slots! (slice scratch 0)))
+    (set! scratch[0] (data.retain item))
+    (set! scratch[1] (data.retain item))
+    (set! scratch[2] (data.from-string "last"))
+    (data.clear-slots! scratch[:2])
+    (data.clear-slots! scratch[:2])
+    (t.is (and (data.nil? scratch[0]) (data.nil? scratch[1])))
+    (t.is (= "shared" (data.string item)))
+    (t.is (= "last" (data.string scratch[2])))
+    (set! scratch[1] (data.from-string "again"))
+    (t.is (= "again" (data.string scratch[1])))))

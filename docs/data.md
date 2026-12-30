@@ -701,8 +701,11 @@ Predicates return native `bool`:
   ...)
 ```
 
-`find`, `find-indexed`, `min-by`, and `max-by` return borrowed input items plus
-an `ok` flag.
+`find` and `find-indexed` include a presence flag. The
+[selection functions](packages.md#selecting-by-a-key) `data.min-by` and
+`data.max-by` return an item and an `ok` flag. The selected Data reference
+can outlive the source. A string borrowed from the item still needs that
+item to remain alive.
 
 ## Maps and entries
 
@@ -836,6 +839,27 @@ Owned and borrowed callback results are both safe. Eager builders retain the
 value they accept, while compiler-managed callback temporaries release exactly
 once. Fused transforms similarly clean Data intermediates that a later filter
 rejects.
+
+### Reusing a Data buffer
+
+A dynamic array created with `(make [dynamic]Data width)` owns its
+slots. A zeroed fixed array needs explicit slot cleanup when you store
+owned Data references in it. Use `data.clear-slots!` to release those
+references and reset the slots to nil. The caller keeps the storage.
+
+```clojure
+(let [buffer (zero [2]Data) scratch (slice buffer 0)]
+  (defer (data.clear-slots! scratch))
+  (set! buffer[0] (data.from-string "first"))
+  (data.clear-slots! scratch[:1])
+  (set! buffer[0] (data.from-string "second")))
+```
+
+Clear the entire owned buffer when finished. A short final batch can
+leave older items in the remaining slots. Clearing an already empty
+slot is safe. Use `data.retain` when storing a reference that the
+caller also needs to keep. Only pass writable storage whose slots own
+their references. Never clear a borrowed view into immutable Data.
 
 ## Fused transforms
 

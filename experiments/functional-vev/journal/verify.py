@@ -12,6 +12,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 VEV = "42f40548d6db36fd2272478993c494bfe6d60e6a"
+BUFFERED = "9c697dbe558ce9b72ed685eedb510f8a4fe32419"
 SESSIONS = Path("experiments/functional/durable/session-tests")
 
 # Use the same tracked builds and ownership warning policy as the open-view probe.
@@ -30,13 +31,26 @@ def check_ids(work, env, cli):
     end = source.index("\n\n(defn- reduce-matches ", start)
     views.write_text(source[:start] + """  (let [cursor xs]
     (coll.reduce-cursor step init next-id (addr cursor))))""" + source[end:])
-    shutil.copytree(HERE.parents[1] / "collection-contracts/extrema/rank", work / tasks / "rank")
     shutil.copyfile(HERE / "tasks.kvist", work / tasks / "ranking.kvist")
     output, _ = check(work, env, cli, suite, "cursor-tasks", 15)
     if "reduce_cursor" not in output.read_text() and not any(
             "reduce_cursor" in path.read_text() for path in work.glob("cursor-tasks.odin.packages/**/*.odin")):
         raise AssertionError("no shared cursor reduction in generated tasks")
     check(work, env, cli, root / "sets/tests/main.kvist", "cursor-sets", 3)
+
+
+def check_batches(work, env, cli):
+    suite = SESSIONS / "main.kvist"
+    check(work, env, cli, suite, "buffered", 25)
+    shutil.copyfile(HERE / "batches.kvist", work / SESSIONS / "batches.kvist")
+    check(work, env, cli, suite, "batches", 28)
+
+
+def unpack(work, env, vev, revision):
+    archive = subprocess.check_output(["git", "-C", vev.resolve(), "archive", revision,
+                                       "experiments/functional"], env=env)
+    subprocess.run(["tar", "-xf", "-"], cwd=work, input=archive, check=True)
+    print(f"Vev {revision}")
 
 
 def main():
@@ -51,10 +65,7 @@ def main():
                    KVIST_CACHE_DIR=str(work / "cache"), TMPDIR=str(work), PWD=str(work))
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "KVIST_NO_COMPILE_CACHE"):
             env.pop(key, None)
-        archive = subprocess.check_output(["git", "-C", args.vev.resolve(), "archive", VEV,
-                                           "experiments/functional"], env=env)
-        subprocess.run(["tar", "-xf", "-"], cwd=work, input=archive, check=True)
-        print(f"Vev {VEV}")
+        unpack(work, env, args.vev, VEV)
         cli = args.compiler.resolve()
         suite = SESSIONS / "main.kvist"
         check(work, env, cli, suite, "original", 17)
@@ -68,6 +79,12 @@ def main():
                 or opener.count("__resume(") != 1 or re.search(r"\[dynamic\]\S*__Stamp\b", opener)):
             raise AssertionError("expected one load, cursor reduction into IDs and a tail resume")
         check_ids(work, env, cli)
+
+        buffered = work / "buffered"
+        buffered.mkdir()
+        env["PWD"] = str(buffered)
+        unpack(buffered, env, args.vev, BUFFERED)
+        check_batches(buffered, env, cli)
 
 
 if __name__ == "__main__":

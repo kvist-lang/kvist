@@ -9,6 +9,9 @@ in the same operations as built-in collections.
 The [journal reader](journal/README.md) uses the same Kvist cursor loop as
 a [weather file](../collection-contracts/rows/README.md). A consumer can
 stop after two edits while a writer still validates every frame.
+The [buffered version](journal/README.md#indexing-a-buffered-journal-in-batches)
+stages an index in batches and discards it on a short read or failed
+write.
 
 The [journal recovery comparison](recovery/README.md) tests a later
 snapshot with two static callbacks, inferred initial values and explicit

@@ -327,3 +327,22 @@ local_escape_diagnostic_survives_eval_and_package_edits :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+slice_literal_prefix_cannot_escape_its_storage :: proc(t: ^testing.T) {
+    check_local_escape(t, `(package main)
+(defn bad [n: int] -> []int
+  (let [prefix (slice ([]int [1 2 3]) 0 n)] prefix))`, "slice literal", "prefix")
+    source := `(package main)
+(defn bad [n: int] -> []int (slice ([]int [1 2 3]) n))`
+    result, err, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&err)
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    if !testing.expect(t, !ok) { return }
+    testing.expect_value(t, err.code, kvist.Compile_Warning_Code.Ownership_Borrowed_Escape)
+    if testing.expect(t, err.note != nil) {
+        testing.expect_value(t, source[err.note.span.start:err.note.span.end], "([]int [1 2 3])")
+    }
+}

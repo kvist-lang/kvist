@@ -1,0 +1,102 @@
+(package tests)
+(import batch "kvist:batch")
+
+;; The index stores the first and last stamp of each page by value.
+;; Visits only stage changes. Publish the index and writer together.
+(defstruct- Span [first: j.Stamp last: j.Stamp])
+(defstruct- Index [pages: [dynamic]Span])
+(defstruct- Sink [index: Index calls: ^int at: int action: batch.Decision])
+
+(defn- stage! [sink: ^Sink page: []j.Stamp] -> batch.Decision
+  (inc! sink^.calls^)
+  (let [action (if (= sink^.calls^ sink^.at) sink^.action batch.Decision.More)]
+    (when (!= action .Fail)
+      (append (addr sink^.index.pages) (Span page[0] page[(- (len page) 1)])))
+    action))
+
+(defn- open-index [owner: ^v.Memory path: string scan: ^s.Scan calls: ^int at: int action: batch.Decision]
+    -> [writer: db.Session index: Index result: db.Result]
+  (let [sink (Sink (Index) calls at action) buffer (zero [2]j.Stamp)
+        report (batch.consume! stage! (addr sink) (slice buffer 0) (Stamps scan))]
+    ;; A successful prefix still needs a validated tip for the writer.
+    (when (= report.status .Stopped)
+      (discard (s.through! scan nil (j.Stamp))))
+    (when (and (= report.status .Drained) (= scan^.cursor.state .Ready))
+      (batch.finish! stage! (addr sink) (slice buffer 0) (addr report)))
+    (when (or (!= scan^.cursor.state .Ready) (= scan^.cursor.head.stamp.id 0)
+              (= report.status .Failed) (= report.status .NoSpace))
+      (delete sink.index.pages)
+      (return (db.Session) (Index) .Failed))
+    (set! scan^.cursor.head.db (v.fork owner scan^.cursor.head.db))
+    (return (db.Session path db.files scan^.cursor false) sink.index .Ready)))
+
+(defn- revisions [n: int] -> [dynamic]byte
+  (let [owner (v.Memory) base (v.empty (addr owner)) head (j.Head)
+        data (make [dynamic]byte)]
+    (defer (v.close (addr owner)))
+    (dotimes [i n]
+      (let [stamp (j.Stamp 7 (+ i 1) i (+ i 11))]
+        (record! (addr head) (addr data) base ([]v.Change [(v.assert-fact (v.quantity 1 (v.Number 901) i))]) stamp)
+        (set! base head.db)))
+    data))
+
+(t.deftest full-pages-and-a-validated-tail
+  (let [dir (directory) path (fmt.aprintf "%s/log" dir) :defer]
+    (defer (cleanup dir))
+    (for [n ([]int [4 5 132])]
+      (let [data (revisions n) :defer]
+        (write-journal! path (slice data 0))
+        (for [stop ([]int [0 1])]
+          (let [owner (v.Memory) stats (s.ReadStats) scan (s.scan path (s.Chunked 29 (addr stats)))
+                calls 0 [writer index status] (open-index (addr owner) path (addr scan) (addr calls) stop .Stop)
+                expected (if (= stop 1) 1 (/ (+ n 1) 2))]
+            (s.close-scan! (addr scan))
+            (defer (delete index.pages) (v.close (addr owner)))
+            (t.is (and (= status .Ready) (= calls expected) (= (len index.pages) calls)))
+            (t.is (and (= stats.bytes (len data)) (= stats.reads (/ (+ (len data) 28) 29))))
+            (for [page i index.pages]
+              (let [first (+ 1 (* 2 i)) last (min n (+ first 1))]
+                (t.is (= page.first (j.Stamp 7 first (- first 1) (+ first 10))))
+                (t.is (= page.last (j.Stamp 7 last (- last 1) (+ last 10))))))
+            (let [last (db.revision writer)]
+              (t.is (= last (j.Stamp 7 n (- n 1) (+ n 10))))
+              (when (= stop 1)
+                (t.is (= .Committed (db.commit! (addr writer) last ([]v.Change [(explain "Accepted")]) 20)))))))))))
+
+(defn- discarded-index? [writer: ^db.Session index: Index] -> bool
+  (and (= (len index.pages) 0) (= (db.value writer^) (zero v.DB))
+       (= .Failed (db.commit! writer (db.revision writer^) ([]v.Change [(explain "Refused")]) 20))))
+
+(t.deftest a-failed-page-never-publishes-a-writer
+  (let [dir (directory) path (fmt.aprintf "%s/log" dir) :defer data (revisions 5) :defer]
+    (defer (cleanup dir))
+    (write-journal! path (slice data 0))
+    (for [fail ([]int [1 2 3])]
+      (let [owner (v.Memory) prior owner.head stats (s.ReadStats) scan (s.scan path (s.Chunked 29 (addr stats)))
+            calls 0 [writer index status] (open-index (addr owner) path (addr scan) (addr calls) fail .Fail)]
+        (defer (s.close-scan! (addr scan)) (v.close (addr owner)))
+        (t.is (and (= status .Failed) (= calls fail) (= prior owner.head)))
+        (t.is (discarded-index? (addr writer) index))
+        (t.is (= scan.cursor.head.stamp.id (min 5 (* 2 fail))))
+        (t.is (= (< stats.bytes (len data)) (< fail 3)))))))
+
+(t.deftest no-short-page-after-a-broken-read
+  (let [dir (directory) path (fmt.aprintf "%s/log" dir) :defer data (revisions 4) :defer]
+    (defer (cleanup dir))
+    (for [shorten ([]bool [false true])]
+      (for [stop ([]int [0 1])]
+        (let [cut (- (len data) 1)]
+          (write-journal! path (slice data 0 (if shorten (len data) cut)))
+          (let [owner (v.Memory) prior owner.head scan (s.scan path (s.Chunked 29 nil)) calls 0]
+            (defer (s.close-scan! (addr scan)) (v.close (addr owner)))
+            ;; Shortening the already selected file causes a real short read.
+            (when shorten
+              (let [[file err] (os.open path os.O-RDWR)]
+                (t.is (= err nil))
+                (defer (os.close file))
+                (t.is (= nil (os.truncate file (i64 cut))))))
+            (let [[writer index status] (open-index (addr owner) path (addr scan) (addr calls) stop .Stop)]
+              (t.is (and (= status .Failed) (= prior owner.head) (= calls 1)))
+              (t.is (discarded-index? (addr writer) index))
+              (t.is (= 3 scan.cursor.head.stamp.id))
+              (t.is (if shorten (= scan.cursor.state .Unavailable) (= scan.cursor.state .Incomplete))))))))))

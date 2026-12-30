@@ -55,6 +55,8 @@ precedence. See the [package tests](../tests/compiler_binding_fields_test.odin).
 - `kvist:edn` - parse and render first-class `Data` as EDN text.
 - `kvist:bit` - bitwise integer operations.
 - `kvist:arr` - concrete array, slice, transform, and sorting helpers.
+- `kvist:coll` - [collection protocols](#collection-protocols-and-helpers), cursor adapters and [selection by key](#selecting-by-a-key).
+- `kvist:batch` - [write bounded batches](#writing-bounded-batches) with caller-owned storage.
 - `kvist:map` - map construction and update helpers.
 - `kvist:set` - set operations over map-backed storage.
 - `kvist:str` - string views, builders, transforms, and search helpers.
@@ -566,6 +568,77 @@ the entry package imports both `plan` and `belt`. Importing only `plan`
 leaves the compiler without a reduction for `Belt`. If it can identify
 the indirect registration, the diagnostic points to the file that
 provides the adapter.
+
+### Selecting by a key
+
+`coll.min-by` and `coll.max-by` work with any `Reducible`. They evaluate
+a key once per item and keep the first item on a tie. For example, two
+suppliers offer the same price. The first one wins.
+
+```clojure
+(import coll "kvist:coll")
+
+(defstruct Offer [id: int cost: int])
+(defn cost [offer: Offer] -> int offer.cost)
+
+(let [offers ([]Offer [(Offer 1 5) (Offer 2 0) (Offer 3 0)])
+      [offer found] (coll.min-by cost offers)]
+  (when found (println offer.id)))  ; 2
+```
+
+Empty input returns the item type's zero value and `false`. A score
+of zero and a selected Data `nil` are both valid. Keys must support
+native comparisons and stay valid until traversal ends. A string
+borrowed from a stable array works. A view into a reader's refillable
+buffer can change on the next read. Select a numeric key or copy the
+needed bytes into stable storage first.
+
+The existing `arr.min-by`, `arr.max-by`, `data.min-by` and `data.max-by`
+use the same [selection rule](../src/kvist/coll/rank/rank.kvist).
+A selected Data item can outlive the source. A native view keeps its
+ordinary backing-storage requirements.
+
+### Writing bounded batches
+
+Import `kvist:batch` when a writer can process a group before the
+reader moves on. The caller supplies the buffer. Its length determines
+the number of items in a full batch. The library never collects the
+whole source or allocates a second buffer.
+
+```clojure
+(import batch "kvist:batch")
+
+(defn add! [total: ^int items: []int] -> batch.Decision
+  (mut! total^ += (reduce + 0 items))
+  .More)
+
+(let [buffer (zero [2]int) scratch (slice buffer 0)
+      total 0
+      report (batch.consume! add! (addr total) scratch ([]int [3 4 5]))]
+  (println total report.pending)  ; 7 1
+  (batch.finish! add! (addr total) scratch (addr report))
+  (println total))                ; 12
+```
+
+`consume!` calls the writer synchronously for every full batch. The
+writer returns `.More` to continue, `.Stop` to accept that group and
+stop, or `.Fail` to report a failed write. An empty buffer gives
+`.NoSpace` without starting the reduction. After `.Stopped` or `.Failed`
+there is no retry or further read. The writer owns any partial progress.
+
+**Check the source before finishing.** A `.Drained` report means the
+reduction ended. A file reader may have encountered an error. Only
+after a clean end should the caller pass the same buffer, output and
+report to `finish!`. It offers any pending items once and updates the
+status. Check that status too. If the output must be atomic, stage
+earlier writes until the whole operation succeeds.
+
+Each batch is borrowed during the call. Copy values that must survive
+the next batch. For managed items see [Data buffers](data.md#reusing-a-data-buffer).
+The [peak readings example](../examples/collections/peak-readings.kvist)
+selects one value per group. The [file](../experiments/collection-contracts/batches/README.md)
+and [journal](../experiments/functional-vev/journal/README.md#indexing-a-buffered-journal-in-batches)
+examples handle input errors and a final short group.
 
 ## Odin Packages
 

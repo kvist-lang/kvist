@@ -188,14 +188,6 @@ optional_value_argument :: proc(
             return
         }
     }
-    // An inline array lives as long as a named local.
-    if ownership_ir_nonempty_slice_literal(value, false) {
-        storage := ownership_ir_add_borrow_place(lowering, "slice literal", value.span)
-        lowering.result.places[storage].local_array_storage = true
-        if lowering.current_scope_places != nil { append(lowering.current_scope_places, storage) }
-        append(origins, Borrow_Origin{storage, true, inferred})
-        return
-    }
     ownership_ir_argument_sources(lowering, value, origins, inferred)
 }
 

@@ -1,0 +1,99 @@
+(package tests)
+(import arr "kvist:arr")
+(import data "kvist:data")
+(import strings "core:strings")
+(import t "kvist:test")
+
+(defstruct Entry [id: int name: string])
+(defn name-of [item: Entry] -> string item.name)
+
+;; An ordinary procedure parameter can vary at run time.
+(defn first-by [key: (fn [item: Entry] -> string) items: []Entry] -> [item: Entry ok: bool]
+  (arr.min-by key items))
+
+(t.deftest borrow-the-key-and-keep-the-first-tie
+  (let [a (strings.clone "Ada") :defer
+        z (strings.clone "Zoe") :defer
+        entries ([4]Entry [(Entry 1 z) (Entry 2 a) (Entry 3 a) (Entry 4 z)])
+        [lo left] (first-by name-of (slice entries 0))
+        [hi right] (arr.max-by name-of entries)]
+    (t.is (and left right (= lo.id 2) (= hi.id 1)))
+    (t.is (and (= lo.name a) (= hi.name z)))))
+
+(defn observe [visits: ^int items: []int] -> []int
+  (inc! visits^)
+  items)
+
+(t.deftest read-the-source-once-and-score-each-item-in-order
+  (let [starts 0 calls 0 trace (addr calls)
+        values ([]int [3 1 1 2])
+        [best found] (arr.max-by (fn [x: int] -> f64
+                                   (set! trace^ (+ (* 10 trace^) x))
+                                   (- 0.0 (f64 x)))
+                       (observe (addr starts) values))]
+    (t.is (and found (= 1 best) (= 1 starts) (= 3112 calls)))))
+
+(t.deftest empty-input-and-zero-differ
+  (let [calls 0 counter (addr calls)
+        [missing found] (arr.max-by (fn [x: int] -> int (inc! counter^) x) ([]int []))
+        [zero-value present] (arr.min-by (fn [x: int] -> i64 (i64 x)) ([]int [1 0 2]))]
+    (t.is (and (not found) (= missing 0) (= calls 0)))
+    (t.is (and present (= zero-value 0)))))
+
+(defn text [x: Data] -> string (data.string x))
+
+(defn last-by [key: (fn [x: Data] -> string) items: Data] -> [value: Data ok: bool]
+  (data.max-by key items))
+
+(defn names [] -> [lo: Data hi: Data]
+  (let [a (data.from-string "Ada") z (data.from-string "Zoe")
+        names: Data [a z a]
+        [low left] (data.min-by text names)
+        [high right] (last-by text names)]
+    (when (not (and left right)) (panic "missing name"))
+    (return low high)))
+
+(t.deftest borrowed-text-and-owned-winners
+  (let [[low high] (names)]
+    (t.is (and (= (data.string low) "Ada") (= (data.string high) "Zoe")))))
+
+(t.deftest stable-data-ties-and-signed-keys
+  (let [items: Data [[2 1] [-3 2] [-3 3] [2 4]]
+        visits 0 counter (addr visits)
+        [lo a] (data.min-by (fn [x: Data] -> i64 (inc! counter^) (data.int (data.nth x 0))) items)
+        [hi b] (data.max-by (fn [x: Data] -> i64 (data.int (data.nth x 0))) items)]
+    (t.is (and a b (= visits 4) (= lo '[-3 2]) (= hi '[2 1])))))
+
+(t.deftest nil-is-a-value
+  (let [empty: Data [] values: Data [nil [] [1]]
+        [missing found] (data.max-by data.count empty)
+        [low present] (data.min-by data.count values)]
+    (t.is (and (not found) (data.nil? missing)))
+    (t.is (and present (data.nil? low)))))
+
+(defn least [] -> [item: Data ok: bool]
+  (let [a (data.from-string "a") z (data.from-string "z")
+        values ([]Data [z a z])]
+    (arr.min-by text values)))
+
+(t.deftest pass-data-elements-in-a-native-slice
+  (let [[x ok] (least)]
+    (t.is (and ok (= "a" (data.string x))))))
+
+(defn fresh-items [starts: ^int] -> Data
+  (inc! starts^)
+  [(data.from-string "first") (data.from-string "last")])
+
+(t.deftest captured-key-releases-a-fresh-source-once
+  (let [starts 0 calls 0 counter (addr calls)
+        [lo ok] (data.min-by (fn [x: Data] -> string (inc! counter^) (data.string x))
+                  (fresh-items (addr starts)))]
+    (t.is (and ok (= starts 1) (= 2 calls)))
+    (t.is (= "first" (data.string lo)))))
+
+(t.deftest dynamic-array-of-native-values
+  (let [xs (make [dynamic]int) :defer]
+    (append (addr xs) 7)
+    (append (addr xs) 0)
+    (let [[lo ok] (arr.min-by (fn [x: int] -> int x) xs)]
+      (t.is (and ok (= 0 lo))))))

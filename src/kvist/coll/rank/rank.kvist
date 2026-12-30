@@ -1,0 +1,14 @@
+(package rank)
+
+;; Expand inside a typed wrapper. Each package supplies its own reduction
+;; and retains its usual traversal, cleanup and validation rules.
+(defmacro select-by [fold score largest xs item-type key-type]
+  `(let [seen false found (addr seen)
+         key (zero ~key-type) best (addr key)
+         winner (~fold (fn [prior : ~item-type x : ~item-type] -> ~item-type
+                         (let [k (~score x)]
+                           (if (or (not found^) (if ~largest (> k best^) (< k best^)))
+                             (do (set! best^ k) (set! found^ true) x)
+                             prior)))
+                  (zero ~item-type) ~xs)]
+     (return winner seen)))
