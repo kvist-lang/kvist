@@ -991,6 +991,29 @@ no warnings. All 198 measurements agreed on the query results. The
 direct plan allocated nothing. Both counting plans used eight allocations
 and peaked at 37,120 bytes. The application checkout and pin are unchanged.
 
+### Verification of the tenth milestone
+
+Kvist `38f66041` passed 1,605 compiler and 33 CLI tests in each of
+the standard and five-switch builds on macOS arm64 with Odin 2026-09.
+The 60 tests across counts, pipelines, rows, batches and runs passed
+with memory tracking in debug and optimized mode in both configurations.
+The [reader edit check](../experiments/collection-contracts/counts/verify.py)
+rejected the borrowing variant on two successive builds and reused
+the original cache entry when the static reader returned. The CLI
+reference suite passed 28 tests and Emacs passed 13.
+
+With the expanded test list at `66d9b953`, the December Homebrew
+Odin 2026-12a and LLVM 22.1.8 passed isolated installation and upgrade,
+226 focused compiler tests, 33 CLI tests, the tracked suites, nREPL
+and both REPL configurations. The experimental compiler and generated
+packages also cross-compiled to Linux amd64, arm64 and i386, Windows
+amd64 and Darwin amd64. Those targets received object and type checks.
+
+A separate property run found a conservative KVO005 when returning a
+nested record that contains three cloned strings. Kvist `d8593740`
+reports the same warning with identical generated Odin. Track the
+ownership correction separately from the collection work.
+
 ### After shared counting
 
 Try one update policy on a single lookup and a stream of repeated keys.
