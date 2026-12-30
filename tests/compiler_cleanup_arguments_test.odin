@@ -187,3 +187,114 @@ record_reader_rechecks_the_imported_predicate_body :: proc(t: ^testing.T) {
         testing.expect_value(t, strings.count(graph.root.output, "defer delete(branch.items)"), reads ? 1 : 0)
     }
 }
+
+@(test)
+returned_record_read_checks_each_exit_and_the_last_use :: proc(t: ^testing.T) {
+    Sample :: struct {before, after, result: string, read: bool, argument: string}
+    for sample in ([]Sample{
+        {"", "", "(if ok copy.items[0] (count copy.items))", true, "hit"},
+        {"", "n copy.items[0]", "(+ n 1)", true, "hit"},
+        {"", "", "(delete owner.items) copy.items[0]", false, "hit"},
+        {"", "", "(delete copy.items) owner.items[0]", false, "hit"},
+        {"third owner", "", "(delete third.items) copy.items[0]", false, "hit"},
+        {"third owner", "", "(drop-items third) copy.items[0]", false, "hit"},
+        {"", "", "(when ok (delete owner.items)) copy.items[0]", false, "hit"},
+        {"", "n (drop-and-read copy)", "owner.items[0]", false, "hit"},
+        {"", "", "(set! copy.items[0] 8) owner.items[0]", false, "hit"},
+        {"third owner", "", "copy.items[0]", false, "(drop-and-test third)"},
+    }) {
+        source := fmt.tprintf(`(package main)
+(defstruct Row [items: [dynamic]int])
+(defn make-row [] -> Row (Row ([dynamic]int [7])))
+(defn drop-items [r: Row] (delete r.items))
+(defn drop-and-read [r: Row] -> int (delete r.items) 1)
+(defn drop-and-test [r: Row] -> bool (delete r.items) true)
+(defn choose [r: Row hit: bool] -> [ok: bool out: Row]
+  (if hit (return true r) (return false r)))
+(defn read-row [hit: bool] -> int
+  (let [owner (make-row) %s
+        [ok copy] (choose :r owner :hit %s) %s]
+    %s))`, sample.before, sample.argument, sample.after, sample.result)
+        result, issue, ok := kvist.compile_source_with_map(source)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, ok, issue.message) { continue }
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        count := strings.count(result.output, "defer delete(owner.items)")
+        testing.expectf(t, count == (sample.read ? 1 : 0), "%v: %d cleanups", sample, count)
+        testing.expect_value(t, strings.count(result.output, "defer delete(copy.items)"), 0)
+        warned := false
+        for w in result.warnings {
+            if w.code == .Ownership_Use_After_Transfer && strings.contains(w.message, "owner.items") { warned = true }
+        }
+        testing.expectf(t, sample.read ? len(result.warnings) == 0 : warned, "%v: %v", sample, result.warnings)
+    }
+}
+
+@(test)
+returned_record_read_rechecks_the_imported_lookup :: proc(t: ^testing.T) {
+    dir, problem := os.make_directory_temp("", "kvist-returned-record-*", context.allocator)
+    if !testing.expect(t, problem == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path := fmt.tprintf("%s/main.kvist", dir)
+    cache := fmt.tprintf("%s/cache", dir)
+    lib := fmt.tprintf("%s/lib", dir)
+    testing.expect(t, os.make_directory(lib) == nil)
+    testing.expect(t, os.make_directory(cache) == nil)
+    source :: `(package main)
+(import lib "./lib")
+(defn read-row [row: lib.Row hit: bool] -> int
+  (let [[copy ok] (lib.lookup :hit hit :row row)]
+    (if ok copy.items[0] (count copy.items))))
+(defn main []
+  (let [owner (lib.build)] (println (read-row owner true))))`
+    testing.expect(t, os.write_entire_file_from_string(path, source) == nil)
+    for read, i in ([]bool{true, true, false, true}) {
+        code := fmt.tprintf(`(package lib)
+(defstruct Row [items: [dynamic]int])
+(defn build [] -> Row (Row ([dynamic]int [7])))
+(defn lookup [row: Row hit: bool] -> [out: Row ok: bool]
+  (when hit (return row true))
+  %s
+  (return row false))`, read ? "" : "(delete row.items)")
+        testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/lib.kvist", lib), code) == nil)
+        graph, issue, ok := kvist.compile_path_with_package_artifacts(path, cache_dir = cache)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, ok, issue.message) { return }
+        defer kvist.package_emit_result_delete(&graph)
+        if i == 1 { testing.expect(t, graph.packages_reused >= 2) }
+        testing.expectf(t, strings.count(graph.root.output, "defer delete(owner.items)") == (read ? 1 : 0),
+                        "step %d: %s", i, graph.root.output)
+    }
+}
+
+@(test)
+returned_record_read_keeps_later_conditional_cleanup :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defstruct Row [items: [dynamic]int])
+(defn build [] -> Row (Row ([dynamic]int [7])))
+(defn lookup [row: Row hit: bool] -> [out: Row ok: bool]
+  (when hit (return row true))
+  (return row false))
+(defn observe [row: Row hit: bool] -> int
+  (let [[copy ok] (lookup row hit)
+        n copy.items[0]]
+    (when ok (delete row.items))
+    n))
+(defn test [hit: bool] -> int
+  (let [owner (build) result (observe owner hit)] result))`
+    result, issue, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect_value(t, len(result.warnings), 1)
+    for warning in result.warnings {
+        testing.expect(t, warning.code == .Ownership_Automatic_Cleanup_Skipped &&
+                       strings.contains(warning.message, "owner.items"), warning.message)
+    }
+    testing.expect_value(t, strings.count(result.output, "defer delete(owner.items)"), 0)
+}

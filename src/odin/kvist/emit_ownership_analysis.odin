@@ -172,6 +172,7 @@ Parameter_Buffer_Reader :: struct {
     param: Param,
     locals: [dynamic]string,
     allow_predicate, observed: bool,
+    scalar_reads: bool, // A returned record may lend only plain scalar values here.
 }
 
 observes_parameter_buffers :: proc(
@@ -245,6 +246,13 @@ parameter_buffer_reads :: proc(reader: ^Parameter_Buffer_Reader, form: CST_Form)
         if direct && len(fields) == 1 && result_symbol_maps_to_name(root, param.name) {
             field, found := find_struct_field(reader.record, fields[0])
             if !found || !type_text_is_dynamic_array(field.ty) { return false }
+            if reader.scalar_reads {
+                if head == "for" { return false }
+                if head == "__kvist_index" {
+                    elem, ok := dynamic_array_element_type(field.ty)
+                    if !ok || !type_text_is_plain_value_scalar(elem) { return false }
+                }
+            }
             reader.observed = true
         } else { read = -1 }
     }
@@ -383,6 +391,8 @@ Parameter_Cleanup_Site :: struct {
     form: CST_Form,
     depth: int,
     replacements: []CST_Form,
+    let_items: []CST_Form, // Borrow the original syntax, never the parsed bindings.
+    binding_index: int,
 }
 
 Parameter_Cleanup_Key :: struct {
@@ -434,6 +444,7 @@ collect_parameter_cleanup_sites :: proc(
     sites: ^[dynamic]Parameter_Cleanup_Site, form: CST_Form, name: string, depth: int,
     guard: Parameter_Cleanup_Guard,
     replacements: []CST_Form = nil,
+    let_items: []CST_Form = nil, binding_index := 0,
 ) {
     head, ok := form_head_symbol_text(form)
     if !ok || depth > 32 || head == "fn" || head == "quote" || head == "quasiquote" { return }
@@ -451,7 +462,10 @@ collect_parameter_cleanup_sites :: proc(
         mapped := map_name(root)
         defer delete(mapped)
         if mapped == name {
-            append(sites, Parameter_Cleanup_Site{guard, form, depth, replacements})
+            append(sites, Parameter_Cleanup_Site{
+                guard = guard, form = form, depth = depth, replacements = replacements,
+                let_items = let_items, binding_index = binding_index,
+            })
             break
         }
     }
@@ -460,8 +474,11 @@ collect_parameter_cleanup_sites :: proc(
         bindings, _, valid := parse_let_bindings(form.items[1])
         defer delete(bindings)
         if !valid { return }
-        for binding in bindings {
-            collect_parameter_cleanup_sites(sites, binding.value, name, depth+1, guard)
+        for binding, i in bindings {
+            collect_parameter_cleanup_sites(
+                sites, binding.value, name, depth+1, guard,
+                let_items = form.items[:] if binding.is_destructure else nil, binding_index = i,
+            )
             if binding_declares_mapped_name(binding, name) { return }
         }
         start = 2
@@ -767,8 +784,9 @@ form_definitely_cleans_parameter_field :: proc(
         defer delete(bindings)
         mapped_parameter := map_name(parameter_name)
         defer delete(mapped_parameter)
-        for binding in bindings {
-            if form_definitely_cleans_parameter_field(
+        for binding, i in bindings {
+            if returned_record_read(e, bindings[:], i, form.items[2:], mapped_parameter) < 0 &&
+               form_definitely_cleans_parameter_field(
                 binding.value,
                 parameter_name,
                 field_name,
@@ -919,6 +937,13 @@ procedure_may_clean_parameter_field :: proc(
                     parameter_cleanup_witness(e, decl, site, cache)
                     return true
                 }
+            }
+        }
+        if len(site.let_items) > 0 {
+            bindings, _, ok := parse_let_bindings(site.let_items[1])
+            defer delete(bindings)
+            if ok && returned_record_read(e, bindings[:], site.binding_index, site.let_items[2:], name) >= 0 {
+                continue
             }
         }
         if call_cleans_parameter_field(e, site.form, name, field_name, false, depth+site.depth, cache) {
@@ -1327,13 +1352,14 @@ call_arg_targets_owned_param :: proc(e: ^Emitter, form: CST_Form, arg_index: int
         return false
     }
     _, proc_decl, ok_proc := resolve_call_with_args(e, form.items[0].text, form.items[1:])
-    if !ok_proc || proc_decl == nil || arg_index-1 >= len(proc_decl.params) {
+    if !ok_proc || proc_decl == nil {
         return false
     }
     if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:]); specialized {
         proc_decl = concrete
     }
-    return proc_decl.params[arg_index-1].ownership == .Owned
+    arg := call_argument(selected_arguments(proc_decl, form.items[1:]), arg_index-1)
+    return arg.decl != nil && arg.decl.params[arg.slot].ownership == .Owned
 }
 
 ownership_overload_accepts_known_data_args :: proc(e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form) -> bool {
@@ -1372,8 +1398,8 @@ call_arg_transfers_owned_result :: proc(e: ^Emitter, form: CST_Form, arg_index: 
         if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:]); specialized {
             proc_decl = concrete
         }
-        if arg_index-1 < len(proc_decl.params) &&
-           proc_decl.params[arg_index-1].ownership == .Owned {
+        arg := call_argument(selected_arguments(proc_decl, form.items[1:]), arg_index-1)
+        if arg.decl != nil && arg.decl.params[arg.slot].ownership == .Owned {
             return true
         }
         if arg_ty, known := obvious_form_type(e, form.items[arg_index]);
@@ -1386,7 +1412,7 @@ call_arg_transfers_owned_result :: proc(e: ^Emitter, form: CST_Form, arg_index: 
         if result_slot == 2 {
             if _, forwarded := forwarded_native_buffer(e, form); forwarded { return true }
         }
-        return proc_decl_transfers_param_in_result(e, proc_decl, arg_index-1)
+        return arg.decl != nil && proc_decl_transfers_param_in_result(e, arg.decl, arg.slot)
     }
     overload_decl, ok_overload := find_overload_decl(e, name)
     if !ok_overload {
@@ -1441,7 +1467,8 @@ let_scope_transfers_owned_name :: proc(
         // explicit delete or return here still refers to the outer binding.
         // A bare final symbol only moves into the new local and is not, by
         // itself, proof that the value is eventually cleaned up.
-        if form_transfers_owned_name(e, binding.value, name, false, can_transfer_return) {
+        if form_transfers_owned_name(e, binding.value, name, false, can_transfer_return) &&
+           returned_record_read(e, bindings, binding_index, body, name) < 0 {
             return true
         }
         if !binding.is_destructure && binding.name != "" &&

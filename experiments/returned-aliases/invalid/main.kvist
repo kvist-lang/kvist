@@ -1,0 +1,46 @@
+(package main)
+
+(defstruct DB [index: [dynamic]int])
+(defn build [] -> DB (DB ([dynamic]int [4 9])))
+
+(defn lookup [db: DB hit: bool] -> [selected: DB ok: bool]
+  (when hit (return db true))
+  (return db false))
+
+(defn dispose [db: DB hit: bool]
+  (let [[selected ok] (lookup :hit hit :db db)]
+    (delete selected.index)))
+
+(defn release-through-copy [hit: bool] -> int
+  (let [removed (build)]
+    (dispose removed hit)
+    removed.index[0]))
+
+(defstruct Slot [saved: DB])
+(defn save [db: DB hit: bool slot: ^Slot]
+  (let [[selected ok] (lookup db hit)]
+    (set! slot.saved selected)))
+
+(defn store-copy [hit: bool slot: ^Slot] -> int
+  (let [stored (build)]
+    (save stored hit slot)
+    stored.index[0]))
+
+(defn relay [db: DB hit: bool] -> DB
+  (let [[selected ok] (lookup db hit)]
+    selected))
+
+(defn return-copy [hit: bool] -> int
+  (let [relayed (build)
+        copy (relay relayed hit)]
+    (delete copy.index)
+    relayed.index[0]))
+
+(defn dispatch [db: DB hit: bool f: (fn [item: DB] -> int)] -> int
+  (let [[selected ok] (lookup db hit)]
+    (f selected)))
+
+(defn unknown-call [hit: bool f: (fn [item: DB] -> int)] -> int
+  (let [passed (build)
+        result (dispatch passed hit f)]
+    (+ result passed.index[0])))

@@ -73,3 +73,78 @@ must reject the adapter. Restoring `int` restores the working consumer.
 Each of the four states is compiled twice with caching enabled and once
 with caching disabled in both modes. The successful programs all print
 `0 false 0 false 5 true`.
+
+## Borrowed text in an associated slot
+
+30 December 2026 · Vev API trial, experimental extensions
+
+A typed attribute can select the result type of a lookup on an
+`EntityView`. The immediate obstacle already appears with one concrete
+receiver and a literal. This is a rejected example.
+
+```clojure
+(package main)
+(import "kvist:protocols" :refer [extend-type])
+
+(defprotocol Field
+  (read-field [a: $Self] -> [value: (result Self) found: bool]))
+
+(defstruct Title [id: int])
+(defn read-title [a: Title] -> [value: string found: bool]
+  (return "title" true))
+
+(extend-type Title Field (read-field read-title))
+
+(defn main []
+  (let [[title _] (read-field (Title 1))]
+    (println title)))
+```
+
+Both `01def979` and the ninth candidate reject the adapter at
+`read-title` with `associated result 1 (value) must be a concrete plain value, got string`.
+The [adapter check](../../../src/odin/kvist/experimental_operations.odin)
+runs before the caller can use any evidence about the text.
+
+The Vev trial subsequently reported a working cross-package form.
+A small `get` macro expands to `(read-field (entity item) a)`. The
+`entity` protocol method resolves the view to a concrete `v.Entity`.
+Ordinary overloads of `read-field` accept `v.Text` or `v.Number` and
+return text or an integer alongside the presence flag. This keeps
+the protocol dispatch and the concrete overload in separate calls.
+The trial used Kvist throughout. It does not establish that the
+associated result carries the required lifetime proof.
+
+An ordinary named return can already convey some of the necessary
+information. Comparing `lifetimes --calls` for four direct functions
+returning `[value: string found: bool]` gave the following results.
+
+| First result | Current lifetime detail | Required interpretation |
+| --- | --- | --- |
+| `"title"` | No additional row | Static bytes |
+| `text`, a string parameter | Borrows argument 1 | Keep the backing allocation live |
+| `a.text`, a field of the receiver | No additional row | Identify the field and its owner |
+| `(s.clone a.text)` | Requires delete | The caller owns a new allocation |
+
+A missing row cannot prove static storage. The
+[named result analysis](../../../src/odin/kvist/direct_named_results.odin)
+needs to distinguish a proven literal from an unknown origin and retain
+the field path of an input borrow. An attribute may select the type
+while the bytes come from a different argument, the entity view.
+
+The following checks would qualify a future extension.
+
+1. Prove each exit of the selected implementation. Start with literals
+   and unchanged input text. Then add a direct field projected from
+   live storage. Reject a changed descriptor, an unknown origin or
+   a path mixing borrowed bytes and a fresh allocation.
+2. Keep the source at each use through named arguments, constrained
+   wrappers, `try` and a fallback. A fallback can borrow from another
+   argument. Reading a value after its actual backing storage is
+   released must still be diagnosed.
+3. Compare direct and protocol calls, including local lifetime reports,
+   emitted cleanup and a cache hit after changing only the adapter body.
+   A borrowed result must never generate a delete of its bytes.
+
+Keep the [existing rejection tests](../../../tests/compiler_protocol_lookup_test.odin)
+until the evidence survives dispatch. Overloading two generic receivers
+and extending a distinct integer type are separate design questions.

@@ -1106,6 +1106,7 @@ ownership_ir_lower_binding :: proc(
         body,
         block,
         borrow_place,
+        returned_record_read(lowering.emitter, bindings, binding_index, body),
     )
     if proc_call_owned_result_fields_are_uncertain(
         lowering.emitter,
@@ -1531,6 +1532,7 @@ ownership_ir_lower_binding_value :: proc(
     body: []CST_Form,
     entry: int,
     borrow_place: int,
+    read_actual := -1,
 ) -> int {
     block := entry
     // Assign provenance on each incoming branch. Assigning at the join
@@ -1574,6 +1576,7 @@ ownership_ir_lower_binding_value :: proc(
             binding,
             scope_places,
             body,
+            read_actual,
         )
         return block
     }
@@ -2468,9 +2471,14 @@ ownership_ir_add_aggregate_cleanup_events :: proc(
     block: int,
     kind: Ownership_IR_Event_Kind,
     conditional := false,
+    read_actual := -1,
 ) {
     if call.decl == nil || (kind != .Destroy && kind != .Schedule_Destroy) { return }
     for item, i in call.actuals {
+        if i == read_actual {
+            ownership_ir_add_tracked_aggregate_events(lowering, item, block, .Borrow)
+            continue
+        }
         arg := call_argument(call, i)
         if arg.decl == nil { continue }
         root, ok_root := ownership_ir_cleanup_arg_root_name(item)
@@ -2774,6 +2782,7 @@ ownership_ir_lower_call :: proc(
     store_binding := Binding{},
     scope_places: ^[dynamic]int = nil,
     store_body: []CST_Form = nil,
+    read_actual := -1,
 ) {
     if form.kind != .List ||
        len(form.items) == 0 ||
@@ -2844,7 +2853,7 @@ ownership_ir_lower_call :: proc(
     called_contract := Procedure_Ownership_Contract{}
     if called_proc != nil {
         called_contract = procedure_ownership_contract(called_proc, lowering.emitter)
-        ownership_ir_add_aggregate_cleanup_events(lowering, call, block, .Destroy)
+        ownership_ir_add_aggregate_cleanup_events(lowering, call, block, .Destroy, read_actual = read_actual)
     }
     defer procedure_ownership_contract_delete(&called_contract)
     if lowering.inspection != nil {
@@ -2870,6 +2879,10 @@ ownership_ir_lower_call :: proc(
     for item, item_index in form.items[1:] {
         if lowering.inspection != nil {
             lowering.inspection.destinations[item.span] = form.items[0].span
+        }
+        if item_index == read_actual {
+            ownership_ir_lower_value_uses(lowering, item, block)
+            continue
         }
         arg := call_argument(call, item_index)
         if ownership_ir_lower_pointee_cleanup(lowering, arg, item, block, .Destroy, false) { continue }
