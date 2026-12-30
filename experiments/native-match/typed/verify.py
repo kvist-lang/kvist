@@ -60,7 +60,7 @@ def location(path, token):
 
 
 def check_edit(cli, env, app, filename, old, new, message, token, field=None, model_file="model.kvist"):
-    # Only the sibling model changes. Preserve its length and mtime, and
+    # Only one declaration or macro changes. Preserve length and mtime, and
     # compare the package and single-file paths with a cold compilation.
     model = app / model_file
     source = model.read_text()
@@ -111,24 +111,56 @@ def edited(cli, env, schema):
     tracked(cli, env, app, 2, "hit")
 
 
-def imported(cli, env, schema):
-    app = cli.parent / "imported"
+def imported(cli, env, schema, packaged):
+    app = cli.parent / ("packaged" if packaged else "imported")
     shutil.copytree(HERE / "imported", app)
+    planner = app / "planner" if packaged else app
+    macro = "p.payload-case" if packaged else "payload-case"
+    if packaged:
+        planner.mkdir()
+        for caller in app.glob("*.kvist"):
+            source = caller.read_text().replace("(package tests)", '(package tests)\n(import p "./planner")')
+            caller.write_text(source.replace("(payload-case ", "(p.payload-case "))
     for p in (HERE.parent / "patterns.kvist", schema):
-        shutil.copyfile(p, app / p.name)
+        source = p.read_text()
+        if packaged:
+            source = source.replace("(package tests)", "(package planner)")
+            source = source.replace("(defmacro- payload-case ", "(defmacro payload-case ")
+        (planner / p.name).write_text(source)
 
-    tracked(cli, env, app, 2, "miss")
-    call = "(payload-case m.Alias-Reply x (m.Alias-Reply :received (m.Alias-Record :value v)) v _ 0)"
+    tracked(cli, env, app, 3, "miss")
+    code = run(app, env, cli, "compile", "main.kvist")
+    call = f"({macro} m.Alias-Reply x (m.Alias-Reply :received (m.Alias-Record :value v)) v _ 0)"
     result = run(app, env, cli, "macroexpand", "main.kvist", call)
     if "m__Alias-Record " not in result or ".value" not in result:
         raise AssertionError(result)
     check_edit(cli, env, app, "main.kvist", "value:", "other:", "field :value", ":value",
                model_file="model/model.kvist")
-    check_edit(cli, env, app, "main.kvist", "Critical", "Critikal", "pattern at .Critical",
+    check_edit(cli, env, app, "main.kvist", "Critical", "Critikal", "expected m.Alias-Level pattern at .Critical",
                ".Critical", "level:", model_file="model/model.kvist")
-    check_edit(cli, env, app, "delivery.kvist", "Urgent", "Prompt", "pattern at .Urgent",
+    check_edit(cli, env, app, "delivery.kvist", "Urgent", "Prompt", "expected m.Alias-Priority pattern at .Urgent",
                ".Urgent", "priority:", model_file="model/delivery.kvist")
-    tracked(cli, env, app, 2, "hit")
+    check_edit(cli, env, app, "jobs.kvist", "Normal Busy", "Normal Idle", "expected Status pattern at .Busy",
+               ".Busy", "status:", model_file="jobs.kvist")
+    if packaged:
+        # Editing the imported private planner must invalidate untouched callers.
+        check_edit(cli, env, app, "main.kvist", "(count p) 3", "(count p) 4",
+                   "expected a constructor pattern for Local-Reply", "(Local-Reply :received",
+                   model_file="planner/patterns.kvist")
+    tracked(cli, env, app, 3, "hit")
+
+    if packaged:
+        shutil.copyfile(HERE / "packaged/caller.kvist", app / "caller.kvist")
+        shutil.copyfile(HERE / "packaged/planner.kvist", planner / "conflicts.kvist")
+        tracked(cli, env, app, 4, "miss")
+        packaged_repl(cli, env, app)
+        for probe, expected in [
+            ("(p.expand-cases Task x [])", "private or undefined"),
+            ("(p.guessed Task)", "requires a visible type"),
+            ("(p.fabricated Task)", "type.member-type expects a declared member"),
+            ("(p.payload-case p.Task x _ 0)", "private or undefined"),
+        ]:
+            run(app, env, cli, "macroexpand", "main.kvist", probe, error=expected)
 
     # A private union is valid in its own package. A public declaration
     # may mention a private type, but matching must not inspect that type.
@@ -147,7 +179,7 @@ def imported(cli, env, schema):
         ("m.Exposed", "member type is private or unavailable"),
         ("m.Wrapped", "member type is private or unavailable"),
     ]:
-        probe = f"(payload-case {ty} x ({ty} :received _) 1 _ 0)"
+        probe = f"({macro} {ty} x ({ty} :received _) 1 _ 0)"
         message = run(app, env, cli, "macroexpand", "main.kvist", probe, error=error)
         if ty in ("m.Exposed", "m.Wrapped") and "note: member declared here" not in message:
             raise AssertionError(message)
@@ -156,7 +188,37 @@ def imported(cli, env, schema):
 (defn fake [] (made-up Local-Reply))
 """)
     run(app, env, cli, "compile", "main.kvist", error="type.member-type expects a declared member")
-    print("Imported aliases, declaration edits, private names and a fabricated row checked.")
+    print(f"{app.name} aliases, declaration edits, private names and a fabricated row checked.")
+    return code, result
+
+
+def evaluate(cli, env, app, forms):
+    req = "".join(json.dumps(dict(id=str(i), op="eval", source=f)) + "\n"
+                  for i, f in enumerate(forms))
+    raw = run(app, env, cli, "repl", "main.kvist", "--protocol", "jsonl", stdin=req)
+    events = [json.loads(line) for line in raw.splitlines()]
+    values = [e["text"].strip() for e in events if e["kind"] == "output"]
+    completed = [e for e in events if e["kind"] == "complete"]
+    return values, completed, events
+
+
+def packaged_repl(cli, env, app):
+    forms = [
+        "(p.payload-case Task (Task :queued (Job .Busy 8)) (Task :queued (Pending :status .Busy :size v)) (* v 2) _ 0)",
+        "(p.payload-case Task (Task :queued (Job .Busy 8)) (Task :queued (Pending :status .Stale)) 0 _ 1)",
+        "(duration (Task :queued (Job .Busy 7)))",
+    ]
+    values, completed, events = evaluate(cli, env, app, forms)
+    if values != ["16", "7"] or [e["success"] for e in completed] != [True, False, True]:
+        raise AssertionError((values, completed))
+    error, note = next(e["diagnostics"] for e in events if e["kind"] == "diagnostics" and e["id"] == "1")
+    if (error["severity"] != "error" or error["column"] != 1 + forms[1].index(".Stale")
+            or error["end_column"] - error["column"] != len(".Stale")
+            or "expected Status pattern at .Stale" not in error["message"]):
+        raise AssertionError(error)
+    origin = f"{Path(note['source_path']).name}:{note['line']}:{note['column']}:"
+    if note["severity"] != "note" or origin != location(app / "jobs.kvist", "status:"):
+        raise AssertionError(note)
 
 
 def interactive(cli, env, app):
@@ -164,12 +226,7 @@ def interactive(cli, env, app):
              "(event-case (Event :retry 7) (Event :retry x) (+ x 10) _ 0)",
              "(event-case (Event :retry 7) (Event :bad _) 1 _ 0)",
              "(classify (zero Event))"]
-    req = "".join(json.dumps(dict(id=str(i), op="eval", source=f)) + "\n"
-                  for i, f in enumerate(forms))
-    raw = run(app, env, cli, "repl", "main.kvist", "--protocol", "jsonl", stdin=req)
-    events = [json.loads(line) for line in raw.splitlines()]
-    values = [e["text"].strip() for e in events if e["kind"] == "output"]
-    completed = [e for e in events if e["kind"] == "complete"]
+    values, completed, _ = evaluate(cli, env, app, forms)
     if values != ["17", "17", "4"] or [e["success"] for e in completed] != [True, True, False, True]:
         raise AssertionError((values, completed))
     column = forms[2].index(":bad") + 1 if cli.parent.name == "candidate" else 1
@@ -211,7 +268,11 @@ def compare(work):
                 raise AssertionError(diagnostic)
             shutil.copyfile(directory / "second.kvist", app / "second.kvist")
             tracked(cli, env, app, 4, "miss")
-            imported(cli, env, schema)
+            local = imported(cli, env, schema, packaged=False)
+            remote = imported(cli, env, schema, packaged=True)
+            if local != remote:
+                raise AssertionError("Moving the planner changed expansion or generated Odin")
+            print("Identical expansion and Odin for the local and imported pattern macro.")
             (app / "probe.kvist").write_text('''(package tests)
 (defmacro- fabricated [x: Form] (error-at (symbol "wrong") "bad"))
 (defn probe [] -> int (fabricated wrong))''')

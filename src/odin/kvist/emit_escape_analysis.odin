@@ -18,6 +18,9 @@ returned_binding_name :: proc(form: CST_Form) -> (string, bool) {
 }
 
 borrowed_view_owner_has_nested_owned_value :: proc(e: ^Emitter, form: CST_Form) -> bool {
+    if native_split_projection(e, form) && form_produces_owned_value(form.items[1].items[1], e) {
+        return true
+    }
     owners := form_borrow_owner_args(form, e)
     if len(owners) > 0 {
         for owner in owners { if form_has_nested_owned_value(owner, e) { return true } }
@@ -389,6 +392,11 @@ form_escape_deferred_binding_span_names :: proc(e: ^Emitter, form: CST_Form, nam
         return {}, false
     }
     if form_is_borrowed_view_of_tracked_name(form, names) {
+        return {}, false
+    }
+    // The selected text can depend on the input, never on the delimiter,
+    // limit or index used to locate it.
+    if native_split_projection(e, form) && !form_mentions_any_binding_name(form.items[1].items[1], names) {
         return {}, false
     }
     if deferred_scalar_map_lookup(e, form, names) { return {}, false }

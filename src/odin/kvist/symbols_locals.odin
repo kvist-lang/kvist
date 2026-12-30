@@ -51,8 +51,96 @@ local_position :: proc(r: ^Local_Inspection, offset: int) -> (int, int) {
     return i+1, offset-r.starts[i]+1
 }
 
+Inspected_Local_Flow :: struct {
+    writes: [dynamic]Inspected_Local_Write,
+    arms: [dynamic]Inspected_Local_Arm,
+}
+
+Inspected_Local_Arm :: struct {
+    block: int,
+    source: Span,
+    outcome: string,
+}
+
+inspect_local_arm :: proc(flow: ^Inspected_Local_Flow, block: int, source: Span, outcome: string) {
+    if flow != nil { append(&flow.arms, Inspected_Local_Arm{block, source, outcome}) }
+}
+
+local_inspection_excerpt :: proc(r: ^Local_Inspection, site: Span) -> string {
+    text := r.source[site.start:site.end]
+    for c, i in text {
+        if c == '\n' || c == '\r' || c == '\t' || i >= 80 { return fmt.tprintf("%s…", text[:i]) }
+    }
+    return text
+}
+
+// Only source branches have labels. The graph also forks to model possible
+// borrow origins, which do not correspond to a decision in the program.
+// Keep the arms shared by every incoming path. A guard that returns in one
+// arm therefore labels the continuation, while a full join drops the guard.
+// Loop back edges can only remove labels, so no path enumeration is needed.
+local_inspection_paths :: proc(r: ^Local_Inspection, graph: Ownership_IR_Proc, arms: []Inspected_Local_Arm) -> []string {
+    n := len(graph.blocks)
+    paths := make([]string, n)
+    if len(arms) == 0 || n == 0 { return paths }
+    labels := make([]string, n)
+    for arm in arms {
+        site := arm.source
+        if site.source != .File || site.start < 0 || site.end <= site.start || site.end > len(r.source) { continue }
+        line, col := local_position(r, site.start)
+        if arm.outcome == "arm" {
+            labels[arm.block] = fmt.tprintf(" [arm at %d:%d]", line, col)
+        } else {
+            text := local_inspection_excerpt(r, site)
+            labels[arm.block] = fmt.tprintf(" [%s at %d:%d %s]", text, line, col, arm.outcome)
+        }
+    }
+
+    incoming := make([][]int, n)
+    seen := make([]bool, n)
+    marked := make([]int, n)
+    seen[graph.entry] = true
+    todo: [dynamic]int
+    append(&todo, graph.entry)
+    for i := 0; i < len(todo); i += 1 {
+        id := todo[i]
+        active := incoming[id]
+        if labels[id] != "" {
+            next := make([]int, len(active)+1)
+            copy(next, active)
+            next[len(active)] = id
+            active = next
+        }
+        for key in active { marked[key] = i+1 }
+        for dest in graph.blocks[id].successors {
+            if !seen[dest] {
+                seen[dest] = true
+                incoming[dest] = active
+            } else {
+                previous := incoming[dest]
+                if len(previous) == 0 { continue }
+                kept: [dynamic]int
+                for key in previous {
+                    if marked[key] == i+1 { append(&kept, key) }
+                }
+                if len(kept) == len(previous) { continue }
+                incoming[dest] = kept[:]
+            }
+            append(&todo, dest)
+        }
+    }
+    for prior, block in incoming {
+        if len(prior) == 0 && labels[block] == "" { continue }
+        line := strings.builder_make()
+        for key in prior { strings.write_string(&line, labels[key]) }
+        strings.write_string(&line, labels[block])
+        paths[block] = strings.to_string(line)
+    }
+    return paths
+}
+
 local_inspection_row :: proc(
-    r: ^Local_Inspection, decl, local: string, binding, site: Span, kind: string, detail := "",
+    r: ^Local_Inspection, decl, local: string, binding, site: Span, kind: string, detail := "", path := "",
 ) {
     if local == "" || local == "_" { return }
     for pos in ([2]Span{binding, site}) {
@@ -60,36 +148,28 @@ local_inspection_row :: proc(
     }
     line, col := local_position(r, site.start)
     bl, bc := local_position(r, binding.start)
-    text := detail
-    if text == "" {
-        text = r.source[site.start:site.end]
-        for c, i in text {
-            if c == '\n' || c == '\r' || c == '\t' || i >= 80 {
-                text = fmt.tprintf("%s…", text[:i])
-                break
-            }
-        }
-    }
-    row := fmt.tprintf("%s\t%d\t%d\t%s\t%s\t%d\t%d\t%s\t%s\n",
-                       r.path, line, col, decl, local, bl, bc, kind, text)
+    text := detail if detail != "" else local_inspection_excerpt(r, site)
+    row := fmt.tprintf("%s\t%d\t%d\t%s\t%s\t%d\t%d\t%s\t%s%s\n",
+                       r.path, line, col, decl, local, bl, bc, kind, text, path)
     append(&r.rows, Inspection_Row{site.start, row})
 }
 
 inspect_local_plan :: proc(
     r: ^Local_Inspection, shadow: Ownership_IR_Shadow_Proc, analysis: Ownership_IR_Analysis,
-    plan: Ownership_IR_Cleanup_Plan, writes: []Inspected_Local_Write,
+    plan: Ownership_IR_Cleanup_Plan, flow: Inspected_Local_Flow,
 ) {
     decl, found := r.names[shadow.name]
     if !found { decl = shadow.name }
+    paths := local_inspection_paths(r, shadow.graph, flow.arms[:])
     // The ownership and borrow places for one binding can have different
     // spellings. Pattern siblings share a target span, so keep the name too.
     bindings := make(map[Local_Binding]Local_Binding)
-    for write in writes {
+    for write in flow.writes {
         if write.place >= 0 || !analysis.blocks[write.block].reachable { continue }
         b := write.binding
         bindings[Local_Binding{write.target, b.name}] = b
         bindings[Local_Binding{write.target, map_name(b.name)}] = b
-        local_inspection_row(r, decl, b.name, b.span, write.value, "initializer")
+        local_inspection_row(r, decl, b.name, b.span, write.value, "initializer", path=paths[write.block])
     }
     places := make([]Local_Binding, len(shadow.places))
     for p, i in shadow.places {
@@ -101,15 +181,25 @@ inspect_local_plan :: proc(
             places[i] = b
         }
     }
-    for write in writes {
+    for write in flow.writes {
         if write.place < 0 || !analysis.blocks[write.block].reachable { continue }
         b := places[write.place]
-        local_inspection_row(r, decl, b.name, b.span, write.value, "reassign")
+        local_inspection_row(r, decl, b.name, b.span, write.value, "reassign", path=paths[write.block])
     }
-    last := make(map[Local_Binding]Span)
+    Read :: struct {site: Span, block: int}
+    last := make(map[Local_Binding]Read)
+    escapes := make(map[Span]string)
     for block, i in shadow.graph.blocks {
         if !analysis.blocks[i].reachable { continue }
         for ev in block.events {
+            // Diagnostics at the same site can be coalesced by the plan.
+            if ev.kind == .Borrow_Escape || ev.kind == .Borrow_Owner_Exit {
+                if prior, present := escapes[ev.span]; present && prior != paths[i] {
+                    escapes[ev.span] = ""
+                } else {
+                    escapes[ev.span] = paths[i]
+                }
+            }
             id := ev.place
             if ev.kind == .Borrow_Escape && id < 0 { id = ev.target }
             if id < 0 || id >= len(shadow.places) || ev.kind == .Call { continue }
@@ -132,7 +222,7 @@ inspect_local_plan :: proc(
                     detail = fmt.tprintf("%s at %d:%d", target, line, col)
                     if src.local_array_storage { detail = fmt.tprintf("local storage of %s", detail) }
                     if ev.inferred_owner { detail = fmt.tprintf("possible origin %s", detail) }
-                    if other.name != "" && ev.span.start > last[other].start { last[other] = ev.span }
+                    if other.name != "" && ev.span.start > last[other].site.start { last[other] = {ev.span, i} }
                 }
             case .Borrow, .Borrow_Use: read = true
             case .Borrow_Escape: kind, read = "escape", true
@@ -146,12 +236,12 @@ inspect_local_plan :: proc(
                 kind, read = "invalidate", true
                 detail = "storage replaced" if ev.kind == .Refresh else "storage may move"
             }
-            if read && ev.span.start > last[p].start { last[p] = ev.span }
-            if kind != "" { local_inspection_row(r, decl, p.name, p.span, ev.span, kind, detail) }
+            if read && ev.span.start > last[p].site.start { last[p] = {ev.span, i} }
+            if kind != "" { local_inspection_row(r, decl, p.name, p.span, ev.span, kind, detail, paths[i]) }
         }
     }
-    for binding, site in last {
-        local_inspection_row(r, decl, binding.name, binding.span, site, "last-use")
+    for binding, read in last {
+        local_inspection_row(r, decl, binding.name, binding.span, read.site, "last-use", path=paths[read.block])
     }
     for action in plan.actions {
         if !action.reachable || action.need == .None { continue }
@@ -160,14 +250,14 @@ inspect_local_plan :: proc(
             site := action.span
             if action.exit_source == .Synthetic { site = p.span }
             detail := fmt.tprintf("%v on %v (%v)", action.need, action.exit_kind, action.exit_source)
-            local_inspection_row(r, decl, p.name, p.span, site, "cleanup-needed", detail)
+            local_inspection_row(r, decl, p.name, p.span, site, "cleanup-needed", detail, paths[action.block])
         }
     }
     for d in plan.diagnostics {
         if d.kind != .Local_Storage_Escape && d.kind != .Borrowed_Escape { continue }
         detail := "KVO005 possible escape"
         if d.certainty == .Definite { detail = "KVO005 definite local storage escape" }
-        local_inspection_row(r, decl, d.subject, d.origin, d.span, "diagnostic", detail)
+        local_inspection_row(r, decl, d.subject, d.origin, d.span, "diagnostic", detail, escapes[d.span])
     }
 }
 

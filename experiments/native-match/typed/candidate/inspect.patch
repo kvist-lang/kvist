@@ -1,6 +1,6 @@
 --- a/src/odin/kvist/experimental_derivation.odin
 +++ b/src/odin/kvist/experimental_derivation.odin
-@@ -55,6 +55,25 @@
+@@ -55,6 +55,30 @@
      arg, failure, ok := macro_eval_expr(form.items[1], macros, bindings)
      if !ok { return {}, failure, false }
      defer macro_value_delete_backing(&arg)
@@ -14,7 +14,12 @@
 +            return {}, {message = "type.member-type expects a declared member with one named type", span = macro_generated_span(form.span)}, false
 +        }
 +        child := row.items[1]
-+        id, visible := typed_macro_resolve_type(child)
++        // Follow a real member of the caller's own Type even when the
++        // inspecting macro lives elsewhere. An imported owner's member
++        // still needs a qualified reference and a visible alias chain.
++        caller_member := owner.form.items[1].source_text == "" &&
++                         child.member_origin == .Field && child.typed_declaration == row.typed_declaration
++        id, visible := typed_macro_resolve_type(child, caller_member)
 +        if !visible {
 +            return {}, {message = "member type is private or unavailable", span = macro_generated_span(form.span),
 +                        note = compile_note("member declared here", owner, row.span)}, false
@@ -26,7 +31,7 @@
      if typed && arg.kind == .Form && arg.form.member_origin == .None && arg.form.typed_declaration != 0 {
          declaration, _ := typed_macro_origin(arg.form)
          return macro_inspect_members(op, arg.form, declaration)
-@@ -79,13 +98,25 @@
+@@ -79,13 +103,25 @@
      fields := op == "struct-fields" || op == "type.fields"
      valid_kind := (head == "defstruct" || head == "defstruct-") if fields else
                    (head == "defenum" || head == "defenum-")
@@ -130,6 +135,25 @@
                  }
              }
              // Keep recursive evaluator frames small even in unoptimized
+--- a/src/odin/kvist/macro_eval_builtins.odin
++++ b/src/odin/kvist/macro_eval_builtins.odin
+@@ -608,6 +608,16 @@
+         if !ok_single {
+             macro_value_delete_backing(&value)
+             return Macro_Value{}, err_single, false
++        }
++        // Render a resolved imported type for the user. Inserting its
++        // original form still preserves the internal declaration reference.
++        when EXPERIMENTAL_TYPED_MACROS {
++            if active_typed_macro && single.kind == .Symbol && single.source_text != "" &&
++               single.member_origin == .None && single.typed_declaration != 0 {
++                result := macro_owned_string_value(strings.clone(display_head_name(single.text)))
++                macro_value_delete_backing(&value)
++                return result, {}, true
++            }
+         }
+         result := macro_owned_string_value(macro_form_text(single))
+         macro_value_delete_backing(&value)
 --- a/src/odin/kvist/parse.odin
 +++ b/src/odin/kvist/parse.odin
 @@ -1075,7 +1075,7 @@
@@ -162,6 +186,19 @@
              ty   = type_text,
 --- a/src/odin/kvist/typed_macro_types.odin
 +++ b/src/odin/kvist/typed_macro_types.odin
+@@ -68,10 +68,10 @@
+     return scope.generated_types[i], true
+ }
+
+-typed_macro_resolve_type :: proc(ref: CST_Form) -> (u32, bool) {
++typed_macro_resolve_type :: proc(ref: CST_Form, caller_member := false) -> (u32, bool) {
+     // An imported macro may pass a caller's bound Type through helpers.
+     // It cannot use a constructed name to look up an unrelated caller type.
+-    imported := active_compile_helpers != nil && active_compile_helpers.imported_macro &&
++    imported := !caller_member && active_compile_helpers != nil && active_compile_helpers.imported_macro &&
+                 (ref.typed_declaration == 0 || ref.member_origin != .None)
+     current := ref
+     // Session declarations may replace an earlier declaration. Follow
 @@ -87,6 +87,11 @@
          if !found { return 0, false }
          decl := top.form

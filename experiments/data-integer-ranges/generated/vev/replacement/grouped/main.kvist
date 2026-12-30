@@ -1,0 +1,25 @@
+(package tests)
+(import t "kvist:test")
+
+(defstruct Column [items: [dynamic]int flags: [dynamic]bool weights: [dynamic]f64])
+
+(defn initial [] -> Column
+  (Column (make [dynamic]int 1) (make [dynamic]bool 1) (make [dynamic]f64 1)))
+
+(defn reset! [column: ^Column skip?: bool]
+  (when skip? (return))
+  (delete column^.items)
+  (delete column^.flags)
+  (delete column^.weights)
+  (set! column^.weights (make [dynamic]f64 4))
+  (set! column^.items (make [dynamic]int 2))
+  (set! column^.flags (make [dynamic]bool 3)))
+
+(t.deftest both-paths-keep-an-owner
+  (let [old (initial) changed (initial)]
+    (reset! (addr old) true)
+    (reset! (addr changed) false)
+    (t.is (= 1 (len old.items)))
+    (t.is (= 2 (len changed.items)))
+    (t.is (= 3 (len changed.flags)))
+    (t.is (= 4 (len changed.weights)))))

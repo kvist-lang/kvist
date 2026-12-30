@@ -1713,6 +1713,7 @@ emit_core_contains_value_helper :: proc(e: ^Emitter) {
 core_helpers_needed :: proc(features: Emitter_Features) -> bool {
     return features.keyword_type ||
            features.data_type ||
+           features.core_split_part ||
            features.core_get_or_default ||
            features.core_contains_value ||
            parallel_helpers_needed(features)
@@ -1742,6 +1743,15 @@ emit_core_helpers :: proc(e: ^Emitter, features: Emitter_Features, data_helpers:
         emit_data_type_helper(e)
         if data_helpers != nil { data_helpers.end = len(strings.to_string(e.builder)) }
         emit_data_literals(e, features.data_literals[:])
+    }
+    if features.core_split_part {
+        emit_core_helper_separator(e, &emitted)
+        emit_line(e, "kvist_split_part :: #force_inline proc(parts: []string, allocator: kvist_runtime.Allocator, index: $I) -> string {")
+        e.indent += 1
+        emit_line(e, "defer kvist_runtime.delete(parts, allocator)")
+        emit_line(e, "return parts[index]")
+        e.indent -= 1
+        emit_line(e, "}")
     }
     if features.core_get_or_default {
         emit_core_helper_separator(e, &emitted)
@@ -1929,7 +1939,7 @@ features_need_data_runtime_imports :: proc(features: Emitter_Features) -> bool {
 }
 
 features_need_base_runtime_import :: proc(features: Emitter_Features) -> bool {
-    return features.data_type || features.runtime_defs || features.qualified_delete
+    return features.data_type || features.runtime_defs || features.qualified_delete || features.core_split_part
 }
 
 output_has_import_line :: proc(output, line: string) -> bool {

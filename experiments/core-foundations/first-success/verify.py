@@ -56,7 +56,7 @@ def verify(work, repo, compiler):
         target.parent.mkdir(exist_ok=True)
         target.write_bytes(subprocess.check_output(["git", "-C", repo, "show", f"{REV}:{file}"], env=env))
     (work / PROBE).parent.mkdir()
-    (work / PROBE).write_bytes((HERE / "probe.kvist").read_bytes())
+    probe = (HERE / "probe.kvist").read_text()
     (work / "generated").mkdir()
 
     def check(name, file, expected, *flags):
@@ -79,11 +79,12 @@ def verify(work, repo, compiler):
         body = loop[:start] + search + loop[end:]
         source.write_text(body)
         suite = check(name, TESTS, "Finished 21 tests")
-        # The original strings.split allocates a slice and never frees it.
-        # Borrow its first segment in both probes to measure only the search.
+        (work / PROBE).write_text(probe)
+        split = check(f"{name}-split", PROBE, "Finished 1 test ", "--track-memory")
         source.write_text(body.replace(SPLIT, BORROW))
-        probe = check(f"{name}-probe", PROBE, "Finished 1 test ", "--track-memory")
-        for test, actual in (("suite", suite), ("probe", probe)):
+        (work / PROBE).write_text(probe.replace("(= allocations 3)", "(= allocations 0)"))
+        borrowed = check(f"{name}-iterator", PROBE, "Finished 1 test ", "--track-memory")
+        for test, actual in (("suite", suite), ("probe", split), ("probe", borrowed)):
             expected = baseline.setdefault(test, actual)
             if actual != expected:
                 raise RuntimeError(f"{test} added {actual - expected} and removed {expected - actual}")

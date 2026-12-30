@@ -42,8 +42,10 @@ when inspecting code that uses experimental protocols.
 `C-c g l` (`M-x kvist-show-local-lifetimes`) uses the unsaved buffer to
 [trace local storage](../docs/tooling.md#trace-local-storage) in the
 enclosing declaration. Each xref row includes the binding location so
-shadowed names remain distinct. Use `C-u C-c g l` for the whole file,
-`RET` to visit an event and `g` to refresh.
+shadowed names remain distinct. A suffix such as `[hit? at 15:11 false]`
+identifies the branch that reaches a transfer or cleanup. Use `C-u C-c g l`
+for the whole file, `RET` to visit an event and `g` to refresh after
+editing a guard.
 
 Completion includes Kvist forms, current-file declarations, imported package
 members, and compiler-provided package members. When point is inside a

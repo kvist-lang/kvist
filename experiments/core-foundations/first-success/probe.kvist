@@ -20,10 +20,14 @@
     (let [hit (h.backup-success input incident)
           miss (h.backup-success input (h.Incident :key "absent"))
           empty (h.backup-success (h.Input) incident)
-          allocations track.total-allocation-count]
+          allocations track.total-allocation-count
+          frees track.total-free-count
+          outstanding track.current-memory-allocated]
       (set! context.allocator allocator)
       (t.is (= hit 1060))
       (t.is (= miss 0))
       (t.is (= empty 0))
-      (t.is (= allocations 0))
+      (t.is (= allocations 3))
+      (t.is (= frees allocations))
+      (t.is (= outstanding 0))
       (t.is (= rows[5].observed_at 980)))))

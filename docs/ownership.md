@@ -285,6 +285,23 @@ checks](../experiments/data-integer-ranges/generated/vev/fallback/README.md)
 also verify their order in generated Odin and run both branches with
 memory tracking.
 
+A false status can also accompany a freshly allocated empty record.
+In [the three-exit producer](../experiments/data-integer-ranges/generated/vev/producer/main.kvist),
+a skipped attempt returns an empty row. A failed attempt abandons a
+partially filled row and returns a different empty row. A successful
+attempt transfers the filled row. In the failure case both rows need
+cleanup, at different sites. Removing the two explicit release calls
+lets Kvist clean up the partial row before the failure return and the
+returned empty row on the caller's miss path.
+
+This inference requires explicit returns with a record and a boolean in
+either order. Every exit must produce the same owned fields through
+known factories. The record can contain plain scalars and owned slices
+or dynamic arrays of plain scalars. A visible fill procedure can update
+scalar metadata and indexed elements. Passing the pointer on, deleting
+a field, replacing its descriptor or returning a borrowed field prevents
+this proof. Keep cleanup explicit when a field needs a deeper destructor.
+
 ### Views into local arrays
 
 A fixed array in a by-value parameter needs addressable storage before
@@ -401,14 +418,22 @@ reset still points at the old storage. Reading it after the call produces
 KVO005, conservatively if the call can skip the reset.
 
 The proof requires a direct field of the original local record, a visible
-pointer parameter and a matching assignment immediately after each
-deletion. A direct `make` of the same dynamic array or map type with
+pointer parameter and a matching assignment immediately after a single
+deletion or a complete group of deletions. A direct `make` of the same dynamic array or map type with
 literal bounds can establish fresh storage, as can a recognized string
 clone. The check follows one simple pointer forwarding call. A write
 through a copied record, an intervening exit or a borrowed replacement
 cannot establish this contract. The
 [tracked comparison](../experiments/data-integer-ranges/generated/vev/replacement/verify.py)
 also checks a consume-only procedure without running its invalid caller.
+
+A [grouped reset](../experiments/data-integer-ranges/generated/vev/replacement/grouped/main.kvist)
+can delete several fields consecutively and write them in another
+order. All writes must immediately follow the group, each deleted field
+must receive exactly one fresh array or map of its own type, and any
+bounds must be numeric literals. A missing or duplicate write invalidates
+the whole group. String clones are excluded because the source could
+refer to a field that was just deleted.
 
 ### Borrowed collection items
 
@@ -478,6 +503,39 @@ Borrowed slices and fixed arrays require no cleanup. Dynamic arrays
 require proof of ownership. For custom allocators and opaque slice
 producers, keep cleanup explicit outside the transform. The separate
 `arr.mapcat` helper expects borrowed slices.
+
+### Selecting a split string
+
+```clojure
+(import strings "core:strings")
+
+(defn first-part [key: string] -> string
+  (get (strings.split key ":") 0))
+```
+
+The result borrows bytes from `key`. The compiler copies the selected
+string descriptor and frees the temporary array of descriptors. It
+rejects taking the address of that temporary element or returning a
+view into a temporary `(strings.clone key)`. Direct indexing follows
+the same rule. Automatic cleanup covers the positional split family
+with its default allocator. For a custom allocator, bind the array and
+release it with that allocator. If only the first part matters,
+`strings.split_iterator` avoids allocating the array altogether.
+
+### Rejected native results
+
+When a callback returns a dynamic array and a boolean, a false result
+can still carry allocated storage. Direct `some`, `keep` and
+`keep-indexed` calls release the rejected array if every result path
+proves a fresh array of plain elements or nil. The proof applies to
+the specific callback at that call site. A callback of the same type
+can return storage borrowed from its input.
+
+For a successful owned result, the caller still releases the array.
+For `keep` and `keep-indexed`, release each owned element before the
+outer collection. See the [tracked examples](../examples/coverage/packages/core-collection-tests.kvist).
+For indirect callbacks or mixed ownership, arrange to free any rejected
+allocation inside the callback and return nil on a miss.
 
 ### Scratch storage in a reduction
 

@@ -1,0 +1,11 @@
+(package planner)
+
+;; Identical spellings in the planner must never supply the caller's types.
+(defenum- Status [Decoy])
+(defstruct- Job [wrong: bool])
+(defunion- Task [ignored: Job])
+(defunion- Local-Reply [missing: int])
+
+;; A helper cannot manufacture a caller type or a member declaration.
+(defmacro guessed [T: Type] (record-fields 'Pending))
+(defmacro fabricated [T: Type] (member-type (vector 'field T)))

@@ -106,6 +106,7 @@ Emitter_Features :: struct {
     data_type:        bool,
     data_decode:      bool,
     dynamic_literals: bool,
+    core_split_part: bool,
     core_get_or_default: bool,
     core_contains_value: bool,
     core_strings:     bool,
@@ -408,6 +409,7 @@ merge_emitter_features :: proc(target: ^Emitter_Features, source: Emitter_Featur
     target.data_type = target.data_type || source.data_type
     target.data_decode = target.data_decode || source.data_decode
     target.dynamic_literals = target.dynamic_literals || source.dynamic_literals
+    target.core_split_part = target.core_split_part || source.core_split_part
     target.core_get_or_default = target.core_get_or_default || source.core_get_or_default
     target.core_contains_value = target.core_contains_value || source.core_contains_value
     target.core_strings = target.core_strings || source.core_strings

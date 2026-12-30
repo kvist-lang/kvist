@@ -12,7 +12,7 @@ Make an ordinary installation the test of what a programmer can rely on.
 The next milestone is a candidate we can evaluate. Versioning and publication
 remain separate decisions.
 
-See [the latest results and next priorities](#second-candidate-work) for progress since the baseline.
+See [the latest results and next priorities](#third-candidate-work) for progress since the baseline.
 
 ## Why change the order now?
 
@@ -351,7 +351,7 @@ produced identical Event expansion and Odin in three builds, including
 the private patched compiler. The new imported cases run only in that
 last build. No other operating system or Odin distribution was tested.
 
-### Next priorities
+### Priorities for the third candidate
 
 1. Reduce the producer side of Vev's `query-relation-dedupe-typed`.
    Follow the empty result, pointer writes and failed construction
@@ -364,3 +364,138 @@ last build. No other operating system or Odin distribution was tested.
    search with a borrowed iterator. Test successful and discarded native
    projections before extending the core library further. In the private
    pattern trial, move the macro itself across the package boundary.
+
+## Third candidate work
+
+30 December 2026 · Compared with `7e5aa159`
+
+### Ownership at both ends of an attempted operation
+
+An empty result can own memory. The [Vev producer](../experiments/data-integer-ranges/generated/vev/producer/main.kvist)
+allocates two fields even when the status is false. Skipping the attempt
+returns that empty value. Failing after a partial fill also leaves a
+second value to release. Success transfers the filled value.
+
+The previous compiler reported three KVO008 warnings at the final
+callers. Removing the explicit release of the partial result exposed a
+second problem. The lifetime report identified two necessary cleanups,
+but the generated procedure performed neither. Memory tracking found
+both leaked allocations.
+
+The return analysis now verifies all exits, including stores through
+a pointer to the partial record. It enables the cleanup plan for that
+exact binding. The [tracked comparison](../experiments/data-integer-ranges/generated/vev/README.md#check-the-producer-and-grouped-replacements)
+checks explicit and automatic cleanup, generated code and both guarded
+paths. A separate three-field replacement went from seven warnings to
+zero. It allows a different write order when all deleted fields receive
+independent fresh buffers before control can leave the block.
+
+The original Vev contact boundary still produces the same 608 warnings
+at 399 positions, 473 conservative. Its report matches the previous
+candidate byte for byte. The full producer uses a nested destructor and
+the full reset transfers a local buffer. Keep both outside the new proof.
+
+### Reading a branch in the editor
+
+[Local lifetimes](tooling.md#trace-local-storage) keep the same nine
+columns. In the final column a transfer can end with `[hit? at 15:11 true]`
+and a delete with `[hit? at 15:11 false]`. A join retains only shared
+conditions. Emacs displays the branches from the current buffer even
+when the condition or the binding has moved since the last save.
+
+Vev's directory import and direct file inspection exposed a difference
+in package context. Without a package entry point the file lacks the
+`arr` import from a sibling and reports an owned argument at 940:62.
+Adding a package entry point to the temporary copy made the original
+source inspectable. The report showed 1,209 events, 840 with branch
+context. All five fields deleted on line 701 transfer on line 703 on
+the opposite branch. This verifies the explicit operations in Vev.
+It does not establish that Kvist can infer its entire destructor.
+
+A separate identifier regression now compiles `(defn- foreign [] -> int 3)`
+using the existing Odin keyword escape. The Kvist name stays `foreign`.
+
+The [three-file alias case](../tests/compiler_package_identity_test.odin)
+exposed a restriction in branch inference. The API returned `m.Stamp`
+and re-exported it as `Revision`. The check for matching branches
+followed enum aliases only. It now follows ordinary aliases in either
+order and still diagnoses a distinct type. The example runs with both
+the original type and the re-exported constructor.
+
+A second Vev reduction named a slice mutator `release`. Its only
+statement was `(set! items[0] 0)`. The ownership graph recorded a
+delete and reported KVO003 on the next read. A visible one-argument
+helper that only writes individual elements of a scalar slice can now
+disprove the name heuristic. A real delete combined with `:defer`
+still fails before code generation. Forwarding calls and opaque bodies
+remain conservative.
+
+### Native projections and private patterns
+
+The [Ro backup search](../experiments/core-foundations/first-success/README.md)
+exposed a leak in `(get (strings.split s ":") 0)`. For `"a:b"` the old
+compiler left 32 bytes per call. The new compiler copies the selected
+descriptor and releases the temporary array. The returned text still
+borrows the input. Returning a view into a temporary clone is rejected.
+
+Across a hit, miss and empty input, the loop, `find` and `some` each
+allocated and freed three arrays with the original parser. With a
+borrowed split iterator, all three allocated zero times. These counts
+measure the parser choice. Each version of the application passed 21
+tests with 33 existing warnings. The full application suite still has
+separate leaks. Only the isolated allocation probes ran under tracking.
+
+For [rejected native results](ownership.md#rejected-native-results),
+`some`, `keep` and `keep-indexed` can now release proven fresh dynamic
+arrays of plain elements. Successful owned values remain the caller's
+responsibility. The tests share one specialization between callbacks
+that allocate, borrow or do both on different exits.
+
+The [private constructor trial](../experiments/native-match/typed/README.md)
+moved the planner into a separate macro package. It follows real field
+declarations from the caller, resolves private helpers in the planner
+and rejects fabricated access to other packages' private declarations.
+Changing a private helper with the same file size and timestamp refreshes
+the caller. The trial remains confined to a patched compiler. Public
+`match` still handles Data.
+
+### Verification of the third candidate
+
+Clean archives of the standard compiler and a build with derivation,
+build calls, extensions, hygiene and typed macros enabled together
+each passed 1,519 compiler tests and 33 CLI tests with memory tracking
+and Odin warnings as errors.
+
+The [Odin matrix](../scripts/test_odin_matrix.py) passed 136 focused
+compiler tests, LLVM discovery and its runtime checks. This used macOS
+arm64, Odin `dev-2026-09:a2fb372b7` and LLVM 22.1.8. Other toolchains
+and operating systems were not tested.
+
+The optimized installation passed 67 Data and 24 core tests with
+memory tracking. The keyword, alias, distinct and slice-mutation
+examples also ran against that installation and both clean builds.
+All 18 reference and ten Emacs tests passed. The standard build passed
+11 native map tests and the combined build passed ten extension library
+tests. The typed macro checks passed on staged Vev, Kimen and Ro Agent
+Ops sources with existing warnings. The private pattern trial generated
+identical Odin for the local and imported macro. No application checkout
+or system installation was modified.
+
+### Next priorities
+
+1. Follow the populated local buffer through the real Vev column
+   conversion. Prove the move and invalidate old views before extending
+   grouped replacement. Separately check destruction of nested typed
+   columns on a failed append. Compare the original report by location
+   and keep counterexamples for accepted and borrowed storage.
+2. Make package context visible in inspection. Compare the real
+   directory import, direct file and unsaved buffer before deciding
+   whether tooling needs an explicit package entry point. Reuse the
+   same per-parameter evidence for cleanup, diagnostics and inspection.
+   Start with one helper that clears elements and consumes a different
+   parameter.
+3. Test the same allocating and borrowing projections through saved
+   transformations and early termination. Keep ownership of successful
+   elements explicit. In the separate constructor trial, check subject
+   inference through a re-exported alias, and whether a wildcard can
+   safely ignore a private payload.

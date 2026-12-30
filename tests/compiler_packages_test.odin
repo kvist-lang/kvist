@@ -2020,6 +2020,23 @@ compile_collection_keywords_in_value_and_type_positions :: proc(t: ^testing.T) {
 }
 
 @(test)
+compile_foreign_as_a_kvist_identifier :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn- foreign [] -> int 3)
+(defstruct Box [foreign: int])
+(defn main []
+  (let [box (Box :foreign (foreign))]
+    (println box.foreign)))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    for word in ([]string{"kvist_keyword_foreign :: proc()", "kvist_keyword_foreign()", "box.kvist_keyword_foreign"}) {
+        testing.expect(t, strings.contains(output, word), output)
+    }
+}
+
+@(test)
 compile_unary_overload_named_map :: proc(t: ^testing.T) {
     source := `(package main)
 (defn inc1 [x: int] -> int (+ x 1))

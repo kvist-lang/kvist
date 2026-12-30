@@ -278,7 +278,30 @@ and UTF-8 byte columns start at one.
 | `file`, `line`, `column` | The event in the requested file. Writes point to the value expression. |
 | `declaration`, `local` | Procedure and local name, including tracked field paths. |
 | `binding_line`, `binding_column` | The binding, distinguishing shadowed names and siblings in a result pattern. Diagnostic rows point to the storage origin, which may be a literal in a later assignment. |
-| `kind`, `detail` | The operation and a short source excerpt, origin, cleanup obligation or diagnostic. |
+| `kind`, `detail` | The operation and a short source excerpt, origin, cleanup obligation or diagnostic, followed by any known branch conditions. |
+
+In the [Vev fallback](../experiments/data-integer-ranges/generated/vev/fallback/main.kvist),
+the same `row.items` appears in a transfer and a deletion. Both rows
+refer to the binding at 14:10. Look at the end of `detail` to tell
+which path runs each operation.
+
+| Location | Kind | Detail |
+|---|---|---|
+| 15:24 | transfer | `Return [hit? at 15:11 true]` |
+| 16:13 | delete | `row.items [hit? at 15:11 false]` |
+
+The test at 15:11 sends control to the return on a hit. Only a miss
+can reach the delete. If you omit the explicit delete, the report shows
+`Always on Fallthrough (Synthetic) [hit? at 15:11 false]` at the binding.
+Here `Always` applies to that exit alone.
+
+Nested conditions appear in the order taken. After branches rejoin,
+only conditions shared by all incoming paths remain. A loop body can
+show an iteration or a true test. A multiway arm can show its body
+location. These labels describe the control flow in the ownership graph.
+A missing label can mean the condition has no source location, or the
+graph has no separate block for that decision. A recorded test describes
+its value when evaluated, even if the variable changes later.
 
 `last-use` marks the last tracked read in source order, including a return
 or transfer. Different branches can execute different reads, and a loop can
@@ -453,6 +476,16 @@ kvist root
 
 The compiler does not search the current application repository for shipped
 packages.
+
+When inspecting a file directly, Kvist includes sibling files with
+the same package declaration if one is called `main.kvist` or has the
+directory's name, such as `vev/vev.kvist`. Without either entry point,
+a direct file check can lack imports that are visible when a consumer
+imports the whole directory. For example, without the sibling import
+of `kvist:arr`, `arr.push!` cannot expand to a native append. A nested
+owned value can then appear to have no recipient. Use `--source` to
+try the import in an editor buffer, or check the package through the
+consumer that imports it.
 
 ## Generated Files And Source Maps
 

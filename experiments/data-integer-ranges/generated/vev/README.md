@@ -119,3 +119,41 @@ return an empty relation, build one through a pointer or delete an
 intermediate relation and then return an empty one. The caller needs
 a contract for every field on every one of those exits. The reduced
 case establishes the caller side with a simpler producer.
+
+## Check the producer and grouped replacements
+
+```sh
+here=experiments/data-integer-ranges/generated/vev
+python3 -B "$here/producer/verify.py" --compiler ./kvist
+python3 -B "$here/verify.py" --compiler ./kvist --vev "$HOME/Projects/vev" \
+  --trace-producer --ownership-report /tmp/vev-ownership.json
+```
+
+In the [producer](producer/main.kvist), a skipped attempt and a failed
+fill both return a newly allocated empty row. Only the failure abandons
+a partial row. The driver removes the two explicit releases in a second
+run. It checks that the compiler materializes the empty result before
+deleting both fields of the partial row, leaves both fields live on
+success, and releases the returned row on a miss. It compares the branch
+conditions in `--locals` to the actual deletes in Odin. Both runs check
+the returned values and six caller deletes with memory tracking.
+
+The [grouped reset](replacement/grouped/main.kvist) replaces three
+arrays in a different order from their deletion. The test covers both
+the early return and the reset. The [compiler controls](../../../../tests/compiler_record_producers_test.odin)
+include stale views, incomplete writes and a private helper that changes
+from a scalar store to a destructive operation.
+
+The optional trace runs **after** collecting the ordinary Vev report.
+It creates an empty package entry point `src/vev/vev.kvist` in the staged
+copy so the directly inspected file sees the same imports as the package
+consumer. Without that context, `arr.push!` at 940:8 lacks its macro
+definition and checking its nested result fails at 940:62. The original
+file remains unchanged. For each of five fields of `deduped` at 697:9,
+the test checks deletion at 701:30 on failed append and transfer at
+703:13 on success. The earlier skip at 695:9 reaches neither operation.
+
+The ordinary report is identical to the one at `7e5aa159` with 608
+warnings at 399 positions. Vev's actual column conversion moves an
+already populated buffer, and its typed columns contain further owned
+storage. Neither is covered by the shallow grouped reset.

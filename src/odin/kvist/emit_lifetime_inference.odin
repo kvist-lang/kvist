@@ -1782,6 +1782,7 @@ form_is_borrowed_view_result :: proc(form: CST_Form, e: ^Emitter = nil) -> bool 
     if form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
         return false
     }
+    if native_split_projection(e, form) { return true }
     if proc_decl_borrowed_view_head(e, form.items[0].text) {
         return true
     }

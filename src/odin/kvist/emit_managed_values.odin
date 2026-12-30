@@ -813,7 +813,7 @@ emit_native_temp_cleanup :: proc(e: ^Emitter, source: CST_Form, ty, temp: string
     if type_text_is_dynamic_array(ty) {
         emit_line(e, fmt.tprintf("defer %s", managed_destroy_value_text(e, ty, temp)))
     } else {
-        emit_line(e, fmt.tprintf("defer delete(%s)", temp))
+        emit_line(e, fmt.tprintf("defer %s(%s)", native_delete_target(e), temp))
     }
 }
 
@@ -1855,7 +1855,7 @@ emit_managed_destructure_cleanup :: proc(
            binding_has_explicit_cleanup_for_name(binding, name) ||
            lifecycle_cleanup_handled[idx] ||
            result_types[idx] == "" || !type_text_has_managed_lifecycle(e, result_types[idx]) ||
-           body_deletes_name(body, name) {
+           body_deletes_name(e, body, name) {
             continue
         }
         // The result-lifecycle path above is authoritative when it installed

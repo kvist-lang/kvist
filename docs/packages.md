@@ -250,9 +250,18 @@ collection. This callback works for both searches and eager selection.
 Clojure's `some` tests the truth of each result. Kvist uses the explicit
 flag even for sequential Data. A successful result can be `false`, zero
 or Data `nil`. Check the flag to distinguish these from a miss. A returned
-native view still borrows its backing storage. If the callback creates
-an owned native buffer, transfer it only on success and release it in
-the caller. Clean up any scratch buffers before returning a miss.
+native view still borrows its backing storage.
+
+If the callback returns a fresh native buffer on success, the caller
+owns it. For `keep` and `keep-indexed`, free each owned result as well
+as the outer array. On a miss these three operations discard the value.
+For a direct named function or `fn` with native inputs, Kvist releases
+a rejected `[dynamic]T` when `T` is plain and every return is proven
+fresh or zero. Two callbacks with identical signatures can have different
+ownership. A borrowed array must stay live on both paths. For mixed or
+indirect callbacks, handle scratch storage in the callback and return
+`(zero [dynamic]T)` on a miss. See the [tracked examples](../examples/coverage/packages/core-collection-tests.kvist).
+
 Use `find` when a boolean predicate selects the item itself.
 The [backup check](../experiments/core-foundations/first-success/README.md)
 compares both operations with a direct loop.

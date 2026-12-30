@@ -94,8 +94,10 @@ Changing `value` to `other` in the imported record or `Critical` to
 `Critikal` in the imported enum invalidates the unchanged caller. The
 diagnostic points to the caller's stale operand. The enum error also
 points to the field declaration in the other package. Restoring the
-model recovers the prior cache entry. Internal names such as
-`m__Alias-Level` can still appear in diagnostic text.
+model recovers the prior cache entry. In this patch, `source` on a
+resolved imported type displays the package spelling, for example
+`m.Alias-Level`. The original form still expands with its internal
+identity, such as `m__Alias-Level`.
 
 The [delivery example](imported/delivery.kvist) follows a second
 [imported union](imported/model/delivery.kvist) through `Retry`,
@@ -105,6 +107,46 @@ Seven inputs check first-match ordering, a nested capture, the other
 tags and an empty union. Changing `Urgent` to `Prompt` in the model keeps
 file size and modification time unchanged. The stale `.Urgent` must get
 a diagnostic with a note at `Policy.priority`, including on a warm cache.
+
+## Importing the pattern macro
+
+The driver compares two layouts of the same three callers. First it
+puts the [planner](../patterns.kvist) and [typed helpers](candidate/schema.kvist)
+in the caller package. Then it moves both files into `./planner`, exports
+only `payload-case` and qualifies every call. In the patched compiler the
+two layouts produce byte-identical Odin and identical expansion of the
+sample call. Both run three tests with memory tracking.
+
+```clojure
+(import p "./planner")
+
+(defn- duration [x: Task] -> int
+  (p.payload-case Task x
+    (Task :queued (Pending :status .Busy :size n)) n
+    _ 0))
+```
+
+The [third caller](imported/jobs.kvist) supplies its private union
+`Task`. Its payload is a private alias for `Job`, whose `status` field
+uses a private enum. Previously the imported helper rejected `Pending`
+as unavailable. The patch lets a real field or payload row carry the
+caller's declaration through the helper. The name and owner of the
+declaration remain separate. Foreign private declarations, including
+those reached through public aliases, stay unavailable.
+
+A [second caller file](packaged/caller.kvist) defines macros with the
+same names as the entry point and two helpers. The [planner package](packaged/planner.kvist)
+also declares incompatible types with the same names as the caller's
+types. The qualified macro uses its own helpers and the caller's type
+in this fourth tracked test. Direct access to a private helper, guessing
+a caller type by name and fabricating a member row are rejected.
+
+Changing the arity check in the imported private planner from three to
+four, with identical file size and timestamp, invalidates the untouched
+caller. The error points at the caller's pattern. Restoring the planner
+recovers the cache entry. In one REPL session the imported macro returns
+`16`, rejects `.Stale` at the exact operand range with a note at
+`Job.status`, then runs the existing `duration` function and returns `7`.
 
 ## Diagnostics
 
@@ -156,7 +198,7 @@ arms are each paired with all 27 target patterns over these fields.
 The macro rejects the target precisely when all its possible inputs
 in the table were already covered.
 
-Keep the ordering, field traversal and capture rules in Kvist. Test
-larger schemas and imported macro definitions, improve diagnostic
-names and decide whether subject types can be inferred before choosing
-a public syntax.
+Keep the ordering, field traversal and capture rules in Kvist.
+Before choosing a public syntax, test subject type inference and
+alias handling through re-exported macros. Decide how a wildcard
+should handle a private payload that the caller never names.

@@ -103,6 +103,9 @@ emit_scoped_nested_expr :: proc(e: ^Emitter, form: CST_Form, expected_type: stri
 }
 
 emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_type := "") -> (string, Compile_Error, bool) {
+    if decl_head_name(form) == "addr" && len(form.items) == 2 && native_split_projection(e, form.items[1]) {
+        return emit_expr_for_expected_type(e, form, expected_type)
+    }
     if form.kind == .List && len(form.items) > 0 &&
        (is_symbol(form.items[0], "and") || is_symbol(form.items[0], "or")) {
         return emit_operator_expr(e, form, expected_type)
@@ -194,6 +197,12 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
             }
             expected_type, has_expected_type := call_arg_expected_type(e, rewritten, idx)
             item_is_owned_native := form_produces_owned_value(item, e)
+            // A nested allocation in a split argument materializes the split
+            // itself. Its name replaces the call before indexing, so that
+            // temporary needs the same cleanup as the direct projection.
+            if idx == 1 && native_split_projection(e, form) && form_has_nested_owned_value(item, e) {
+                item_is_owned_native = true
+            }
             if item.kind == .Vector || item.kind == .Brace || item.kind == .Set {
                 // Bare collection syntax is contextual. A vector accepted as
                 // a native array/struct argument is not an owned dynamic
@@ -1246,11 +1255,11 @@ branch_obvious_type_for_expected_type :: proc(
     return obvious_form_type(e, form)
 }
 
-// Alias.None and Error.Failed can denote the same enum. Preserve a
-// distinct declaration's identity even when it inherits the same members.
+// Compare the targets of ordinary aliases, including re-exports from
+// imported packages. A distinct declaration still has its own identity.
 inferred_branch_types_match :: proc(e: ^Emitter, lhs, rhs: string) -> bool {
     if lhs == rhs { return true }
-    if _, found := case_enum_decl(e, lhs); !found { return false }
+    if strings.has_prefix(lhs, "distinct ") || strings.has_prefix(rhs, "distinct ") { return false }
     return resolved_zero_type_text(e, lhs, preserve_distinct = true) ==
            resolved_zero_type_text(e, rhs, preserve_distinct = true)
 }

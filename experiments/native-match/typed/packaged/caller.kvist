@@ -1,0 +1,17 @@
+(package tests)
+(import p "./planner")
+(import t "kvist:test")
+
+;; The planner must resolve private helpers in its own package.
+(defmacro- expand-cases [T x arms] (error "caller expand-cases used"))
+(defmacro- field-row [record key rows] (error "caller field-row used"))
+(defmacro- payload-case [T x & arms] (error "caller payload-case used"))
+
+(defn- from-caller [task: Task] -> int
+  (p.payload-case Task task
+    (Task :queued (Pending :status .Busy :size n)) (+ n 1)
+    _ 0))
+
+(t.deftest separate-helper-and-type-scopes
+  (t.is (= (from-caller (Task :queued (Job .Busy 12))) 13))
+  (t.is (= (from-caller (zero Task)) 0)))

@@ -107,16 +107,20 @@ guarded_result_fields_match :: proc(
         record_view_dependency(e, producer.name)
         leaves := infer_proc_native_result_leaves(e, producer, index, count)
         defer delete_struct_field_slice(&leaves)
-        if len(leaves) != len(expected) { return false }
-        for i in expected {
-            field := record.fields[i]
-            matched := false
-            for leaf in leaves {
-                if field.name == leaf.name && field.ty == leaf.ty { matched = true; break }
-            }
-            if !matched { return false }
-        }
-        return true
+        return result_fields_match_leaves(record, expected, leaves[:])
     }
     return false
+}
+
+result_fields_match_leaves :: proc(record: ^Struct_Decl, expected: []int, leaves: []Struct_Field) -> bool {
+    if len(leaves) != len(expected) { return false }
+    for i in expected {
+        field := record.fields[i]
+        matched := false
+        for leaf in leaves {
+            if field.name == leaf.name && field.ty == leaf.ty { matched = true; break }
+        }
+        if !matched { return false }
+    }
+    return true
 }
