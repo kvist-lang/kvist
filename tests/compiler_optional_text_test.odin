@@ -180,6 +180,10 @@ struct_key_selects_the_reader_but_does_not_own_the_text :: proc(t: ^testing.T) {
     for sample in ([]struct{binding: string, warnings: int}{
         {`[v found] (field key s "b" true)`, 1},
         {`v (try (field key s "b" true))`, 1},
+        {`v (try (field key :hit true :b "b" :a s))`, 1},
+        {`[v found] (field :a s :key key :hit true :b "b")`, 1},
+        {`v (or-else (field :b "b" :hit true :key (Title 0) :a s) "")`, 1},
+        {`v (or-else (field key :b s :hit true :a "a") "")`, 0},
         {`v (or-else (field (Title 0) s "b" true) "")`, 1},
         {`v (relay key s "b" true "")`, 1},
         {`v (relay key "a" s true "")`, 0},
@@ -201,4 +205,63 @@ struct_key_selects_the_reader_but_does_not_own_the_text :: proc(t: ^testing.T) {
             testing.expect_value(t, source[warning.span.start:warning.span.end], "v")
         }
     }
+}
+
+@(test)
+struct_reader_maps_named_arguments_per_member_order :: proc(t: ^testing.T) {
+    header :: `(package main)
+(import strings "core:strings")
+(defstruct Title [id: int])
+(defstruct Cost [id: int])
+(defn title [key: Title a: string b: string hit: bool] -> [v: string ok: bool] (return a hit))
+(defn cost [b: string a: string hit: bool key: Cost] -> [v: int ok: bool] (return key.id hit))
+(def field (overload cost title))
+`
+    for sample in ([]struct{args: string, warnings: int}{
+        {`:b "x" :a s :key key :hit true`, 1},
+        {`:b s :a "x" :key key :hit true`, 0},
+    }) {
+        source := fmt.tprintf(`%s(defn probe []
+  (let [s (strings.clone "abc") key (Title 0) v (or-else (field %s) "")]
+    (delete s)
+    (println v)))`, header, sample.args)
+        result, issue, ok := kvist.compile_source_with_map(source)
+        defer kvist.compile_error_delete(&issue)
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        if !testing.expectf(t, ok && len(result.warnings) == sample.warnings, "%s %s %v", sample.args, issue.message, result.warnings) { continue }
+        for warning in result.warnings {
+            testing.expect_value(t, warning.code, kvist.Compile_Warning_Code.Ownership_Borrowed_Escape)
+            testing.expect_value(t, source[warning.span.start:warning.span.end], "v")
+        }
+    }
+    source := header + `(defn probe []
+  (let [key (Title 0)]
+    (println (or-else (field :b "x" :a (strings.clone "s") :key key :hit true) ""))))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    testing.expect(t, !ok && strings.contains(issue.message, "owned reader argument"), issue.message)
+    testing.expect_value(t, source[issue.span.start:issue.span.end], `(strings.clone "s")`)
+}
+
+@(test)
+struct_reader_reports_odin_group_and_source_argument :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defstruct Title [id: int])
+(defstruct Cost [id: int])
+(defn title [key: Title a: string b: string] -> [v: string ok: bool] (return a true))
+(defn cost [key: Cost a: string b: string] -> [v: int ok: bool] (return key.id true))
+(def field (overload cost title))
+(defn probe [key: Title name: string] -> string
+  (or-else (field :b "" :a name :key key) ""))`
+    report, issue, ok := kvist.lifetimes_calls_source("main.kvist", source)
+    defer delete(report)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.contains(report, "\tfield\tgroup\tfield\t"), report)
+    testing.expect(t, strings.contains(report, "\tfield\tborrow\ttitle\t"), report)
+    testing.expect(t, strings.contains(report, "\tfield\tresult v borrows argument 2 (name)"), report)
+    testing.expect(t, !strings.contains(report, "\tfield\tselected\t"), report)
 }

@@ -1,4 +1,4 @@
-"""Compare the Event macro with typed helpers and an isolated compiler patch."""
+"""Check standard constructor matching and optionally replay the historical schema comparison."""
 
 import argparse
 import json
@@ -29,25 +29,26 @@ def run(folder, env, *args, error=None, stdin=None):
     return r.stdout if args[1] in ("compile", "macroexpand", "repl") else log
 
 
-def cli_for(mode, work, *, constructors=False):
+def cli_for(mode, work):
     folder = work / mode
     folder.mkdir()
     env = dict(os.environ, KVIST_ROOT=str(folder / "src/kvist"), KVIST_CACHE_DIR=str(folder / "cache"),
                TMPDIR=str(folder) + os.sep, GIT_CEILING_DIRECTORIES=str(work))
     for k in ("KVIST_NO_COMPILE_CACHE", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
         env.pop(k, None)
-    shutil.copytree(ROOT / "src", folder / "src")
-    if mode == "candidate":
-        run(folder, env, "git", "apply", HERE / "candidate/inspect.patch")
-    if constructors:
-        run(folder, env, "git", "apply", HERE / "constructors/dispatch.patch")
-        core = folder / "src/kvist/core"
-        # Stage the planner in a single private helper scope.
-        sources = [HERE.parent / "patterns.kvist", HERE / "candidate/schema.kvist", HERE / "constructors/match.kvist"]
-        body = "".join(p.read_text().split("\n", 1)[1] for p in sources)
-        (core / "native_match.kvist").write_text("(package core)\n" + body)
+    if mode == "current":
+        shutil.copytree(ROOT / "src", folder / "src")
+    else:
+        # The earlier schema experiment changes the same internals that
+        # now host the private planner. Replay it only on its original base.
+        archive = subprocess.check_output(["git", "-C", ROOT, "archive",
+                                           "859124568350da394ed1fc60164029444974cd68", "src"],
+                                          env=dict(env, GIT_NO_LAZY_FETCH="1"))
+        subprocess.run(["tar", "-xf", "-"], cwd=folder, input=archive, check=True)
+        if mode == "candidate":
+            run(folder, env, "git", "apply", HERE / "candidate/inspect.patch")
     cli = folder / "kvist"
-    flags = [] if mode == "standard" else [TYPED]
+    flags = [] if mode in ("standard", "current") else [TYPED]
     run(folder, env, "odin", "build", "src/cli/kvist", "-thread-count:3",
         "-warnings-as-errors", *flags, "-out:" + str(cli))
     return cli, env
@@ -82,7 +83,7 @@ def check_edit(cli, env, app, filename, old, new, message, token, field=None, mo
 
     write(source.replace(old, new))
     try:
-        expected = location(app / filename, token if cli.parent.name == "candidate" else "(event-case")
+        expected = location(app / filename, token if cli.parent.name not in ("standard", "typed") else "(event-case")
         for flags in (("test", "main.kvist", "--explain-cache"), ("compile", "main.kvist")):
             for e in (env, dict(env, KVIST_NO_COMPILE_CACHE="1")):
                 diagnostic = run(app, e, cli, *flags, error=message)
@@ -341,17 +342,16 @@ def compare(work):
     print("Identical Event expansion and generated Odin across all three builds.")
 
 
-def check_constructors(work):
-    cli, env = cli_for("candidate", work, constructors=True)
-    app = cli.parent / "constructors"
+def check_constructors(work, cli, env):
+    app = work / "constructors"
     app.mkdir()
     shutil.copyfile(HERE / "constructors/main.kvist", app / "main.kvist")
     shutil.copytree(HERE / "imported/model", app / "model")
     shutil.copyfile(HERE / "inferred/private.kvist", app / "model/private.kvist")
     tracked(cli, env, app, 3, "miss")
     odin = run(app, env, cli, "compile", "main.kvist")
-    if odin.count("observed(decision, visits)") != 1 or "#assert((type_of(subject_" not in odin:
-        raise AssertionError("expected one evaluation and a static type check")
+    if odin.count("observed(decision, visits)") != 1 or "__kvist_match_type" in odin or "#partial switch" not in odin:
+        raise AssertionError("expected one evaluation and a native type switch")
     check_edit(cli, env, app, "main.kvist", "Urgent", "Latest",
                "expected m.Alias-Priority pattern at .Urgent", ".Urgent", "priority:",
                model_file="model/delivery.kvist")
@@ -375,8 +375,9 @@ def check_constructors(work):
 (defn bad [value: {ty}] -> int
   (match value (Reply :timed-out n) n _ 0))
 """)
-        diagnostic = run(app, env, cli, "test", "main.kvist", error="match expects a subject of type Reply")
-        if "probe.kvist:3:" not in diagnostic:
+        diagnostic = run(app, env, cli, "compile", "main.kvist",
+                         error=f"match expects a subject of type Reply, got {ty}")
+        if diagnostic.count("probe.kvist:3:") != 1:
             raise AssertionError(diagnostic)
     probe.write_text("""(package tests)
 (defn bad [value: Data] -> int
@@ -388,19 +389,37 @@ def check_constructors(work):
     print("Constructor match checked actual subject types, captures, ordering, visibility and Data dispatch.")
 
 
+    # When only Odin can determine the type, the invalid switch must
+    # remain uninstantiated. Check both a good and a bad specialization.
+    generic = """(package tests)
+(defn generic [value: $T] -> int
+  (match value (Reply :timed-out n) n _ 0))
+(defn apply-generic [] -> int (generic {value}))
+"""
+    probe.write_text(generic.format(value="(m.Reply :timed-out 4)"))
+    run(app, env, cli, "test", "main.kvist", "--track-memory")
+    probe.write_text(generic.format(value="(int 4)"))
+    diagnostic = run(app, env, cli, "test", "main.kvist", "--track-memory", error="match expects a subject of type Reply")
+    if "probe.kvist:3:" not in diagnostic or diagnostic.count("Error:") != 1:
+        raise AssertionError(diagnostic)
+    print("A mismatched Odin specialization gives one diagnostic at the match.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--constructors", type=Path, metavar="DIR",
-                        help="build only the standalone constructor experiment under DIR/candidate")
+    parser.add_argument("--compiler", type=Path, help="existing standard Kvist executable")
+    parser.add_argument("--library", type=Path, default=ROOT / "src/kvist")
+    parser.add_argument("--historical", action="store_true", help="also replay three schemas on 85912456")
     args = parser.parse_args()
-    if args.constructors:
-        work = args.constructors.resolve()
-        work.mkdir(parents=True, exist_ok=True)
-        cli, env = cli_for("candidate", work, constructors=True)
-        print(cli)
-    else:
-        with tempfile.TemporaryDirectory(prefix="kvist-patterns-") as tmp:
-            work = Path(tmp).resolve()
+    with tempfile.TemporaryDirectory(prefix="kvist-patterns-") as tmp:
+        work = Path(tmp).resolve()
+        if args.compiler:
+            cli = args.compiler.resolve()
+            env = dict(os.environ, KVIST_ROOT=str(args.library.resolve()), KVIST_CACHE_DIR=str(work / "cache"),
+                       TMPDIR=str(work))
+            env.pop("KVIST_NO_COMPILE_CACHE", None)
+        else:
+            cli, env = cli_for("current", work)
+        check_constructors(work, cli, env)
+        if args.historical:
             compare(work)
-            (work / "native").mkdir()
-            check_constructors(work / "native")

@@ -1,0 +1,102 @@
+(package tests)
+(import t "kvist:test")
+(import mem "core:mem")
+(import strings "core:strings")
+(import m "./model")
+
+(defn- observed [message: m.Message visits: ^int] -> m.Message
+  (inc! visits^)
+  message)
+
+(defn- inspect [message: m.Message visits: ^int name: string body: []byte] -> int
+  (match (observed message visits)
+    (m.Message :view (m.View :title "skip")) 0
+    (m.Message :view (m.View :title title :bytes bytes))
+    (if (and (= (raw-data title) (raw-data name)) (= (raw-data bytes) (raw-data body)))
+      (len bytes) -2)
+    _ -1))
+
+(t.deftest views-borrow-the-original-storage
+  (let [name (strings.clone "shore") :defer
+        bytes (make []byte 7) :defer
+        visits 0
+        allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [seen (addr visits)
+          n (inspect (m.Message :view (m.View name bytes)) seen name bytes)
+          skipped (inspect (m.Message :view (m.View "skip" bytes)) seen name bytes)
+          hidden (inspect (m.hidden) seen name bytes)
+          empty (inspect (zero m.Message) seen name bytes)]
+      (set! context.allocator allocator)
+      (t.is (= 0 track.total-allocation-count))
+      (t.is (= n 7))
+      (t.is (= skipped 0))
+      (t.is (= hidden -1))
+      (t.is (= empty -1))
+      (t.is (= visits 4)))))
+
+(defn- copied-title [] -> string
+  (let [name (strings.clone "shore") :defer
+        message (m.Message :view (m.View name nil))]
+    (match message
+      (m.Message :view (m.View :title title)) (strings.clone title)
+      _ (strings.clone "missing"))))
+
+(t.deftest explicit-copy-outlives-the-source
+  (let [copy (copied-title) :defer]
+    (t.is (= copy "shore"))))
+
+(defn- values [packet: m.Packet] -> Data
+  (match packet
+    (m.Packet :row (m.Row :values items)) items
+    (m.Packet :values items) items
+    _ nil))
+
+(defn- from-record [] -> Data
+  (let [row (m.Row [2 3 5])]
+    (values (m.Packet :row row))))
+
+(defn- from-vector [] -> Data
+  (let [items: Data [7 11]]
+    (values (m.Packet :values items))))
+
+(t.deftest managed-captures-outlive-both-owners
+  (let [a (from-record) b (from-vector)]
+    (t.is (= a [2 3 5]))
+    (t.is (= b [7 11]))))
+
+(t.deftest retaining-managed-views-does-not-deep-copy
+  (let [row (m.Row [2 3 5]) items: Data [7 11]
+        allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [a (values (m.Packet :row row)) b (values (m.Packet :values items))]
+      (set! context.allocator allocator)
+      (t.is (= 0 track.total-allocation-count))
+      (t.is (= (count a) 3))
+      (t.is (= (count b) 2)))
+    (t.is (= (count row.values) 3))
+    (t.is (= (count items) 2))))
+
+(defn- width [packet: m.Packet] -> int
+  (case packet (m.Row row) (count row.values) 0))
+
+(t.deftest a-fresh-record-in-a-union-needs-one-cleanup
+  (let [data: Data [1 2 3] packet (m.Packet :row (m.Row data))]
+    (t.is (= 3 (width packet)))
+    (t.is (= 3 (match packet (m.Packet :row (m.Row :values items)) (count items) _ 0)))))
+
+(t.deftest a-temporary-subject-lives-through-the-last-read
+  (let [n (match (m.Packet (m.Row [4 5]))
+            (m.Packet :row (m.Row :values items)) (count items)
+            _ 0)]
+    (t.is (= n 2))))
+
+(t.deftest a-captured-reference-survives-its-temporary-subject
+  (let [v: Data (match (m.Packet :row (m.Row [4 5]))
+                  (m.Packet :row (m.Row :values items)) items
+                  _ nil)]
+    (t.is (= v [4 5]))))

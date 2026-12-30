@@ -1,7 +1,7 @@
 (package tests)
 
 ;; The same names also construct slots for writes when passed integer IDs.
-(def- stored-days (keep b.payment-days))
+(def- recorded-days (keep b.payment-days))
 (def- companies (comp (keep a.company) (take 1)))
 
 (defn- add-term [n: int days: int] -> int (+ n 1))
@@ -15,13 +15,13 @@
     (mem.tracking-allocator-init (addr track) allocator allocator)
     (defer (mem.tracking-allocator-destroy (addr track)))
     (set! context.allocator (mem.tracking-allocator (addr track)))
-    (let [sum (transduce stored-days + 0 rows)
-          present (transduce stored-days add-term 0 rows)
+    (let [sum (transduce recorded-days + 0 rows)
+          present (transduce recorded-days add-term 0 rows)
           same (transduce companies
                  (fn [prior: bool x: string] -> bool
                    (and (= x "Syd") (= (raw-data x) (raw-data name))))
                  false rows)
-          missing (transduce stored-days add-term 0 (slice rows 0 1))]
+          missing (transduce recorded-days add-term 0 (slice rows 0 1))]
       (set! context.allocator allocator)
       (v.close (addr memory))
       (t.is (= 0 track.total-allocation-count))

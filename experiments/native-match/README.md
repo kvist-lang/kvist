@@ -1,22 +1,24 @@
-# Native patterns for discussion
+# Native constructor patterns
 
-[main.kvist](main.kvist) runs today. It is a reference for the [open syntax
-decision](../../docs/design-review-2026-12-25.md#19-extend-match-to-native-types).
-The [private macro](patterns.kvist) runs the constructor design under
-the name `event-case`. The two `match` forms below remain proposals.
-The standard language supports
-[`match` on Data](../../docs/language.md#match) and `case` on native payloads.
+The [standard language](../../docs/language.md#constructor-patterns)
+supports `match` on native unions and on Data. The [Event program](main.kvist)
+keeps the original `case` and [reference macro](patterns.kvist) for
+comparison. The [driver](verify.py) exercises the same program with
+native `match` and no application-defined pattern macros. The
+[parcel example](../../examples/language/match.kvist) runs directly.
 
 ```sh
-kvist test experiments/native-match/main.kvist --track-memory --ownership-audit
-python3 experiments/native-match/verify.py "$(command -v kvist)"
-python3 -B experiments/native-match/typed/verify.py
+./kvist run examples/language/match.kvist
+python3 -Bu experiments/native-match/verify.py ./kvist
+python3 -Bu experiments/native-match/typed/verify.py --compiler ./kvist
+python3 -Bu experiments/native-match/ownership/verify.py --compiler ./kvist
 ```
 
-The [typed comparison](typed/README.md) builds three compilers in a
-temporary directory. The ordinary and typed builds use unmodified Kvist
-sources. The third copy adds experimental union inspection, type
-resolution for declared members and diagnostics at the offending operand.
+The [declaration checks](typed/README.md#matching-an-expression)
+exercise imported types, aliases and diagnostics. The
+[memory tests](ownership/README.md) cover borrowed and retained
+captures. A [Vev comparison](../functional-vev/attributes/README.md)
+uses the same source forms for invoice decisions.
 
 ## What to compare
 
@@ -35,8 +37,8 @@ already express the selection with a type case and dot access.
   "empty")
 ```
 
-A **constructor pattern** could mirror the syntax used to create the event.
-This sketch uses the union's field name to select its payload.
+A **constructor pattern** mirrors the syntax used to create the event.
+This example uses the union's field name to select its payload.
 
 ```clojure
 (match event
@@ -49,33 +51,16 @@ This sketch uses the union's field name to select its payload.
   _ "empty")
 ```
 
-A **payload pattern** could instead use the type names already used in
-`case`. This avoids repeating the union constructor but makes a rename of
-the payload type visible at every use. A change to a union field name
-would have the opposite effect.
+The union constructor makes `(Event :retry 0)` unambiguous. For
+comparisons against existing variables, use an ordinary predicate.
+Keep `:keys` for Data.
 
-```clojure
-(match event
-  (Account :active true :profile (Profile :role .Admin :name name)) name
-  (Account :active true) "member"
-  (Account) "inactive"
-  (int 0) "first"
-  (int _) "retry"
-  _ "empty")
-```
+## What the compiler checks
 
-The constructor version keeps `(Event :retry 0)` unambiguous. In the
-payload version `(int 0)` resembles a conversion and `(Account)` needs
-a rule for an empty field list. Prefer the constructor version for review.
-In both versions an omitted field would be unconstrained, regardless of its
-constructor default. Plain names would capture and `_` would discard.
-Keep explicit comparisons against existing variables in ordinary code
-until there is a separate decision on guards. Keep `:keys` for Data.
-
-## What the private macro checks
-
-The standard build uses a [handwritten schema](schema.kvist). The
-[shared expansion](patterns.kvist) emits one `case` and preserves the
+The [built-in planner](../../src/kvist/core/internal/native_match.kvist)
+reads declarations through a private compiler interface and emits a type
+switch. The [reference macro](patterns.kvist) uses a
+[handwritten schema](schema.kvist). Both preserve the
 source order of arms within each variant. A capture is bound only inside
 the selected arm. The final `_` covers the empty union and any remaining
 payloads.
@@ -86,7 +71,7 @@ Several earlier arms can also cover one later pattern. In this example,
 the first two arms already handle every administrator.
 
 ```clojure
-(event-case event
+(match event
   (Event :login (Account :active true :profile (Profile :role .Admin))) 1
   (Event :login (Account :active false)) 2
   (Event :login (Account :profile (Profile :role .Admin))) 3
@@ -102,7 +87,7 @@ A zero-initialized union has no payload.
 [The driver](verify.py) runs three tracked tests and checks 15 invalid
 patterns. It compares 108 reachability decisions with a truth table.
 Two additional probes distinguish returning a captured view from returning
-a copy. The standard compiler reports errors at the macro call. See
+a copy. The reference macro reports errors at the call. Native patterns can point to the offending field. See
 the [comparison](typed/README.md#diagnostics) for the difference between
 declaration notes and operand locations.
 

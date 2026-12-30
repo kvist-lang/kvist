@@ -48,7 +48,7 @@ let_initializer_needs_scope :: proc(e: ^Emitter, bindings: []Binding) -> bool {
     defer pop_local_type_scope(e)
     for inner in bindings {
         if inner.deferred_delete || inner.defer_with_cleanup || inner.err_deferred_delete ||
-           binding_value_is_let(inner) { return true }
+           binding_value_is_let(inner) || inline_managed_union_variant(e, inner.value) != nil { return true }
         before := len(e.local_types)
         bind_obvious_binding_types(e, inner)
         for param in e.local_types[before:] {

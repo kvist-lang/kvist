@@ -9890,3 +9890,26 @@ repl_scalar_adapter_resolves_functions_named_like_its_locals :: proc(t: ^testing
         testing.expect(t, strings.contains(result.output, fmt.tprintf("value := %s()", alias)), name)
     }
 }
+
+@(test)
+native_match_repl_uses_package_and_session_types :: proc(t: ^testing.T) {
+    batch :: `(defstruct Payload [count: int])
+(defunion Batch [payload: Payload no: int])
+`
+    for sample in ([]struct{history, source: string}{
+        {"", "(match (Value :i 17) (Value :i n) n _ 0)"},
+        {"", batch + "(match (Batch :payload (Payload 42)) (Batch :payload (Payload :count n)) n _ 0)"},
+        {batch, "(def Report Batch) (match (Batch :no 10) (Report :no n) n _ 0)"},
+    }) {
+        result, err, ok := kvist.compile_eval_path_with_map(
+            "examples/language/unions.kvist", sample.source,
+            repl_generation = true, repl_session_source = sample.history,
+        )
+        defer kvist.compile_error_delete(&err)
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        if !testing.expectf(t, ok, "%s: %s", sample.source, err.message) { continue }
+        testing.expect(t, strings.contains(result.output, "#partial switch"), sample.source)
+    }
+}

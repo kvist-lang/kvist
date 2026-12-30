@@ -104,6 +104,14 @@ emit_automatic_native_delete_value :: proc(
     }
 }
 
+emit_union_payload_cleanup :: proc(e: ^Emitter, variant_type, payload_name: string) {
+    if type_text_has_data_lifecycle(e, variant_type) {
+        emit_line(e, managed_destroy_value_text(e, variant_type, payload_name))
+    } else {
+        emit_automatic_native_delete_value(e, variant_type, payload_name)
+    }
+}
+
 emit_owned_union_result_cleanup :: proc(
     e: ^Emitter,
     form: CST_Form,
@@ -136,7 +144,7 @@ emit_owned_union_result_cleanup :: proc(
     e.indent += 1
     emit_line(e, fmt.tprintf("case %s:", variant_type))
     e.indent += 1
-    emit_automatic_native_delete_value(e, variant_type, payload_name)
+    emit_union_payload_cleanup(e, variant_type, payload_name)
     e.indent -= 1
     e.indent -= 1
     emit_line(e, "}")
@@ -180,7 +188,7 @@ emit_owned_union_result_guarded_cleanup :: proc(
     e.indent += 1
     emit_line(e, fmt.tprintf("case %s:", variant_type))
     e.indent += 1
-    emit_automatic_native_delete_value(e, variant_type, payload_name)
+    emit_union_payload_cleanup(e, variant_type, payload_name)
     e.indent -= 1
     e.indent -= 1
     emit_line(e, "}")
@@ -1096,6 +1104,10 @@ form_produces_owned_managed_type :: proc(
         }
         if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
             switch form.items[0].text {
+            case "type-case":
+                // The typed block already returns one owned Data reference,
+                // even when a captured value needs the expected result type.
+                return true
             case "if", "when", "cond", "case":
                 // These surface forms lower to Data-normalized `if`
                 // expressions when their call/binding context expects Data.

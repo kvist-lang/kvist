@@ -835,7 +835,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                 if writer := emitted_array_writer(e, head_name, general_args); writer != nil {
                     inspect_call_use(e, head.span, "selected", writer.name)
                 } else {
-                    inspect_call_use(e, head.span, "group", head_name, "resolved by Odin")
+                    inspect_overload_group(e, form, head_name)
                 }
             }
         }

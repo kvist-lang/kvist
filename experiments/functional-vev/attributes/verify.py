@@ -11,6 +11,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 PINS = {
+    "transfers": ("2eccc472c97ed956fe926b8d7f778b0933c23bcb", 30),
     "attributes": ("9cbef5a4cd9154b2795484288c4f143c432c0595", 19),
     "navigation": ("8fe427a7475aa44496259dcc8a739d45a11eb1a5", 23),
 }
@@ -27,7 +28,7 @@ def replace_keep(path, readers):
     path.write_text(source)
 
 
-def run(app, work, compiler, library, label, count):
+def run(app, work, compiler, library, label, count, saved):
     generated = work / "client.odin"
     env = dict(os.environ, KVIST_ROOT=str(library), KVIST_CACHE_DIR=str(work / "cache"),
                TMPDIR=str(work), PWD=str(app))
@@ -48,7 +49,7 @@ def run(app, work, compiler, library, label, count):
             raise RuntimeError(f"{label} {mode} failed\n{log[:4000]}")
         print(f"{label} {mode}: {count} tracked tests, {len(warnings)} known page warning(s)")
     code = generated.read_text()
-    for reader, calls in (("payment_days", 5), ("company", 2)):
+    for reader, calls in (("payment_days", 5 + saved), ("company", 2 + saved)):
         if code.count(f"__read_{reader}(kvist_item)") != calls:
             raise RuntimeError(f"Expected {calls} direct calls to read_{reader}")
     return code
@@ -59,8 +60,8 @@ def main():
     parser.add_argument("--vev", required=True, type=Path)
     parser.add_argument("--compiler", required=True, type=Path)
     parser.add_argument("--library", type=Path, default=HERE.parents[2] / "src/kvist")
-    parser.add_argument("--constructors", type=Path, help="optional typed trial's candidate directory")
-    parser.add_argument("--snapshot", choices=PINS, default="attributes")
+    parser.add_argument("--constructors", type=Path, help="optional alternate compiler directory for the match comparison")
+    parser.add_argument("--snapshot", choices=PINS, default="transfers")
     args = parser.parse_args()
     revision, original = PINS[args.snapshot]
     cli, library = args.compiler.resolve(), args.library.resolve()
@@ -76,11 +77,18 @@ def main():
         app = work / "examples/invoicing"
         summary, catalog = app / "tests/summary.kvist", app / "tests/catalog.kvist"
         shutil.copy(HERE / summary.name, summary)
+        fields = work / "experiments/functional/fields/fields.kvist"
+        saved = args.snapshot == "transfers"
+        original_catalog, original_fields = catalog.read_text(), fields.read_text()
+        if saved:
+            # Vev adopted public attributes. Reconstruct its earlier explicit
+            # spellings only for the baseline in this temporary archive.
+            replace_keep(catalog, READERS)
+            fields.write_text(original_fields.replace("(defn- ~read ", "(defn ~read "))
         replace_keep(summary, READERS)
         print(f"Vev {revision}")
-        reference = run(app, work, cli, library, "explicit", original + 1)
+        reference = run(app, work, cli, library, "explicit", original + 1, saved)
 
-        fields = work / "experiments/functional/fields/fields.kvist"
         fields.write_text(fields.read_text().replace("(defn ~read ", "(defn- ~read "))
         result = subprocess.run([cli, "compile", "tests/main.kvist", "-o", work / "private.odin"],
                                 cwd=app, env=dict(env, KVIST_ROOT=str(library), KVIST_CACHE_DIR=str(work / "cache")),
@@ -89,14 +97,17 @@ def main():
             raise RuntimeError(f"Direct access to a private reader should fail\n{result.stderr[:1000]}")
         for path in (summary, catalog):
             replace_keep(path, {value: name for name, value in READERS.items()})
-        selected = run(app, work, cli, library, "overload", original + 1)
+        if saved and (catalog.read_text() != original_catalog or fields.read_text() != original_fields):
+            raise RuntimeError("The selected client must use the original Vev catalog and fields")
+        selected = run(app, work, cli, library, "overload", original + 1, saved)
         if reference != selected:
-            raise RuntimeError("Changing the seven reader selections changed generated client code")
-        print("Identical generated client, seven direct calls, private readers inaccessible")
+            raise RuntimeError("Changing the reader selections changed generated client code")
+        print(f"Identical generated client, {7 + 2 * saved} direct calls, private readers inaccessible")
+        shutil.copy(HERE / "decisions.kvist", app / "tests")
         if args.constructors:
             candidate = args.constructors.resolve()
-            shutil.copy(HERE / "decisions.kvist", app / "tests")
-            run(app, work, candidate / "kvist", candidate / "src/kvist", "constructors", original + 2)
+            cli, library = candidate / "kvist", candidate / "src/kvist"
+        run(app, work, cli, library, "constructors", original + 2, saved)
 
 
 if __name__ == "__main__":

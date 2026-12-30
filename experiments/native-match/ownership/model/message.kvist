@@ -1,0 +1,9 @@
+(package model)
+
+(defstruct View [title: string bytes: []byte])
+(defstruct- Hidden [reason: int])
+(defunion Message [view: View hidden: Hidden])
+(defn hidden [] -> Message (Message :hidden (Hidden 7)))
+
+(defstruct Row [values: Data])
+(defunion Packet [row: Row values: Data])

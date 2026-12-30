@@ -35,6 +35,11 @@ typed_macro_position :: proc(name: string) -> u32 {
     if scope == nil { return 0 }
     if scope.positions == nil {
         scope.positions = make(map[string]u32)
+        for top, i in scope.imported_declarations {
+            if name, declared := decl_symbol_name(top.form); declared {
+                scope.positions[name] = u32(len(scope.declarations)+i+1)
+            }
+        }
         for top, i in scope.declarations {
             decl := top.form
             if len(decl.items) >= 2 && decl.items[1].kind == .Symbol &&
@@ -51,7 +56,7 @@ typed_macro_position :: proc(name: string) -> u32 {
         switch decl_head_name(top.form) {
         case "defstruct", "defstruct-", "defenum", "defenum-", "defunion", "defunion-":
             if declared, ok := decl_symbol_name(top.form); ok && declared == name {
-                return u32(len(scope.declarations)+i+1)
+                return u32(len(scope.declarations)+len(scope.imported_declarations)+i+1)
             }
         }
     }
@@ -64,6 +69,8 @@ typed_macro_declaration :: proc(id: u32) -> (CST_Top_Form, bool) {
     i := int(id-1)
     if i < len(scope.declarations) { return scope.declarations[i], true }
     i -= len(scope.declarations)
+    if i < len(scope.imported_declarations) { return scope.imported_declarations[i], true }
+    i -= len(scope.imported_declarations)
     if i >= len(scope.generated_types) { return {}, false }
     return scope.generated_types[i], true
 }
@@ -87,6 +94,7 @@ typed_macro_resolve_type :: proc(ref: CST_Form) -> (u32, bool) {
         if !found { return 0, false }
         decl := top.form
         if unresolved_package_name(decl, current) { return 0, false }
+        if planning_native_match() && !native_match_visible(top) { return 0, false }
         switch decl_head_name(decl) {
         case "defstruct", "defstruct-", "defenum", "defenum-", "defunion", "defunion-":
             return id, true

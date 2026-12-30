@@ -609,6 +609,13 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
             macro_value_delete_backing(&value)
             return Macro_Value{}, err_single, false
         }
+        if planning_native_match() && single.kind == .Symbol && single.source_text != "" &&
+           single.member_origin == .None && single.typed_declaration != 0 {
+            spelling := single.source_text if strings.contains(single.source_text, ".") else display_head_name(single.text)
+            result := macro_owned_string_value(strings.clone(spelling))
+            macro_value_delete_backing(&value)
+            return result, {}, true
+        }
         result := macro_owned_string_value(macro_form_text(single))
         macro_value_delete_backing(&value)
         return result, Compile_Error{}, true
@@ -722,7 +729,7 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
         return Macro_Value{}, Compile_Error{message = "text expects a scalar literal, symbol, or keyword", span = form.items[1].span}, false
     case "error":
         at_operand := len(form.items) == 3 && active_macro_lookup_index != nil && active_macro_lookup_index.in_core_function
-        with_member := len(form.items) == 3 && ((EXPERIMENTAL_DERIVATION && active_derivation != nil) ||
+        with_member := len(form.items) == 3 && (planning_native_match() || (EXPERIMENTAL_DERIVATION && active_derivation != nil) ||
                                                  (EXPERIMENTAL_TYPED_MACROS && active_typed_macro))
         if len(form.items) != 2 && !with_member && !at_operand {
             return Macro_Value{}, Compile_Error{message = "error expects one argument", span = form.span}, false

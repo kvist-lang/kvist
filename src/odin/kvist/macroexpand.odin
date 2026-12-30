@@ -155,7 +155,7 @@ macroexpand_append_forms :: proc(
     out: ^[dynamic]CST_Form, form: CST_Form, macros: []User_Macro,
 ) -> (Compile_Error, bool) {
     if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
-        if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
+        if user_macro, ok_user := find_form_macro(macros, form); ok_user {
             generated, err_user, ok_expand := expand_user_macro_call_to_forms(user_macro, form, macros)
             if !ok_expand {
                 return err_user, false
@@ -209,7 +209,7 @@ macroexpand_cst_form_with_macros :: proc(form: CST_Form, macros: []User_Macro, h
                 return macroexpand_defn_form_preserving_types(form, macros)
             }
             if !head_checked {
-                if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
+                if user_macro, ok_user := find_form_macro(macros, form); ok_user {
                     expanded, err_user, ok_user_expand := expand_user_macro_call(user_macro, form, macros)
                     if !ok_user_expand {
                         return CST_Form{}, err_user, false
@@ -457,7 +457,7 @@ write_macro_form_expanded :: proc(builder: ^strings.Builder, form: CST_Form, mac
             write_macro_form(builder, value)
             return {}, true
         }
-        if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
+        if user_macro, ok_user := find_form_macro(macros, form); ok_user {
             expanded, err_user, ok_user_expand := expand_user_macro_call(user_macro, form, macros)
             if !ok_user_expand {
                 return err_user, false
@@ -675,7 +675,7 @@ macroexpand_with_temp_allocator :: proc(form: CST_Form, macros: []User_Macro) ->
 
 macroexpand_form_with_macros :: proc(form: CST_Form, macros: []User_Macro) -> (result: Emit_Result, err: Compile_Error, ok: bool) {
     if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
-        if user_macro, ok_user := find_call_macro(macros, form.items[0]); ok_user {
+        if user_macro, ok_user := find_form_macro(macros, form); ok_user {
             expanded, err_user, ok_user_expand := expand_user_macro_call(user_macro, form, macros)
             if !ok_user_expand {
                 return result, err_user, false
@@ -814,6 +814,11 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
     }
     stage: Compile_Time_Scope
     begin_compile_time_scope(&stage, forms, macros[:])
+    // A standard import snapshot keeps only macros and iterators in
+    // forms. Borrow the immutable prefix for lazy pattern discovery.
+    when !EXPERIMENTAL_TYPED_MACROS {
+        if prefix != nil && prefix.reused { stage.imported_declarations = prefix.expanded[:] }
+    }
     defer end_compile_time_scope(&stage)
     lookup := Macro_Lookup_Index{macros = macros[:], positions = make(map[string]int)}
     lookup.declarations = forms
@@ -911,6 +916,7 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
             lookup.expanded = expanded[:]
             lookup.initializer = function_initializer_span(top.form)
         }
+        stage.package_path = top.source_path
         clear(&expanded_forms)
         if err_expand, ok_expand := macroexpand_append_forms(&expanded_forms, top.form, macros[:]); !ok_expand {
             delete_cst_form_slice(&expanded_forms)
@@ -1076,7 +1082,7 @@ macroexpand_eval_in_context :: proc(
     macros: [dynamic]User_Macro
     declarations := forms[:]
     additional: []CST_Top_Form
-    needs_declarations := from_path || derivation_request(eval_form)
+    needs_declarations := from_path || derivation_request(eval_form) || constructor_match(eval_form)
     when EXPERIMENTAL_TYPED_MACROS {
         for top in forms {
             if decl_head_name(top.form) == "import" { needs_declarations = true; break }
@@ -1105,7 +1111,7 @@ macroexpand_eval_in_context :: proc(
             return result, {}, true
         }
         declarations = expanded[:]
-        if (from_path || EXPERIMENTAL_TYPED_MACROS) && len(loaded.eval_aliases) > 0 {
+        if len(loaded.eval_aliases) > 0 {
             rewritten, issue, success := rewrite_form_symbols(eval_form, nil, loaded.eval_aliases, "")
             if !success { return result, clone_compile_error(issue, result_allocator), false }
             eval_form = rewritten

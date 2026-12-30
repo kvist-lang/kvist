@@ -1,17 +1,21 @@
-# Where constructor patterns need compiler support
+# Checking constructor patterns
 
-From the repository root, with Git, Python 3 and Odin available, run
+The standard compiler checks [native patterns](../../../docs/language.md#constructor-patterns)
+using its embedded Kvist planner. Run the [driver](verify.py) from the
+repository root. Omit `--compiler` to build a fresh executable.
 
 ```sh
-python3 -B experiments/native-match/typed/verify.py
+python3 -Bu experiments/native-match/typed/verify.py --compiler ./kvist
 ```
 
-[The driver](verify.py) builds each compiler from a temporary copy of
-`src` with a private cache. The first three expand the same
-[pattern planner](../patterns.kvist) written in Kvist. The supplied
-[schema](../schema.kvist) is the only part of the Event example that
-changes between runs. A fourth isolated build runs the
-[constructor syntax trial](#matching-an-expression). Public `match` still handles Data.
+See [matching an expression](#matching-an-expression) for the current
+design. The earlier schema comparison below is a historical experiment.
+Pass `--historical` to replay it from a local Git checkout containing
+`85912456`. It builds three isolated copies of that revision. The
+comparison macro and the optional patch below are not required to use
+constructor patterns.
+
+## Earlier schema comparison
 
 | Compiler | How the macro gets its declarations | What changes when the model grows |
 |---|---|---|
@@ -19,8 +23,7 @@ changes between runs. A fourth isolated build runs the
 | [Typed macros](schema.kvist) | `type.fields` for records and `type.variants` for enums, plus two handwritten Event payloads | A nested Badge and `.Guest` work. Matching the new `:note` variant fails |
 | [Patched typed macros](candidate/schema.kvist) | The same helpers plus `type.payloads` and `type.member-type` | All three additions work. A [second union](candidate/second.kvist) uses the same planner |
 
-The [inspection patch](candidate/inspect.patch) applies to the two
-candidate builds. It reuses the parser for `defunion` to expose rows such as
+The [inspection patch](candidate/inspect.patch) applies to the third build. It reuses the parser for `defunion` to expose rows such as
 `[timed-out int]` in declaration order. It also tests `error-at`, a way
 for a typed macro to report a problem at a caller operand. The third
 operation resolves a member type across package boundaries. A fourth,
@@ -247,12 +250,12 @@ The macro rejects the target precisely when all its possible inputs
 in the table were already covered.
 
 Keep the ordering, field traversal and capture rules in Kvist.
-A final wildcard needs no private payload type. An explicit arm for a
-private tag still needs a separate design decision.
+A final wildcard needs no private payload type. The standard planner
+requires a visible payload type for an explicit arm.
 
 ## Matching an expression
 
-The [fourth build](constructors/match.kvist) accepts a constructor in
+The [standard planner](../../../src/kvist/core/internal/native_match.kvist) accepts a constructor in
 the first arm of an ordinary `match`. The [exercise](constructors/main.kvist)
 matches a call with a side effect, an alias of a local, a shadowed
 parameter inside a nested function and a binding introduced by a macro.
@@ -267,42 +270,26 @@ parameter inside a nested function and a binding introduced by a macro.
     _ -1))
 ```
 
-The first constructor supplies the union declaration for planning.
-The planner saves the expression in an unannotated local. After macro
-expansion, Odin infers the actual type in its lexical scope. A generated
-`#assert` compares that type with the first constructor's type before
-the native switch. This avoids a second evaluation and adds no runtime
-type test. It also rejects a bare payload that an annotated assignment
-could implicitly wrap, and a different union with identical payload
-types. Aliases of the same type work.
+The first constructor supplies the union declaration. The planner
+saves the subject once in an inferred local. The emitter checks the
+nominal type after expansion, in the scope containing that binding.
+The test exercises a macro-generated binding that shadows a parameter,
+a nested function, a local alias and a re-exported union. The same
+payload types in a different union still fail, as does a bare payload.
 
-The [dispatch patch](constructors/dispatch.patch) selects this path
-only when the first pattern starts with a symbol and a keyword. It
-reserves `kind` and `as` for Data. The other Data patterns and their
-diagnostics keep the original path, including a wildcard-only match.
-Native matches need at least one constructor and a final `_` for the
-empty union. The planner uses the ordinary package rewriter to keep
-helper names out of the caller's scope.
+When a generic parameter determines the actual type, a compile-time
+Odin `when` surrounds the native switch. The other branch reports one
+assertion at the match site. A bad specialization cannot also produce
+an invalid switch error. Known mismatches fail during `kvist compile`.
 
-The driver also verifies multi-field captures, nested aliases, expression
-position, invalid tags, reachability, private payload visibility and an
-imported enum edit with unchanged file size and modification time.
-A type mismatch is reported by Odin during `check` or `test`. Inspecting
-the generated source with `compile` alone will show the assertion.
-An invalid scalar subject can also produce an Odin type-switch error.
-The trial needs a diagnostic strategy for these cases before promotion.
+The [dispatch code](../../../src/odin/kvist/native_match.odin) recognizes
+the first constructor and keeps `kind` and `as` for Data. Its private
+macro table is loaded on demand. The public language gains no
+declaration-inspection operations. The final `_` covers the empty union
+and payloads with inaccessible types. The [ownership tests](../ownership/README.md)
+exercise this boundary through imports.
 
-To use only this trial with an existing package, build it into an empty
-temporary directory. Run commands from the repository root and pass
-the path of a test entry point in place of `path/to/main.kvist`.
-
-```sh
-trial="$(mktemp -d)"
-python3 -B experiments/native-match/typed/verify.py --constructors "$trial"
-KVIST_ROOT="$trial/candidate/src/kvist" KVIST_CACHE_DIR="$trial/cache" \
-  "$trial/candidate/kvist" test path/to/main.kvist --track-memory
-```
-
-Only the staged compiler and its matching copy of `kvist:core` contain
-this experiment. The driver leaves the caller and the installed compiler
-untouched.
+The driver changes an imported enum member with the file size and
+timestamp held fixed. It requires the same offending operand and
+declaration note with cold and warm caches. It also verifies a single
+evaluation, ordered arms, duplicate coverage and both Data forms.

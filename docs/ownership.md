@@ -943,8 +943,12 @@ It also checks the fallback. Bind temporary owned arguments and
 fallbacks separately. A reader that can allocate even on a miss needs
 explicit handling of both results.
 
-A positional struct key can select the reader while another argument
-owns the bytes. The compiler needs a known local or constructor at one
+A struct key can select the reader while another argument owns the
+bytes. Ordinary overloads can use positional or fully supplied named
+arguments. For example, `(field key :b other :a text :hit true)`
+can borrow from `text` even when the declarations list the parameters
+in different orders. `kvist lifetimes FILE --calls` reports the
+overload group and the proven source argument. The compiler needs a known local or constructor at one
 position where distinct struct types rule out all other candidates.
 It keeps Odin's ordinary overload call. Unknown callbacks, implicit
 conversions and a database's internal ownership remain outside this

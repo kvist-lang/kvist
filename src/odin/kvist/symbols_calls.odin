@@ -129,6 +129,15 @@ inspection_output :: proc(header: string, rows: []Inspection_Row, allocator: run
     return strings.clone(strings.to_string(out), allocator)
 }
 
+// Odin still calls the group. A unique struct key can separately prove
+// whose text the result borrows. Keep the emitted symbol on both rows.
+inspect_overload_group :: proc(e: ^Emitter, form: CST_Form, source: string) {
+    inspect_call_use(e, form.items[0].span, "group", source, "resolved by Odin")
+    if reader := struct_text_reader(e, source, form.items[1:]); reader != nil {
+        inspect_named_results(e, form, reader, source)
+    }
+}
+
 // An inference-only candidate is not proof that Kvist selected a member.
 // When the generated call still names the group, identify that group.
 inspect_resolved_call :: proc(e: ^Emitter, form: CST_Form, source: string, origin: ^Proc_Decl, symbol: string, result_slot: int) {
@@ -144,7 +153,7 @@ inspect_resolved_call :: proc(e: ^Emitter, form: CST_Form, source: string, origi
     if e.current_source_path != e.call_inspection.source_path { return }
     if _, group := find_overload_decl(e, source); group {
         if symbol == source {
-            inspect_call_use(e, head.span, "group", source, "resolved by Odin")
+            inspect_overload_group(e, form, source)
             return
         }
         inspect_call_use(e, head.span, "selected", origin.name, symbol = symbol)

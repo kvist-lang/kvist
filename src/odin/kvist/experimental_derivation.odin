@@ -79,13 +79,25 @@ macro_inspect_members :: proc(
     fields := op == "struct-fields" || op == "type.fields"
     valid_kind := (head == "defstruct" || head == "defstruct-") if fields else
                   (head == "defenum" || head == "defenum-")
+    payloads := op == "type.payloads"
+    if payloads { valid_kind = head == "defunion" || head == "defunion-" }
     if i >= len(decl.items) || !valid_kind {
         expected := "defstruct" if fields else "defenum"
+        if payloads { expected = "defunion" }
         return {}, {message = fmt.tprintf("%s expects a %s declaration", op, expected), span = receiver.span}, false
     }
     members := decl.items[i]
     result := Macro_Value{kind = .Forms, owns_forms = true, owns_form_contents = true}
-    if fields {
+    if payloads {
+        parsed, err, valid := parse_union_variants(members, &result.forms)
+        defer delete(parsed)
+        if !valid {
+            macro_value_delete_backing(&result)
+            err.note = compile_note("invalid union declaration", declaration, err.span)
+            err.span = macro_generated_span(receiver.span)
+            return {}, err, false
+        }
+    } else if fields {
         parsed, err, valid := parse_defstruct_fields(members, &result.forms)
         defer delete(parsed)
         if !valid {

@@ -111,8 +111,11 @@ result_symbol_maps_to_name :: proc(form: CST_Form, name: string) -> bool {
 struct_text_reader :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc_Decl {
     group, found := find_overload_decl(e, name)
     if !found || group.operation != nil || group.derived_overload != nil ||
-       len(group.extension_members) != 0 || first_keyword_arg_tail_start(args) >= 0 { return nil }
+       len(group.extension_members) != 0 { return nil }
     if _, local := lookup_local_type(e, name); local { return nil }
+    named := first_keyword_arg_tail_start(args)
+    arity := len(args)
+    if named >= 0 { arity = named + (len(args)-named)/2 }
     positions: for arg, i in args {
         if arg.kind != .Symbol && !form_is_struct_or_union_constructor(e, arg) { continue }
         symbol := map_name(arg.text if arg.kind == .Symbol else arg.items[0].text)
@@ -130,8 +133,12 @@ struct_text_reader :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc
         selected: ^Proc_Decl
         for member in group.overload_members {
             fn, visible := find_proc_decl(e, member)
-            if !visible || len(fn.params) != len(args) { return nil }
-            kind, concrete := find_struct_decl(e, fn.params[i].ty)
+            if !visible || len(fn.params) != arity { return nil }
+            // The same label may occupy different slots in each member.
+            // Prove selection on the actual argument, never the label.
+            slot, known_slot := call_parameter_index({fn, args, named}, i)
+            if !known_slot { continue positions }
+            kind, concrete := find_struct_decl(e, fn.params[slot].ty)
             if !concrete { continue positions }
             if kind != actual { continue }
             if selected != nil { continue positions }
@@ -139,6 +146,11 @@ struct_text_reader :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc
         }
         if selected == nil || len(selected.returns.named) != 2 ||
            selected.returns.named[0].ty != "string" || selected.returns.named[1].ty != "bool" { continue }
+        if named >= 0 {
+            slots := direct_argument_slots(selected, args)
+            defer delete(slots)
+            if len(slots) == 0 { return nil }
+        }
         vars := proc_decl_generic_candidates(selected)
         defer delete(vars)
         if len(vars) == 0 { return selected }

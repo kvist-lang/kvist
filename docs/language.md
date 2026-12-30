@@ -820,7 +820,9 @@ Unions define tagged values that can contain one of several payload shapes:
 (Value :s "kvist")
 ```
 
-Use `case` to inspect the active payload.
+Use `case` to inspect the active payload by type. Use
+[constructor patterns](#constructor-patterns) to select a variant by
+name and inspect fields in the same arm.
 
 ### Pointer Types
 
@@ -2456,6 +2458,67 @@ subject dispatch and `cond` for predicate branches.
 
 ### `match`
 
+`match` evaluates the subject once. The first matching arm wins. Each
+arm consists of a pattern followed by one expression. Use `do` to
+sequence several expressions in an arm.
+
+#### Constructor patterns
+
+A native union pattern mirrors a constructor. Compare the expression
+`(Event :delayed 0)` with the third arm below.
+
+```clojure
+(defstruct Parcel [city: string express: bool])
+(defunion Event [arrived: Parcel delayed: int])
+
+(defn destination [event: Event] -> string
+  (match event
+    (Event :arrived (Parcel :express true :city city)) city
+    (Event :arrived _) "sorting"
+    (Event :delayed 0) "today"
+    (Event :delayed _) "later"
+    _ "unknown"))
+```
+
+In the first arm, `true` tests a field and `city` binds a local string.
+The field order is immaterial. Omitted fields impose no condition,
+even when a constructor supplies defaults. A failed field test leaves
+the next arm available. For an express parcel going to Bergen, the
+first arm returns a view of the original city name. Keep its storage
+live or return `(strings.clone city)` when the caller needs a copy.
+
+Run the [example](../examples/language/match.kvist) with
+`kvist run examples/language/match.kvist`. It prints `Bergen`, `sorting`,
+`today`, `later` and `unknown` on successive lines.
+
+* Start with `(Union :variant pattern)`. Use the same union name in
+  subsequent arms. A bare payload does not implicitly become a union.
+  An alias of the union is valid. A different union with the same
+  payload types is a type error.
+* A symbol captures the value. Use `_` to ignore it. Patterns can
+  compare `int`, `bool`, `string` and declared enum members, or inspect
+  named records recursively. Repeat a field or capture name within
+  one pattern and the compiler reports the duplicate.
+* End with `_ result`. A zero-initialized union can have no active
+  variant even when every declared variant has an arm. A wildcard
+  also handles a payload whose private type the caller cannot name.
+  Naming that variant explicitly with a wildcard payload still
+  requires visibility of its type.
+* The compiler checks the subject in its lexical scope. A type known
+  only after specialization gets a compile-time check in Odin. There
+  is no runtime dispatch table. Kvist lowers the arms to a native type
+  switch followed by tests inside each payload branch.
+* The compiler diagnoses arms covered by a previous arm and also
+  checks combinations of up to four boolean fields. The combined
+  check is bounded. It does not claim exhaustive reasoning about
+  arbitrary conditions.
+
+Use `case` for a simple branch on payload type and dot access for
+ordinary field reads. Native patterns do not change `:keys` binding.
+See the [nested examples and memory tests](../experiments/native-match/README.md).
+
+#### Data patterns
+
 Use `match` for structural `Data` dispatch. Arms are flat pattern/result pairs
 and the final arm must be `:else` or `_`:
 
@@ -2488,7 +2551,7 @@ and related operations.
 
 The subject is evaluated once and the first matching arm wins. Structural
 tests borrow their input; captures are retained only after the complete arm
-succeeds. Use `case` instead for native enums, unions, and ordinary values.
+succeeds. Use `case` for native enums and ordinary value comparisons.
 
 ### `for`
 
