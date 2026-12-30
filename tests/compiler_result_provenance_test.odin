@@ -323,3 +323,42 @@ unproven_native_replacement_keeps_the_consumed_field_diagnostic :: proc(t: ^test
         testing.expect(t, reported, field)
     }
 }
+
+@(test)
+returned_text_field_transfers_its_owner_at_the_record_return :: proc(t: ^testing.T) {
+    source :: `(package app)
+(import text "core:strings")
+(defstruct Card [label: string])
+(defn duplicate [s: string] -> string (text.clone s))
+(defn implicit [s: string] -> Card
+  (let [name (duplicate s) card (Card name)] card))
+(defn explicit [s: string] -> Card
+  (let [name (duplicate s) card (Card :label name)] (return card)))
+(defn use [s: string] -> int
+  (let [left (implicit s) right (explicit s)] (+ (len left.label) (len right.label))))
+(defn delayed [s: string] -> Card
+  (let [scheduled (duplicate s) card (Card scheduled)] (defer (delete scheduled)) card))
+(defn excerpt [s: string] -> Card
+  (let [original (duplicate s) card (Card (text.trim_space original))] card))`
+    result, issue, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    body := aggregate_handoff_proc_body(result.output, "use")
+    for field in ([]string{"delete(left.label)", "delete(right.label)"}) {
+        testing.expect_value(t, strings.count(body, field), 1)
+    }
+    testing.expect(t, !strings.contains(result.output, "delete(name)"))
+    testing.expect_value(t, len(result.warnings), 2)
+    for owner in ([]string{"scheduled", "original"}) {
+        reported := false
+        for warning in result.warnings {
+            if warning.code == .Ownership_Borrowed_Escape && strings.contains(warning.message, owner) {
+                reported = true
+            }
+        }
+        testing.expect(t, reported, owner)
+    }
+}

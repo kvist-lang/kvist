@@ -4969,6 +4969,47 @@ ownership_ir_borrow_origin :: proc(
     return owner, definite
 }
 
+// A string descriptor and its cleanup obligation occupy separate places.
+// Match the descriptor assignment and owner store at the same constructor
+// argument. Only a return of that field at this exit carries the bytes too.
+// Keep ambiguous paths, partial views and scheduled cleanup conservative.
+ownership_ir_returns_text_owner :: proc(
+    result: Ownership_IR_Shadow_Proc, plan: Ownership_IR_Cleanup_Plan,
+    block: int, escape: Ownership_IR_Event, owner: int,
+) -> bool {
+    if !result.places[escape.place].borrowed_text_field ||
+       result.places[owner].automatic_cleanup != .Native ||
+       ownership_ir_owner_released_at_boundary(result, plan, owner, block) { return false }
+    events := result.graph.blocks[block].events
+    assignment, field := -1, -1
+    for event, i in events {
+        if event.place == escape.place {
+            #partial switch event.kind {
+            case .Borrow_Assign:
+                if assignment >= 0 || event.target != owner { return false }
+                assignment = i
+            case .Borrow_Copy, .Borrow_Clear:
+                return false
+            }
+        }
+        if event.place == owner && event.kind == .Store {
+            if assignment < 0 || event.span != events[assignment].span || event.target < 0 ||
+               field >= 0 || result.places[event.target].ty != "string" { return false }
+            field = event.target
+            continue
+        }
+        if field < 0 || (event.place != owner && event.place != field) { continue }
+        #partial switch event.kind {
+        case .Return:
+            return event.place == field && event.span == escape.span &&
+                   !ownership_ir_owner_released_at_boundary(result, plan, field, block)
+        case .Reassign, .Replace_Value, .Refresh, .Move, .Store, .Destroy, .Schedule_Destroy, .Transfer:
+            return false
+        }
+    }
+    return false
+}
+
 ownership_ir_append_borrow_diagnostics :: proc(
     result: Ownership_IR_Shadow_Proc,
     analysis: Ownership_IR_Borrow_Analysis,
@@ -5078,7 +5119,9 @@ ownership_ir_append_borrow_diagnostics :: proc(
                     )
                     definite = definite && !event.inferred_owner
                 }
-                if event.record_transfer && event.place >= 0 && facts[event.place].transferable_field {
+                if event.record_transfer && event.place >= 0 &&
+                   (facts[event.place].transferable_field ||
+                    (owner >= 0 && definite && ownership_ir_returns_text_owner(result, plan^, block_index, event, owner))) {
                     // Invalid uses were diagnosed above. A live, complete
                     // buffer travels with the returned record.
                     owner = -1
