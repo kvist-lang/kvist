@@ -35,23 +35,41 @@ unless the caller first copies the key to stable storage.
   (println counts["same"]))
 ```
 
-The ownership audit cannot prove the lifetime of keys hidden in a
-returned map. For example, given the [names function](main.kvist),
-this example compiles without a warning but must **never be run**.
+The standard compiler rejects the following return. The [names
+function](main.kvist) builds a fresh Data collection whose text would
+expire before the caller could read the keys.
 
 ```clojure
 (defn invalid [] -> (map string int)
   (coll.count-by data.string (names)))
 ```
 
-The generated procedure releases the temporary Data before its caller
-can read the string keys. When counts must outlive a Data source, use
+The [regression tests](../../../tests/compiler_projected_keys_test.odin)
+also cover local Data, native arrays of Data, a forwarded reader and a
+map bound before return. A caller can pass a live collection to
+`native-counts` and keep it through the last lookup. The same source
+appears in `lifetimes --calls`. These checks do not follow arbitrary
+reducers or writes into an existing table. When counts must outlive a
+Data source, use
 structural Data keys and the managed result instead.
 
 ```clojure
 (defn labels [] -> Data
   (data.count-by data.retain (names)))
 ```
+
+### Imported readers and the package cache
+
+Run the [edit check](verify.py) from the repository root.
+
+```sh
+python3 experiments/collection-contracts/counts/verify.py --compiler ./kvist
+```
+
+The initial reader returns a literal. A second build reuses the package.
+Changing the body to `(data.string x)` preserves the signature, file size
+and modification time. Both flat and package builds reject the unchanged
+caller twice. Restoring the original reader permits the return again.
 
 ## Storage comparison
 
@@ -63,14 +81,17 @@ Run from the repository root with the standard compiler.
 ```
 
 The [measurement](measure/main.kvist) counts 8,192 readings per pass.
-Direct creates a fresh count map. Grouped uses `group-by` and reads each
+Raw uses native `frequencies` and Direct uses `coll.count-by` with a
+projection. Both create a fresh count map per pass. Grouped uses `group-by` and reads each
 bucket length directly, without constructing a second map. Reuse clears
-one count map before each pass, retaining its capacity. All three
+one count map before each pass, retaining its capacity. Transformed
+does the same with a saved filter and projection. The filter accepts
+all readings so the five methods
 compute the same weighted checksum over every key and release all
 storage before returning. Input setup and printing are outside the
 measurement.
 
-| Distinct keys | Passes | Direct | Grouped | Reuse |
+| Distinct keys | Passes | Raw and Direct, each | Grouped | Reuse and Transformed, each |
 | ---: | ---: | ---: | ---: | ---: |
 | 4 | 1 | 1 / 320 | 37 / 66,368 | 1 / 320 |
 | 4 | 10 | 10 / 320 | 370 / 66,368 | 1 / 320 |
@@ -85,13 +106,20 @@ Use `group-by` when a later operation also needs the grouped items.
 
 ## Counting transformed keys
 
-[The tally trial](tally/tally.kvist) counts the keys coming out of
+Native `frequencies` calls `coll.count-by` with `identity`. Both use
+`coll.count-into!`, which supplies a single projection to the same
+[reducer](../../../src/kvist/coll/tally/tally.kvist) as the transformed
+trial. Data `frequencies` still counts structural keys in a managed map.
+
+The experimental `tally.into!` counts the keys coming out of
 a saved transform. It takes a key type and a pointer to an existing
 map, then returns the number of keys it received. The number can exceed
 the number of distinct keys. The caller can reuse the same map across
 sources.
 
 ```clojure
+(import tally "kvist:coll/tally")
+
 (def demand (comp (filter cold?) (map deficit) (map whole-degrees)))
 
 (let [counts (make (map int int)) :defer
@@ -104,7 +132,10 @@ The [weather tests](../rows/counts.kvist) check zero demand, partial
 progress on error and repeated keys. The [Vev comparison](../../functional-vev/summaries/README.md)
 uses the same consumer on a database. It counts incoming requirements
 with the same peak storage as `coll.count-by` over a dedicated adapter.
-This is a local trial. It adds no automatic names or compiler syntax.
+Keep the trial qualified. Its explicit output type and returned count
+differ from the ordinary `coll.count-into!` procedure, which returns
+nothing. Both increment the existing map without materializing keys
+in an intermediate collection. The same borrowing rules apply.
 
 ```sh
 ./kvist test experiments/collection-contracts/rows/main.kvist --track-memory --ownership-audit

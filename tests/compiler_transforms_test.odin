@@ -3441,3 +3441,38 @@ transduce_uses_the_local_scalar_reducer_signature :: proc(t: ^testing.T) {
     defer kvist.compile_error_delete(&issue)
     testing.expect(t, !ok && strings.contains(issue.message, "must be int"), issue.message)
 }
+
+@(test)
+transduce_if_statement_preserves_range_bindings_and_short_circuiting :: proc(t: ^testing.T) {
+    source :: `(package main)
+(import tally "kvist:coll/tally")
+
+(defn good? [x: int] -> bool (> x 0))
+(def selected (filter good?))
+(defn answer [n: int] -> [x: int y: int] (return n (+ 1 n)))
+(defn main []
+  (let [xs ([]int [2 0 2]) counts (make (map int int)) :defer]
+    (dotimes [i 3]
+      (when (and (> i 0) (= 2 (tally.into! int (addr counts) selected xs)))
+        (println i counts[2])))
+    (let [[a b] (if (= (transduce selected + 0 xs) 4) (answer 5) (answer 0))
+          kvist-thread-5 8]
+      (println a b kvist-thread-5))))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    dir, err := os.make_directory_temp("", "kvist-if-transduce-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    if !testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/main.odin", dir), output) == nil) { return }
+    state, stdout, stderr, run_err := os.process_exec(
+        {command = {"odin", "run", dir, "-warnings-as-errors", fmt.tprintf("-out:%s/app", dir)}},
+        context.allocator,
+    )
+    defer delete(stdout)
+    defer delete(stderr)
+    if !testing.expect(t, run_err == nil && state.exited && state.exit_code == 0, string(stderr)) { return }
+    testing.expect_value(t, string(stdout), "1 2\n2 4\n5 6 8\n")
+}

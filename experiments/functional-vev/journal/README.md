@@ -132,3 +132,45 @@ frames the quota stops at frame four. The reader must still validate
 frame five before sending the last actor. Corrupting its final byte
 leaves that actor pending and the earlier page private. The driver runs
 28 original and 29 extended session tests in both build modes.
+
+## Sharing history calls across journals and explicit backends
+
+Vev `bb3e0f9b` pins Kvist `d8593740`. Its journal callers can omit a
+seed and let the two callbacks supply the view type. Its explicit backend
+callers use separate names ending in `-with`. On the earlier compiler,
+combining these entry points lost a default or added a second cleanup
+of a seed containing a dynamic array.
+
+Run the [overload comparison](overloads.py) from the Kvist root with a
+standard compiler, Odin on `PATH` and a local Vev checkout containing
+that revision.
+
+```sh
+odin build src/cli/kvist -out:./kvist
+python3 -Bu experiments/functional-vev/journal/overloads.py \
+  --vev ~/Projects/vev --compiler ./kvist
+```
+
+The driver first tests both original suites. In the same temporary
+archive, it makes the two journal wrappers private and adds two groups.
+
+```clojure
+(def history-through (overload read-history history-through-with))
+(def open-history (overload reopen-history open-history-with))
+```
+
+The seven explicit backend calls in the session tests then use the
+groups. The six journal calls and the invoice clients stay unchanged.
+Each group has a default `(zero A)` and accepts an explicit seed in
+either member. On rejection the release callback runs once. On success
+the caller receives the expanded view and releases it once. The session
+tests check both the callback counts and the saved rows.
+
+On 30 December 2026, standard Kvist `3864b13a` with Odin
+`dev-2026-09:a2fb372b7` on macOS arm64 passed 39 session tests and
+44 invoice tests per API in both debug and optimized builds with
+memory tracking. Each suite retained the single known KVO008 at
+`durable/pages/read.kvist:52:43`. With the same compile cache, the
+generated session client matched byte for byte after normalizing the
+two private names and generated package paths. Vev's checkout and
+compiler pin stay unchanged.

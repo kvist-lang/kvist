@@ -219,6 +219,10 @@ inspect_borrow_arguments :: proc(e: ^Emitter, form: CST_Form, origin: ^Proc_Decl
 
 inspect_map_key_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbol: string) {
     if !direct_map_return(fn) { return }
+    if slot := projected_key_slot(e, form, fn); slot > 0 {
+        inspect_result_borrow(e, form, fn, symbol, "result keys borrow", slot)
+        return
+    }
     ty, known := obvious_form_type(e, form)
     if !known { return }
     key, _, table := map_type_parts(ty)
@@ -235,8 +239,7 @@ inspect_result_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbo
     named := first_keyword_arg_tail_start(form.items[1:])
     if named >= 0 && position > named { position = named + (position-named)/2 }
     detail := fmt.tprintf("%s argument %d", label, position)
-    root := form.items[slot]
-    for decl_head_name(root) == "__kvist_slice" && len(root.items) >= 2 { root = root.items[1] }
+    root := projected_key_root(form.items[slot])
     if root.kind == .Symbol {
         if token, ok := e.call_inspection.heads[root.span.start]; ok && token.span == root.span {
             detail = fmt.tprintf("%s (%s)", detail, token.text)

@@ -15,6 +15,10 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "projected_count_keys_require_live_text",
+    "overload_defaults_select_before_emitting_and_tracking_arguments",
+    "overload_defaults_require_an_unambiguous_visible_member",
+    "transduce_if_statement_preserves_range_bindings_and_short_circuiting",
     "native_match_checks_the_subject_before_switching",
     "native_match_preserves_private_members_and_import_edits",
     "native_match_uses_private_planner_and_bounded_diagnostics",
@@ -526,7 +530,7 @@ def verify(source, lane, compiler, options):
         run("./kvist", "test", f"examples/coverage/packages/{suite}-tests.kvist",
             "--track-memory", "--ownership-audit")
     for suite in ("collection-contracts", "collection-contracts/access", "collection-contracts/selection",
-                  "collection-contracts/keyed", "collection-contracts/methods", "collection-contracts/text",
+                  "collection-contracts/keyed", "collection-contracts/pipeline", "collection-contracts/methods", "collection-contracts/text",
                   "collection-contracts/cursor", "collection-contracts/rows", "collection-contracts/batches",
                   "collection-contracts/runs", "collection-contracts/runs/cursor", "collection-contracts/counts",
                   "collection-contracts/extrema", "collection-contracts/extrema/compat", "collection-contracts/extrema/compat/coll",

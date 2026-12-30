@@ -6,8 +6,8 @@
 The [design principles](design-principles.md) stand. The
 [experiment inventory](experiment-status.md) and the language guides
 describe what users can rely on today. See the
-[ninth milestone](#ninth-milestone) for current results and
-[the next decision](#after-resumable-runs). The earlier milestones
+[tenth milestone](#tenth-milestone) for current results and
+[the next decision](#after-shared-counting). The earlier milestones
 record how the standard contracts were opened and tested with Vev.
 
 ## What success looks like
@@ -860,7 +860,7 @@ buffer. The ordinary `Reducible` contract still suffices for traversal.
 
 The [third Vev plan](../experiments/functional-vev/summaries/README.md)
 replaces a dedicated source type, a reducer and a registration with
-`(comp (filter requirement?) (map target))`. An [ordinary Kvist macro](../experiments/collection-contracts/counts/tally/tally.kvist)
+`(comp (filter requirement?) (map target))`. An [ordinary Kvist macro](../src/kvist/coll/tally/tally.kvist)
 supplies the typed reducer to `transduce`. Both counting plans matched
 the direct results and used the same eight allocations. A second use
 on a [weather file](../experiments/collection-contracts/rows/counts.kvist)
@@ -928,3 +928,97 @@ produced the same ownership report.
    reader failure and cleanup cases. Decide whether one ordinary Kvist
    interface can replace any of the private descriptors. Preserve
    existing `def`, `comp` and `transduce` syntax.
+
+## Tenth milestone
+
+**30 December 2026 · following `d8593740`.** Native `frequencies`,
+`coll.count-by` and `coll.count-into!` now share the [same Kvist
+reducer](../src/kvist/coll/tally/tally.kvist). Data frequencies keep
+their structural equality and managed keys. The experimental
+`tally.into!` accepts a saved rule and counts the outputs it receives.
+That count can exceed the number of keys. Keep its name qualified while
+the explicit output type and return contract differ from `count-into!`.
+
+### What the shared loop buys us
+
+On [8,192 readings](../experiments/collection-contracts/counts/README.md),
+ten passes over four keys took 370 allocations with grouping, ten with
+fresh count maps and one with reuse. With 1,024 keys the corresponding
+counts were 10,330, 90 and nine. Adding a saved transformation to the
+reused table preserved the allocation count and peak storage in both
+cases. The measurement now invokes the macro inside `when` in a loop.
+Odin 2026-09 lost the range variable of a procedure literal in an
+`if` header. The [regression](../tests/compiler_transforms_test.odin)
+checks that staging the entire condition preserves short circuiting.
+
+A native map can own its buckets while borrowing text from its input.
+[Returning a count map](ownership.md#returning-a-count-map) now reports
+the expiring owner for recognized Data projections. The caller can keep
+a source alive through the final lookup or choose independent Data keys.
+Use `lifetimes --calls` to see which argument supplies the bytes. The
+check covers simple calls, wrappers and local bindings. Updates to an
+existing map and arbitrary projection bodies still need review.
+
+### A buffer between two consumers
+
+The [group adapter](../experiments/collection-contracts/pipeline/README.md)
+uses one Kvist source macro and `coll.Reducible`. An upstream rule fills
+the buffer. The downstream consumer sees one independent summary per
+group. A downstream stop cancels further offers. A successful source
+check permits a short final group. A failed check withholds that group,
+and the application decides whether to keep earlier results.
+
+This worked on a million readings with three integer slots and no
+allocations during reduction. It also worked on [Vev task pages](../experiments/functional-vev/summaries/README.md#a-page-between-two-transforms).
+Keep the adapter in the experiment. It requires two rules and explicit
+status handling. General steps inside one `comp` still need a contract
+for completion, errors and storage shared across calls.
+
+### Application checks
+
+At Kvist `38f66041`, the [Vev journal comparison](../experiments/functional-vev/journal/overloads.py)
+ran against an archive of `bb3e0f9b`. Both the original calls and
+the overloaded variant passed 39 session and 44 invoice tests each
+in debug and optimized builds with memory tracking. Session client
+Odin matched after normalizing the two selected names and package
+paths. The existing KVO008 at `durable/pages/read.kvist:52` remains.
+An unambiguous positional call can now use its selected member's
+default arguments and ownership contract. Named arguments and local
+overload groups retain their earlier rules.
+
+Vev `908c1a34` passed 13 task and six summary tests in each build with
+no warnings. All 198 measurements agreed on the query results. The
+direct plan allocated nothing. Both counting plans used eight allocations
+and peaked at 37,120 bytes. The application checkout and pin are unchanged.
+
+### Verification of the tenth milestone
+
+Kvist `38f66041` passed 1,605 compiler and 33 CLI tests in each of
+the standard and five-switch builds on macOS arm64 with Odin 2026-09.
+The 60 tests across counts, pipelines, rows, batches and runs passed
+with memory tracking in debug and optimized mode in both configurations.
+The [reader edit check](../experiments/collection-contracts/counts/verify.py)
+rejected the borrowing variant on two successive builds and reused
+the original cache entry when the static reader returned. The CLI
+reference suite passed 28 tests and Emacs passed 13.
+
+With the expanded test list at `66d9b953`, the December Homebrew
+Odin 2026-12a and LLVM 22.1.8 passed isolated installation and upgrade,
+226 focused compiler tests, 33 CLI tests, the tracked suites, nREPL
+and both REPL configurations. The experimental compiler and generated
+packages also cross-compiled to Linux amd64, arm64 and i386, Windows
+amd64 and Darwin amd64. Those targets received object and type checks.
+
+A separate property run found a conservative KVO005 when returning a
+nested record that contains three cloned strings. Kvist `d8593740`
+reports the same warning with identical generated Odin. Track the
+ownership correction separately from the collection work.
+
+### After shared counting
+
+Try one update policy on a single lookup and a stream of repeated keys.
+Require a presence flag for a stored zero, preserve the final update on
+early stop and compare two independent sources. Use a Vev query needing
+more than a count. Keep the choice between a new result and a caller-owned
+mutable table visible. Revisit the public interface after comparing
+these programs with existing map and Data operations.

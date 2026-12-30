@@ -2,7 +2,7 @@
 (import v "../../../vev")
 (import task "../../model")
 (import coll "kvist:coll")
-(import tally "../tally")
+(import tally "kvist:coll/tally")
 (import "kvist:protocols" :refer [extend-type])
 
 ;; A dependency's target can lie in a different project. Include all

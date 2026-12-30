@@ -52,20 +52,20 @@ emit_binding_rhs :: proc(e: ^Emitter, form: CST_Form, ty: string) -> (string, Co
     return emit_expr_for_expected_type(e, form, ty)
 }
 
-emit_tuple_assignment :: proc(e: ^Emitter, form: CST_Form, names: string) -> (Compile_Error, bool) {
+emit_tuple_assignment :: proc(e: ^Emitter, form: CST_Form, names: string, scope: []CST_Form) -> (Compile_Error, bool) {
     if decl_head_name(form) != "if" {
         value, issue, ok := emit_binding_rhs(e, form, "")
         if !ok { return issue, false }
         emit_prefixed_expr_mapped(e, fmt.tprintf("%s = ", names), value, form.span)
         return {}, true
     }
-    test, issue, ok := emit_condition_expr(e, form.items[1])
+    test, issue, ok := emit_if_statement_test(e, form.items[1], scope)
     if !ok { return issue, false }
     emit_prefixed_expr_mapped(e, "if ", fmt.tprintf("%s {{", test), form.items[1].span)
     for branch, i in form.items[2:] {
         if i > 0 { emit_line(e, "} else {") }
         e.indent += 1
-        err, emitted := emit_tuple_assignment(e, branch, names)
+        err, emitted := emit_tuple_assignment(e, branch, names, scope)
         e.indent -= 1
         if !emitted { return err, false }
     }
@@ -101,6 +101,6 @@ emit_let_binding_value :: proc(e: ^Emitter, binding: Binding, let_form: CST_Form
         emit_line_mapped(e, fmt.tprintf("%s: %s", temp, ty), binding.value.span)
     }
     names := strings.join(temps[:], ", ", context.temp_allocator)
-    if err, ok := emit_tuple_assignment(e, binding.value, names); !ok { return "", err, false }
+    if err, ok := emit_tuple_assignment(e, binding.value, names, let_form.items[1:]); !ok { return "", err, false }
     return names, {}, true
 }

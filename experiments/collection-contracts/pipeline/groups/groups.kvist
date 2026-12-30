@@ -1,0 +1,22 @@
+(package groups)
+(import b "kvist:batch")
+
+(defmacro defreducer
+  "Define reduce-step for an adapter with source, scratch and status fields.
+  Summarize must return an independent value. Validate before offering the tail."
+  [reducer adapter item summary xf summarize valid?]
+  (let [writer `(fn [_: ^b.Status items: ~(symbol (str "[]" (name item)))] -> b.Decision
+                  (let [[next stop?] (step dest^ (~summarize items))]
+                    (set! dest^ next)
+                    (if stop? .Stop .More)))]
+    `(defn ~reducer
+       [step: (fn [acc: $A x: ~summary] -> [value: A done?: bool])
+        init: A xs: ~adapter] -> A
+       (let [acc init dest (addr acc)
+             r (b.transduce! ~item ~writer xs.status xs.scratch ~xf xs.source)]
+         (when (= r.status .Drained)
+           (if (~valid? xs.source)
+             (b.finish! ~writer xs.status xs.scratch (addr r))
+             (set! r.status .Failed)))
+         (set! xs.status^ r.status)
+         acc))))
