@@ -766,12 +766,21 @@ descriptor. Keep the bytes alive and arrange cleanup after the final
 lookup. The [runtime examples](../examples/coverage/packages/ownership-transfer-tests.kvist)
 cover ordinary use, discards and a key that outlives its producer.
 
+### Returning a count map
+
 For [counts by key](packages.md#counting-by-a-key), a native map can
-outlive the owner of its text. In particular, returning
-`(coll.count-by data.string (names))` is unsafe when `names` constructs
-a fresh Data collection. The ownership audit can miss this escape.
-Keep the source alive through the last lookup or use
+outlive the owner of its text. Kvist rejects a return of
+`(coll.count-by data.string (names))` when `names` constructs a fresh
+Data collection. The same check recognizes a direct text reader on a
+locally owned dynamic array of Data in `arr.count-by`. An integer key
+or a static string does not need the input after the reduction.
+
+Keep the source in the caller through the last lookup, or use
 `(data.count-by data.retain (names))` for an independent Data map.
+The [return check](../tests/compiler_projected_keys_test.odin) follows
+simple forwarding calls and local bindings. An arbitrary projection,
+a later reassignment or a write through `coll.count-into!` still needs
+the programmer to check the lifetime of the bytes.
 
 ### Returning a decoded record
 

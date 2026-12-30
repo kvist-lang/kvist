@@ -35,17 +35,22 @@ unless the caller first copies the key to stable storage.
   (println counts["same"]))
 ```
 
-The ownership audit cannot prove the lifetime of keys hidden in a
-returned map. For example, given the [names function](main.kvist),
-this example compiles without a warning but must **never be run**.
+The standard compiler rejects the following return. The [names
+function](main.kvist) builds a fresh Data collection whose text would
+expire before the caller could read the keys.
 
 ```clojure
 (defn invalid [] -> (map string int)
   (coll.count-by data.string (names)))
 ```
 
-The generated procedure releases the temporary Data before its caller
-can read the string keys. When counts must outlive a Data source, use
+The [regression tests](../../../tests/compiler_projected_keys_test.odin)
+also cover local Data, native arrays of Data, a forwarded reader and a
+map bound before return. A caller can pass a live collection to
+`native-counts` and keep it through the last lookup. The same source
+appears in `lifetimes --calls`. These checks do not follow arbitrary
+reducers or writes into an existing table. When counts must outlive a
+Data source, use
 structural Data keys and the managed result instead.
 
 ```clojure

@@ -860,7 +860,7 @@ buffer. The ordinary `Reducible` contract still suffices for traversal.
 
 The [third Vev plan](../experiments/functional-vev/summaries/README.md)
 replaces a dedicated source type, a reducer and a registration with
-`(comp (filter requirement?) (map target))`. An [ordinary Kvist macro](../experiments/collection-contracts/counts/tally/tally.kvist)
+`(comp (filter requirement?) (map target))`. An [ordinary Kvist macro](../src/kvist/coll/tally/tally.kvist)
 supplies the typed reducer to `transduce`. Both counting plans matched
 the direct results and used the same eight allocations. A second use
 on a [weather file](../experiments/collection-contracts/rows/counts.kvist)

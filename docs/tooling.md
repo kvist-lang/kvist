@@ -492,7 +492,10 @@ result cleanup require `KVIST_EXPERIMENTAL_EXTENSIONS`.
 A new native map can own its buckets while borrowing string keys.
 For example, `(c.select-keys :keys requests :source scores)` can report
 `result keys borrow argument 1 (requests)`. This identifies the source of
-the key bytes. The map's values may have separate lifetime requirements.
+the key bytes. Similarly, `(coll.count-by data.string rows)` reports
+`result keys borrow argument 2 (rows)`. The [return check](../tests/compiler_projected_keys_test.odin)
+uses the same argument mapping. The map's values may have separate
+lifetime requirements.
 
 For a direct multiple return, read the result name on each row. For
 example, one call can report `result copy requires delete` and
