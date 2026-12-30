@@ -402,7 +402,8 @@ transform_for_label_prefix :: proc(e: ^Emitter, steps: []Transform_Step) -> stri
 
 emit_transform_for_body :: proc(e: ^Emitter, steps: []Transform_Step, initial_text, initial_ty, index_name, value_name, key_name, key_ty: string, body: []CST_Form) -> (Compile_Error, bool) {
     base_indent := e.indent
-    value_text, value_ty, close_count, err_pipeline, ok_pipeline := emit_transform_pipeline_body(e, &e.builder, steps, initial_text, initial_ty, base_indent)
+    borrowed := false
+    value_text, value_ty, close_count, err_pipeline, ok_pipeline := emit_transform_pipeline_body(e, &e.builder, steps, initial_text, initial_ty, base_indent, loop_view = &borrowed)
     if !ok_pipeline {
         return err_pipeline, false
     }
@@ -418,6 +419,18 @@ emit_transform_for_body :: proc(e: ^Emitter, steps: []Transform_Step, initial_te
     }
     if !is_discard_binding_name(value_name) {
         bind_local_type(e, value_name, value_ty)
+    }
+    if borrowed && !is_discard_binding_name(value_name) {
+        names := []string{value_name}
+        budget := 2048
+        for stmt in body {
+            issue := scratch_stores(e, nil, stmt, names, nil, &budget, 0)
+            if issue.message != "" || callback_consumes_buffer(e, []CST_Form{stmt}, names) {
+                pop_local_type_scope(e)
+                e.indent = base_indent
+                return {message = "a projected view is borrowed for one iteration. Keep the original row or copy the elements before saving them", span = stmt.span}, false
+            }
+        }
     }
     err_body, ok_body := emit_body_forms(e, body, Return_Spec{kind = .None})
     pop_local_type_scope(e)
@@ -822,6 +835,40 @@ validate_callback_decl :: proc(e: ^Emitter, decl: ^Proc_Decl, span: Span) -> (Co
     return validate_procedure_value_ownership(e, decl.params[:], decl.returns, decl.body[:], span, true)
 }
 
+// A view can keep the source buffer alive through a struct field or
+// another slice. In either case deleting the descriptor frees storage
+// still owned by the caller.
+callback_buffer_type :: proc(e: ^Emitter, ty: string, depth := 0) -> bool {
+    if type_text_is_dynamic_array(ty) || type_text_is_slice(ty) { return true }
+    if depth >= 16 { return false }
+    if decl, found := find_struct_decl(e, ty); found {
+        for field in decl.fields {
+            if callback_buffer_type(e, field.ty, depth+1) { return true }
+        }
+    }
+    return false
+}
+
+callback_buffer_alias :: proc(e: ^Emitter, value: CST_Form, names: []string) -> bool {
+    head := decl_head_name(value)
+    if (head == "slice" || head == "odin-slice" || head == "__kvist_slice") && len(value.items) > 1 {
+        return callback_buffer_alias(e, value.items[1], names)
+    }
+    root, fields, span, field := field_path_place_parts(value)
+    defer delete(fields)
+    if !field { root = value }
+    for name in names {
+        if !result_symbol_maps_to_name(root, name) { continue }
+        if !field { return true }
+        if ty, found := lookup_local_type(e, name); found {
+            ft, _, known := struct_field_type_for_update_path(e, ty, fields[:], "callback", span)
+            if known { return callback_buffer_type(e, ft) }
+        }
+        return true
+    }
+    return false
+}
+
 // A native array alias copies the descriptor, not the storage. Follow
 // sequential let bindings before a consuming callback can invalidate
 // the pipeline's pending delete. Managed Data aliases retain separately.
@@ -838,10 +885,7 @@ callback_consumes_buffer :: proc(e: ^Emitter, body: []CST_Form, names: []string)
             append(&active, ..names)
             for b in bindings {
                 if callback_consumes_buffer(e, []CST_Form{b.value}, active[:]) { return true }
-                alias := false
-                for name in active {
-                    if result_symbol_maps_to_name(b.value, name) { alias = true; break }
-                }
+                alias := callback_buffer_alias(e, b.value, active[:])
                 for i := len(active)-1; i >= 0; i -= 1 {
                     if binding_declares_mapped_name(b, active[i]) { unordered_remove(&active, i) }
                 }
@@ -855,9 +899,10 @@ callback_consumes_buffer :: proc(e: ^Emitter, body: []CST_Form, names: []string)
         }
         for name in names {
             if form_is_delete_of_name(e, form, name) { return true }
-            for arg, i in form.items[1:] {
-                if result_symbol_maps_to_name(arg, name) && call_arg_targets_owned_param(e, form, i+1) { return true }
-            }
+        }
+        for arg, i in form.items[1:] {
+            if callback_buffer_alias(e, arg, names) &&
+               (head == "delete" || call_arg_targets_owned_param(e, form, i+1)) { return true }
         }
         if callback_consumes_buffer(e, form.items[1:], names) { return true }
     }
@@ -869,9 +914,9 @@ validate_procedure_value_ownership :: proc(
     body: []CST_Form, span: Span, named: bool,
 ) -> (Compile_Error, bool) {
     for param in params {
-        buffer := type_text_is_dynamic_array(param.ty)
+        buffer := callback_buffer_type(e, param.ty)
         if named && param.ownership != .Owned && !buffer { continue }
-        if !callback_input_can_own_storage(e, param.ty) { continue }
+        if !buffer && !callback_input_can_own_storage(e, param.ty) { continue }
         if !named || returns.kind != .None || (buffer && param.ownership != .Owned) {
             // Returning an alias can also mark a parameter as owned.
             // Check destruction and consuming calls in the callback's

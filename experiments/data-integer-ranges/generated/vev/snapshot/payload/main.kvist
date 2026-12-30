@@ -1,0 +1,80 @@
+(package tests)
+(import t "kvist:test")
+(import v "./src/vev")
+
+;; Each DB owns an attribute, a vector and its nested string.
+(defn resident [entity: u64 attr: string text: string] -> v.DB
+  (v.build-db
+    ([dynamic]v.Datom
+      [(v.make-datom entity (v.string-owned attr)
+         (v.value-vector ([]v.Value [(v.value-string (v.string-owned text))])))])))
+
+(defn seeded [] -> v.Conn
+  (let [conn (v.create-conn)]
+    (set! conn.db (resident 1 ":old" "Ada"))
+    conn))
+
+(defn shares-payload? [a: v.Datom b: v.Datom] -> bool
+  (and (= (raw-data a.a) (raw-data b.a))
+       (= (addr a.v.items[0]) (addr b.v.items[0]))
+       (= (raw-data a.v.items[0].text) (raw-data b.v.items[0].text))))
+
+(defn separate-payload? [a: v.Datom b: v.Datom] -> bool
+  (and (not (= (raw-data a.a) (raw-data b.a)))
+       (not (= (addr a.v.items[0]) (addr b.v.items[0])))
+       (not (= (raw-data a.v.items[0].text) (raw-data b.v.items[0].text)))))
+
+(t.deftest reset-shares-input-payload
+  (let [conn (seeded)
+        previous conn.db
+        input (resident 2 ":new" "Bo")
+        queue (make [dynamic]v.Tx-Report)]
+    (t.is (v.listen! &conn "sink" &queue))
+    (let [report (v.reset-conn &conn input)]
+      (t.is report.ok)
+      (t.is (v.unlisten! &conn "sink"))
+      (t.is (= (count queue) 1))
+      (t.is (not (= (addr previous.datoms[0]) (addr report.db-before.datoms[0]))))
+      (t.is (shares-payload? previous.datoms[0] report.db-before.datoms[0]))
+      (assert (not (= (addr input.datoms[0]) (addr conn.db.datoms[0]))))
+      (assert (shares-payload? input.datoms[0] conn.db.datoms[0]))
+      (t.is (shares-payload? input.datoms[0] queue[0].db-after.datoms[0]))
+      (t.is (shares-payload? previous.datoms[0] queue[0].db-before.datoms[0]))
+      (t.is (= (count report.tx-data) 2))
+      (t.is (= report.tx-data[0].e 1))
+      (t.is (= report.tx-data[1].e 2))
+      (t.is (separate-payload? previous.datoms[0] report.tx-data[0]))
+      (t.is (separate-payload? input.datoms[0] report.tx-data[1]))
+      (v.delete-tx-report-shallow report))
+    ;; Drop the input containers only. The connection now takes responsibility
+    ;; for the shared values until both it and the listener have finished.
+    (v.delete-owned-db input)
+    (t.is (= conn.db.datoms[0].a ":new"))
+    (t.is (= conn.db.datoms[0].v.items[0].text "Bo"))
+    (t.is (= queue[0].db-before.datoms[0].v.items[0].text "Ada"))
+    (v.delete-tx-report-shallow queue[0])
+    (delete queue)
+    (delete conn.listeners)
+    (v.delete-resident-db previous)
+    (v.delete-resident-db conn.db)))
+
+(t.deftest reset-with-an-independent-log
+  (let [conn (seeded)
+        previous conn.db
+        input (resident 2 ":new" "Bo")
+        copy (v.build-db (v.clone-owned-datom-slice (slice input.datoms 0)))]
+    (let [report (v.reset-conn &conn copy)]
+      (t.is report.ok)
+      (v.delete-tx-report-shallow report))
+    ;; Stop before releasing either source if any checked storage aliases.
+    (assert (not (= (addr copy.datoms[0]) (addr conn.db.datoms[0]))))
+    (assert (not (= (addr input.datoms[0]) (addr conn.db.datoms[0]))))
+    (assert (shares-payload? copy.datoms[0] conn.db.datoms[0]))
+    (assert (separate-payload? input.datoms[0] conn.db.datoms[0]))
+    (v.delete-owned-db copy)
+    (v.delete-resident-db previous)
+    (v.delete-resident-db input)
+    (t.is (= conn.db.datoms[0].e 2))
+    (t.is (= conn.db.datoms[0].a ":new"))
+    (t.is (= conn.db.datoms[0].v.items[0].text "Bo"))
+    (v.delete-resident-db conn.db)))

@@ -11,14 +11,7 @@ procedure_deletes_native_pointee :: proc(e: ^Emitter, decl: ^Proc_Decl, param: P
     call := decl.body[0]
     if call.kind != .List || len(call.items) != 2 || !is_symbol(call.items[0], "delete") ||
        call.items[0].local_call { return false }
-    // Resolve the name in the helper. A caller's local bindings are irrelevant.
-    for p in decl.params {
-        if p.name == "delete" { return false }
-    }
-    if e != nil {
-        ensure_emitter_indexes(e)
-        if "delete" in e.decl_indices { return false }
-    }
+    if !procedure_uses_builtin_delete(e, decl) { return false }
     target := call.items[1]
     if target.kind == .Symbol && strings.has_suffix(target.text, "^") {
         target.text = target.text[:len(target.text)-1]
@@ -28,6 +21,54 @@ procedure_deletes_native_pointee :: proc(e: ^Emitter, decl: ^Proc_Decl, param: P
         return false
     }
     return result_symbol_maps_to_name(target, param.name)
+}
+
+procedure_uses_builtin_delete :: proc(e: ^Emitter, decl: ^Proc_Decl) -> bool {
+    // Resolve the name in the helper. A caller's local bindings are irrelevant.
+    for p in decl.params {
+        if p.name == "delete" { return false }
+    }
+    if e != nil {
+        ensure_emitter_indexes(e)
+        if "delete" in e.decl_indices { return false }
+    }
+    return true
+}
+
+// A loop may free the elements before the descriptor is deleted. Accept
+// only iteration and direct deletes at the top level. Check every nested
+// form, including binding vectors, for exits and descriptor replacement.
+native_element_cleanup_prefix :: proc(form: CST_Form) -> bool {
+    if form.try_operand || (form.kind == .Keyword && form.text == ":or-return") { return false }
+    if form.kind == .List {
+        switch decl_head_name(form) {
+        case "return", "try", "or-return", "recur", "set!", "odin", "raw-odin", "addr", "mut":
+            return false
+        }
+    }
+    for item in form.items {
+        if !native_element_cleanup_prefix(item) { return false }
+    }
+    return true
+}
+
+procedure_deletes_array_parameter :: proc(
+    e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form, named_start, index: int,
+) -> bool {
+    idx, found := ownership_ir_call_parameter_index(decl, args, named_start, index)
+    if !found || args[index].kind != .Symbol || len(decl.body) == 0 { return false }
+    param := decl.params[idx]
+    if !type_text_is_dynamic_array(param.ty) || !procedure_uses_builtin_delete(e, decl) { return false }
+    record_view_dependency(e, decl.name)
+    for stmt in decl.body {
+        if decl_head_name(stmt) == "delete" && len(stmt.items) == 2 &&
+           !stmt.items[0].local_call && result_symbol_maps_to_name(stmt.items[1], param.name) {
+            return true
+        }
+        head := decl_head_name(stmt)
+        if (head != "for" && head != "delete") || !native_element_cleanup_prefix(stmt) { return false }
+    }
+    return false
 }
 
 native_cleanup_address :: proc(arg: CST_Form) -> (string, bool) {

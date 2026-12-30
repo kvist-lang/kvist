@@ -495,3 +495,68 @@
     (t.is (= 7 views[0][0]))
     (t.is (= 2 copies[0][0]))
     (for [row copies] (delete row))))
+
+(defstruct Row-View [slots: []int])
+(defstruct Row-Score [points: int])
+(defn wrap-row [row: [dynamic]int] -> Row-View (Row-View (slice row 0)))
+(defn score-view [view: Row-View] -> Row-Score (Row-Score view.slots[0]))
+(defn copy-slots [slots: []int] -> [dynamic]int ([dynamic]int [slots[0]]))
+
+(t.deftest projected-views-borrow-until-last-use
+  (reset-traces!)
+  (let [xs ([]int [-1 0 1 2 3 4])
+        first-val (transduce (comp positive-rows (map all-slots) (drop 1))
+                    (fn [sum: int, slots: []int] -> int (reduced (+ sum slots[0]))) 0 (numbers))
+        wrapped (comp positive-rows (map wrap-row))
+        total (transduce wrapped
+                (fn [sum: int, view: Row-View] -> int (+ sum view.slots[0])) 0 xs)
+        scores (into [dynamic]Row-Score (comp wrapped (map score-view) (take 2)) xs) :defer
+        seen 0]
+    (t.is (= 2 first-val))
+    (t.is (= 2 pulls))
+    (t.is (= 1 disposals))
+    (t.is (= 10 total))
+    (t.is (= 2 (count scores)))
+    (t.is (= 2 scores[1].points))
+    (for [v xs :transform (comp wrapped (map .slots) (map (fn [s: []int] -> int s[0])))]
+      (set! seen v)
+      (break))
+    (t.is (= 1 seen)))
+  (reset-traces!))
+
+(t.deftest mapped-copies-replace-projected-owners
+  (let [xs ([]int [-1 1 2 3 4])
+        copies (comp positive-rows (map all-slots) (map copy-slots))
+        kept (into [dynamic][dynamic]int (comp copies (filter above-one?) (take-while below-three?)) xs) :defer
+        offset 5
+        indexed (comp positive-rows (map-indexed (fn [i: int, row: [dynamic]int] -> [dynamic]int
+                                                  ([dynamic]int [row[0] (+ i offset)]))))
+        total (transduce (comp indexed (drop 1) (take 2))
+                (fn [sum: int, row: [dynamic]int] -> int (+ sum row[0] row[1])) 0 xs)]
+    (t.is (= 1 (count kept)))
+    (t.is (= 2 kept[0][0]))
+    (t.is (= 18 total))
+    (for [row kept] (delete row))))
+
+(defn clone-slots [row: [dynamic]int] -> []int
+  (let [out (make []int 1)]
+    (set! out[0] row[0])
+    out))
+
+(t.deftest projected-views-stay-local-and-copies-can-escape
+  (let [xs ([]int [1 2 3])
+        pass (map (fn [slots: []int] -> []int slots))
+        copies (into [dynamic][]int (comp positive-rows (map clone-slots) pass (drop 1)) xs) :defer
+        seen 0
+        items ([dynamic]int [8]) :defer
+        borrowed ([]Source-Row [(Source-Row items true)])
+        views (into [dynamic]Row-View (comp (keep view-row) (map wrap-row)) borrowed) :defer]
+    (for [v xs :transform (comp positive-rows (map wrap-row))]
+      (set! seen v.slots[0])
+      (break))
+    (t.is (= 1 seen))
+    (set! items[0] 9)
+    (t.is (= 9 views[0].slots[0]))
+    (t.is (= 2 (count copies)))
+    (t.is (= 2 copies[0][0]))
+    (for [copy copies] (delete copy))))

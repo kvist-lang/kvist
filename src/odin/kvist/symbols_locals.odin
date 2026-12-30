@@ -54,6 +54,8 @@ local_position :: proc(r: ^Local_Inspection, offset: int) -> (int, int) {
 Inspected_Local_Flow :: struct {
     writes: [dynamic]Inspected_Local_Write,
     arms: [dynamic]Inspected_Local_Arm,
+    // An external store and a consuming call have no destination place.
+    destinations: map[Span]Span,
 }
 
 Inspected_Local_Arm :: struct {
@@ -86,7 +88,7 @@ local_inspection_paths :: proc(r: ^Local_Inspection, graph: Ownership_IR_Proc, a
     labels := make([]string, n)
     for arm in arms {
         site := arm.source
-        if site.source != .File || site.start < 0 || site.end <= site.start || site.end > len(r.source) { continue }
+        if !local_source_span(r, site) { continue }
         line, col := local_position(r, site.start)
         if arm.outcome == "arm" {
             labels[arm.block] = fmt.tprintf(" [arm at %d:%d]", line, col)
@@ -143,9 +145,7 @@ local_inspection_row :: proc(
     r: ^Local_Inspection, decl, local: string, binding, site: Span, kind: string, detail := "", path := "",
 ) {
     if local == "" || local == "_" { return }
-    for pos in ([2]Span{binding, site}) {
-        if pos.start < 0 || pos.start >= pos.end || pos.end > len(r.source) || pos.source != .File { return }
-    }
+    if !local_source_span(r, binding) || !local_source_span(r, site) { return }
     line, col := local_position(r, site.start)
     bl, bc := local_position(r, binding.start)
     text := detail if detail != "" else local_inspection_excerpt(r, site)
@@ -181,6 +181,11 @@ inspect_local_plan :: proc(
             places[i] = b
         }
     }
+    origins := local_inspection_origins(shadow.graph, analysis, flow.writes[:])
+    overwrites := make(map[Span]Ownership_IR_Diagnostic_Certainty)
+    for d in plan.diagnostics {
+        if d.kind == .Overwrite_Before_Cleanup { overwrites[d.span] = d.certainty }
+    }
     for write in flow.writes {
         if write.place < 0 || !analysis.blocks[write.block].reachable { continue }
         b := places[write.place]
@@ -191,7 +196,7 @@ inspect_local_plan :: proc(
     escapes := make(map[Span]string)
     for block, i in shadow.graph.blocks {
         if !analysis.blocks[i].reachable { continue }
-        for ev in block.events {
+        for ev, index in block.events {
             // Diagnostics at the same site can be coalesced by the plan.
             if ev.kind == .Borrow_Escape || ev.kind == .Borrow_Owner_Exit {
                 if prior, present := escapes[ev.span]; present && prior != paths[i] {
@@ -204,7 +209,7 @@ inspect_local_plan :: proc(
             if ev.kind == .Borrow_Escape && id < 0 { id = ev.target }
             if id < 0 || id >= len(shadow.places) || ev.kind == .Call { continue }
             p := places[id]
-            if p.name == "" { continue }
+            if p.name == "" || !local_source_span(r, ev.span) { continue }
             kind, detail := "", ""
             read := false
             #partial switch ev.kind {
@@ -227,14 +232,26 @@ inspect_local_plan :: proc(
             case .Borrow, .Borrow_Use: read = true
             case .Borrow_Escape: kind, read = "escape", true
             case .Acquire: kind = "acquire"
+            case .Reassign:
+                if certainty, found := overwrites[ev.span]; found {
+                    kind = "diagnostic"
+                    detail = "KVO004 possible overwrite"
+                    if certainty == .Definite { detail = "KVO004 definite overwrite" }
+                }
             case .Destroy: kind = "delete"
             case .Schedule_Destroy: kind = "defer"
             case .Move, .Store, .Return, .Transfer:
                 kind, read = "transfer", true
-                detail = fmt.tprintf("%v", ev.kind)
+                detail = local_transfer_detail(r, ev, places, flow.destinations)
             case .Refresh, .May_Relocate:
                 kind, read = "invalidate", true
                 detail = "storage replaced" if ev.kind == .Refresh else "storage may move"
+            }
+            if kind == "transfer" || kind == "delete" || kind == "diagnostic" {
+                if suffix := local_origin_detail(r, &origins, i, index, id); suffix != "" {
+                    if detail == "" { detail = local_inspection_excerpt(r, ev.span) }
+                    detail = fmt.tprintf("%s%s", detail, suffix)
+                }
             }
             if read && ev.span.start > last[p].site.start { last[p] = {ev.span, i} }
             if kind != "" { local_inspection_row(r, decl, p.name, p.span, ev.span, kind, detail, paths[i]) }
@@ -249,11 +266,26 @@ inspect_local_plan :: proc(
         if p.name != "" {
             site := action.span
             if action.exit_source == .Synthetic { site = p.span }
-            detail := fmt.tprintf("%v on %v (%v)", action.need, action.exit_kind, action.exit_source)
+            before := len(shadow.graph.blocks[action.block].events)
+            suffix := local_origin_detail(r, &origins, action.block, before, action.place)
+            detail := fmt.tprintf("%v on %v (%v)%s", action.need, action.exit_kind, action.exit_source, suffix)
             local_inspection_row(r, decl, p.name, p.span, site, "cleanup-needed", detail, paths[action.block])
         }
     }
     for d in plan.diagnostics {
+        if d.kind == .Unreleased_Local {
+            // This fact applies to the binding as a whole. Each reachable
+            // exit has its own cleanup-needed row and possible origins.
+            for raw, id in shadow.places {
+                if raw.span != d.span || raw.name != d.subject { continue }
+                p := places[id]
+                detail := "KVO002 possibly unreleased local"
+                if d.certainty == .Definite { detail = "KVO002 unreleased local" }
+                local_inspection_row(r, decl, p.name, p.span, p.span, "diagnostic", detail)
+                break
+            }
+            continue
+        }
         if d.kind != .Local_Storage_Escape && d.kind != .Borrowed_Escape { continue }
         detail := "KVO005 possible escape"
         if d.certainty == .Definite { detail = "KVO005 definite local storage escape" }

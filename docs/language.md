@@ -2864,6 +2864,10 @@ cases where cleanup or transfer is still ambiguous, including opaque resources,
 multiple results, reassignment, and path-dependent ownership. Formatted
 warnings include the source line and a caret at the reported span.
 
+For a [reassigned dynamic array](ownership.md#reassigning-a-dynamic-array),
+check both the previous value at the write and the final value on exit.
+An empty array with reserved capacity still owns storage.
+
 Normal commands report definite findings. Add `--ownership-audit` to include
 conservative findings from the flow analysis:
 

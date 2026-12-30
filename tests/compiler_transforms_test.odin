@@ -3302,3 +3302,31 @@ projected_native_buffers_cannot_be_consumed_through_aliases :: proc(t: ^testing.
     defer kvist.compile_error_delete(&issue)
     testing.expect(t, valid, issue.message)
 }
+
+@(test)
+projected_view_escape_requires_an_owner :: proc(t: ^testing.T) {
+    prefix :: `(package main)
+(defstruct Wrapped [items: []int])
+(defn project [x: int] -> [row: [dynamic]int ok: bool] (return ([dynamic]int [x]) true))
+(defn view [row: [dynamic]int] -> []int (slice row 0))
+(defn wrap [row: [dynamic]int] -> Wrapped (Wrapped (slice row 0)))
+(def selected (keep project))
+(def wrapped (comp selected (map wrap)))
+`
+    for sample in ([][2]string{
+        {"(defn run [xs: []int] -> [dynamic][]int (into [dynamic][]int (comp selected (map view)) xs))", "cannot collect a view"},
+        {"(defn run [xs: []int] -> [dynamic]Wrapped (into [dynamic]Wrapped wrapped xs))", "cannot collect a view"},
+        {"(defn run [xs: []int] -> [dynamic][]int (into [dynamic][]int (comp wrapped (map .items)) xs))", "cannot collect a view"},
+        {"(defn run [xs: []int] (for [w xs :transform wrapped] (delete w.items)))", "borrowed for one iteration"},
+        {"(defn run [xs: []int] -> []int (for [w xs :transform wrapped] (return w.items)) nil)", "borrowed for one iteration"},
+        {"(defn run [xs: []int] (let [saved (make []int 0)] (for [w xs :transform wrapped] (set! saved w.items))))", "borrowed for one iteration"},
+        {"(defn consume [w: Wrapped] -> int (let [a w.items b a] (delete b) 1)) (defn run [xs: []int] -> int (transduce (comp wrapped (map consume)) + 0 xs))", "callback consumes parameter w"},
+        {"(defn run [xs: []int] -> int (transduce (comp selected (map view)) (fn [n: int s: []int] -> int (delete s) n) 0 xs))", "callback consumes parameter s"},
+    }) {
+        source := strings.concatenate({prefix, sample[0]}, context.temp_allocator)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, !ok && strings.contains(err.message, sample[1]), "%s: %s", sample[0], err.message)
+    }
+}

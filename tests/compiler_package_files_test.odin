@@ -157,7 +157,7 @@ compile_path_warnings_report_the_imported_package_file :: proc(t: ^testing.T) {
     helper_source := `(package demo)
 (import arr "kvist:arr")
 (defn helper []
-  (let [forgotten (make [dynamic]int)]
+  (let [forgotten (make [dynamic]int 0 1)]
     (set! forgotten (make [dynamic]int))
     (defer (delete forgotten))
     (println (count forgotten))))`

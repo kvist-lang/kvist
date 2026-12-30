@@ -120,6 +120,8 @@ Ownership_IR_Active_Place :: struct {
 }
 
 Ownership_IR_Lowering :: struct {
+    unscanned_body: []CST_Form,
+    exposed_addresses: map[string]bool,
     inspection: ^Inspected_Local_Flow,
     emitter: ^Emitter,
     result:  Ownership_IR_Shadow_Proc,
@@ -212,6 +214,8 @@ ownership_ir_lowering_delete :: proc(lowering: ^Ownership_IR_Lowering) {
     for _, fields in lowering.borrow_fields { delete(fields) }
     delete(lowering.borrow_fields)
     delete(lowering.active_owner_group_bindings)
+    for name in lowering.exposed_addresses { delete(name) }
+    delete(lowering.exposed_addresses)
 }
 
 ownership_ir_lookup_name :: proc(
@@ -1025,6 +1029,40 @@ ownership_ir_forwarded_local :: proc(lowering: ^Ownership_IR_Lowering, form: CST
     return form
 }
 
+// A pointer retained across set! can grow even a newly reset descriptor.
+// Native growth operations are already explicit May_Relocate events.
+ownership_ir_collect_addresses :: proc(lowering: ^Ownership_IR_Lowering, form: CST_Form) {
+    if raw, addressed := native_cleanup_address(form); addressed {
+        name := map_name(raw)
+        if name in lowering.exposed_addresses { delete(name) }
+        else { lowering.exposed_addresses[name] = true }
+        return
+    }
+    for item, index in form.items {
+        if index == 1 && len(form.items) >= 3 && form_is_native_append(lowering.emitter, form) {
+            if _, addressed := native_cleanup_address(item); addressed { continue }
+        }
+        ownership_ir_collect_addresses(lowering, item)
+    }
+}
+
+ownership_ir_empty_buffer :: proc(lowering: ^Ownership_IR_Lowering, value: CST_Form, name: string) -> bool {
+    if decl_head_name(value) != "make" || len(value.items) < 2 || len(value.items) > 4 ||
+       !native_call_is_unshadowed(lowering.emitter, value.items[0]) { return false }
+    for size in value.items[2:] {
+        if size.kind != .Number || size.text != "0" { return false }
+    }
+    ty, _, ok := parse_type_text(value.items[1])
+    defer delete(ty)
+    if !ok || !type_text_is_dynamic_array(ty) { return false }
+    // Build the address index at most once, only in procedures that need it.
+    if len(lowering.unscanned_body) > 0 {
+        for form in lowering.unscanned_body { ownership_ir_collect_addresses(lowering, form) }
+        lowering.unscanned_body = nil
+    }
+    return name not_in lowering.exposed_addresses
+}
+
 ownership_ir_lower_binding :: proc(
     lowering: ^Ownership_IR_Lowering,
     original: Binding,
@@ -1398,6 +1436,7 @@ ownership_ir_lower_binding :: proc(
                     {
                         kind = .Acquire,
                         place = place,
+                        known_empty_buffer = ownership_ir_empty_buffer(lowering, original.value, binding.name),
                         span = binding.value.span,
                     },
                 )
@@ -2880,6 +2919,9 @@ ownership_ir_lower_call :: proc(
     }
     argument_events_start := len(lowering.result.graph.blocks[block].events)
     for item, item_index in form.items[1:] {
+        if lowering.inspection != nil {
+            lowering.inspection.destinations[item.span] = form.items[0].span
+        }
         if ownership_ir_lower_pointee_cleanup(
             lowering, called_proc, args, named_start, item_index, block, .Destroy, false,
         ) { continue }
@@ -3531,7 +3573,10 @@ ownership_ir_schedule_deferred_form :: proc(
                 ) &&
                 !((shadow_place.cleanup_kind != .None ||
                    shadow_place.diagnose_unreleased) &&
-                  (head == "delete" || argument_may_be_cleanup(lowering.emitter, form, item_index)))) {
+                  (head == "delete" || argument_may_be_cleanup(lowering.emitter, form, item_index) ||
+                   (ok_called_proc && !form.items[0].local_call && procedure_deletes_array_parameter(
+                       lowering.emitter, called_proc, args, named_start, item_index,
+                   ))))) {
                 continue
             }
             _ = ownership_ir_add_event(
@@ -4265,11 +4310,14 @@ ownership_ir_lower_form :: proc(
                         form.items[1].text,
                     )
             }
-            if lowering.inspection != nil && (found_borrow_target || found_target) {
-                append(&lowering.inspection.writes, Inspected_Local_Write{
-                    place = borrow_target if found_borrow_target else target,
-                    block = block, value = form.items[2].span,
-                })
+            if lowering.inspection != nil {
+                lowering.inspection.destinations[form.items[2].span] = form.items[1].span
+                if found_borrow_target || found_target {
+                    append(&lowering.inspection.writes, Inspected_Local_Write{
+                        place = borrow_target if found_borrow_target else target,
+                        block = block, value = form.items[2].span, target = form.items[1].span,
+                    })
+                }
             }
             // Whole-record assignment can replace fields independently of
             // whether the replacement has a known cleanup contract. For
@@ -4328,6 +4376,9 @@ ownership_ir_lower_form :: proc(
                     {
                         kind = .Reassign,
                         place = target,
+                        known_empty_buffer = ownership_ir_empty_buffer(
+                            lowering, form.items[2], lowering.result.places[target].name,
+                        ),
                         span = form.items[1].span,
                     },
                 )
@@ -4451,6 +4502,7 @@ ownership_ir_lower_proc :: proc(
     case .None:
     }
     lowering := Ownership_IR_Lowering{
+        unscanned_body = decl.body[:],
         inspection = inspection,
         emitter = e,
         result = {
@@ -5147,12 +5199,14 @@ ownership_ir_append_value_diagnostics :: proc(
             }
             if event.kind == .Reassign &&
                event.place >= 0 && event.place < len(facts) &&
-               facts[event.place].may_live && place_name != "" &&
+               facts[event.place].may_live && facts[event.place].buffer_storage != .Empty &&
+               place_name != "" &&
                (diagnostic_place == nil ||
                 diagnostic_place.automatic_cleanup != .Managed) {
                 append(&plan.diagnostics, Ownership_IR_Diagnostic_Fact{
                     kind = .Overwrite_Before_Cleanup,
-                    certainty = .Definite if facts[event.place].must_live else .Conservative,
+                    certainty = .Definite if facts[event.place].must_live &&
+                                facts[event.place].buffer_storage != .Maybe_Empty else .Conservative,
                     subject = strings.clone(place_name),
                     span = event.span,
                 })
@@ -5210,7 +5264,7 @@ ownership_ir_build_cleanup_plan :: proc(
         })
     }
     if !plan.valid {
-        ownership_ir_append_cleanup_diagnostics(result, &plan)
+        ownership_ir_append_cleanup_diagnostics(result, analysis, &plan)
         return plan
     }
     for place in result.places {
@@ -5262,7 +5316,7 @@ ownership_ir_build_cleanup_plan :: proc(
             })
         }
     }
-    ownership_ir_append_cleanup_diagnostics(result, &plan)
+    ownership_ir_append_cleanup_diagnostics(result, analysis, &plan)
     return plan
 }
 
@@ -5634,6 +5688,7 @@ ownership_ir_automatic_cleanup_covers_place :: proc(
 
 ownership_ir_append_unreleased_diagnostics :: proc(
     result: Ownership_IR_Shadow_Proc,
+    analysis: Ownership_IR_Analysis,
     plan: ^Ownership_IR_Cleanup_Plan,
 ) {
     if plan == nil || !plan.valid {
@@ -5652,9 +5707,10 @@ ownership_ir_append_unreleased_diagnostics :: proc(
                 continue
             }
             found_exit = true
-            any_live = any_live || action.need != .None
+            storage := analysis.blocks[action.block].entry[action.place].buffer_storage
+            any_live = any_live || (storage != .Empty && action.need != .None)
             definitely_live_on_every_exit =
-                definitely_live_on_every_exit && action.need == .Always
+                definitely_live_on_every_exit && storage == .Unknown && action.need == .Always
         }
         if !found_exit || !any_live {
             continue
@@ -5670,12 +5726,13 @@ ownership_ir_append_unreleased_diagnostics :: proc(
 
 ownership_ir_append_cleanup_diagnostics :: proc(
     result: Ownership_IR_Shadow_Proc,
+    analysis: Ownership_IR_Analysis,
     plan: ^Ownership_IR_Cleanup_Plan,
 ) {
     if plan == nil {
         return
     }
-    ownership_ir_append_unreleased_diagnostics(result, plan)
+    ownership_ir_append_unreleased_diagnostics(result, analysis, plan)
     for place in result.places {
         if place.cleanup_skip_reason == .None ||
            ownership_ir_per_exit_candidate(result, plan^, place) ||

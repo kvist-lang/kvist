@@ -38,6 +38,36 @@ for `must_live`; loops use the same finite lattice to a fixed point.
 destructors. The analysis does not diagnose by matching those source forms
 after lowering.
 
+### Reassigning a dynamic array
+
+An untouched `(make [dynamic]int)` has no backing allocation. The same
+holds for literal zero length and capacity. Replacing it for the first
+time does not lose storage. Length alone is insufficient evidence. For
+example, `(make [dynamic]int 0 8)` has eight reserved slots to release.
+
+```clojure
+(defn choose [present: bool] -> [dynamic]int
+  (let [children (make [dynamic]int)]
+    (when present (set! children (make [dynamic]int 3)))
+    children))
+```
+
+Kvist keeps the descriptor live and preserves scheduled cleanup. The
+empty state affects KVO004 at a write and KVO002 on exit. It requires
+agreement on all incoming paths. If only one path grows the array,
+`--ownership-audit` can report a conservative overwrite. An observed
+use or an exposed address can also rule out the proof. Resetting a
+descriptor to empty leaves no new allocation to release. The old
+value still needs a transfer or a delete before the reset.
+
+A deferred helper can release both the elements and the backing array.
+For a visible helper Kvist checks which parameter reaches a direct
+unconditional `delete`, including after an element loop. The check
+matches named arguments by parameter and rejects a loop that can
+return early. A loop that deletes only the elements leaves the backing
+array to its owner. See the [tracked examples](../experiments/data-integer-ranges/generated/vev/reassignment/main.kvist)
+and [local lifetime inspection](tooling.md).
+
 ## Borrow Events
 
 Borrow provenance is a separate dataflow lattice because a value can be

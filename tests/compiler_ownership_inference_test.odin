@@ -826,7 +826,7 @@ compile_warns_for_overwritten_owned_local :: proc(t: ^testing.T) {
 (import arr "kvist:arr")
 
 (defn demo []
-  (let [xs (arr.empty int)]
+  (let [xs (arr.empty int 1)]
     (set! xs (arr.empty int))
     (defer (delete xs))
     (println 1)))`
@@ -865,7 +865,7 @@ compile_warns_conservatively_for_overwrite_after_conditional_transfer :: proc(
 (import arr "kvist:arr")
 
 (defn demo [release?: bool]
-  (let [xs (arr.empty int)]
+  (let [xs (arr.empty int 1)]
     (if release?
       (delete xs)
       (println 1))
@@ -905,7 +905,7 @@ compile_warns_definitely_for_unreleased_owned_replacement :: proc(
 (import arr "kvist:arr")
 
 (defn demo []
-  (let [xs (arr.empty int)]
+  (let [xs (arr.empty int 1)]
     (set! xs (arr.empty int))
     (println (count xs))))`
 

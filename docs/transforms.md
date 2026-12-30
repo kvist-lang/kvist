@@ -274,10 +274,47 @@ a consumer such as `into` or a transformed `for` as described above.
 A callback returning a borrowed buffer on some paths needs explicit
 ownership management. Free rejected allocations in the callback and
 return nil for a miss. Keep the owner alive for borrowed results.
-Kvist also preserves a possible alias through a non-scalar mapping.
-It cannot infer cleanup for every intermediate in such a chain. A
-local procedure can be called in a typed `fn` so it cannot inherit
+A local procedure can be called in a typed `fn` so it cannot inherit
 the cleanup rules of a same-named package procedure.
+
+### Mapping a temporary row
+
+A slice of a projected row borrows its storage. Wrapping that slice in
+a struct leaves the lifetime unchanged. A fresh dynamic array of plain
+elements has its own storage.
+
+```clojure
+(defstruct Row-View [slots: []int])
+(defn wrap-row [row: [dynamic]int] -> Row-View
+  (Row-View (slice row 0)))
+(defn copy-slots [slots: []int] -> [dynamic]int
+  ([dynamic]int [slots[0]]))
+
+(def views (comp positive-rows (map wrap-row)))
+(def copies (comp views (map .slots) (map copy-slots)))
+
+(let [xs ([]int [1 2 3])
+      rows (into [dynamic][dynamic]int (comp copies (drop 1)) xs) :defer]
+  (for [v xs :transform views]
+    (println v.slots[0])
+    (break))
+  (for [row rows] (delete row)))
+```
+
+The first loop may read `v.slots` until it exits the iteration. Kvist
+releases the original row on `break`, on rejection by a later guard
+and after a plain reduction step, including `reduced`. Collecting
+`views` directly loses the owner. Kvist diagnoses this for a known
+slice of a temporary row or a record with one such slice and otherwise
+plain fields. Keep the original row, or collect a copy as above.
+
+For `map` and `map-indexed` on that path, a proven fresh dynamic array
+or a whole `(make []T n)` of plain elements replaces the previous
+owner. Kvist releases the discarded first copy in the example. The
+caller releases each surviving copy. A view of a caller-owned source
+can still be collected while the source stays alive. Mixed return
+paths, opaque callbacks and arbitrary pointer aliases still require
+explicit ownership management.
 
 ## Early termination
 

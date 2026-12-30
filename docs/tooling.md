@@ -297,6 +297,33 @@ can reach the delete. If you omit the explicit delete, the report shows
 `Always on Fallthrough (Synthetic) [hit? at 15:11 false]` at the binding.
 Here `Always` applies to that exit alone.
 
+For a reassigned owner, read the `from` locations on a delete, transfer
+or cleanup row. In the [Vev work-array example](../experiments/data-integer-ranges/generated/vev/README.md#a-remaining-warning-about-the-final-work-array),
+the important rows are
+
+| Location | Local | Kind | Detail |
+|---|---|---|---|
+| 7:9 | current | diagnostic | `KVO002 unreleased local` |
+| 13:17 | current | delete | `current (from 7:17 or 10:26 via 14:23) [[i steps] at 9:10 iteration]` |
+| 14:23 | next-current | transfer | `Store to current at 14:15 [[i steps] at 9:10 iteration]` |
+| 17:5 | current | cleanup-needed | `Always on Return (Tail) (from 7:17 or 10:26 via 14:23)` |
+
+With zero iterations, `current` still holds the value created at 7:17.
+Each iteration deletes the old value and assigns the buffer created at
+10:26 through the right-hand side at 14:23. The final iteration leaves
+that buffer in `current`. Adding `(delete current)` after the last read
+moves the same two possible origins to the explicit delete and clears
+KVO002. A KVO004 diagnostic at a `set!` target instead describes the
+value that may still be live **before** the assignment.
+
+These are source locations for possible values. A dynamic array can
+allocate or grow later, for example at an append marked `invalidate`.
+The report follows control-flow edges and direct ownership transfers.
+It cannot determine the iteration count or prove that every combination
+of branch conditions can occur. A transfer destination can be a
+tracked binding, the left side of `set!` or the head of a consuming
+call. The report omits destinations it cannot locate.
+
 Nested conditions appear in the order taken. After branches rejoin,
 only conditions shared by all incoming paths remain. A loop body can
 show an iteration or a true test. A multiway arm can show its body

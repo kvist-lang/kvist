@@ -1,6 +1,6 @@
 --- a/src/odin/kvist/experimental_derivation.odin
 +++ b/src/odin/kvist/experimental_derivation.odin
-@@ -55,6 +55,55 @@
+@@ -55,6 +55,54 @@
      arg, failure, ok := macro_eval_expr(form.items[1], macros, bindings)
      if !ok { return {}, failure, false }
      defer macro_value_delete_backing(&arg)
@@ -8,15 +8,14 @@
 +        // Retain the spelling of the declared type, including a local
 +        // alias. Only an actual operand can request this information.
 +        value := arg.form
-+        params := direct_macro_body.params.items[:]
++        params := subject_context.params.items[:]
 +        if arg.kind == .Form && value.kind == .Symbol && active_macro_call_span_set &&
-+           direct_macro_body.call == active_macro_call_span &&
 +           macro_argument_contains(active_macro_call_args, value) {
 +            for i := 0; i < len(params); {
 +                mapped, source, start, annotated := typed_name_parts(params, i)
 +                defer delete(mapped)
 +                if !annotated || start >= len(params) || params[start].kind != .Symbol { break }
-+                if source == value.text {
++                if source == value.text && subject_parameter_visible(subject_context.body, mapped) {
 +                    ty := params[start]
 +                    if id, found := typed_macro_resolve_type(ty, true); found {
 +                        ty.typed_declaration = id
@@ -56,7 +55,7 @@
      if typed && arg.kind == .Form && arg.form.member_origin == .None && arg.form.typed_declaration != 0 {
          declaration, _ := typed_macro_origin(arg.form)
          return macro_inspect_members(op, arg.form, declaration)
-@@ -79,13 +128,25 @@
+@@ -79,13 +127,25 @@
      fields := op == "struct-fields" || op == "type.fields"
      valid_kind := (head == "defstruct" || head == "defstruct-") if fields else
                    (head == "defenum" || head == "defenum-")
@@ -85,20 +84,49 @@
          if !valid {
 --- a/src/odin/kvist/macro_eval.odin
 +++ b/src/odin/kvist/macro_eval.odin
-@@ -198,6 +198,12 @@
+@@ -198,6 +198,41 @@
  active_macro_call_span_set: bool
 
  @(thread_local)
 +active_macro_call_args: []CST_Form
 +
 +@(thread_local)
-+direct_macro_body: struct { call: Span, params: CST_Form }
++subject_context: struct { body: CST_Form, params: CST_Form }
++
++// Inspect the original call site. Do not cross a function, an unknown
++// binding form, a destructuring pattern, or a generated macro invocation.
++subject_parameter_visible :: proc(form: CST_Form, name: string) -> bool {
++    if form.kind != .List || len(form.items) == 0 { return false }
++    if form.span == active_macro_call_span {
++        return len(form.items) > 1 && len(active_macro_call_args) > 0 &&
++               &form.items[1] == &active_macro_call_args[0]
++    }
++    first := 1
++    switch decl_head_name(form) {
++    case "do":
++    case "let":
++        if len(form.items) < 3 { return false }
++        bindings, _, ok := parse_let_bindings(form.items[1])
++        defer delete(bindings)
++        if !ok { return false }
++        for binding in bindings {
++            if binding.is_destructure || binding.is_result_binding ||
++               binding.target.kind != .Symbol || binding.name == name { return false }
++        }
++        first = 2
++    case: return false
++    }
++    for expr in form.items[first:] {
++        if subject_parameter_visible(expr, name) { return true }
++    }
++    return false
++}
 +
 +@(thread_local)
  active_macro_expr_depth: int
 
  MACRO_EVAL_SAFE_NESTING_LIMIT :: 160
-@@ -227,6 +233,35 @@
+@@ -227,6 +262,35 @@
          }
      }
      return User_Macro{}, false
@@ -134,7 +162,7 @@
  }
 
  macro_error_with_expansion_context :: proc(macro_decl: User_Macro, err: Compile_Error) -> Compile_Error {
-@@ -264,6 +299,9 @@
+@@ -264,6 +328,9 @@
      if !ok_bindings {
          return Macro_Value{}, err_bindings, false
      }
@@ -144,7 +172,7 @@
      previous_call_span := active_macro_call_span
      previous_call_span_set := active_macro_call_span_set
      active_macro_call_span = call.span
-@@ -987,7 +1025,8 @@
+@@ -987,7 +1054,8 @@
              }
              when EXPERIMENTAL_TYPED_MACROS {
                  if active_typed_macro && (head.text == "struct-fields" || head.text == "enum-variants" ||
@@ -154,7 +182,7 @@
                      return macro_declaration_members(form, macros, bindings)
                  }
              }
-@@ -1020,6 +1059,8 @@
+@@ -1020,6 +1088,8 @@
                  switch head.text {
                  case "+", "-", "*", "/", "%":
                      return typed_macro_arithmetic(form, macros, bindings)
@@ -185,15 +213,13 @@
          macro_value_delete_backing(&value)
 --- a/src/odin/kvist/macroexpand.odin
 +++ b/src/odin/kvist/macroexpand.odin
-@@ -434,6 +434,11 @@
+@@ -434,6 +434,9 @@
          if i <= params_index {
              append(&expanded.items, clone_cst_form(item))
          } else {
-+            // Expose a signature only to a direct body call. A nested
-+            // expansion can sit under a shadowing let or another fn.
-+            old := direct_macro_body
-+            direct_macro_body = {call = item.span, params = form.items[params_index]}
-+            defer direct_macro_body = old
++            old := subject_context
++            subject_context = {body = item, params = form.items[params_index]}
++            defer subject_context = old
              if err_child, ok_child := macroexpand_append_forms(&expanded.items, item, macros); !ok_child {
                  delete_cst_form(&expanded)
                  return CST_Form{}, err_child, false

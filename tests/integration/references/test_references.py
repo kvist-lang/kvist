@@ -274,6 +274,27 @@ class ReferencesTest(unittest.TestCase):
         self.assertIn('must declare the same package',
                       self.inspect('lifetimes', rows, '--locals', '--directory', status=1))
 
+    def test_local_loop_origins_use_selected_consumer_and_overlay(self):
+        self.write('screen/consumer.kvist', '(package screen) (defn accept [x: [dynamic]int] (delete x))')
+        file = self.write('screen/items.kvist', '(package screen)')
+        buffer = self.write('buffer', '''(package screen)
+(defn pending [steps: []int]
+  (let [current (make [dynamic]int 1)]
+    (for [step steps]
+      (let [next (make [dynamic]int step)]
+        (delete current)
+        (set! current next)))
+    (accept current)))
+''')
+        single = self.inspect('lifetimes', file, '--locals', '--source', buffer)
+        self.assertTrue(any(r[8] == 'KVO002 unreleased local' for r in single))
+        package = self.inspect('lifetimes', file, '--locals', '--directory', '--source', buffer)
+        self.assertTrue(all(len(r) == 9 and r[0] == str(file) for r in package[1:]))
+        self.assertFalse(any('KVO002' in r[8] for r in package))
+        self.assertIn([str(file), '8', '13', 'pending', 'current', '3', '9', 'transfer',
+                       'Transfer to accept at 8:6 (from 3:17 or 5:18 via 7:23)'], package)
+        self.assertEqual(file.read_text(), '(package screen)')
+
     def test_directory_inspection_preserves_overlay_and_relative_locations(self):
         self.write('modules/defs.kvist', '(package modules)\n(defn fetch [xs: $S] -> int (let [[_ ok] (first xs)] (if ok 2 1)))')
         overlay = self.write('changed.tmp', '''(package modules)

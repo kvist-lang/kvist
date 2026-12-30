@@ -849,9 +849,9 @@ proc_callback_call :: proc(
     return emit_call_text(transform_callee(e, callee, proc_decl.name, proc_decl), []string{input_text}), proc_decl.returns.single_ty, {}, true
 }
 
-indexed_callback_call :: proc(e: ^Emitter, callback: CST_Form, index_text, input_text, input_ty: string) -> (text, return_ty: string, err: Compile_Error, ok: bool) {
+indexed_callback_call :: proc(e: ^Emitter, callback: CST_Form, index_text, input_text, input_ty: string, resolved: ^Proc_Decl = nil) -> (text, return_ty: string, err: Compile_Error, ok: bool) {
     if callback.kind == .List && len(callback.items) > 0 && is_symbol(callback.items[0], "fn") {
-        text, returns, err_literal, ok_literal := transform_proc_literal_call(e, callback, []Param{{name = index_text, ty = "int"}, {name = input_text, ty = input_ty}}, "map-indexed transform fn callback")
+        text, returns, err_literal, ok_literal := transform_proc_literal_call(e, callback, []Param{{name = index_text, ty = "int"}, {name = input_text, ty = input_ty}}, "map-indexed transform fn callback", resolved)
         if !ok_literal {
             return "", "", err_literal, false
         }
@@ -864,6 +864,9 @@ indexed_callback_call :: proc(e: ^Emitter, callback: CST_Form, index_text, input
         return "", "", Compile_Error{message = "map-indexed transform currently expects a function symbol or fn literal", span = callback.span}, false
     }
     proc_name := map_name(callback.text)
+    if _, local := lookup_local_type(e, proc_name); local && !callback.bound_transform {
+        return "", "", {message = fmt.tprintf("transform callback %s is a local binding. Use a typed fn literal to call it", callback.text), span = callback.span}, false
+    }
     proc_decl, ok_proc := find_proc_decl(e, proc_name)
     if !ok_proc {
         return "", "", Compile_Error{message = fmt.tprintf("map-indexed transform must name a known two-argument function: %s", callback.text), span = callback.span}, false
@@ -877,6 +880,7 @@ indexed_callback_call :: proc(e: ^Emitter, callback: CST_Form, index_text, input
     if err, valid := validate_callback_decl(e, proc_decl, callback.span); !valid {
         return "", "", err, false
     }
+    if resolved != nil { resolved^ = proc_decl^ }
     return emit_call_text(transform_callee(e, callback, proc_name, proc_decl), []string{index_text, input_text}), proc_decl.returns.single_ty, {}, true
 }
 
@@ -1057,19 +1061,21 @@ emit_projection_cleanup :: proc(
     e: ^Emitter, b: ^strings.Builder, depth: int, value, ok: string, remaining: []Transform_Step, fold_ty: string,
 ) -> string {
     guarded := false
-    scalar_fold := type_text_is_plain_value_scalar(fold_ty)
+    plain_fold := fold_ty != "" && type_text_is_plain_value(e, fold_ty)
     for step in remaining {
         if transform_changes_value(step.kind) {
-            scalar_fold = false
+            plain_fold = false
             guarded = true
             break
         }
         if step.kind != .Take { guarded = true }
     }
+    // An unconditional map can transfer a fresh result directly to the sink.
+    if ok == "" && !guarded && !plain_fold { return "" }
     append_indent(b, depth)
     destroy := native_delete_target(e)
-    if scalar_fold {
-        // A scalar reduction borrows the successful item for one step.
+    if plain_fold {
+        // A plain accumulator cannot keep a reference to the item.
         fmt.sbprintf(b, "defer %s(%s)\n", destroy, value)
     } else if !guarded {
         fmt.sbprintf(b, "if !%s {{ %s(%s) }}\n", ok, destroy, value)
@@ -1104,6 +1110,7 @@ emit_transform_pipeline_body :: proc(
     nested_stop := "",
     skip_input := "",
     fold_ty := "",
+    loop_view: ^bool = nil,
 ) -> (value_text, value_ty: string, close_count: int, err: Compile_Error, ok: bool) {
     current_text := initial_text
     current_ty := initial_ty
@@ -1116,10 +1123,12 @@ emit_transform_pipeline_body :: proc(
         if e.loop_break_label != "" { stop = fmt.tprintf("break %s", e.loop_break_label) }
     }
     skip := skip_input if skip_input != "" else "continue"
-    // Until a projection reaches the next value-producing operation or
-    // sink, a guard can still discard it. A deferred conditional handles
-    // continue, a nested break and an early return alike.
+    // A mapper can copy a descriptor or wrap a view inside another value.
+    // Keep the original defer pending through those steps. Only reaching
+    // a sink that might retain the buffer transfers it to the caller.
     handed_off := ""
+    origin: enum {Unknown, Owner, View}
+    view_span: Span
     for step, i in steps {
         switch step.kind {
         case .Library:
@@ -1157,7 +1166,8 @@ emit_transform_pipeline_body :: proc(
             append_indent(builder, current_depth)
             fmt.sbprintf(builder, "%s, %s := %s\n", value_temp, ok_temp, keep_text)
             fresh := projection_owns_buffer(e, &resolved)
-            finish_projection(builder, current_depth, &handed_off, fresh || type_text_is_plain_value_scalar(keep_ty))
+            if fresh || (handed_off != "" && type_text_is_plain_value(e, keep_ty)) { handed_off = "" }
+            origin = .Owner if fresh else .Unknown
             // A named Data result owns a reference even when ok is false.
             // Install cleanup before the guard or any downstream early exit.
             if keep_ty == "Data" {
@@ -1281,27 +1291,8 @@ emit_transform_pipeline_body :: proc(
             fmt.sbprintf(builder, "kvist_data_append_retained(&%s, %s)\n", step.state_name, key_temp)
             current_depth += 1
             close_count += 1
-        case .Map_Indexed:
-            mapped_text, mapped_ty, err_mapped, ok_mapped := indexed_callback_call(e, step.callback, step.state_name, current_text, current_ty)
-            if !ok_mapped {
-                return "", "", 0, err_mapped, false
-            }
-            temp := transform_temp_name(e)
-            if mapped_ty == "Data" && transform_callback_borrows_data_result(e, step.callback) {
-                mapped_text = emit_call_text("kvist_data_retain", []string{mapped_text})
-            }
-            append_indent(builder, current_depth)
-            fmt.sbprintf(builder, "%s := %s\n", temp, mapped_text)
-            finish_projection(builder, current_depth, &handed_off, type_text_is_plain_value_scalar(mapped_ty))
-            if mapped_ty == "Data" {
-                append_indent(builder, current_depth)
-                fmt.sbprintf(builder, "defer kvist_data_release(%s)\n", temp)
-            }
-            append_indent(builder, current_depth)
-            fmt.sbprintf(builder, "%s += 1\n", step.state_name)
-            current_text = temp
-            current_ty = mapped_ty
         case .Mapcat:
+            origin = .Unknown
             resolved: Proc_Decl
             mapped_text, mapped_ty, err_mapped, ok_mapped := proc_callback_call(
                 e, step.callback, current_text, current_ty, &resolved,
@@ -1366,8 +1357,17 @@ emit_transform_pipeline_body :: proc(
                 append_indent(builder, current_depth)
                 fmt.sbprintf(builder, "if %s {{ %s }}\n", exhausted, stop)
             }
-        case .Map:
-            mapped_text, mapped_ty, err_mapped, ok_mapped := proc_callback_call(e, step.callback, current_text, current_ty)
+        case .Map, .Map_Indexed:
+            resolved: Proc_Decl
+            decl := &resolved if handed_off != "" else nil
+            mapped_text, mapped_ty: string
+            err_mapped: Compile_Error
+            ok_mapped: bool
+            if step.kind == .Map_Indexed {
+                mapped_text, mapped_ty, err_mapped, ok_mapped = indexed_callback_call(e, step.callback, step.state_name, current_text, current_ty, decl)
+            } else {
+                mapped_text, mapped_ty, err_mapped, ok_mapped = proc_callback_call(e, step.callback, current_text, current_ty, decl)
+            }
             if !ok_mapped {
                 return "", "", 0, err_mapped, false
             }
@@ -1377,7 +1377,30 @@ emit_transform_pipeline_body :: proc(
             }
             append_indent(builder, current_depth)
             fmt.sbprintf(builder, "%s := %s\n", temp, mapped_text)
-            finish_projection(builder, current_depth, &handed_off, type_text_is_plain_value_scalar(mapped_ty))
+            if handed_off != "" {
+                if type_text_is_plain_value(e, mapped_ty) {
+                    handed_off = ""
+                } else if mapped_projection_owns_buffer(e, decl, mapped_ty) {
+                    // Leave the prior delete armed. Rejected copies now
+                    // need their own cleanup, accepted copies transfer.
+                    handed_off = emit_projection_cleanup(e, builder, current_depth, temp, "", steps[i+1:], fold_ty)
+                    origin = .Owner
+                } else if mapped_ty == current_ty && len(decl.params) > 0 && len(decl.body) == 1 &&
+                          result_symbol_maps_to_name(reduction_forwarded_result(decl.body[0]), decl.params[len(decl.params)-1].name) {
+                    // Forwarding a whole owned slice preserves its owner.
+                    // Forwarding a view does not make it independent.
+                    if decl.name != "" { record_view_dependency(e, decl.name) }
+                } else if origin != .Unknown && mapped_projection_view(e, decl, mapped_ty, step.callback) {
+                    origin = .View
+                    view_span = step.callback.span
+                } else {
+                    origin = .Unknown
+                }
+            }
+            if step.kind == .Map_Indexed {
+                append_indent(builder, current_depth)
+                fmt.sbprintf(builder, "%s += 1\n", step.state_name)
+            }
             if mapped_ty == "Data" {
                 append_indent(builder, current_depth)
                 fmt.sbprintf(builder, "defer kvist_data_release(%s)\n", temp)
@@ -1386,7 +1409,14 @@ emit_transform_pipeline_body :: proc(
             current_ty = mapped_ty
         }
     }
-    finish_projection(builder, current_depth, &handed_off)
+    if handed_off != "" && origin == .View && fold_ty == "" {
+        if loop_view == nil {
+            return "", "", 0, {message = "cannot collect a view of a temporary projected row. Collect the original row or map to an owned copy", span = view_span}, false
+        }
+        loop_view^ = true
+        handed_off = ""
+    }
+    finish_projection(builder, current_depth, &handed_off, fold_ty != "" && type_text_is_plain_value(e, fold_ty))
     return current_text, current_ty, close_count, {}, true
 }
 
