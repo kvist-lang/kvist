@@ -137,13 +137,7 @@
     index))
 
 (defn- native-frequencies [xs: (Reducible $C $T)] -> (map T int)
-  (let [counts (make (map T int))]
-    (discard
-      (reduce (fn [dst: (ptr (map T int)), x: T] -> (ptr (map T int))
-                (mut! (deref dst)[x] += 1)
-                dst)
-        (addr counts) xs))
-    counts))
+  (count-by identity xs))
 
 ;; Count the occurrences of each distinct value in the collection.
 (def frequencies (overload native-frequencies data.frequencies))

@@ -602,7 +602,9 @@ keys in input order, see [runs](protocols.md#resuming-at-a-change-of-key).
 
 **Keep borrowed keys alive.** A native string key copies a descriptor.
 Its bytes must remain valid and unchanged through the last map access.
-Kvist cannot always diagnose a returned map borrowing from a temporary.
+Kvist [checks returns](ownership.md#returning-a-count-map) for
+some common text projections. Keep the same lifetime rule when adding
+more keys to an existing table.
 For counts that must outlive a Data source, use `(data.count-by data.retain xs)`
 on Data keys. See [examples and storage measurements](../experiments/collection-contracts/counts/README.md).
 

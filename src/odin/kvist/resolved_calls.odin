@@ -24,6 +24,11 @@ direct_arguments :: proc(e: ^Emitter, form: CST_Form) -> Resolved_Arguments {
     if e != nil && !form.items[0].local_call {
         name: string
         name, decl, _ = resolve_proc_call_decl(e, head)
+        // A supplied accumulator transfers exactly as it does on the
+        // direct call, even when the default itself was not needed.
+        if decl == nil {
+            decl = default_overload_member(e, name, form.items[1:])
+        }
         delete(name)
     }
     return selected_arguments(decl, form.items[1:])
@@ -232,10 +237,10 @@ resolve_direct_source_call :: proc(e: ^Emitter, head: string, args: []CST_Form) 
 
 // A member selected for inference need not be Odin's final target.
 // Only direct calls carry a result origin.
-resolve_source_call :: proc(e: ^Emitter, head: string, args: []CST_Form) -> (string, ^Proc_Decl, int) {
+resolve_source_call :: proc(e: ^Emitter, head: string, args: []CST_Form, issue: ^string = nil) -> (string, ^Proc_Decl, int) {
     name, direct, slot := resolve_direct_source_call(e, head, args)
     if direct != nil { return name, direct, slot }
-    if member, selected := resolve_overload_member(e, name, args); member != nil {
+    if member, selected := resolve_overload_member(e, name, args, issue); member != nil {
         if selected { return member.name, member, 0 }
         // Keep Odin's overload group in ordinary calls. A local may shadow
         // the member name, and Odin still verifies the full signature.

@@ -1,5 +1,5 @@
 (package tests)
-(import tally "../counts/tally")
+(import tally "kvist:coll/tally")
 
 ;; The reader supplies temperatures in tenths of a degree. Count only
 ;; whole degrees of heating demand, with one entry per distinct deficit.

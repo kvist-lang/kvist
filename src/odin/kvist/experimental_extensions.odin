@@ -22,9 +22,13 @@ extension_required :: proc(top: CST_Top_Form, name: string) -> Compile_Error {
 // standard build. Compare resolved directories, never package names, aliases
 // or a generated symbol prefix. Resolve at most once per parse.
 core_protocol_source :: proc(path: string, library: ^string) -> bool {
+    return installed_package_source(path, library, "kvist:coll")
+}
+
+installed_package_source :: proc(path: string, library: ^string, package_name: string) -> bool {
     if path == "" { return false }
     if library^ == "" {
-        library^ = installed_source_directory(path, "kvist:coll")
+        library^ = installed_source_directory(path, package_name)
         if library^ == "" { return false }
     }
     source_dir, _, ok := source_package_dir(path)

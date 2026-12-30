@@ -6,7 +6,10 @@
 (import runs "kvist:runs")
 
 ;; The fixture has single-digit task IDs. Preserve the visit order in trace.
-(defstruct Cursor [db: v.DB ids: v.IDs pulls: int trace: int])
+(defstruct Cursor [db: v.DB ids: v.IDs pulls: int trace: int failed: bool])
+
+(defn- project-cursor [db: v.DB] -> Cursor
+  (Cursor :db db :ids (v.ids (v.index db task.project 7))))
 
 (defn- pull! [cursor: ^Cursor] -> [item: v.Fact status: runs.Read]
   (inc! cursor^.pulls)
@@ -14,6 +17,7 @@
     (when (not found) (return (v.Fact) .End))
     (set! cursor^.trace (+ (* 10 cursor^.trace) id))
     (let [[rank known] (v.get cursor^.db id task.priority)]
+      (set! cursor^.failed (not known))
       (return (v.quantity id task.priority rank) (if known runs.Read.Item runs.Read.Fail)))))
 
 (defn- by-priority [item: v.Fact] -> int item.n)
@@ -24,7 +28,7 @@
   (for [flat ([]bool [false true])]
     (let [owner (v.Memory)
           db (task.sample (if flat (v.empty-flat (addr owner)) (v.empty (addr owner))))
-          cursor (Cursor db (v.ids (v.index db task.project 7)) 0 0)
+          cursor (project-cursor db)
           state (zero runs.State) pending 0]
       (defer (v.close (addr owner)))
       (let [[k n] (runs.next! pull! by-priority (addr cursor) (addr state) (addr pending))]
@@ -41,7 +45,7 @@
 (t.deftest changing-the-last-priority-does-not-merge-disjoint-runs
   (let [owner (v.Memory) before (task.sample (v.empty (addr owner)))
         [db err] (v.with before ([]v.Change [(v.assert-fact (v.quantity 6 task.priority 0))]))
-        cursor (Cursor db (v.ids (v.index db task.project 7)) 0 0)
+        cursor (project-cursor db)
         state (zero runs.State) pending 0]
     (defer (v.close (addr owner)))
     (t.is (= err .None))
@@ -53,7 +57,7 @@
 (t.deftest invalid-priority-does-not-complete-a-partial-run
   (let [owner (v.Memory) before (task.sample (v.empty (addr owner)))
         [db err] (v.with before ([]v.Change [(v.retract (v.quantity 5 task.priority 1))]))
-        cursor (Cursor db (v.ids (v.index db task.project 7)) 0 0)
+        cursor (project-cursor db)
         state (zero runs.State) pending 0
         [_ first] (runs.next! pull! by-priority (addr cursor) (addr state) (addr pending))
         [_ second] (runs.next! pull! by-priority (addr cursor) (addr state) (addr pending))
@@ -63,24 +67,26 @@
     (t.is (and (= first 2) (= second 0) (= retry 0)))
     (t.is (and (= state .Failed) (= cursor.pulls 4) (= cursor.trace 1345)))))
 
+(defn- agree? [db: v.DB scopes: []int expected: q.Result] -> bool
+  (and (= (q.direct db scopes) expected)
+       (= (q.counted db scopes) expected)
+       (= (q.projected db scopes) expected)))
+
 (t.deftest counts-respect-project-order-attribute-kind-and-snapshot
-  (let [owner (v.Memory) db (task.sample (v.empty (addr owner)))
-        [next err] (v.with db ([]v.Change [(v.assert-fact (v.link 2 task.requires 4))
-                                            (v.assert-fact (v.link 6 (v.Links 91) 3))
-                                            (v.assert-fact (v.quantity 1 (v.Number 15) 3))]))]
-    (defer (v.close (addr owner)))
-    (t.is (= err .None))
-    ;; An external dependent breaks a three-way tie in the new DB.
-    (t.is (= (q.projected db (zero []int)) (q.Result)))
-    (t.is (= (q.counted db (zero []int)) (q.Result)))
-    (t.is (= (q.counted next ([]int [7])) (q.Result 4 1)))
-    (t.is (= (q.counted db ([]int [7])) (q.Result 3 1)))
-    (t.is (= (q.counted db ([]int [8])) (q.Result 2 1)))
-    (t.is (= (q.counted db ([]int [9])) (q.Result)))
-    (let [scopes ([]int [7 9 8 7])]
-      (t.is (= (q.counted db scopes) (q.Result 8 3)))
-      (t.is (= (q.counted next scopes) (q.Result 10 3)))
-      (t.is (= (q.projected db scopes) (q.direct db scopes)))
-      (t.is (= (q.projected next scopes) (q.direct next scopes)))
-      (t.is (= (q.counted db scopes) (q.direct db scopes)))
-      (t.is (= (q.counted next scopes) (q.direct next scopes))))))
+  (for [flat ([]bool [false true])]
+    (let [owner (v.Memory)
+          db (task.sample (if flat (v.empty-flat (addr owner)) (v.empty (addr owner))))
+          [next err] (v.with db ([]v.Change [(v.assert-fact (v.link 2 task.requires 4))
+                                              (v.assert-fact (v.link 6 (v.Links 91) 3))
+                                              (v.assert-fact (v.quantity 1 (v.Number 15) 3))]))
+          scopes ([]int [7 9 8 7])]
+      (defer (v.close (addr owner)))
+      (t.is (= err .None))
+      ;; An external dependent breaks a three-way tie in the new DB.
+      (t.is (agree? db (zero []int) (q.Result)))
+      (t.is (agree? next ([]int [7]) (q.Result 4 1)))
+      (t.is (agree? db ([]int [7]) (q.Result 3 1)))
+      (t.is (agree? db ([]int [8]) (q.Result 2 1)))
+      (t.is (agree? db ([]int [9]) (q.Result)))
+      (t.is (agree? next scopes (q.Result 10 3)))
+      (t.is (agree? db scopes (q.Result 8 3))))))

@@ -692,7 +692,10 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
     }
     if !strings.contains(head_name, ".") || first_keyword_arg_tail_start(form.items[1:]) >= 0 {
         if err := inline_text_input_error(e, form); err.message != "" { return "", err, false }
-        if call_name, proc_decl, result_slot := resolve_source_call(e, head.text, form.items[1:]); proc_decl != nil {
+        issue: string
+        call_name, proc_decl, result_slot := resolve_source_call(e, head.text, form.items[1:], &issue)
+        if issue != "" { return "", Compile_Error{message = issue, span = head.span}, false }
+        if proc_decl != nil {
             origin := proc_decl
             emitted_name := &call_name if e.call_inspection != nil else nil
             defer if emitted_name != nil {

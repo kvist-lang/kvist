@@ -1,0 +1,35 @@
+(package tests)
+(import b "kvist:batch")
+(import coll "kvist:coll")
+(import data "kvist:data")
+(import t "kvist:test")
+(import groups "./groups")
+
+(defstruct Rows [source: Data scratch: []Data status: ^b.Status])
+(defn rows [x: Data] -> Data [[x] [x x]])
+(def spread (comp (mapcat rows) (take 5)))
+(defn valid-rows? [xs: Data] -> bool true)
+
+(defn cells [items: []Data] -> int
+  (let [n 0]
+    (for [item items] (mut! n += (count item)))
+    n))
+
+(groups.defreducer reduce-rows Rows Data int spread cells valid-rows?)
+(extend-type Rows coll.Reducible (reduce-step reduce-rows))
+
+(t.deftest a-local-quota-finishes-and-releases-managed-expansions
+  (let [slots (make [dynamic]Data 2) scratch (slice slots 0) status (zero b.Status)]
+    (let [xs: Data [1 2 3 4] pages (Rows xs scratch (addr status))]
+      (t.is (= (transduce (map twice) + 0 pages) 14))
+      (t.is (= status .Drained)))
+    (t.is (data.equal? slots[0] '[3]))
+    (t.is (data.equal? slots[1] '[2 2]))))
+
+(t.deftest stop-inside-a-temporary-data-expansion
+  (let [buffer (zero [3]Data) scratch (slice buffer 0) status (zero b.Status)]
+    (defer (data.clear-slots! scratch))
+    (let [xs: Data [1 2 3] pages (Rows xs scratch (addr status))]
+      (t.is (= (transduce (take 1) + 0 pages) 4))
+      (t.is (= status .Stopped)))
+    (t.is (data.equal? scratch[2] '[2]))))
