@@ -1011,8 +1011,9 @@ amd64 and Darwin amd64. Those targets received object and type checks.
 
 A separate property run found a conservative KVO005 when returning a
 nested record that contains three cloned strings. Kvist `d8593740`
-reports the same warning with identical generated Odin. Track the
-ownership correction separately from the collection work.
+reports the same warning with identical generated Odin. The
+[ownership correction](#verification-after-the-ownership-correction)
+landed separately from the collection work.
 
 ### After shared counting
 
@@ -1055,6 +1056,36 @@ passed 13 task and seven summary tests in each configuration and both
 optimization modes. The standard compiler also passed those tests on
 `5954b496`. The benchmark still checks the three counting plans. It
 does not time the new preview.
+
+### Verification after the ownership correction
+
+Kvist `b4769c2c` recognizes a cloned string stored in a record and
+returned with that record. The compiler matches the assignment and
+store at the same constructor argument and checks the return in the
+same block. The caller releases the field once. A trimmed view and a
+string scheduled for deletion still produce KVO005. All 15 ownership
+properties passed 50 cases each in both compiler configurations.
+
+With Odin 2026-09 on macOS arm64 the standard and five-switch builds
+each passed 1,606 compiler and 33 CLI tests. The reader edit check
+passed with both compilers. The CLI reference suite passed 28 tests
+and Emacs passed 13. With Odin 2026-12a and LLVM 22.1.8 the isolated
+installation, 226 focused compiler tests, 33 CLI tests, 48 tracked
+suites, nREPL and both REPL configurations passed. The five targets
+listed in the [tenth milestone](#verification-of-the-tenth-milestone)
+passed object and type checks again. No target binaries ran.
+
+The ten per-key tests and the 60 collection tests from the tenth
+milestone passed with memory tracking in debug and optimized builds
+on both compilers. On the standard compiler Vev
+`908c1a34` passed 13 task and seven summary tests in both modes.
+Vev `bb3e0f9b` passed 39 session and 44 invoice tests with separate
+and overloaded readers in both modes. The known KVO008 at
+`durable/pages/read.kvist:52:43` remains. The generated session clients
+matched after normalizing names and package paths. The older
+[contact fixture](../experiments/data-integer-ranges/generated/vev/README.md)
+on Vev `2dce405c` produced the same JSON report as at milestone nine,
+including all 498 warnings at 373 positions.
 
 ### After per-key updates
 
