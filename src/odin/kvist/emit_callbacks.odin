@@ -2512,7 +2512,22 @@ emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, pro
             if captures_first { append(&arg_texts, value.expression) }
             continue
         }
-        arg_text, err_arg, ok_arg := emit_expr(e, arg)
+        // A mapping can resolve a parameter to Data only after the
+        // enclosing expression has looked for owned temporaries. Use the
+        // same cleanup and transfer rules as an ordinary positional call.
+        param := proc_decl.params[idx]
+        arg_text: string
+        err_arg: Compile_Error
+        ok_arg: bool
+        if type_text_is_managed_value(e, param.ty) {
+            contract := procedure_ownership_contract(proc_decl, e)
+            defer procedure_ownership_contract_delete(&contract)
+            ownership := param.ownership
+            if procedure_ownership_contract_consumes(&contract, idx) { ownership = .Owned }
+            arg_text, err_arg, ok_arg = emit_call_arg_for_expected_type(e, arg, param.ty, ownership)
+        } else {
+            arg_text, err_arg, ok_arg = emit_expr(e, arg)
+        }
         if !ok_arg {
             return "", true, err_arg, false
         }

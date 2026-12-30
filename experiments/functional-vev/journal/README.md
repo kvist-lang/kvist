@@ -74,7 +74,7 @@ its manual loop with these two lines.
 ```
 
 The [task comparison](tasks.kvist) asks which task in a project has the
-most direct dependents. The [rank package](../../collection-contracts/extrema/README.md)
+most direct dependents. The [coll.max-by operation](../../collection-contracts/extrema/README.md)
 visits each candidate in the project index once. Its scoring function
 counts matching IDs in the reverse link index. Neither index is converted
 to an array. This is one reverse lookup per candidate, so an application
@@ -85,3 +85,39 @@ order. A new link makes task 4 the winner in the next snapshot. A project
 with a single independent task and an empty project give different
 answers. The driver runs the original 13 task tests, then 15 with the
 new cases and the shared cursor, plus three set tests on the changed views.
+
+## Indexing a buffered journal in batches
+
+The driver also archives Vev `9c697dbe`, which pins Kvist `83aff354`.
+That revision already adapts a file scan to `coll.Reducible` as
+`Stamps`. The [index comparison](batches.kvist) uses that adapter
+unchanged. It runs 25 original session tests and 28 with the
+[batch library](../../../src/kvist/batch/batch.kvist)
+and three new tests, in both build modes.
+
+```clojure
+(let [buffer (zero [2]j.Stamp)
+      report (batch.consume! stage! (addr sink) (slice buffer 0) (Stamps scan))]
+  (when (= report.status .Stopped)
+    (discard (s.through! scan nil (j.Stamp))))
+  (when (and (= report.status .Drained) (= scan^.cursor.state .Ready))
+    (batch.finish! stage! (addr sink) (slice buffer 0) (addr report))))
+```
+
+The staging function borrows two slots and copies the first and last
+stamp of each page into a private index. Only this scratch space has a
+fixed size. The index grows with the number of pages. The writer and
+index become usable together after both the sink and the scan succeed.
+A successful caller owns the index. A failure releases it inside
+`open-index`. The caller always closes the scan.
+
+* On four, five and 132 revisions the reader consumes each byte once,
+  in 29-byte chunks. The tests close the scan before checking every
+  span, including the single-stamp tail. Stopping after the first page
+  still requires the rest of the scan before the next commit.
+* A sink failure on either full page or on the final short page aborts
+  publication. A failed full page stops reading at its last stamp.
+* A truncated fourth frame leaves the third stamp pending. Shortening
+  the file after opening it causes an actual short read. Both failures
+  discard the index without sending a short page, even when the
+  consumer had already requested a stop.

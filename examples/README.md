@@ -21,6 +21,7 @@ fixtures live under `coverage/` so the tutorial path stays readable.
 - [`language/closures.kvist`](./language/closures.kvist) - captured callback boundaries
 - [`language/polymorphism.kvist`](./language/polymorphism.kvist) - `$T`, `where`, generic formatting, and overload declarations
 - [`language/macro-authoring.kvist`](./language/macro-authoring.kvist) - practical macro writing
+- [`collections/peak-readings.kvist`](./collections/peak-readings.kvist) - find the first peak in each group with one reusable buffer
 - [`collections/running-balances.kvist`](./collections/running-balances.kvist) - compute a final balance or its history with the same step, then print each balance in order
 - [`collections/paid-total.kvist`](./collections/paid-total.kvist) - [first program](../docs/README.md) with a filter, a map and a reduction in one loop
 - [`collections/sequences.kvist`](./collections/sequences.kvist) - collection helpers over structs with `:as` imports

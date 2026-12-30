@@ -1,0 +1,188 @@
+(package tests)
+(import mem "core:mem")
+(import os "core:os")
+(import str "kvist:str")
+(import data "kvist:data")
+(import t "kvist:test")
+(import b "kvist:batch")
+(import s "../signal")
+(import w "../rows/weather")
+
+;; A failed writer can have accepted part of the offered batch.
+(defstruct Sink [calls: int rows: int sum: int last: int stop-at: int fail-at: int])
+
+(defn write! [out: ^Sink items: []int] -> b.Decision
+  (inc! out^.calls)
+  (set! out^.last (len items))
+  (for [item items]
+    (inc! out^.rows)
+    (mut! out^.sum += item)
+    (when (= out^.rows out^.fail-at) (return .Fail)))
+  (if (= out^.calls out^.stop-at) .Stop .More))
+
+(t.deftest each-item-once-including-a-short-tail
+  (let [buffer (zero [6]int) input (zero [18]int)]
+    (dotimes [i (len input)] (set! input[i] (+ i 1)))
+    (dotimes [n (+ 1 (len input))]
+      (dotimes [i (len buffer)]
+        (let [width (+ i 1) scratch buffer[:width]
+              sink (Sink) r (b.consume! write! (addr sink) scratch input[:n])
+              full (/ n width) pending (% n width)]
+          (t.is (= r (b.Report .Drained pending)))
+          (t.is (= sink.calls full))
+          (t.is (= sink.rows (- n pending)))
+          (dotimes [j pending] (t.is (= scratch[j] input[(+ sink.rows j)])))
+          (b.finish! write! (addr sink) scratch (addr r))
+          (b.finish! write! (addr sink) scratch (addr r))
+          (t.is (= r (b.Report .Drained 0)))
+          (t.is (= sink.calls (+ full (if (= pending 0) 0 1))))
+          (t.is (= sink.rows n))
+          (t.is (= sink.sum (/ (* n (+ n 1)) 2)))
+          (when (> pending 0) (t.is (= sink.last pending))))))))
+
+(t.deftest no-retry-after-a-stopped-or-failed-tail
+  (for [stop? ([]bool [true false])]
+    (let [buffer (zero [3]int) scratch (slice buffer 0)
+          sink (if stop? (Sink :stop-at 2) (Sink :fail-at 4))
+          r (b.consume! write! (addr sink) scratch ([]int [1 2 3 4 5]))]
+      (t.is (= r (b.Report .Drained 2)))
+      (b.finish! write! (addr sink) scratch (addr r))
+      (b.finish! write! (addr sink) scratch (addr r))
+      (t.is (= r.status (if stop? b.Status.Stopped b.Status.Failed)))
+      (t.is (= r.pending 0))
+      (t.is (= sink.calls 2))
+      (t.is (= sink.rows (if stop? 5 4)))
+      (t.is (= sink.sum (if stop? 15 10))))))
+
+(t.deftest a-shortened-buffer-cannot-publish-a-truncated-tail
+  (let [buffer (zero [3]int) sink (Sink)
+        r (b.consume! write! (addr sink) (slice buffer 0) ([]int [1 2]))]
+    (b.finish! write! (addr sink) buffer[:1] (addr r))
+    (b.finish! write! (addr sink) (slice buffer 0) (addr r))
+    (t.is (= r (b.Report .NoSpace 2)))
+    (t.is (= sink.calls 0))))
+
+(t.deftest no-read-ahead-or-allocation-for-a-stopped-signal
+  (let [meter (s.Meter)
+        xs (s.Signal ([]s.Run [(s.Run 5 1000000)]) (addr meter))
+        buffer (zero [4]int) scratch (slice buffer 0)
+        sink (Sink :stop-at 5)
+        allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [r (b.consume! write! (addr sink) scratch xs)]
+      (b.finish! write! (addr sink) scratch (addr r))
+      (set! context.allocator allocator)
+      (t.is (= 0 track.total-allocation-count))
+      (t.is (= meter (s.Meter 1 20)))
+      (t.is (= sink.sum 100))
+      (t.is (= r (b.Report .Stopped 0))))))
+
+(defmacro- with-file [path contents & body]
+  (let [dir (gensym "dir") err (gensym "error")]
+    `(let [[~dir ~err] (os.make-directory-temp "" "kvist-batches-*" context.allocator) :defer]
+       (t.is (= ~err nil))
+       (when (= ~err nil)
+         (defer (os.remove-all ~dir))
+         (let [~path (str.join ([]string [~dir "readings"]) "/") :defer]
+           (t.is (= (os.write-entire-file-from-string ~path ~contents) nil))
+           ~@body)))))
+
+;; A file can fail with one or more pending rows. Only a clean end
+;; permits offering those rows. Already delivered writes remain visible.
+(defn import! [out: ^Sink scratch: []int file: w.File] -> b.Report
+  (let [r (b.consume! write! out scratch file)]
+    (when (= file.report^.status .End)
+      (b.finish! write! out scratch (addr r)))
+    r))
+
+(t.deftest empty-scratch-never-opens-the-file
+  (with-file path "5\n"
+    (let [report (w.Report) file (w.File path (addr report))
+          sink (Sink) r (import! (addr sink) ([]int []) file)]
+      (t.is (= r (b.Report .NoSpace 0)))
+      (t.is (= report (w.Report)))
+      (t.is (= sink (Sink))))))
+
+(t.deftest full-and-partial-groups-use-the-same-storage
+  (with-file path "1\r\n2\n-3\n4\n5"
+    (let [report (w.Report) file (w.File path (addr report))
+          buffer (zero [2]int) sink (Sink)
+          allocator context.allocator track (zero mem.Tracking-Allocator)]
+      (mem.tracking-allocator-init (addr track) allocator allocator)
+      (defer (mem.tracking-allocator-destroy (addr track)))
+      (set! context.allocator (mem.tracking-allocator (addr track)))
+      (let [total (reduce + 0 file)
+            baseline track.total-allocation-count
+            r (import! (addr sink) (slice buffer 0) file)
+            allocated (- track.total-allocation-count baseline)]
+        (set! context.allocator allocator)
+        (t.is (= baseline allocated))
+        (t.is (= 0 track.current-memory-allocated))
+        (t.is (= r (b.Report .Drained 0)))
+        (t.is (= total 9))
+        (t.is (= sink (Sink 3 5 total 1 0 0)))
+        (t.is (= report (w.Report .End 2 2 12 10)))))))
+
+(t.deftest reader-failure-prevents-finishing
+  (with-file path "1\n2\n3\nbad\n"
+    (let [report (w.Report) file (w.File path (addr report))
+          buffer (zero [2]int) sink (Sink)
+          r (import! (addr sink) (slice buffer 0) file)]
+      (t.is (= report (w.Report .Invalid 1 1 4 3)))
+      (t.is (= r (b.Report .Drained 1)))
+      (t.is (= buffer[0] 3))
+      (t.is (= sink (Sink 1 2 3 2 0 0))))))
+
+(t.deftest a-partial-write-ends-reading-and-closes-the-file
+  (with-file path "1\n2\n3\n4\n5\nbad\n"
+    (let [report (w.Report) file (w.File path (addr report))
+          buffer (zero [2]int) sink (Sink :fail-at 3)
+          r (import! (addr sink) (slice buffer 0) file)]
+      (b.finish! write! (addr sink) (slice buffer 0) (addr r))
+      (t.is (= r (b.Report .Failed 0)))
+      (t.is (= report (w.Report .Stopped 1 1 4 4)))
+      (t.is (= sink (Sink 2 3 6 2 0 3)))
+      (t.is (= buffer[1] 4)))))
+
+(defstruct Check [base: ^int next: int])
+
+(defn verify! [state: ^Check items: []int] -> b.Decision
+  (when (!= state^.base (addr items[0])) (return .Fail))
+  (for [item items]
+    (when (!= item state^.next) (return .Fail))
+    (inc! state^.next))
+  .More)
+
+(t.deftest the-writer-borrows-the-original-buffer-in-source-order
+  (let [buffer (zero [3]int) scratch (slice buffer 0)
+        state (Check (addr buffer[0]) 1)
+        r (b.consume! verify! (addr state) scratch ([]int [1 2 3 4 5 6 7 8]))]
+    (b.finish! verify! (addr state) scratch (addr r))
+    (t.is (= r (b.Report .Drained 0)))
+    (t.is (= state.next 9))))
+
+;; A dynamic Data array owns the references in every slot, including
+;; items beyond the active prefix after a short final batch.
+(defn take-count! [out: ^int xs: []Data] -> b.Decision
+  (for [x xs] (mut! out^ += (count x)))
+  .More)
+
+(t.deftest pending-data-survives-its-source
+  (let [buffer (make [dynamic]Data 2) out 0 r (b.Report)]
+    (let [input: Data [[1] [2] [3 4] [5 6 7] [8 9 10 11]]]
+      (set! r (b.consume! take-count! (addr out) (slice buffer 0) input)))
+    (t.is (= out 7))
+    (b.finish! take-count! (addr out) (slice buffer 0) (addr r))
+    (t.is (= out 11))))
+
+(t.deftest fixed-data-buffer-releases-every-slot
+  (let [buffer (zero [2]Data) scratch (slice buffer 0) out 0 r (b.Report)]
+    (defer (data.clear-slots! scratch))
+    (let [input: Data [[1] [2 3] [4 5 6]]]
+      (set! r (b.consume! take-count! (addr out) scratch input)))
+    (t.is (= out 3))
+    (b.finish! take-count! (addr out) scratch (addr r))
+    (t.is (= out 6))
+    (t.is (= (count scratch[1]) 2))))

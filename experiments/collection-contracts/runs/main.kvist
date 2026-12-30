@@ -1,0 +1,93 @@
+(package tests)
+(import t "kvist:test")
+(import bit "kvist:bit")
+(import arr "kvist:arr")
+(import mem "core:mem")
+(import os "core:os")
+(import str "kvist:str")
+(import f "fold")
+(import s "../signal")
+(import w "../rows/weather")
+
+(defn frost? [tenths: int] -> bool (< tenths 0))
+
+(defn longest [best: int frozen: bool days: int] -> [next: int done?: bool]
+  (return (if (and frozen (> days best)) days best) false))
+
+(t.deftest same-result-as-partitioning-every-sign-pattern-through-eight-days
+  (let [buffer (zero [8]int)]
+    (dotimes [n 9]
+      (dotimes [bits (bit.shift-left 1 (uint n))]
+        (let [days buffer[:n] expected 0]
+          (dotimes [i n]
+            (set! days[i] (if (bit.test bits i) (- -1 i) 0)))
+          (let [groups (arr.partition-by frost? days)]
+            (for [group groups]
+              (when (and (frost? group[0]) (> (len group) expected))
+                (set! expected (len group)))))
+          (t.is (= expected (f.runs frost? longest 0 days))))))))
+
+(defn first-length [prior: int reading: int size: int] -> [next: int done?: bool]
+  (return (+ prior size) true))
+
+(defn reading [x: int] -> int x)
+
+(t.deftest a-boundary-needs-one-item-of-lookahead
+  (let [meter (s.Meter)
+        xs (s.Signal ([]s.Run [(s.Run 0 2) (s.Run 0 1) (s.Run 8 1000000)]) (addr meter))]
+    (t.is (= 13 (f.runs reading first-length 10 xs)))
+    (t.is (= meter (s.Meter 1 4)))
+    (t.is (= 10 (f.runs reading first-length 10 (zero []int))))
+    (t.is (= 11 (f.runs reading first-length 10 ([]int [0]))))))
+
+(t.deftest a-long-run-needs-no-storage-per-item
+  (let [meter (s.Meter)
+        xs (s.Signal ([]s.Run [(s.Run -20 500000) (s.Run -15 500000)]) (addr meter))
+        allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [best (f.runs frost? longest 0 xs)]
+      (set! context.allocator allocator)
+      (t.is (= 0 track.total-allocation-count))
+      (t.is (= best 1000000))
+      (t.is (= meter (s.Meter 1 1000000))))))
+
+;; A malformed final row makes the answer provisional even after a
+;; complete earlier run. Never publish it without checking the file.
+(defn longest-frost [file: w.File] -> [days: int ok: bool]
+  (let [best (f.runs frost? longest 0 file)]
+    (when (!= file.report^.status .End) (return 0 false))
+    (return best true)))
+
+(t.deftest consecutive-days-span-file-refills
+  (let [[dir err] (os.make-directory-temp "" "kvist-runs-*" context.allocator) :defer]
+    (t.is (= err nil))
+    (when (= err nil)
+      (defer (os.remove-all dir))
+      (let [path (str.join ([]string [dir "temperatures"]) "/") :defer
+            text "2\n-1\n0\n-10\n-20\n-30\n-40\n-50\n-60\n-70\n-80\n-90\n-100\n-110\n-120\n-130\n-140\n-150\n-160"
+            report (w.Report) file (w.File path (addr report))]
+        (t.is (> (len text) 64))
+        (t.is (= (os.write-entire-file-from-string path text) nil))
+        (let [[days ok] (longest-frost file)]
+          (t.is ok)
+          (t.is (= days 16))
+          (t.is (= report (w.Report .End 1 1 20 19))))
+        (t.is (= (os.write-entire-file-from-string path "-2\n-3\n1\nbad\n") nil))
+        (let [[days ok] (longest-frost file)]
+          (t.is (not ok))
+          (t.is (= days 0))
+          (t.is (= report.status .Invalid))
+          (t.is (= report.closes 2)))))))
+
+;; Store one digit for the key and one for its length. A later run of
+;; the same key must stay separate, even when the key is zero.
+(defn trace [acc: int key: int size: int] -> [next: int done?: bool]
+  (return (+ (* 100 acc) (* 10 key) size) false))
+
+(t.deftest repeat-keys-in-source-order
+  (let [meter (s.Meter)
+        xs (s.Signal ([]s.Run [(s.Run 2 2) (s.Run 0 1) (s.Run 2 3)]) (addr meter))]
+    (t.is (= 220123 (f.runs reading trace 0 xs)))
+    (t.is (= meter (s.Meter 1 6)))))

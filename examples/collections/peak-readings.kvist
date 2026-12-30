@@ -1,0 +1,25 @@
+(package main)
+(import batch "kvist:batch")
+(import coll "kvist:coll")
+
+(defstruct Reading [minute: int temperature: int])
+(defn temperature [x: Reading] -> int x.temperature)
+
+;; Keep only the peak of each group. Ties go to the earliest reading.
+(defn show-peak! [groups: ^int readings: []Reading] -> batch.Decision
+  (let [[peak found] (coll.max-by temperature readings)]
+    (when (not found) (return .Fail))
+    (inc! groups^)
+    (println "Group" groups^ "peaked at" peak.temperature "in minute" peak.minute)
+    .More))
+
+(defn main []
+  (let [xs ([]Reading [(Reading 1 16) (Reading 2 20) (Reading 3 20)
+                       (Reading 4 19) (Reading 5 17)])
+        buffer (zero [3]Reading)
+        scratch (slice buffer 0)
+        groups 0
+        report (batch.consume! show-peak! (addr groups) scratch xs)]
+    ;; A slice always ends cleanly. A file reader must check its status first.
+    (batch.finish! show-peak! (addr groups) scratch (addr report))
+    (when (!= report.status .Drained) (panic "could not report peaks"))))

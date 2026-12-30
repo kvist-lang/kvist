@@ -1,0 +1,39 @@
+(package batch)
+(import coll "kvist:coll")
+
+(defenum Decision [More Stop Fail])
+(defenum Status [Drained Stopped Failed NoSpace])
+(defstruct Report [status: Status pending: int])
+
+(defn- result [action: Decision] -> Report
+  (case action
+    .More (Report .Drained 0)
+    .Stop (Report .Stopped 0)
+    .Fail (Report .Failed 0)))
+
+(defn consume!
+  "Offer full batches synchronously using caller-owned storage. Inspect the reader
+  after Drained before finishing the pending items in scratch."
+  [$write!: (fn [out: ^$S items: []T] -> Decision)
+   out: ^S scratch: []T xs: (coll.Reducible $C $T)] -> Report
+  (when (= (len scratch) 0) (return (Report .NoSpace 0)))
+  (coll.reduce-step
+    (fn [r: Report item: T] -> [next: Report done?: bool]
+      (set! scratch[r.pending] item)
+      (let [n (+ r.pending 1)]
+        (when (< n (len scratch)) (return (Report .Drained n) false))
+        (let [action (write! out scratch)]
+          (return (result action) (!= action .More)))))
+    (Report) xs))
+
+(defn finish!
+  "Offer the final short batch once. Use the same scratch as consume!."
+  [$write!: (fn [out: ^$S items: []$T] -> Decision)
+   out: ^S scratch: []T report: ^Report]
+  (let [n report^.pending]
+    (when (and (= report^.status .Drained) (!= n 0))
+      (when (or (< n 0) (> n (len scratch)))
+        (set! report^.status .NoSpace)
+        (return))
+      (set! report^.pending 0)
+      (set! report^ (result (write! out scratch[:n]))))))

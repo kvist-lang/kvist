@@ -165,6 +165,22 @@ collect_extension_requirements :: proc(e: ^Emitter, caller: ^Proc_Decl, generics
                         require_mapping(caller, generics, r.operation, ty, callback, site)
                     }
                 }
+                // Even with a concrete collection, a forwarded callback can
+                // introduce the missing type (e.g. Data -> $Key). Resolve
+                // that caller at its use site before mapping the inner call.
+                if len(callee.mapping_requirements) > 0 && len(caller.mapping_requirements) == 0 {
+                    for arg, i in args {
+                        if i >= len(callee.params) || arg.kind != .Symbol ||
+                           !type_text_is_proc(callee.params[i].ty) { continue }
+                        name := map_name(arg.text)
+                        defer delete(name)
+                        if ty, known := lookup_local_type(e, name); known && type_text_is_proc(ty) {
+                            if result, single := proc_type_single_return_type(ty); single {
+                                require_mapping(caller, generics, DERIVED_REQUIREMENT, result, {})
+                            }
+                        }
+                    }
+                }
                 for r in callee.extension_requirements {
                     if ty, known := extension_actual_type(e, callee, args, r.receiver); known {
                         require_extension(e, caller, generics, r.operation, ty)

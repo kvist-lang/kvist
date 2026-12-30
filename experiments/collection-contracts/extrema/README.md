@@ -4,17 +4,17 @@ Which offer costs the least? Which task has the most dependents?
 Both questions need one item and a way to recognize an empty input.
 
 ```clojure
-(import rank "rank")
+(import coll "kvist:coll")
 
 (defstruct Offer [id: int cost: int])
 (defn cost [offer: Offer] -> int offer.cost)
 
 (let [offers ([]Offer [(Offer 1 5) (Offer 2 0) (Offer 3 0)])
-      [offer found] (rank.min-by cost offers)]
+      [offer found] (coll.min-by cost offers)]
   (when found (println offer.id)))  ; 2
 ```
 
-The [rank package](rank/rank.kvist) implements `min-by` and `max-by`
+The `kvist:coll` package implements `min-by` and `max-by`
 with one reduction over `coll.Reducible`. Each input receives one key
 evaluation, including the first and every tie. A strict comparison keeps
 the first item with the winning key. Empty input produces the zero value
@@ -36,11 +36,16 @@ Run with standard Kvist from the repository root.
 The tests compare the existing `arr` and `data` operations and count
 visits on a [compressed signal](../signal/signal.kvist). The
 [Vev comparison](../../functional-vev/journal/README.md#choosing-a-task)
-uses the same code on two nested database views. The trial keeps the
-names behind an import. Existing packages remain independent of
-`kvist:coll` and retain their public interfaces.
+uses the same code on two nested database views. The [selection rule](../../../src/kvist/coll/rank/rank.kvist)
+expands inside each typed wrapper. The array and Data packages keep
+their public interfaces and supply their own reducers. This avoids
+importing all the collection helpers into either package.
 
 ## What does the import cost?
+
+See the [current comparison](compat/README.md#comparing-generated-code)
+for the shared implementation. The table below records the earlier
+standalone trial, available at `83aff354:experiments/collection-contracts/extrema/rank`.
 
 On 30 December 2026 the standard compiler built after `b7948193` gave
 the following sizes for flat Odin source, including comments. Both
@@ -53,7 +58,7 @@ printed the length of the slice first, using `arr.count`.
 | Select an offer | 814 lines, 22,095 bytes | 96 lines, 2,940 bytes |
 | Count and select | 814 lines, 22,109 bytes | 890 lines, 24,734 bytes |
 
-To reproduce, copy the `rank` directory into an empty folder, put
+To reproduce, copy that historical `rank` directory into an empty folder, put
 this `main.kvist` beside that copy and run
 `kvist compile main.kvist -o result.odin` and `wc -cl result.odin`.
 For the first comparison replace `"rank"` with `"kvist:arr"`. For the

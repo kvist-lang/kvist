@@ -1,0 +1,14 @@
+(package coll)
+(import rank "kvist:coll/rank")
+
+(defn min-by
+  "Return the first item with the smallest key and true, or a zero value and false.
+  Score each item once. The winning key must remain valid throughout the traversal."
+  [score: (fn [x: T] -> $K) xs: (Reducible $C $T)] -> [item: T ok: bool]
+  (rank.select-by reduce score false xs T K))
+
+(defn max-by
+  "Return the first item with the largest key and true, or a zero value and false.
+  Score each item once. The winning key must remain valid throughout the traversal."
+  [score: (fn [x: T] -> $K) xs: (Reducible $C $T)] -> [item: T ok: bool]
+  (rank.select-by reduce score true xs T K))

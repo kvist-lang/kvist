@@ -1,4 +1,5 @@
 (package data)
+(import rank "kvist:coll/rank")
 
 (defn split-at
   "Split sequential Data at `n` into two owned vectors.
@@ -265,18 +266,7 @@
   -> [value: Data, ok: bool]
   (if (not (sequential? collection))
     (panic "data.min-by expects nil, list, vector, or set Data"))
-  (if (= (core.count collection) 0)
-    (return 'nil false))
-  (let [best (item-at collection 0)
-        best-key (f best)]
-    (dotimes [offset (- (core.count collection) 1)]
-      (let [item (item-at collection (+ offset 1))
-            key (f item)]
-        (if (< key best-key)
-          (do
-            (set! best item)
-            (set! best-key key)))))
-    (return best true)))
+  (rank.select-by reduce-impl f false collection Data K))
 
 (defmacro max-by
   "Return the first item with the largest native key and an `ok` flag."
@@ -288,18 +278,7 @@
   -> [value: Data, ok: bool]
   (if (not (sequential? collection))
     (panic "data.max-by expects nil, list, vector, or set Data"))
-  (if (= (core.count collection) 0)
-    (return 'nil false))
-  (let [best (item-at collection 0)
-        best-key (f best)]
-    (dotimes [offset (- (core.count collection) 1)]
-      (let [item (item-at collection (+ offset 1))
-            key (f item)]
-        (if (> key best-key)
-          (do
-            (set! best item)
-            (set! best-key key)))))
-    (return best true)))
+  (rank.select-by reduce-impl f true collection Data K))
 
 (defmacro map
   "Eagerly map `f` over sequential Data into owned vector Data."

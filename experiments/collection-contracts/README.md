@@ -118,7 +118,20 @@ which iterates a native map in native order.
 
 ## Selecting by a key
 
-The [rank trial](extrema/README.md) compares `min-by` and `max-by` on
+The [selection example](extrema/README.md) compares `min-by` and `max-by` on
 arrays, Data, a compressed signal and Vev indexes. A tie keeps the
 first item. A separate flag distinguishes an empty source from a
 winner whose value is zero or nil.
+
+## Writing bounded batches
+
+[Read a file in groups](batches/README.md) with `kvist:batch`. The
+caller supplies the storage, checks for reader errors and decides
+whether to offer a final short group. The same library works on a
+compressed signal and a buffered Vev journal.
+
+## Counting consecutive items
+
+[Find the longest frost period](runs/README.md) by reducing each run
+to its key and length. The first different key ends the previous run,
+so stopping at a boundary consumes one extra item.

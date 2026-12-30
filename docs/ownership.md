@@ -417,9 +417,15 @@ procedure before `total` runs. Move the call inside the `let` as in
 array field in a local struct copy and to a local array in an anonymous
 function. Returning an entire fixed array by value copies its storage.
 
+A typed slice literal can be sliced with a runtime bound. For example,
+`(len (slice ([]int [4 5 6]) 0 n))` reads a prefix length. The literal
+has local storage. Returning the view itself, directly or through a
+binding, gives `KVO005`. Pass a caller-owned slice to return a view.
+
 A local fixed array owns its storage until the end of its scope. No
-destructor runs. A slice still points into that storage when assigned to
-another name. The following function fails compilation with
+destructor runs. For fixed arrays of owned Data references, explicitly
+[clear the slots](data.md#reusing-a-data-buffer). A slice still points
+into that storage when assigned to another name. The following function fails compilation with
 `error[KVO005/invalid-borrow-lifetime]` at `view`. A second location points
 to the binding of `buf`. This check runs with ordinary compiler settings.
 

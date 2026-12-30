@@ -286,3 +286,25 @@
       (t.is (= (count filter-bang) 2))
       (t.is (= (count remove-bang) 1))
       (t.is (= (get remove-bang 0).name "Lin")))))
+
+(defenum Mode [Twice Pair Reuse])
+
+(defn prefix-length [n: int] -> int
+  (len (slice ([]Mode [.Twice .Pair .Reuse]) 0 n)))
+
+(defn index! [seen: ^int x: int] -> int
+  (inc! seen^)
+  x)
+
+(t.deftest inline-literal-slices-evaluate-once
+  (t.is (= 0 (prefix-length 0)))
+  (t.is (= 2 (prefix-length 2)))
+  (t.is (= 3 (prefix-length 3)))
+  (let [seen 0
+        part (slice ([]int [4 (index! (addr seen) 5) 6]) (index! (addr seen) 1) (index! (addr seen) 3))]
+    (t.is (= 3 seen))
+    (t.is (= 2 (len part)))
+    (t.is (= 5 part[0]))
+    (t.is (= 6 part[1]))
+    (t.is (or (= 3 seen) (= 0 (len (slice ([]int [(index! (addr seen) 7)]) 1)))))
+    (t.is (= 3 seen))))

@@ -426,14 +426,11 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         if !ok_target {
             return "", err_target, false
         }
-        // A typed slice literal already is a full slice. Odin rejects
-        // re-slicing the constant literal emitted by e.g. arr.map.
-        input := form.items[1]
-        if (len(form.items) == 2 || (len(form.items) == 3 &&
-            form.items[2].kind == .Number && form.items[2].text == "0")) &&
-           input.kind == .List && len(input.items) == 2 && input.items[1].kind == .Vector &&
-           input.items[0].kind == .Symbol && type_text_is_slice(input.items[0].text) {
-            return target, {}, true
+        full := len(form.items) == 2 || (len(form.items) == 3 &&
+            form.items[2].kind == .Number && form.items[2].text == "0")
+        if value, literal := slice_literal_target(form.items[1], target, full); literal {
+            if full { return value, {}, true }
+            target = value
         }
         if len(form.items) == 2 {
             return fmt.tprintf("(%s)[:]", target), {}, true
@@ -1101,6 +1098,10 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
             if err, invalid := slice_parameter_error(e, form.items[1]); invalid { return "", err, false }
             start_omitted := form_is_omitted_slice_bound(form.items[2])
             end_omitted := form_is_omitted_slice_bound(form.items[3])
+            if value, literal := slice_literal_target(form.items[1], target, start_omitted && end_omitted); literal {
+                if start_omitted && end_omitted { return value, {}, true }
+                target = value
+            }
             if start_omitted && end_omitted {
                 return fmt.tprintf("(%s)[:]", target), {}, true
             }
@@ -1179,4 +1180,19 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
         return emit_inferred_literal(e, form)
     }
     return "", Compile_Error{message = "unsupported expression", span = form.span}, false
+}
+
+// Odin cannot reslice a constant slice literal. Pass the descriptor by
+// value so the backing storage is created in the calling scope. Keep
+// evaluation inline, including in short-circuit and repeated expressions.
+slice_literal_target :: proc(input: CST_Form, target: string, full: bool) -> (string, bool) {
+    if input.kind != .List || len(input.items) != 2 || input.items[1].kind != .Vector ||
+       input.items[0].kind != .Symbol || !type_text_is_slice(input.items[0].text) {
+        return target, false
+    }
+    if full { return target, true }
+    ty, _, ok := parse_type_text(input.items[0])
+    if !ok { return target, false }
+    defer delete(ty)
+    return fmt.tprintf("(proc(xs: %s) -> %s {{ return xs }})(%s)", ty, ty, target), true
 }

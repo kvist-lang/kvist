@@ -1,10 +1,10 @@
 (package tests)
-(import rank "./rank")
+(import coll "kvist:coll")
 
 ;; Ask which task in the project has the most direct dependents.
 ;; Both the outer query and its scores read Vev index views.
 (defn- most-dependents [db: v.DB scope: int] -> [id: int ok: bool]
-  (rank.max-by
+  (coll.max-by
     (fn [id: int] -> int
       (reduce (fn [n: int dependent: int] -> int (+ n 1))
         0 (v.referrers db task.requires id)))

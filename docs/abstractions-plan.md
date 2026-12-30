@@ -6,8 +6,8 @@
 The [design principles](design-principles.md) stand. The
 [experiment inventory](experiment-status.md) and the language guides
 describe what users can rely on today. See the
-[seventh milestone](#seventh-milestone) for current results and
-[the next decision](#after-the-cursor-comparison). The earlier milestones
+[eighth milestone](#eighth-milestone) for current results and
+[the next decision](#after-bounded-batches). The earlier milestones
 record how the standard contracts were opened and tested with Vev.
 
 ## What success looks like
@@ -734,3 +734,82 @@ replacement in `reduce-ids` is a candidate for Vev to adopt independently.
 3. **Keep the tooling work focused.** The [receiver-type and lifetime
    checks](#after-the-recovery-comparison) still stand. Take them up
    when they block a library or a concrete editor operation.
+
+## Eighth milestone
+
+**30 December 2026 · standard library following `83aff354`.** A single
+[weather example](../examples/collections/peak-readings.kvist) combines
+two new library operations. A caller supplies space for three readings
+and selects the peak of each group. A tie goes to the earlier reading.
+Five readings produce two results. No Data runtime is emitted.
+
+### Share the decision and keep the traversal
+
+The [selection rule](../src/kvist/coll/rank/rank.kvist) is one Kvist
+source macro. It takes the reducer as an argument. `coll.min-by` and
+`coll.max-by` use the public `Reducible` contract. The array and Data
+packages supply their own reducers and keep their existing signatures,
+validation and cleanup. Directly importing all of `kvist:coll` from
+`arr` brought unrelated code into small programs and broke existing
+package and REPL tests. Keep the new names behind an explicit import.
+
+[Comparing generated Odin](../experiments/collection-contracts/extrema/compat/README.md#comparing-generated-code)
+shows a fixed cost of 727 bytes in the array examples and 1,750 bytes
+in the Data examples. The extra source for selection over a count-only
+program stayed the same in each package. A key computed by a closure
+exposed a leaked temporary input. The compiler now applies normal
+argument cleanup after specializing that callback. A generic function
+can also forward different key types for the same concrete Data input.
+
+### Keep ownership and completion explicit
+
+[Bounded writes](packages.md#writing-bounded-batches) use a synchronous
+writer, one caller-owned buffer and a separate final call. A stop after
+five full groups of four took 20 offers from a million-item source
+with zero allocations. A file reader can report an error after the
+last full group. Inspect its status before calling `batch.finish!`.
+Discard staged writes if the application requires an atomic result.
+Use [explicit cleanup](data.md#reusing-a-data-buffer) for fixed arrays
+of owned Data references. Dynamic Data arrays already clean their slots.
+
+Vev `9c697dbe` adopted `coll.reduce-cursor` independently. The
+[buffered comparison](../experiments/functional-vev/journal/README.md#indexing-a-buffered-journal-in-batches)
+uses its unchanged stamp adapter to stage an index. Reads cross buffer
+boundaries. A failed write or a file shortened after opening prevents
+publication. Vev also reported that a runtime upper bound on an inline
+slice of enum values failed in Odin. The [corrected expression](ownership.md#views-into-local-arrays)
+evaluates its operands once and rejects escaping views. Vev independently
+checked all 78 rows of its pair benchmark on `e5045d53`. All columns
+except timing matched the local-binding version.
+
+### Evidence
+
+Both standard and expanded builds passed 1,599 compiler tests and 33
+CLI tests each. The December Odin build passed installation, 219 focused
+tests, 33 CLI tests and nREPL. Both debug and optimized runs passed
+the batch, selection, array and Data suites with memory tracking. On
+Vev `9c697dbe` the 30 unchanged suites passed 210 tests per build and
+the invoice application passed 33 per build. The known KVO008 remains
+at `durable/pages/read.kvist:52`. The buffered comparison passed 25
+original and 28 extended session tests per build. The older `42f40548`
+journal and task checks still pass. The `2dce405c` ownership report
+is byte-for-byte unchanged.
+
+### After bounded batches
+
+1. **Decide how to resume after lookahead.** The [frost trial](../experiments/collection-contracts/runs/README.md)
+   computes run lengths in constant space and agrees with `arr.partition-by`
+   on 511 inputs. It consumes one item of the next run to detect a
+   boundary. Try a resumable cursor on a file and an ordered application
+   index. Verify that stopping and resuming loses no items before offering
+   a general library operation.
+2. **Compare keyed summaries.** Contrast a single pass maintaining a
+   count per key with `group-by` followed by counts and with the
+   [Vev task query](../experiments/functional-vev/journal/README.md#choosing-a-task).
+   Measure repeated queries, memory and key lifetimes. Reuse existing
+   map and reduction operations before adding a core name.
+3. **Keep the library in charge.** Keep concrete adapter errors and
+   cleanup visible to callers. Use these two programs to decide which
+   guarantees a reusable transformation needs for completion, early
+   termination and failed input. Defer new syntax and protocol methods
+   until an application demonstrates a missing guarantee.

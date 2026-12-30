@@ -1,0 +1,32 @@
+(package tests)
+(import coll "kvist:coll")
+(import data "kvist:data")
+(import t "kvist:test")
+
+(defn readings [starts: ^int] -> Data
+  (inc! starts^)
+  [[3 1] [7 2] [7 3]])
+
+;; The callback captures a local and the source produces a fresh Data
+;; value. The call must release that temporary and retain the selected row.
+(t.deftest captured-key-on-a-temporary
+  (let [starts 0 calls 0 counter (addr calls)
+        [winner ok] (coll.max-by
+                      (fn [row: Data] -> i64
+                        (inc! counter^)
+                        (data.int (data.nth row 0)))
+                      (readings (addr starts)))]
+    (t.is (and ok (= starts 1) (= calls 3)))
+    (t.is (= winner '[7 2]))))
+
+;; A concrete source can still have a generic key supplied by the caller.
+(defn least [score: (fn [x: Data] -> $K) xs: Data] -> [item: Data ok: bool]
+  (coll.min-by score xs))
+
+(t.deftest forward-a-generic-score-on-a-concrete-source
+  (let [items: Data [3 1 2]
+        [small found] (least data.int items)
+        names: Data ["Zoe" "Ada"]
+        [first-name present] (least data.string names)]
+    (t.is (and found (= 1 (data.int small))))
+    (t.is (and present (= "Ada" (data.string first-name))))))
