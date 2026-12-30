@@ -21,9 +21,6 @@
   (let [counts (coll.count-by sensor xs) :defer]
     (checksum counts)))
 
-(defn transformed [counts: (ptr (map int int)) xs: []int] -> int
-  (tally.into! int counts sensors xs))
-
 (defn grouped [xs: []int] -> int
   (let [groups (group-by sensor xs)]
     (defer (for [_ bucket groups] (delete bucket)) (delete groups))
@@ -43,7 +40,7 @@
       (let [counts (make (map int int)) :defer]
         (dotimes [_ passes]
           (clear (addr counts))
-          (when (!= (transformed (addr counts) xs) (len xs))
+          (when (!= (tally.into! int (addr counts) sensors xs) (len xs))
             (panic "incorrect number of outputs"))
           (mut! total += (checksum counts))))
       .Reuse (let [counts (make (map int int)) :defer]
