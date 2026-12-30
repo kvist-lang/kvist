@@ -66,7 +66,12 @@ inspect_call_use :: proc(e: ^Emitter, site: Span, label, target: string, detail 
     append(&report.rows, Inspection_Row{head.span.start, row})
 }
 
-lifetimes_calls_path :: proc(path: string) -> (string, Compile_Error, bool) {
+lifetimes_calls_source :: proc(path, source: string, directory := false) -> (string, Compile_Error, bool) {
+    buffer := Root_Source{text = source, directory = directory}
+    return lifetimes_calls_path(path, &buffer)
+}
+
+lifetimes_calls_path :: proc(path: string, root_source: ^Root_Source = nil) -> (string, Compile_Error, bool) {
     result_allocator := context.allocator
     temp_scope := runtime.default_temp_allocator_temp_begin()
     defer runtime.default_temp_allocator_temp_end(temp_scope)
@@ -74,19 +79,21 @@ lifetimes_calls_path :: proc(path: string) -> (string, Compile_Error, bool) {
     defer context.allocator = result_allocator
 
     expanded: []CST_Top_Form
-    program, issue, ok := load_path_program(path, expanded_out = &expanded)
+    program, issue, ok := load_path_program(path, expanded_out = &expanded, root_source = root_source)
     if !ok { return "", clone_compile_error(issue, result_allocator), false }
     lowered, problem, valid := lower_program(program)
     if !valid { return "", clone_compile_error(problem, result_allocator), false }
 
     report := Call_Inspection{path = path, heads = make(map[int]Token), declarations = make(map[string]CST_Form)}
-    canonical, _ := os.get_absolute_path(path, context.allocator)
+    // An unsaved buffer can be the first version of a file, so the
+    // loader's exact path takes precedence over filesystem lookup.
+    canonical, canonical_err := os.get_absolute_path(path, context.allocator)
     seen := make(map[string]bool)
     for top in expanded {
         if report.source_path == "" && top.source_path != "" && !seen[top.source_path] {
             seen[top.source_path] = true
             file, err := os.get_absolute_path(top.source_path, context.allocator)
-            if err == nil && file == canonical {
+            if top.source_path == path || (canonical_err == nil && err == nil && file == canonical) {
                 report.source_path = top.source_path
                 report.source_file = top.source_file
                 index_call_heads(&report, top.source_file)

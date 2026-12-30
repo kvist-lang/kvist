@@ -6,10 +6,10 @@ import "core:strings"
 // Inspect one call, never the ownership of every result of its enclosing
 // procedure. A fresh row buffer can still contain shared descriptors.
 local_row_helper :: proc(e: ^Emitter, call: CST_Form) -> ^Proc_Decl {
-    head, valid := form_head_symbol_text(call)
-    if !valid || len(call.items) != 2 || call.items[0].local_call || call.items[1].kind != .Symbol { return nil }
-    _, fn, ok := resolve_proc_call_decl(e, head)
-    if !ok || fn == nil || len(fn.params) != 1 || len(fn.body) != 1 || fn.returns.kind != .Single { return nil }
+    if len(call.items) != 2 || call.items[1].kind != .Symbol { return nil }
+    arg := call_argument(direct_arguments(e, call), 0)
+    fn := arg.decl
+    if fn == nil || len(fn.params) != 1 || len(fn.body) != 1 || fn.returns.kind != .Single { return nil }
     return fn
 }
 

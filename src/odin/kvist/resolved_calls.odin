@@ -2,6 +2,79 @@ package kvist
 
 import "core:strings"
 
+// Call arguments belong to one selected declaration in the current
+// lexical scope. Borrow both slices from the caller. Do not cache them
+// across rewrites, specializations or changes to an imported body.
+Resolved_Arguments :: struct {
+    decl: ^Proc_Decl,
+    actuals: []CST_Form,
+    named_start: int,
+}
+
+selected_arguments :: proc(decl: ^Proc_Decl, actuals: []CST_Form) -> Resolved_Arguments {
+    return {decl, actuals, first_keyword_arg_tail_start(actuals)}
+}
+
+// A local callback or an overload still awaiting Odin's selection has
+// no inspectable parameter contract. Keep the source positions available.
+direct_arguments :: proc(e: ^Emitter, form: CST_Form) -> Resolved_Arguments {
+    head, valid := form_head_symbol_text(form)
+    if !valid { return {} }
+    decl: ^Proc_Decl
+    if e != nil && !form.items[0].local_call {
+        name: string
+        name, decl, _ = resolve_proc_call_decl(e, head)
+        delete(name)
+    }
+    return selected_arguments(decl, form.items[1:])
+}
+
+// Both indices are zero based. Actual indices include the keyword tokens
+// in a named tail. A label is never the actual value of a parameter.
+Call_Argument :: struct {
+    decl: ^Proc_Decl,
+    actual, slot: int,
+    site: Span,
+}
+
+call_argument :: proc(call: Resolved_Arguments, actual: int) -> Call_Argument {
+    arg := Call_Argument{actual = actual, slot = -1}
+    if actual < 0 || actual >= len(call.actuals) { return arg }
+    arg.site = call.actuals[actual].span
+    if slot, ok := call_parameter_index(call, actual); ok {
+        arg.decl, arg.slot = call.decl, slot
+    }
+    return arg
+}
+
+call_parameter_index :: proc(call: Resolved_Arguments, arg_index: int) -> (int, bool) {
+    decl, args, named_start := call.decl, call.actuals, call.named_start
+    if decl == nil || arg_index < 0 || arg_index >= len(args) {
+        return -1, false
+    }
+    if named_start < 0 || arg_index < named_start {
+        if arg_index < len(decl.params) {
+            return arg_index, true
+        }
+        return -1, false
+    }
+    named_offset := arg_index-named_start
+    if named_offset%2 == 0 || arg_index == 0 {
+        return -1, false
+    }
+    parameter_name, ok_name := brace_key_name(args[arg_index-1])
+    if !ok_name {
+        return -1, false
+    }
+    defer delete(parameter_name)
+    for parameter, parameter_index in decl.params {
+        if parameter.name == parameter_name {
+            return parameter_index, true
+        }
+    }
+    return -1, false
+}
+
 // The first argument node is stable for the lifetime of the lowered form,
 // including shallow copies used in package builds. Expansion can give
 // several calls the same span. Never persist these keys or reuse them
@@ -46,13 +119,14 @@ direct_return_slot :: proc(fn: ^Proc_Decl, args: []CST_Form) -> int {
 direct_argument_slots :: proc(fn: ^Proc_Decl, args: []CST_Form) -> []int {
     count := len(fn.params)
     if count == 0 || len(args) < count || len(args) > 2*count { return nil }
-    named := first_keyword_arg_tail_start(args)
+    call := selected_arguments(fn, args)
+    named := call.named_start
     if named >= 0 && (len(args)-named)%2 != 0 { return nil }
     if (named < 0 && len(args) != count) || (named >= 0 && named+(len(args)-named)/2 != count) { return nil }
     positions := make([]int, count)
     for arg, i in args {
         if named >= 0 && i >= named && (i-named)%2 == 0 { continue }
-        param, found := ownership_ir_call_parameter_index(fn, args, named, i)
+        param, found := call_parameter_index(call, i)
         if !found || positions[param] != 0 || arg.kind == .Keyword {
             delete(positions)
             return nil

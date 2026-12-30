@@ -1,0 +1,24 @@
+(package main)
+(import arr "kvist:arr")
+(import s "core:strings")
+
+;; Compile only. Each caller uses storage after a real release.
+(defn consume [parts: [dynamic]string]
+  (for [part parts] (delete part))
+  (delete parts))
+
+(defn invalid-text [token: string] -> int
+  (let [parts (make [dynamic]string)
+        item-text (s.clone token)]
+    (arr.push! parts item-text)
+    (consume parts)
+    (int item-text[0])))
+
+(defstruct DB [current: [dynamic]int])
+(defn build [] -> DB (DB ([dynamic]int [4])))
+(defn consume-db [db: DB] (delete db.current))
+
+(defn invalid-query [] -> int
+  (let [empty (build)]
+    (consume-db empty)
+    empty.current[0]))

@@ -35,7 +35,7 @@ print_usage :: proc() {
     fmt.println("  kvist symbols <input.kvist>")
     fmt.println("  kvist package-context <input.kvist> [--directory] [--source PATH]")
     fmt.println("  kvist requirements <input.kvist> [--directory] [--source PATH]")
-    fmt.println("  kvist lifetimes <input.kvist> [--calls | --locals [--directory] [--source PATH]]")
+    fmt.println("  kvist lifetimes <input.kvist> [(--calls | --locals) [--directory] [--source PATH]]")
     fmt.println("  kvist explain <diagnostic-code-or-name>")
     fmt.println("  kvist editor-symbols <input.kvist> [identifier]")
     fmt.println("  kvist lookup <input.kvist> <identifier>")
@@ -479,12 +479,11 @@ parse_symbols_command :: proc() {
 }
 
 parse_lifetimes_command :: proc() {
-    calls := len(os.args) == 4 && os.args[3] == "--calls"
-    if len(os.args) == 3 || calls {
-        lifetimes_command(os.args[2], calls)
+    if len(os.args) == 3 {
+        lifetimes_command(os.args[2])
         return
     }
-    inspect_source_command(kvist.lifetimes_locals_source, require_locals = true)
+    inspect_source_command(nil)
 }
 
 parse_explain_command :: proc() {

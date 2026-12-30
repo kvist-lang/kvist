@@ -403,7 +403,15 @@ To see which declaration Kvist chose at each use in a file, run
 
 ```sh
 kvist lifetimes file.kvist --calls
+kvist lifetimes widgets/view.kvist --calls --directory --source /tmp/view.kvist
 ```
+
+Like `--locals`, `--calls` can inspect an unsaved buffer. In the second
+command the compiler reads the text from `/tmp/view.kvist`, resolves
+imports relative to `widgets/view.kvist` and includes sibling files from
+`widgets`. The report uses the project path and positions in the buffer.
+The project file need not exist yet. Omit `--directory` to inspect one
+source file and its imports. Choose one of `--calls` and `--locals` per run.
 
 For example, `(filter odd? xs)` on a native slice and `(filter keep? values)`
 on `Data` can appear on the same line. Both rows have `filter` in the `call`

@@ -235,18 +235,18 @@ temporary_map_receiver :: proc(e: ^Emitter, form: CST_Form, ty: string, index: i
     if form.items[0].local_call { return false }
     key, value, table := map_type_parts(ty)
     if !table || (key != "string" && !type_text_is_plain_value(e, key)) || !type_text_is_plain_value(e, value) { return false }
-    name, fn, found := resolve_proc_call_decl(e, form.items[0].text)
-    defer delete(name)
-    if !found || fn == nil || len(fn.params) != len(form.items)-1 ||
-       !type_text_is_map(fn.params[index-1].ty) || fn.returns.kind != .Single ||
-       first_keyword_arg_tail_start(form.items[1:]) >= 0 ||
+    call := direct_arguments(e, form)
+    arg := call_argument(call, index-1)
+    fn := arg.decl
+    if fn == nil || len(fn.params) != len(call.actuals) || call.named_start >= 0 ||
+       !type_text_is_map(fn.params[arg.slot].ty) || fn.returns.kind != .Single ||
        call_arg_transfers_owned_result(e, form, index) { return false }
     out, known := obvious_form_type(e, form)
     if !known { return false }
     // A scalar alone does not rule out handing the table to another
     // owner. Check the actual parameter in the selected procedure.
     if is_numeric_scalar_type(out) || out == "bool" {
-        return observes_parameter_buffers(e, fn, index-1, nil)
+        return argument_storage(e, arg).kind == .Read
     }
     if index != 1 || !type_text_is_map(fn.returns.single_ty) || fn.owned_result_uncertain ||
        !form_is_owned_result(form, e) { return false }

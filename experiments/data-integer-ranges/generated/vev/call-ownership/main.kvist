@@ -1,0 +1,53 @@
+(package tests)
+(import arr "kvist:arr")
+(import s "core:strings")
+(import t "kvist:test")
+
+;; The concatenation reads both descriptors before either is released.
+;; Only owned-parts frees the bytes, once per token.
+(defn join [tokens: []string] -> string
+  (let [parts (make [dynamic]string) :defer
+        owned-parts (make [dynamic]string) :defer]
+    (for [token tokens]
+      (let [item-text (s.clone token)]
+        (arr.push! parts item-text)
+        (arr.push! owned-parts item-text)))
+    (let [text (s.concatenate parts[:])]
+      (for [part i owned-parts]
+        (assert (= (raw-data part) (raw-data parts[i])))
+        (delete part))
+      text)))
+
+(t.deftest two-arrays
+  (let [text (join ([]string ["a" "bb" "a"])) :defer]
+    (t.is (= text "abba"))))
+
+(defstruct DB [datoms: [dynamic]int current: [dynamic]int aux: [dynamic]int])
+(defstruct Profile [result: int])
+
+(defn build-db [datoms: [dynamic]int] -> DB
+  (DB :datoms datoms :current ([dynamic]int [3]) :aux ([dynamic]int [4])))
+
+(defn lookup [db: DB name: string] -> [selected: DB ok: bool]
+  (when (= name "$") (return db true))
+  (return db false))
+
+(defn profiled [db: DB name: string] -> Profile
+  (let [[selected ok] (lookup db name)]
+    (when (not ok) (return (Profile 0)))
+    (Profile (+ (count selected.datoms) selected.current[0] selected.aux[0]))))
+
+(defn query [db: DB name: string] -> int
+  (profiled db name).result)
+
+(defn select [name: string] -> int
+  (let [datoms ([dynamic]int [1])
+        empty (build-db datoms)
+        answer (query empty name)]
+    (delete datoms)
+    (delete empty.current)
+    (delete empty.aux)
+    answer))
+
+(t.deftest primary-source (t.is (= (select "$") 8)))
+(t.deftest missing-source (t.is (= (select "$missing") 0)))

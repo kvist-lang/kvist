@@ -25,8 +25,7 @@ symbols_command :: proc(input: string) {
 }
 
 inspect_source_command :: proc(
-    inspect: proc(string, string, bool) -> (string, kvist.Compile_Error, bool),
-    require_locals := false,
+    command: proc(string, string, bool) -> (string, kvist.Compile_Error, bool),
 ) {
     if len(os.args) < 3 {
         print_usage()
@@ -34,10 +33,15 @@ inspect_source_command :: proc(
     }
     input := os.args[2]
     read_path := input
-    directory, overlay, locals := false, false, false
+    // Lifetime inspection selects its mode from the same argument stream
+    // as the source options. Other commands supply their inspector directly.
+    inspect := command
+    directory, overlay := false, false
     for i := 3; i < len(os.args); i += 1 {
-        if os.args[i] == "--locals" && require_locals && !locals {
-            locals = true
+        if os.args[i] == "--locals" && inspect == nil {
+            inspect = kvist.lifetimes_locals_source
+        } else if os.args[i] == "--calls" && inspect == nil {
+            inspect = kvist.lifetimes_calls_source
         } else if os.args[i] == "--directory" && !directory {
             directory = true
         } else if os.args[i] == "--source" && !overlay && i+1 < len(os.args) {
@@ -49,7 +53,7 @@ inspect_source_command :: proc(
             exit_with_timing(2)
         }
     }
-    if require_locals && !locals {
+    if inspect == nil {
         print_usage()
         exit_with_timing(2)
     }
@@ -66,12 +70,11 @@ inspect_source_command :: proc(
     fmt.print(output)
 }
 
-lifetimes_command :: proc(input: string, calls: bool) {
+lifetimes_command :: proc(input: string) {
     data := read_source_or_exit(input)
     defer delete(transmute([]byte)data)
 
-    inspect := kvist.lifetimes_calls_path if calls else kvist.lifetimes_path
-    output, err, ok := inspect(input)
+    output, err, ok := kvist.lifetimes_path(input)
     if !ok {
         formatted := kvist.format_compile_error(input, data, err)
         fmt.eprint(formatted)

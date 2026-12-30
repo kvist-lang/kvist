@@ -136,35 +136,31 @@ cleanup_name_hint :: proc(head: string) -> bool {
 // the hint when resolution is uncertain or the descriptor might escape.
 argument_may_be_cleanup :: proc(e: ^Emitter, form: CST_Form, arg_index: int) -> bool {
     if !cleanup_name_hint(form.items[0].text) { return false }
-    if e == nil || form.items[0].local_call { return true }
-    name, decl, found := resolve_proc_call_decl(e, form.items[0].text)
-    defer delete(name)
-    if !found || decl == nil || len(decl.body) == 0 { return true }
-    args := form.items[1:]
-    slot, mapped := ownership_ir_call_parameter_index(decl, args, first_keyword_arg_tail_start(args), arg_index)
-    if !mapped { return true }
-    param := decl.params[slot]
-    if param.ownership == .Owned { return true }
-    if record, known := find_struct_decl(e, param.ty); known {
-        return !observes_parameter_buffers(e, decl, slot, record)
-    }
-    if !type_text_is_slice(param.ty) && !type_text_is_dynamic_array(param.ty) { return true }
+    return storage_may_be_cleanup(argument_storage(e, call_argument(direct_arguments(e, form), arg_index)))
+}
+
+storage_may_be_cleanup :: proc(effect: Call_Storage) -> bool {
+    return effect.kind != .Read && effect.kind != .Write_Elements
+}
+
+parameter_writes_elements :: proc(e: ^Emitter, decl: ^Proc_Decl, param: Param) -> bool {
+    if !type_text_is_slice(param.ty) && !type_text_is_dynamic_array(param.ty) { return false }
     elem, ok := collection_element_type(param.ty)
-    if !ok || !type_text_is_plain_value_scalar(elem) { return true }
+    if !ok || !type_text_is_plain_value_scalar(elem) { return false }
     record_view_dependency(e, decl.name)
     writes := false
     for stmt in decl.body {
         if !record_mentions(stmt, param.name) { continue }
-        if decl_head_name(stmt) != "set!" || len(stmt.items) != 3 { return true }
+        if decl_head_name(stmt) != "set!" || len(stmt.items) != 3 { return false }
         target := stmt.items[1]
         if decl_head_name(target) != "__kvist_index" || len(target.items) != 3 ||
            !result_symbol_maps_to_name(target.items[1], param.name) ||
            record_mentions(target.items[2], param.name) || record_mentions(stmt.items[2], param.name) {
-            return true
+            return false
         }
         writes = true
     }
-    return !writes
+    return writes
 }
 
 // Prove that a by-value parameter only lends storage for reads. A record
@@ -264,7 +260,7 @@ parameter_buffer_reads :: proc(reader: ^Parameter_Buffer_Reader, form: CST_Form)
             if !found || helper == nil || helper.returns.single_ty != "bool" ||
                contains_text(reader.locals[:], name) { return false }
             args := form.items[1:]
-            slot, mapped := ownership_ir_call_parameter_index(helper, args, first_keyword_arg_tail_start(args), i-1)
+            slot, mapped := call_parameter_index(selected_arguments(helper, args), i-1)
             if !mapped || helper.params[slot].ty != param.ty ||
                !observes_parameter_buffers(reader.e, helper, slot, reader.record, false) { return false }
             reader.observed = true
@@ -336,14 +332,11 @@ call_cleans_parameter_field :: proc(
        len(form.items) == 0 || form.items[0].kind != .Symbol {
         return false
     }
-    _, called, known := resolve_proc_call_decl(e, form.items[0].text)
-    if !known || called == nil { return false }
-    args := form.items[1:]
-    named_start := first_keyword_arg_tail_start(args)
-    for arg, arg_index in args {
-        parameter_index, ok_parameter := ownership_ir_call_parameter_index(
-            called, args, named_start, arg_index,
-        )
+    call := direct_arguments(e, form)
+    called := call.decl
+    if called == nil { return false }
+    for arg, arg_index in call.actuals {
+        parameter_index, ok_parameter := call_parameter_index(call, arg_index)
         if !ok_parameter { continue }
         forwarded_field := field_name
         if !cleanup_arg_names_value(arg, parameter_name) {
@@ -1122,10 +1115,10 @@ borrowed_call_arguments :: proc(e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form,
         known = type_text_is_slice(ty) || type_text_is_string(ty)
     }
     if !known || len(args) == 0 { return nil }
-    named := first_keyword_arg_tail_start(args)
+    params := selected_arguments(decl, args)
     first, multiple := -1, false
     for _, i in args {
-        index, found := ownership_ir_call_parameter_index(decl, args, named, i)
+        index, found := call_parameter_index(params, i)
         if !found || !borrow_source_type(e, ty, decl.params[index].ty) { continue }
         if first >= 0 { multiple = true; break }
         first = i
@@ -1138,7 +1131,7 @@ borrowed_call_arguments :: proc(e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form,
     // independent candidate, never an uncertain one.
     result := make([dynamic]CST_Form, context.temp_allocator)
     for arg, i in args {
-        index, found := ownership_ir_call_parameter_index(decl, args, named, i)
+        index, found := call_parameter_index(params, i)
         if !found || !borrow_source_type(e, ty, decl.params[index].ty) { continue }
         if len(decl.params) > 64 { append(&result, arg); continue }
         query := Result_Dependency_Query{states = make(map[Result_Dependency_Key]Result_Dependency_State), projected = true}
@@ -1263,7 +1256,7 @@ native_result_carries_name :: proc(e: ^Emitter, form: CST_Form, name: string, de
     constructor := form_is_struct_or_union_constructor(e, form)
     _, called, resolved := resolve_proc_call_decl(e, head)
     args := form.items[1:]
-    named_start := first_keyword_arg_tail_start(args)
+    params := selected_arguments(called, args)
     for arg, index in args {
         // Prove that this argument carries the source before traversing its
         // callee. Most arguments do not; exploring them grows exponentially
@@ -1276,7 +1269,7 @@ native_result_carries_name :: proc(e: ^Emitter, form: CST_Form, name: string, de
             if !nested_struct && !ownership_type_has_destructor(e, field.ty) { continue }
         } else {
             if !resolved || called == nil || len(called.body) == 0 { continue }
-            parameter, found := ownership_ir_call_parameter_index(called, args, named_start, index)
+            parameter, found := call_parameter_index(params, index)
             if !found || type_text_has_data_lifecycle(e, called.params[parameter].ty) { continue }
             if !native_result_carries_name(e, called.body[len(called.body)-1], called.params[parameter].name, depth+1) { continue }
         }

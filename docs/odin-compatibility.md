@@ -1,10 +1,10 @@
 # Testing Kvist with several Odin versions
 
-Keep the August CI pin for now. On macOS arm64 the December Homebrew
-build is a working candidate for the next round of tests. The LLVM
-library in the official December macOS archive still fails the mandatory
-REPL integration check. Record the distribution and LLVM version when
-comparing results.
+Keep the August CI pin for now. On macOS arm64 the
+[30 December comparison](#results-on-30-december-2026) favors the
+`2026-12a` Sequoia bottle with LLVM 22 for local qualification.
+The release archives still fail mandatory REPL discovery with LLVM 20.
+Record the distribution and LLVM version when comparing results.
 
 ## Forwarding constant procedures
 
@@ -141,6 +141,73 @@ The native run checks both derived programs and adds seven tracked
 Kvist suites for collection extensions, protocol overloads, record
 conversion, build-time dependencies, string operations, macro hygiene
 and interpolated bindings.
+
+## Results on 30 December 2026
+
+Kvist `6e2d76d7`, macOS 15.5 arm64, Apple M1 Pro. Each run used a
+fresh source archive and a separate cache. All five builds passed
+168 focused compiler tests, 33 CLI tests, 470 tracked Kvist tests
+across 28 suites, nREPL and all 18 ordinary REPL tests.
+
+| Distribution | Embedded revision | LLVM | Isolated installation | Mandatory LLVM |
+|---|---|---|---|---:|
+| August release | `902106f` | 20.1.8 | Passed | 17/18 |
+| December release | `709b1cf` | 20.1.8 | Passed | 17/18 |
+| December Sequoia bottle | `709b1cf51` | 22.1.8 | Skipped | 18/18 |
+| [`dev-2026-12a` release](https://github.com/odin-lang/Odin/releases/tag/dev-2026-12a) | `0cb00f8` | 20.1.8 | Passed | 17/18 |
+| [`2026-12a` Sequoia bottle](https://github.com/Homebrew/homebrew-core/blob/1326d82452770089c6ea35c9fc1f5a8eec976a36/Formula/o/odin.rb) | `0cb00f889` | 22.1.8 | Passed | 18/18 |
+
+Both `2026-12a` builds still print `dev-2026-12` in the version string,
+with `-nightly` on the archive. The revision identifies the patch.
+The three older assets matched the [recorded digests](#results-on-26-december-2026).
+These two additional SHA-256 digests matched the release metadata
+and pinned formula respectively.
+
+| macOS arm64 asset | SHA-256 |
+|---|---|
+| `odin-macos-arm64-dev-2026-12a-christmas.tar.gz` | `01f5c5149b86472ada5637d78bd8f21d65ff33c50039516bcc6358f321c138a1` |
+| `2026-12a` Sequoia bottle | `1525d00b8834f3f29cee4191bd9955dbd9d0c4f102fb3e7d7070e50c4f26454f` |
+
+The bottles were extracted to a temporary Cellar and relocated as
+in the 26 December trial. The system installation was unchanged.
+The [matrix](../scripts/test_odin_matrix.py) used `--nrepl` for all
+five distributions and `--installed` for the four marked above.
+The release archive runs all exited unsuccessfully at
+`incremental_llvm_uses_the_installed_odin_toolchain`. A new
+`nm -gU` check found neither of the [required LLVM functions](../src/odin/kvist_repl/incremental_llvm.odin)
+in any of the three bundled libraries. Both symbols are present
+in the installed LLVM 22.1.8 library used by the two bottles.
+
+The August release and both `2026-12a` builds also passed three application
+checks. [Ro Agent Ops](../experiments/core-foundations/first-success/verify.py)
+ran the same 21 tests for the original loop, `find` and `some`, plus
+their memory probes. The [Vev contact](../experiments/data-integer-ranges/generated/vev/verify.py)
+returned the expected range error and produced byte-identical JSON
+reports with 498 warnings at 373 positions. Both [typed Kimen tests](../experiments/buildtime/applications/verify.py)
+passed with 13 upstream warnings.
+
+Finally, ten fresh builds of the [standalone forwarding example](#forwarding-constant-procedures)
+with `-file -thread-count:2 -warnings-as-errors` produced `1 1 2`
+seven times and `2 2 2` three times on August. The four December
+distributions returned `1 2 2` in all 40 builds. Keep the Kvist
+workaround while August is supported. A pin change still needs
+the mandatory LLVM check in the distribution that CI will use.
+
+### Recheck after sharing call analysis
+
+The [eighth candidate](release-candidate-plan.md#eighth-candidate-work)
+added two focused tests. On the same host both the August release and
+the `2026-12a` Sequoia bottle passed the isolated installation, 170
+compiler tests, 33 CLI tests, 470 tracked tests in 28 suites, nREPL,
+the ordinary REPL and all three application checks. The Vev JSON
+matched `6e2d76d7` byte for byte in both runs. August again failed
+only the mandatory LLVM case (17/18). The bottle passed 18/18.
+
+The bottle also cross-compiled the CLI, compiler tests and generated
+packages for Linux amd64 and arm64, Windows amd64 and Darwin amd64 and
+arm64. Only the macOS arm64 host executed the native tests. Keep the
+CI pin unchanged until we can reproduce the required LLVM support
+in the intended CI installation.
 
 ## Results on 27 December 2026
 

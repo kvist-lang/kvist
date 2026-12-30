@@ -1,0 +1,48 @@
+(package tests)
+(import v "./src/vev")
+(import t "kvist:test")
+
+(t.deftest serialize-vector
+  (let [items ([dynamic]v.Value [(v.value-int 1) (v.value-int 2)]) :defer
+        value (v.Value :kind .Vector :items items)
+        serialized (v.value-serializable-text value) :defer]
+    (t.is (= serialized "[1 2]"))))
+
+(t.deftest empty-db
+  (let [datoms (make [dynamic]v.Datom)
+        db (v.build-db datoms)
+        result (v.q-query-with-sources-and-fns db (v.Query) ([]v.Query-Input []) ([]v.DB-Source []) ([]v.Native-Query-Fn []))]
+    (v.delete-result-set-shallow result)
+    (delete datoms)
+    (delete db.current)
+    (delete db.current-avet)
+    (delete db.eavt)
+    (delete db.aevt)
+    (delete db.avet)
+    (delete db.vaet)))
+
+(t.deftest serialize-map-and-set
+  (let [items ([dynamic]v.Value [(v.value-int 1) (v.value-int 2)]) :defer
+        set-text (v.value-serializable-text (v.Value :kind .Set :items items)) :defer
+        map-text (v.value-serializable-text (v.Value :kind .Map :items items)) :defer]
+    (t.is (= set-text "#{1 2}"))
+    (t.is (= map-text "{1 2}"))))
+
+(t.deftest lookup-borrows-primary-or-other
+  (let [primary ([dynamic]int [7])
+        other ([dynamic]int [8])
+        db (v.DB :current primary)
+        sources ([]v.DB-Source [(v.DB-Source :name "$other" :db (v.DB :current other))])
+        [a hit] (v.source-db-lookup db sources "$")
+        [b miss] (v.source-db-lookup db sources "$missing")
+        [c found] (v.source-db-lookup db sources "$other")]
+    (t.is hit)
+    (t.is (not miss))
+    (t.is found)
+    (t.is (= (raw-data a.current) (raw-data primary)))
+    (t.is (= (raw-data b.current) (raw-data primary)))
+    (t.is (= (raw-data c.current) (raw-data other)))
+    (t.is (= a.current[0] 7))
+    (t.is (= c.current[0] 8))
+    (delete primary)
+    (delete other)))

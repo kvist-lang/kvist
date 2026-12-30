@@ -2438,37 +2438,6 @@ ownership_ir_add_tracked_aggregate_events :: proc(
     }
 }
 
-ownership_ir_call_parameter_index :: proc(
-    decl: ^Proc_Decl,
-    args: []CST_Form,
-    named_start, arg_index: int,
-) -> (int, bool) {
-    if decl == nil || arg_index < 0 || arg_index >= len(args) {
-        return -1, false
-    }
-    if named_start < 0 || arg_index < named_start {
-        if arg_index < len(decl.params) {
-            return arg_index, true
-        }
-        return -1, false
-    }
-    named_offset := arg_index-named_start
-    if named_offset%2 == 0 || arg_index == 0 {
-        return -1, false
-    }
-    parameter_name, ok_name := brace_key_name(args[arg_index-1])
-    if !ok_name {
-        return -1, false
-    }
-    defer delete(parameter_name)
-    for parameter, parameter_index in decl.params {
-        if parameter.name == parameter_name {
-            return parameter_index, true
-        }
-    }
-    return -1, false
-}
-
 ownership_ir_append_conditional_aggregate_cleanup_diagnostic :: proc(
     lowering: ^Ownership_IR_Lowering,
     guard: Parameter_Cleanup_Guard,
@@ -2495,28 +2464,15 @@ ownership_ir_append_conditional_aggregate_cleanup_diagnostic :: proc(
 
 ownership_ir_add_aggregate_cleanup_events :: proc(
     lowering: ^Ownership_IR_Lowering,
-    form: CST_Form,
-    called_proc: ^Proc_Decl,
+    call: Resolved_Arguments,
     block: int,
     kind: Ownership_IR_Event_Kind,
     conditional := false,
 ) {
-    if called_proc == nil ||
-       (kind != .Destroy && kind != .Schedule_Destroy) {
-        return
-    }
-    args := form.items[1:]
-    named_start := first_keyword_arg_tail_start(args)
-    for item, arg_index in args {
-        parameter_index, ok_parameter := ownership_ir_call_parameter_index(
-            called_proc,
-            args,
-            named_start,
-            arg_index,
-        )
-        if !ok_parameter {
-            continue
-        }
+    if call.decl == nil || (kind != .Destroy && kind != .Schedule_Destroy) { return }
+    for item, i in call.actuals {
+        arg := call_argument(call, i)
+        if arg.decl == nil { continue }
         root, ok_root := ownership_ir_cleanup_arg_root_name(item)
         if !ok_root {
             continue
@@ -2531,32 +2487,25 @@ ownership_ir_add_aggregate_cleanup_events :: proc(
                place.projection.path == "" {
                 continue
             }
-            field_name := place.projection.path
-            witness: Parameter_Cleanup_Guard
-            if !procedure_may_clean_parameter_field(
-                   called_proc, parameter_index, field_name, lowering.emitter, witness = &witness,
-               ) {
-                continue
-            }
-            definite := procedure_definitely_cleans_parameter_field(
-                called_proc, parameter_index, field_name, lowering.emitter,
-            )
+            evidence := argument_storage(lowering.emitter, arg, place.projection.path)
+            if evidence.kind == .Unknown { continue }
+            definite := evidence.kind != .Conditional_Delete
             // A copied descriptor shares the original allocation but writing
             // through the copy does not update the original cleanup target.
             if kind == .Destroy && len(item.items) == 2 &&
                is_symbol(item.items[0], "addr") && item.items[1].kind == .Symbol &&
-               place.name == fmt.tprintf("%s.%s", root, field_name) &&
-               procedure_replaces_owned_field(lowering.emitter, called_proc, parameter_index, field_name, place.ty) {
+               place.name == fmt.tprintf("%s.%s", root, evidence.field) &&
+               procedure_replaces_owned_field(lowering.emitter, arg.decl, arg.slot, evidence.field, place.ty) {
                 _ = ownership_ir_add_event(&lowering.result.graph, block, {
-                    kind = .Refresh, place = place.place, conditional = !definite, span = item.span,
+                    kind = .Refresh, place = place.place, conditional = !definite, span = arg.site,
                 })
                 continue
             }
             if !definite {
                 ownership_ir_append_conditional_aggregate_cleanup_diagnostic(
-                    lowering, witness,
+                    lowering, evidence.guard,
                     place.name,
-                    item.span,
+                    arg.site,
                 )
             }
             _ = ownership_ir_add_event(
@@ -2566,7 +2515,7 @@ ownership_ir_add_aggregate_cleanup_events :: proc(
                     kind = kind,
                     place = place.place,
                     conditional = conditional || (kind == .Destroy && !definite),
-                    span = item.span,
+                    span = arg.site,
                 },
             )
         }
@@ -2881,37 +2830,28 @@ ownership_ir_lower_call :: proc(
             form,
         )
     }
-    called_proc: ^Proc_Decl
-    ok_called_proc := false
-    if has_tracked_arg && !aggregate_constructor {
-        _, called_proc, ok_called_proc = resolve_proc_call_decl(
-            lowering.emitter,
-            form.items[0].text,
-        )
-    }
-    called_contract := Procedure_Ownership_Contract{}
-    if ok_called_proc && called_proc != nil {
-        if concrete, specialized := managed_proc_specialization_for_args(lowering.emitter, called_proc, form.items[1:]); specialized {
-            called_proc = concrete
+    args := form.items[1:]
+    // Even a call without a visible target needs its named tail for
+    // constructors and the lowering of nested argument expressions.
+    resolver := lowering.emitter if has_tracked_arg && !aggregate_constructor else nil
+    call := direct_arguments(resolver, form)
+    if call.decl != nil {
+        if concrete, specialized := managed_proc_specialization_for_args(lowering.emitter, call.decl, args); specialized {
+            call.decl = concrete
         }
-        called_contract = procedure_ownership_contract(
-            called_proc,
-            lowering.emitter,
-        )
-        ownership_ir_add_aggregate_cleanup_events(
-            lowering,
-            form,
-            called_proc,
-            block,
-            .Destroy,
-        )
+    }
+    called_proc := call.decl
+    called_contract := Procedure_Ownership_Contract{}
+    if called_proc != nil {
+        called_contract = procedure_ownership_contract(called_proc, lowering.emitter)
+        ownership_ir_add_aggregate_cleanup_events(lowering, call, block, .Destroy)
     }
     defer procedure_ownership_contract_delete(&called_contract)
-    args := form.items[1:]
     if lowering.inspection != nil {
-        inspect_local_array_call(lowering, form, called_proc, block, false)
+        inspect_local_append(lowering, form, block)
     }
-    named_start := first_keyword_arg_tail_start(args)
+    hinted := cleanup_name_hint(form.items[0].text)
+    named_start := call.named_start
     if place, found := ownership_ir_lookup_name(
         lowering,
         form.items[0].text,
@@ -2931,17 +2871,20 @@ ownership_ir_lower_call :: proc(
         if lowering.inspection != nil {
             lowering.inspection.destinations[item.span] = form.items[0].span
         }
-        if ownership_ir_lower_pointee_cleanup(
-            lowering, called_proc, args, named_start, item_index, block, .Destroy, false,
-        ) { continue }
+        arg := call_argument(call, item_index)
+        if ownership_ir_lower_pointee_cleanup(lowering, arg, item, block, .Destroy, false) { continue }
+        hinted_cleanup := false
+        if hinted || (lowering.inspection != nil && item.kind == .Symbol && arg.decl != nil &&
+                      type_text_is_dynamic_array(arg.decl.params[arg.slot].ty)) {
+            fact := argument_storage(lowering.emitter, arg)
+            hinted_cleanup = hinted && storage_may_be_cleanup(fact)
+            if lowering.inspection != nil { inspect_local_array_argument(lowering, form, fact, block, false) }
+        }
         if named_start >= 0 && item_index >= named_start {
             named_offset := item_index-named_start
             if named_offset%2 == 0 {
                 continue
             }
-            field_name, ok_field := brace_key_name(
-                args[item_index-1], field = aggregate_constructor,
-            )
             if item.kind != .Symbol {
                 if !ownership_ir_lower_nested_struct_arg(
                     lowering,
@@ -2986,20 +2929,9 @@ ownership_ir_lower_call :: proc(
                         item,
                         block,
                     )
-                } else if ok_called_proc && called_proc != nil {
-                    parameter_index, ok_parameter := ownership_ir_call_parameter_index(
-                        called_proc,
-                        args,
-                        named_start,
-                        item_index,
-                    )
-                    if ok_parameter &&
-                       called_proc.params[parameter_index].ownership != .Owned &&
-                        proc_decl_transfers_param_in_result(
-                            lowering.emitter,
-                            called_proc,
-                            parameter_index,
-                        ) {
+                } else if arg.decl != nil {
+                    if arg.decl.params[arg.slot].ownership != .Owned &&
+                       proc_decl_transfers_param_in_result(lowering.emitter, arg.decl, arg.slot) {
                         ownership_ir_add_tracked_aggregate_events(
                             lowering,
                             item,
@@ -3063,13 +2995,8 @@ ownership_ir_lower_call :: proc(
                         }
                     }
                 }
-            } else if ok_field && ok_called_proc && called_proc != nil &&
-               procedure_ownership_contract_consumes_name(
-                   &called_contract,
-                   called_proc,
-                   field_name,
-               ) {
-                event_kind = .Destroy if argument_may_be_cleanup(lowering.emitter, form, item_index) else .Transfer
+            } else if arg.decl != nil && procedure_ownership_contract_consumes(&called_contract, arg.slot) {
+                event_kind = .Destroy if hinted_cleanup else .Transfer
             }
             _ = ownership_ir_add_event(
                 &lowering.result.graph,
@@ -3099,21 +3026,9 @@ ownership_ir_lower_call :: proc(
                     delete(root)
                 }
                 event_kind := Ownership_IR_Event_Kind.Borrow
-                parameter_index, ok_parameter :=
-                    ownership_ir_call_parameter_index(
-                        called_proc,
-                        args,
-                        named_start,
-                        item_index,
-                    )
-                consumes := ok_called_proc && called_proc != nil &&
-                            ok_parameter &&
-                            procedure_ownership_contract_consumes(
-                                &called_contract,
-                                parameter_index,
-                            )
+                consumes := arg.decl != nil && procedure_ownership_contract_consumes(&called_contract, arg.slot)
                 if consumes {
-                    event_kind = .Destroy if argument_may_be_cleanup(lowering.emitter, form, item_index) else .Transfer
+                    event_kind = .Destroy if hinted_cleanup else .Transfer
                 }
                 if event_kind == .Borrow {
                     for shadow_place in lowering.result.places {
@@ -3123,7 +3038,7 @@ ownership_ir_lower_call :: proc(
                                 head,
                             ) ||
                             (shadow_place.diagnose_unreleased &&
-                             argument_may_be_cleanup(lowering.emitter, form, item_index))) {
+                             hinted_cleanup)) {
                             event_kind = .Destroy
                             break
                         }
@@ -3196,7 +3111,7 @@ ownership_ir_lower_call :: proc(
                     continue
                 }
                 event_kind := Ownership_IR_Event_Kind.Borrow
-                if ok_field && ok_called_proc && called_proc != nil &&
+                if ok_field && called_proc != nil &&
                    procedure_ownership_contract_consumes_name(
                        &called_contract,
                        called_proc,
@@ -3238,14 +3153,8 @@ ownership_ir_lower_call :: proc(
                     block,
                 )
             } else if (form_is_native_append(lowering.emitter, form) && item_index+1 >= 2) ||
-                      (ok_called_proc && called_proc != nil &&
-                       item_index < len(called_proc.params) &&
-                       called_proc.params[item_index].ownership != .Owned &&
-                       proc_decl_transfers_param_in_result(
-                           lowering.emitter,
-                           called_proc,
-                           item_index,
-                       )) {
+                      (arg.decl != nil && arg.decl.params[arg.slot].ownership != .Owned &&
+                       proc_decl_transfers_param_in_result(lowering.emitter, arg.decl, arg.slot)) {
                 // A native aggregate may have only projected field places,
                 // without a place for its root. Passing it through a helper
                 // that returns ownership must transfer those fields too.
@@ -3266,7 +3175,7 @@ ownership_ir_lower_call :: proc(
                     head,
                 ) ||
                 (shadow_place.diagnose_unreleased &&
-                 argument_may_be_cleanup(lowering.emitter, form, item_index))) {
+                 hinted_cleanup)) {
                 event_kind = .Destroy
                 break
             }
@@ -3311,11 +3220,7 @@ ownership_ir_lower_call :: proc(
             event_kind = .Transfer
         }
         if event_kind == .Borrow &&
-           ((ok_called_proc && called_proc != nil &&
-             procedure_ownership_contract_consumes(
-                 &called_contract,
-                 item_index,
-             )) ||
+           ((arg.decl != nil && procedure_ownership_contract_consumes(&called_contract, arg.slot)) ||
             call_arg_targets_owned_param(
                 lowering.emitter,
                 form,
@@ -3496,19 +3401,16 @@ ownership_ir_deferred_cleanup_arg_place :: proc(
 }
 
 ownership_ir_lower_pointee_cleanup :: proc(
-    lowering: ^Ownership_IR_Lowering, decl: ^Proc_Decl, args: []CST_Form,
-    named_start, arg_index, block: int, kind: Ownership_IR_Event_Kind, conditional: bool,
+    lowering: ^Ownership_IR_Lowering, arg: Call_Argument, item: CST_Form,
+    block: int, kind: Ownership_IR_Event_Kind, conditional: bool,
 ) -> bool {
-    if decl == nil { return false }
-    arg := args[arg_index]
-    name, addressed := native_cleanup_address(arg)
-    if !addressed { return false }
-    idx, valid := ownership_ir_call_parameter_index(decl, args, named_start, arg_index)
-    if !valid || !procedure_deletes_native_pointee(lowering.emitter, decl, decl.params[idx]) { return false }
+    if arg.decl == nil { return false }
+    name, addressed := native_cleanup_address(item)
+    if !addressed || !procedure_deletes_native_pointee(lowering.emitter, arg.decl, arg.decl.params[arg.slot]) { return false }
     place, found := ownership_ir_lookup_name(lowering, name)
     if !found { return false }
     _ = ownership_ir_add_event(&lowering.result.graph, block, {
-        kind = kind, place = place, conditional = conditional, span = arg.span,
+        kind = kind, place = place, conditional = conditional, span = arg.site,
     })
     return true
 }
@@ -3550,26 +3452,12 @@ ownership_ir_schedule_deferred_form :: proc(
 
     head := map_name(raw_head)
     defer delete(head)
-    _, called_proc, ok_called_proc := resolve_proc_call_decl(lowering.emitter, raw_head)
-    if ok_called_proc && called_proc != nil {
-        ownership_ir_add_aggregate_cleanup_events(
-            lowering,
-            form,
-            called_proc,
-            block,
-            .Schedule_Destroy,
-            conditional,
-        )
-    }
-    args := form.items[1:]
-    if lowering.inspection != nil {
-        inspect_local_array_call(lowering, form, called_proc, block, true)
-    }
-    named_start := first_keyword_arg_tail_start(args)
-    for item, item_index in args {
-        if ownership_ir_lower_pointee_cleanup(
-            lowering, called_proc, args, named_start, item_index, block, .Schedule_Destroy, conditional,
-        ) { continue }
+    call := direct_arguments(lowering.emitter, form)
+    hinted := cleanup_name_hint(raw_head)
+    ownership_ir_add_aggregate_cleanup_events(lowering, call, block, .Schedule_Destroy, conditional)
+    for item, item_index in call.actuals {
+        arg := call_argument(call, item_index)
+        if ownership_ir_lower_pointee_cleanup(lowering, arg, item, block, .Schedule_Destroy, conditional) { continue }
         place, found := ownership_ir_deferred_cleanup_arg_place(
             lowering,
             item,
@@ -3577,19 +3465,17 @@ ownership_ir_schedule_deferred_form :: proc(
         if !found {
             continue
         }
+        // Scheduling and the editor share the same declaration, parameter
+        // and deletion prefix. A hint alone is never reported as a proof.
+        fact := argument_storage(lowering.emitter, arg)
+        if lowering.inspection != nil { inspect_local_array_argument(lowering, form, fact, block, true) }
         for shadow_place in lowering.result.places {
-            if shadow_place.place != place ||
-               (!ownership_ir_place_cleanup_matches_call(
-                    shadow_place,
-                    head,
-                ) &&
-                !((shadow_place.cleanup_kind != .None ||
-                   shadow_place.diagnose_unreleased) &&
-                  (head == "delete" || argument_may_be_cleanup(lowering.emitter, form, item_index) ||
-                   (ok_called_proc && !form.items[0].local_call && procedure_deletes_array_parameter(
-                       lowering.emitter, called_proc, args, named_start, item_index,
-                   ))))) {
-                continue
+            if shadow_place.place != place { continue }
+            if !ownership_ir_place_cleanup_matches_call(shadow_place, head) {
+                if shadow_place.cleanup_kind == .None && !shadow_place.diagnose_unreleased { continue }
+                if head != "delete" &&
+                   !(hinted && storage_may_be_cleanup(fact)) &&
+                   !(item.kind == .Symbol && fact.kind == .Delete) { continue }
             }
             _ = ownership_ir_add_event(
                 &lowering.result.graph,
@@ -4413,8 +4299,13 @@ ownership_ir_lower_form :: proc(
         }
         return ownership_ir_flow_single(block)
     case "delete":
-        if lowering.inspection != nil { inspect_local_array_call(lowering, form, nil, block) }
         for arg in form.items[1:] {
+            if lowering.inspection != nil && arg.kind == .Symbol && !form.items[0].local_call &&
+               native_call_is_unshadowed(lowering.emitter, form.items[0]) {
+                if place, found := ownership_ir_lookup_name(lowering, arg.text); found {
+                    inspect_local_container_delete(lowering, place, block, arg.span, false)
+                }
+            }
             item := ownership_ir_forwarded_local(lowering, arg)
             ownership_ir_lower_borrow_delete(lowering, item, block)
             if item.kind != .Symbol {

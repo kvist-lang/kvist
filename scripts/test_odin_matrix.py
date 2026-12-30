@@ -15,6 +15,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "storage_evidence_follows_the_argument_and_guard",
+    "storage_evidence_distinguishes_iteration_disposal_and_transfer",
     "a_guarded_return_can_bypass_forwarded_record_cleanup",
     "temporary_table_requires_an_observing_consumer",
     "temporary_table_rechecks_imported_iteration",

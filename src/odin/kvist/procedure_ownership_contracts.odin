@@ -52,23 +52,22 @@ native_element_cleanup_prefix :: proc(form: CST_Form) -> bool {
     return true
 }
 
-procedure_deletes_array_parameter :: proc(
-    e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form, named_start, index: int,
-) -> bool {
-    idx, found := ownership_ir_call_parameter_index(decl, args, named_start, index)
-    if !found || args[index].kind != .Symbol || len(decl.body) == 0 { return false }
-    param := decl.params[idx]
-    if !type_text_is_dynamic_array(param.ty) || !procedure_uses_builtin_delete(e, decl) { return false }
+// Return the prefix preceding the proven delete. Only those statements
+// can establish element cleanup before the container goes away.
+array_cleanup_prefix :: proc(e: ^Emitter, arg: Call_Argument) -> ([]CST_Form, bool) {
+    decl := arg.decl
+    param := decl.params[arg.slot]
+    if !procedure_uses_builtin_delete(e, decl) { return nil, false }
     record_view_dependency(e, decl.name)
-    for stmt in decl.body {
+    for stmt, i in decl.body {
         if decl_head_name(stmt) == "delete" && len(stmt.items) == 2 &&
            !stmt.items[0].local_call && result_symbol_maps_to_name(stmt.items[1], param.name) {
-            return true
+            return decl.body[:i], true
         }
         head := decl_head_name(stmt)
-        if (head != "for" && head != "delete") || !native_element_cleanup_prefix(stmt) { return false }
+        if (head != "for" && head != "delete") || !native_element_cleanup_prefix(stmt) { return nil, false }
     }
-    return false
+    return nil, false
 }
 
 native_cleanup_address :: proc(arg: CST_Form) -> (string, bool) {
@@ -160,10 +159,10 @@ record_forward_can_be_skipped :: proc(e: ^Emitter, body: []CST_Form, param: Para
     // Returning a new owner or storing the record in a collection is also
     // consumption. Only refine a destructor made of direct field deletes.
     args := call.items[1:]
-    named := first_keyword_arg_tail_start(args)
+    params := selected_arguments(target, args)
     for arg, i in args {
         if !result_symbol_maps_to_name(arg, param.name) { continue }
-        slot, found := ownership_ir_call_parameter_index(target, args, named, i)
+        slot, found := call_parameter_index(params, i)
         if !found || target.params[slot].ty != param.ty || target.params[slot].ownership != .Owned { continue }
         for stmt in target.body {
             if decl_head_name(stmt) != "delete" || len(stmt.items) != 2 { return false }

@@ -109,3 +109,83 @@ direct_return_call_preserves_source_location_across_consumers :: proc(t: ^testin
     testing.expect(t, strings.contains(info, "\t8\t36\tpass\tforward\tpass\t"), info)
     testing.expect(t, strings.contains(info, "\t3\t7\tpass\tresult is argument 1 (view)"), info)
 }
+
+@(test)
+storage_evidence_follows_the_argument_and_guard :: proc(t: ^testing.T) {
+    scope := runtime.default_temp_allocator_temp_begin()
+    defer runtime.default_temp_allocator_temp_end(scope)
+    context.allocator = context.temp_allocator
+    source := `(package main)
+(defstruct Row [items: [dynamic]int])
+(defn finish [dry?: bool row: Row]
+  (if dry? (return) (delete row.items)))
+(defn consume [dry?: bool row: Row] (finish :row row :dry? dry?))`
+    forms, read_err, read := kvist.read_top_forms(source)
+    if !testing.expect(t, read, read_err.message) { return }
+    program, parse_err, parsed := kvist.parse_program(forms[:])
+    if !testing.expect(t, parsed, parse_err.message) { return }
+    ir, issue, lowered := kvist.lower_program(program)
+    if !testing.expect(t, lowered, issue.message) { return }
+    e := kvist.Emitter{decls = ir.decls[:], direct_returns = ir.direct_returns}
+    e.decls[2].source_file = source
+    form := e.decls[3].proc_decl.body[0]
+    call := kvist.direct_arguments(&e, form)
+    if !testing.expect(t, call.decl == &e.decls[2].proc_decl) { return }
+    arg := kvist.call_argument(call, 1)
+    fact := kvist.argument_storage(&e, arg, "items")
+    testing.expect_value(t, fact.argument.slot, 1)
+    testing.expect_value(t, fact.argument.actual, 1)
+    testing.expect_value(t, kvist.call_argument(call, 3).slot, 0)
+    testing.expect_value(t, fact.argument.site.start, form.items[2].span.start)
+    testing.expect_value(t, fact.field, "items")
+    testing.expect(t, fact.kind == .Conditional_Delete)
+    testing.expect(t, fact.guard.when_false)
+    testing.expect_value(t, fact.guard.decl_index, 2)
+    testing.expect_value(t, source[fact.guard.span.start:fact.guard.span.end], "dry?")
+    testing.expect(t, kvist.argument_storage(&e, arg, "another").kind == .Unknown)
+    for i in ([]int{-1, 0, 2, 4}) {
+        other := kvist.call_argument(call, i)
+        testing.expect(t, other.decl == nil && other.slot == -1)
+        testing.expect(t, kvist.argument_storage(&e, other, "items").kind == .Unknown)
+    }
+    kvist.bind_local_type(&e, "finish", "proc(dry: bool, row: Row)")
+    hidden := kvist.call_argument(kvist.direct_arguments(&e, form), 1)
+    testing.expect(t, hidden.decl == nil && hidden.site == arg.site)
+    testing.expect(t, kvist.argument_storage(&e, hidden, "items").kind == .Unknown)
+}
+
+@(test)
+storage_evidence_distinguishes_iteration_disposal_and_transfer :: proc(t: ^testing.T) {
+    scope := runtime.default_temp_allocator_temp_begin()
+    defer runtime.default_temp_allocator_temp_end(scope)
+    context.allocator = context.temp_allocator
+    source := `(package main)
+(defn finish [other: int xs: [dynamic]int] (for [x xs] (println x)) (delete xs))
+(defn sum [n: int source: map[int]int] -> int
+  (let [acc n] (for [k v source] (set! acc (+ acc v))) acc))
+(defn pass [xs: [dynamic]int] -> [dynamic]int xs)
+(defn run [rows: [dynamic]int m: map[int]int]
+  (finish :xs rows :other 7) (sum 0 m) (pass rows))`
+    forms, read_err, read := kvist.read_top_forms(source)
+    if !testing.expect(t, read, read_err.message) { return }
+    program, parse_err, parsed := kvist.parse_program(forms[:])
+    if !testing.expect(t, parsed, parse_err.message) { return }
+    ir, issue, lowered := kvist.lower_program(program)
+    if !testing.expect(t, lowered, issue.message) { return }
+    e := kvist.Emitter{decls = ir.decls[:], direct_returns = ir.direct_returns}
+    body := e.decls[4].proc_decl.body
+    release := kvist.direct_arguments(&e, body[0])
+    fact := kvist.argument_storage(&e, kvist.call_argument(release, 1))
+    testing.expect(t, fact.kind == .Delete)
+    if !testing.expect_value(t, len(fact.before_delete), 1) { return }
+    testing.expect(t, kvist.is_symbol(fact.before_delete[0].items[0], "for"))
+    testing.expect(t, kvist.argument_storage(&e, kvist.call_argument(release, 3)).kind == .Unknown)
+    reader := kvist.direct_arguments(&e, body[1])
+    testing.expect(t, kvist.argument_storage(&e, kvist.call_argument(reader, 1)).kind == .Read)
+    // Use the contract selected during specialization. A consuming procedure
+    // can return the buffer without deleting it.
+    e.decls[3].proc_decl.params[0].ownership = .Owned
+    pass := kvist.direct_arguments(&e, body[2])
+    moved := kvist.argument_storage(&e, kvist.call_argument(pass, 0))
+    testing.expect(t, moved.kind == .Consume && len(moved.before_delete) == 0)
+}

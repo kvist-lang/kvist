@@ -1,0 +1,19 @@
+(package parts)
+
+(defstruct Page [items: [dynamic]int])
+
+(defn new-page [] -> Page
+  (Page ([dynamic]int [7])))
+
+(defn dispose [hot?: bool dry?: bool page: Page]
+  (if hot? (delete page.items) (return)))
+
+(defn release [other: int xs: [dynamic]int]
+  (delete xs))
+
+(defn sum [n: int source: map[string]int] -> int
+  (let [amount n]
+    (for [k v source]
+      (set! amount (+ amount v)))
+    (println amount)
+    amount))
