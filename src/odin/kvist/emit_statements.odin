@@ -286,6 +286,22 @@ form_is_inline_if_test :: proc(form: CST_Form) -> bool {
     return false
 }
 
+// Odin can parse "in" as a membership test even inside a range loop in
+// a procedure literal in an if header. Bind the whole condition immediately
+// before the statement so and/or operands stay lazy and loops re-evaluate it.
+// Inline else-if tests contain no procedure literals and must stay inline.
+emit_if_statement_test :: proc(e: ^Emitter, form: CST_Form, scope: []CST_Form) -> (string, Compile_Error, bool) {
+    test, issue, ok := emit_condition_expr(e, form)
+    if !ok || !strings.contains(test, "for ") || !strings.contains(test, " in ") ||
+       !strings.contains(test, "proc(") || form_is_inline_if_test(form) {
+        return test, issue, ok
+    }
+    temp := thread_temp_name(e)
+    for transform_item_name_taken(e, temp, nil, scope) { temp = thread_temp_name(e) }
+    emit_prefixed_expr_mapped(e, fmt.tprintf("%s := ", temp), test, form.span)
+    return temp, {}, true
+}
+
 emit_if_like_with_prefix :: proc(
     e: ^Emitter,
     head: string,
@@ -298,7 +314,7 @@ emit_if_like_with_prefix :: proc(
     if len(form.items) < 3 || len(form.items) > 4 {
         return Compile_Error{message = fmt.tprintf("%s expects test, then, and optional else", head), span = form.span}, false
     }
-    test, err_test, ok_test := emit_condition_expr(e, form.items[1])
+    test, err_test, ok_test := emit_if_statement_test(e, form.items[1], form.items[1:])
     if !ok_test {
         return err_test, false
     }
@@ -2368,7 +2384,7 @@ emit_eval_print_stmt :: proc(e: ^Emitter, form: CST_Form) -> (Compile_Error, boo
         if len(form.items) < 3 || len(form.items) > 4 {
             return Compile_Error{message = "if expects test, then, and optional else", span = form.span}, false
         }
-        test, err_test, ok_test := emit_condition_expr(e, form.items[1])
+        test, err_test, ok_test := emit_if_statement_test(e, form.items[1], form.items[1:])
         if !ok_test {
             return err_test, false
         }
