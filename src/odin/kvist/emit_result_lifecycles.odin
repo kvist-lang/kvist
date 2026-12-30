@@ -105,11 +105,53 @@ result_symbol_maps_to_name :: proc(form: CST_Form, name: string) -> bool {
     return mapped == name
 }
 
+// A concrete struct key can select a reader while another argument owns
+// the bytes. One position alone must exclude every other member. Preserve
+// Odin's call spelling and skip implicit promotion, defaults and generics.
+struct_text_reader :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc_Decl {
+    group, found := find_overload_decl(e, name)
+    if !found || group.operation != nil || group.derived_overload != nil ||
+       len(group.extension_members) != 0 || first_keyword_arg_tail_start(args) >= 0 { return nil }
+    if _, local := lookup_local_type(e, name); local { return nil }
+    positions: for arg, i in args {
+        if arg.kind != .Symbol && !form_is_struct_or_union_constructor(e, arg) { continue }
+        symbol := map_name(arg.text if arg.kind == .Symbol else arg.items[0].text)
+        defer delete(symbol)
+        ty := symbol
+        if arg.kind == .Symbol {
+            ty, _ = lookup_local_type(e, symbol)
+            if ty == "" { continue }
+        } else if _, shadowed := lookup_local_type(e, symbol); shadowed { continue }
+        actual, known := find_struct_decl(e, ty)
+        if !known { continue }
+        for field in actual.fields {
+            if field.is_using { continue positions }
+        }
+        selected: ^Proc_Decl
+        for member in group.overload_members {
+            fn, visible := find_proc_decl(e, member)
+            if !visible || len(fn.params) != len(args) { return nil }
+            kind, concrete := find_struct_decl(e, fn.params[i].ty)
+            if !concrete { continue positions }
+            if kind != actual { continue }
+            if selected != nil { continue positions }
+            selected = fn
+        }
+        if selected == nil || len(selected.returns.named) != 2 ||
+           selected.returns.named[0].ty != "string" || selected.returns.named[1].ty != "bool" { continue }
+        vars := proc_decl_generic_candidates(selected)
+        defer delete(vars)
+        if len(vars) == 0 { return selected }
+    }
+    return nil
+}
+
 // Resolve the adapter selected by the same receiver used for emission.
 // Ordinary overload candidates are not evidence for result ownership.
 named_result_call_decl :: proc(e: ^Emitter, form: CST_Form) -> (^Proc_Decl, bool) {
     if form.items[0].local_call { return nil, false }
     name, decl, _ := resolve_direct_source_call(e, form.items[0].text, form.items[1:])
+    if decl == nil { decl = struct_text_reader(e, name, form.items[1:]) }
     when EXPERIMENTAL_EXTENSIONS {
         found := decl != nil
         if !found {

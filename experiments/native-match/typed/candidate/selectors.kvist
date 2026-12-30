@@ -1,0 +1,10 @@
+(package tests)
+
+(defmacro- event-case [subject: Form & arms] (expand-cases 'Event subject arms))
+(defmacro- payload-case [T: Type subject: Form & arms] (expand-cases T subject arms))
+(defmacro- subject-case [subject: Form & arms]
+  ;; Resolve the caller's parameter before generating a new binding.
+  (let [ty (type.subject subject)
+        saved (gensym "value")
+        body (expand-cases ty saved arms)]
+    `(let [~saved ~subject] ~body)))

@@ -113,7 +113,7 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
     // Keep both slots intact until the infix emitter checks the reader.
     // Hoisting the first operand as a single temporary loses its flag.
     // The fallback is conditional and must not be evaluated eagerly.
-    if optional_value_reader(e, form) != nil {
+    if optional_value_reader(e, form) != nil || optional_static_text_type(e, form) != "" {
         return emit_expr_for_expected_type(e, form, expected_type)
     }
     // Quoted forms are data, not executable calls or native constructors.

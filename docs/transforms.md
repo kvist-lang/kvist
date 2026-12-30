@@ -248,6 +248,21 @@ where supported:
 Only successful results pass to the next step. A temporary Data result
 is released even when the callback returns `false` or a later step stops.
 
+An ordinary overload can serve as the reader. Kvist selects a single
+member from the type reaching this step, plus the index type `int`
+for `keep-indexed`. Then it checks the pair and its cleanup. A matching
+return type cannot break a tie between two possible readers.
+
+```clojure
+(def- stored-days (keep b.payment-days))
+(transduce stored-days + 0 rows)
+```
+
+In the [invoice example](../experiments/functional-vev/attributes/README.md),
+`b.payment-days` takes either an entity or an integer ID. The entities in
+`rows` select the reader. A stored zero reaches the reducer. An absent
+term does not. The read function itself can remain private.
+
 `map-indexed` and `keep-indexed` receive the zero-based index and the
 item. The counter advances for each input reaching that step. Earlier
 filters can skip an input. Rejecting a result still advances the counter.

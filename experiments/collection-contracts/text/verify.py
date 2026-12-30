@@ -23,6 +23,18 @@ READER = """(package lib)
   (or-else ({call} a b hit) other))
 """
 
+KEYED = """(package lib)
+(defstruct Title [id: int])
+(defstruct Cost [id: int])
+(defn- title [key: Title a: string b: string hit: bool] -> [v: string ok: bool]
+  (return {owner} hit))
+(defn- cost [key: Cost a: string b: string hit: bool] -> [v: int ok: bool]
+  (return key.id hit))
+(def field (overload title cost))
+(defn relay [a: string b: string hit: bool other: string] -> string
+  (or-else (field (Title 0) a b hit) other))
+"""
+
 CALLBACK = "$f: (fn [a: string b: string hit: bool] -> [v: string ok: bool]) "
 
 
@@ -41,7 +53,8 @@ def check(compiler, mode, packages):
         stamp = None
         observed = []
         for owner in "aabba":
-            reader.write_text(READER.format(
+            template = KEYED if mode == "keyed" else READER
+            reader.write_text(template.format(
                 binder="$T" if generic else "string", ty="T" if generic else "string",
                 owner=owner, callback=CALLBACK if static else "", call="f" if static else "read"))
             if stamp is None:
@@ -62,14 +75,11 @@ def check(compiler, mode, packages):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--compiler", required=True, type=Path)
-    parser.add_argument("--require-static", action="store_true", help="also require callback provenance")
+    parser.add_argument("--require-static", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
-    for mode in ("concrete", "generic", "callback"):
+    for mode in ("concrete", "generic", "callback", "keyed"):
         for packages in (False, True):
             observed = check(args.compiler.resolve(), mode, packages)
             if observed == [1, 1, 0, 0, 1]:
-                continue
-            if mode == "callback" and not args.require_static and observed == [0] * 5:
-                print("Open limitation: static callback ownership is unproven")
                 continue
             raise SystemExit(f"{mode} failed to follow the selected owner")

@@ -131,3 +131,21 @@ scalar_transform_callbacks_require_the_lexical_signature :: proc(t: ^testing.T) 
         if !ok { testing.expect_value(t, source[issue.span.start:issue.span.end], "f") }
     }
 }
+
+@(test)
+callbacks_capture_destructured_overload_results :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defstruct Row [text: string])
+(defn- reader [r: Row] -> [x: string ok: bool] (return r.text true))
+(defn- slot [id: int] -> int id)
+(def company (overload reader slot))
+(defn probe [rows: []Row names: []string] -> bool
+  (let [[name known] (company rows[0])]
+    (reduce (fn [prev: bool x: string] -> bool (and known (= x name))) false names)))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect(t, strings.contains(output, "name, known := company("), output)
+    testing.expect(t, strings.contains(output, "proc(known: bool, name: string, prev: bool, x: string)"), output)
+}

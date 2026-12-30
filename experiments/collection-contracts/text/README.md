@@ -58,8 +58,16 @@ A separate case passes the reader as a static procedure argument.
   (or-else (f a b hit) other))
 ```
 
-That case currently emits zero warnings even when the caller deletes
-the selected owner. Add `--require-static` to require the same result
-from all three readers. Until that passes, use a direct reader, keep
-both sources live or make an independent copy before releasing them.
-A fixed string signature alone does not identify where the bytes live.
+The audit follows the selected named reader through a forwarder and
+also considers the fallback. The third runtime test checks buffer
+identity and zero allocations during the read. A separate copy survives
+both owners on a hit and a miss. The compiler rejects a reader that
+can discard an owned string, a temporary owned input and a freshly
+allocated fallback. See the [negative tests](../../../tests/compiler_static_text_readers_test.odin).
+
+A fourth case uses an ordinary overload. A `Title` selects the text
+reader and a `Cost` selects the integer reader. The text can come from
+`a` or `b`. Changing only the selected implementation changes which
+input must remain live. All four cases must give `1 1 0 0 1` in both
+compilation modes. The [struct key tests](../../../tests/compiler_optional_text_test.odin)
+also check destructuring, `try` and a separate fallback owner.

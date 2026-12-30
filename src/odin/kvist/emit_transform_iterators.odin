@@ -65,7 +65,7 @@ emit_transform_source_expr :: proc(
         // A cursor may reuse the same storage on every pull, even when
         // the state itself needs no explicit disposal.
         if !type_text_is_plain_value(e, item_ty) {
-            if err := borrowed_transform_error(e, steps[:], sink, transform); err.message != "" { return "", err, false }
+            if err := borrowed_transform_error(e, steps[:], sink, transform, item_ty); err.message != "" { return "", err, false }
         }
         return emit_prepared_reduction(e, {item = item_ty, iterator = iterator}, transform, sink, steps[:])
     }

@@ -225,12 +225,12 @@ reduction_item_receivers :: proc(
             return
         case "transduce":
             if len(args) == 4 && reduction_callback_borrows(e, args[1], 2, 1, true) &&
-               transform_passes_borrow(e, args[0]) {
+               transform_passes_borrow(e, args[0], source.item_ty) {
                 reduction_item_receivers(search, scope, args[3], .Elements, fields, depth+1)
             }
             return
         case "into":
-            if len(args) == 3 && transform_passes_borrow(e, args[1]) {
+            if len(args) == 3 && transform_passes_borrow(e, args[1], source.item_ty) {
                 reduction_item_receivers(search, scope, args[2], .Elements, fields, depth+1)
             }
             return
@@ -283,9 +283,12 @@ reduction_contains_views :: proc(ty: string) -> bool {
 // inspect the input, as can a reducer's early-termination condition.
 reduction_callback_borrows :: proc(
     e: ^Emitter, callback: CST_Form, arity, outputs: int, reduced := false, flatten := false,
+    selected: ^Proc_Decl = nil, next_item: ^string = nil,
 ) -> bool {
     fn: Proc_Literal
-    if callback.kind == .Symbol {
+    if selected != nil {
+        fn = {params = selected.params, returns = selected.returns, body = selected.body}
+    } else if callback.kind == .Symbol {
         name, decl, ok := resolve_proc_call_decl(e, callback.text)
         defer delete(name)
         if !ok || decl == nil { return false }
@@ -301,6 +304,7 @@ reduction_callback_borrows :: proc(
         if len(fn.returns.named) != 2 || fn.returns.named[1].ty != "bool" { return false }
         ty = fn.returns.named[0].ty
     }
+    projected_ty := ty
     if flatten {
         // A slice of descriptors owns only its slots. Flattening it
         // copies the descriptors, so their backing is not proven to
@@ -310,11 +314,13 @@ reduction_callback_borrows :: proc(
            array && !type_text_is_plain_value(e, inner) && ty == input { return false }
         item, array := collection_element_type(ty)
         if !array || type_text_is_dynamic_array(ty) || !reduction_contains_views(item) { return false }
+        projected_ty = item
     } else if !reduction_contains_views(ty) {
         // A reducer can package its item directly in the accumulator.
         // The dependency query inspects non-scalar fields individually.
         if _, record := find_struct_decl(e, ty); !record { return false }
     }
+    if next_item != nil { next_item^ = projected_ty }
     query := Result_Dependency_Query{
         states = make(map[Result_Dependency_Key]Result_Dependency_State),
         projected = true,
@@ -329,27 +335,45 @@ reduction_callback_borrows :: proc(
     return dependent && !query.uncertain
 }
 
-transform_passes_borrow :: proc(e: ^Emitter, form: CST_Form) -> bool {
+transform_passes_borrow :: proc(e: ^Emitter, form: CST_Form, item: string) -> bool {
     // Reuse the transform parser without consuming code generation names.
     counter := e.temp_counter
     defer e.temp_counter = counter
     steps, _, valid := parse_transform_steps(e, form)
     defer delete(steps)
     if !valid { return false }
+    passes, _ := transform_borrow_chain(e, steps[:], item)
+    return passes
+}
+
+// Both scratch storage and a deferred owner follow the same chain of
+// views. Select keep against the item reaching this step, including any
+// type change made by an earlier projection.
+transform_borrow_chain :: proc(
+    e: ^Emitter, steps: []Transform_Step, item: string, check_stores := false,
+) -> (bool, Compile_Error) {
+    input := item
     for step in steps {
-        switch step.kind {
-        case .Library: return false // Stage outputs must be plain values or owned Data.
-        case .Map, .Keep, .Map_Indexed, .Keep_Indexed:
-            indexed := step.kind == .Map_Indexed || step.kind == .Keep_Indexed
-            keep := step.kind == .Keep || step.kind == .Keep_Indexed
-            if !reduction_callback_borrows(e, step.callback, 2 if indexed else 1, 2 if keep else 1) { return false }
-        case .Filter, .Remove, .Take, .Take_Nth, .Take_While, .Drop, .Drop_While, .Distinct, .Distinct_By:
-            // Selecting or skipping items preserves their backing storage.
-        case .Mapcat:
-            if !reduction_callback_borrows(e, step.callback, 1, 1, flatten = true) { return false }
+        if step.kind == .Library { return false, {} }
+        if transform_count_step(step.kind) || step.kind == .Distinct { continue }
+        keep := step.kind == .Keep || step.kind == .Keep_Indexed
+        indexed := step.kind == .Map_Indexed || step.kind == .Keep_Indexed
+        selected: ^Proc_Decl
+        if keep && step.callback.kind == .Symbol {
+            name := map_name(step.callback.text)
+            defer delete(name)
+            selected, _ = keep_callback_member(e, step.callback, name, input, indexed)
+        }
+        if check_stores {
+            if err := scratch_callback(e, step.callback, selected = selected); err.message != "" { return false, err }
+        }
+        if !transform_changes_value(step.kind) { continue }
+        if !reduction_callback_borrows(e, step.callback, 2 if indexed else 1, 2 if keep else 1,
+                                        flatten = step.kind == .Mapcat, selected = selected, next_item = &input) {
+            return false, {}
         }
     }
-    return true
+    return true, {}
 }
 
 // A protocol may use the same names as the installed library. Only

@@ -146,7 +146,9 @@ prepare_lookup_callbacks :: proc(e: ^Emitter, original, concrete: ^Proc_Decl, ca
 validate_lookup_fallback :: proc(
     e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form, resolution: Keyword_Args_Call_Resolution,
 ) -> Compile_Error {
-    if callee.returns.kind != .Single || resolution.mode == .Ambiguous { return {} }
+    if resolution.mode == .Ambiguous { return {} }
+    if err := validate_optional_text_readers(e, callee, args); err.message != "" { return err }
+    if callee.returns.kind != .Single { return {} }
     result := extension_type_name(callee.returns.single_ty)
     for &p, i in callee.params {
         if !static_proc_param(p) || !strings.contains(p.ty, "$") { continue }

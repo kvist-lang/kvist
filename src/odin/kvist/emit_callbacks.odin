@@ -1650,6 +1650,8 @@ emit_odin_infix_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Er
     }
     if decl := optional_value_reader(e, form); decl != nil {
         if err := optional_value_error(e, form, decl); err.message != "" { return "", err, false }
+    } else if ty := optional_static_text_type(e, form); ty != "" {
+        if err := optional_static_text_error(e, form, ty); err.message != "" { return "", err, false }
     }
     op := unquote_string(form.items[1].text)
     defer delete(op)

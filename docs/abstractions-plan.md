@@ -6,10 +6,11 @@
 The [design principles](design-principles.md) stand. The
 [experiment inventory](experiment-status.md) and the language guides
 describe what users can rely on today. See the
-[third milestone](#third-milestone) for the current results and the
+[fourth milestone](#fourth-milestone) for the current results and the
 [next decision](#next-decision-after-the-invoice-trial). The
-[first](#first-milestone) and [second](#second-milestone) milestones
-record how the standard contracts were opened.
+[first](#first-milestone), [second](#second-milestone) and
+[third](#third-milestone) milestones record how the standard contracts
+were opened.
 
 ## What success looks like
 
@@ -308,9 +309,9 @@ tests with an attribute expanding to a constant, two private functions
 and a public overload. This addresses compilation. Editor discovery of
 generated constants is a separate question.
 
-A related library question can be tested separately. The following
-program still reports `keep transform expects a known function with 1 parameters: x`.
-Passing the member as `(keep read-x)` works today and gives 3. Vev uses
+At `7d682747`, a related example reported
+`keep transform expects a known function with 1 parameters: x`.
+Passing the member as `(keep read-x)` gave 3. Vev used
 `(keep b.read-payment-days)` for the same reason.
 
 ```clojure
@@ -320,27 +321,117 @@ Passing the member as `(keep read-x)` works today and gives 3. Vev uses
 (transduce (keep x) + 0 ([]int [1 2]))
 ```
 
-Test selection by input type before the result and cleanup checks.
-An ambiguous overload must stay an error. Compare the direct member
-and the selected member through the same saved transformation.
+## Fourth milestone
+
+**30 December 2026 · building on `7d682747`.** The example above now
+returns 3. The same attribute can appear at a direct read, a write
+location and a transformation. It stays an ordinary overload.
+
+### One public name for a read and a slot
+
+```clojure
+(def- stored-days (keep b.payment-days))
+(def- companies (comp (keep a.company) (take 1)))
+
+(transduce stored-days + 0 rows)
+(transduce stored-days add-term 0 rows)
+```
+
+* `keep` uses the item type reaching the step. `keep-indexed` adds the
+  integer index. The [compiler checks](../tests/compiler_keep_overload_test.odin)
+  cover ambiguous inputs, an invalid result pair, private members,
+  shadowing and changes to cleanup when the selected body changes.
+  The same choice drives emission, borrowing checks and call inspection.
+* In a pair binding such as `[[name known] (a.company row)]`, a reducer
+  can capture `name` and `known` when the applicable concrete declarations
+  agree on the result types. Previously Odin reported
+  `Undeclared name: name`. This is type information only.
+* The [invoice comparison](../experiments/functional-vev/attributes/README.md)
+  uses Vev `9cbef5a4`, which pins Kvist `7d682747`. Make the generated
+  readers private and replace the explicit callbacks. Seven calls in
+  the two clients give byte-identical generated test code. Both clients
+  pass 20 tests in debug and optimized builds. Two stored values sum
+  to 30 including zero. The first stored company aliases the snapshot.
+  The measured reductions allocate nothing.
+
+Vev advanced to `8fe427a7` during the comparison. The same two clients
+now pass 24 tests each and still emit identical code. Vev's unmodified
+`check.sh test` on that archive runs 185 tests in 30 functional suites
+and 23 invoice tests in both debug and optimized builds. It also checks
+the release board, journal, reservations, crew and invoice applications.
+The audit continues to report the file handle at
+`durable/pages/read.kvist:52`. The older `2dce405c` ownership report
+remains byte-identical to the previous candidate.
+
+### Which input supplies the bytes
+
+The [import test](../experiments/collection-contracts/text/README.md#change-only-the-reader)
+edits only the reader body. Selecting inputs `a a b b a` after the
+caller deletes `a` produces `1 1 0 0 1` KVO005 warnings in all eight
+runs. Direct, generic, statically passed and struct-keyed readers each
+run with flat and packaged output. File size and timestamp stay fixed.
+
+1. For a static parameter with an explicit string and boolean result,
+   follow the body of the selected named procedure through forwarding.
+   A fallback can supply a different owner. Both matter. Reject a
+   known owned or mixed result discarded on a miss. Keep temporary
+   owned inputs and fallbacks in separate bindings. One regression
+   previously emitted an eager clone followed by a deferred delete
+   before the caller could use the returned text.
+2. A `Title` can select the text reader while a `Cost` selects an
+   integer. The text reader borrows from a different argument. One
+   positional argument must distinguish the concrete struct types
+   without promotion. The [tests](../tests/compiler_optional_text_test.odin)
+   cover a local key, a constructor, destructuring, `try`, `or-else`,
+   a wrapper and a separate fallback. Matching result types by
+   themselves cannot establish an owner.
+3. This still leaves runtime callbacks, opaque database handles and
+   arbitrary associated results outside the guarantee. The
+   [associated string rejection](../experiments/core-foundations/lookup/README.md#borrowed-text-in-an-associated-slot)
+   stays in place. Keep snapshots alive through the last read and
+   clone only what needs to survive them.
+
+### Constructor patterns in a private compiler
+
+The [trial](../experiments/native-match/typed/README.md#matching-an-expression)
+uses the first constructor to find the union declaration. An inferred
+local preserves the type of the actual expression. Odin checks their
+identity at compile time. A payload alone or a different union with the
+same payload types fails. The planner stays in Kvist. Data patterns
+retain their previous meaning.
+
+```clojure
+(match (observed result visits)
+  (Decision :send (b.InvoiceRecipient :days 0)) 0
+  (Decision :hold .UnknownAccount) -1
+  (Decision :send (b.InvoiceRecipient :days n)) n
+  (Decision :hold _) -2
+  _ -3)
+```
+
+The [invoice comparison](../experiments/functional-vev/attributes/decisions.kvist)
+wraps two existing payloads in a local union. Six decisions match the
+ordinary `case` result with one evaluation each. The trial passes 21
+tracked tests per build on the first snapshot and 25 on the second. Here `case` is concise. In the separate
+retry example, nested field constraints and captures remove several
+intermediate tests. Keep both examples in the syntax review.
 
 ### Next decision after the invoice trial
 
-Keep concrete text overloads and the existing rejection for an
-[associated text result](../experiments/core-foundations/lookup/README.md#borrowed-text-in-an-associated-slot).
-An [imported reader comparison](../experiments/collection-contracts/text/README.md#change-only-the-reader)
-now follows an owner swap and restoration for concrete and generic
-helpers in both compilation modes. Passing a reader as a static
-procedure argument still loses the warning. The next check is to
-carry the selected callback's result origin into the caller. Require
-the same warning sequence from all three forms, plus a safe explicit
-copy and a miss with a separate owner. Only then evaluate an associated
-result where one argument selects the type and another supplies the
-bytes.
-
-The next independent language milestone is
-[native constructor patterns](../experiments/native-match/README.md).
-Compare a real Vev status or change with a second domain and ordinary
-`case`. Require a single evaluation, useful diagnostics about missing
-cases and no hidden copies. Preserve existing Data matching. This can
-proceed independently of generic text lifetimes.
+1. **Decide the native pattern boundary.** Keep ordinary `case` for
+   branching on a tag. For nested patterns use the constructor trial
+   as the starting point. Retain a final `_` for the empty union and
+   reserve Data's existing patterns. Before enabling it in standard
+   Kvist, settle private payload access and show one source-level
+   diagnostic for a wrong subject type. Today the type check runs in
+   Odin and a scalar subject can produce a second error.
+2. **Keep the text proof ahead of the protocol surface.** Compare one
+   ordinary struct-keyed reader with an experimental associated reader
+   on the same borrowed inputs. Require agreement on the owner through
+   a constrained wrapper, a named call, a miss, `try` and a cached
+   adapter edit. Keep unknown and mixed origins rejected. Use the
+   ordinary API while it satisfies Vev.
+3. **Ask what the next application removed.** Check Vev's own navigation
+   and invoice code against a pinned compiler. Count the public helpers
+   it can remove and any remaining workarounds. Add core operations
+   only when another domain shares the need.

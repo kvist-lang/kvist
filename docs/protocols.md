@@ -223,6 +223,12 @@ It also shows a second supported case. A static reader may return a
 plain associated item followed by a boolean. Its receiver, key and
 result must agree with the concrete signature at the call.
 
+For a borrowed string, use a concrete reader and keep its owner live.
+A [named static callback](ownership.md) can expose the source of the
+text. A protocol's associated result still requires a plain value.
+The [invoice example](../experiments/functional-vev/attributes/README.md)
+uses an ordinary overload for an attribute that reads text.
+
 ## A value and a presence flag
 
 A lookup can associate a value type with each receiver. The first

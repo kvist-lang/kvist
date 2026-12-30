@@ -6,7 +6,7 @@ import "core:strings"
 // The map must be declared before the source is traversed. Read the
 // projection's explicit result without invoking it, even for empty input.
 // The pipeline emitter still checks its actual argument and ownership.
-distinct_projection_type :: proc(e: ^Emitter, callback: CST_Form, input: string) -> string {
+distinct_projection_type :: proc(e: ^Emitter, callback: CST_Form, input: string, kind: Transform_Step_Kind = .Map) -> string {
     if field, selector := field_from_selector(callback); selector {
         defer delete(field)
         ty, _ := struct_field_type_for_update(e, input, field)
@@ -21,7 +21,12 @@ distinct_projection_type :: proc(e: ^Emitter, callback: CST_Form, input: string)
             ty, _ := proc_type_single_return_type(binding.ty)
             return ty
         }
-        fn, _ := transform_unary_member(e, callback, name, input)
+        fn: ^Proc_Decl
+        if kind == .Keep || kind == .Keep_Indexed {
+            fn, _ = keep_callback_member(e, callback, name, input, kind == .Keep_Indexed)
+        } else {
+            fn, _ = transform_unary_member(e, callback, name, input)
+        }
         if fn == nil { return "" }
         if sig, _, generic := generic_unary_signature(e, fn, input, callback.span); generic { return sig.output }
         returns = fn.returns
@@ -45,9 +50,9 @@ distinct_key_type :: proc(e: ^Emitter, step: Transform_Step, prefix: []Transform
         for prior in prefix {
             #partial switch prior.kind {
             case .Map, .Map_Indexed, .Keep, .Keep_Indexed:
-                input = distinct_projection_type(e, prior.callback, input)
+                input = distinct_projection_type(e, prior.callback, input, prior.kind)
             case .Mapcat:
-                input = distinct_projection_type(e, prior.callback, input)
+                input = distinct_projection_type(e, prior.callback, input, prior.kind)
                 if input != "Data" { input, _ = collection_element_type(input) }
             case .Library:
                 input = distinct_projection_type(e, prior.callback.items[2], "")
