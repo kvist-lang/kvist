@@ -100,18 +100,24 @@ standard_protocol_requirement_error :: proc(decls: []IR_Decl) -> Compile_Error {
 // an owner. Opaque handles (distinct rawptr) keep their application-defined
 // lifetime. This is deliberately separate from the plain-value proof used
 // by generic lookups, which must never infer that a pointer is a scalar.
-standard_protocol_record :: proc(e: ^Emitter, ty: string, depth := 0) -> bool {
+// A scalar selection reads the record by value. Its result carries
+// no bytes from a string field. Keep raw handles on the projection path.
+Protocol_Record_Use :: enum {Projection, Scalar_Input}
+
+standard_protocol_record :: proc(e: ^Emitter, ty: string, use := Protocol_Record_Use.Projection, depth := 0) -> bool {
     if depth > 16 { return false }
     record, known := find_struct_decl(e, ty)
     if !known { return false }
     for field in record.fields {
         if field.owns_string || field.owns_dynamic_array { return false }
         if type_text_is_plain_value(e, field.ty) { continue }
-        if index, found := e.const_indices[field.ty]; found {
+        if use == .Scalar_Input {
+            if field.ty == "string" { continue }
+        } else if index, found := e.const_indices[field.ty]; found {
             alias := e.decls[index].const_decl
             if alias.is_type_alias && alias.type_alias == "distinct rawptr" { continue }
         }
-        if !standard_protocol_record(e, field.ty, depth+1) { return false }
+        if !standard_protocol_record(e, field.ty, use, depth+1) { return false }
     }
     return true
 }

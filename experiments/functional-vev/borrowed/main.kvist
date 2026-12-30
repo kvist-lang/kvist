@@ -1,0 +1,116 @@
+(package borrowed)
+(import t "kvist:test")
+(import fmt "core:fmt")
+(import mem "core:mem")
+(import v "../../../experiments/functional/vev")
+(import f "../fields")
+(import a "../accounts")
+(import u "../users")
+(import b "../billing")
+(import books "../books")
+(import "kvist:protocols" :refer [extend-type])
+
+;; The caller owns the returned text on success. A miss owns nothing.
+(defn- message [db: v.DB id: int] -> [text: string found: bool]
+  (let [[invoice ok] (b.invoice db id)]
+    (when (not ok) (return "" false))
+    (let [r invoice.recipient]
+      (return (fmt.aprintf "Invoice %d | %s (%s) | %s | %d ore | %d days"
+                           invoice.id r.company r.org r.email invoice.ore r.days) true))))
+
+(defn- sample [owner: ^v.Memory] -> v.DB
+  (let [[base report] (b.install (v.empty owner) .Current)
+        [db issue] (v.with base ([]v.Change [
+          (f.assertion 100 a.company "Vest") (f.assertion 100 a.org-number "100000003")
+          (f.assertion 100 a.owner 200) (f.assertion 200 u.active true)
+          (f.assertion 200 u.email "bo@example.org")]))]
+    (when (or (!= report.status .Ready) (!= issue .None)) (panic "invalid fixture"))
+    db))
+
+;; Compare addresses against actual invoice facts without using private keys.
+(defn- stored? [track: ^mem.Tracking-Allocator e: v.Entity text: string] -> bool
+  (when (not (contains? track^.allocation-map (rawptr (raw-data text)))) (return false))
+  (reduce (fn [same: bool fact: v.Fact] -> bool
+            (if (= (raw-data text) (raw-data fact.text)) (reduced true) same))
+          false e))
+
+(t.deftest borrow-then-render
+  (let [allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [owner (v.Memory) base (sample (addr owner))
+          [db issue] (b.issue base 100 300 12500)
+          before track.total-allocation-count
+          [invoice found] (b.invoice db 300) r invoice.recipient
+          [missing present] (message db 301)
+          after track.total-allocation-count
+          miss (and (not present) (= missing ""))
+          e (v.entity db 300) meter (addr track)
+          borrowed (and (stored? meter e r.company) (stored? meter e r.org)
+                        (stored? meter e r.email))
+          live (len track.allocation-map)
+          [text ready] (message db 300)
+          extra (- (len track.allocation-map) live)]
+      (v.close (addr owner))
+      (let [retained (and (= (len track.allocation-map) 1)
+                          (contains? track.allocation-map (rawptr (raw-data text))))
+            delivered (and retained
+                           (= text "Invoice 300 | Vest (100000003) | bo@example.org | 12500 ore | 14 days"))]
+        (when ready (delete text))
+        (set! context.allocator allocator)
+        (t.is (and (= issue .None) found))
+        (t.is borrowed)
+        (t.is (= before after))
+        (t.is miss)
+        (t.is (and ready (= extra 1) delivered))
+        (t.is (and (= (len track.allocation-map) 0) (= track.current-memory-allocated 0)))))))
+
+(t.deftest default-zero-and-empty-text
+  (let [owner (v.Memory) base (sample (addr owner))
+        [fallback reason] (b.recipient (v.entity base 100))
+        [_ stored] (f.get (v.entity base 100) b.days)
+        [changed edit] (b.edit-days base 100 0 false)
+        [zero-days status] (b.recipient (v.entity changed 100))
+        [blank error] (v.with changed ([]v.Change [(f.assertion 200 u.email "")]))
+        [email known] (f.get (v.entity blank 200) u.email)
+        [same rejected] (b.issue blank 100 300 12500)
+        [_ found] (b.invoice same 300)]
+    (defer (v.close (addr owner)))
+    (t.is (and (= reason .None) (= fallback.days 14) (not stored)))
+    (t.is (and (= edit .None) (= status .None) (= zero-days.days 0)))
+    (t.is (and (= error .None) known (= email "") (= rejected .EmptyEmail)
+               (= same blank) (not found)))))
+
+(defprotocol Availability (available? [row: $Self] -> bool))
+(defprotocol Terms (days [row: $Self] -> int))
+
+(defn- ready? [row: books.Row] -> bool (= row.issue .None))
+(defn- row-days [row: books.Row] -> int row.recipient.days)
+(extend-type books.Row Availability (available? ready?))
+(extend-type books.Row Terms (days row-days))
+(def available-days (comp (filter available?) (map days)))
+
+(defn- row [db: v.DB id: int] -> books.Row
+  (let [[recipient issue] (b.recipient (v.entity db id))]
+    (books.Row id recipient issue)))
+
+(t.deftest summarize-rows-while-text-is-live
+  (let [allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [owner (v.Memory) base (sample (addr owner))
+          [changed issue] (b.edit-days base 100 0 false)
+          rows ([]books.Row [(row base 100) (row base 999) (row changed 100) (row base 100)])
+          borrowed (stored? (addr track) (v.entity base 100) rows[0].recipient.company)
+          before track.total-allocation-count
+          total (transduce available-days + 0 rows)
+          n (count-if available? rows)
+          after track.total-allocation-count]
+      (v.close (addr owner))
+      (set! context.allocator allocator)
+      (t.is (and (= issue .None) borrowed))
+      (t.is (and (= total 28) (= n 3)))
+      (t.is (= before after))
+      (t.is (= track.current-memory-allocated 0)))))

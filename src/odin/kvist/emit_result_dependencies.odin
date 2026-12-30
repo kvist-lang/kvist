@@ -32,6 +32,9 @@ Result_Dependency_Query :: struct {
     // An iterator query can start from a single cursor field. In that
     // case the initial name is a path, while local aliases are names.
     projected: bool,
+    // A caller auditing a scalar wrapper can request evidence that an
+    // optional result actually participated in the returned expression.
+    optional_view: ^bool,
     reduced: bool, // transduce reducers can return an item through (reduced value).
 }
 
@@ -313,6 +316,13 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
             if result_dependency_expr(e, item, names, ty, index, count, query, depth+1, false) { return true }
         }
         return false
+    }
+    if query.optional_view != nil && head == "odin-infix" && optional_value_reader(e, form) != nil {
+        // Only the first result supplies storage. The status selects an
+        // arm, and the fallback has its own lifetime.
+        query.optional_view^ = true
+        return result_dependency_expr(e, form.items[2], names, ty, 0, 2, query, depth+1) ||
+               result_dependency_expr(e, form.items[3], names, ty, 0, 1, query, depth+1)
     }
     if (query.projected || query.trace_views) && len(form.items) == 2 && form.items[1].kind == .Vector {
         // A typed native array literal copies its slots. Each descriptor

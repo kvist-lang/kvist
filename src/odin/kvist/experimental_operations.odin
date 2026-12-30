@@ -268,8 +268,9 @@ link_operation_contracts :: proc(decls: []IR_Decl, protocols, result_types: []AS
                 when STANDARD_PROTOCOLS {
                     if contract.user_method && contract.item_slot == 0 && reason == "" {
                         if type_text_is_plain_value_scalar(contract.result) {
-                            if !type_text_is_plain_value(&e, member.receiver) {
-                                reason = "standard Kvist requires a plain struct receiver"
+                            if !type_text_is_plain_value(&e, member.receiver) &&
+                               !standard_protocol_record(&e, member.receiver, .Scalar_Input) {
+                                reason = "standard Kvist requires a plain struct receiver or a record with borrowed string fields for a scalar result"
                             }
                         } else if !standard_protocol_projection(&e, impl, contract.result) {
                             reason = "return the receiver or one of its record fields directly"

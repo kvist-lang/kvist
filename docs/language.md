@@ -1250,8 +1250,10 @@ A generic caller that forwards this requirement declares it too.
 
 The standard compiler supports one method per user protocol and one
 explicit constraint per generic procedure. A method can return a fixed
-scalar on a plain struct, project a record or return a plain value and a
-presence flag. The [collection contracts](protocols.md#collection-contracts)
+scalar, project a record or return a plain value and a presence flag.
+A scalar method accepts a plain struct or a record with borrowed string
+fields, including strings in nested records. Keep the text alive for
+the call. The [collection contracts](protocols.md#collection-contracts)
 let a struct provide reduction, size or indexing independently. Register a named procedure in the entry package or
 import the adapter package directly. The compiler checks the signature
 and rejects conflicting registrations. The selected method becomes a

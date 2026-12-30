@@ -182,9 +182,36 @@ The macro computes the public name `apply-rule` and calls a private
 (r.apply-rule 3)   ; 12
 ```
 
+The same expansion can define a constant and a function that uses it.
+
+```clojure
+;; In the generator package
+(defmacro declare [key]
+  (let [at (symbol (str (name key) "-at"))]
+    (forms `(def ~key 7)
+           `(defn ~at [id: int] -> int (+ id ~key)))))
+
+;; In the importing app package
+(g.declare rank)
+
+;; In a client that imports app as a
+(println a.rank (a.rank-at 8))  ;; 7 15
+```
+
+Use a qualified name to access a generated public `def`. A private
+`def-` is available to sibling definitions only inside the invoking
+package. The compiler resolves the generated function's reference to
+`rank` there even if the client only calls `a.rank-at`. Local parameters
+still shadow package names. If a macro produces a record constant,
+another definition in that package may select a field directly, for
+example `(def sort-id rank.id)`. When the record type itself comes from
+a different package, use `(let [r a.rank] r.id)` in the client. The
+package export check may reject `a.rank.id` for a record whose fields
+it cannot see, including a handwritten binding.
+
 The compiler checks pending references against the actual expansion.
-It runs no extra discovery expansion. This support covers generated
-functions. It makes no promise about generated constants or types.
+It runs no extra discovery expansion. This rule covers constants and
+functions. It does not establish discovery for generated types.
 
 ## Form Inspection
 

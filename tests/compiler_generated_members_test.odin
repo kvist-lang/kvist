@@ -84,3 +84,66 @@ generated_package_procedures_validate_visibility_after_expansion :: proc(t: ^tes
         }
     }
 }
+
+@(test)
+generated_package_constants_bind_in_the_invoking_package :: proc(t: ^testing.T) {
+    dir, issue := os.make_directory_temp("", "kvist-generated-constants-*", context.allocator)
+    if !testing.expect(t, issue == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    for name in ([]string{"lib", "app", "other"}) {
+        if !testing.expect(t, os.make_directory(fmt.tprintf("%s/%s", dir, name)) == nil) { return }
+    }
+    for file in ([][2]string{
+        {"lib/lib.kvist", `(package lib)
+(defstruct Field [id: int ident: string])
+(defmacro attribute [key id]
+  (quasiquote (def (unquote key) (Field (unquote id) "rank"))))
+(defmacro declare [key value]
+  (let [at (symbol (str (name key) "-at"))]
+    (forms
+      (quasiquote (def- offset (unquote value)))
+      (quasiquote (def (unquote key) offset))
+      (quasiquote (defn (unquote at) [id: int] -> int (+ id (unquote key)))))))`},
+        {"app/app.kvist", `(package app)
+(import g "../lib")
+(g.declare rank 7)
+(g.attribute field 7)
+(def sort-id field.id)`},
+        {"other/app.kvist", `(package other)
+(import g "../lib")
+(g.declare rank 9)`},
+        {"app/tools.kvist", `(package app)
+(def limit: int rank)
+(defn field-id [] -> int field.id)
+(defn local [field: int] -> int field)
+(defvar initial: int rank)
+(defn shadow [rank: int] -> int rank)`},
+    }) {
+        if !testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/%s", dir, file[0]), file[1]) == nil) { return }
+    }
+    path := fmt.aprintf("%s/main.kvist", dir)
+    defer delete(path)
+    for use in ([]string{"a.rank (a.rank-at 8) b.rank (b.rank-at 8) a.limit a.initial (a.shadow 2) a.field a.sort-id (a.field-id)", "(a.rank-at 8)", "a.offset"}) {
+        source := fmt.tprintf("(package main)\n(import a \"app\")\n(import b \"other\")\n(defn main [] (println %s))", use)
+        if !testing.expect(t, os.write_entire_file_from_string(path, source) == nil) { return }
+        output, err, ok := kvist.compile_path(path)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        if use == "a.offset" {
+            testing.expect(t, !ok && err.message == "source package member is private or undefined: a.offset", err.message)
+            testing.expect_value(t, err.source_path, path)
+            testing.expect_value(t, err.span.start, strings.index(source, "a.offset"))
+            continue
+        }
+        if !testing.expect(t, ok, err.message) { continue }
+        for part in ([]string{
+            "a__rank :: a__offset", "b__rank :: b__offset", "a__rank_at(8)",
+            "return (id) + (a__rank)", "return (id) + (b__rank)", "return rank",
+            "a__limit: int : a__rank", "a__initial: int = a__rank",
+            "a__sort_id :: a__field.id", "return a__field.id", "return field",
+        }) {
+            testing.expectf(t, strings.contains(output, part), "%s missing from %s", part, output)
+        }
+    }
+}

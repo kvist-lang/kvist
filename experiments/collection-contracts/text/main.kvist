@@ -1,0 +1,63 @@
+(package tests)
+(import t "kvist:test")
+(import mem "core:mem")
+(import strings "core:strings")
+
+(defstruct Station [id: int label: string])
+
+(defn label-at [station: Station id: int] -> [label: string ok: bool]
+  (when (= id station.id) (return station.label true))
+  (return "" false))
+
+(defn- fallback [text: string calls: ^int] -> string
+  (inc! calls^)
+  text)
+
+(t.deftest borrow-from-the-selected-source
+  (let [name (strings.clone "Bryggen") :defer
+        other (strings.clone "Away") :defer
+        station (Station 0 name)
+        calls 0
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [hit (or-else (label-at station 0) (fallback other (addr calls)))
+          blank (or-else (label-at (Station 0 "") 0) (fallback other (addr calls)))
+          before-miss calls
+          miss (or-else (label-at station 1) (fallback other (addr calls)))]
+      (set! context.allocator allocator)
+      (t.is (= 0 track.total-allocation-count))
+      (t.is (= 0 before-miss))
+      (t.is (= 1 calls))
+      (t.is (= "" blank))
+      (t.is (= name hit))
+      (t.is (= other miss))
+      (t.is (= (raw-data hit) (raw-data name)))
+      (t.is (= (raw-data miss) (raw-data other))))))
+
+(defn- retained-label [id: int] -> string
+  (let [name (strings.clone "Bryggen") :defer
+        other (strings.clone "Away") :defer
+        selected (or-else (label-at (Station 0 name) id) other)]
+    (strings.clone selected)))
+
+(defn- inspect-copy [id: int expected: string track: ^mem.Tracking-Allocator]
+  -> [matches: bool live: i64]
+  (let [saved (retained-label id) :defer]
+    (return (= saved expected) track.current-memory-allocated)))
+
+(t.deftest copy-outlives-both-sources
+  (for [expected id ([]string ["Bryggen" "Away"])]
+    (let [allocator context.allocator
+          track (zero mem.Tracking-Allocator)]
+      (mem.tracking-allocator-init (addr track) allocator allocator)
+      (defer (mem.tracking-allocator-destroy (addr track)))
+      (set! context.allocator (mem.tracking-allocator (addr track)))
+      (let [[matches live] (inspect-copy id expected (addr track))]
+        (set! context.allocator allocator)
+        (t.is matches)
+        (t.is (= (i64 (len expected)) live))
+        (t.is (= 3 track.total-allocation-count))
+        (t.is (= 0 track.current-memory-allocated))))))

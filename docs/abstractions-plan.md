@@ -5,8 +5,11 @@
 [ninth candidate](release-candidate-plan.md#ninth-candidate-work).
 The [design principles](design-principles.md) stand. The
 [experiment inventory](experiment-status.md) and the language guides
-describe what users can rely on today. See the [first](#first-milestone) and
-[second milestone](#second-milestone) for results and the next decision.
+describe what users can rely on today. See the
+[third milestone](#third-milestone) for the current results and the
+[next decision](#next-decision-after-the-invoice-trial). The
+[first](#first-milestone) and [second](#second-milestone) milestones
+record how the standard contracts were opened.
 
 ## What success looks like
 
@@ -244,3 +247,100 @@ library function expresses the operation safely, keep it in Kvist.
 The next review should compare the two complete workflows, including
 their costs and errors. Additional convenience syntax, protocols and
 automatic core names can wait for evidence from those programs.
+
+## Third milestone
+
+**30 December 2026.** The candidate after `5398c314` lets scalar
+protocol methods read records containing borrowed text. An application
+can process whole rows while the snapshot lives and copy just the text
+that must survive it. Generic associated results still require plain
+values.
+
+### Application evidence
+
+| Workload | Observation |
+| --- | --- |
+| [Station labels](../experiments/collection-contracts/text/README.md) | A hit, an empty hit and a miss allocate nothing while borrowing. A retained label costs one copy. After both source strings are released, seven bytes survive on a hit and four on a miss. Releasing the copy leaves zero. |
+| [Invoices](../experiments/functional-vev/borrowed/README.md) at Vev `d4464453` | Three fields share addresses with stored facts. The invoice read and the missing message allocate nothing. After an explicit render and `v.close` only the message remains. Deleting it leaves zero live bytes. |
+| Scalar methods on `books.Row` | The saved `(comp (filter available?) (map days))` and `count-if` read four rows with zero allocations. Three valid rows total 28 days including a zero-day term. Generated Odin calls the selected procedures directly. |
+| [Full applications](../experiments/functional-vev/borrowed/README.md#remove-the-temporary-row-projection) at Vev `d81decd5` | Removing `Requested` and `(map request)` preserves 15 tracked tests in both builds and the invoice process checks. The unmodified release board passes both command and interactive checks. |
+
+Vev reported the blocked predicate while this work was in progress.
+The earlier compiler rejected `books.Row` because a nested recipient
+contains strings. The predicate returns only a boolean. The mapper
+returns an integer. Qualifying this input for scalar methods removes
+the projection from the client while keeping the ordinary plain-value
+check for associated results. No new syntax or automatic core names
+were needed.
+
+### What the compiler can establish
+
+* [Named readers](../tests/compiler_optional_text_test.odin) distinguish
+  literals, an unchanged argument, a direct string field and a clone.
+  A literal alternative makes an input a possible source. A nonempty
+  literal and a clone on different paths cannot share one destructor.
+  The zero string can still accompany a fresh result.
+* The audit follows both sides of `or-else` and can flag a later read
+  after either owner is released. Destructuring and `try` use the
+  same per-result information. A fresh fallback, a temporary owned
+  reader argument or a potentially owned first slot can lose an
+  allocation. Give the owner a separate binding and cleanup.
+* Vev's opaque handle still has an application-defined lifetime. The
+  recorded allocation counts measure these particular in-memory runs.
+  They cannot prove that a string is safe after closing an arbitrary
+  database. A borrow of a field can also be conservatively attributed
+  to the enclosing record by the earlier scope-exit check.
+
+### Package feedback from Vev
+
+A Vev attribute macro generates `rank` and `rank-at` together. At
+`5398c314` the public constant appeared private or missing. Calling just
+the function left an unqualified `rank` in Odin. The compiler now
+collects generated `def` and `def-` in the same expansion as `defn`,
+respects visibility and preserves the colon of typed bindings during
+the second pass. The [example](macros.md#exporting-generated-functions)
+prints `7 15`. The [package checks](../tests/compiler_generated_members_test.odin)
+also cover a private initializer, two packages generating the same
+name, a shadowing parameter and field selection in sibling definitions.
+A second Vev example, `(def sort-id rank.id)`, now emits
+`a__sort_id :: a__rank.id`. Vev independently reported 17 passing
+tests with an attribute expanding to a constant, two private functions
+and a public overload. This addresses compilation. Editor discovery of
+generated constants is a separate question.
+
+A related library question can be tested separately. The following
+program still reports `keep transform expects a known function with 1 parameters: x`.
+Passing the member as `(keep read-x)` works today and gives 3. Vev uses
+`(keep b.read-payment-days)` for the same reason.
+
+```clojure
+(defn read-x [n: int] -> [v: int ok: bool] (return n true))
+(defn addr-x [b: bool] -> bool b)
+(def x (overload read-x addr-x))
+(transduce (keep x) + 0 ([]int [1 2]))
+```
+
+Test selection by input type before the result and cleanup checks.
+An ambiguous overload must stay an error. Compare the direct member
+and the selected member through the same saved transformation.
+
+### Next decision after the invoice trial
+
+Keep concrete text overloads and the existing rejection for an
+[associated text result](../experiments/core-foundations/lookup/README.md#borrowed-text-in-an-associated-slot).
+An [imported reader comparison](../experiments/collection-contracts/text/README.md#change-only-the-reader)
+now follows an owner swap and restoration for concrete and generic
+helpers in both compilation modes. Passing a reader as a static
+procedure argument still loses the warning. The next check is to
+carry the selected callback's result origin into the caller. Require
+the same warning sequence from all three forms, plus a safe explicit
+copy and a miss with a separate owner. Only then evaluate an associated
+result where one argument selects the type and another supplies the
+bytes.
+
+The next independent language milestone is
+[native constructor patterns](../experiments/native-match/README.md).
+Compare a real Vev status or change with a second domain and ordinary
+`case`. Require a single evaluation, useful diagnostics about missing
+cases and no hidden copies. Preserve existing Data matching. This can
+proceed independently of generic text lifetimes.

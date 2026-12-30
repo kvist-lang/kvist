@@ -68,6 +68,7 @@ Ownership_IR_Shadow_Place :: struct {
     transient:                bool,
     borrowed_provenance:      bool,
     local_array_storage:      bool,
+    borrowed_text_field:      bool,
     automatic_cleanup:        Ownership_IR_Automatic_Cleanup,
     direct_imported_contract: bool,
     span:                     Span,
@@ -686,12 +687,16 @@ Borrow_Origin :: struct {
 ownership_ir_view_sources :: proc(
     lowering: ^Ownership_IR_Lowering, form: CST_Form, origins: ^[dynamic]Borrow_Origin, inferred := false,
 ) {
-    if decl := optional_value_reader(lowering.emitter, form); decl != nil && type_text_is_slice(decl.returns.named[0].ty) {
-        optional_slice_sources(lowering, form, decl, origins, inferred)
+    if decl := optional_value_reader(lowering.emitter, form); decl != nil &&
+       (type_text_is_slice(decl.returns.named[0].ty) || decl.returns.named[0].ty == "string") {
+        optional_value_sources(lowering, form, decl, origins, inferred)
         return
     }
     owners := form_borrow_owner_args(form, lowering.emitter)
-    if len(owners) == 0 { return }
+    if len(owners) == 0 {
+        optional_text_call_sources(lowering, form, origins)
+        return
+    }
     indirect := inferred || (!is_symbol(form.items[0], "__kvist_slice") && !is_symbol(form.items[0], "odin-slice"))
     for owner in owners { ownership_ir_argument_sources(lowering, owner, origins, indirect) }
 }
@@ -768,7 +773,7 @@ ownership_ir_bind_borrowed_results :: proc(lowering: ^Ownership_IR_Lowering, bin
         if origin.sources != 0 {
             for arg, i in call.items[1:] {
                 if origin.sources & (u128(1) << uint(i)) != 0 {
-                    ownership_ir_argument_sources(lowering, arg, &origins, true)
+                    optional_value_argument(lowering, arg, &origins, true, origin.field)
                 }
             }
         } else if origin.kind == .Unknown && borrowed {
@@ -833,6 +838,16 @@ ownership_ir_lower_borrow_assignment :: proc(
             {kind = .Borrow_Assign, place = target, target = storage, span = value.span},
         )
         return block
+    }
+    // A string field copies the descriptor of a local owner. Copying
+    // the owner's borrow row would lose that edge because it owns bytes.
+    if value.kind == .Symbol && lowering.result.places[target].borrowed_text_field {
+        if owner, owned := ownership_ir_lookup_name(lowering, value.text); owned {
+            _ = ownership_ir_add_event(&lowering.result.graph, block, {
+                kind = .Borrow_Assign, place = target, target = owner, span = value.span,
+            })
+            return block
+        }
     }
     if value.kind == .Symbol {
         if source, found := ownership_ir_lookup_borrow_name(

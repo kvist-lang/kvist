@@ -64,7 +64,7 @@ named_result_details :: proc(e: ^Emitter, decl: ^Proc_Decl, human := false) -> s
     out: strings.Builder
     for result, index in decl.returns.named {
         origin := named_result_origin(e, decl, index)
-        if !origin.allocated && origin.inputs == 0 && origin.changed == "" { continue }
+        if !origin.allocated && !origin.literal && !origin.empty && origin.inputs == 0 && origin.changed == "" { continue }
         label := unescape_odin_keyword(result.name)
         if origin.changed != "" {
             if human {
@@ -74,27 +74,39 @@ named_result_details :: proc(e: ^Emitter, decl: ^Proc_Decl, human := false) -> s
                 fmt.sbprintf(&out, "result-uncertain=%d;result-reassigned=%d:%s", index, index, origin.changed)
             }
         }
+        if !origin.allocated && origin.inputs == 0 && (origin.literal || origin.empty) {
+            if human {
+                fmt.sbprintf(&out, "  result %s: static storage\n", label)
+            } else {
+                if strings.builder_len(out) > 0 { strings.write_byte(&out, ';') }
+                fmt.sbprintf(&out, "result-static=%d", index)
+            }
+        }
         if origin.allocated {
             if human {
                 detail := "owned, requires delete" if origin.inputs == 0 else "uncertain, may be owned or borrowed"
+                if origin.inputs == 0 && origin.literal { detail = "uncertain, may be owned or static" }
                 fmt.sbprintf(&out, "  result %s: %s\n", label, detail)
             } else {
                 if strings.builder_len(out) > 0 { strings.write_byte(&out, ';') }
-                tag := "result-owned" if origin.inputs == 0 else "result-uncertain"
+                tag := "result-owned" if origin.inputs == 0 && !origin.literal else "result-uncertain"
                 fmt.sbprintf(&out, "%s=%d", tag, index)
             }
         }
         if origin.inputs == 0 { continue }
-        possible := origin.allocated || origin.changed != "" || (origin.inputs & (origin.inputs-1)) != 0
+        possible := origin.allocated || origin.empty || origin.literal || origin.changed != "" || (origin.inputs & (origin.inputs-1)) != 0
         for param, i in decl.params {
             if origin.inputs & (u64(1) << uint(i)) == 0 { continue }
             if human {
                 verb := "may borrow" if possible else "borrows"
-                fmt.sbprintf(&out, "  result %s: %s %s\n", label, verb, unescape_odin_keyword(param.name))
+                fmt.sbprintf(&out, "  result %s: %s %s", label, verb, unescape_odin_keyword(param.name))
+                if origin.field != "" { fmt.sbprintf(&out, ".%s", origin.field) }
+                strings.write_byte(&out, '\n')
             } else {
                 if strings.builder_len(out) > 0 { strings.write_byte(&out, ';') }
                 tag := "result-may-borrow" if possible else "result-borrowed"
                 fmt.sbprintf(&out, "%s=%d:%d", tag, index, i)
+                if origin.field != "" { fmt.sbprintf(&out, ";result-borrow-field=%d:%d:%s", index, i, origin.field) }
             }
         }
     }

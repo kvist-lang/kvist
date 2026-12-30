@@ -22,6 +22,8 @@ direct_named_return :: proc(fn: ^Proc_Decl) -> bool {
 // the caller cannot choose a destructor from the signature alone.
 Named_Result_Origin :: struct {
     allocated: bool,
+    literal, empty: bool, // Only the zero string is safe to delete alongside a clone.
+    field: string, // A common direct field, or empty for unprojected/alternative sources.
     inputs: u64, // Formal parameters, before substitution at a call.
     operation: bool, // Retain the stricter protocol slice cleanup rules.
     changed: string, // Source spelling of a descriptor that lost its proof.
@@ -136,6 +138,50 @@ named_view_inputs :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string) 
     return 0
 }
 
+// Project the descriptor, never the address of the enclosing record. Keep
+// the field name from the declaration so it survives temporary name mapping.
+named_text_source :: proc(frame: Result_Path_Frame, value: CST_Form, field := "") -> bool {
+    if frame.depth > 64 { return false }
+    origin := &frame.proof.named.origin
+    if field == "" && value.kind == .String {
+        if form_is_owned_result_zero_value(value, .String) { origin.empty = true }
+        else { origin.literal = true }
+        return true
+    }
+    if value.kind != .Symbol { return false }
+    path := map_value_path(value.text)
+    defer delete(path)
+    name, projection := path, field
+    if dot := strings.index_byte(path, '.'); dot > 0 {
+        if field != "" { return false }
+        name, projection = path[:dot], path[dot+1:]
+    }
+    fn := frame.key.decl
+    if local, found := result_path_lookup(frame, name); found {
+        if local.cleanup || local.count != 1 || !result_path_stable(frame, name, local.ty, fn.body[:]) { return false }
+        next := frame
+        next.depth += 1
+        next.locals = frame.locals[:local.scope]
+        return named_text_source(next, local.value, projection)
+    }
+    for param, i in fn.params {
+        if param.name != name || param.ownership == .Owned { continue }
+        if projection != "" {
+            record, found := find_struct_decl(frame.proof.e, param.ty)
+            if !found { return false }
+            member, exists := find_struct_field(record, projection)
+            if !exists || member.ty != "string" { return false }
+            projection = member.name
+        } else if param.ty != "string" { return false }
+        if !result_path_stable(frame, name, param.ty, fn.body[:]) { return false }
+        if origin.inputs == 0 { origin.field = projection }
+        else if origin.field != projection { origin.field = "" }
+        origin.inputs |= u64(1) << uint(i)
+        return true
+    }
+    return false
+}
+
 named_result_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, index, count: int) -> bool {
     paths := frame.proof.named
     e := frame.proof.e
@@ -160,6 +206,7 @@ named_result_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string,
                 return true
             }
         }
+        if ty == "string" && head != "__kvist_slice" { return named_text_source(frame, form) }
         inputs := named_view_inputs(frame, form, ty)
         paths.origin.inputs |= inputs
         return inputs != 0
@@ -193,11 +240,17 @@ named_result_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string,
         paths.origin.changed = origin.changed
         return false
     }
-    if !origin.allocated && origin.inputs == 0 { return false }
+    if !origin.allocated && origin.inputs == 0 && !origin.literal && !origin.empty { return false }
+    paths.origin.literal = paths.origin.literal || origin.literal
+    paths.origin.empty = paths.origin.empty || origin.empty
     paths.origin.operation = paths.origin.operation || origin.operation
     if origin.allocated { paths.origin.allocated = true }
     for slot, i in positions {
         if origin.inputs & (u64(1) << uint(i)) == 0 { continue }
+        if ty == "string" && decl_head_name(form.items[slot]) != "__kvist_slice" {
+            if !named_text_source(frame, form.items[slot], origin.field) { return false }
+            continue
+        }
         inputs := named_view_inputs(frame, form.items[slot], called.params[i].ty)
         if inputs == 0 { return false }
         paths.origin.inputs |= inputs
@@ -209,7 +262,8 @@ Direct_Result :: struct {
     kind: Result_Lifecycle_Kind,
     slot: int, // One precise source, or zero for alternatives.
     sources: u128, // Actual argument positions, including intervening keywords.
-    mixed, operation: bool,
+    mixed, operation, alternative: bool,
+    field: string,
     changed: string,
 }
 
@@ -223,14 +277,17 @@ direct_named_result :: proc(e: ^Emitter, declared: ^Proc_Decl, args: []CST_Form,
     }
     origin := named_result_origin(e, fn, index)
     if origin.inputs == 0 {
+        if origin.allocated && origin.literal { return {mixed = true} }
         if origin.allocated { return {kind = .Owned_Delete, operation = origin.operation} }
+        if origin.literal || origin.empty { return {kind = .Borrowed} }
         return {changed = origin.changed}
     }
     if len(args) == 0 { return {} }
     positions, fallback := direct_call_arguments(e, fn, args)
     defer delete(fallback)
     if len(positions) == 0 { return {} }
-    result := Direct_Result{kind = .Borrowed, mixed = origin.allocated, operation = origin.operation, changed = origin.changed}
+    result := Direct_Result{kind = .Borrowed, mixed = origin.allocated, operation = origin.operation,
+                            changed = origin.changed, field = origin.field, alternative = origin.literal || origin.empty}
     if result.mixed || origin.changed != "" { result.kind = .Unknown }
     for slot, i in positions {
         if origin.inputs & (u64(1) << uint(i)) == 0 { continue }

@@ -3,7 +3,7 @@ package kvist
 import "core:fmt"
 import "core:strings"
 
-// A value copy of a struct copies its slice descriptors. Keep one borrower
+// A value copy of a struct copies its slice and string descriptors. Keep one borrower
 // per descriptor, independent of the fields tracked for cleanup and transfer.
 ownership_ir_add_borrow_fields :: proc(lowering: ^Ownership_IR_Lowering, root: int, ty: string) {
     decl, found := find_struct_decl(lowering.emitter, ty)
@@ -14,11 +14,13 @@ ownership_ir_add_borrow_fields :: proc(lowering: ^Ownership_IR_Lowering, root: i
         // A fixed field is storage in the local record itself. A slice
         // field is a descriptor whose provenance follows assignments.
         fixed := type_text_is_fixed_array(field.ty) && !strings.has_prefix(field.ty, "[^]")
-        if !fixed && !type_text_is_slice(field.ty) { continue }
+        text := field.ty == "string" && !field.owns_string
+        if !fixed && !type_text_is_slice(field.ty) && !text { continue }
         binding := lowering.result.places[root]
         name := fmt.aprintf("%s.%s", binding.name, field.source_name)
         place := ownership_ir_add_borrow_place(lowering, name, binding.span)
         delete(name)
+        lowering.result.places[place].borrowed_text_field = text
         if fixed {
             lowering.result.places[place].local_array_storage = true
             append(lowering.current_scope_places, place)
@@ -89,14 +91,14 @@ ownership_ir_assign_borrow_fields :: proc(
     if value.kind == .List && len(value.items) > 1 {
         for i in 1..<len(value.items) {
             decl, found := ownership_ir_struct_field_for_call_arg(lowering.emitter, value, i)
-            if !found || !type_text_is_slice(decl.ty) { continue }
+            if !found || (!type_text_is_slice(decl.ty) && decl.ty != "string") { continue }
             // Constructing a local record copies a descriptor. A direct
             // return can transfer its backing, but local uses still alias
             // the array and must observe an intervening delete.
             for field, j in fields {
                 if field.name == decl.name {
                     values[j] = value.items[i]
-                    transferable[j] = ownership_ir_returned_native_slice(lowering, value, i)
+                    transferable[j] = type_text_is_slice(decl.ty) && ownership_ir_returned_native_slice(lowering, value, i)
                 }
             }
         }
@@ -112,6 +114,7 @@ ownership_ir_assign_borrow_fields :: proc(
                 temp := ownership_ir_add_borrow_place(
                     lowering, lowering.result.places[field.place].name, value.span, transient = true,
                 )
+                lowering.result.places[temp].borrowed_text_field = lowering.result.places[field.place].borrowed_text_field
                 append(&targets, temp)
             }
         }
