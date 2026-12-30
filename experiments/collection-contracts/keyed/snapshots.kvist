@@ -1,0 +1,31 @@
+(package tests)
+(import data "kvist:data")
+
+;; An immutable price list keeps the old quotes. Only numeric entries
+;; are valid in this fixture. The policy also serves the native table.
+(defn quote-price [prices: Data gate: int cents: i64] -> [updated: Data conflict?: bool]
+  (let [key (data.from-int (i64 gate))
+        known? (contains? prices key)
+        prior (if known? (data.int (get prices key)) (i64 0))
+        [price conflict?] (check-price prior known? gate cents)]
+    (return (data.assoc prices key (data.from-int price)) conflict?)))
+
+(t.deftest a-free-gate-keeps-its-original-price-in-both-representations
+  (let [table (make (map int i64)) :defer
+        empty: Data {}
+        [free conflict1] (quote-price empty 4 0)
+        [both conflict2] (quote-price free 7 15)
+        [after conflict3] (quote-price both 4 5)]
+    (t.is (not conflict1))
+    (t.is (not conflict2))
+    (t.is conflict3)
+    (t.is (= conflict1 (f.update-entry! check-price (addr table) 4 (i64 0))))
+    (t.is (= conflict2 (f.update-entry! check-price (addr table) 7 (i64 15))))
+    (t.is (= conflict3 (f.update-entry! check-price (addr table) 4 (i64 5))))
+    (t.is (data.equal? empty '{}))
+    (t.is (data.equal? free '{4 0}))
+    (t.is (data.equal? both '{4 0 7 15}))
+    (t.is (data.equal? after both))
+    (t.is (= (len table) 2))
+    (t.is (= table[4] (data.int (get after 4))))
+    (t.is (= table[7] (data.int (get after 7))))))

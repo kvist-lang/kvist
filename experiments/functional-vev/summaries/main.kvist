@@ -90,3 +90,25 @@
       (t.is (agree? db ([]int [9]) (q.Result)))
       (t.is (agree? next scopes (q.Result 10 3)))
       (t.is (agree? db scopes (q.Result 8 3))))))
+
+(t.deftest shared-prerequisite-keeps-both-witnesses
+  (for [flat ([]bool [false true])]
+    (let [owner (v.Memory)
+          db (task.sample (if flat (v.empty-flat (addr owner)) (v.empty (addr owner))))
+          [next err] (v.with db ([]v.Change [(v.assert-fact (v.link 2 task.requires 4))
+                                              (v.assert-fact (v.link 1 (v.Links 91) 3))]))
+          seen (make (map int q.Dependents)) :defer]
+      (defer (v.close (addr owner)))
+      (t.is (= err .None))
+      (t.is (not (q.shared? db (addr seen))))
+      (t.is (= 3 (len seen)))
+      (t.is (not (q.preview-link! (addr seen) 5 4)))
+      (t.is (q.preview-link! (addr seen) 2 4))
+      (t.is (= (q.Dependents 5 2) seen[4]))
+      (t.is (q.shared? next (addr seen)))
+      (let [pair seen[4]]
+        (t.is (or (= pair (q.Dependents 2 5)) (= pair (q.Dependents 5 2))))
+        (t.is (= 2 (reduce (fn [n: int id: int] -> int (+ n 1))
+                       0 (v.referrers next task.requires 4)))))
+      (t.is (not (q.shared? db (addr seen))))
+      (t.is (= (q.Dependents 5 0) seen[4])))))

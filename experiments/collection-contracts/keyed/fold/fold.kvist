@@ -9,3 +9,26 @@
     (fn [a: A x: T] -> [next: A done?: bool]
       (let [[k v] (entry x)] (step a k v)))
     init xs))
+
+(defn update-entry!
+  "Run the same policy on a single event. Pass a zero prior on a miss.
+  Store the result before returning the consumer's stop flag."
+  [step: (fn [prior: $A present?: bool k: $K v: $V] -> [next: A done?: bool])
+   dst: (ptr (map K A)) k: K v: V] -> bool #force_inline
+  (let [[prior present?] (get (deref dst) k)
+        [updated stop?] (step prior present? k v)]
+    (set! (get (deref dst) k) updated)
+    stop?))
+
+(defn by-key!
+  "Update one plain accumulator per key. Supply the zero value and false
+  on a miss. Store the last update even when the step requests a stop.
+  Return true on that stop. The caller owns the map and its contents."
+  [$entry: (fn [x: T] -> [key: $K value: $V])
+   $step: (fn [prior: $A present?: bool k: K v: V] -> [next: A done?: bool])
+   dst: (ptr (map K A)) xs: (coll.Reducible $C $T)] -> bool
+  (keyed entry
+    (fn [_: bool k: K v: V] -> [stopped?: bool done?: bool]
+      (let [stop? (update-entry! step dst k v)]
+        (return stop? stop?)))
+    false xs))

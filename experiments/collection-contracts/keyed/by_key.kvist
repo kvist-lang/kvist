@@ -1,0 +1,81 @@
+(package tests)
+
+(defstruct Account [visits: int cents: i64])
+
+(defn spend [prior: Account present?: bool gate: int cents: i64] -> [next: Account done?: bool]
+  (let [updated (Account (+ prior.visits 1) (+ prior.cents cents))]
+    (return updated (>= updated.cents 30))))
+
+(t.deftest cap-is-per-gate
+  (let [bill ([]Charge [(Charge 7 15) (Charge 3 20) (Charge 7 15) (Charge 4 0)])
+        accounts (make (map int Account)) :defer]
+    (t.is (f.by-key! ticket spend (addr accounts) bill))
+    (t.is (= 2 (len accounts)))
+    (t.is (= (Account 2 30) accounts[7]))
+    (t.is (= (Account 1 20) accounts[3]))))
+
+(t.deftest carry-one-account-table-across-sources
+  (let [bill ([]Charge [(Charge 7 15) (Charge 3 20)])
+        meter (s.Meter)
+        gates (s.Signal ([]s.Run [(s.Run 4 2) (s.Run 7 1000000)]) (addr meter))
+        accounts (make (map int Account)) :defer]
+    (t.is (not (f.by-key! ticket spend (addr accounts) bill)))
+    (t.is (not (f.by-key! ticket spend (addr accounts) (zero []Charge))))
+    (t.is (f.by-key! tariff spend (addr accounts) gates))
+    (t.is (= (Account 2 0) accounts[4]))
+    (t.is (= (Account 2 30) accounts[7]))
+    (t.is (= (Account 1 20) accounts[3]))
+    (t.is (= 1 meter.starts))
+    (t.is (= 3 meter.offers))))
+
+;; A change from a free gate to a paid gate counts as a conflict.
+(defn check-price [prior: i64 present?: bool gate: int cents: i64] -> [next: i64 done?: bool]
+  (if present?
+    (return prior (!= prior cents))
+    (return cents false)))
+
+(t.deftest distinguish-a-stored-zero-from-a-missing-price
+  (let [prices (make (map int i64)) :defer
+        bill ([]Charge [(Charge 4 0) (Charge 3 20) (Charge 4 0)])
+        changed ([]Charge [(Charge 4 5) (Charge 7 15)])]
+    (t.is (not (f.by-key! ticket check-price (addr prices) bill)))
+    (t.is (f.by-key! ticket check-price (addr prices) changed))
+    (t.is (= 2 (len prices)))
+    (t.is (= 0 prices[4]))
+    (t.is (= 20 prices[3]))))
+
+(t.deftest reuse-the-table-without-allocating-per-visit
+  (let [bill ([]Charge [(Charge 4 0) (Charge 3 20) (Charge 7 15)])
+        meter (s.Meter)
+        gates (s.Signal ([]s.Run [(s.Run 4 10000) (s.Run 3 10000) (s.Run 7 10000)]) (addr meter))
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [prices (make (map int i64) 3)
+          setup track.total-allocation-count
+          changed? (f.by-key! ticket check-price (addr prices) bill)
+          conflict? (f.by-key! tariff check-price (addr prices) gates)
+          allocations (- track.total-allocation-count setup)
+          entries (len prices)]
+      (delete prices)
+      (set! context.allocator allocator)
+      (t.is (not changed?))
+      (t.is (not conflict?))
+      (t.is (= 3 entries))
+      (t.is (= 0 track.current-memory-allocated))
+      (t.is (= 30000 meter.offers))
+      (t.is (= 0 allocations)))))
+
+(t.deftest single-adjustments-and-a-stream-use-the-same-policy
+  (let [accounts (make (map int Account)) :defer
+        meter (s.Meter)
+        gates (s.Signal ([]s.Run [(s.Run 7 1000)]) (addr meter))]
+    (t.is (not (f.update-entry! spend (addr accounts) 7 (i64 10))))
+    (t.is (not (f.update-entry! spend (addr accounts) 7 (i64 5))))
+    (t.is (f.by-key! tariff spend (addr accounts) gates))
+    (t.is (= 1 meter.offers))
+    (t.is (= (Account 3 30) accounts[7]))
+    (t.is (f.update-entry! spend (addr accounts) 3 (i64 30)))
+    (t.is (= (Account 1 30) accounts[3]))))
