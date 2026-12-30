@@ -324,6 +324,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
             return false
         }
     }
+    if query.projected && native_plain_slice_clone(e, form, ty) { return false }
     if query.projected && native_string_split_call(e, form) {
         return result_dependency_expr(e, form.items[1], names, "string", 0, 1, query, depth+1)
     }

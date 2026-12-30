@@ -343,3 +343,60 @@ local_lifetimes_show_untracked_store_and_consuming_call_destinations :: proc(t: 
     testing.expect(t, strings.contains(rows, "\ttransfer\tStore to conn^.items at 5:11\n"), rows)
     testing.expect(t, strings.contains(rows, "\ttransfer\tTransfer to consume at 9:6\n"), rows)
 }
+
+@(test)
+local_lifetimes_distinguish_row_copies_from_container_cleanup :: proc(t: ^testing.T) {
+    source :: `(package screen)
+(import arr "kvist:arr")
+(defstruct Cell [data: [dynamic]int])
+(defstruct Entry [cell: Cell])
+(defstruct Row [owned-items: [dynamic]Entry view: []int])
+(defn finish [other: int rows: [dynamic]Row]
+  (for [row rows] (delete row.owned-items))
+  (delete rows))
+(defn example []
+  (let [src (make [dynamic]Row 2) dest (make [dynamic]Row)]
+    (for [r src] (arr.push! dest r))
+    (delete src)
+    (defer (finish :rows dest :other 1))))
+(defn buffers []
+  (let [a (make [dynamic][dynamic]int 1) :defer]
+    (for [part a] (delete part))))`
+    rows, err, ok := kvist.lifetimes_locals_source("test.kvist", source)
+    defer kvist.compile_error_delete(&err)
+    defer delete(rows)
+    if !testing.expect(t, ok, err.message) { return }
+    for expected in ([]string{
+        "\t11\t18\texample\tsrc\t10\t9\telement-storage\tdest[].owned-items shares storage with src[].owned-items [[r src]",
+        "\t12\t13\texample\tsrc\t10\t9\telement-storage\tdelete of src does not release src[].owned-items\n",
+        "deferred finish deletes dest[].owned-items before dest",
+        "deferred delete of dest[].owned-items does not release dest[].owned-items[].cell.data",
+        "deferred delete of a does not release a[]",
+        "delete a[] for this row",
+    }) { testing.expect(t, strings.contains(rows, expected), rows) }
+    testing.expect(t, !strings.contains(rows, "[].view"), rows)
+}
+
+@(test)
+local_lifetimes_do_not_infer_element_cleanup_through_conditional_code :: proc(t: ^testing.T) {
+    source :: `(package screen)
+(import arr "kvist:arr")
+(defstruct Node [children: [dynamic]Node])
+(defn partial [rows: [dynamic]Node flag: bool]
+  (for [row rows] (when flag (delete row.children)))
+  (delete rows))
+(defn use [flag: bool]
+  (let [src (make [dynamic]Node 1) dst (make [dynamic]Node)]
+    (for [r src]
+      (let [r (Node)] (arr.push! dst r)))
+    (partial src flag)
+    (delete dst)
+    (return)
+    (delete src)))`
+    rows, err, ok := kvist.lifetimes_locals_source("test.kvist", source)
+    defer kvist.compile_error_delete(&err)
+    defer delete(rows)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect(t, strings.contains(rows, "delete of dst does not release dst[].children"), rows)
+    testing.expect(t, !strings.contains(rows, "src[].children"), rows)
+}

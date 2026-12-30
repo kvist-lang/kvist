@@ -274,6 +274,46 @@ class ReferencesTest(unittest.TestCase):
         self.assertIn('must declare the same package',
                       self.inspect('lifetimes', rows, '--locals', '--directory', status=1))
 
+    def test_local_options_do_not_depend_on_position(self):
+        file = self.write('records/screen.kvist', '(package records)')
+        buffer = self.write('buffer', '(package records) (defn run [] (let [a (make [dynamic]int)] (delete a)))')
+        rows = self.inspect('lifetimes', file, '--locals', '--directory', '--source', buffer)
+        self.assertGreater(len(rows), 1)
+        self.assertEqual(rows, self.inspect('lifetimes', file, '--directory', '--locals', '--source', buffer))
+        self.assertEqual(rows, self.inspect('lifetimes', file, '--source', buffer, '--directory', '--locals'))
+        for args in [('--locals', '--locals'), ('--directory',), ('--calls', '--locals'),
+                     ('--source', '--locals'), ('--locals', '--directory', '--directory')]:
+            self.inspect('lifetimes', file, *args, status=2)
+        self.inspect('package-context', file, '--locals', status=2)
+
+    def test_local_element_storage_uses_the_selected_cleanup_body(self):
+        lib = self.write('records/cleanup.kvist', '''(package records)
+(defn finish [rows: [dynamic]Row]
+  (for [r rows] (delete r.items))
+  (delete rows))
+''')
+        file = self.write('records/screen.kvist', '(package records)')
+        buffer = self.write('buffer', '''(package records)
+(defstruct Cell [value: [dynamic]int])
+(defstruct Row [items: [dynamic]Cell])
+(defn pending []
+  (let [current (make [dynamic]Row 1)]
+    (finish current)))
+''')
+
+        def details():
+            report = self.inspect('lifetimes', file, '--locals', '--directory', '--source', buffer)
+            self.assertTrue(all(len(row) == 9 and row[0] == str(file) for row in report[1:]))
+            return [row[8] for row in report[1:] if row[7] == 'element-storage']
+
+        self.assertCountEqual(details(), [
+            'finish deletes current[].items before current',
+            'delete of current[].items does not release current[].items[].value',
+        ])
+        lib.write_text('(package records) (defn finish [rows: [dynamic]Row] (delete rows))')
+        self.assertEqual(details(), ['delete of current does not release current[].items'])
+        self.assertEqual(file.read_text(), '(package records)')
+
     def test_local_loop_origins_use_selected_consumer_and_overlay(self):
         self.write('screen/consumer.kvist', '(package screen) (defn accept [x: [dynamic]int] (delete x))')
         file = self.write('screen/items.kvist', '(package screen)')

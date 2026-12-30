@@ -257,6 +257,8 @@ def inferred(cli, env, schema, packaged):
         raise AssertionError(body)
     macro = "p.subject-case" if packaged else "subject-case"
     for form, error in [
+        ("(with-replacement value (MACRO value _ 0))", "type.subject needs a direct parameter"),
+        ("(with-fresh (MACRO value _ 0))", "type.subject needs a direct parameter"),
         ("(let [value 1] (MACRO value _ 0))", "type.subject needs a direct parameter"),
         ("(let [value: int 1] (let [a 2] (MACRO value _ 0)))", "type.subject needs a direct parameter"),
         ("(let [a 1] (let [value a] (MACRO value _ 0)))", "type.subject needs a direct parameter"),

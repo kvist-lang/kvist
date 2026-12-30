@@ -177,6 +177,7 @@ scratch_stores :: proc(
             if decl, found := find_proc_decl(e, name); found && len(decl.params) == len(args) {
                 for arg, i in args {
                     if !scratch_depends(e, arg, names, decl.params[i].ty) { continue }
+                    record_view_dependency(e, decl.name)
                     scope := Scratch_Frame{decl.params[:], args, frame}
                     err := scratch_check_proc(e, &scope, decl.body[:], i, budget, depth+1)
                     if err.message != "" { return scratch_diagnostic(e, name, err) }

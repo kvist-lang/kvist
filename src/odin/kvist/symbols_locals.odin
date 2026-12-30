@@ -52,6 +52,7 @@ local_position :: proc(r: ^Local_Inspection, offset: int) -> (int, int) {
 }
 
 Inspected_Local_Flow :: struct {
+    elements: [dynamic]Inspected_Element,
     writes: [dynamic]Inspected_Local_Write,
     arms: [dynamic]Inspected_Local_Arm,
     // An external store and a consuming call have no destination place.
@@ -180,6 +181,12 @@ inspect_local_plan :: proc(
             if len(root) < len(p.name) { b.name = fmt.tprintf("%s%s", b.name, p.name[len(root):]) }
             places[i] = b
         }
+    }
+    for effect in flow.elements {
+        if !analysis.blocks[effect.block].reachable { continue }
+        b := places[effect.place]
+        local_inspection_row(r, decl, b.name, b.span, effect.site, "element-storage",
+                             local_element_detail(effect, b.name), paths[effect.block])
     }
     origins := local_inspection_origins(shadow.graph, analysis, flow.writes[:])
     overwrites := make(map[Span]Ownership_IR_Diagnostic_Certainty)

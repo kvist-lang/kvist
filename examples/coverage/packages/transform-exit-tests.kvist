@@ -1,6 +1,7 @@
 (package tests)
 
 (import mem "core:mem")
+(import sl "core:slice")
 (import text "core:strings")
 (import str "kvist:str")
 (import testing "core:testing")
@@ -560,3 +561,68 @@
     (t.is (= 2 (count copies)))
     (t.is (= 2 copies[0][0]))
     (for [copy copies] (delete copy))))
+
+(def projected-slots (comp positive-rows (map all-slots)))
+(def projected-wrappers (comp positive-rows (map wrap-row)))
+
+(defn preserve-slots [acc: []int unused: []int] -> []int acc)
+(defn take-slots [acc: []int current: []int] -> []int current)
+
+(t.deftest reducer-keeps-an-independent-result
+  (reset-traces!)
+  (let [xs ([]int [-1 0 1 2 3])
+        init ([]int [9])
+        old (transduce projected-slots preserve-slots init xs)
+        unused (transduce (comp positive-rows (map clone-slots)) preserve-slots init xs)
+        fresh (transduce (comp projected-wrappers (drop 1))
+                (fn [acc: []int view: Row-View] -> []int
+                  (reduced (sl.clone view.slots))) init (numbers))
+        direct (transduce positive-rows
+                 (fn [acc: []int row: [dynamic]int] -> []int
+                   (reduced (clone-slots row))) init xs)]
+    (t.is (= old[0] 9))
+    (t.is (= unused[0] 9))
+    (t.is (= fresh[0] 2))
+    (t.is (= direct[0] 1))
+    (t.is (= pulls 2))
+    (t.is (= disposals 1))
+    (delete fresh)
+    (delete direct))
+  (reset-traces!))
+
+(t.deftest reducer-can-keep-a-caller-view-or-an-owned-copy
+  (let [items ([dynamic]int [8]) :defer
+        source ([]Source-Row [(Source-Row items true)])
+        views (comp (keep view-row) (map all-slots))
+        init ([]int [9])
+        kept (transduce views take-slots init source)
+        xs ([]int [-1 2 3])
+        copies (comp positive-rows (map clone-slots) (take 1))
+        copy (transduce copies take-slots init xs)]
+    (set! items[0] 42)
+    (t.is (= kept[0] 42))
+    (t.is (= copy[0] 2))
+    (delete copy)))
+
+;; The lexical reducer wins even when a package procedure has the
+;; same signature. The second argument can also differ from the first.
+(defn- choose-state [a: int x: int] -> int a)
+(defn- choose-item [a: int x: int] -> int x)
+(defn- with-local [choose-state: (fn [a: int x: int] -> int) xs: []int] -> int
+  (transduce (take 1) choose-state 9 xs))
+(defn- with-local-iterator [step: (fn [a: int x: int] -> int)] -> int
+  (transduce (take 1) step 9 (numbers)))
+(defn- widen-item [a: i64 x: int] -> i64 (+ a (i64 x)))
+(defn- with-wide [kvist-fold-input: (fn [a: i64 x: int] -> i64)] -> i64
+  (transduce (take 2) kvist-fold-input (i64 5) ([]int [1 2 4])))
+
+(defn- with-collisions [kvist-acc: (fn [a: int x: int] -> int) kvist-init: int kvist-source: int] -> int
+  (transduce (map (fn [x: int] -> int (+ x kvist-init kvist-source))) kvist-acc 9 ([]int [1])))
+
+(t.deftest local-reducer-precedes-package-declaration
+  (t.is (= (with-collisions choose-item 2 3) 6))
+  (t.is (= (with-local choose-item ([]int [4])) 4))
+  (t.is (= (with-local choose-state ([]int [4])) 9))
+  (t.is (= (with-local choose-item ([]int [])) 9))
+  (t.is (= (with-local-iterator choose-item) 1))
+  (t.is (= (with-wide widen-item) 8)))

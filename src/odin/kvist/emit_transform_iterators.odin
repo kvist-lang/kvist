@@ -81,15 +81,9 @@ emit_direct_iterator_transform :: proc(
     e: ^Emitter, form: CST_Form, iterator: Reduction_Iterator, item_ty: string,
     steps: []Transform_Step, sink: Reduction_Consumer,
 ) -> (string, Compile_Error, bool) {
-    captures, capture_err, captured := transform_step_capture_params(e, steps)
+    captures, capture_err, captured := transform_consumer_captures(e, steps, sink)
     defer delete(captures)
     if !captured { return "", capture_err, false }
-    if sink.kind == .Fold {
-        extra, err, found := transform_fn_capture_params(e, sink.reducer)
-        defer delete(extra)
-        if !found { return "", err, false }
-        for c in extra { append_capture_param_unique(&captures, c) }
-    }
     b := strings.builder_make()
     defer strings.builder_destroy(&b)
     params, args: [dynamic]string
@@ -129,8 +123,7 @@ emit_direct_iterator_transform :: proc(
     item := transform_item_name(e, nil, body)
     ok := transform_item_name(e, nil, body, "source_ok")
     emit_iterator_pull_loop(&b, iterator.source, name, item, ok, transform_pull_guard(steps))
-    fold_ty := sink.result_ty if sink.kind == .Fold else ""
-    value, ty, close, issue, emitted := emit_transform_pipeline_body(e, &b, steps, item, item_ty, 2, stop, fold_ty = fold_ty)
+    value, ty, close, issue, emitted := emit_transform_pipeline_body(e, &b, steps, item, item_ty, 2, stop, fold = sink)
     if !emitted { return "", issue, false }
     if sink.kind == .Fold {
         update, err, ok := transform_reduce_update_text(e, sink.reducer, out, sink.result_ty, value, ty)

@@ -316,6 +316,69 @@ can still be collected while the source stays alive. Mixed return
 paths, opaque callbacks and arbitrary pointer aliases still require
 explicit ownership management.
 
+### Keeping a value in the accumulator
+
+A reducer can read a temporary view during the step. Returning that
+view would make the accumulator depend on a row whose lifetime ends
+at the step boundary. To keep its contents, copy the plain elements.
+Here `positive-rows` and `wrap-row` are the projections above.
+
+```clojure
+(import sl "core:slice")
+
+(def projected-wrappers (comp positive-rows (map wrap-row)))
+
+(let [xs ([]int [-1 2 3])
+      initial (zero []int)
+      first-copy (transduce projected-wrappers
+                   (fn [acc: []int v: Row-View] -> []int
+                     (reduced (sl.clone v.slots)))
+                   initial xs)]
+  (println first-copy)
+  (delete first-copy))
+```
+
+The reducer stops at the first accepted row. The caller owns its
+copy. Returning `acc` unchanged would also let Kvist release the
+temporary row. Returning `v.slots` would produce a diagnostic, including
+through `reduced`. A view into a caller-owned input can survive while
+its original owner stays alive. A reducer can also take a whole fresh
+copy supplied by a mapper. As with any explicit transfer, arrange
+cleanup before replacing a previous owned accumulator.
+
+The [slice and iterator tests](../examples/coverage/packages/transform-exit-tests.kvist)
+and [static reduction adapter](../experiments/static-extensions/reduction-only/main.kvist)
+exercise the same checks.
+
+### Passing a reducer as an argument
+
+A function parameter can serve as the reducer when the accumulator
+and input are plain scalars. Each can have a different type. The
+result must match the accumulator. For example, a caller can decide
+how to combine the first two numbers.
+
+```clojure
+(defn first-two [step: (fn [a: int x: int] -> int) xs: []int] -> int
+  (transduce (take 2) step 0 xs))
+
+(defn sum-step [a: int x: int] -> int (+ a x))
+(defn last-step [a: int x: int] -> int x)
+
+(first-two sum-step ([]int [3 7 9]))   ;; 10
+(first-two last-step ([]int [3 7 9]))  ;; 7
+```
+
+A local parameter wins over a same-named package procedure. Kvist
+captures the function value once in the generated loop, as it does for
+a typed literal calling `(step a x)`. The function argument can require
+an indirect call. Source and transformation selection remain static.
+
+For a reducer that receives a borrowed buffer, prefer a visible named
+procedure or an inline `fn` so the compiler can inspect the body. Kvist
+cannot deduce what an opaque function parameter retains from its
+signature. If you call one inside a typed literal, check the lifetime
+contract of that call.
+
 ## Early termination
 
 `take` evaluates its limit once. A zero or negative limit allows a `defiter`
@@ -449,7 +512,8 @@ Map output expects `(map.entry K V)` values:
   (map.entries source))
 ```
 
-`transduce` accepts `+`, `min`, `max`, a named two-argument reducer, or a typed
+`transduce` accepts `+`, `min`, `max`, a named two-argument reducer,
+a [scalar function parameter](#passing-a-reducer-as-an-argument) or a typed
 inline reducer. Inline reducers can stop early with `reduced`:
 
 ```clojure

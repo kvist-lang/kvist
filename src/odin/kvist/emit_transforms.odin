@@ -6,8 +6,11 @@ import "core:strings"
 import "core:time"
 
 transform_temp_name :: proc(e: ^Emitter) -> string {
-    e.temp_counter += 1
-    return fmt.tprintf("kvist_xform_%d", e.temp_counter)
+    for {
+        e.temp_counter += 1
+        name := fmt.tprintf("kvist_xform_%d", e.temp_counter)
+        if _, used := lookup_local_type(e, name); !used { return name }
+    }
 }
 
 loop_temp_name :: proc(e: ^Emitter, stem: string) -> string {
@@ -1071,13 +1074,13 @@ emit_projection_cleanup :: proc(
         if step.kind != .Take { guarded = true }
     }
     // An unconditional map can transfer a fresh result directly to the sink.
-    if ok == "" && !guarded && !plain_fold { return "" }
+    if ok == "" && !guarded && fold_ty == "" { return "" }
     append_indent(b, depth)
     destroy := native_delete_target(e)
     if plain_fold {
         // A plain accumulator cannot keep a reference to the item.
         fmt.sbprintf(b, "defer %s(%s)\n", destroy, value)
-    } else if !guarded {
+    } else if !guarded && fold_ty == "" {
         fmt.sbprintf(b, "if !%s {{ %s(%s) }}\n", ok, destroy, value)
     } else {
         moved := transform_temp_name(e)
@@ -1109,9 +1112,10 @@ emit_transform_pipeline_body :: proc(
     depth: int,
     nested_stop := "",
     skip_input := "",
-    fold_ty := "",
+    fold := Reduction_Consumer{},
     loop_view: ^bool = nil,
 ) -> (value_text, value_ty: string, close_count: int, err: Compile_Error, ok: bool) {
+    fold_ty := fold.result_ty if fold.kind == .Fold else ""
     current_text := initial_text
     current_ty := initial_ty
     current_depth := depth
@@ -1408,6 +1412,11 @@ emit_transform_pipeline_body :: proc(
             current_text = temp
             current_ty = mapped_ty
         }
+    }
+    if handed_off != "" && origin != .Unknown && fold_ty != "" {
+        release, issue := projection_fold_cleanup(e, fold.reducer, fold_ty, current_ty, origin == .View)
+        if issue.message != "" { return "", "", 0, issue, false }
+        if release { handed_off = "" }
     }
     if handed_off != "" && origin == .View && fold_ty == "" {
         if loop_view == nil {
@@ -1894,6 +1903,32 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     return fmt.tprintf("%s(%s)", strings.to_string(builder), call_args), {}, true
 }
 
+// Lift a first-class scalar reducer into the ordinary captured fn path.
+// The same wrapper reaches native, iterator and Reducible consumers.
+// An opaque call over buffers cannot establish a borrowing contract.
+local_scalar_reducer :: proc(e: ^Emitter, reducer: CST_Form, ty, acc: string) -> (CST_Form, bool) {
+    result, single := proc_type_single_return_type(ty)
+    if !single || result != acc || !type_text_is_plain_value_scalar(acc) { return {}, false }
+    // The generated form borrows the parameter type spellings through emission.
+    context.allocator = context.temp_allocator
+    types, valid := proc_type_param_types(ty)
+    if !valid || len(types) != 2 || types[0] != acc || !type_text_is_plain_value_scalar(types[1]) {
+        return {}, false
+    }
+    site := reducer.span
+    params := CST_Form{kind = .Vector, span = site}
+    call := CST_Form{kind = .List, span = site}
+    callee := reducer
+    callee.local_call = true
+    append(&call.items, callee)
+    for t, i in types {
+        name := transform_item_name(e, stem = "fold_state" if i == 0 else "fold_input")
+        append(&params.items, make_symbol_form(fmt.tprintf("%s:", name), site), make_symbol_form(t, site))
+        append(&call.items, make_symbol_form(name, site))
+    }
+    return flow_form("fn", site, params, make_symbol_form("->", site), make_symbol_form(acc, site), call), true
+}
+
 emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
     if len(form.items) != 5 {
         return "", Compile_Error{message = "transduce expects transform, reducer, init, and source", span = form.span}, false
@@ -1908,6 +1943,22 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     }
     sink, issue := checked_reduction_consumer(e, form.items[2], acc_ty, init_text)
     if issue.message != "" { return "", issue, false }
+    // Resolve lexical bindings before a same-named package procedure.
+    if sink.reducer.kind == .Symbol {
+        name := map_name(sink.reducer.text)
+        defer delete(name)
+        if local := lookup_local_binding(e, name); local != nil || sink.reducer.local_call {
+            wrapped: CST_Form
+            ok := false
+            if local != nil && !local.static_callback {
+                wrapped, ok = local_scalar_reducer(e, sink.reducer, local.ty, acc_ty)
+            }
+            if !ok {
+                return "", {message = fmt.tprintf("transduce reducer %s is a local binding. Use a typed fn literal to call it", sink.reducer.text), span = sink.reducer.span}, false
+            }
+            sink.reducer = wrapped
+        }
+    }
     reducer := sink.reducer
     if source_form, source, ok_source_call := iteration_source(e, form.items[4]); ok_source_call {
         return emit_transform_source_expr(e, form, form.items[1], source_form, source, sink)
@@ -1957,20 +2008,13 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         return emit_native_library_reduction(e, source_ty, source_elem_ty, source_text, source_is_loop_source,
                                              form.items[1], sink, steps[:])
     }
-    captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
-	if !ok_captures {
-		return "", err_captures, false
-	}
-	reducer_captures, err_reducer_captures, ok_reducer_captures := transform_fn_capture_params(e, reducer)
-	if !ok_reducer_captures {
-		return "", err_reducer_captures, false
-	}
-	defer delete(reducer_captures)
-	for capture in reducer_captures {
-		append_capture_param_unique(&captures, capture)
-	}
-
-	builder := strings.builder_make()
+    captures, err_captures, captured := transform_consumer_captures(e, steps[:], sink)
+    defer delete(captures)
+    if !captured { return "", err_captures, false }
+    source := transform_item_name(e, stem = "source")
+    init := transform_item_name(e, stem = "init")
+    state := transform_item_name(e, stem = "acc")
+    builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
     param_texts: [dynamic]string
     call_texts: [dynamic]string
@@ -1980,8 +2024,8 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         append(&param_texts, fmt.tprintf("%s: %s", capture.name, capture.ty))
         append(&call_texts, capture.name)
     }
-    append(&param_texts, fmt.tprintf("kvist_source: %s", source_ty))
-    append(&param_texts, fmt.tprintf("kvist_init: %s", acc_ty))
+    append(&param_texts, fmt.tprintf("%s: %s", source, source_ty))
+    append(&param_texts, fmt.tprintf("%s: %s", init, acc_ty))
     append(&call_texts, source_text)
     append(&call_texts, init_text)
     param_list := strings.join(param_texts[:], ", ", context.allocator)
@@ -1989,24 +2033,24 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     call_args := strings.join(call_texts[:], ", ", context.allocator)
     defer delete(call_args)
     fmt.sbprintf(&builder, "(proc(%s) -> %s %s\n", param_list, acc_ty, "{")
-    strings.write_string(&builder, "    kvist_acc := kvist_init\n")
+    fmt.sbprintf(&builder, "    %s := %s\n", state, init)
     err_prelude, ok_prelude := emit_transform_state_prelude(e, &builder, steps[:], 1, source_elem_ty)
     if !ok_prelude {
         return "", err_prelude, false
     }
-    item_name := emit_transform_collection_open(e, &builder, source_ty, source_is_loop_source, loop_source_spec, steps[:])
-    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2, "return kvist_acc", fold_ty = acc_ty)
+    item_name := emit_transform_collection_open(e, &builder, source_ty, source_is_loop_source, loop_source_spec, steps[:], source)
+    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2, fmt.tprintf("return %s", state), fold = sink)
     if !ok_body {
         return "", err_body, false
     }
-    reduce_text, err_reduce, ok_reduce := transform_reduce_update_text(e, reducer, "kvist_acc", acc_ty, value_text, value_ty)
+    reduce_text, err_reduce, ok_reduce := transform_reduce_update_text(e, reducer, state, acc_ty, value_text, value_ty)
     if !ok_reduce {
         return "", err_reduce, false
     }
     write_transform_reduce_text(&builder, 2+close_count, reduce_text)
     emit_transform_closers(&builder, 2+close_count, close_count)
     strings.write_string(&builder, "    }\n")
-    strings.write_string(&builder, "    return kvist_acc\n")
+    fmt.sbprintf(&builder, "    return %s\n", state)
     strings.write_string(&builder, "})")
     return fmt.tprintf("%s(%s)", strings.to_string(builder), call_args), {}, true
 }
@@ -2388,12 +2432,13 @@ transform_output_capacity_text :: proc(source_ty: string, steps: []Transform_Ste
 
 emit_transform_collection_open :: proc(
     e: ^Emitter, builder: ^strings.Builder, source_ty: string, loop_source: bool, spec: Transform_Loop_Source, steps: []Transform_Step,
+    source := "kvist_source",
 ) -> string {
     item_name := transform_item_name(e, []string{spec.key_name, spec.value_name})
     if loop_source {
-        fmt.sbprintf(builder, "    for %s, %s in kvist_source %s\n", spec.key_name, spec.value_name, "{")
+        fmt.sbprintf(builder, "    for %s, %s in %s %s\n", spec.key_name, spec.value_name, source, "{")
     } else {
-        fmt.sbprintf(builder, "    %s\n", transform_source_loop_header(source_ty, "kvist_source", "", item_name))
+        fmt.sbprintf(builder, "    %s\n", transform_source_loop_header(source_ty, source, "", item_name))
     }
     if guard := transform_pull_guard(steps); guard != "" {
         fmt.sbprintf(builder, "        %s\n", guard)

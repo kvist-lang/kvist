@@ -1,0 +1,45 @@
+(package tests)
+(import t "kvist:test")
+
+(defstruct Query [tracks: [dynamic]int years: [dynamic]int])
+(defstruct Stats [steps: int])
+(defn query [] -> Query
+  (Query ([dynamic]int [2 5]) ([dynamic]int [1994 1997])))
+
+(defn delete-query [q: Query]
+  (delete q.tracks)
+  (delete q.years))
+
+(defn aligned? [q: Query] -> bool
+  (= (count q.tracks) (count q.years)))
+
+(defn track-release-projection [q: Query] -> [year: int available: bool]
+  (when (not (aligned? q)) (return 0 false))
+  (for [track index q.tracks]
+    (when (= track 5)
+      (return q.years[index] true)))
+  (return 0 false))
+
+(defn project [q: Query] -> [year: int available: bool]
+  (let [[n ok] (track-release-projection q)]
+    (return n ok)))
+
+(defn evaluate [q: Query enabled: bool] -> [result: [dynamic]int stats: Stats used: bool]
+  (when enabled
+    (let [[year ok] (project q)]
+      (when ok (return ([dynamic]int [year]) (Stats 1) true))))
+  (return (make [dynamic]int) (Stats 0) false))
+
+(defn answer [enabled: bool] -> int
+  (let [branch-query (query)]
+    (defer (delete-query branch-query))
+    (let [[result stats used] (evaluate branch-query enabled)]
+      (defer (delete result))
+      (when (not used) (return 0))
+      (+ result[0] stats.steps))))
+
+(t.deftest selected
+  (t.is (= (answer true) 1998)))
+
+(t.deftest fallback
+  (t.is (= (answer false) 0)))

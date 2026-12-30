@@ -20,7 +20,29 @@
     (m.Exposed :timed-out n) n
     _ -1))
 
+;; A generated binding needs its own type evidence. Match its new
+;; value explicitly even though its name is also the caller's parameter.
+(defmacro- with-replacement [name expr]
+  `(let [~name (m.Reply :timed-out 73)] ~expr))
+
+(defmacro- with-fresh [expr]
+  `(let [~(gensym "value") 7] ~expr))
+
+(defn- replaced [value: m.Exposed] -> int
+  (with-replacement value
+    (payload-case m.Reply value
+      (m.Reply :timed-out n) n
+      _ -1)))
+
+(defn- untouched [value: api.Answer] -> int
+  (with-fresh
+    (payload-case api.Answer value
+      (api.Answer :timed-out n) n
+      _ -1)))
+
 (t.deftest inferred-subjects
+  (t.is (= (replaced (m.hidden-value)) 73))
+  (t.is (= (untouched (m.Reply :timed-out 42)) 42))
   (t.is (= (delayed (m.Reply :timed-out 42)) 42))
   (t.is (= (delayed (zero api.Answer)) 0))
   (t.is (= (visible-only (m.Exposed :timed-out 17)) 17))

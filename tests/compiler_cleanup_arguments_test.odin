@@ -97,3 +97,93 @@ mixed_cleanup_rechecks_a_changed_imported_body :: proc(t: ^testing.T) {
         testing.expect_value(t, strings.count(graph.root.output, "(&a, &kvist_owner_"), clears ? 1 : 0)
     }
 }
+
+@(test)
+record_reader_with_cleanup_name_preserves_the_caller_buffer :: proc(t: ^testing.T) {
+    for sample in ([]struct { body: string, reader: bool }{
+        {"(= 1 (count q.items))", true},
+        {"(= 1 q.items[0])", true},
+        {"(for [n q.items] (when (= n 1) (return true))) false", true},
+        {"(size? :q q)", true},
+        {"(= 1 (len q.items))", true},
+        {"(let [len local-size] (= 1 (len q.items)))", false},
+        {"(let [cap local-size] (= 1 (cap q.items)))", false},
+        {"(let [len local-size] (= 1 (count q.items)))", false},
+        {"(let [size? local-check] (size? q))", false},
+        {"(size? q) (inspect-query &q) true", false},
+        {"(size? q) (inspect-items &q.items) true", false},
+        {"(size? q) (delete q.items) true", false},
+        {"(when (size? q) (delete q.items)) true", false},
+        {"(let [a q.items] (delete a) true)", false},
+        {"(when (size? q) (odin \"delete(q.items)\")) true", false},
+        {"(dispose? q)", false},
+        {"(forward? q)", false},
+        {"true", false},
+    }) {
+        source := fmt.tprintf(`(package main)
+(defstruct Query [items: [dynamic]int])
+(defn make-query [] -> Query (Query ([dynamic]int [1])))
+(defn size? [q: Query] -> bool (= 1 (count q.items)))
+(defn local-size [xs: [dynamic]int] -> int 1)
+(defn local-check [q: Query] -> bool true)
+(defn inspect-query [p: ^Query] (println 1))
+(defn inspect-items [p: ^[dynamic]int] (println 1))
+(defn dispose? [q: Query] -> bool (delete q.items) true)
+(defn forward? [q: Query] -> bool (dispose? q))
+(defn track-release [q: Query] -> bool %s)
+(defn project [q: Query] -> bool (track-release q))
+(defn evaluate [q: Query active: bool] -> bool (if active (project q) false))
+(defn main []
+  (let [branch (make-query)]
+    (println (evaluate branch true))))`, sample.body)
+        result, issue, ok := kvist.compile_source_with_map(source)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, ok, issue.message) { continue }
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        count := strings.count(result.output, "defer delete(branch.items)")
+        testing.expectf(t, count == (sample.reader ? 1 : 0), "%s: %d cleanups", sample.body, count)
+        testing.expectf(t, len(result.warnings) == (sample.reader ? 0 : 1), "%s: %v", sample.body, result.warnings)
+        for warning in result.warnings {
+            testing.expect(t, warning.code == .Ownership_Automatic_Cleanup_Skipped &&
+                           strings.contains(warning.message, "branch.items"), warning.message)
+        }
+    }
+}
+
+@(test)
+record_reader_rechecks_the_imported_predicate_body :: proc(t: ^testing.T) {
+    dir, problem := os.make_directory_temp("", "kvist-reader-*", context.allocator)
+    if !testing.expect(t, problem == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path := fmt.tprintf("%s/main.kvist", dir)
+    cache := fmt.tprintf("%s/cache", dir)
+    lib := fmt.tprintf("%s/lib", dir)
+    testing.expect(t, os.make_directory(lib) == nil)
+    testing.expect(t, os.make_directory(cache) == nil)
+    source :: `(package main)
+(import lib "./lib")
+(defn project [q: lib.Query] -> bool (lib.track-release q))
+(defn evaluate [q: lib.Query active: bool] -> bool (if active (project q) false))
+(defn main []
+  (let [branch (lib.make-query)] (println (evaluate branch true))))`
+    testing.expect(t, os.write_entire_file_from_string(path, source) == nil)
+    for reads, i in ([]bool{true, true, false, true}) {
+        // Keep the signature stable even when the body becomes opaque.
+        code := fmt.tprintf(`(package lib)
+(defstruct Query [items: [dynamic]int])
+(defn make-query [] -> Query (Query ([dynamic]int [1])))
+(defn size? [q: Query] -> bool %s)
+(defn track-release [q: Query] -> bool (size? q))`,
+            reads ? "(= 1 (count q.items))" : `(odin "delete(q.items)") true`)
+        testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/lib.kvist", lib), code) == nil)
+        graph, issue, ok := kvist.compile_path_with_package_artifacts(path, cache_dir = cache)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, ok, issue.message) { return }
+        defer kvist.package_emit_result_delete(&graph)
+        if i == 1 { testing.expect(t, graph.packages_reused >= 2) }
+        testing.expect_value(t, strings.count(graph.root.output, "defer delete(branch.items)"), reads ? 1 : 0)
+    }
+}
