@@ -20,6 +20,8 @@ def variants():
             raise RuntimeError(f"expected one {release.strip()} in fixture")
         inferred = inferred.replace(release, "")
     yield "inferred", inferred
+    yield "nested", (HERE / "nested/main.kvist").read_text()
+    yield "moved", (HERE.parent / "replacement/moved/main.kvist").read_text()
     yield "grouped", (HERE.parent / "replacement/grouped/main.kvist").read_text()
 
 
@@ -44,6 +46,22 @@ def check_code(code, variant):
         if code.count(fragment) != 1:
             raise RuntimeError(f"{variant} expected one {fragment}")
 
+    if variant == "nested":
+        once("delete(column.items)")
+        once("delete(rel.columns)")
+        for owner in ("partial", "skipped", "failed", "hit"):
+            once(f"release({owner})")
+        if not code.index("delete(column.items)") < code.index("delete(rel.columns)"):
+            raise RuntimeError("expected nested cleanup before column storage")
+        return
+    if variant == "moved":
+        once("column^.values = values")
+        for field in ("ints", "flags", "values"):
+            once(f"delete(column^.{field})")
+            once(f"defer delete(column.{field})")
+        if "delete(values)" in code:
+            raise RuntimeError("the moved buffer was released locally")
+        return
     grouped = variant == "grouped"
     owners = ("old", "changed") if grouped else ("skipped", "failed", "hit")
     for owner in owners:
@@ -87,7 +105,7 @@ def check(compiler, work):
         if variant == "inferred":
             check_guards(subprocess.check_output(
                 [compiler, "lifetimes", path, "--locals"], cwd=work, env=env, text=True, timeout=120))
-        print(f"{variant} passed with tracked memory and six caller deletes")
+        print(f"{variant} passed with tracked memory and verified cleanup")
 
 
 if __name__ == "__main__":

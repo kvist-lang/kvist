@@ -540,10 +540,31 @@ source_package_name_hint :: proc(source: string) -> (name: string, ok: bool) {
     return "", false
 }
 
-read_root_package_files :: proc(path: string, cache: ^Core_Exports_Cache = nil, root_source: ^string = nil) -> ([]Package_File, Compile_Error, bool) {
+// Inspection substitutes one buffer at its real path. A directory request
+// must use the same file set and order as a source directory import.
+Root_Source :: struct {
+    text: string,
+    directory: bool,
+    // Selection facts for package-context, borrowed from the inspection arena.
+    anchored: bool,
+    excluded: []Package_File,
+}
+
+read_root_package_files :: proc(
+    path: string, cache: ^Core_Exports_Cache = nil, root_source: ^Root_Source = nil,
+) -> ([]Package_File, Compile_Error, bool) {
+    if root_source != nil && root_source.directory {
+        dir, _ := os.split_path(path)
+        if dir == "" { dir = "." }
+        files, issue, ok := read_package_files(dir, cache, path, root_source)
+        if !ok { return nil, issue, false }
+        _, invalid, valid := validate_package_files(dir, files)
+        if !valid { return nil, invalid, false }
+        return files, {}, true
+    }
     source := ""
     if root_source != nil {
-        source = root_source^
+        source = root_source.text
     } else {
         data, read_err := os.read_entire_file_from_path(path, context.allocator)
         if read_err != nil {
@@ -654,6 +675,13 @@ read_root_package_files :: proc(path: string, cache: ^Core_Exports_Cache = nil, 
     }
     if len(matched) == 0 {
         return nil, Compile_Error{message = fmt.tprintf("source package file is missing package declaration: %s", path)}, false
+    }
+    if root_source != nil {
+        root_source.anchored = has_anchor
+        if !has_anchor {
+            root_source.excluded = matched[1:]
+            return matched[:1], {}, true
+        }
     }
     if !has_anchor {
         files: [dynamic]Package_File

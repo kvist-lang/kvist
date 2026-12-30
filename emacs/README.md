@@ -30,6 +30,16 @@ files. Other files are read from disk. It works without a REPL; see the
 `C-c g u` uses the symbol directly; `C-u C-c g u` prompts with symbol completion.
 `M-?` follows the usual `xref-prompt-for-identifier` preference.
 
+`C-c g p` (`M-x kvist-show-package-context`) shows the files and imports
+visible from this buffer. It also shows excluded siblings of the same
+package. Use `RET` to visit an import. For a package imported as a
+directory, enable `M-x kvist-directory-inspection-mode` in the source
+buffer, then refresh with `g`. This buffer-local mode applies to package
+context, protocol requirements and local lifetimes. It uses your current
+edits and reads the other files from disk. All `.kvist` files in the
+directory must declare the same package. See
+[package context](../docs/tooling.md#inspect-package-context).
+
 `C-c g r` (`M-x kvist-show-requirements`) lists declared and inferred protocol
 requirements for the enclosing declaration. Use `C-u C-c g r` or invoke the
 command between forms to inspect the whole file. Each xref row names the
@@ -226,6 +236,7 @@ hiding the active pause.
 
 - `M-.`: go to definition
 - `M-?` or `C-c g u`: find usages of symbol at point
+- `C-c g p` shows package selection and imports
 - `C-c g r` shows protocol requirements at point, `C-u C-c g r` covers the file
 - `C-c C-.`: show docs for symbol at point
 - `C-c d`: show docs for symbol at point

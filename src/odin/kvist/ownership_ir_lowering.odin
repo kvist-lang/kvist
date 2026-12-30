@@ -3018,7 +3018,7 @@ ownership_ir_lower_call :: proc(
                    called_proc,
                    field_name,
                ) {
-                event_kind = .Transfer
+                event_kind = .Destroy if argument_may_be_cleanup(lowering.emitter, form, item_index) else .Transfer
             }
             _ = ownership_ir_add_event(
                 &lowering.result.graph,
@@ -3062,7 +3062,7 @@ ownership_ir_lower_call :: proc(
                                 parameter_index,
                             )
                 if consumes {
-                    event_kind = .Destroy if call_may_be_cleanup(lowering.emitter, form, head) else .Transfer
+                    event_kind = .Destroy if argument_may_be_cleanup(lowering.emitter, form, item_index) else .Transfer
                 }
                 if event_kind == .Borrow {
                     for shadow_place in lowering.result.places {
@@ -3072,7 +3072,7 @@ ownership_ir_lower_call :: proc(
                                 head,
                             ) ||
                             (shadow_place.diagnose_unreleased &&
-                             call_may_be_cleanup(lowering.emitter, form, head))) {
+                             argument_may_be_cleanup(lowering.emitter, form, item_index))) {
                             event_kind = .Destroy
                             break
                         }
@@ -3215,7 +3215,7 @@ ownership_ir_lower_call :: proc(
                     head,
                 ) ||
                 (shadow_place.diagnose_unreleased &&
-                 call_may_be_cleanup(lowering.emitter, form, head))) {
+                 argument_may_be_cleanup(lowering.emitter, form, item_index))) {
                 event_kind = .Destroy
                 break
             }
@@ -3531,7 +3531,7 @@ ownership_ir_schedule_deferred_form :: proc(
                 ) &&
                 !((shadow_place.cleanup_kind != .None ||
                    shadow_place.diagnose_unreleased) &&
-                  (head == "delete" || call_may_be_cleanup(lowering.emitter, form, head)))) {
+                  (head == "delete" || argument_may_be_cleanup(lowering.emitter, form, item_index)))) {
                 continue
             }
             _ = ownership_ir_add_event(

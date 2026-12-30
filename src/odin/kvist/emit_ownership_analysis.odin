@@ -124,24 +124,34 @@ form_head_symbol_text :: proc(form: CST_Form) -> (string, bool) {
     return form.items[0].text, true
 }
 
-// A name is only a hint. A visible procedure that just overwrites
-// elements of a scalar buffer cannot destroy the buffer itself. Unknown
-// bodies, ownership annotations and calls that pass it on stay conservative.
-call_may_be_cleanup :: proc(e: ^Emitter, form: CST_Form, head: string) -> bool {
-    // Name normalization changes punctuation only. None of its expansions
-    // can introduce any of these four words.
-    if !strings.contains(head, "destroy") && !strings.contains(head, "free") &&
-       !strings.contains(head, "close") && !strings.contains(head, "release") { return false }
-    if e == nil || len(form.items) != 2 || form.items[0].local_call { return true }
+// Name normalization changes punctuation only. None of its expansions
+// can introduce these words. A name is a hint, never a parameter mapping.
+cleanup_name_hint :: proc(head: string) -> bool {
+    return strings.contains(head, "destroy") || strings.contains(head, "free") ||
+           strings.contains(head, "close") || strings.contains(head, "release")
+}
+
+// A helper can clear elements of one buffer and consume another. Follow
+// the actual argument slot, including a reordered keyword argument. Keep
+// the hint when resolution is uncertain or the descriptor might escape.
+argument_may_be_cleanup :: proc(e: ^Emitter, form: CST_Form, arg_index: int) -> bool {
+    if !cleanup_name_hint(form.items[0].text) { return false }
+    if e == nil || form.items[0].local_call { return true }
     name, decl, found := resolve_proc_call_decl(e, form.items[0].text)
     defer delete(name)
-    if !found || decl == nil || len(decl.params) != 1 || len(decl.body) == 0 { return true }
-    param := decl.params[0]
-    if param.ownership == .Owned || !type_text_is_slice(param.ty) { return true }
+    if !found || decl == nil || len(decl.body) == 0 { return true }
+    args := form.items[1:]
+    slot, mapped := ownership_ir_call_parameter_index(decl, args, first_keyword_arg_tail_start(args), arg_index)
+    if !mapped { return true }
+    param := decl.params[slot]
+    if param.ownership == .Owned ||
+       !(type_text_is_slice(param.ty) || type_text_is_dynamic_array(param.ty)) { return true }
     elem, ok := collection_element_type(param.ty)
     if !ok || !type_text_is_plain_value_scalar(elem) { return true }
     record_view_dependency(e, decl.name)
+    writes := false
     for stmt in decl.body {
+        if !record_mentions(stmt, param.name) { continue }
         if decl_head_name(stmt) != "set!" || len(stmt.items) != 3 { return true }
         target := stmt.items[1]
         if decl_head_name(target) != "__kvist_index" || len(target.items) != 3 ||
@@ -149,8 +159,9 @@ call_may_be_cleanup :: proc(e: ^Emitter, form: CST_Form, head: string) -> bool {
            record_mentions(target.items[2], param.name) || record_mentions(stmt.items[2], param.name) {
             return true
         }
+        writes = true
     }
-    return false
+    return !writes
 }
 
 cleanup_arg_names_value :: proc(form: CST_Form, name: string) -> bool {
@@ -413,7 +424,7 @@ parameter_field_fresh_value :: proc(e: ^Emitter, value: CST_Form, name, field, t
 // A binding, capture or store of the pointer can hide writes through a new
 // name. Only a direct argument to a visible procedure can be followed.
 parameter_field_storage_visible :: proc(
-    e: ^Emitter, forms: []CST_Form, name, field, ty: string, depth := 0,
+    e: ^Emitter, decl: ^Proc_Decl, forms: []CST_Form, name, field, ty: string, depth := 0,
 ) -> bool {
     if depth > 32 { return false }
     for form in forms {
@@ -427,18 +438,26 @@ parameter_field_storage_visible :: proc(
         if len(form.items) == 0 { continue }
         head, call := form_head_symbol_text(form)
         if !call {
-            if !parameter_field_storage_visible(e, form.items[:], name, field, ty, depth+1) { return false }
+            if !parameter_field_storage_visible(e, decl, form.items[:], name, field, ty, depth+1) { return false }
             continue
         }
         if head == "fn" && result_dependency_name(form, []string{name}) { return false }
         if head == "quote" || head == "quasiquote" { continue }
         if (head == "set!" || head == "mut!" || head == "addr") && len(form.items) >= 2 &&
-           cleanup_arg_names_direct_field(form.items[1], name, field) &&
-           (head != "set!" || len(form.items) != 3 || !parameter_field_fresh_value(e, form.items[2], name, field, ty)) { return false }
+           cleanup_arg_names_direct_field(form.items[1], name, field) {
+            if head != "set!" || len(form.items) != 3 { return false }
+            if !parameter_field_fresh_value(e, form.items[2], name, field, ty) &&
+               !replacement_moves_local(e, decl, form, ty) { return false }
+        }
         seen := false
         for arg, i in form.items[1:] {
+            if arg.kind == .Symbol && strings.has_suffix(arg.text, "^") {
+                base := arg
+                base.text = strings.trim_suffix(base.text, "^")
+                if result_symbol_maps_to_name(base, name) && replacement_reader(e, form, i, field) { continue }
+            }
             if !result_symbol_maps_to_name(arg, name) {
-                if !parameter_field_storage_visible(e, form.items[i+1:i+2], name, field, ty, depth+1) { return false }
+                if !parameter_field_storage_visible(e, decl, form.items[i+1:i+2], name, field, ty, depth+1) { return false }
                 continue
             }
             if seen || form.items[0].local_call || first_keyword_arg_tail_start(form.items[1:]) >= 0 { return false }
@@ -446,7 +465,7 @@ parameter_field_storage_visible :: proc(
             _, called, known := resolve_proc_call_decl(e, head)
             if !known || called == nil || len(called.body) == 0 || i >= len(called.params) ||
                !strings.has_prefix(called.params[i].ty, "^") ||
-               !parameter_field_storage_visible(e, called.body[:], called.params[i].name, field, ty, depth+1) { return false }
+               !parameter_field_storage_visible(e, called, called.body[:], called.params[i].name, field, ty, depth+1) { return false }
         }
     }
     return true
@@ -455,9 +474,9 @@ parameter_field_storage_visible :: proc(
 // A batch is safe only as a whole. Each field must be a direct member
 // of this pointer and receive fresh, independent storage exactly once.
 // Writes can be reordered. A clone could read a different dead member,
-// so only numeric-bounded make expressions are eligible in a batch.
+// so accept only independent makes and proven moves from fresh locals.
 parameter_field_replacements_valid :: proc(
-    e: ^Emitter, group: []CST_Form, param: Param, field, ty: string,
+    e: ^Emitter, decl: ^Proc_Decl, group: []CST_Form, param: Param, field, ty: string,
 ) -> bool {
     if len(group) == 0 { return false }
     if len(group) == 2 {
@@ -479,7 +498,8 @@ parameter_field_replacements_valid :: proc(
         for member, index in record.fields {
             if !cleanup_arg_names_direct_field(item.items[1], param.name, member.name) { continue }
             if pending[index] != write || member.ty == "string" { return false }
-            if write && !parameter_field_fresh_value(e, item.items[2], param.name, member.name, member.ty) { return false }
+            if write && !parameter_field_fresh_value(e, item.items[2], param.name, member.name, member.ty) &&
+               !replacement_moves_local(e, decl, item, member.ty) { return false }
             pending[index] = !write
             matched = true
             break
@@ -501,6 +521,7 @@ procedure_replaces_owned_field :: proc(
     for sibling, i in decl.params {
         if i != index && sibling.ty == param.ty { return false }
     }
+    record_view_dependency(e, decl.name)
     scope := runtime.default_temp_allocator_temp_begin()
     defer runtime.default_temp_allocator_temp_end(scope)
     previous := context.allocator
@@ -513,11 +534,12 @@ procedure_replaces_owned_field :: proc(
     for site in parameter_cleanup_sites(e, decl, index) {
         form := site.form
         head := form.items[0].text
-        if head == "delete" || call_may_be_cleanup(e, site.form, head) {
-            for arg in form.items[1:] {
-                if !cleanup_arg_names_direct_field(arg, name, field) { continue }
+        if head == "delete" || cleanup_name_hint(head) {
+            for arg, i in form.items[1:] {
+                if !cleanup_arg_names_direct_field(arg, name, field) ||
+                   (head != "delete" && !argument_may_be_cleanup(e, form, i)) { continue }
                 if head != "delete" || !parameter_field_replacements_valid(
-                    e, site.replacements, param, field, ty,
+                    e, decl, site.replacements, param, field, ty,
                 ) { return false }
                 replacements += 1
             }
@@ -548,7 +570,7 @@ procedure_replaces_owned_field :: proc(
         forwarded = true
     }
     return (replacements > 0 || forwarded) && replacements == writes &&
-           parameter_field_storage_visible(e, decl.body[:], name, field, ty)
+           parameter_field_storage_visible(e, decl, decl.body[:], name, field, ty)
 }
 
 form_definitely_cleans_parameter_field :: proc(
@@ -563,13 +585,10 @@ form_definitely_cleans_parameter_field :: proc(
     if !ok_head {
         return false
     }
-    if head == "delete" || call_may_be_cleanup(e, form, head) {
-        for item in form.items[1:] {
-            if cleanup_arg_names_direct_field(
-                item,
-                parameter_name,
-                field_name,
-            ) {
+    if head == "delete" || cleanup_name_hint(head) {
+        for item, i in form.items[1:] {
+            if cleanup_arg_names_direct_field(item, parameter_name, field_name) &&
+               (head == "delete" || argument_may_be_cleanup(e, form, i)) {
                 return true
             }
         }
@@ -747,9 +766,10 @@ procedure_may_clean_parameter_field :: proc(
     for site in parameter_cleanup_sites(e, decl, parameter_index) {
         if depth+site.depth > 32 { continue }
         head := site.form.items[0].text
-        if head == "delete" || call_may_be_cleanup(e, site.form, head) {
-            for item in site.form.items[1:] {
-                if cleanup_arg_names_direct_field(item, name, field_name) { return true }
+        if head == "delete" || cleanup_name_hint(head) {
+            for item, i in site.form.items[1:] {
+                if cleanup_arg_names_direct_field(item, name, field_name) &&
+                   (head == "delete" || argument_may_be_cleanup(e, site.form, i)) { return true }
             }
         }
         if call_cleans_parameter_field(e, site.form, name, field_name, false, depth+site.depth, cache) {
@@ -767,9 +787,9 @@ form_is_delete_of_name :: proc(e: ^Emitter, form: CST_Form, name: string) -> boo
     if head == "delete" && len(form.items) == 2 && form.items[1].kind == .Symbol {
         return map_name(form.items[1].text) == name
     }
-    if call_may_be_cleanup(e, form, head) {
-        for item in form.items[1:] {
-            if cleanup_arg_names_value(item, name) {
+    if cleanup_name_hint(head) {
+        for item, i in form.items[1:] {
+            if cleanup_arg_names_value(item, name) && argument_may_be_cleanup(e, form, i) {
                 return true
             }
         }

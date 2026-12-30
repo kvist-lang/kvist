@@ -146,7 +146,7 @@ load_path_expanded_forms :: proc(
     required: map[string]bool = nil,
     indirect: ^[dynamic]CST_Top_Form = nil,
     import_inputs: []Import_Fingerprint = nil,
-    root_source: ^string = nil,
+    root_source: ^Root_Source = nil,
 ) -> (expanded: [dynamic]CST_Top_Form, macros: [dynamic]User_Macro, err: Compile_Error, ok: bool) {
     load_start: time.Tick
     if profile != nil {
@@ -285,7 +285,7 @@ load_path_program :: proc(
     profile: ^Compile_Profile = nil,
     expanded_out: ^[]CST_Top_Form = nil,
     imports_dir := "", imports_key := "", import_inputs: []Import_Fingerprint = nil,
-    root_source: ^string = nil,
+    root_source: ^Root_Source = nil,
 ) -> (AST_Program, Compile_Error, bool) {
     // A complete file program has its own expansion scope. Rebuilds must
     // produce identical names for hashing without resetting the REPL's sequence.

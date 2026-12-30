@@ -10,3 +10,5 @@
   (if (= field '_) (error-at token message) (error-at token message field)))
 (defmacro- event-case [subject: Form & arms] (expand-cases 'Event subject arms))
 (defmacro- payload-case [T: Type subject: Form & arms] (expand-cases T subject arms))
+(defmacro- subject-case [subject: Form & arms]
+  (expand-cases (type.subject subject) subject arms))

@@ -235,6 +235,50 @@ are at indices `1` and `3`, so the sum is `4`. See the
 The same names accept a second argument for an
 [eager collection call](packages.md#selecting-successful-results).
 
+### Native buffers returned by keep
+
+A callback can allocate a row before it knows whether to keep it.
+A saved transform and an inline step follow the same ownership rules.
+
+```clojure
+(defn project-row [x: int] -> [row: [dynamic]int, ok: bool]
+  (return ([dynamic]int [x]) (> x 0)))
+
+(def positive-rows (keep project-row))
+
+(let [xs ([]int [-2 1 3])
+      rows (into [dynamic][dynamic]int (comp positive-rows (take 1)) xs) :defer]
+  (println rows[0][0])
+  (for [row rows] (delete row)))
+```
+
+The first call allocates a buffer and returns false. Kvist deletes that
+buffer. The second buffer reaches `rows`, so the caller can read it and
+then delete it. The outer `:defer` releases the array of descriptors.
+The callback never sees `3`.
+
+For `keep` and `keep-indexed`, Kvist checks that every return produces
+a fresh dynamic array of plain elements or nil. A later `filter`, `drop`
+or `take-while` can still discard a successful projection. A scalar
+reducer borrows the buffer until its step finishes, including a
+`reduced` exit. A scalar mapping or a `mapcat` that yields scalars also
+lets Kvist release the row after use. An accepted row passed directly
+to `into`, `arr.into!` or a `for` body is yours to release or transfer.
+
+A reducer or mapper that borrows a row cannot delete it. The compiler
+also checks a direct `let` alias of the borrowed argument, including
+sequential aliases and deferred cleanup. It cannot follow arbitrary
+aliases through pointers. To take ownership of a surviving buffer, use
+a consumer such as `into` or a transformed `for` as described above.
+
+A callback returning a borrowed buffer on some paths needs explicit
+ownership management. Free rejected allocations in the callback and
+return nil for a miss. Keep the owner alive for borrowed results.
+Kvist also preserves a possible alias through a non-scalar mapping.
+It cannot infer cleanup for every intermediate in such a chain. A
+local procedure can be called in a typed `fn` so it cannot inherit
+the cleanup rules of a same-named package procedure.
+
 ## Early termination
 
 `take` evaluates its limit once. A zero or negative limit allows a `defiter`

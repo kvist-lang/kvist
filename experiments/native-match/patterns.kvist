@@ -142,15 +142,24 @@
                      ~(arm-branch variant ty path (rest pairs) fallback (forms earlier tests)))))
         (arm-branch variant ty path (rest pairs) fallback earlier)))))
 
+;; The final fallback already covers variants with no explicit arm.
+;; Avoid resolving (or binding) a payload the caller never names.
+(defmacro- has-arm? [variant pairs]
+  (and (> (count pairs) 0)
+       (or (= (nth (first (first pairs)) 1) variant)
+           (has-arm? variant (rest pairs)))))
+
 (defmacro- branches [rows pairs fallback]
   (if (= (count rows) 0)
     (forms)
     (let [row (first rows)
-          variant (variant-key row)
-          ty (member-type row)
-          path (gensym (name variant))]
-      (forms (list ty path) (arm-branch variant ty path pairs fallback (forms))
-             (branches (rest rows) pairs fallback)))))
+          variant (variant-key row)]
+      (if (has-arm? variant pairs)
+        (let [ty (member-type row)
+              path (gensym (name variant))]
+          (forms (list ty path) (arm-branch variant ty path pairs fallback (forms))
+                 (branches (rest rows) pairs fallback)))
+        (branches (rest rows) pairs fallback)))))
 
 (defmacro- expand-cases [T subject arms]
   (let [end (- (count arms) 2)]
@@ -160,4 +169,6 @@
             fallback (nth arms (+ end 1))
             rows (payloads T)]
         (checked-arms T pairs (map variant-key rows))
-        `(case ~subject ~@(branches rows pairs fallback) ~fallback)))))
+        (if (= (count pairs) 0)
+          `(let [~(gensym "ignored") ~subject] ~fallback)
+          `(case ~subject ~@(branches rows pairs fallback) ~fallback))))))

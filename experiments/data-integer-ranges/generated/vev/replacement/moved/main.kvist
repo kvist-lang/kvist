@@ -1,0 +1,47 @@
+(package tests)
+(import arr "kvist:arr")
+(import t "kvist:test")
+
+(defstruct Value [n: i64])
+(defstruct Column [ints: [dynamic]i64 flags: [dynamic]bool values: [dynamic]Value mixed?: bool])
+
+(defn fresh [] -> Column
+  (Column :ints (make [dynamic]i64) :flags (make [dynamic]bool) :values (make [dynamic]Value)))
+
+(defn row-count [column: Column] -> int
+  (count column.ints))
+
+(defn row-at [column: Column row: int] -> [value: Value ok: bool]
+  (return (Value column.ints[row]) column.flags[row]))
+
+(defn convert! [column: ^Column]
+  (let [n (row-count column^)
+        values (make [dynamic]Value 0 n)]
+    (for [row (arr.range n)]
+      (let [[value ok] (row-at column^ row)]
+        (when ok (arr.push! values value))))
+    (delete column^.ints)
+    (delete column^.flags)
+    (delete column^.values)
+    (set! column^.ints (make [dynamic]i64))
+    (set! column^.flags (make [dynamic]bool))
+    (set! column^.values values)
+    (set! column^.mixed? true)))
+
+(defn add! [column: ^Column n: i64 mixed?: bool]
+  (when mixed?
+    (when (not column^.mixed?) (convert! column))
+    (arr.push! column^.values (Value n))
+    (return))
+  (arr.push! column^.ints n)
+  (arr.push! column^.flags true))
+
+(t.deftest moves-only-on-conversion
+  (let [column (fresh)]
+    (add! (addr column) 12 false)
+    (t.is (= column.ints[0] 12))
+    (add! (addr column) 34 true)
+    (t.is (= 0 (count column.ints)))
+    (t.is (= 2 (count column.values)))
+    (t.is (= column.values[0].n 12))
+    (t.is (= column.values[1].n 34))))

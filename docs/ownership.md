@@ -430,10 +430,41 @@ also checks a consume-only procedure without running its invalid caller.
 A [grouped reset](../experiments/data-integer-ranges/generated/vev/replacement/grouped/main.kvist)
 can delete several fields consecutively and write them in another
 order. All writes must immediately follow the group, each deleted field
-must receive exactly one fresh array or map of its own type, and any
-bounds must be numeric literals. A missing or duplicate write invalidates
+must receive exactly one fresh array or map of its own type, and bounds
+on direct allocations must be numeric literals. A missing or duplicate write invalidates
 the whole group. String clones are excluded because the source could
 refer to a field that was just deleted.
+
+A grouped reset can also [move a prepared dynamic array](../experiments/data-integer-ranges/generated/vev/replacement/moved/main.kvist)
+from the last binding in the enclosing `let`. Its capacity can come
+from a local value because the allocation happens before any deletion.
+The proof allows native appends to that buffer before the move. Giving
+it an alias, scheduling cleanup or using it again after the move
+prevents this inference. A helper that takes the original record by
+value can read the field length or index its elements. Old views still
+refer to the original allocation.
+
+### A helper with two buffer arguments
+
+```clojure
+(defn- release [items: [dynamic]int scratch: [dynamic]int]
+  (set! items[0] 42)
+  (delete scratch))
+```
+
+In the [tracked example](../experiments/data-integer-ranges/generated/vev/mixed/main.kvist),
+`(release a b)`, `(release :scratch b :items a)` and
+`(release a :scratch b)` all have the same effect. You can still read
+`a[0]` and the caller remains responsible for `a`. The helper freed
+`b`. In `kvist lifetimes file.kvist --locals`, look for `cleanup-needed`
+on the first buffer and `delete` on the second.
+
+For a visible helper whose name suggests cleanup, the compiler follows
+the actual argument to the matching parameter. If all uses of that
+parameter are direct element writes to a slice or dynamic array of
+plain scalars, those writes preserve the buffer. An ownership annotation,
+passing the descriptor on or deleting it still prevents this conclusion.
+Passing the same buffer to both parameters lets the second consume it.
 
 ### Borrowed collection items
 

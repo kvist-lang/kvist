@@ -187,6 +187,7 @@ Inspect a generic library before any caller chooses a concrete type.
 ```sh
 kvist requirements file.kvist
 kvist requirements file.kvist --source /tmp/buffer
+kvist requirements file.kvist --directory
 ```
 
 For example, this function uses `first` from the standard library.
@@ -251,6 +252,7 @@ reports conflicting cleanup paths when it cannot select one destructor.
 ```sh
 kvist lifetimes file.kvist --locals
 kvist lifetimes file.kvist --locals --source /tmp/buffer
+kvist lifetimes file.kvist --locals --directory
 ```
 
 Use `--locals` to follow a particular binding through a procedure. For
@@ -477,15 +479,53 @@ kvist root
 The compiler does not search the current application repository for shipped
 packages.
 
-When inspecting a file directly, Kvist includes sibling files with
-the same package declaration if one is called `main.kvist` or has the
-directory's name, such as `vev/vev.kvist`. Without either entry point,
-a direct file check can lack imports that are visible when a consumer
-imports the whole directory. For example, without the sibling import
-of `kvist:arr`, `arr.push!` cannot expand to a native append. A nested
-owned value can then appear to have no recipient. Use `--source` to
-try the import in an editor buffer, or check the package through the
-consumer that imports it.
+### Inspect package context
+
+```sh
+kvist package-context src/widgets/rows.kvist
+kvist package-context src/widgets/rows.kvist --directory
+kvist lifetimes src/widgets/rows.kvist --locals --directory --source /tmp/buffer
+kvist requirements src/widgets/rows.kvist --directory
+```
+
+For a direct file check, Kvist includes siblings declaring the same
+package when one file is called `main.kvist` or has the directory's
+name, such as `widgets/widgets.kvist`. Without either entry point,
+imports from siblings can be missing. Run `package-context` to see which
+files and explicit imports participate, even when a later macro or
+ownership check fails.
+
+For example, in [Vev](../experiments/data-integer-ranges/generated/vev/README.md#check-the-producer-and-grouped-replacements)
+the default report marks the `(import arr "kvist:arr")` in
+`core.kvist` as `excluded` when inspecting the file containing the
+caller. The `arr.push!` macro cannot expand and its argument can appear
+to have no owner. With `--directory` the import participates and the
+local report can trace the caller.
+
+The tab-separated report contains `file`, `line`, `column`, `package`,
+`selection`, `kind` and `detail`. Locations use one-based lines and
+UTF-8 byte columns. A `file` row identifies the requested input, an
+anchor or another sibling. An `import` row shows the written import
+before expansion. Only explicit imports in the listed files appear.
+
+| Selection | Meaning |
+|---|---|
+| `single` | The requested file stands alone. |
+| `excluded` | A matching sibling is outside this single-file inspection. |
+| `anchored` | A package entry point includes the files declaring this package. |
+| `directory` | The explicit directory request includes the directory's source files in import order. |
+
+The `--directory` option on these three commands uses the directory
+import loader. All regular `.kvist` files must declare the same package.
+The `--source` option replaces only the requested file, which may be
+new. Other files come from disk. Both options preserve the requested
+file's path for relative imports, locations and diagnostics. Local
+lifetimes and requirements still report only declarations in that file.
+Neither option changes ordinary compilation or `lifetimes --calls`.
+
+In Emacs, use `C-c g p` to visit the package files and imports. Toggle
+`M-x kvist-directory-inspection-mode` in that source buffer and refresh
+the results with `g` to compare the two selections.
 
 ## Generated Files And Source Maps
 

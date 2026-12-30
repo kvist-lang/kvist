@@ -1,0 +1,20 @@
+(package tests)
+(import t "kvist:test")
+
+(defn- fresh [] -> [dynamic]int (make [dynamic]int 2))
+
+;; Only the second argument loses its storage. Both descriptors have
+;; the same type, and the helper's name suggests a cleanup operation.
+(defn- release [items: [dynamic]int scratch: [dynamic]int]
+  (set! items[0] 42)
+  (delete scratch))
+
+(t.deftest separate-owners
+  (let [a (fresh) b (fresh) c (fresh)
+        x (fresh) y (fresh) z (fresh)]
+    (release a x)
+    (release :scratch y :items b)
+    (release c :scratch z)
+    (t.is (= a[0] 42))
+    (t.is (= b[0] 42))
+    (t.is (= c[0] 42))))

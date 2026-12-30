@@ -24,21 +24,32 @@ symbols_command :: proc(input: string) {
     fmt.print(output)
 }
 
-requirements_command :: proc(input, read_path: string) {
-    inspect_source_command(input, read_path, kvist.requirements_source)
-}
-
-local_lifetimes_command :: proc(input, read_path: string) {
-    inspect_source_command(input, read_path, kvist.lifetimes_locals_source)
-}
-
 inspect_source_command :: proc(
-    input, read_path: string,
-    inspect: proc(string, string) -> (string, kvist.Compile_Error, bool),
+    start: int,
+    inspect: proc(string, string, bool) -> (string, kvist.Compile_Error, bool),
 ) {
+    if len(os.args) < start {
+        print_usage()
+        exit_with_timing(2)
+    }
+    input := os.args[2]
+    read_path := input
+    directory, overlay := false, false
+    for i := start; i < len(os.args); i += 1 {
+        if os.args[i] == "--directory" && !directory {
+            directory = true
+        } else if os.args[i] == "--source" && !overlay && i+1 < len(os.args) {
+            overlay = true
+            i += 1
+            read_path = os.args[i]
+        } else {
+            print_usage()
+            exit_with_timing(2)
+        }
+    }
     data := read_source_or_exit(read_path)
     defer delete(transmute([]byte)data)
-    output, err, ok := inspect(input, data)
+    output, err, ok := inspect(input, data, directory)
     if !ok {
         formatted := kvist.format_compile_error(input, data, err)
         fmt.eprint(formatted)

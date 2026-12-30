@@ -22,7 +22,8 @@ The [patch](candidate/inspect.patch) applies only to the third copy.
 It reuses the parser for `defunion` to expose rows such as
 `[timed-out int]` in declaration order. It also tests `error-at`, a way
 for a typed macro to report a problem at a caller operand. The third
-operation resolves a member type across package boundaries. All three
+operation resolves a member type across package boundaries. A fourth,
+`type.subject`, follows a function parameter's declared type. All four
 operations exist only in the patch. The [planner](../patterns.kvist)
 still handles parsing, coverage and lowering in Kvist.
 
@@ -52,8 +53,39 @@ explicit `Type` parameter. This is a private comparison spelling.
   _ 0)
 ```
 
-The union type lets the macro discover unmentioned payloads. The
-experiment does not infer the type of an arbitrary subject expression.
+The union type lets the macro check tag names. It only requests a
+payload type for variants with an explicit arm.
+
+### Inferring a declared subject in the private compiler
+
+The [subject example](inferred/subjects.kvist) imports an
+[API alias](inferred/api/api.kvist) for an alias in the model. In the
+patched build the macro can read the annotation of a direct parameter.
+
+```clojure
+(defn- delayed [value: api.Answer] -> int
+  (subject-case value
+    (api.Answer :timed-out n) n
+    _ 0))
+```
+
+The private `type.subject` operation looks at the current function's
+parameter vector only when the macro call is a direct body form. It
+requires the actual argument and a visible named type. A nested
+`let` could shadow the parameter. Both that case and an arbitrary
+call expression are rejected. The explicit `payload-case` form is
+still available in this trial. Neither form is a standard Kvist macro.
+
+The model also exports a union with a [private payload](inferred/private.kvist).
+A final `_` covers that variant as well as the empty union. The caller
+generates a switch on the visible integer payload and a default branch,
+with no hidden type name or field read. A wildcard-only match evaluates
+its subject once. Writing an explicit arm for the hidden tag still
+requires a visible payload type, even if its inner pattern is `_`.
+
+These cases run with both a local planner and an imported planner. The
+driver also checks a bad tag against the caller's spelling when a
+transitive import introduced another name for the same model.
 
 ## Imported types and private declarations
 
@@ -199,6 +231,6 @@ The macro rejects the target precisely when all its possible inputs
 in the table were already covered.
 
 Keep the ordering, field traversal and capture rules in Kvist.
-Before choosing a public syntax, test subject type inference and
-alias handling through re-exported macros. Decide how a wildcard
-should handle a private payload that the caller never names.
+Before choosing public syntax, test nested lexical scopes and arbitrary
+subject expressions. A final wildcard needs no private payload type.
+An explicit arm for a private tag still needs a separate design decision.

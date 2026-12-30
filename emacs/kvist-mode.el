@@ -897,6 +897,13 @@ With a prefix argument, or without a symbol at point, prompt for a symbol."
                    results))))
         (_ (user-error "Malformed row from kvist requirements"))))))
 
+(define-minor-mode kvist-directory-inspection-mode
+  "Inspect this buffer in its directory package, even without an entry file.
+Affects package context, protocol requirements and local lifetimes.
+All other files come from disk.  Compilation and lookup are unchanged."
+  :lighter " KvistDir"
+  :group 'kvist)
+
 (defun kvist--inspection-xrefs (location whole-file command flags parser label)
   "Run COMMAND with FLAGS on the buffer at LOCATION and parse with PARSER.
 Restrict to its outer form unless WHOLE-FILE.  LABEL describes the results."
@@ -914,13 +921,47 @@ Restrict to its outer form unless WHOLE-FILE.  LABEL describes the results."
           (unwind-protect
               (pcase-let ((`(,status . ,output)
                            (kvist--call-string-in-root
-                            source program (append (list command source) flags (list "--source" temp)))))
+                            source program (append (list command source) flags
+                                                   (when kvist-directory-inspection-mode '("--directory"))
+                                                   (list "--source" temp)))))
                 (unless (zerop status)
                   (user-error "%s" (string-trim output)))
                 (or (funcall parser output (kvist--project-root source) bounds)
                     (user-error "No %s in this %s" label
                                 (if bounds "declaration" "file"))))
             (delete-file temp)))))))
+
+(defun kvist--parse-package-context (output root _bounds)
+  "Return xrefs for every file and explicit import in OUTPUT relative to ROOT."
+  (let ((rows (split-string output "\n" t))
+        results)
+    (unless (equal (pop rows) "file\tline\tcolumn\tpackage\tselection\tkind\tdetail")
+      (user-error "Unexpected output from kvist package-context"))
+    (dolist (row rows (nreverse results))
+      (pcase (split-string row "\t" nil)
+        (`(,path ,line ,column ,package ,selection ,kind ,detail)
+         (let* ((file (expand-file-name path root))
+                (ln (string-to-number line))
+                (col (kvist--reference-column file ln (string-to-number column)))
+                (summary (format "%s  %s  %s" selection
+                                 (if (string-empty-p package) "(no package)" package)
+                                 (if (equal kind "file") detail (kvist--unescape-doc detail)))))
+           (push (xref-make summary (xref-make-file-location file ln col)) results)))
+        (_ (user-error "Malformed row from kvist package-context"))))))
+
+(defun kvist-show-package-context ()
+  "Show selected files, excluded siblings and their imports.
+Toggle `kvist-directory-inspection-mode' in the source buffer and
+refresh with `g' to compare with a directory import."
+  (interactive)
+  (unless buffer-file-name
+    (user-error "Open a Kvist file to inspect its package"))
+  (let ((location (point-marker)))
+    (xref-show-xrefs
+     (lambda ()
+       (kvist--inspection-xrefs location t "package-context" nil
+                                #'kvist--parse-package-context "package files"))
+     nil)))
 
 (defun kvist-show-requirements (&optional whole-file)
   "Show declared and inferred protocol requirements for the form at point.
@@ -1422,6 +1463,7 @@ its ordinary indent-then-complete behavior."
 (define-key kvist-mode-map (kbd "M-?") #'xref-find-references)
 (define-key kvist-mode-map (kbd "C-c g u") #'kvist-find-usages)
 (define-key kvist-mode-map (kbd "C-c g r") #'kvist-show-requirements)
+(define-key kvist-mode-map (kbd "C-c g p") #'kvist-show-package-context)
 (define-key kvist-mode-map (kbd "C-c g l") #'kvist-show-local-lifetimes)
 (define-key kvist-mode-map (kbd "TAB") #'kvist-indent-or-complete)
 (define-key kvist-mode-map (kbd "<tab>") #'kvist-indent-or-complete)

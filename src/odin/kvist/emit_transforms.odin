@@ -881,7 +881,7 @@ indexed_callback_call :: proc(e: ^Emitter, callback: CST_Form, index_text, input
 }
 
 keep_callback_call :: proc(
-    e: ^Emitter, callback: CST_Form, input_text, input_ty, index: string,
+    e: ^Emitter, callback: CST_Form, input_text, input_ty, index: string, resolved: ^Proc_Decl,
 ) -> (text, value_ty: string, err: Compile_Error, ok: bool) {
     // Only indexed steps allocate a counter. Use the same input signature
     // for literal validation, named callbacks and the emitted invocation.
@@ -891,13 +891,16 @@ keep_callback_call :: proc(
     op := "keep" if index == "" else "keep-indexed"
     returns: Return_Spec
     if callback.kind == .List && len(callback.items) > 0 && is_symbol(callback.items[0], "fn") {
-        text, returns, err, ok = transform_proc_literal_call(e, callback, params[start:], fmt.tprintf("%s transform fn callback", op))
+        text, returns, err, ok = transform_proc_literal_call(e, callback, params[start:], fmt.tprintf("%s transform fn callback", op), resolved)
         if !ok { return "", "", err, false }
     } else {
         if callback.kind != .Symbol {
             return "", "", Compile_Error{message = fmt.tprintf("%s transform currently expects a function symbol or fn literal", op), span = callback.span}, false
         }
         name := map_name(callback.text)
+        if _, local := lookup_local_type(e, name); local && !callback.bound_transform {
+            return "", "", {message = fmt.tprintf("transform callback %s is a local binding. Use a typed fn literal to call it", callback.text), span = callback.span}, false
+        }
         decl, found := find_proc_decl(e, name)
         if !found || len(decl.params) != len(params)-start {
             return "", "", Compile_Error{message = fmt.tprintf("%s transform expects a known function with %d parameters: %s", op, len(params)-start, callback.text), span = callback.span}, false
@@ -910,6 +913,7 @@ keep_callback_call :: proc(
         if failure, valid := validate_callback_decl(e, decl, callback.span); !valid {
             return "", "", failure, false
         }
+        resolved^ = decl^
         returns = decl.returns
         text = emit_call_text(transform_callee(e, callback, name, decl), args[start:])
     }
@@ -1045,6 +1049,52 @@ emit_transform_predicate_guard :: proc(
     }
 }
 
+transform_changes_value :: proc(kind: Transform_Step_Kind) -> bool {
+    return kind == .Map || kind == .Map_Indexed || kind == .Mapcat || kind == .Keep || kind == .Keep_Indexed
+}
+
+emit_projection_cleanup :: proc(
+    e: ^Emitter, b: ^strings.Builder, depth: int, value, ok: string, remaining: []Transform_Step, fold_ty: string,
+) -> string {
+    guarded := false
+    scalar_fold := type_text_is_plain_value_scalar(fold_ty)
+    for step in remaining {
+        if transform_changes_value(step.kind) {
+            scalar_fold = false
+            guarded = true
+            break
+        }
+        if step.kind != .Take { guarded = true }
+    }
+    append_indent(b, depth)
+    destroy := native_delete_target(e)
+    if scalar_fold {
+        // A scalar reduction borrows the successful item for one step.
+        fmt.sbprintf(b, "defer %s(%s)\n", destroy, value)
+    } else if !guarded {
+        fmt.sbprintf(b, "if !%s {{ %s(%s) }}\n", ok, destroy, value)
+    } else {
+        moved := transform_temp_name(e)
+        fmt.sbprintf(b, "%s := false\n", moved)
+        append_indent(b, depth)
+        fmt.sbprintf(b, "defer {{ if !%s {{ %s(%s) }} }}\n", moved, destroy, value)
+        return moved
+    }
+    return ""
+}
+
+// A plain scalar or another independently allocated projection cannot
+// carry the previous buffer onward. For other results preserve a potential
+// alias. The caller is responsible for any transferred allocation.
+finish_projection :: proc(b: ^strings.Builder, depth: int, handoff: ^string, independent := false) {
+    if handoff^ == "" { return }
+    if !independent {
+        append_indent(b, depth)
+        fmt.sbprintf(b, "%s = true\n", handoff^)
+    }
+    handoff^ = ""
+}
+
 emit_transform_pipeline_body :: proc(
     e: ^Emitter,
     builder: ^strings.Builder,
@@ -1053,6 +1103,7 @@ emit_transform_pipeline_body :: proc(
     depth: int,
     nested_stop := "",
     skip_input := "",
+    fold_ty := "",
 ) -> (value_text, value_ty: string, close_count: int, err: Compile_Error, ok: bool) {
     current_text := initial_text
     current_ty := initial_ty
@@ -1065,6 +1116,10 @@ emit_transform_pipeline_body :: proc(
         if e.loop_break_label != "" { stop = fmt.tprintf("break %s", e.loop_break_label) }
     }
     skip := skip_input if skip_input != "" else "continue"
+    // Until a projection reaches the next value-producing operation or
+    // sink, a guard can still discard it. A deferred conditional handles
+    // continue, a nested break and an early return alike.
+    handed_off := ""
     for step, i in steps {
         switch step.kind {
         case .Library:
@@ -1092,7 +1147,8 @@ emit_transform_pipeline_body :: proc(
             current_depth += 1
             close_count += 1
         case .Keep, .Keep_Indexed:
-            keep_text, keep_ty, err_keep, ok_keep := keep_callback_call(e, step.callback, current_text, current_ty, step.state_name)
+            resolved: Proc_Decl
+            keep_text, keep_ty, err_keep, ok_keep := keep_callback_call(e, step.callback, current_text, current_ty, step.state_name, &resolved)
             if !ok_keep {
                 return "", "", 0, err_keep, false
             }
@@ -1100,11 +1156,15 @@ emit_transform_pipeline_body :: proc(
             ok_temp := transform_temp_name(e)
             append_indent(builder, current_depth)
             fmt.sbprintf(builder, "%s, %s := %s\n", value_temp, ok_temp, keep_text)
+            fresh := projection_owns_buffer(e, &resolved)
+            finish_projection(builder, current_depth, &handed_off, fresh || type_text_is_plain_value_scalar(keep_ty))
             // A named Data result owns a reference even when ok is false.
             // Install cleanup before the guard or any downstream early exit.
             if keep_ty == "Data" {
                 append_indent(builder, current_depth)
                 fmt.sbprintf(builder, "defer kvist_data_release(%s)\n", value_temp)
+            } else if fresh {
+                handed_off = emit_projection_cleanup(e, builder, current_depth, value_temp, ok_temp, steps[i+1:], fold_ty)
             }
             if step.kind == .Keep_Indexed {
                 append_indent(builder, current_depth)
@@ -1232,6 +1292,7 @@ emit_transform_pipeline_body :: proc(
             }
             append_indent(builder, current_depth)
             fmt.sbprintf(builder, "%s := %s\n", temp, mapped_text)
+            finish_projection(builder, current_depth, &handed_off, type_text_is_plain_value_scalar(mapped_ty))
             if mapped_ty == "Data" {
                 append_indent(builder, current_depth)
                 fmt.sbprintf(builder, "defer kvist_data_release(%s)\n", temp)
@@ -1249,6 +1310,7 @@ emit_transform_pipeline_body :: proc(
                 return "", "", 0, err_mapped, false
             }
             if mapped_ty == "Data" {
+                finish_projection(builder, current_depth, &handed_off)
                 if transform_callback_borrows_data_result(e, step.callback) {
                     mapped_text = emit_call_text("kvist_data_retain", []string{mapped_text})
                 }
@@ -1279,6 +1341,9 @@ emit_transform_pipeline_body :: proc(
                 if !ok_inner_ty {
                     return "", "", 0, Compile_Error{message = fmt.tprintf("mapcat transform expects array-family callback result, got %s", mapped_ty), span = step.callback.span}, false
                 }
+                // An inner slice may borrow the projected row. Release the
+                // row only after leaving the expansion, even on early stop.
+                finish_projection(builder, current_depth, &handed_off, type_text_is_plain_value_scalar(inner_ty))
                 mapped_temp := transform_temp_name(e)
                 inner_temp := transform_temp_name(e)
                 append_indent(builder, current_depth)
@@ -1312,6 +1377,7 @@ emit_transform_pipeline_body :: proc(
             }
             append_indent(builder, current_depth)
             fmt.sbprintf(builder, "%s := %s\n", temp, mapped_text)
+            finish_projection(builder, current_depth, &handed_off, type_text_is_plain_value_scalar(mapped_ty))
             if mapped_ty == "Data" {
                 append_indent(builder, current_depth)
                 fmt.sbprintf(builder, "defer kvist_data_release(%s)\n", temp)
@@ -1320,6 +1386,7 @@ emit_transform_pipeline_body :: proc(
             current_ty = mapped_ty
         }
     }
+    finish_projection(builder, current_depth, &handed_off)
     return current_text, current_ty, close_count, {}, true
 }
 
@@ -1898,7 +1965,7 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         return "", err_prelude, false
     }
     item_name := emit_transform_collection_open(e, &builder, source_ty, source_is_loop_source, loop_source_spec, steps[:])
-    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2, "return kvist_acc")
+    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2, "return kvist_acc", fold_ty = acc_ty)
     if !ok_body {
         return "", err_body, false
     }

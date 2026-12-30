@@ -261,14 +261,14 @@ inspect_local_plan :: proc(
     }
 }
 
-lifetimes_locals_source :: proc(path, source: string) -> (string, Compile_Error, bool) {
+lifetimes_locals_source :: proc(path, source: string, directory := false) -> (string, Compile_Error, bool) {
     result_allocator := context.allocator
     scope := runtime.default_temp_allocator_temp_begin()
     defer runtime.default_temp_allocator_temp_end(scope)
     context.allocator = context.temp_allocator
 
     expanded: []CST_Top_Form
-    buffer := source
+    buffer := Root_Source{text = source, directory = directory}
     program, issue, ok := load_path_program(path, expanded_out = &expanded, root_source = &buffer)
     if !ok { return "", clone_compile_error(issue, result_allocator), false }
     lowered, problem, valid := lower_program(program)

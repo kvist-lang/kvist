@@ -44,13 +44,17 @@ def ownership_report(work, stderr):
 
 
 def trace_producer(work, compiler, env):
-    # This package is normally imported as a directory. Supply a file entry
-    # point in the staged copy so a direct inspection sees the same imports.
-    package = work / "src/vev"
-    with (package / "vev.kvist").open("x") as anchor:
-        anchor.write("(package vev)\n")
-    source = package / "query_resident_rule_memo.kvist"
-    report = subprocess.check_output([compiler, "lifetimes", source, "--locals"],
+    source = work / "src/vev/query_resident_rule_memo.kvist"
+    # Check the actual package selection before expansion. Inspect the
+    # directory without adding a synthetic anchor to the pinned sources.
+    for flag, selection in (([], "excluded"), (["--directory"], "directory")):
+        context = subprocess.check_output([compiler, "package-context", source, *flag],
+                                          cwd=work, env=env, text=True, timeout=120)
+        sibling = source.with_name("core.kvist")
+        row = f'{sibling}\t3\t1\tvev\t{selection}\timport\t(import arr "kvist:arr")'
+        if row not in context.splitlines():
+            raise RuntimeError(f"unexpected package selection, missing {row}")
+    report = subprocess.check_output([compiler, "lifetimes", source, "--locals", "--directory"],
                                      cwd=work, env=env, text=True, timeout=240)
     expected = {(f"deduped.{field}", kind)
                 for field in ("attr_index", "attr_sources", "attrs", "tuples", "typed_columns")

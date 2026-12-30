@@ -1,0 +1,47 @@
+(package tests)
+(import arr "kvist:arr")
+(import t "kvist:test")
+
+;; An unsuccessful append can leave several populated columns. Each
+;; column owns its buffer. The outer descriptor needs a separate delete.
+(defstruct Column [items: [dynamic]int])
+(defstruct Relation [columns: [dynamic]Column rows: int])
+
+(defn empty-relation [] -> Relation
+  (Relation :columns (make [dynamic]Column 0 2)))
+
+(defn release [rel: Relation]
+  (for [column rel.columns] (delete column.items))
+  (delete rel.columns))
+
+(defn append-columns! [out: ^Relation fail?: bool] -> bool
+  (for [n ([]int [3 5])]
+    (let [items (make [dynamic]int)]
+      (arr.push! items n)
+      (arr.push! out^.columns (Column items)))
+    (when (and fail? (= n 5)) (return false)))
+  (set! out^.rows 1)
+  true)
+
+(defn attempt [enabled?: bool fail?: bool] -> [result: Relation ok: bool]
+  (when (not enabled?) (return (empty-relation) false))
+  (let [partial (empty-relation)]
+    (when (not (append-columns! (addr partial) fail?))
+      (release partial)
+      (return (empty-relation) false))
+    (return partial true)))
+
+(t.deftest nested-owners-on-every-exit
+  (let [[skipped tried?] (attempt false false)
+        [failed accepted?] (attempt true true)
+        [hit found?] (attempt true false)]
+    (t.is (not tried?))
+    (t.is (not accepted?))
+    (t.is found?)
+    (t.is (= (len skipped.columns) 0))
+    (t.is (= (len failed.columns) 0))
+    (t.is (= (len hit.columns) 2))
+    (t.is (= hit.columns[1].items[0] 5))
+    (release skipped)
+    (release failed)
+    (release hit)))

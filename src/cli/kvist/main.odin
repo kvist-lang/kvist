@@ -33,8 +33,9 @@ print_usage :: proc() {
     fmt.println("  kvist expand <input.kvist> <form> [--no-print] [-o output.odin]")
     fmt.println("  kvist macroexpand <input.kvist> <form> [-o output.kvist] [--map output.map]")
     fmt.println("  kvist symbols <input.kvist>")
-    fmt.println("  kvist requirements <input.kvist> [--source PATH]")
-    fmt.println("  kvist lifetimes <input.kvist> [--calls | --locals [--source PATH]]")
+    fmt.println("  kvist package-context <input.kvist> [--directory] [--source PATH]")
+    fmt.println("  kvist requirements <input.kvist> [--directory] [--source PATH]")
+    fmt.println("  kvist lifetimes <input.kvist> [--calls | --locals [--directory] [--source PATH]]")
     fmt.println("  kvist explain <diagnostic-code-or-name>")
     fmt.println("  kvist editor-symbols <input.kvist> [identifier]")
     fmt.println("  kvist lookup <input.kvist> <identifier>")
@@ -58,7 +59,7 @@ is_help_arg :: proc(text: string) -> bool {
 }
 
 is_command :: proc(text: string) -> bool {
-    return is_help_arg(text) || text == "compile" || text == "dev" || text == "build" || text == "check" || text == "frontend-check" || text == "run" || text == "test" || text == "eval" || text == "repl" || text == "nrepl" || text == "__repl-worker" || text == "expand" || text == "macroexpand" || text == "symbols" || text == "requirements" || text == "lifetimes" || text == "explain" || text == "editor-symbols" || text == "lookup" || text == "complete" || text == "doc" || text == "xref" || text == "references" || text == "usages" || text == "builtin-symbols" || text == "imported-symbols" || text == "package-symbols" || text == "root" || text == "cache"
+    return is_help_arg(text) || text == "compile" || text == "dev" || text == "build" || text == "check" || text == "frontend-check" || text == "run" || text == "test" || text == "eval" || text == "repl" || text == "nrepl" || text == "__repl-worker" || text == "expand" || text == "macroexpand" || text == "symbols" || text == "package-context" || text == "requirements" || text == "lifetimes" || text == "explain" || text == "editor-symbols" || text == "lookup" || text == "complete" || text == "doc" || text == "xref" || text == "references" || text == "usages" || text == "builtin-symbols" || text == "imported-symbols" || text == "package-symbols" || text == "root" || text == "cache"
 }
 
 root_command :: proc() {
@@ -479,12 +480,7 @@ parse_symbols_command :: proc() {
 
 parse_lifetimes_command :: proc() {
     if len(os.args) >= 4 && os.args[3] == "--locals" {
-        overlay := len(os.args) == 6 && os.args[4] == "--source"
-        if len(os.args) != 4 && !overlay {
-            print_usage()
-            exit_with_timing(2)
-        }
-        local_lifetimes_command(os.args[2], os.args[5] if overlay else os.args[2])
+        inspect_source_command(4, kvist.lifetimes_locals_source)
         return
     }
     calls := len(os.args) == 4 && os.args[3] == "--calls"
@@ -621,13 +617,10 @@ main :: proc() {
         parse_macroexpand_command()
     case "symbols":
         parse_symbols_command()
+    case "package-context":
+        inspect_source_command(3, kvist.package_context_source)
     case "requirements":
-        overlay := len(os.args) == 5 && os.args[3] == "--source"
-        if len(os.args) != 3 && !overlay {
-            print_usage()
-            exit_with_timing(2)
-        }
-        requirements_command(os.args[2], os.args[4] if overlay else os.args[2])
+        inspect_source_command(3, kvist.requirements_source)
     case "lifetimes":
         parse_lifetimes_command()
     case "explain":
