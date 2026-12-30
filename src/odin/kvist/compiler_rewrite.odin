@@ -1306,7 +1306,7 @@ rewrite_scalar_type_argument :: proc(locals: ^Rewrite_Locals, form: CST_Form, in
         if !valid { return false }
         args := form.items[1:]
         fn := Proc_Decl{params = params}
-        slot, found := ownership_ir_call_parameter_index(&fn, args, first_keyword_arg_tail_start(args), index-1)
+        slot, found := call_parameter_index(selected_arguments(&fn, args), index-1)
         return found && params[slot].ty == "typeid" && strings.has_prefix(params[slot].name, "$")
     }
     return false

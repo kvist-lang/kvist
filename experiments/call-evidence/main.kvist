@@ -1,0 +1,37 @@
+(package main)
+
+(import p "./parts")
+(import c "kvist:core")
+(import arr "kvist:arr")
+
+(defstruct Item [values: [dynamic]int])
+(defstruct Row [items: [dynamic]Item])
+
+(defn copy-row [row: Row] -> Row
+  (let [items (arr.into [dynamic]Item (slice row.items 0))]
+    (Row :items items)))
+
+(defn collect [row: Row] -> [dynamic]Row
+  (let [out (make [dynamic]Row)]
+    (arr.push! out (copy-row row))
+    out))
+
+(defn cleanup []
+  (let [page (p.new-page)]
+    (p.dispose :page page :dry? false :hot? true))
+  (let [xs (make [dynamic]int)]
+    (p.release :xs xs :other 7)))
+
+(defn plus [a: int b: int] -> int (+ a b))
+
+(defn total [left: map[string]int right: map[string]int] -> int
+  (p.sum 3 (c.merge-with plus left right)))
+
+(defn choose [scores: map[string]int requests: []string] -> map[string]int
+  (c.select-keys :keys requests :source scores))
+
+(defn main []
+  (cleanup)
+  (let [left (map[string]int {"a" 2})
+        right (map[string]int {"a" 4})]
+    (println (+ 1 (total left right)))))

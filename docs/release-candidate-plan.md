@@ -12,7 +12,7 @@ Make an ordinary installation the test of what a programmer can rely on.
 The next milestone is a candidate we can evaluate. Versioning and publication
 remain separate decisions.
 
-See [the latest results](#seventh-candidate-work) and the
+See [the latest results](#eighth-candidate-work) and the
 [readiness review](#readiness-review-after-seven-candidates) for progress since the baseline.
 
 ## Why change the order now?
@@ -1090,3 +1090,99 @@ and promotion of the private pattern syntax until these checks have a
 stable baseline. Keep the generic procedures available today through
 explicit imports. No application migration depends on choosing a new
 language form.
+
+## Eighth candidate work
+
+30 December 2026 · Compared with `6e2d76d7`
+
+### A shared decision at the call site
+
+Consider a call that passes a buffer by name, after another argument.
+The compiler needs the position of the value in the source for a
+diagnostic and the position of the parameter in the declaration for
+its ownership contract. Those positions can differ.
+
+[Resolved arguments](../src/odin/kvist/resolved_calls.odin) map each
+value to its selected declaration and parameter, retaining the source
+span. A keyword label has no parameter of its own. When a callback or
+overload has no known target, the source position survives and the
+contract stays unknown. The mapping lives only for the current form
+and specialization.
+
+[Storage analysis](../src/odin/kvist/call_storage.odin) uses this mapping
+to ask what happens to an argument or one of its fields. Array cleanup
+and local inspection now use the same evidence for a destructor.
+Conditional field deletion carries the guard back to the caller.
+A temporary map can be released after a fold when the consumer is
+known to read it. Taking ownership alone does not establish deletion.
+The separate cleanup verifier still checks the generated decisions.
+This covers specific call families. Builder recognition and general
+alias analysis remain separate.
+
+[`lifetimes --calls`](tooling.md#inspect-individual-calls) now accepts
+the same directory and unsaved source options as `--locals`. The
+[comparison with the previous compiler](../experiments/call-evidence/README.md)
+checks generated Odin, source maps, diagnostics and lifetime reports.
+It also edits an imported body without changing file size or timestamp,
+then checks that the result changes from 9 to 10.
+
+### Two Vev ownership decisions
+
+The [reproductions](../experiments/data-integer-ranges/generated/vev/call-ownership/README.md)
+use Vev `2dce405c`. The direct import has 495 warnings. The contact
+fixture has 498. Compare each variant with its own baseline.
+
+* At `edn_text.kvist:2912` two arrays refer to the same string. Only
+  one list frees it. The one-array variant removes three KVO003 warnings
+  and passes the same four application tests. A reduced test exercises
+  both storage paths under memory tracking.
+* At `query_dispatch.kvist:443`, `source-db-lookup` can return the input
+  database on either exit. Replacing those returns with empty records
+  removes exactly 13 KVO008 and six conservative KVO003 warnings. This
+  changes query semantics and is a compile-only control. The separate
+  warning at line 444 follows the array stored in `empty.datoms`.
+  Changing which handle is used for cleanup isolates that warning.
+
+Both examples have a negative control that uses storage after release.
+Both produce definite KVO003 and are never executed. All variants run
+in temporary copies. The upstream applications are unchanged.
+
+### Verification and integration
+
+* Standard builds and builds with all five experimental switches each
+  passed 1,553 compiler tests and 33 CLI tests with memory tracking.
+  All 750 checks of 15 ownership properties passed, as did 24 CLI
+  reference tests and 12 Emacs tests.
+* The [direct Vev import](../experiments/data-integer-ranges/generated/vev/relation/verify.py)
+  produced identical Odin (4,470,361 bytes) and identical diagnostics
+  on cold and warm builds with both compilers. The contact report still
+  contains 498 warnings at 373 positions, 407 conservative. The
+  [nested storage test](../experiments/data-integer-ranges/generated/vev/binding/README.md)
+  reproduced 21, 16, three and finally zero leaks in successive copies.
+  All seven corrected cases passed. These are tests of application edits.
+* The [Odin recheck](odin-compatibility.md#recheck-after-sharing-call-analysis)
+  covers isolated installations, Ro Agent Ops, Kimen, Vev and five
+  cross-compilation targets. The August archive still lacks support
+  for the mandatory incremental LLVM test. The Homebrew 2026-12a build
+  passed it.
+* Local main at `118eeacb` still has the tree of review commit `9fa0d880`.
+  All ten modified documentation files and the two untracked sources
+  (`docs/design-principles.md` and `examples/collections/paid-total.kvist`)
+  match their exact contents at `d57bc523`. Keep the working files
+  intact. Recheck them before any integration. This comparison excludes
+  local build products and investigation files.
+
+### What to tackle next
+
+Follow a returned alias through the immediate caller. Start with the
+small DB lookup. Prove when both branches merely read the returned
+record, then test a caller that stores it, one that deletes an index
+through it and one that returns it again. Check named arguments and
+both exits. A later use after a real release must still be diagnosed.
+An unresolved call must still be conservative. Only then measure the
+effect on the 19 Vev warnings. Their disappearance in a modified query
+does not by itself justify suppressing them.
+
+Keep collection transfers separate. A string appended to two arrays
+needs evidence about which array releases its elements. Solving a
+returned record alias alone cannot answer that question.

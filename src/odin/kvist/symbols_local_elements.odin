@@ -114,55 +114,45 @@ inspect_local_element_loop :: proc(
     }
 }
 
-inspect_local_array_call :: proc(
-    lowering: ^Ownership_IR_Lowering, form: CST_Form, decl: ^Proc_Decl, block: int, deferred := false,
+inspect_local_append :: proc(lowering: ^Ownership_IR_Lowering, form: CST_Form, block: int) {
+    if form.items[0].local_call || len(form.items) != 3 || !form_is_native_append(lowering.emitter, form) { return }
+    if place, found := ownership_ir_growth_target(lowering, form); found {
+        elem, _ := dynamic_array_element_type(lowering.result.places[place].ty)
+        inspect_local_builder(lowering, form.items[2], place, elem, block, "[]", form.span)
+    }
+}
+
+inspect_local_array_argument :: proc(
+    lowering: ^Ownership_IR_Lowering, form: CST_Form, fact: Call_Storage, block: int, deferred: bool,
 ) {
+    arg := fact.argument
+    item := form.items[1+arg.actual]
+    if item.kind != .Symbol { return }
     if form.items[0].local_call { return }
-    if !deferred && form_is_native_append(lowering.emitter, form) {
-        if len(form.items) == 3 {
-            if place, found := ownership_ir_growth_target(lowering, form); found {
-                elem, _ := dynamic_array_element_type(lowering.result.places[place].ty)
-                inspect_local_builder(lowering, form.items[2], place, elem, block, "[]", form.span)
-            }
-        }
+    direct := decl_head_name(form) == "delete" && native_call_is_unshadowed(lowering.emitter, form.items[0])
+    if !direct && fact.kind != .Delete { return }
+    place, found := ownership_ir_lookup_name(lowering, item.text)
+    if !found { return }
+    site := arg.site
+    if direct || len(arg.decl.body) == 1 {
+        inspect_local_container_delete(lowering, place, block, site, deferred)
         return
     }
-    direct := decl_head_name(form) == "delete" && native_call_is_unshadowed(lowering.emitter, form.items[0])
-    if !direct && decl == nil { return }
-    args := form.items[1:]
-    named := first_keyword_arg_tail_start(args)
-    for arg, i in args {
-        if arg.kind != .Symbol { continue }
-        place, found := ownership_ir_lookup_name(lowering, arg.text)
-        if !found { continue }
-        if direct {
-            inspect_local_container_delete(lowering, place, block, arg.span, deferred)
-            continue
-        }
-        if !type_text_is_dynamic_array(lowering.result.places[place].ty) ||
-           !procedure_deletes_array_parameter(lowering.emitter, decl, args, named, i) { continue }
-        if len(decl.body) == 1 {
-            inspect_local_container_delete(lowering, place, block, arg.span, deferred)
-            continue
-        }
-        paths := local_element_buffers(lowering.emitter, lowering.result.places[place].ty)
-        if len(paths) == 0 { continue }
-        idx, _ := ownership_ir_call_parameter_index(decl, args, named, i)
-        param := decl.params[idx].name
-        for stmt in decl.body {
-            if decl_head_name(stmt) == "delete" && len(stmt.items) >= 2 && result_symbol_maps_to_name(stmt.items[1], param) { break }
-            if decl_head_name(stmt) != "for" || len(stmt.items) < 3 { continue }
-            row, source, simple := local_element_loop(stmt.items[1])
-            if !simple || !result_symbol_maps_to_name(source, param) { continue }
-            for deletion in stmt.items[2:] {
-                if decl_head_name(deletion) != "delete" { break }
-                for path in paths {
-                    if !local_element_delete(lowering.emitter, deletion, row, path.suffix) { continue }
-                    inspect_local_field_delete(lowering, Inspected_Element{
-                        place = place, block = block, site = arg.span, suffix = path.suffix,
-                        operation = .Helper_Delete, target = form.items[0].text, deferred = deferred,
-                    }, path.ty)
-                }
+    paths := local_element_buffers(lowering.emitter, lowering.result.places[place].ty)
+    if len(paths) == 0 { return }
+    param := arg.decl.params[arg.slot].name
+    for stmt in fact.before_delete {
+        if decl_head_name(stmt) != "for" || len(stmt.items) < 3 { continue }
+        row, source, simple := local_element_loop(stmt.items[1])
+        if !simple || !result_symbol_maps_to_name(source, param) { continue }
+        for deletion in stmt.items[2:] {
+            if decl_head_name(deletion) != "delete" { break }
+            for path in paths {
+                if !local_element_delete(lowering.emitter, deletion, row, path.suffix) { continue }
+                inspect_local_field_delete(lowering, Inspected_Element{
+                    place = place, block = block, site = site, suffix = path.suffix,
+                    operation = .Helper_Delete, target = form.items[0].text, deferred = deferred,
+                }, path.ty)
             }
         }
     }

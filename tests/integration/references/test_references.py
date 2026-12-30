@@ -274,6 +274,26 @@ class ReferencesTest(unittest.TestCase):
         self.assertIn('must declare the same package',
                       self.inspect('lifetimes', rows, '--locals', '--directory', status=1))
 
+    def test_call_inspection_uses_the_selected_unsaved_buffer(self):
+        self.write('view/shared.kvist', '(package view) (defn compute [x: int] -> int (+ x 1))')
+        target = 'view/consumer.kvist'
+        text = '(package view)\n(defn demo [] -> int (compute 3))\n'
+        buffer = self.write('buffer', text)
+        rows = self.inspect('lifetimes', target, '--directory', '--source', buffer, '--calls')
+        self.assertTrue(any(r[3:6] == ['compute', 'direct', 'compute'] and
+                            r[6].endswith('shared.kvist') for r in rows), rows)
+        self.assertFalse((self.root / target).exists())
+        self.write(target, text)
+        self.assertEqual(rows, self.inspect('lifetimes', target, '--calls', '--directory'))
+        self.write(target, '(package stale) (')
+        self.assertEqual(rows, self.inspect('lifetimes', target, '--calls', '--source', buffer, '--directory'))
+        buffer.write_text('(package other)')
+        self.assertIn('must declare the same package',
+                      self.inspect('lifetimes', target, '--source', buffer, '--calls', '--directory', status=1))
+        self.inspect('lifetimes', target, '--calls', '--calls', status=2)
+        self.inspect('lifetimes', target, '--directory', status=2)
+        self.inspect('requirements', target, '--calls', status=2)
+
     def test_local_options_do_not_depend_on_position(self):
         file = self.write('records/screen.kvist', '(package records)')
         buffer = self.write('buffer', '(package records) (defn run [] (let [a (make [dynamic]int)] (delete a)))')
@@ -357,7 +377,7 @@ class ReferencesTest(unittest.TestCase):
         overlay.write_text('(package other)')
         self.assertIn('must declare the same package',
                       self.inspect('requirements', new, '--source', overlay, '--directory', status=1))
-        self.inspect('lifetimes', new, '--calls', '--directory', status=2)
+        self.inspect('lifetimes', new, '--calls', '--locals', status=2)
         self.inspect('package-context', new, '--directory', '--directory', status=2)
 
 

@@ -372,9 +372,9 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
         mask: u64
         if len(called.params) > 64 { return true }
         args := form.items[1:]
-        named_start := first_keyword_arg_tail_start(args)
+        params := selected_arguments(called, args)
         for arg, arg_index in args {
-            parameter_index, found := ownership_ir_call_parameter_index(called, args, named_start, arg_index)
+            parameter_index, found := call_parameter_index(params, arg_index)
             if found && result_dependency_expr(e, arg, names, "", 0, 1, query, depth+1) { mask |= u64(1) << uint(parameter_index) }
         }
         return result_dependency_proc(e, called, index, mask, query, depth+1)
@@ -396,9 +396,9 @@ call_results_dependency :: proc(e: ^Emitter, form: CST_Form, decl: ^Proc_Decl, n
     defer delete(query.states)
     mask: u64
     args := form.items[1:]
-    named_start := first_keyword_arg_tail_start(args)
+    params := selected_arguments(decl, args)
     for arg, argument_index in args {
-        index, found := ownership_ir_call_parameter_index(decl, args, named_start, argument_index)
+        index, found := call_parameter_index(params, argument_index)
         if found && result_dependency_name(arg, names) { mask |= u64(1) << uint(index) }
     }
     for _, index in decl.returns.named {
@@ -431,10 +431,10 @@ borrowed_call_inputs :: proc(
     _, fn, found := resolve_proc_call_decl(e, form.items[0].text)
     if !found || fn == nil || len(fn.params) > 64 { return nil, 0 }
     args := form.items[1:]
-    named := first_keyword_arg_tail_start(args)
+    params := selected_arguments(fn, args)
     mask: u64
     for arg, i in args {
-        slot, known := ownership_ir_call_parameter_index(fn, args, named, i)
+        slot, known := call_parameter_index(params, i)
         if !known || !parameter_returns_view(fn.params[slot]) { continue }
         if (len(names) > 0 && result_dependency_expr(e, arg, names, fn.params[slot].ty, 0, 1, query, 0)) ||
            (include_temporaries && form_produces_owned_value(arg, e) &&

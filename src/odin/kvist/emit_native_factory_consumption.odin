@@ -45,7 +45,7 @@ native_factory_mutates :: proc(e: ^Emitter, forms: []CST_Form, root, field: stri
         if head == "addr" && len(form.items) == 2 && native_factory_names_place(form.items[1], root, field) { return true }
         _, called, resolved := resolve_proc_call_decl(e, head)
         args := form.items[1:]
-        named := first_keyword_arg_tail_start(args)
+        params := selected_arguments(called, args)
         for arg, index in args {
             addressed := false
             target := arg
@@ -57,7 +57,7 @@ native_factory_mutates :: proc(e: ^Emitter, forms: []CST_Form, root, field: stri
                 defer delete(mapped)
                 if mapped == root {
                     if !resolved || called == nil { return true }
-                    parameter, found := ownership_ir_call_parameter_index(called, args, named, index)
+                    parameter, found := call_parameter_index(params, index)
                     if !found || !strings.has_prefix(called.params[parameter].ty, "^") { return true }
                     key := Native_Factory_Mutation_Key{called, parameter, field}
                     mutated, cached := query.mutations[key]
@@ -110,10 +110,10 @@ native_factory_call_destroys :: proc(e: ^Emitter, form: CST_Form, alias, field: 
     _, called, resolved := resolve_proc_call_decl(e, head)
     if !resolved || called == nil { return false }
     args := form.items[1:]
-    named := first_keyword_arg_tail_start(args)
+    params := selected_arguments(called, args)
     for arg, index in args {
         if !cleanup_arg_names_value(arg, alias) { continue }
-        parameter, found := ownership_ir_call_parameter_index(called, args, named, index)
+        parameter, found := call_parameter_index(params, index)
         if !found { continue }
         if procedure_definitely_cleans_parameter_field(called, parameter, field, e) { return true }
         stable: [dynamic]Native_Factory_Fact
