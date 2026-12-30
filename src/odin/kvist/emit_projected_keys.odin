@@ -49,8 +49,12 @@ projected_key_slot :: proc(e: ^Emitter, form: CST_Form, selected: ^Proc_Decl = n
     if decl_head_name(body) == "let" {
         if len(positions) != 2 || !strings.has_suffix(fn.name, "__count_by") ||
            !data_key_projection(e, form.items[positions[0]]) { return 0 }
+        ensure_emitter_indexes(e)
+        idx, found := e.proc_indices[fn.name]
+        if !found || &e.decls[idx].proc_decl != fn { return 0 }
         library: string
-        if !core_protocol_source(fn.source_path, &library) { return 0 }
+        defer delete(library)
+        if !core_protocol_source(e.decls[idx].source_path, &library) { return 0 }
         if depth == 0 {
             ty, known := obvious_form_type(e, form.items[positions[1]])
             if !known || ty != "Data" { return 0 }
