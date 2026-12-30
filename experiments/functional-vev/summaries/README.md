@@ -1,14 +1,18 @@
 # Resuming an index scan and ranking tasks
 
-The [driver](verify.py) unpacks Vev `5954b496` into a temporary directory.
-It runs the original 13 task tests, then four [new tests](main.kvist) on
-the same application packages, with memory tracking in both debug and
-optimized builds. The [benchmark](bench/main.kvist) runs with `-o:speed`.
+The [driver](verify.py) unpacks Vev `908c1a34` into a temporary directory.
+It runs the original 13 task tests, then four [summary tests](main.kvist) and
+two [page tests](pages.kvist) on the same application packages, with
+memory tracking in both debug and optimized builds.
+The [benchmark](bench/main.kvist) runs with `-o:speed`.
 
 ```sh
 TMPDIR=/tmp python3 -Bu experiments/functional-vev/summaries/verify.py \
   --vev ~/Projects/vev --compiler ./kvist
 ```
+
+Pass `--previous` to repeat the same checks on Vev `5954b496`. Both
+archives contain the same task model and index code.
 
 ## One lookahead, one cursor
 
@@ -30,11 +34,44 @@ priority to zero produces three runs with keys 0, 1 and 0. Removing
 task 5's priority instead causes a failure while reading the second run.
 The caller gets no partial count and a retry makes no further read.
 
+## A page between two transforms
+
+The [page example](pages.kvist) uses the same cursor. It groups tasks
+by a fixed page width and assigns each page the most urgent priority
+in it. The [experimental adapter](../../collection-contracts/pipeline/groups/groups.kvist)
+lets an ordinary downstream reduction decide when to stop.
+
+```clojure
+(def- priorities (map by-priority))
+(groups.defreducer reduce-pages Pages int Page priorities summarize valid?)
+(extend-type Pages coll.Reducible (reduce-step reduce-pages))
+
+(def- first-ordinary (comp (filter ordinary?) (map size) (take 1)))
+(transduce first-ordinary + 0 pages)
+```
+
+Only `Page` values with a priority and a size leave the adapter.
+The caller supplies the integer scratch buffer and a status pointer.
+Changing task 1's priority gives ranks `[1 0 1 1 2]`. Both scans skip
+the first page because it contains a zero. Both return size two.
+
+| Width | First page without a zero | Last ID read | End of input checked | Status |
+| ---: | --- | ---: | --- | --- |
+| 2 | `[1 1]` | 5 | No | Stopped |
+| 3 | `[1 2]` | 6 | Yes | Stopped |
+
+On the original snapshot, `tally.into!` counts one page at each
+priority with width two. Removing task 5's priority leaves the first
+page in the map and reports `Failed`. Task 4 was waiting for its
+partner and never counts as a short page. Check the status before
+publishing the map as a complete result.
+
 ## Which task has the most direct dependents?
 
 All three [query plans](queries/queries.kvist) use `coll.max-by` over the same
-project index. A tie goes to the first task. A dependency can cross
-projects. The direct plan looks up incoming links per candidate, like the
+project index. The tests check the expected winners on both indexes.
+A tie goes to the first task. A dependency can cross projects.
+The direct plan looks up incoming links per candidate, like the
 [original task query](../journal/README.md#choosing-a-task). The counted
 plan scans the snapshot's facts once, offers only `requires` links to
 `coll.count-by`, then scores every candidate from the resulting map.
@@ -46,6 +83,8 @@ A saved rule selects the references and produces their target IDs.
 This replaces the dedicated `Requirements` adapter in the counted plan.
 
 ```clojure
+(import tally "kvist:coll/tally")
+
 (def- targets (comp (filter requirement?) (map target)))
 
 (let [counts (make (map int int)) :defer]
@@ -53,7 +92,7 @@ This replaces the dedicated `Requirements` adapter in the counted plan.
   (rank db scopes counts))
 ```
 
-The [experimental consumer](../../collection-contracts/counts/tally/tally.kvist)
+The [experimental consumer](../../../src/kvist/coll/tally/tally.kvist)
 expands to an ordinary `transduce`. It returns the number of accepted
 keys. This query needs just the map. The [file example](../../collection-contracts/rows/counts.kvist)
 uses both results and checks the reader for errors.
@@ -78,7 +117,7 @@ storage of the dedicated adapter. The driver rotates the three plans
 and reports medians of ten samples after one warmup. Timings are
 observations on one machine, with no pass threshold.
 
-### Measured tradeoff
+### Measured tradeoff on Vev `5954b496`
 
 30 December 2026, Apple M1 Pro, Odin `dev-2026-09:a2fb372b7`,
 standard Kvist with the ninth milestone libraries. Other tests ran
@@ -102,3 +141,13 @@ batch in both counting plans. All three paths returned to zero live
 bytes. Looking up a few tasks directly avoids a scan and the table. Counting once can pay off across
 many projects on the same snapshot. Recheck the crossover for a
 different mix of links, project sizes or unrelated facts.
+
+### Recheck on Vev `908c1a34`
+
+The same machine and compiler ran all 198 samples again with the
+shared `kvist:coll/tally` package. A single 16-task project took
+2.5 µs direct, 70.0 µs counted and 69.3 µs projected. Across 64
+distinct projects those times were 118.0, 93.9 and 92.0 µs. Both
+counting plans still allocated eight times and peaked at 37,120
+bytes. Direct still allocated nothing. The buffered page tests run
+separately from these three query plans.

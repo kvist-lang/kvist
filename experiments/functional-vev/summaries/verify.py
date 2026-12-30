@@ -12,11 +12,11 @@ import tempfile
 
 
 HERE = Path(__file__).resolve().parent
-VEV = "5954b49630d399eb539eef09267d9d9368474bda"
+VEV = "908c1a34eb439fc5beeef6bca5896f7e98a60ce6"
 TASKS = Path("experiments/functional/tasks")
 
 sys.path.insert(0, str(HERE.parent))
-from journal.verify import unpack
+from journal.verify import TRANSFORMED, unpack
 from recovery.verify import check
 
 
@@ -60,6 +60,7 @@ def main():
     parser.add_argument("--vev", required=True, type=Path)
     parser.add_argument("--compiler", required=True, type=Path)
     parser.add_argument("--library", type=Path, default=HERE.parents[2] / "src/kvist")
+    parser.add_argument("--previous", action="store_true", help="repeat with Vev 5954b496")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="kvist-summary-") as tmp:
         work = Path(tmp).resolve()
@@ -68,12 +69,12 @@ def main():
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "KVIST_NO_COMPILE_CACHE"):
             env.pop(key, None)
         cli = args.compiler.resolve()
-        unpack(work, env, args.vev, VEV)
+        unpack(work, env, args.vev, TRANSFORMED if args.previous else VEV)
         check(work, env, cli, TASKS / "main.kvist", "tasks", 13)
         destination = TASKS / "summaries"
         shutil.copytree(HERE, work / destination, ignore=shutil.ignore_patterns("*.py", "*.md", "__pycache__"))
-        shutil.copytree(HERE.parents[1] / "collection-contracts/counts/tally", work / destination / "tally")
-        check(work, env, cli, destination / "main.kvist", "summaries", 4)
+        shutil.copytree(HERE.parents[1] / "collection-contracts/pipeline/groups", work / destination / "groups")
+        check(work, env, cli, destination / "main.kvist", "summaries", 6)
         measure(work, env, cli)
 
 
