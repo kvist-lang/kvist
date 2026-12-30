@@ -78,6 +78,24 @@ a shared cache and once with caching disabled. It compares all generated
 files and source maps within each configuration, requires a hit on the
 second run and reports the first lookup separately.
 
+## Checking an installation
+
+Run `./scripts/test_install.sh` to test the current working tree. To
+repeat the check from a committed archive with a particular Odin, use
+
+```sh
+python3 scripts/test_odin_matrix.py --installed --nrepl /path/to/odin
+```
+
+This builds a standard optimized installation with a space in the
+prefix. A consumer outside the source tree runs the Data, core,
+transform, map and ownership examples without `KVIST_ROOT`. Lookup
+must point into the installed library. The script also checks the
+source location of an invalid borrow and compares anchored, single
+file and directory package selection. Each run uses a temporary
+directory and removes its installation afterwards. Use `--installed`
+with the native standard configuration only.
+
 ## Cross-compilation and experiments
 
 Repeat `--target` to check multiple systems with a single host CLI. Add

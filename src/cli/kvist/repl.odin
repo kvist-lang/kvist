@@ -1895,6 +1895,32 @@ repl_diagnostic_clone :: proc(
     return cloned
 }
 
+repl_append_compile_note :: proc(
+    diagnostics: ^[dynamic]Repl_Diagnostic, note: kvist.Compile_Note,
+    input, source, eval_source_path: string, eval_start_line, eval_start_column: int,
+) {
+    if note.message == "" { return }
+    path := note.source_path
+    line, column, end_line, end_column := note.line, note.column, note.end_line, note.end_column
+    if path == "" && note.span.source == .Eval {
+        path = eval_source_path
+        line, column, end_line, end_column =
+            repl_diagnostic_range(source, note.span, eval_start_line, eval_start_column)
+    } else if path == "" {
+        path = input
+    }
+    append(diagnostics, Repl_Diagnostic{
+        severity = strings.clone("note"),
+        phase = strings.clone("compile"),
+        message = strings.clone(note.message),
+        source_path = strings.clone(path),
+        line = line,
+        column = column,
+        end_line = end_line,
+        end_column = end_column,
+    })
+}
+
 repl_diagnostic_range :: proc(
     source: string,
     span: kvist.Span,
@@ -9427,26 +9453,8 @@ repl_compile_generation :: proc(
                 end_line = end_line,
                 end_column = end_column,
             })
-            if note := compile_err.note; note != nil {
-                path := note.source_path
-                line, column, end_line, end_column = note.line, note.column, note.end_line, note.end_column
-                if path == "" && note.span.source == .Eval {
-                    path = eval_source_path
-                    line, column, end_line, end_column =
-                        repl_diagnostic_range(source, note.span, eval_start_line, eval_start_column)
-                } else if path == "" {
-                    path = input
-                }
-                append(diagnostics, Repl_Diagnostic{
-                    severity = strings.clone("note"),
-                    phase = strings.clone("compile"),
-                    message = strings.clone(note.message),
-                    source_path = strings.clone(path),
-                    line = line,
-                    column = column,
-                    end_line = end_line,
-                    end_column = end_column,
-                })
+            if compile_err.note != nil {
+                repl_append_compile_note(diagnostics, compile_err.note^, input, source, eval_source_path, eval_start_line, eval_start_column)
             }
         }
         formatted := kvist.format_eval_compile_error(input, input_data, source, compile_err)
@@ -9583,6 +9591,7 @@ repl_compile_generation :: proc(
                 end_line = end_line,
                 end_column = end_column,
             })
+            repl_append_compile_note(diagnostics, warning.note, input, source, eval_source_path, eval_start_line, eval_start_column)
             if owned_warning_source != nil {
                 delete(owned_warning_source)
             }

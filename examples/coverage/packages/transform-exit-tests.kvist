@@ -626,3 +626,62 @@
   (t.is (= (with-local choose-item ([]int [])) 9))
   (t.is (= (with-local-iterator choose-item) 1))
   (t.is (= (with-wide widen-item) 8)))
+
+(defn- over-one? [x: int] -> bool (> x 1))
+(defn- wide-visit [x: int] -> i64 (i64 (visit x)))
+
+;; The package predicate rejects everything. Save the caller's predicate
+;; and mapper, then hide both names before using the transform twice.
+(defn- saved-stages [reject?: (fn [x: int] -> bool) wide-visit: (fn [x: int] -> i64) xs: []int] -> i64
+  (let [selected (filter reject?)
+        xf (comp selected (map wide-visit) (take 1))
+        reject? false
+        wide-visit 9
+        total (transduce xf + (i64 0) xs)]
+    (for [v (numbers) :transform xf]
+      (set! total (+ total v)))
+    total))
+
+(t.deftest saved-function-parameters-follow-the-definition
+  (reset-traces!)
+  (t.is (= (saved-stages over-one? wide-visit ([]int [1 7 9])) 9))
+  (t.is (= visits 2))
+  (t.is (= pulls 2))
+  (t.is (= disposals 1))
+  (reset-traces!))
+
+(defn- collect-parameters [kvist-source: (fn [x: int] -> i64) kvist-out: (fn [x: int] -> bool) xs: []int] -> i64
+  (let [out (into [dynamic]i64 (comp (filter kvist-out) (map kvist-source) (take 1)) xs) :defer]
+    (arr.into! out (comp (remove kvist-out) (map kvist-source)) xs)
+    (+ out[0] out[1])))
+
+(t.deftest lexical-callbacks-and-generated-storage-have-independent-names
+  (reset-traces!)
+  (t.is (= (collect-parameters wide-visit over-one? ([]int [1 7 9])) 8))
+  (t.is (= visits 2))
+  (reset-traces!))
+
+(defn- prefix-sum [ready?: (fn [x: int] -> bool) xs: []int] -> int
+  (let [middle (comp (drop-while ready?) (take-while ready?))]
+    (transduce middle + 0 xs)))
+
+(t.deftest saved-predicate-used-at-two-steps
+  (set! visits 0)
+  (t.is (= 0 (prefix-sum first-only? ([]int [1 1 2 1]))))
+  (t.is (= visits 4))
+  (set! visits 0))
+
+(defn- choose-projection [] -> (fn [x: int] -> i64)
+  (inc! visits)
+  wide-visit)
+
+(t.deftest saved-callback-factory-runs-once
+  (reset-traces!)
+  (let [project (choose-projection)
+        xf (map project)
+        empty-sum (transduce xf + (i64 0) ([]int []))
+        total (transduce xf + (i64 0) ([]int [4 5]))]
+    (t.is (= empty-sum 0))
+    (t.is (= total 9))
+    (t.is (= visits 3)))
+  (reset-traces!))

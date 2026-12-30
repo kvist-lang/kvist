@@ -1,6 +1,6 @@
 # Selecting and updating native map entries
 
-The [two core procedures](../../../src/kvist/core/maps.kvist) work
+The [four core procedures](../../../src/kvist/core/maps.kvist) work
 through an explicit import in the standard compiler. See the
 [package guide](../../../docs/packages.md#selecting-keys-and-updating-values)
 for the complete inventory example.
@@ -9,7 +9,7 @@ for the complete inventory example.
 kvist test experiments/core-foundations/native-maps/main.kvist --track-memory --ownership-audit
 ```
 
-The [eleven tests](main.kvist) check presence, copies and storage.
+The [tests](main.kvist) check presence, copies and storage.
 
 | Case | Result |
 |---|---|
@@ -30,6 +30,25 @@ two eager tables with a nonallocating predicate. The first table reserves
 at most the smaller of the source count and request count as its capacity
 hint. A miss still costs a lookup. For a single query, `(get m k fallback)`
 avoids constructing either table.
+
+## Folding a merged table
+
+Seven additional [cases](main.kvist) check the
+[merge and fold example](../../../docs/packages.md#combining-and-folding-native-maps).
+They cover zero on either side of a collision, empty and disjoint
+inputs, source aliasing, a record accumulator, a callback with captures,
+distinct backing allocations for equal keys, and agreement with Data.
+A tracking allocator observes zero allocations in a scalar fold of a
+prebuilt table. The callback counts bytes in each key and adds three
+times the value. The merge itself needs a new table.
+
+A direct `(reduce-kv step 0 (merge-with combine a b))` exposed a gap
+in temporary cleanup. The previous compiler asked for a binding even
+when the fold just iterated over the table. The [regression tests](../../../tests/compiler_native_map_helpers_test.odin)
+check one release after iteration, rejection of opaque uses and a
+same-size edit to an imported consumer. This proof requires plain
+values, plain or string keys and a scalar result. The map parameter
+must be used only for direct iteration by value.
 
 ## Lifetime boundaries
 

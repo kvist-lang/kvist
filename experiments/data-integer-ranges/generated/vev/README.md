@@ -278,3 +278,25 @@ the storage paths before and after shallow cleanup, and `--nested` to
 run seven more cases. Temporary edits to the application reduced 21
 leaks to zero in those seven cases. Only one warning disappeared.
 Use the memory checks as well as the report when evaluating a change.
+
+## Reading the seventh candidate report
+
+The same 498 warnings at 373 positions remain. A potential release can
+leave storage live. Twelve KVO003 that previously assumed a release on
+every path are now conservative. The report has 407 conservative
+warnings in all. The [pinned comparison](relation/README.md) also checks
+that the generated Odin stays identical.
+
+The JSON report preserves each field. When the compiler points to a
+cleanup condition, the warning has a `cleanup_guard` with its source
+`location`, optional procedure name and the boolean `required` for
+one path. The report counts 60 such warnings at 16 call sites
+(`guarded_fields`) and ten distinct condition positions
+(`guard_locations`). Group by condition to find related ownership
+decisions. Do not count those groups as leaks.
+
+For example, all 21 warnings at `index_storage.kvist:2824:34` trace
+back to two conditions in `shared_index_log.kvist`. The
+[reference count example](reference-count/README.md) runs both exit
+paths and a retained copy. The [binding comparison](binding/README.md#compare-the-two-builders)
+shows why an independently allocated array can still borrow its elements.

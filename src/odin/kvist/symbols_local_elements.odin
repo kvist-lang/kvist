@@ -9,7 +9,7 @@ Inspected_Element :: struct {
     site: Span,
     suffix: string,
     nested: string,
-    operation: enum {Outer_Delete, Field_Delete, Copy, Helper_Delete},
+    operation: enum {Outer_Delete, Field_Delete, Copy, Helper_Delete, Build},
     target: string,
     deferred: bool,
 }
@@ -114,10 +114,19 @@ inspect_local_element_loop :: proc(
     }
 }
 
-inspect_local_array_cleanup :: proc(
+inspect_local_array_call :: proc(
     lowering: ^Ownership_IR_Lowering, form: CST_Form, decl: ^Proc_Decl, block: int, deferred := false,
 ) {
     if form.items[0].local_call { return }
+    if !deferred && form_is_native_append(lowering.emitter, form) {
+        if len(form.items) == 3 {
+            if place, found := ownership_ir_growth_target(lowering, form); found {
+                elem, _ := dynamic_array_element_type(lowering.result.places[place].ty)
+                inspect_local_builder(lowering, form.items[2], place, elem, block, "[]", form.span)
+            }
+        }
+        return
+    }
     direct := decl_head_name(form) == "delete" && native_call_is_unshadowed(lowering.emitter, form.items[0])
     if !direct && decl == nil { return }
     args := form.items[1:]
@@ -166,6 +175,7 @@ local_element_detail :: proc(effect: Inspected_Element, name: string) -> string 
         return fmt.tprintf("%sdelete of %s does not release %s%s", prefix, path, path, effect.nested)
     }
     switch effect.operation {
+    case .Build: return fmt.tprintf("%s %s", path, effect.target)
     case .Outer_Delete: return fmt.tprintf("%sdelete of %s does not release %s", prefix, name, path)
     case .Field_Delete: return fmt.tprintf("delete %s for this row", path)
     case .Copy: return fmt.tprintf("%s%s shares storage with %s", effect.target, effect.suffix, path)

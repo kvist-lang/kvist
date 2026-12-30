@@ -16,22 +16,38 @@ VEV = "2dce405cecddb41ad7b87f5dd9276ca31c97fc1e"
 
 def ownership_report(work, stderr):
     """Keep field-level warnings separate even when they share a source position."""
-    warnings = []
-    for line in stderr.splitlines():
-        if "warning[KVO" not in line:
-            continue
-        match = re.fullmatch(r"(.+):(\d+):(\d+): warning\[(KVO\d+/[\w-]+)(, conservative)?\]: (.+)", line)
-        if not match:
-            raise RuntimeError(f"unrecognized ownership warning: {line}")
-        name, row, col, category, conservative, message = match.groups()
+    def position(name, row, col):
         try:
             source = (work / name).resolve().relative_to(work)
         except ValueError:
-            raise RuntimeError(f"warning outside staged source: {line}") from None
+            raise RuntimeError(f"diagnostic outside staged source: {name}") from None
         if source.parts[:2] not in (("src", "vev"), ("src", "vev_app")):
-            raise RuntimeError(f"unexpected ownership warning: {line}")
-        warnings.append(dict(location=f"{source.as_posix()}:{row}:{col}", category=category,
-                             conservative=bool(conservative), message=message))
+            raise RuntimeError(f"unexpected ownership diagnostic: {name}")
+        return f"{source.as_posix()}:{row}:{col}"
+
+    warnings = []
+    pending = None
+    for line in stderr.splitlines():
+        if "warning[KVO" in line:
+            match = re.fullmatch(r"(.+):(\d+):(\d+): warning\[(KVO\d+/[\w-]+)(, conservative)?\]: (.+)", line)
+            if not match:
+                raise RuntimeError(f"unrecognized ownership warning: {line}")
+            name, row, col, category, conservative, message = match.groups()
+            pending = dict(location=position(name, row, col), category=category,
+                           conservative=bool(conservative), message=message)
+            warnings.append(pending)
+        elif ": note: one cleanup path" in line:
+            guard = re.fullmatch(
+                r"(.+):(\d+):(\d+): note: one cleanup path(?: in (\S+))? requires this condition to be (true|false)",
+                line)
+            if not guard or not pending or not pending["category"].startswith("KVO008/"):
+                raise RuntimeError(f"unexpected cleanup note: {line}")
+            name, row, col, procedure, value = guard.groups()
+            pending["cleanup_guard"] = dict(location=position(name, row, col), procedure=procedure,
+                                            required=value == "true")
+            pending = None
+        elif re.search(r":\d+:\d+: (?:note|error|warning)\b", line):
+            pending = None
 
     def counts(entries):
         return dict(total=len(entries), conservative=sum(w["conservative"] for w in entries),
@@ -40,7 +56,10 @@ def ownership_report(work, stderr):
     categories = sorted({w["category"] for w in warnings})
     by_category = {c: counts([w for w in warnings if w["category"] == c]) for c in categories}
     warnings.sort(key=lambda w: (w["location"], w["category"], w["conservative"], w["message"]))
-    return dict(vev_revision=VEV, **counts(warnings), by_category=by_category, warnings=warnings)
+    guards = [w["cleanup_guard"] for w in warnings if "cleanup_guard" in w]
+    return dict(vev_revision=VEV, **counts(warnings), by_category=by_category,
+                guarded_fields=len(guards), guard_locations=len({g["location"] for g in guards}),
+                warnings=warnings)
 
 
 def trace_producer(work, compiler, env):
@@ -108,6 +127,8 @@ def check(work, repo, compiler=None, report_path=None, trace=False):
     if report_path:
         report_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
         print(f"{report['conservative']} conservative warnings, {report['locations']} distinct positions.")
+        print(f"{report['guarded_fields']} field warnings point to "
+              f"{report['guard_locations']} distinct cleanup conditions.")
         for category, counts in report['by_category'].items():
             print(f"{category} {counts['total']} warnings, {counts['conservative']} conservative, "
                   f"{counts['locations']} positions")

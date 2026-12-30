@@ -1,0 +1,50 @@
+(package tests)
+(import t "kvist:test")
+
+(defstruct Page [entries: [dynamic]int count-cell: [dynamic]int])
+(defstruct Snapshot [page: Page])
+(defstruct Connection [snapshot: Snapshot])
+
+(defn new-snapshot [] -> Snapshot
+  (Snapshot (Page ([dynamic]int [37]) ([dynamic]int [1]))))
+
+(defn retain-page [page: Page]
+  (set! page.count-cell[0] (+ page.count-cell[0] 1)))
+
+(defn release-page [page: Page]
+  (set! page.count-cell[0] (- page.count-cell[0] 1))
+  (when (= page.count-cell[0] 0)
+    (delete page.entries)
+    (delete page.count-cell)))
+
+(defn dispose [snapshot: Snapshot] (release-page snapshot.page))
+
+(defn metadata [snapshot: Snapshot valid: bool] -> bool
+  (and valid (> (count snapshot.page.entries) 0)))
+
+(defn connect [valid: bool] -> [connection: Connection ok: bool]
+  (let [snapshot (new-snapshot)
+        ready (metadata snapshot valid)]
+    (when (not ready)
+      (dispose snapshot)
+      (return (Connection) false))
+    (return (Connection :snapshot snapshot) true)))
+
+(t.deftest failed-connect
+  (let [[conn ok] (connect false)]
+    (t.is (not ok))
+    (t.is (= 0 (count conn.snapshot.page.entries)))))
+
+(t.deftest successful-connect
+  (let [[conn ok] (connect true)]
+    (t.is ok)
+    (t.is (= 37 conn.snapshot.page.entries[0]))
+    (dispose conn.snapshot)))
+
+(t.deftest retained-snapshot
+  (let [snapshot (new-snapshot) saved snapshot]
+    (retain-page saved.page)
+    (dispose snapshot)
+    (t.is (= 1 saved.page.count-cell[0]))
+    (t.is (= 37 saved.page.entries[0]))
+    (dispose saved)))

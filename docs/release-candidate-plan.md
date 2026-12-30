@@ -12,7 +12,8 @@ Make an ordinary installation the test of what a programmer can rely on.
 The next milestone is a candidate we can evaluate. Versioning and publication
 remain separate decisions.
 
-See [the latest results and next priorities](#sixth-candidate-work) for progress since the baseline.
+See [the latest results](#seventh-candidate-work) and the
+[readiness review](#readiness-review-after-seven-candidates) for progress since the baseline.
 
 ## Why change the order now?
 
@@ -895,7 +896,7 @@ snapshot comparison still distinguishes 40 warnings about the order
 of owners from nine leaks on reset. The listener and reset contracts
 remain application decisions.
 
-### Next priorities
+### Priorities for the seventh candidate
 
 1. Follow the 21 KVO008 at `index_storage.kvist:2824:34`. Check what
    `shared-write-state-from-shared-snapshot-metadata` takes from the
@@ -910,3 +911,182 @@ remain application decisions.
    steps with the same shadowing and evaluation checks as reducers.
    Start with scalar inputs. Preserve static source selection and keep
    borrowed results dependent on a visible body or an explicit contract.
+
+## Seventh candidate work
+
+30 December 2026 · Compared with `7a14237a` on `review/kvist-native`
+
+### What the three investigations established
+
+**Conditional destruction.** Vev's snapshot metadata reader borrows the
+input. The caller deletes it on failure and stores it on success.
+The 21 field warnings belong to the failure branch. Seven records
+have three buffers each. Their destructors release storage only when
+a manual reference count reaches zero. A compiler cannot infer the
+reference-counting contract from an integer comparison.
+
+KVO008 now points to the [cleanup condition](ownership.md#when-cleanup-depends-on-a-condition)
+when the body supplies evidence. This note can cross package files.
+It explains one path. The cleanup plan still suppresses an unsafe
+second delete, while the value analysis keeps the possibility that
+the storage survived. A retained handle can therefore remain usable.
+The [three runtime cases](../experiments/data-integer-ranges/generated/vev/reference-count/README.md)
+cover failure, successful transfer and a shared page.
+
+This investigation also exposed a silent leak. Suppose `dispose`
+deletes the dynamic array `p.xs` in a record passed by value.
+
+```clojure
+(defn maybe [stop: bool p: Page]
+  (when stop (return))
+  (dispose p))
+```
+
+The old compiler inferred unconditional consumption through the
+forwarder. A caller that creates a page and just calls `maybe` leaks
+one allocation when `stop` is true. The compiler now reports KVO008
+at the call with a note at `stop`. The program still has to decide
+who releases the page. Disposing on both exits passed memory tracking.
+[Controls](../tests/compiler_aggregate_handoff_test.odin) distinguish
+a direct field destructor from a procedure that stores the record
+in another collection. This refinement covers an untouched record
+passed to a visible final call that directly deletes fields.
+
+**Copies and loans.** [Two Vev builders](../experiments/data-integer-ranges/generated/vev/binding/README.md#compare-the-two-builders)
+have the same signature. Both allocate an item array. One appends
+whole rows and shares their payloads. The other rebuilds the nested
+array in the vector, map and set branches and returns its input in
+the fallback. `kvist lifetimes --locals` can now show this difference
+at a call or append. A change of body with an unchanged signature
+updates the report, including in an unsaved buffer. These observations
+do not add automatic destruction.
+
+**Reusable transforms.** Ordinary scalar function parameters now work
+directly with `map`, `filter`, `remove`, `take-while` and `drop-while`.
+A [saved local transform](transforms.md#save-a-step-with-a-local-function)
+captures the chosen function at definition. Reusing it with empty
+and nonempty inputs evaluates the factory once. Later shadowing
+preserves the captured value. The tests include a change from `int`
+to `i64`, early exit, generated name collisions, direct loops, `defiter`
+and static reduction adapters. The ordinary callback may be indirect.
+Borrowed buffers still need visible lifetime evidence.
+
+### Moving more work into Kvist
+
+[`merge-with` and `reduce-kv`](packages.md#combining-and-folding-native-maps)
+are ordinary generic procedures in [kvist.core](../src/kvist/core/maps.kvist),
+available through an explicit import. They use the callback-first
+order of their Data counterparts. A collision calls the combiner
+once and stores the left key. A zero value is present. The native
+fold needs no entries array. Its scalar measurement recorded zero
+allocations. Map iteration order remains unspecified.
+
+The useful test of the abstraction was a pipeline that folds a
+temporary merge. The previous compiler rejected the owned argument.
+Kvist now checks the selected consumer's body for direct iteration
+by value before releasing the table. This reuses the analysis of
+record readers. An opaque call, write, address escape or borrowed
+result keeps the explicit binding requirement. A same-size edit
+to the imported consumer invalidates the proof.
+
+### Application evidence
+
+The [full Vev report](../experiments/data-integer-ranges/generated/vev/README.md#reading-the-seventh-candidate-report)
+still has 498 warnings at 373 positions. All categories, source sites
+and messages match. Twelve KVO003 changed from definite to conservative.
+Sixty KVO008 now identify ten distinct conditions. The direct import
+keeps 495 warnings and byte-identical generated Odin. The two snapshot
+conditions account for three and eighteen fields respectively.
+
+Both binding drivers verified the original storage paths and the
+temporary application fixes. Five cases went from seven leaks to zero
+and seven nested cases from 21 to zero. The snapshot comparison still
+separates 40 ownership warnings from nine allocations lost on reset.
+These application edits exist only in isolated archives.
+
+The [Ro Next comparison](../experiments/core-foundations/native-maps/profiles/README.md)
+passed the original 17 tests and four projection cases. On the
+16-profile input, indexing reduced visits from 136 to 16 but raised
+peak bytes from 6,440 to 7,400. Finding just the first profile took
+one visit with a scan and three with the index. Keep the scan for a
+single query. The Kimen, Ro Agent Ops and Vev checks passed with
+existing warnings, including the same-size cached edit.
+
+### Verification of the seventh candidate
+
+Both clean archives passed 1,551 compiler and 33 CLI tests each with
+Odin warnings as errors and memory tracking. The second configuration
+enabled derivation, build calls, extensions, hygiene and typed macros.
+Both passed 32 transform exit tests and printed 7 and 14 for the two
+new guide examples. The combined build passed 36 reduction-only cases
+and ten extension library cases. The three private pattern builds
+agreed on expansion and emitted Odin. All 750 ownership checks passed
+across 15 properties with zero discards.
+
+The [Odin matrix](odin-compatibility.md#checking-an-installation)
+passed 168 focused tests, runtime suites, REPL, nREPL, reload and
+required LLVM discovery on macOS arm64 with Homebrew Odin
+`dev-2026-09:a2fb372b7` and LLVM 22.1.8. The reference suite passed
+23 Python and 12 Emacs tests. A clean optimized installation passed
+67 Data, 24 core, 32 transform, 18 native map, four reassignment and
+one mixed-buffer test. It resolved library definitions inside the
+installation and rejected a local view with its source location.
+Linux smoke now invokes the same script.
+
+The compiler and generated objects passed header and type checks for
+Linux amd64 and arm64, Windows amd64 and macOS amd64 and arm64. Only
+macOS arm64 ran the native tests here. CI, the August pin and the
+other Odin distributions were not rerun in this comparison.
+
+## Readiness review after seven candidates
+
+The three investigations above have reached their acceptance checks.
+The standard surface is ready for application review. Keep the public
+release decision open. In particular, a clean build does not prove that
+Kvist can manage arbitrary resource protocols. Manual reference counts,
+shared descriptors and listener ownership still require application
+contracts. The experimental features remain separate.
+
+From `d6d7e0ee` to this tree, tracked Odin under `src/odin/kvist`
+grew from 84,330 to 86,942 physical lines. Kvist under `src/kvist`
+grew from 6,797 to 6,849. Of the 2,612 additional Odin lines, 859
+belong to the four files for local lifetime reports. These counts
+include tests embedded in source, comments and blanks where present.
+The two new map operations took 26 lines of Kvist. Integrating a
+temporary table exposed a compiler decision about the consumer.
+That distinction points to the next architectural work.
+
+### Decisions for the next milestone
+
+1. **Share the evidence for a call.** Start with the existing
+   [resolved calls](../src/odin/kvist/resolved_calls.odin), parameter
+   mapping and ownership facts. Today the tools recognize builder
+   bodies, cleanup inspects parameter use, and temporary handling
+   separately selects a consumer. Have one query record the selected
+   declaration, argument slot, affected storage path, condition and
+   source location. Preserve an unknown result for incomplete evidence.
+   First replace two existing decisions on the same family of calls.
+   Keep the independent cleanup verifier. Require unchanged emitted
+   Odin and matching CLI, editor and cache results before generalizing.
+2. **Validate on a small set of distinct ownership decisions.** Keep the
+   borrowed and rebuilt Vev rows, one temporary map fold, a conditional
+   destructor and a transfer into a collection as controls. At
+   `edn_text.kvist:2912` the same string is appended to two arrays and
+   only the ownership list deletes it. At `query_dispatch.kvist:443`
+   the owner of the empty database crosses a query call. Reproduce
+   both independently and test an actual invalid transfer alongside
+   each. The 498 warnings include 90 definite KVO003 at 33 positions
+   and one definite KVO002. Forty of those KVO003 already come from
+   three transaction sites. Triage by behavior before changing severity.
+3. **Qualify the standard installation on the supported toolchains.**
+   Repeat the native installation, REPL and application checks with the
+   CI pin and candidate toolchain. Keep cross-compiled objects separate
+   from native results. Inspect main's local changes and review the
+   compact history before integration. Publishing and an Odin pin change
+   still need separate decisions.
+
+Defer additional automatic names, broader runtime callback contracts
+and promotion of the private pattern syntax until these checks have a
+stable baseline. Keep the generic procedures available today through
+explicit imports. No application migration depends on choosing a new
+language form.

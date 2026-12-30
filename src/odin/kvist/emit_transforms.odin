@@ -602,6 +602,20 @@ parse_transform_steps_into :: proc(e: ^Emitter, form: CST_Form, steps: ^[dynamic
         callback = spec.items[1]
         if (named || form.kind == .Symbol) && !transform_count_step(kind) && kind != .Library {
             callback.bound_transform = true
+        } else if callback.kind == .Symbol && !callback.bound_transform && scalar_transform_step(kind) {
+            name := map_name(callback.text)
+            defer delete(name)
+            if local := lookup_local_binding(e, name); local != nil && !local.static_callback {
+                if callback.bound_static_callback {
+                    return {message = fmt.tprintf("static transform callback %s is hidden by a local binding. Rename the local binding", callback.text), span = callback.span}, false
+                }
+                wrapped, ok := local_scalar_callback(e, callback, local.ty)
+                if !ok {
+                    display := callback.source_text if callback.source_text != "" else callback.text
+                    return {message = fmt.tprintf("transform callback %s is a local binding. Expected one scalar parameter and a scalar result. Use a typed fn literal to call it", display), span = callback.span}, false
+                }
+                callback = wrapped
+            }
         }
     }
     append(steps, Transform_Step{
@@ -645,6 +659,10 @@ transform_proc_literal_call :: proc(
 	}
 	for expected, idx in expected_params {
 		if parsed.params[idx].ty != expected.ty {
+            // A generated wrapper carries the original callback spelling.
+            if callback.source_text != "" {
+                return "", {}, {message = fmt.tprintf("callback %s parameter %d must be %s, got %s", callback.source_text, idx+1, expected.ty, parsed.params[idx].ty), span = callback.span}, false
+            }
 			return "", {}, Compile_Error{message = fmt.tprintf("%s parameter %s must be %s", label, parsed.params[idx].name, expected.ty), span = callback.span}, false
 		}
 	}
@@ -1744,11 +1762,12 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
                                              transform_form, {kind = .Collect, output = output_spec}, steps[:])
     }
     captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
-	if !ok_captures {
-		return "", err_captures, false
-	}
+    defer delete(captures)
+    if !ok_captures { return "", err_captures, false }
+    source := transform_item_name(e, stem = "source")
+    out := transform_item_name(e, stem = "out")
 
-	builder := strings.builder_make()
+    builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
     param_texts: [dynamic]string
     call_texts: [dynamic]string
@@ -1758,7 +1777,7 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
         append(&param_texts, fmt.tprintf("%s: %s", capture.name, capture.ty))
         append(&call_texts, capture.name)
     }
-    append(&param_texts, fmt.tprintf("kvist_source: %s", source_ty))
+    append(&param_texts, fmt.tprintf("%s: %s", source, source_ty))
     append(&call_texts, source_text)
     param_list := strings.join(param_texts[:], ", ", context.allocator)
     defer delete(param_list)
@@ -1769,24 +1788,24 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
     if !ok_prelude {
         return "", err_prelude, false
     }
-    capacity_text := transform_output_capacity_text(source_ty, steps[:])
-    fmt.sbprintf(&builder, "    kvist_out := %s\n", transform_into_make_text(output_spec, capacity_text))
+    capacity_text := transform_output_capacity_text(source, source_ty, steps[:])
+    fmt.sbprintf(&builder, "    %s := %s\n", out, transform_into_make_text(output_spec, capacity_text))
     if output_spec.kind == .Data_Vector {
         mark_data_type(e)
-        strings.write_string(&builder, "    defer { for kvist_value in kvist_out { kvist_data_release(kvist_value) }; delete(kvist_out) }\n")
+        fmt.sbprintf(&builder, "    defer {{ for kvist_value in %s {{ kvist_data_release(kvist_value) }}; delete(%s) }}\n", out, out)
     }
-    item_name := emit_transform_collection_open(e, &builder, source_ty, source_is_loop_source, loop_source_spec, steps[:])
-    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2, fmt.tprintf("return %s", transform_into_finalize_text(output_spec)))
+    item_name := emit_transform_collection_open(e, &builder, source_ty, source_is_loop_source, loop_source_spec, steps[:], source)
+    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2, fmt.tprintf("return %s", transform_into_finalize_text(output_spec, out)))
     if !ok_body {
         return "", err_body, false
     }
     if !transform_into_output_accepts_value(output_spec, value_ty) {
         return "", Compile_Error{message = fmt.tprintf("into transform output value type is %s, but pipeline produces %s", transform_into_output_value_description(output_spec), value_ty), span = form.items[1].span}, false
     }
-    emit_transform_into_output_write(&builder, 2+close_count, output_spec, value_text)
+    emit_transform_into_output_write(&builder, 2+close_count, output_spec, value_text, out)
     emit_transform_closers(&builder, 2+close_count, close_count)
     strings.write_string(&builder, "    }\n")
-    fmt.sbprintf(&builder, "    return %s\n", transform_into_finalize_text(output_spec))
+    fmt.sbprintf(&builder, "    return %s\n", transform_into_finalize_text(output_spec, out))
     strings.write_string(&builder, "})")
     return fmt.tprintf("%s(%s)", strings.to_string(builder), call_args), {}, true
 }
@@ -1860,23 +1879,24 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
                                              transform_form, {kind = .Append, target = target_text, result_ty = target_ty}, steps[:])
     }
     captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
-	if !ok_captures {
-		return "", err_captures, false
-	}
+    defer delete(captures)
+    if !ok_captures { return "", err_captures, false }
+    source := transform_item_name(e, stem = "source")
+    out := transform_item_name(e, stem = "out")
 
-	builder := strings.builder_make()
+    builder := strings.builder_make()
     defer strings.builder_destroy(&builder)
     param_texts: [dynamic]string
     call_texts: [dynamic]string
     defer delete(param_texts)
     defer delete(call_texts)
-    append(&param_texts, fmt.tprintf("kvist_out: ^%s", target_ty))
+    append(&param_texts, fmt.tprintf("%s: ^%s", out, target_ty))
     append(&call_texts, address_of_expr_text(target_text))
     for capture in captures {
         append(&param_texts, fmt.tprintf("%s: %s", capture.name, capture.ty))
         append(&call_texts, capture.name)
     }
-    append(&param_texts, fmt.tprintf("kvist_source: %s", source_ty))
+    append(&param_texts, fmt.tprintf("%s: %s", source, source_ty))
     append(&call_texts, source_text)
     param_list := strings.join(param_texts[:], ", ", context.allocator)
     defer delete(param_list)
@@ -1887,7 +1907,7 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_prelude {
         return "", err_prelude, false
     }
-    item_name := emit_transform_collection_open(e, &builder, source_ty, source_is_loop_source, loop_source_spec, steps[:])
+    item_name := emit_transform_collection_open(e, &builder, source_ty, source_is_loop_source, loop_source_spec, steps[:], source)
     value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2, "return")
     if !ok_body {
         return "", err_body, false
@@ -1896,37 +1916,47 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         return "", Compile_Error{message = fmt.tprintf("into! transform target element type is %s, but pipeline produces %s", target_elem_ty, value_ty), span = target_form.span}, false
     }
     append_indent(&builder, 2+close_count)
-    emit_transform_array_append(&builder, "kvist_out", value_text, value_ty)
+    emit_transform_array_append(&builder, out, value_text, value_ty)
     emit_transform_closers(&builder, 2+close_count, close_count)
     strings.write_string(&builder, "    }\n")
     strings.write_string(&builder, "})")
     return fmt.tprintf("%s(%s)", strings.to_string(builder), call_args), {}, true
 }
 
-// Lift a first-class scalar reducer into the ordinary captured fn path.
-// The same wrapper reaches native, iterator and Reducible consumers.
-// An opaque call over buffers cannot establish a borrowing contract.
-local_scalar_reducer :: proc(e: ^Emitter, reducer: CST_Form, ty, acc: string) -> (CST_Form, bool) {
+scalar_transform_step :: proc(kind: Transform_Step_Kind) -> bool {
+    return kind == .Map || kind == .Filter || kind == .Remove || kind == .Take_While || kind == .Drop_While
+}
+
+// Use the same captured fn path for unary steps and binary reducers on
+// native, iterator and Reducible sources. An opaque call over buffers
+// cannot establish a borrowing contract.
+local_scalar_callback :: proc(e: ^Emitter, callback: CST_Form, ty: string, acc := "") -> (CST_Form, bool) {
     result, single := proc_type_single_return_type(ty)
-    if !single || result != acc || !type_text_is_plain_value_scalar(acc) { return {}, false }
+    if !single || !type_text_is_plain_value_scalar(result) { return {}, false }
     // The generated form borrows the parameter type spellings through emission.
     context.allocator = context.temp_allocator
     types, valid := proc_type_param_types(ty)
-    if !valid || len(types) != 2 || types[0] != acc || !type_text_is_plain_value_scalar(types[1]) {
+    if !valid { return {}, false }
+    if acc == "" {
+        if len(types) != 1 { return {}, false }
+    } else if len(types) != 2 || types[0] != acc || result != acc {
         return {}, false
     }
-    site := reducer.span
+    for t in types { if !type_text_is_plain_value_scalar(t) { return {}, false } }
+    site := callback.span
     params := CST_Form{kind = .Vector, span = site}
     call := CST_Form{kind = .List, span = site}
-    callee := reducer
+    callee := callback
     callee.local_call = true
     append(&call.items, callee)
     for t, i in types {
-        name := transform_item_name(e, stem = "fold_state" if i == 0 else "fold_input")
+        name := transform_item_name(e, stem = "fold_state" if i == 0 && acc != "" else "fold_input")
         append(&params.items, make_symbol_form(fmt.tprintf("%s:", name), site), make_symbol_form(t, site))
         append(&call.items, make_symbol_form(name, site))
     }
-    return flow_form("fn", site, params, make_symbol_form("->", site), make_symbol_form(acc, site), call), true
+    wrapper := flow_form("fn", site, params, make_symbol_form("->", site), make_symbol_form(result, site), call)
+    wrapper.source_text = callback.source_text if callback.source_text != "" else callback.text
+    return wrapper, true
 }
 
 emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
@@ -1951,7 +1981,7 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
             wrapped: CST_Form
             ok := false
             if local != nil && !local.static_callback {
-                wrapped, ok = local_scalar_reducer(e, sink.reducer, local.ty, acc_ty)
+                wrapped, ok = local_scalar_callback(e, sink.reducer, local.ty, acc_ty)
             }
             if !ok {
                 return "", {message = fmt.tprintf("transduce reducer %s is a local binding. Use a typed fn literal to call it", sink.reducer.text), span = sink.reducer.span}, false
@@ -2398,11 +2428,9 @@ transform_source_loop_header :: proc(source_ty, source_text, key_name, item_name
 
 // A take quota bounds every downstream non-expanding step. Use the same
 // state initialized for the loop so an effectful limit is evaluated once.
-transform_output_capacity_text :: proc(source_ty: string, steps: []Transform_Step) -> string {
-    capacity := "len(kvist_source)"
-    if source_ty == "Data" {
-        capacity = "kvist_data_count(kvist_source)"
-    }
+transform_output_capacity_text :: proc(source, source_ty: string, steps: []Transform_Step) -> string {
+    count := "kvist_data_count" if source_ty == "Data" else "len"
+    capacity := fmt.tprintf("%s(%s)", count, source)
     // Only quotas after the final expansion can bound the output size.
     start := 0
     for step, i in steps {
@@ -2432,7 +2460,7 @@ transform_output_capacity_text :: proc(source_ty: string, steps: []Transform_Ste
 
 emit_transform_collection_open :: proc(
     e: ^Emitter, builder: ^strings.Builder, source_ty: string, loop_source: bool, spec: Transform_Loop_Source, steps: []Transform_Step,
-    source := "kvist_source",
+    source: string,
 ) -> string {
     item_name := transform_item_name(e, []string{spec.key_name, spec.value_name})
     if loop_source {

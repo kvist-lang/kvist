@@ -71,6 +71,7 @@ CST_Form :: struct {
         pending_template_member: bool | 1, // A splice can turn package access into a field.
         runtime_capture: bool | 1, // Snapshot target or non-escaping fn using the snapshot.
         captured_constant: bool | 1, // Local rule lowered to a typed callback at its use.
+        bound_static_callback: bool | 1, // Saved step requires the original static parameter.
     },
     // Only inspected syntax can identify an offending member. Byte offsets
     // alone can collide across files. The one-based declaration index is
@@ -212,6 +213,7 @@ Union_Decl :: struct {
 
 Proc_Decl :: struct {
     name:              string,
+    name_span:         Span,
     extension_requirements: [dynamic]Extension_Requirement,
     mapping_requirements: [dynamic]Mapping_Requirement,
     operation_member: bool,
@@ -386,6 +388,7 @@ Compile_Warning_Confidence :: enum {
 }
 
 Compile_Warning :: struct {
+    note:        Compile_Note, // Empty message when there is no secondary location.
     message:     string,
     span:        Span,
     source_path: string,

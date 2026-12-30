@@ -78,6 +78,21 @@ an unknown recipient rules out that proof. The [music query example](../experime
 shows how this protects automatic cleanup at the caller. Explicitly
 owned parameters still transfer ownership.
 
+### When cleanup depends on a condition
+
+An aggregate field may be released along just one path through a helper.
+KVO008 can include a note at the deciding condition in the helper, even
+when the caller is in another file. The note names the branch required
+for one cleanup path. Other conditions may also matter.
+
+For example, [a reference-counted page](../experiments/data-integer-ranges/generated/vev/reference-count/README.md)
+releases its arrays only when the count reaches zero. The compiler
+keeps the possibility that storage is still live. A later read of a
+retained alias can therefore produce a conservative KVO003. An
+unconditional second delete would be unsafe on the path that did run
+the cleanup. The compiler leaves that decision to the program. Keep
+the count and the backing storage under a single ownership contract.
+
 ## Borrow Events
 
 Borrow provenance is a separate dataflow lattice because a value can be

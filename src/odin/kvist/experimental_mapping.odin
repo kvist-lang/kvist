@@ -229,18 +229,27 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
 }
 
 // A new native table can be released after a non-consuming call that
-// produces its own table. String keys copy a descriptor to external bytes.
+// produces its own table or a scalar. String keys refer to external bytes.
 // Restrict values to plain copies, excluding pointers into a bucket.
 temporary_map_receiver :: proc(e: ^Emitter, form: CST_Form, ty: string, index: int) -> bool {
-    if index != 1 || form.items[0].local_call { return false }
+    if form.items[0].local_call { return false }
     key, value, table := map_type_parts(ty)
     if !table || (key != "string" && !type_text_is_plain_value(e, key)) || !type_text_is_plain_value(e, value) { return false }
-    _, fn, found := resolve_proc_call_decl(e, form.items[0].text)
-    if !found || len(fn.params) != len(form.items)-1 || !type_text_is_map(fn.params[0].ty) ||
-       fn.returns.kind != .Single || !type_text_is_map(fn.returns.single_ty) || fn.owned_result_uncertain ||
-       call_arg_transfers_owned_result(e, form, index) || !form_is_owned_result(form, e) { return false }
+    name, fn, found := resolve_proc_call_decl(e, form.items[0].text)
+    defer delete(name)
+    if !found || fn == nil || len(fn.params) != len(form.items)-1 ||
+       !type_text_is_map(fn.params[index-1].ty) || fn.returns.kind != .Single ||
+       first_keyword_arg_tail_start(form.items[1:]) >= 0 ||
+       call_arg_transfers_owned_result(e, form, index) { return false }
     out, known := obvious_form_type(e, form)
     if !known { return false }
+    // A scalar alone does not rule out handing the table to another
+    // owner. Check the actual parameter in the selected procedure.
+    if is_numeric_scalar_type(out) || out == "bool" {
+        return observes_parameter_buffers(e, fn, index-1, nil)
+    }
+    if index != 1 || !type_text_is_map(fn.returns.single_ty) || fn.owned_result_uncertain ||
+       !form_is_owned_result(form, e) { return false }
     out_key, out_value, is_table := map_type_parts(out)
     return is_table && out_key == key && type_text_is_plain_value(e, out_value)
 }

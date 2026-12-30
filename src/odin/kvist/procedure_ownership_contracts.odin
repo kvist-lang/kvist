@@ -139,6 +139,43 @@ parameter_returns_view :: proc(param: Param) -> bool {
     return param.ownership != .Owned && (type_text_is_string(param.ty) || type_text_is_slice(param.ty))
 }
 
+// A wrapper can return before forwarding its untouched by-value record.
+// Leave consumption to the field queries, which can preserve the possible
+// release without promising that it happens on every path. Restrict this
+// to a resolved call whose forwarded field paths those queries can see.
+record_forward_can_be_skipped :: proc(e: ^Emitter, body: []CST_Form, param: Param) -> bool {
+    if e == nil || len(body) < 2 { return false }
+    call := body[len(body)-1]
+    if decl_head_name(call) == "" || call.items[0].local_call { return false }
+    exits := false
+    for form in body[:len(body)-1] {
+        if record_mentions(form, param.name) { return false }
+        if form_contains_explicit_return(form) { exits = true }
+    }
+    if !exits { return false }
+    if _, record := find_struct_decl(e, param.ty); !record { return false }
+    name, target, known := resolve_proc_call_decl(e, call.items[0].text)
+    defer delete(name)
+    if !known || target == nil || target.returns.kind != .None || len(target.body) == 0 { return false }
+    // Returning a new owner or storing the record in a collection is also
+    // consumption. Only refine a destructor made of direct field deletes.
+    args := call.items[1:]
+    named := first_keyword_arg_tail_start(args)
+    for arg, i in args {
+        if !result_symbol_maps_to_name(arg, param.name) { continue }
+        slot, found := ownership_ir_call_parameter_index(target, args, named, i)
+        if !found || target.params[slot].ty != param.ty || target.params[slot].ownership != .Owned { continue }
+        for stmt in target.body {
+            if decl_head_name(stmt) != "delete" || len(stmt.items) != 2 { return false }
+            root, fields, _, direct := field_path_place_parts(stmt.items[1])
+            defer delete(fields)
+            if !direct || len(fields) == 0 || !result_symbol_maps_to_name(root, target.params[slot].name) { return false }
+        }
+        return true
+    }
+    return false
+}
+
 // A Data return retains its own reference. Native locals and borrowed
 // parameters require separate evidence of ownership transfer.
 procedure_body_consumes_parameter :: proc(
@@ -154,7 +191,8 @@ procedure_body_consumes_parameter :: proc(
     // (delete, append or a consuming call), including through local aliases.
     view := parameter_returns_view(param)
     transfer_final := owned_result && !view && !type_text_has_managed_lifecycle(e, param.ty)
-    return body_deletes_or_returns_name(e, body, param.name, transfer_final, can_transfer_return = !view)
+    return body_deletes_or_returns_name(e, body, param.name, transfer_final, can_transfer_return = !view) &&
+           !record_forward_can_be_skipped(e, body, param)
 }
 
 procedure_ownership_contract :: proc(

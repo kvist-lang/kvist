@@ -26,3 +26,29 @@
     (for [key value source]
       (set! (get out key) (f value)))
     out))
+
+(defn reduce-kv
+  "Fold a native map with (f acc key value), starting with init.
+
+  Visit each entry once in native iteration order. An empty map returns
+  init. The loop allocates no intermediate collection."
+  [$f: (fn [acc: $A key: $K value: $V] -> A) init: A source: map[K]V] -> A #force_inline
+  (let [acc init]
+    (for [key value source]
+      (set! acc (f acc key value)))
+    acc))
+
+(defn merge-with
+  "Return a new native map, combining collisions with (f left-value right-value).
+
+  Copy each key once. Equal keys use the left key's backing storage.
+  The result borrows any storage behind copied keys and values."
+  [$f: (fn [a: $V b: V] -> V) left: map[$K]V right: map[K]V] -> map[K]V #force_inline
+  (let [out (make map[K]V (+ (count left) (count right)))]
+    (for [key value left]
+      (let [[other present?] (get right key)]
+        (set! (get out key) (if present? (f value other) value))))
+    (for [key value right]
+      (when (not (contains? left key))
+        (set! (get out key) value)))
+    out))

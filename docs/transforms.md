@@ -108,9 +108,40 @@ in several traversals, the corresponding local transform is
 Forwarding requires one input and a single result with clear ownership.
 A slice returned through this path must be borrowed. Use `(mapcat fresh)`
 directly for a known allocating function so the step can release its
-temporary slice, including on early exit. A runtime function value needs
-an explicit typed `fn` around the call. See the
+temporary slice, including on early exit. See the
 [tracked examples](../experiments/core-expansion/main.kvist).
+
+### Save a step with a local function
+
+When the caller chooses a function at runtime, use an ordinary typed
+parameter. A local transform saves its value when you bind the step.
+You can reuse the same transform with different inputs.
+
+```clojure
+(defn first-pair [accept?: (fn [x: int] -> bool)
+                  project: (fn [x: int] -> i64)
+                  left: []int right: []int] -> i64
+  (let [xf (comp (filter accept?) (map project) (take 1))]
+    (+ (transduce xf + (i64 0) left)
+       (transduce xf + (i64 0) right))))
+
+(defn positive? [x: int] -> bool (> x 0))
+(defn twice [x: int] -> i64 (* (i64 x) 2))
+
+(first-pair positive? twice ([]int [-1 3 8]) ([]int [4 5]))  ;; 14
+```
+
+Each traversal has its own limit. Only 3 and 4 reach `twice`. Calling
+the saved function can involve an indirect call. Kvist still selects
+the source traversal statically. The same rule applies to `into`,
+`arr.into!` and a `for` with `:transform`.
+
+This works for scalar `map`, `filter`, `remove`, `take-while` and
+`drop-while`. Predicates return `bool`. A local binding wins over a
+package procedure of the same name. Later shadowing leaves the saved
+value alone. For a step that handles borrowed storage, keep the body
+visible so its lifetime can be checked. An opaque runtime signature
+cannot tell the compiler which arguments escape.
 
 ## Using A Transform
 

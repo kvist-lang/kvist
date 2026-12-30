@@ -168,6 +168,45 @@ references and distinguish a present nil from a missing key. If output
 order matters, walk the original requests and look up each result, as
 in the [profile comparison](../experiments/core-foundations/native-maps/profiles/README.md).
 
+### Combining and folding native maps
+
+Use `merge-with` when two tables have the same key and value types.
+Use `reduce-kv` to visit both keys and values without building an
+array of entries. Import them explicitly from `kvist:core`.
+
+```clojure
+(package main)
+(import "kvist:core" :refer [merge-with reduce-kv])
+
+(defn add [a: int b: int] -> int (+ a b))
+(defn units [n: int sku: string qty: int] -> int
+  (if (= sku "sample") n (+ n qty)))
+
+(defn main []
+  (let [east (map[string]int {"tea" 0 "coffee" 4})
+        west (map[string]int {"tea" 3 "sample" 5})]
+    (println (->> (merge-with add east west)
+                  (reduce-kv units 0)))))
+```
+
+This prints `7`. The zero on the left counts as present, so `add` runs
+once for tea. Only the fold ignores the sample. Both functions take
+a static callback. The map order is unspecified. Use a loop if you
+need to stop early or control cleanup for each entry.
+
+- `(merge-with f left right)` builds one new table. For equal keys it
+  copies the left key and calls `(f left-value right-value)` once.
+  Entries found on just one side pass through. Keep the storage behind
+  copied keys and values alive. Use a binding when you need to manage
+  the result's lifetime explicitly.
+- `(reduce-kv f init source)` calls `(f acc key value)` once per entry.
+  On an empty table it returns `init`. The loop itself does not allocate.
+  Here the compiler sees a loop reading the temporary map and a scalar
+  result. It releases the table after the call.
+
+Use `data.merge-with` and `data.reduce-kv` for [managed maps](data.md),
+or `arr.reduce-indexed` when the key is an array position.
+
 ## Core collections
 
 The standard compiler makes these operations available without an import.
