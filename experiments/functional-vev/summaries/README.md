@@ -1,7 +1,7 @@
 # Resuming an index scan and ranking tasks
 
 The [driver](verify.py) unpacks Vev `908c1a34` into a temporary directory.
-It runs the original 13 task tests, then four [summary tests](main.kvist) and
+It runs the original 13 task tests, then five [summary tests](main.kvist) and
 two [page tests](pages.kvist) on the same application packages, with
 memory tracking in both debug and optimized builds.
 The [benchmark](bench/main.kvist) runs with `-o:speed`.
@@ -65,6 +65,22 @@ priority with width two. Removing task 5's priority leaves the first
 page in the map and reports `Failed`. Task 4 was waiting for its
 partner and never counts as a short page. Check the status before
 publishing the map as a complete result.
+
+## Preview a shared prerequisite
+
+The [query](queries/queries.kvist) needs two dependent IDs to explain
+a shared prerequisite. It uses the [same per-key fold](../../collection-contracts/keyed/README.md)
+as the toll example. For each requirement it records the dependent
+under the prerequisite ID. On a second distinct dependent it stores
+both IDs and stops. The remaining table is a prefix of the scan.
+
+A complete scan of the sample finds no shared prerequisite. Task 5
+requires task 4. Previewing that same link again leaves the result
+unchanged. Making task 2 also require task 4 produces the pair 5 and 2.
+The preview only mutates the scratch map. The test compares it with a
+separate snapshot that contains the new link and a decoy attribute,
+checks the reverse index, then reuses the table on the original snapshot.
+Both index representations give the same two IDs in either visit order.
 
 ## Which task has the most direct dependents?
 

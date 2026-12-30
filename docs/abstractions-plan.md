@@ -6,8 +6,8 @@
 The [design principles](design-principles.md) stand. The
 [experiment inventory](experiment-status.md) and the language guides
 describe what users can rely on today. See the
-[tenth milestone](#tenth-milestone) for current results and
-[the next decision](#after-shared-counting). The earlier milestones
+[eleventh milestone](#eleventh-milestone) for the latest library trial and
+[the next decision](#after-per-key-updates). The earlier milestones
 record how the standard contracts were opened and tested with Vev.
 
 ## What success looks like
@@ -1022,3 +1022,53 @@ early stop and compare two independent sources. Use a Vev query needing
 more than a count. Keep the choice between a new result and a caller-owned
 mutable table visible. Revisit the public interface after comparing
 these programs with existing map and Data operations.
+
+## Eleventh milestone
+
+**30 December 2026 · library trial on the compiler from `b0d8a317`.**
+A policy receives the previous value, a presence flag, the key and
+an incoming value. It returns the new value and a stop flag. The
+[trial](../experiments/collection-contracts/keyed/README.md) uses two
+ordinary Kvist functions. `update-entry!` handles a single event.
+`by-key!` forwards events from a `Reducible` to the same operation.
+The caller supplies the destination map. An update that requests a
+stop is visible before control returns to the caller.
+
+* A toll bill and a compressed stream can share one account per gate.
+  Two adjustments followed by one visit reach a spending limit without
+  reading the remaining 999 visits. A reserved three-entry price table
+  handled 30,000 visits without further allocations.
+* The same pricing policy works with [immutable snapshots](../experiments/collection-contracts/keyed/snapshots.kvist).
+  It distinguishes a free gate from an unknown gate. The Data wrapper
+  uses `contains?`, `get` and `data.assoc` so the previous price list
+  remains available.
+* A [Vev scan](../experiments/functional-vev/summaries/README.md#preview-a-shared-prerequisite)
+  records the first pair of tasks sharing a prerequisite. On a complete
+  conflict-free scan the caller can preview a proposed link using the
+  same policy. An existing link remains harmless. A new second dependent
+  identifies both tasks. A separate snapshot and reverse index check the
+  result on both database representations.
+
+All ten keyed tests passed in debug and optimized builds with memory
+tracking on the standard and expanded compilers. Vev `908c1a34`
+passed 13 task and seven summary tests in each configuration and both
+optimization modes. The standard compiler also passed those tests on
+`5954b496`. The benchmark still checks the three counting plans. It
+does not time the new preview.
+
+### After per-key updates
+
+Keep these helpers in the trial. The stop signal belongs to the
+consumer. The choice of mutable table, persistent result and cleanup
+belongs to the caller. The two applications share a policy shape, but
+their storage requirements differ. For plain counts keep using
+`coll.count-into!`. For a native map in iteration order use
+`core.reduce-kv`. For a new immutable value use `data.update` or
+`data.assoc` when presence matters.
+
+Next compare construction from an existing reducible with `into` and
+a small builder written in Kvist. Start with an empty result, repeated
+keys and a failed input. Verify which side owns a partially built result
+and whether an existing operation can express that rule. Keep the
+[callback limitation](../experiments/collection-contracts/keyed/README.md#callback-boundary)
+as a separate compiler question. A typed callback suffices here.

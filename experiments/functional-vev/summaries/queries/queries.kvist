@@ -3,6 +3,7 @@
 (import task "../../model")
 (import coll "kvist:coll")
 (import tally "kvist:coll/tally")
+(import fold "../fold")
 (import "kvist:protocols" :refer [extend-type])
 
 ;; A dependency's target can lie in a different project. Include all
@@ -62,3 +63,23 @@
   (let [counts (make (map int int)) :defer]
     (discard (tally.into! int (addr counts) targets (v.facts db)))
     (rank db scopes counts)))
+
+;; Stop at the first prerequisite shared by two distinct tasks. Preserve
+;; the witnesses so clients can explain the conflict without another scan.
+(defstruct Dependents [first: int second: int])
+
+(defn- dependency [fact: v.Fact] -> [prerequisite: int dependent: int]
+  (return fact.n fact.e))
+
+(defn- remember [seen: Dependents known?: bool target: int id: int] -> [next: Dependents done?: bool]
+  (when (not known?) (return (Dependents id 0) false))
+  (when (= seen.first id) (return seen false))
+  (return (Dependents seen.first id) true))
+
+(defn shared? [db: v.DB seen: (ptr (map int Dependents))] -> bool
+  (clear seen)
+  (fold.by-key! dependency remember seen (Requirements db)))
+
+;; Preview one proposed link on a complete scan that found no conflict.
+(defn preview-link! [seen: (ptr (map int Dependents)) dependent: int prerequisite: int] -> bool
+  (fold.update-entry! remember seen prerequisite dependent))
