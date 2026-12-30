@@ -706,6 +706,9 @@ emit_stmt :: proc(
     discard_result := false,
     fresh_block := false,
 ) -> (Compile_Error, bool) {
+    if last_in_proc && returns.kind == .Single && type_text_is_map(returns.single_ty) {
+        if issue := projected_key_return_error(e, form); issue.message != "" { return issue, false }
+    }
     if form.kind != .List {
         expr: string
         err_expr: Compile_Error
@@ -1067,7 +1070,7 @@ emit_stmt :: proc(
             }
             caller_backed_data := managed && type_text_is_managed_value(e, managed_ty) &&
                 binding_data_backed_by_caller(e, binding, bindings[binding_index+1:], body[:])
-            bind_obvious_binding_types(e, binding)
+            bind_obvious_binding_types(e, binding, track_map_keys = true)
             // Register only after the new names shadow any outer locals.
             for owner in destructured_owners {
                 bind_managed_local_owner(e, owner.name, owner.flag, false)
@@ -1214,6 +1217,7 @@ emit_stmt :: proc(
         return Compile_Error{message = "`switch` has been removed; use `case` for subject dispatch or `cond` for predicate branches", span = head.span}, false
     case "return":
         for returned in form.items[1:] {
+            if issue := projected_key_return_error(e, returned); issue.message != "" { return issue, false }
             if native_split_projection(e, returned) && borrowed_view_owner_has_nested_owned_value(e, returned) {
                 return Compile_Error{
                     message = "cannot return a borrowed view that depends on an owned intermediate; bind the pipeline locally or return an owned result",

@@ -1668,7 +1668,7 @@ obvious_binding_type :: proc(e: ^Emitter, binding: Binding) -> (string, bool) {
     return "", false
 }
 
-bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding) {
+bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding, track_map_keys := false) {
     if _, element_ty, ok_native := binding_native_sequence_type(e, binding); ok_native {
         if _, ok_pattern := validate_native_sequence_binding_pattern(binding); ok_pattern {
             for item in binding.target.items {
@@ -1782,7 +1782,13 @@ bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding) {
         return
     }
     if ty, ok_ty := obvious_binding_type(e, binding); ok_ty {
+        // Resolve the initializer while its inputs are still visible.
+        local_keys := false
+        if track_map_keys && type_text_is_map(ty) {
+            _, local_keys = projected_keys_expire(e, binding.value)
+        }
         bind_local_type(e, binding.name, ty, runtime_capture = binding.target.runtime_capture)
+        if local_keys { e.local_types[len(e.local_types)-1].local_key_borrow = true }
     } else if decl_head_name(binding.value) == "fn" {
         // A literal can shadow a package callback even when the binding
         // lacks an annotation. Keep the two procedures distinct at lookup.

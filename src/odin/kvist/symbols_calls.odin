@@ -239,8 +239,7 @@ inspect_result_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbo
     named := first_keyword_arg_tail_start(form.items[1:])
     if named >= 0 && position > named { position = named + (position-named)/2 }
     detail := fmt.tprintf("%s argument %d", label, position)
-    root := form.items[slot]
-    for decl_head_name(root) == "__kvist_slice" && len(root.items) >= 2 { root = root.items[1] }
+    root := projected_key_root(form.items[slot])
     if root.kind == .Symbol {
         if token, ok := e.call_inspection.heads[root.span.start]; ok && token.span == root.span {
             detail = fmt.tprintf("%s (%s)", detail, token.text)
