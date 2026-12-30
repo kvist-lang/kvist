@@ -431,7 +431,7 @@ collection_shape :: proc(e: ^Emitter, ty: string) -> Collection_Shape {
 
 // The second result distinguishes a statically selected call from a
 // candidate used only for inference while Odin resolves the overload.
-resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> (^Proc_Decl, bool) {
+resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form, issue: ^string = nil) -> (^Proc_Decl, bool) {
     group, found := find_overload_decl(e, name)
     if !found || first_keyword_arg_tail_start(args) >= 0 { return nil, false }
     if _, shadowed := lookup_local_type(e, name); shadowed { return nil, false }
@@ -478,7 +478,90 @@ resolve_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> 
             return member, true
         }
     }
-    return collection_overload_member(e, group, args), false
+    if member := collection_overload_member(e, group, args); member != nil {
+        return member, false
+    }
+    member := default_overload_member(e, name, args, issue)
+    return member, member != nil
+}
+
+// Ordinary defaults are expanded at the call site. Odin sees only the full
+// signature, so it cannot choose a shorter call that needs a Kvist default.
+// Resolve explicit and omitted arguments together so that the ownership
+// pass sees the same declaration. Never rank conversions or opaque types.
+default_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form, issue: ^string = nil) -> ^Proc_Decl {
+    group, known := find_overload_decl(e, name)
+    if !known || group.operation != nil || group.derived_overload != nil ||
+       len(group.extension_members) != 0 || first_keyword_arg_tail_start(args) >= 0 { return nil }
+    if _, shadowed := lookup_local_type(e, name); shadowed { return nil }
+
+    // Most groups have no defaults. Avoid inspecting argument types there
+    // and when arity alone decides the call.
+    n := len(args)
+    count := 0
+    defaults := false
+    for member in group.overload_members {
+        decl, found := find_proc_decl(e, member)
+        if !found { return nil }
+        if !proc_accepts_positional_arg_count(decl, n) { continue }
+        count += 1
+        for param in decl.params {
+            if param.has_default && !default_is_odin_caller_intrinsic(param.default_value) {
+                defaults = true
+                break
+            }
+        }
+    }
+    if !defaults { return nil }
+    actuals: []Default_Argument_Shape
+    if count > 1 {
+        actuals = make([]Default_Argument_Shape, n)
+        for arg, i in args {
+            if ty, known := obvious_form_type(e, arg); known { actuals[i] = default_argument_shape(ty) }
+        }
+    }
+    defer delete(actuals)
+
+    candidate: ^Proc_Decl
+    ambiguous, complete := false, false
+    members: for member in group.overload_members {
+        decl, _ := find_proc_decl(e, member)
+        if !proc_accepts_positional_arg_count(decl, n) { continue }
+        for shape, i in actuals {
+            if shape == .Unknown { continue }
+            expected := default_argument_shape(decl.params[i].ty)
+            if expected != .Unknown && shape != expected { continue members }
+        }
+        if len(decl.params) == n { complete = true }
+        if candidate != nil { ambiguous = true }
+        candidate = decl
+    }
+    if candidate == nil || len(candidate.params) == 0 || !candidate.params[len(candidate.params)-1].has_default {
+        return nil
+    }
+    _, shadowed := lookup_local_type(e, candidate.name)
+    if ambiguous || shadowed {
+        // A complete call is still available for Odin's overload resolver.
+        if !complete && issue != nil {
+            if ambiguous {
+                issue^ = fmt.tprintf("ambiguous defaults for overload %s. Supply the missing arguments or call a member directly", name)
+            } else {
+                issue^ = fmt.tprintf("cannot apply defaults for overload %s because %s is shadowed. Supply the missing arguments", name, candidate.name)
+            }
+        }
+        return nil
+    }
+    return candidate
+}
+
+Default_Argument_Shape :: enum { Unknown, Number, String, Boolean, Procedure }
+
+default_argument_shape :: proc(ty: string) -> Default_Argument_Shape {
+    if is_numeric_scalar_type(ty) { return .Number }
+    if ty == "string" { return .String }
+    if ty == "bool" { return .Boolean }
+    if type_text_is_proc(ty) { return .Procedure }
+    return .Unknown
 }
 
 // A string can carry a borrow, so keep the overload for ownership
