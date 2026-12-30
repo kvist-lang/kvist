@@ -145,8 +145,8 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
         receiver := params[index].ty
         qualified_odin := strings.contains(receiver, ".") && !strings.contains_any(receiver, "$[]()^ ")
         when STANDARD_PROTOCOLS {
-            if group.operation == nil || !group.operation.user_method || structs[receiver] == nil {
-                return extension_error(top, "standard Kvist requires a user protocol and a concrete Kvist struct receiver"), false
+            if group.operation == nil || structs[receiver] == nil {
+                return extension_error(top, "standard Kvist requires a protocol and a concrete Kvist struct receiver"), false
             }
         }
         if structs[receiver] == nil && !qualified_odin {

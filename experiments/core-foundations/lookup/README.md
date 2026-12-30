@@ -39,10 +39,10 @@ have different names.
 
 ## What the compiler checks
 
-- A named tuple may have one associated item slot. The adapter supplies
-  a concrete plain value on a concrete receiver. Other fields retain the
+- Standard Kvist accepts an associated item followed by a boolean presence flag. The adapter supplies
+  a concrete plain value on a concrete receiver. In the extensions build, other fields retain the
   [ordinary named result checks](../results/README.md).
-- Sibling methods of a protocol must agree on the associated item. An
+- In the extensions build, sibling methods must agree on the associated item. An
   adapter that supplies a view, `Data` or a managed record in this slot
   fails when linked. The separate ownership contracts for those types
   still require explicit result types.
@@ -61,7 +61,7 @@ selected from `V`.
 ## Verify the receiver and its callers
 
 Run `python3 experiments/core-foundations/lookup/verify.py`. Pass
-`--compiler PATH` to use an existing extensions build. The [verifier](verify.py)
+`--compiler PATH` to reuse a binary. The default is now a standard build. The [verifier](verify.py)
 runs five tracked tests in debug and optimized builds and checks the
 [consumer](app/main.kvist) in flat and packaged modes. It compares the
 selected call and the two specialized wrappers with emitted Odin.

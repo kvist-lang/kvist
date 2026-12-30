@@ -1,0 +1,75 @@
+(package tests)
+(import t "kvist:test")
+(import mem "core:mem")
+(import s "signal")
+
+(defn nonnegative? [x: int] -> bool (>= x 0))
+(defn adjust [x: int] -> int (+ x 1))
+(defn excess [x: int] -> [value: int ok: bool] (return (- x 3) (>= x 3)))
+(def first-two (comp (filter nonnegative?) (map adjust) (take 2)))
+
+(t.deftest reduce-all-readings
+  (let [meter (s.Meter)
+        runs ([]s.Run [(s.Run -1 2) (s.Run 0 1) (s.Run 3 4) (s.Run 9 1)])
+        xs (s.Signal runs (addr meter))]
+    (t.is (= 19 (reduce + 0 xs)))
+    (t.is (= 8 meter.offers))))
+
+(t.deftest find-and-some-can-return-zero
+  (let [meter (s.Meter)
+        runs ([]s.Run [(s.Run -1 2) (s.Run 0 1) (s.Run 3 4)])
+        xs (s.Signal runs (addr meter))
+        [reading found] (find nonnegative? xs)]
+    (t.is (and found (= reading 0)))
+    (t.is (= 3 meter.offers))
+    (set! meter.offers 0)
+    (let [[amount present] (some excess xs)]
+      (t.is (and present (= amount 0)))
+      (t.is (= 4 meter.offers)))))
+
+(t.deftest reuse-the-step-and-stop-inside-a-run
+  (let [meter (s.Meter)
+        runs ([]s.Run [(s.Run -1 2) (s.Run 0 1) (s.Run 3 1000000)])
+        xs (s.Signal runs (addr meter))
+        total (transduce first-two + 0 xs)]
+    (t.is (= 5 total))
+    (t.is (= 4 meter.offers))
+    (let [out (into [dynamic]int first-two xs)]
+      (t.is (= 2 (count out)))
+      (t.is (and (= out[0] 1) (= out[1] 4)))
+      (t.is (= 8 meter.offers))
+      (t.is (= 2 meter.starts)))))
+
+(t.deftest zero-quota-skips-the-reducer
+  (let [meter (s.Meter)
+        xs (s.Signal ([]s.Run [(s.Run 2 10)]) (addr meter))
+        out (into [dynamic]int (take 0) xs)]
+    (t.is (empty? out))
+    (t.is (= 7 (transduce (take 0) + 7 xs)))
+    (t.is (= 0 meter.starts))
+    (t.is (= 0 meter.offers))))
+
+(t.deftest empty-input-preserves-the-seed
+  (let [meter (s.Meter)
+        xs (s.Signal ([]s.Run []) (addr meter))
+        [_ found] (find nonnegative? xs)
+        [_ present] (some excess xs)]
+    (t.is (and (not found) (not present)))
+    (t.is (= 7 (reduce + 7 xs)))
+    (t.is (= 7 (transduce first-two + 7 xs)))
+    (t.is (= 0 meter.offers))))
+
+(t.deftest scalar-reduction-needs-no-expanded-array
+  (let [meter (s.Meter)
+        xs (s.Signal ([]s.Run [(s.Run 3 1000000)]) (addr meter))
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [total (transduce first-two + 0 xs)
+          allocations track.total-allocation-count]
+      (set! context.allocator allocator)
+      (t.is (= 8 total))
+      (t.is (= 2 meter.offers))
+      (t.is (= 0 allocations)))))

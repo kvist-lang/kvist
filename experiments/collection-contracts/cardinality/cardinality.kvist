@@ -1,0 +1,15 @@
+(package cardinality)
+(import coll "kvist:coll")
+
+(defenum Multiplicity [Empty One Many])
+
+;; At most two offers. A missing or ambiguous result has no preferred item.
+(defn single [xs: (coll.Reducible $C $T)] -> [value: T status: Multiplicity]
+  (let [status: Multiplicity .Empty
+        state (addr status)
+        value (reduce (fn [prior: T x: T] -> T
+                        (if (= state^ .Empty)
+                          (do (set! state^ .One) x)
+                          (do (set! state^ .Many) (reduced (zero T)))))
+                (zero T) xs)]
+    (return value status)))

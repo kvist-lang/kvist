@@ -1248,9 +1248,11 @@ implementation depends on the first argument's concrete type.
 have the same type. `(Runnable $T)` declares the requirement on `T`.
 A generic caller that forwards this requirement declares it too.
 
-The standard compiler supports one method with a fixed scalar result,
-a plain Kvist struct passed by value and one explicit constraint per
-generic procedure. Register a named procedure in the entry package or
+The standard compiler supports one method per user protocol and one
+explicit constraint per generic procedure. A method can return a fixed
+scalar on a plain struct, project a record or return a plain value and a
+presence flag. The [collection contracts](protocols.md#collection-contracts)
+let a struct provide reduction, size or indexing independently. Register a named procedure in the entry package or
 import the adapter package directly. The compiler checks the signature
 and rejects conflicting registrations. The selected method becomes a
 direct procedure call. Pass a function explicitly when different calls

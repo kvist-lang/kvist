@@ -1,0 +1,82 @@
+# Reading a compressed signal
+
+Each [run](signal/signal.kvist) holds a reading and its repetition count.
+A `Signal` borrows the runs and offers each reading to a reducing step.
+When the step says it is done, the adapter returns the new accumulator
+immediately, even halfway through a run. It provides just one operation.
+
+```clojure
+(extend-type Signal coll.Reducible (reduce-step reduce-signal))
+```
+
+The [consumer](main.kvist) imports the signal package. Its collection
+operations are ordinary core calls. A saved transformation works for
+both a scalar total and a new array.
+
+```clojure
+(def first-two (comp (filter nonnegative?) (map adjust) (take 2)))
+
+(transduce first-two + 0 xs)
+(into [dynamic]int first-two xs)
+```
+
+For two readings of `-1`, one of `0` and a million of `3`, each call
+requests exactly four readings. Adding one to each accepted value
+gives a total of `5` and an array containing `1` and `4`. Each call
+starts with a fresh quota. The compiler releases the output array
+after use.
+
+The meter counts both reducer entries and readings. A zero quota
+must bypass the reducer entirely. Other tests check that `find` and
+`some` can succeed with zero, that an empty input preserves the seed
+and that the scalar transformation makes no allocations through
+`context.allocator`.
+
+The [access tests](access/main.kvist) use separate contracts.
+A header implements `Counted` by summing run lengths. A clock implements
+`Indexed` by calculating a timestamp. Neither needs a traversal method.
+
+Run from the Kvist repository root with a standard compiler.
+
+```sh
+./kvist test experiments/collection-contracts/main.kvist --track-memory --ownership-audit
+./kvist test experiments/collection-contracts/access/main.kvist --track-memory --ownership-audit
+./kvist lifetimes experiments/collection-contracts/main.kvist --calls
+./kvist lifetimes experiments/collection-contracts/access/main.kvist --calls
+```
+
+Look for `reduce-signal` at `transduce` and `into`, `sample-count`
+at `count` and `empty?` on the header, and `timestamp` at `nth`.
+
+## Asking for exactly one item
+
+The [cardinality package](cardinality/cardinality.kvist) is a library
+trial written entirely in Kvist. It imports only `kvist:coll`. The
+caller can distinguish an empty source, one item and several items.
+This matters for rules such as “each account has exactly one owner”.
+
+```clojure
+(import c "../cardinality")
+
+(c.single ([]int []))       ;; 0, .Empty
+(c.single ([]int [0]))      ;; 0, .One
+(c.single ([]int [9 9]))    ;; 0, .Many
+```
+
+Read the first slot only on `.One`. The other two cases return the zero
+value of the item type. Equal items still count as two offers.
+`single` uses the existing `(coll.Reducible $C $T)` constraint. It carries
+the item as the accumulator, records the status locally and returns
+`(reduced (zero T))` on the second offer. It needs no length, indexing,
+second traversal or intermediate array.
+
+The [tests](selection/main.kvist) cover integers, ordinary job records
+and a million readings from one run. The last case enters the reducer
+once and stops at the second offer. The [Vev trial](../functional-vev/README.md#trying-the-same-query-in-vev)
+uses the same package for database neighbors. The trial covers plain
+items. Managed values and borrowed items need separate lifetime evidence
+before adopting a general library API.
+
+```sh
+./kvist test experiments/collection-contracts/selection/main.kvist --track-memory --ownership-audit
+```

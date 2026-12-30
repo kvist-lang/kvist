@@ -1,5 +1,7 @@
 # Towards a Kvist release candidate
 
+Current direction and coordination with Vev are in the [abstractions plan](abstractions-plan.md).
+
 29 December 2026 · Baseline `d6d7e0ee` on `review/kvist-native`
 
 [Design principles](design-principles.md) · [Six consolidation rounds](consolidation-2026-12-29.md) ·

@@ -125,11 +125,85 @@ order. Importing neither points at the first job passed to `choose`.
 A scheduler that needs to switch policies during a run should accept
 an explicit function argument.
 
+## Collection contracts
+
+Start with the operation a source can supply. Consumers use the same
+core names on native arrays and on new types. Each registration below
+stands alone. The [complete examples](../experiments/collection-contracts/README.md)
+show the typed procedures, imports and runtime checks.
+
+```clojure
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+
+(extend-type Signal coll.Reducible (reduce-step reduce-signal))
+(extend-type Header coll.Counted (count sample-count))
+(extend-type Clock coll.Indexed (nth timestamp))
+```
+
+| Contract | Promise | Consumers |
+| --- | --- | --- |
+| `Reducible` | Offer each item in order. Keep the accumulator returned by the step and stop immediately on `done?`. | `reduce`, `find`, `some`, `transduce`, `into` |
+| `Counted` | Supply the number of items as an `int`. | `count`, `empty?` |
+| `Indexed` | Read a concrete plain item at a valid zero-based index. | `nth`, `coll.first-item` |
+
+The [signal reducer](../experiments/collection-contracts/signal/signal.kvist)
+can stop halfway through a run. A saved transform with `take` starts with
+a fresh quota each time. With `take 0` the source expression is evaluated
+and the reducer is never called. A `for` loop still needs an iterable
+source. See [transform sources](transforms.md#sources).
+
+## A value and a presence flag
+
+A lookup can associate a value type with each receiver. The first
+named slot supplies the value. The second must be `bool`. The names
+can differ between the protocol and its implementation.
+
+```clojure
+(defprotocol Lookup
+  (lookup [xs: $Self key: int] -> [value: (result Self) ok: bool]))
+
+(defn get-or [xs: (Lookup $C $V) key: int fallback: V] -> V
+  (let [[v ok] (lookup xs key)]
+    (if ok v fallback)))
+```
+
+In the [catalog example](../experiments/core-foundations/lookup/README.md)
+the same function returns an integer for a dense counter and a product
+record for a sparse inventory. The adapter determines `V` even for empty
+input. The caller's fallback must already match. A stored zero is present.
+The receiver may contain slices. The returned item must be a concrete
+plain value. Strings, slices, pointers, Data and records containing
+those fields need further ownership information.
+
+## Returning an existing record
+
+A method with a fixed record result can return its receiver or one
+of its direct fields. The implementation takes one argument and has
+a single expression, optionally wrapped in `return`.
+
+```clojure
+(defprotocol View (entity [v: $Self] -> Ref))
+(defn as-ref [v: Ref] -> Ref v)
+(defn account-ref [v: Account] -> Ref v.ref)
+(extend-type Ref View (entity as-ref))
+(extend-type Account View (entity account-ref))
+```
+
+Both records may contain plain values and opaque handles declared with
+`(distinct rawptr)`. A copied handle still depends on the lifetime of
+its resource. The application keeps that resource alive. This rule
+does not apply to an associated item. [Vev](../experiments/functional-vev/README.md)
+uses it to recover an entity including its snapshot, then calls an ordinary
+overload to read text. A protocol cannot yet infer where a borrowed
+string in an associated result came from.
+
 ## Where to draw the boundary
 
 | Standard compiler | Outside this contract |
 |---|---|
-| One named method, a plain Kvist struct passed by value as the first argument and a fixed scalar result | Associated types, multiple requirements, callback protocols and owned or borrowed method results |
+| One user method with a fixed scalar result on a plain struct, a record projection or a plain associated value and flag | Arbitrary result tuples, multiple requirements, custom callback protocols and managed or borrowed results |
+| Independent named adapters for `Counted`, `Indexed` and `Reducible` on Kvist structs | Automatic iterator registration and qualified Odin receivers |
 | `defprotocol`, one explicit constraint and ordinary qualified or referred calls | Inferred public constraints, protocol methods as static arguments and overload selection |
 | `extend-type` with a named, typed procedure, including a private one | Inline method bodies, grouped adoptions and `:source` iterators |
 | One application-wide choice per pair, made at compile time | Runtime dispatch and per-call adapter selection |
@@ -183,12 +257,14 @@ cover more complex results and constraints.
 The [negative tests](../tests/compiler_standard_protocols_test.odin) check
 method signatures, receiver storage, inferred constraints, passing a method
 as a value and attempts to register an adapter through internal forms.
+[Collection tests](../tests/compiler_collection_contracts_test.odin) also
+check the status slot, the item type and the shape of record projections.
 A generic caller forwarding a requirement must declare it too. A local
 binding that shadows a method still has its original meaning.
 
 ```sh
 odin test tests -define:ODIN_TEST_THREADS=1 \
-  -define:ODIN_TEST_NAMES=tests.standard_protocols_admit_explicit_value_calls,tests.standard_protocols_reject_wider_contracts
+  -define:ODIN_TEST_NAMES=tests.standard_protocols_admit_explicit_value_calls,tests.standard_protocols_reject_wider_contracts,tests.standard_collection_projections,tests.standard_collection_boundaries
 ```
 
 The integration check compiles an inline adapter in the wider build and

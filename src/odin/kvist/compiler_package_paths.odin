@@ -175,7 +175,7 @@ explicit_extension_import :: proc(path: string, cache: ^Core_Exports_Cache) -> b
         dir, _ = os.split_path(canonical)
         dir = strings.trim_right(dir, "/\\")
     }
-    return dir != "" && (dir == dirs.coll || (!STATIC_PROTOCOLS && dir == dirs.protocols))
+    return dir != "" && (dir == dirs.coll || dir == dirs.protocols)
 }
 
 // Dependency discovery and the implicit core implementation resolve paths
@@ -183,13 +183,13 @@ explicit_extension_import :: proc(path: string, cache: ^Core_Exports_Cache) -> b
 resolve_source_import_form :: proc(
     top: CST_Top_Form, importer_path, import_path: string, cache: ^Core_Exports_Cache = nil,
 ) -> (string, Compile_Error, bool) {
-    when !EXPERIMENTAL_EXTENSIONS {
-        if import_path == "kvist:coll" || (!STATIC_PROTOCOLS && import_path == "kvist:protocols") {
+    when !STATIC_PROTOCOLS {
+        if import_path == "kvist:coll" || import_path == "kvist:protocols" {
             return "", extension_required(top, import_path), false
         }
     }
     path, err, ok := resolve_source_import_path(importer_path, import_path)
-    when !EXPERIMENTAL_EXTENSIONS {
+    when !STATIC_PROTOCOLS {
         if ok && explicit_extension_import(path, cache) {
             delete(path)
             return "", extension_required(top, import_path), false

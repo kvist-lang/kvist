@@ -66,8 +66,9 @@ for kvist_item in kvist_source {
   with `take-nth`, `dedupe` and `interpose`.
 - **Share behavior across types.** A [static protocol](docs/protocols.md)
   lets a library ask whether a job is ready without knowing its fields.
-  The application imports an adapter. Kvist selects a concrete procedure
-  at compile time.
+  One [reduction adapter](experiments/collection-contracts/README.md)
+  lets `find`, `some`, `transduce` and `into` read a compressed signal
+  without expanding it first. Kvist selects concrete procedures at compile time.
 - **Extend the language in Kvist.** [Source macros](docs/macros.md) define
   forms such as [`when` and `->>`](src/kvist/core/core.kvist).
   The [collection library](src/kvist/coll/coll.kvist) uses ordinary
@@ -171,6 +172,13 @@ To install the compiler and shipped packages under a separate root:
 ./scripts/install.sh ~/.local/lib/kvist
 export PATH="$HOME/.local/lib/kvist/bin:$PATH"
 ```
+
+Use a dedicated directory. On upgrade the installer checks its
+`.kvist-install-v1` inventory before replacing files. It leaves unrelated
+files in place and stops on local changes or symlinks in the install
+paths. An older installation without an inventory can be adopted if
+all shipped files still match. Otherwise install into a new directory
+and update `PATH` after checking the new compiler.
 
 ## Interactive Development
 

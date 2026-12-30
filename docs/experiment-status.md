@@ -15,6 +15,7 @@ build. It does not change an installed binary when passed to a Kvist program.
 | Standard | [Exhaustive enum case](../experiments/exhaustive-case/README.md), [try](../experiments/try/README.md), [loop, recur and direct tail calls](../experiments/recur/README.md) | Keep diagnostics, cleanup and generated control flow covered by ordinary builds. |
 | Standard | [Reusable transforms](../experiments/transform-bindings/README.md), eager [core operations](packages.md#core-collections) and the qualified [expansion helpers](../experiments/core-expansion/README.md#standard-kvist) | Preserve evaluation order, early exit and the distinction between eager output and a saved step. |
 | Standard | [Automatic identity](../experiments/core-foundations/automatic-identity/README.md), direct calls and simple generic unary callbacks | Test installed source, shadowing, borrowed slices, native result cleanup and Data. The P71 compiler switch has been removed. |
+| Standard | [Collection adapters, lookup and record projections](protocols.md#collection-contracts) | Check the [independent sources](../experiments/collection-contracts/README.md) and [functional Vev](../experiments/functional-vev/README.md) with memory tracking. |
 | Standard | [One explicit protocol constraint and a named adapter](protocols.md) | Keep ordering, queue policy, direct imports and rejected contracts covered in ordinary builds. |
 | Standard | [Explicit function composition and predicates](packages.md#composing-functions) | Preserve bare transform `comp`, lexical scope, evaluation order and diagnostics. |
 | Standard | [Native map selection and value updates](../experiments/core-foundations/native-maps/README.md) | Keep the explicit import, presence checks, shallow copies and static callback visible in the [package guide](packages.md#selecting-keys-and-updating-values). |
@@ -39,7 +40,7 @@ with its smallest required set as well.
 |---|---|---|
 | [KVIST_CORE_COLLECTIONS](../src/odin/kvist/experimental_extensions.odin) | `true` | Core referrals backed by `kvist:coll`, including `identity`. Setting it to false is a comparison build. This comparison also disables static protocols. The wider extensions build enables both. |
 | [KVIST_EXPERIMENTAL_EXHAUSTIVE_CASE](../src/odin/kvist/exhaustive_case.odin) | `true` | Legacy comparison switch for the shipped enum check. |
-| [KVIST_EXPERIMENTAL_EXTENSIONS](../src/odin/kvist/experimental_extensions.odin) | `false` | Additional protocol methods, associated results, inline adapters and wider callback, transform and collection trials. |
+| [KVIST_EXPERIMENTAL_EXTENSIONS](../src/odin/kvist/experimental_extensions.odin) | `false` | Additional protocol methods, broader associated results, inline adapters and wider callback, transform and collection trials. |
 | [KVIST_EXPERIMENTAL_TYPED_MACROS](../src/odin/kvist/macro_values.odin) | `false` | Typed macro parameters and `comptime`. Works independently of derivation. |
 | [KVIST_EXPERIMENTAL_HYGIENE](../src/odin/kvist/macro_hygiene.odin) | `false` | Experimental local binding hygiene in templates. |
 | [KVIST_EXPERIMENTAL_DERIVATION](../src/odin/kvist/experimental_derivation.odin) | `false` | Earlier `derive` generator interface. |

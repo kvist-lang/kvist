@@ -17,7 +17,7 @@ compile_experimental_collection_imports :: proc(t: ^testing.T) {
         output, err, ok := kvist.compile_source(source)
         defer delete(output)
         defer kvist.compile_error_delete(&err)
-        if kvist.EXPERIMENTAL_EXTENSIONS || (kvist.STATIC_PROTOCOLS && name == "protocols") {
+        if kvist.STATIC_PROTOCOLS {
             testing.expect_value(t, ok, true)
             testing.expect_value(t, err.message, "")
         } else {
@@ -1207,7 +1207,7 @@ explicit_extension_imports_check_resolved_package_identity :: proc(t: ^testing.T
         output, err, ok := kvist.compile_source(source)
         defer delete(output)
         defer kvist.compile_error_delete(&err)
-        if kvist.STATIC_PROTOCOLS && strings.has_prefix(path, "kvist:protocols") {
+        if kvist.STATIC_PROTOCOLS {
             testing.expect(t, ok, err.message)
         } else {
             testing.expect(t, !ok, path)
@@ -1225,7 +1225,7 @@ explicit_extension_imports_check_resolved_package_identity :: proc(t: ^testing.T
         for path in ([]string{dir, file}) {
             resolved, err, ok := kvist.resolve_source_import_form({}, ".", path)
             defer delete(resolved)
-            if kvist.STATIC_PROTOCOLS && name == "protocols" {
+            if kvist.STATIC_PROTOCOLS {
                 testing.expect(t, ok, path)
             } else {
                 testing.expect(t, !ok && strings.contains(err.message, "KVIST_EXPERIMENTAL_EXTENSIONS=true"), path)

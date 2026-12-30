@@ -1,0 +1,25 @@
+(package signal)
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+
+;; Each run stores one reading and how many times it occurred.
+(defstruct Run [reading: int copies: int])
+(defstruct Meter [starts: int offers: int])
+(defstruct Signal [runs: []Run meter: ^Meter])
+
+(defn- reduce-signal
+  [step: (fn [acc: $A x: int] -> [value: A done?: bool])
+   init: A xs: Signal] -> A
+  (let [acc init meter xs.meter]
+    (inc! meter.starts)
+    (for [run xs.runs]
+      (let [left run.copies]
+        (while (> left 0)
+          (inc! meter.offers)
+          (let [[next done?] (step acc run.reading)]
+            (when done? (return next))
+            (set! acc next))
+          (dec! left))))
+    acc))
+
+(extend-type Signal coll.Reducible (reduce-step reduce-signal))

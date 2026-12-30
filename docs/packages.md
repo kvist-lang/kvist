@@ -471,12 +471,18 @@ The [macro examples](../experiments/static-extensions/stdlib/implicit/templates/
 show how a template can emit a pipeline while the macro still uses its
 own compile-time collection helpers.
 
-### Experimental protocols and helpers
+### Collection protocols and helpers
 
-Standard [static protocols](protocols.md) use `kvist:protocols`.
-Build with `-define:KVIST_EXPERIMENTAL_EXTENSIONS=true` for multiple
-methods, associated types, inline implementations and explicit imports
-of [`kvist:coll`](../experiments/static-extensions/README.md#standard-library-trial).
+Import `kvist:coll` explicitly to name a [collection contract](protocols.md#collection-contracts)
+or call a qualified helper. The usual consumers remain available automatically.
+A [compressed signal](../experiments/collection-contracts/README.md) implements
+reduction with one named procedure in standard Kvist.
+
+```clojure
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+(extend-type Signal coll.Reducible (reduce-step reduce-signal))
+```
 
 Three operations stay qualified. `(coll.some? pred xs)` returns a boolean
 and stops at the first match. Keeping it qualified leaves room for a
@@ -485,14 +491,15 @@ requires a nonempty native input. `(coll.collect f xs)` always builds a
 native dynamic array, even for Data input.
 
 Use `extend-type` from `kvist:protocols` to register a type with Counted,
-Indexed or Reducible. An existing iterator can supply Reducible through
-`coll.reducible-from`. Declare an adapter in the application package or
+Indexed or Reducible. Declare an adapter in the application package or
 import its package directly. Transitive imports do not activate adapters.
 The compiler selects the target statically. A single implementation of
 `reduce-step` supports the positional queries and [fused transforms](transforms.md#sources)
 as well as eager reduction. Supply an iterator for `for` loops.
 
-In the
+Build with `-define:KVIST_EXPERIMENTAL_EXTENSIONS=true` for inline
+implementations, multiple methods and automatic registration of an
+iterator with `coll.reducible-from`. In the experimental
 [conveyor application](../experiments/static-extensions/dispatch/README.md)
 the entry package imports both `plan` and `belt`. Importing only `plan`
 leaves the compiler without a reduction for `Belt`. If it can identify

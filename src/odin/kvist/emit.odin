@@ -718,7 +718,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                     return "", Compile_Error{message = "cannot infer all type arguments for generic mapping", span = form.span}, false
                 }
             }
-            when EXPERIMENTAL_EXTENSIONS {
+            when STATIC_PROTOCOLS {
                 if err := prepare_lookup_callbacks(e, origin, proc_decl, &call); err.message != "" { return "", err, false }
             }
             call_args := call.items[1:]
@@ -772,7 +772,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             when CORE_COLLECTIONS {
                 if op := operation_contract(e, head_name); op != nil && len(call_args) == len(arg_texts_with_defaults) {
                     idx := op.receiver_index
-                    when EXPERIMENTAL_EXTENSIONS {
+                    when STATIC_PROTOCOLS {
                         if op.item_slot != 0 {
                             if err := lookup_argument_error(e, call, op.params); err.message != "" { return "", err, false }
                         }

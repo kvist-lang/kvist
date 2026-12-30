@@ -176,7 +176,7 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
         if err := repeated_receiver_error(e, form, callee.params[:], item.index); err.message != "" {
             return {}, err
         }
-        when EXPERIMENTAL_EXTENSIONS {
+        when STATIC_PROTOCOLS {
             if op := operation_contract(e, item.operation); op != nil && op.item_slot != 0 {
                 if err := lookup_argument_error(e, form, callee.params[:]); err.message != "" { return {}, err }
                 if item.name != "" {

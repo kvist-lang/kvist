@@ -148,6 +148,8 @@ FOCUSED = (
     "conditional_tuple_reports_incompatible_branches", "conditional_sequence_and_data_still_destructure_one_value",
     "conditional_tuple_specializes_before_result_guard",
     "direct_return_call_mapping_is_per_node_and_scope", "direct_return_call_preserves_source_location_across_consumers",
+    "protocol_overload_ranks_each_receiver_independently",
+    "standard_collection_projections", "standard_collection_boundaries",
     "standard_protocols_admit_explicit_value_calls", "standard_protocols_reject_wider_contracts",
     "source_import_identity_uses_the_importer_even_without_a_directory",
     "source_import_identity_preserves_aliases_and_distinct_roots",
@@ -182,7 +184,7 @@ EXPERIMENTAL_FLAGS = tuple(
     for name in ("DERIVATION", "BUILD_CALL", "EXTENSIONS", "HYGIENE", "TYPED_MACROS")
 )
 EXPERIMENTAL_SUITES = (
-    "typed-macros/tests", "static-extensions/stdlib", "static-extensions/reduction-only",
+    "typed-macros/tests", "static-extensions/stdlib",
     "framed-stream/decoder-tests", "framed-stream/delivery-tests", "core-expansion/push",
     "core-foundations/composition", "core-foundations/ordering/tests",
     "core-foundations/printing/tests", "core-foundations/tests", "core-foundations/resolution",
@@ -486,7 +488,9 @@ def verify(source, lane, compiler, options):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"examples/coverage/packages/{suite}-tests.kvist",
             "--track-memory", "--ownership-audit")
-    for suite in ("exhaustive-case", "native-match", "try/imports", "try/cleanup", "try/ordering",
+    for suite in ("collection-contracts", "collection-contracts/access", "collection-contracts/selection",
+                  "static-extensions/reduction-only", "core-foundations/lookup",
+                  "exhaustive-case", "native-match", "try/imports", "try/cleanup", "try/ordering",
                   "framed-stream/sink-tests", "try/scopes", "try/retries", "try/files", "try/partials",
                   "recur/basics", "recur/ordering", "recur/ownership", "transform-bindings", "core-expansion",
                   "core-foundations/automatic-identity/tests", "core-foundations/native-maps", "data-integer-ranges",
