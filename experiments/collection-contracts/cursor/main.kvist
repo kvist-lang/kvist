@@ -1,0 +1,90 @@
+(package tests)
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+(import mem "core:mem")
+(import t "kvist:test")
+
+;; No length or index is available to the consumer. The owner can resume
+;; at the very next entry after an early stop.
+(defstruct Entry [delta: int approved: bool])
+(defstruct Ledger [entries: []Entry at: int attempts: int])
+(defstruct Changes [ledger: ^Ledger])
+
+(defn next! [cursor: ^Ledger] -> [item: Entry ok: bool]
+  (inc! cursor^.attempts)
+  (when (= cursor^.at (len cursor^.entries)) (return (Entry) false))
+  (let [item cursor^.entries[cursor^.at]]
+    (inc! cursor^.at)
+    (return item true)))
+
+(defn reduce-changes [step: (fn [acc: $A item: Entry] -> [value: A done?: bool])
+                      init: A xs: Changes] -> A
+  (coll.reduce-cursor step init next! xs.ledger))
+
+(extend-type Changes coll.Reducible (reduce-step reduce-changes))
+
+(defn approved? [row: Entry] -> bool row.approved)
+(defn amount [row: Entry] -> int row.delta)
+(def first-two (comp (filter approved?) (map amount) (take 2)))
+
+(t.deftest resume-at-the-next-entry
+  (let [journal (Ledger :entries ([]Entry [(Entry 100 true) (Entry 500 false) (Entry -30 true)
+                                           (Entry 0 true) (Entry 7 true)]))
+        changes (Changes (addr journal))]
+    (t.is (= 9 (transduce (comp (map amount) (take 0)) + 9 changes)))
+    (t.is (= 0 journal.attempts))
+    (t.is (= 80 (transduce first-two + 10 changes)))
+    (t.is (= 3 journal.attempts))
+    (t.is (= 7 (transduce first-two + 0 changes)))
+    (t.is (= 5 journal.attempts))
+    (t.is (= 10 (transduce first-two + 10 changes)))
+    (t.is (= 6 journal.attempts))))
+
+(defstruct Balance [total: int changes: int])
+(defn apply-entry [b: Balance row: Entry] -> Balance
+  (if row.approved (Balance (+ b.total row.delta) (+ b.changes 1)) b))
+
+(t.deftest one-balance-for-the-seed-and-each-entry
+  (let [journal (Ledger :entries ([]Entry [(Entry 20 true) (Entry 40 false) (Entry -5 true)]))
+        changes (Changes (addr journal))
+        history (reductions apply-entry (Balance 10 0) changes)
+        empty (reductions apply-entry (Balance 25 7) changes)]
+    (t.is (= 4 (len history)))
+    (t.is (= (Balance 10 0) history[0]))
+    (t.is (= (Balance 30 1) history[1]))
+    (t.is (= (Balance 30 1) history[2]))
+    (t.is (= (Balance 25 2) history[3]))
+    (t.is (and (= 1 (len empty)) (= (Balance 25 7) empty[0])))
+    (t.is (= 5 journal.attempts))))
+
+(t.deftest visit-in-order-without-a-result-array
+  (let [journal (Ledger :entries ([]Entry [(Entry 4 true) (Entry 0 false) (Entry 7 true)]))
+        changes (Changes (addr journal))
+        digits 0 result (addr digits)
+        allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (run! (fn [entry: Entry] (set! result^ (+ (* 10 result^) entry.delta))) changes)
+    (set! context.allocator allocator)
+    (t.is (= 0 track.total-allocation-count))
+    (t.is (= 407 digits))
+    (t.is (= 4 journal.attempts))))
+
+;; Each read owns its Data, even the final unsuccessful one. The accumulator
+;; must keep earlier items alive through the next read and after return.
+(defstruct Counter [position: int])
+(defn read-next! [cursor: ^Counter] -> [item: Data ok: bool]
+  (inc! cursor^.position)
+  (return [cursor^.position] (< cursor^.position 3)))
+
+(defn pair [previous: Data item: Data] -> [value: Data done: bool]
+  (return [previous item] false))
+
+(t.deftest managed-reads-retain-the-accumulator
+  (let [cursor (Counter)
+        seed: Data [0]
+        actual (coll.reduce-cursor pair seed read-next! (addr cursor))
+        expected: Data [[[0] [1]] [2]]]
+    (t.is (= expected actual))
+    (t.is (= 3 cursor.position))))

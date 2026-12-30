@@ -6,8 +6,8 @@
 The [design principles](design-principles.md) stand. The
 [experiment inventory](experiment-status.md) and the language guides
 describe what users can rely on today. See the
-[sixth milestone](#sixth-milestone) for current results and
-[the next decision](#after-the-recovery-comparison). The earlier milestones
+[seventh milestone](#seventh-milestone) for current results and
+[the next decision](#after-the-cursor-comparison). The earlier milestones
 record how the standard contracts were opened and tested with Vev.
 
 ## What success looks like
@@ -638,3 +638,99 @@ previous Kvist candidate.
    changed descriptor, a call through an opaque alias and storage that
    expires before the result. Avoid adding a lifetime syntax to solve
    a single database example.
+
+## Seventh milestone
+
+**30 December 2026 · building on `b7948193`.** The shared library
+contract from the previous milestone fits in an ordinary Kvist function.
+Keep the focus on independently useful libraries written in Kvist. Use
+the compiler when application code exposes a specific limitation.
+
+### Two readers, one loop
+
+A source already knows how to open a resource, parse an item and
+record an error. [`coll.reduce-cursor`](protocols.md#reading-from-a-cursor)
+takes the reducing step, seed, reader function and cursor pointer.
+The reader supplies an item and a presence flag. The step supplies
+the new accumulator and a stop flag. The loop returns that accumulator
+before requesting another item. Its caller owns the cursor throughout.
+
+| Decision | [Daily temperatures](../experiments/collection-contracts/rows/README.md) | [Vev journal](../experiments/functional-vev/journal/README.md) |
+| --- | --- | --- |
+| What can leave the reader? | A signed integer parsed before the buffer is reused | A stamp copied out of a rotating database window |
+| Zero demand | Skip opening the file | Skip the consumer and validate the entire journal |
+| A complete prefix | Stop parsing, close the file and check the report | Stop offering stamps and resume validation from the same cursor |
+| Failure after partial progress | Discard the owned history, including the initial values | Discard all IDs and refuse to publish a writer |
+| Full history | Running heating demand from a prior balance | Number of edits at each revision |
+
+Both adapters reuse a saved transformation with existing `arr.into!`.
+The [ledger](../experiments/collection-contracts/cursor/main.kvist)
+also demonstrates how to resume a forward-only source. No new protocol
+or syntax is required. An error can end a reduction with partial data.
+The consumer still has to decide whether those data are usable.
+
+### What belongs in core
+
+[The same function](../examples/collections/running-balances.kvist)
+can compute a final balance with `reduce` or a complete history with
+`reductions`. The latter stores the seed and one result per item.
+`run!` applies a void function in order and builds no collection.
+Both are [ordinary core operations](packages.md#a-final-value-a-history-or-an-effect)
+over `Reducible`. The only change in Odin registers their automatic
+names. The reader helper stays qualified in `kvist:coll`.
+
+Keep the native and managed cases in the same test run. Putting
+`data.count` directly in the capacity overload brought Data code into
+unrelated native programs. A zero capacity hint for unknown sources
+and `identity` for the initial value preserve ordinary value semantics
+and retain managed seeds. The native example emits no Data runtime.
+Vev's sharing and projection benchmarks still select their own `run!`
+procedures with one and three arguments respectively.
+
+### A query that can stay in a library
+
+The [ranking trial](../experiments/collection-contracts/extrema/README.md)
+implements `min-by` and `max-by` in one Kvist package. It evaluates one
+key per item and keeps the first item on a tie. The result shape matches
+the existing array and Data packages, including a successful nil and an
+empty input. A compressed signal has neither size nor random access.
+The [task query](../experiments/functional-vev/journal/README.md#choosing-a-task)
+scores each task by reducing a second index of direct dependents. It
+works with the same library.
+
+The [import comparison](../experiments/collection-contracts/extrema/README.md#what-does-the-import-cost)
+shows why the trial stays explicit. The small package emits less Odin
+when used alone and adds 76 lines when the program already imports
+`kvist:arr`. A numeric score can outlive a
+read. A borrowed text key needs storage that survives later calls.
+
+### Verification of the shared loop
+
+Standard and expanded builds each passed 1,598 compiler tests and 33
+CLI tests. The December Odin build passed installation, all 217 focused
+tests, 33 CLI tests and nREPL. The core, ledger, file and ranking suites
+passed 47 tests in both debug and optimized mode with memory tracking.
+A separate million-entry ledger check visited the input once and
+matched an independent running total.
+
+On Vev `42f40548`, all 30 unchanged functional suites passed 197 tests
+per build, followed by 33 invoice tests per build and the application
+checks. The only ownership warning was the known KVO008 at
+`durable/pages/read.kvist:52`. The older `2dce405c` report was unchanged.
+In the temporary archive the [journal and task comparison](../experiments/functional-vev/journal/README.md)
+passed 22 session, 15 task and three set tests per build. The two-line
+replacement in `reduce-ids` is a candidate for Vev to adopt independently.
+
+### After the cursor comparison
+
+1. **Test reuse in existing packages.** Compare delegation to the
+   ranking algorithm with the current array and Data implementations.
+   Check native-only output, empty input, tie order, retained results
+   and selection by a borrowed key. Preserve the existing public names.
+2. **Try bounded batches on a real reader.** Count allocations and
+   source reads on the file and a second source. Decide how a short
+   final batch, early exit and a failed write affect the owner. Start
+   with a Kvist library and a caller-supplied buffer.
+3. **Keep the tooling work focused.** The [receiver-type and lifetime
+   checks](#after-the-recovery-comparison) still stand. Take them up
+   when they block a library or a concrete editor operation.

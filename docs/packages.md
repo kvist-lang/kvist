@@ -248,7 +248,7 @@ the two temporary arrays after their last use.
 | Available through core | Operations |
 |---|---|
 | Size and indexing | `count`, `empty?`, `nth` |
-| Traversal | `map`, `map-indexed`, `filter`, `remove`, `keep`, `keep-indexed`, `reduce`, `into` |
+| Traversal | `map`, `map-indexed`, `filter`, `remove`, `keep`, `keep-indexed`, `reduce`, `reductions`, `run!`, `into` |
 | Prefixes and suffixes | `take`, `drop`, `take-while`, `drop-while` |
 | Sampling and adjacent items | `take-nth`, `dedupe`, `interpose` |
 | Queries and grouping | `first`, `second`, `last`, `count-if`, `every?`, `not-every?`, `not-any?`, `find`, `find-index`, `some`, `distinct`, `frequencies`, `group-by` |
@@ -462,6 +462,40 @@ first occurrence using structural equality. It can take quadratic time.
 Native `frequencies` and `group-by` require valid Odin map keys. For
 structural frequency counts, use a sequential Data value as the source.
 
+### A final value, a history or an effect
+
+Use the same step for a single result and for a history. For example,
+the closing balance alone hides an overdraft.
+
+```clojure
+(defn show! [balance: int] (println balance))
+
+(let [changes ([]int [-15 -40 12])
+      closing (reduce + 50 changes)
+      history (reductions + 50 changes)]
+  (println closing)      ; 7
+  (run! show! history))  ; 50, 35, -5, 7 on separate lines
+```
+
+`reductions` takes an explicit initial value. It accepts `+` or a typed
+function from an accumulator and an item to the next accumulator.
+The [complete example](../examples/collections/running-balances.kvist)
+uses a record to track the lowest balance too. Each call reads its
+source once. On a forward-only reader, the second call would begin
+where the first finished.
+
+The history is an eager, owned dynamic array with one more value than
+the input. Empty input yields the initial value alone. Data values
+stay alive in the array. Native values follow Odin copy semantics,
+so a series of pointers to one mutable object still points at that
+object. Use a value record or make an explicit copy for each snapshot.
+
+`run!` takes a one-argument function with no return value. It visits
+every item in order without building a result collection. For an effect
+that can fail and must stop, use `reduce` with an inline `reduced` exit.
+A [reader](protocols.md#reading-from-a-cursor) can also report its own
+error. Check its status before accepting a partial result.
+
 ### Choosing an operation
 
 | Expression | Contract |
@@ -469,6 +503,8 @@ structural frequency counts, use a sequential Data value as the source.
 | `(count xs)`, `(empty? xs)` | Use the existing length operations or a Counted implementation. |
 | `(nth xs i)` | Read zero-based index `i`. Native indexing requires an in-bounds index. Data follows `data.nth`. |
 | `(reduce step init xs)` | Start with `init`, including for empty inputs. An inline reducer can stop with `(reduced value)`. |
+| `(reductions step init xs)` | Collect the initial value and each successive accumulator in an owned dynamic array. |
+| `(run! visit! xs)` | Visit every item in order for its effects. Returns no value. |
 | `(first xs)`, `(second xs)` | Stop at the requested item and return it with `true`. If missing, return the item's zero value with `false`. |
 | `(last xs)` | Traverse the entire input once and return the final item with `true`. Empty inputs return the item's zero value with `false`. |
 | `(find pred xs)` | Stop at the first match and return two values, the item and `true`. On a miss return the item's zero value and `false`. |
@@ -507,11 +543,13 @@ reduction with one named procedure in standard Kvist.
 (extend-type Signal coll.Reducible (reduce-step reduce-signal))
 ```
 
-Three operations stay qualified. `(coll.some? pred xs)` returns a boolean
+Some operations stay qualified. `(coll.some? pred xs)` returns a boolean
 and stops at the first match. Keeping it qualified leaves room for a
 one-argument presence check. `(coll.first-item xs)` reads index zero and
 requires a nonempty native input. `(coll.collect f xs)` always builds a
-native dynamic array, even for Data input.
+native dynamic array, even for Data input. Adapter authors can use
+[`coll.reduce-cursor`](protocols.md#reading-from-a-cursor) to drive a
+reader one item at a time.
 
 Use `extend-type` from `kvist:protocols` to register a type with Counted,
 Indexed or Reducible. Declare an adapter in the application package or

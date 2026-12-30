@@ -1,0 +1,56 @@
+(package weather)
+(import bufio "core:bufio")
+(import os "core:os")
+(import strconv "core:strconv")
+(import strings "core:strings")
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+
+;; Each reduction updates the status and adds to the counts. A consumer
+;; with zero demand never starts the adapter and leaves the report alone.
+(defenum Status [Idle Stopped End OpenError ReadError TooLong Invalid])
+(defstruct Report [status: Status opens: int closes: int pulls: int rows: int])
+(defstruct File [path: string report: ^Report])
+(defstruct- Cursor [reader: ^bufio.Reader report: ^Report])
+
+;; A bounded signed decimal in tenths of a degree. Reject separators
+;; and check the length before parsing so the conversion cannot wrap.
+(defn- temperature [text: string] -> [value: int valid: bool]
+  (when (or (> (len text) 5) (strings.contains text "_")) (return 0 false))
+  (let [[n parsed] (strconv.parse-int text 10)]
+    (return n (and parsed (>= n -1000) (<= n 1000)))))
+
+(defn- next! [cursor: ^Cursor] -> [item: int ok: bool]
+  (let [report cursor^.report]
+    (inc! report^.pulls)
+    (when (= report^.status .End) (return 0 false))
+    (let [[line err] (bufio.reader-read-slice cursor^.reader 10)]
+      (when (= err .Buffer-Full) (set! report^.status .TooLong) (return 0 false))
+      (when (and (!= err nil) (!= err .EOF)) (set! report^.status .ReadError) (return 0 false))
+      (when (= err .EOF)
+        (set! report^.status .End)
+        (when (= 0 (len line)) (return 0 false)))
+      ;; Consume the borrowed buffer before another read can reuse it.
+      (let [[value parsed] (temperature (strings.trim-space (string line)))]
+        (when (not parsed)
+          (set! report^.status .Invalid)
+          (return 0 false))
+        (inc! report^.rows)
+        (return value true)))))
+
+(defn- reduce-file
+  [step: (fn [acc: $A x: int] -> [value: A done?: bool])
+   init: A xs: File] -> A
+  (let [report xs.report]
+    (inc! report^.opens)
+    (let [[file err] (os.open xs.path)]
+      (when (!= err nil) (set! report^.status .OpenError) (return init))
+      (defer (os.close file) (inc! report^.closes))
+      (let [reader (bufio.Reader)
+            buffer (zero [64]byte)
+            cursor (Cursor (addr reader) report)]
+        (bufio.reader-init-with-buf (addr reader) (os.to-reader file) (slice buffer 0))
+        (set! report^.status .Stopped)
+        (coll.reduce-cursor step init next! (addr cursor))))))
+
+(extend-type File coll.Reducible (reduce-step reduce-file))

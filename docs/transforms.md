@@ -502,6 +502,14 @@ calling its reducer. In the extensions build, if the adapter also registers an i
 iterator takes precedence and is opened and closed even for a zero quota.
 Both ordinary and transformed `for` require an iterable source.
 
+A quota limits the items requested from a [cursor](protocols.md#reading-from-a-cursor).
+The [temperature reader](../experiments/collection-contracts/rows/README.md)
+opens its file inside the reducer, so `(take 0)` skips the open.
+The [Vev writer](../experiments/functional-vev/journal/README.md) must
+validate every frame before it can accept writes. Once the consumer
+has collected enough editors, the writer finishes validation from the
+same cursor without sending further items to the consumer.
+
 Use `map.entries` when a transform needs both keys and values:
 
 ```clojure

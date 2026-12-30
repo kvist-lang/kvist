@@ -1,0 +1,20 @@
+(package main)
+
+;; A deposit can bring the balance back above zero. The lowest balance
+;; still records how far the account was overdrawn during the day.
+(defstruct Balance [amount: int lowest: int])
+
+(defn post [balance: Balance delta: int] -> Balance
+  (let [next (+ balance.amount delta)]
+    (Balance next (min balance.lowest next))))
+
+(defn show! [balance: Balance]
+  (println "Balance" balance.amount "Low" balance.lowest))
+
+(defn main []
+  (let [changes ([]int [-15 -40 12])
+        opening (Balance 50 50)
+        history (reductions post opening changes)]
+    (run! show! history)
+    ;; When only the final statement is needed, reuse the same step.
+    (println "Closing balance" (reduce post opening changes).amount)))

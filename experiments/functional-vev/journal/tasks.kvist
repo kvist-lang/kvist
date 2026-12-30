@@ -1,0 +1,31 @@
+(package tests)
+(import rank "./rank")
+
+;; Ask which task in the project has the most direct dependents.
+;; Both the outer query and its scores read Vev index views.
+(defn- most-dependents [db: v.DB scope: int] -> [id: int ok: bool]
+  (rank.max-by
+    (fn [id: int] -> int
+      (reduce (fn [n: int dependent: int] -> int (+ n 1))
+        0 (v.referrers db task.requires id)))
+    (v.index db task.project scope)))
+
+(t.deftest choose-in-index-order-and-repeat-against-a-new-snapshot
+  (let [owner (v.Memory)
+        before (task.sample (v.empty (addr owner)))
+        [after err] (v.with before ([]v.Change [(v.assert-fact (v.link 6 task.requires 4))]))
+        [old-id old-ok] (most-dependents before 7)
+        [new-id new-ok] (most-dependents after 7)]
+    (defer (v.close (addr owner)))
+    (t.is (= err .None))
+    ;; Initially tasks 3, 4 and 5 have one dependent each. Task 4 gains a second.
+    (t.is (and old-ok (= old-id 3)))
+    (t.is (and new-ok (= new-id 4)))))
+
+(t.deftest zero-dependents-and-no-tasks
+  (let [owner (v.Memory) db (task.sample (v.empty (addr owner)))
+        [single found] (most-dependents db 8)
+        [empty present] (most-dependents db 9)]
+    (defer (v.close (addr owner)))
+    (t.is (and found (= single 2)))
+    (t.is (and (not present) (= empty 0)))))

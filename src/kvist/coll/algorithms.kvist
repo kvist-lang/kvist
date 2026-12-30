@@ -83,7 +83,9 @@
   (where (not (intrinsics.type-is-sliceable C)))
   0)
 
-(def- initial-capacity (overload array-capacity unknown-capacity))
+;; Keep the fallback first. Managed Data specializes the first generic
+;; candidate before Odin can evaluate the slice constraint.
+(def- initial-capacity (overload unknown-capacity array-capacity))
 
 (defn collect
   "Map into a new native dynamic array, including for Data inputs."
@@ -152,6 +154,40 @@
   (append dst value))
 
 (def- append-copy! (overload data.append-retained! append-native!))
+
+(defn run!
+  "Call visit! once per item in order. No collection is built."
+  [$visit!: (fn [x: T]) xs: (Reducible $C $T)]
+  (discard
+    (reduce (fn [unused: bool x: T] -> bool
+              (visit! x)
+              unused)
+      false xs)))
+
+;; The output carries the latest accumulator. Like a step result, identity
+;; returns a native value or a retained Data reference for the array.
+(defn- reductions-with
+  [$step: (fn [acc: $A x: T] -> A) init: A xs: (Reducible $C $T)] -> [dynamic]A
+  (let [out (make [dynamic]A 0 (+ 1 (initial-capacity xs)))]
+    (append (addr out) (identity init))
+    (discard
+      (reduce (fn [dst: (ptr (dynamic A)) x: T] -> (ptr (dynamic A))
+                (let [prev (deref dst)[(- (len (deref dst)) 1)]]
+                  (append dst (step prev x)))
+                dst)
+        (addr out) xs))
+    out))
+
+(defn- running-sum [init: $A xs: (Reducible $C $T)] -> [dynamic]A
+  (reductions-with (fn [acc: A x: T] -> A (+ acc x)) init xs))
+
+(defmacro reductions
+  "Return the seed followed by each accumulator in a new dynamic array.
+  Consume the source once. Native values follow Odin copy semantics."
+  [step init xs]
+  (if (= step '+)
+    `(running-sum ~init ~xs)
+    `(reductions-with ~step ~init ~xs)))
 
 ;; Counted by position, including for a source with no length or cursor.
 ;; A nonpositive take skips the reducer entirely. Clamp before doing
