@@ -470,6 +470,9 @@ ownership_ir_schedule_binding_cleanup :: proc(
     }
     place, found := ownership_ir_lookup_name(lowering, cleanup_name)
     if found {
+        if lowering.inspection != nil && !binding.defer_with_cleanup {
+            inspect_local_container_delete(lowering, place, block, binding.target_span, true)
+        }
         _ = ownership_ir_add_event(
             &lowering.result.graph,
             block,
@@ -2902,6 +2905,9 @@ ownership_ir_lower_call :: proc(
     }
     defer procedure_ownership_contract_delete(&called_contract)
     args := form.items[1:]
+    if lowering.inspection != nil {
+        inspect_local_array_cleanup(lowering, form, called_proc, block, false)
+    }
     named_start := first_keyword_arg_tail_start(args)
     if place, found := ownership_ir_lookup_name(
         lowering,
@@ -3553,6 +3559,9 @@ ownership_ir_schedule_deferred_form :: proc(
         )
     }
     args := form.items[1:]
+    if lowering.inspection != nil {
+        inspect_local_array_cleanup(lowering, form, called_proc, block, true)
+    }
     named_start := first_keyword_arg_tail_start(args)
     for item, item_index in args {
         if ownership_ir_lower_pointee_cleanup(
@@ -3762,6 +3771,7 @@ ownership_ir_lower_multiway_branches :: proc(
 ownership_ir_lower_for_body :: proc(
     lowering: ^Ownership_IR_Lowering, binding: CST_Form, body: []CST_Form, block: int,
 ) -> Ownership_IR_Flow {
+    if lowering.inspection != nil { inspect_local_element_loop(lowering, binding, body, block) }
     hidden: [dynamic]string
     defer delete(hidden)
     append_for_shadow_names(binding, &hidden)
@@ -4400,6 +4410,7 @@ ownership_ir_lower_form :: proc(
         }
         return ownership_ir_flow_single(block)
     case "delete":
+        if lowering.inspection != nil { inspect_local_array_cleanup(lowering, form, nil, block) }
         for arg in form.items[1:] {
             item := ownership_ir_forwarded_local(lowering, arg)
             ownership_ir_lower_borrow_delete(lowering, item, block)

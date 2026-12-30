@@ -25,6 +25,20 @@ native_string_split_call :: proc(e: ^Emitter, form: CST_Form) -> bool {
            imported_interop_call_matches(e, head, "core:strings", member)
 }
 
+// Only plain elements are independent after a shallow clone. Match
+// the default allocator on the actual Odin package, including aliases.
+native_plain_slice_clone :: proc(e: ^Emitter, form: CST_Form, ty: string) -> bool {
+    if !type_text_is_slice(ty) || len(form.items) != 2 || form.items[0].local_call { return false }
+    head := decl_head_name(form)
+    alias, member, ok := imported_interop_call_parts(head)
+    if !ok || member != "clone" || !imported_interop_call_matches(e, head, "core:slice", member) { return false }
+    mapped := map_name(alias)
+    defer delete(mapped)
+    if _, local := lookup_local_type(e, mapped); local { return false }
+    elem, known := collection_element_type(ty)
+    return known && type_text_is_plain_value(e, elem)
+}
+
 // Reading an element copies a descriptor, so the temporary array may
 // be released immediately. The text still borrows the first split argument.
 native_split_projection :: proc(e: ^Emitter, form: CST_Form) -> bool {
@@ -106,7 +120,7 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
         }
     }
     e := frame.proof.e
-    if ty == "[]string" && native_string_split_call(e, form) {
+    if (ty == "[]string" && native_string_split_call(e, form)) || native_plain_slice_clone(e, form, ty) {
         name := map_name(form.items[0].text)
         defer delete(name)
         alias, _, _ := imported_interop_call_parts(name)
@@ -191,23 +205,104 @@ mapped_projection_owns_buffer :: proc(e: ^Emitter, decl: ^Proc_Decl, ty: string)
 // Only a slice or a record carrying one slice and otherwise plain
 // values is known to lose the original owner. A record with its own
 // dynamic-array field may explicitly transfer ownership instead.
-mapped_projection_view :: proc(e: ^Emitter, decl: ^Proc_Decl, ty: string, callback: CST_Form) -> bool {
-    if !type_text_is_slice(ty) {
-        record, known := find_struct_decl(e, ty)
-        if !known { return false }
-        slices := 0
-        for field in record.fields {
-            if type_text_is_slice(field.ty) { slices += 1 }
-            else if !type_text_is_plain_value(e, field.ty) { return false }
-        }
-        if slices != 1 { return false }
+projection_view_type :: proc(e: ^Emitter, ty: string) -> bool {
+    if type_text_is_slice(ty) { return true }
+    record, known := find_struct_decl(e, ty)
+    if !known { return false }
+    slices := 0
+    for field in record.fields {
+        if type_text_is_slice(field.ty) { slices += 1 }
+        else if !type_text_is_plain_value(e, field.ty) { return false }
     }
+    return slices == 1
+}
+
+mapped_projection_view :: proc(e: ^Emitter, decl: ^Proc_Decl, ty: string, callback: CST_Form) -> bool {
+    if !projection_view_type(e, ty) { return false }
     if _, selector := field_from_selector(callback); selector { return true }
     if decl == nil || len(decl.params) == 0 || len(decl.params) > 64 { return false }
     query := Result_Dependency_Query{states = make(map[Result_Dependency_Key]Result_Dependency_State), projected = true, trace_views = true}
     defer delete(query.states)
     mask := u64(1) << uint(len(decl.params)-1)
     return result_dependency_proc(e, decl, 0, mask, &query, 0) && !query.uncertain
+}
+
+// Returning the entire slice can hand off a fresh allocation. Check
+// both arms for a direct window even when the first arm forwards it.
+projection_returns_window :: proc(form: CST_Form, name: string) -> bool {
+    switch decl_head_name(form) {
+    case "if":
+        if len(form.items) < 3 { return false }
+        for arm in form.items[2:] {
+            if projection_returns_window(arm, name) { return true }
+        }
+    case "return", "reduced", "do", "block":
+        return len(form.items) > 1 && projection_returns_window(form.items[len(form.items)-1], name)
+    case "slice", "odin-slice", "__kvist_slice":
+        return len(form.items) > 1 && !native_slice_is_complete(form) &&
+               result_symbol_maps_to_name(form.items[1], name)
+    }
+    return false
+}
+
+// A non-scalar accumulator can preserve its previous value, keep a
+// temporary view or receive an independent copy. Follow the reducer's
+// item separately from its accumulator, including through reduced.
+// A whole owned buffer may also become the accumulator itself.
+projection_fold_cleanup :: proc(
+    e: ^Emitter, reducer: CST_Form, acc, item: string, view: bool,
+) -> (independent: bool, issue: Compile_Error) {
+    if !view && item != acc && !projection_view_type(e, acc) {
+        return false, {}
+    }
+    fn: Proc_Literal
+    if reducer.kind == .Symbol {
+        name := map_name(reducer.text)
+        defer delete(name)
+        decl, found := find_proc_decl(e, name)
+        if !found || decl == nil { return false, {} }
+        record_view_dependency(e, decl.name)
+        fn = {params = decl.params, body = decl.body, returns = decl.returns}
+    } else {
+        parsed: bool
+        fn, _, parsed = parse_proc_literal_form(reducer)
+        if !parsed { return false, {} }
+    }
+    if len(fn.body) == 0 || len(fn.params) != 2 || fn.params[0].ty != acc ||
+       fn.params[1].ty != item || fn.returns.kind != .Single || fn.returns.single_ty != acc {
+        return false, {}
+    }
+    scope := proc_literal_emitter(e, fn.returns)
+    defer strings.builder_destroy(&scope.builder)
+    defer delete(scope.local_types)
+    scope.checked_bodies = e.checked_bodies
+    if reducer.kind != .Symbol { append(&scope.local_types, ..e.local_types[:]) }
+    for p in fn.params { bind_local_type(&scope, p.name, p.ty) }
+    frame := Scratch_Frame{params = fn.params[:]}
+    budget := 1024
+    for stmt in fn.body {
+        if err := scratch_stores(&scope, &frame, stmt, {fn.params[1].name}, nil, &budget, 0); err.message != "" {
+            return false, {message = "cannot save a view of a temporary projected row outside the reducer. Copy the elements first", span = reducer.span}
+        }
+    }
+    if budget <= 0 { return false, {} }
+    query := Result_Dependency_Query{
+        states = make(map[Result_Dependency_Key]Result_Dependency_State),
+        projected = true, trace_views = true, reduced = reducer.kind == .List,
+    }
+    defer delete(query.states)
+    keeps := result_dependency_body(&scope, fn.body[:], {fn.params[1].name}, acc, 0, 1, &query, 0)
+    if query.uncertain { return false, {} }
+    if keeps && !view && item == acc &&
+       !projection_returns_window(fn.body[len(fn.body)-1], fn.params[1].name) {
+        // A fresh whole slice has the same shape as a borrowed view.
+        // Preserve the caller's handoff when forwarding that owner.
+        return false, {}
+    }
+    if keeps {
+        return false, {message = "cannot keep a view of a temporary projected row in the accumulator. Copy the elements or reduce a caller-owned source", span = reducer.span}
+    }
+    return true, {}
 }
 
 // Two callbacks with the same signature can disagree about ownership.

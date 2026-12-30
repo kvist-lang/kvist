@@ -30,6 +30,18 @@ Reduction_Consumer :: struct {
     output: Transform_Into_Output,
 }
 
+transform_consumer_captures :: proc(
+    e: ^Emitter, steps: []Transform_Step, sink: Reduction_Consumer,
+) -> (captures: [dynamic]Param, err: Compile_Error, ok: bool) {
+    captures, err, ok = transform_step_capture_params(e, steps)
+    if !ok || sink.kind != .Fold { return }
+    extra, issue, valid := transform_fn_capture_params(e, sink.reducer)
+    defer delete(extra)
+    if !valid { return captures, issue, false }
+    for c in extra { append_capture_param_unique(&captures, c) }
+    return
+}
+
 // Keep all mutable storage in the caller of reduce-step. In particular,
 // distinct's deferred cleanup must see the final array after any growth.
 reduction_state_type :: proc(e: ^Emitter, step: Transform_Step) -> string {
@@ -65,16 +77,9 @@ emit_prepared_reduction :: proc(
     e: ^Emitter, src: Reduction_Source, transform: CST_Form, consumer: Reduction_Consumer, steps: []Transform_Step,
 ) -> (string, Compile_Error, bool) {
     sink := consumer
-    captures, capture_err, captured := transform_step_capture_params(e, steps[:])
-    if !captured { return "", capture_err, false }
+    captures, capture_err, captured := transform_consumer_captures(e, steps[:], sink)
     defer delete(captures)
-    if sink.kind == .Fold {
-        extra, err, found := transform_fn_capture_params(e, sink.reducer)
-        if !found { return "", err, false }
-        defer delete(extra)
-        for c in extra { append_capture_param_unique(&captures, c) }
-    }
-
+    if !captured { return "", capture_err, false }
     b := strings.builder_make()
     defer strings.builder_destroy(&b)
     args, params, fields, values: [dynamic]string
@@ -263,8 +268,8 @@ emit_reduction_segment :: proc(
     if level > 0 { stop = fmt.tprintf("%s.stopped = %d; %s", ctx, level, stop) }
     quota := transform_quota_condition(steps[:])
     next := reduction_segment_return(ctx, quota, stop, level)
-    fold_ty := result_ty if boundary == nil && sink.kind == .Fold else ""
-    value, ty, close, err, emitted := emit_transform_pipeline_body(e, b, steps[:], item, input, 2, stop, next, fold_ty)
+    fold := sink if boundary == nil else Reduction_Consumer{}
+    value, ty, close, err, emitted := emit_transform_pipeline_body(e, b, steps[:], item, input, 2, stop, next, fold)
     if !emitted { return err }
     result := fmt.tprintf("%s.result^", ctx)
     if boundary != nil {

@@ -144,8 +144,11 @@ argument_may_be_cleanup :: proc(e: ^Emitter, form: CST_Form, arg_index: int) -> 
     slot, mapped := ownership_ir_call_parameter_index(decl, args, first_keyword_arg_tail_start(args), arg_index)
     if !mapped { return true }
     param := decl.params[slot]
-    if param.ownership == .Owned ||
-       !(type_text_is_slice(param.ty) || type_text_is_dynamic_array(param.ty)) { return true }
+    if param.ownership == .Owned { return true }
+    if record, known := find_struct_decl(e, param.ty); known {
+        return !observes_record_buffers(e, decl, slot, record)
+    }
+    if !type_text_is_slice(param.ty) && !type_text_is_dynamic_array(param.ty) { return true }
     elem, ok := collection_element_type(param.ty)
     if !ok || !type_text_is_plain_value_scalar(elem) { return true }
     record_view_dependency(e, decl.name)
@@ -162,6 +165,101 @@ argument_may_be_cleanup :: proc(e: ^Emitter, form: CST_Form, arg_index: int) -> 
         writes = true
     }
     return !writes
+}
+
+// A domain name such as track-release can look like a destructor. Prove
+// that a by-value parameter only lends its array descriptors for reads.
+// An indexed element can be used independently of the enclosing buffer.
+Record_Buffer_Reader :: struct {
+    e: ^Emitter,
+    record: ^Struct_Decl,
+    param: Param,
+    locals: [dynamic]string,
+    allow_predicate, observed: bool,
+}
+
+observes_record_buffers :: proc(
+    e: ^Emitter, decl: ^Proc_Decl, index: int, record: ^Struct_Decl, allow_predicate := true,
+) -> bool {
+    if len(decl.body) == 0 || decl.params[index].ownership == .Owned { return false }
+    record_view_dependency(e, decl.name)
+    reader := Record_Buffer_Reader{e = e, record = record, param = decl.params[index], allow_predicate = allow_predicate}
+    defer delete(reader.locals)
+    for param in decl.params { append(&reader.locals, param.name) }
+    for result in decl.returns.named { append(&reader.locals, result.name) }
+    for stmt in decl.body { if !record_buffer_reads(&reader, stmt) { return false } }
+    return reader.observed
+}
+
+record_buffer_read_source :: proc(reader: ^Record_Buffer_Reader, form: CST_Form) -> (CST_Form, int) {
+    head := decl_head_name(form)
+    if head == "__kvist_index" && len(form.items) == 3 { return form.items[1], 1 }
+    if head == "for" && len(form.items) >= 3 && form.items[1].kind == .Vector {
+        header := form.items[1].items[:]
+        if len(header) == 2 || len(header) == 3 { return header[len(header)-1], 1 }
+    }
+    if native_result_is_measurement(reader.e, form) {
+        // count expands to an odin-call whose emitted name is len.
+        name := strings.trim(form.items[1].text, "\"") if head == "odin-call" else head
+        if !contains_text(reader.locals[:], name) { return form.items[len(form.items)-1], len(form.items)-1 }
+    }
+    return {}, -1
+}
+
+record_buffer_reads :: proc(reader: ^Record_Buffer_Reader, form: CST_Form) -> bool {
+    param := reader.param
+    if form.kind == .Symbol { return !record_mentions(form, param.name) }
+    if len(form.items) == 0 { return true }
+    head := decl_head_name(form)
+    // This proof runs during inference, before the callee's local scope
+    // exists in the emitter. Even a binding called len can be a callback.
+    scope := len(reader.locals)
+    defer resize(&reader.locals, scope)
+    switch head {
+    case "odin", "raw-odin", "fn", "type-case", "match": return false
+    case "let", "loop":
+        if len(form.items) < 3 { return false }
+        bindings, _, ok := parse_let_bindings(form.items[1])
+        defer delete(bindings)
+        if !ok { return false }
+        for b in bindings { binding_declared_names_append(b, &reader.locals) }
+    case "for":
+        if len(form.items) < 3 { return false }
+        append_for_shadow_names(form.items[1], &reader.locals)
+    case "set!", "delete", "mut", "addr", "mut!":
+        if record_mentions(form, param.name) { return false }
+    }
+    source, read := record_buffer_read_source(reader, form)
+    if read >= 0 {
+        root, fields, _, direct := field_path_place_parts(source)
+        defer delete(fields)
+        if direct && len(fields) == 1 && result_symbol_maps_to_name(root, param.name) {
+            field, found := find_struct_field(reader.record, fields[0])
+            if !found || !type_text_is_dynamic_array(field.ty) { return false }
+            reader.observed = true
+        } else { read = -1 }
+    }
+    for item, i in form.items {
+        if i == read { continue }
+        // One level of validation through a visible predicate is common.
+        // Check its actual parameter, including named arguments, and stop
+        // before unknown calls or recursive forwarding.
+        if reader.allow_predicate && i > 0 && head != "" && !form.items[0].local_call &&
+           result_symbol_maps_to_name(item, param.name) {
+            name, helper, found := resolve_proc_call_decl(reader.e, head)
+            defer delete(name)
+            if !found || helper == nil || helper.returns.single_ty != "bool" ||
+               contains_text(reader.locals[:], name) { return false }
+            args := form.items[1:]
+            slot, mapped := ownership_ir_call_parameter_index(helper, args, first_keyword_arg_tail_start(args), i-1)
+            if !mapped || helper.params[slot].ty != param.ty ||
+               !observes_record_buffers(reader.e, helper, slot, reader.record, false) { return false }
+            reader.observed = true
+            continue
+        }
+        if !record_buffer_reads(reader, item) { return false }
+    }
+    return true
 }
 
 cleanup_arg_names_value :: proc(form: CST_Form, name: string) -> bool {

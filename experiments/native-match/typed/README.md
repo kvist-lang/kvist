@@ -79,6 +79,17 @@ destructuring or an arbitrary call expression stops inference. Use
 `payload-case` with an explicit type for other expressions in this trial.
 Both macros remain private experiments.
 
+The candidate now resolves `type.subject` before introducing its own
+generated temporary. The planner then matches that temporary using
+the type already obtained from the caller. Two wrapper tests show why
+order matters. One macro replaces `value` with a different union whose
+timeout is 73. A second macro creates a fresh name and leaves the
+caller's timeout of 42 intact. The explicit cases return 73 and 42
+respectively. The inferred form refuses both generated calls, even
+when the spelling and the source location of the argument survive.
+This deliberately stops short of reconstructing lexical identity from
+a name or source span after expansion.
+
 The model also exports a union with a [private payload](inferred/private.kvist).
 A final `_` covers that variant as well as the empty union. The caller
 generates a switch on the visible integer payload and a default branch,

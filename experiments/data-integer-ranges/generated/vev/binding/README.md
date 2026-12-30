@@ -67,6 +67,99 @@ copy, the end of the tuple branch reads as follows.
 Each test starts with a populated binding containing a vector. Successful
 matches must have a distinct variable array and share the vector's
 storage. The test checks the seed again after releasing the results
-and frees the vector once. This covers flat tuples with variable
-patterns. Nested collections and general payload destruction need
-their own checks before applying the edit more broadly.
+and frees the vector once. The next experiment exercises the same two
+edits with nested patterns and independently owned payloads.
+
+## Nested tuples and collections
+
+Run the [seven additional tests](nested/main.kvist) with the same pinned
+archive and compiler. The driver checks the allocation sites for each
+failing test, rejects bad frees and compares every warning at each step.
+
+```sh
+python3 experiments/data-integer-ranges/generated/vev/binding/verify.py \
+  --compiler ./kvist --vev ~/Projects/vev --nested
+```
+
+The table counts leaked allocations. Each column includes the previous
+column's edits. The original and two intermediate runs must reproduce
+the measured leaks. All seven tests must pass in the final run.
+
+| Case | Original | Release last buffer | Release superseded rows | Release set containers |
+| --- | ---: | ---: | ---: | ---: |
+| Nested tuple `[[?x] ?payload]` | 5 | 3 | 0 | 0 |
+| Tuple with two collection members `[[?x ...] ?payload]` | 4 | 3 | 0 | 0 |
+| Same pattern with zero members | 1 | 1 | 0 | 0 |
+| Collection of tuples `[[?x ?x] ...]`, match, conflict, match | 8 | 6 | 0 | 0 |
+| Collection over a set of integers | 1 | 1 | 1 | 0 |
+| Set containing a vector inside an outer vector | 2 | 2 | 2 | 0 |
+| Owned copy of the two-member case | 0 | 0 | 0 | 0 |
+| **Total** | **21** | **16** | **3** | **0** |
+
+The five lost work buffers come from successful tuple matches at
+different depths. With an empty collection the final buffer never grows,
+but the seed candidate's `items` still needs cleanup. Across these cases
+the second edit releases seven arrays from `clone-binding` and six from
+`binding-store!`. As in the flat tests, only the first edit removes a
+warning, KVO002 at `query_input.kvist:268:22`.
+
+### Identical result types, different payload lifetimes
+
+The two-member case binds `?x` to 3 and 5 in separate rows. Both rows
+retain the same seed vector `[7]` and input vector `[9]`. The test checks
+that the variable arrays have distinct addresses, compares both vectors'
+addresses with the corresponding inputs and reads the inputs after
+`delete-bindings-shallow` releases the result.
+
+`db-read-source-bind-input-pattern-owned` takes the same argument types
+and returns the same `[dynamic]Binding` as `bind-input-pattern`. Its
+`value-owned` calls give each row independent copies. The control checks
+addresses while the inputs are live, releases both inputs, then reads
+both vectors from each result before `db-read-source-delete-bindings-owned`.
+The variable names in these tests are literals. This distinction is a
+reason for inspection tools to report what a cleanup traverses and
+leave ownership of deeper values open when only the type is known.
+
+### Set input has a separate lifetime
+
+The collection arm accepts a vector or a set. A set of two integers
+requires no tuple work array. Passing its input to the pinned Vev
+`delete-value-containers-shallow` still leaks the 192-byte `value-set`
+allocation on macOS arm64. The helper recurses into vectors and maps
+and skips sets. The nested set control loses both the set's array
+and the vector it contains, 96 bytes each.
+
+In the temporary archive the last edit adds this arm to that helper
+in `runtime_lifecycle.kvist`.
+
+```clojure
+.Set
+  (do
+    (for [item value.items]
+      (delete-value-containers-shallow item))
+    (delete value.items))
+```
+
+The test keeps an allocated string inside the inner vector. After the
+container cleanup the caller can read and free that string. This edit
+assumes the caller owns each container exactly once and borrows the leaf
+values. Check that contract at other Vev call sites before applying the
+edit there. The driver leaves the Vev checkout unchanged.
+
+## Inspect the two deletes
+
+```sh
+python3 experiments/data-integer-ranges/generated/vev/binding/verify.py \
+  --compiler ./kvist --vev ~/Projects/vev --inspect
+```
+
+This also runs `lifetimes` in directory mode on the original and corrected
+`query_input.kvist`. At line 276 the original loop deletes only `current`.
+The corrected loop releases `current[].items` before the container.
+Its nested `current[].items[].value.items` can still be shared with the
+input. At line 279 the output receives copies of the surviving rows,
+so the final delete must leave their item buffers intact.
+
+The driver checks those operations and KVO002 independently. The
+memory tracker and address comparisons establish what happens to the
+payloads in the tests. A shared address alone cannot identify its owner.

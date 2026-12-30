@@ -1,0 +1,112 @@
+(package tests)
+(import t "kvist:test")
+(import v "./src/vev")
+
+;; Each candidate gets independent variable storage. The vector inside the
+;; seed and the vector bound to ?payload still belong to the two inputs.
+(defn check-nested [pattern: v.Input-Binding input: v.Value expected: []i64 bind-payload: bool] -> bool
+  (let [seed (v.Binding)
+        shared (v.value-vector ([]v.Value [(v.value-int 7)]))]
+    (v.binding-store! &seed "?seed" shared)
+    (let [rows (v.bind-input-pattern seed pattern input)
+          ok (= (count rows) (count expected))]
+      (when ok
+        (for [row index rows]
+          (let [[x found] (v.binding-lookup row "?x")
+                [payload matched] (v.binding-lookup row "?payload")]
+            (set! ok (and ok found (= x.int-value expected[index])
+                          (= (count row.items) (if bind-payload 3 2))
+                          (= row.items[0].name "?seed")
+                          (not (= (addr row.items[0]) (addr seed.items[0])))
+                          (= (addr row.items[0].value.items[0]) (addr shared.items[0]))
+                          (= matched bind-payload)))
+            (when (> index 0)
+              (set! ok (and ok (not (= (addr rows[0].items[0]) (addr row.items[0]))))))
+            (when bind-payload
+              (set! ok (and ok (= payload.items[0].int-value 9)
+                            (= (addr payload.items[0]) (addr input.items[1].items[0]))))))))
+      (v.delete-bindings-shallow rows)
+      (set! ok (and ok (= (count seed.items) 1) (= seed.items[0].value.items[0].int-value 7)))
+      (when bind-payload
+        (set! ok (and ok (= input.items[1].items[0].int-value 9))))
+      (delete seed.items)
+      (delete shared.items)
+      (v.delete-input-binding-shallow pattern)
+      (v.delete-value-containers-shallow input)
+      ok)))
+
+(defn with-payload [first: v.Input-Binding] -> v.Input-Binding
+  (v.input-binding-tuple ([]v.Input-Binding [first (v.input-binding-var "?payload")])))
+
+(defn paired [first: v.Value] -> v.Value
+  (v.value-vector2 first (v.value-vector ([]v.Value [(v.value-int 9)]))))
+
+(t.deftest nested-tuple
+  (t.is (check-nested
+          (with-payload (v.input-binding-tuple ([]v.Input-Binding [(v.input-binding-var "?x")])))
+          (paired (v.value-vector ([]v.Value [(v.value-int 3)])))
+          ([]i64 [3]) true)))
+
+(t.deftest tuple-with-collection
+  (t.is (check-nested
+          (with-payload (v.input-binding-collection (v.input-binding-var "?x")))
+          (paired (v.value-vector2 (v.value-int 3) (v.value-int 5)))
+          ([]i64 [3 5]) true)))
+
+(t.deftest empty-collection-in-tuple
+  (t.is (check-nested
+          (with-payload (v.input-binding-collection (v.input-binding-var "?x")))
+          (paired (v.value-vector ([]v.Value [])))
+          ([]i64 []) true)))
+
+(t.deftest collection-with-conflict
+  (t.is (check-nested
+          (v.input-binding-collection
+            (v.input-binding-tuple ([]v.Input-Binding [(v.input-binding-var "?x")
+                                                      (v.input-binding-var "?x")])))
+          (v.value-vector3 (v.value-vector2 (v.value-int 3) (v.value-int 3))
+                           (v.value-vector2 (v.value-int 4) (v.value-int 0))
+                           (v.value-vector2 (v.value-int 5) (v.value-int 5)))
+          ([]i64 [3 5]) false)))
+
+(t.deftest collection-of-set
+  (t.is (check-nested
+          (v.input-binding-collection (v.input-binding-var "?x"))
+          (v.value-set ([]v.Value [(v.value-int 3) (v.value-int 5)]))
+          ([]i64 [3 5]) false)))
+
+;; A set inside a vector owns its member array. The string in the inner
+;; vector remains with the caller when releasing just the containers.
+(t.deftest nested-set-containers
+  (let [label (v.string-owned "lent")
+        item (v.value-vector ([]v.Value [(v.value-string label)]))
+        group (v.value-set ([]v.Value [item]))
+        input (v.value-vector ([]v.Value [group]))]
+    (v.delete-value-containers-shallow input)
+    (t.is (= label "lent"))
+    (delete label)))
+
+;; The owned variant has the same signature as bind-input-pattern.
+;; It takes copies of *values*, including each separate vector.
+(t.deftest owned-collection-control
+  (let [seed (v.Binding)
+        shared (v.value-vector ([]v.Value [(v.value-int 7)]))
+        pattern (with-payload (v.input-binding-collection (v.input-binding-var "?x")))
+        input (paired (v.value-vector2 (v.value-int 3) (v.value-int 5)))]
+    (v.binding-store! &seed "?seed" shared)
+    (let [rows (v.db-read-source-bind-input-pattern-owned seed pattern input)]
+      (t.is (= (count rows) 2))
+      (for [row rows]
+        (t.is (= (count row.items) 3))
+        (t.is (not (= (addr row.items[0]) (addr seed.items[0]))))
+        (t.is (not (= (addr row.items[0].value.items[0]) (addr shared.items[0]))))
+        (t.is (not (= (addr row.items[2].value.items[0]) (addr input.items[1].items[0])))))
+      (t.is (not (= (addr rows[0].items[2].value.items[0]) (addr rows[1].items[2].value.items[0]))))
+      (v.delete-value-containers-shallow input)
+      (delete seed.items)
+      (delete shared.items)
+      (for [row rows]
+        (t.is (= row.items[0].value.items[0].int-value 7))
+        (t.is (= row.items[2].value.items[0].int-value 9)))
+      (v.db-read-source-delete-bindings-owned rows))
+    (v.delete-input-binding-shallow pattern)))

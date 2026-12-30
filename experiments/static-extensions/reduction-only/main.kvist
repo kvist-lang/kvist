@@ -2,6 +2,7 @@
 (import t "kvist:test")
 (import data "kvist:data")
 (import mem "core:mem")
+(import sl "core:slice")
 (import arr "kvist:arr")
 (import map "kvist:map")
 (import interval "interval")
@@ -354,3 +355,31 @@
       (t.is (= 3 out[0][0]))
       (t.is (= 3 pulls))
       (for [row out] (delete row)))))
+
+(defn view-buffer [row: [dynamic]int] -> []int (slice row 0))
+(def interval-views (comp later-buffers (map view-buffer)))
+
+(defn copy-buffer [items: []int] -> []int (sl.clone items))
+
+(t.deftest reducer-retains-only-the-copy
+  (let [pulls 0
+        xs (interval.Interval 1 8 (addr pulls))
+        init ([]int [8])
+        copy (transduce interval-views
+               (fn [acc: []int items: []int] -> []int (reduced (copy-buffer items)))
+               init xs)]
+    (t.is (= 3 pulls))
+    (t.is (= 3 copy[0]))
+    (delete copy)))
+
+(defn- choose-state [a: int x: int] -> int a)
+(defn- choose-item [a: int x: int] -> int x)
+(defn- fold-first [choose-state: (fn [a: int x: int] -> int) xs: interval.Interval] -> int
+  (transduce (take 1) choose-state 9 xs))
+
+(t.deftest local-reducer-on-static-adapter
+  (let [pulls 0 xs (interval.Interval 4 7 (addr pulls))]
+    (t.is (= (fold-first choose-item xs) 4))
+    (t.is (= pulls 1))
+    (t.is (= (fold-first choose-state xs) 9))
+    (t.is (= pulls 2))))

@@ -12,7 +12,7 @@ Make an ordinary installation the test of what a programmer can rely on.
 The next milestone is a candidate we can evaluate. Versioning and publication
 remain separate decisions.
 
-See [the latest results and next priorities](#fifth-candidate-work) for progress since the baseline.
+See [the latest results and next priorities](#sixth-candidate-work) for progress since the baseline.
 
 ## Why change the order now?
 
@@ -766,7 +766,7 @@ warnings. The binding and snapshot comparisons also verified the
 expected failures in the original application code. All three pattern
 builds agreed on the Event expansion and generated Odin.
 
-### Next priorities
+### Priorities for the sixth candidate
 
 1. Use the five binding cases to test whether the compiler can distinguish
    the array, each row's own buffer and borrowed payloads. Start with an
@@ -788,3 +788,125 @@ builds agreed on the Event expansion and generated Odin.
 A change to Vev's reset or listener contract needs an application-level
 decision on whether payloads move, remain borrowed or are copied. Keep
 the isolated comparisons available while that decision is open.
+
+## Sixth candidate work
+
+30 December 2026 · Compared with `b51c71b3` on `review/kvist-native`
+
+### What a shallow delete leaves behind
+
+[`kvist lifetimes --locals`](tooling.md#trace-storage-inside-an-array)
+can now show how a copied row shares storage with its source. In Vev's
+binding loop the answer depends on which iteration you're looking at.
+Replacing an old candidate loses its item buffer unless the loop releases
+it. Copying a surviving row into the output leaves the output using that
+buffer. Deleting the outer array is enough at that point.
+
+The new `element-storage` rows preserve the nine TSV columns. The first
+implementation follows direct loops, whole rows appended to another
+array and visible cleanup helpers. It reports shared storage and the
+effects of a shallow delete. A shared address alone cannot tell Kvist
+who must free it. No recursive cleanup was added.
+
+The [binding experiment](../experiments/data-integer-ranges/generated/vev/binding/README.md)
+checks the report before and after edits to an archive of Vev
+`2dce405c`. Five original cases went from seven leaks to four to zero.
+Seven more cases cover nested tuples and collections.
+
+| Change to the archive, cumulative | Leaks in the seven cases |
+| --- | ---: |
+| Original application | 21 |
+| Release the final array | 16 |
+| Release the item buffers of superseded rows | 3 |
+| Visit sets in the shallow container cleanup | 0 |
+
+The last three allocations were two set buffers and a vector inside a
+set. A caller-owned string inside the vector remained readable after
+cleanup. The only warning that disappeared in either run was KVO002
+at `query_input.kvist:268:22`. The application changes are confined to
+the experiment. Check who owns nested containers at other Vev call
+sites before applying the same cleanup there.
+
+### Why a music query looked like a destructor
+
+Both calls at `db_read_source_query.kvist` lines 686 and 870 produced
+warnings about the 22 fields of the input query. A projection further
+down the call chain had `release` in its name, referring to a music
+release. Kvist inferred cleanup from the name. The compiler now checks
+for visible, read-only uses of a by-value record, including measurements,
+indexing, iteration and a call through a visible predicate. A delete,
+an address escape, a shadowed operation or an opaque call can block
+that proof.
+
+The [two-exit example](../experiments/data-integer-ranges/generated/vev/relation/README.md)
+lost four allocations when automatic cleanup was needed. It now passes
+memory tracking with and without an explicit defer. Vev already had
+the right defer. Its direct import produced byte-identical Odin and
+went from 539 to 495 warnings.
+
+For the full application contact, the count went from 542 to 498 at
+373 positions, with 395 conservative warnings. Comparing location,
+category, message and confidence showed exactly 44 KVO008 removals
+and no other changes. Each remaining field is still available separately.
+
+### Reducing a view or keeping a copy
+
+A saved transform can pass a view into a reducer. When the reducer
+returns its accumulator unchanged or keeps an independent copy, Kvist
+can release the temporary projection. When it keeps the view itself,
+Kvist rejects the escape from temporary storage, including through
+`reduced`. A view into caller-owned storage still depends on that
+storage. The same analysis covers ordinary iteration, `defiter` and
+a static `Reducible` adapter. The regression cases exposed eight leaks
+on the ordinary and iterator paths and one on the reduction-only path
+in the previous compiler. All nine are gone.
+
+A [scalar reducer parameter](transforms.md#passing-a-reducer-as-an-argument)
+now works directly in `transduce`. A local `choose` that returns the
+first element correctly yields 4 even if a package procedure called
+`choose` would return the initial 9. Kvist captures the parameter once.
+The callback can require an indirect call. Selection of the source and
+transform remains static. An opaque callback signature cannot establish
+whether the callback retains a buffer.
+
+The [private pattern trial](../experiments/native-match/typed/README.md)
+asks for the subject type in the caller's scope before introducing a
+fresh binding. Generated parameters with matching and unrelated names
+both work with an explicit type. Both are rejected when inference would
+need to guess the identity of a generated binding. The three builds
+still agree on the Event expansion and generated Odin.
+
+### Verification of the sixth candidate
+
+The standard and combined experimental builds each passed 1,541 compiler
+tests and 33 CLI tests with warnings as errors and memory tracking.
+Both ran the guide example and 28 tracked transform tests. The
+experimental build also passed 35 reduction-only and ten extension
+library tests. The optimized installation passed 67 Data, 24 core,
+one mixed buffer and four reassignment tests, and printed the new
+storage observations. All 23 CLI reference and 12 Emacs tests passed.
+
+The [Odin matrix](../scripts/test_odin_matrix.py) passed 158 focused
+compiler tests, runtime checks and LLVM discovery on macOS arm64 with
+Odin `dev-2026-09:a2fb372b7` and LLVM 22.1.8. All 750 ownership checks
+across 15 properties passed without discards. Vev, Kimen and Ro Agent
+Ops passed the isolated checks with existing warnings. The separate
+snapshot comparison still distinguishes 40 warnings about the order
+of owners from nine leaks on reset. The listener and reset contracts
+remain application decisions.
+
+### Next priorities
+
+1. Follow the 21 KVO008 at `index_storage.kvist:2824:34`. Check what
+   `shared-write-state-from-shared-snapshot-metadata` takes from the
+   snapshot. Compare the failure path that deletes it with the success
+   path that stores it in `Shared-Conn`. Test a real transfer alongside
+   any new proof of borrowing.
+2. Compare `bind-input-pattern` and `db-read-source-bind-input-pattern-owned`.
+   Their signatures agree, but the second can make independent copies of
+   nested payloads. Show the evidence for a copy or a borrow in the
+   lifetime report wherever the procedure body establishes it.
+3. Exercise ordinary function parameters in saved mapping and filtering
+   steps with the same shadowing and evaluation checks as reducers.
+   Start with scalar inputs. Preserve static source selection and keep
+   borrowed results dependent on a visible body or an explicit contract.

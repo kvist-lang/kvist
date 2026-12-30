@@ -66,7 +66,17 @@ unconditional `delete`, including after an element loop. The check
 matches named arguments by parameter and rejects a loop that can
 return early. A loop that deletes only the elements leaves the backing
 array to its owner. See the [tracked examples](../experiments/data-integer-ranges/generated/vev/reassignment/main.kvist)
-and [local lifetime inspection](tooling.md).
+and [local lifetime inspection](tooling.md#trace-storage-inside-an-array).
+
+### When a cleanup name is a read
+
+A function with `release` in its name might read a record. For a visible
+by-value procedure, Kvist can check uses of an array field such as its
+length, an indexed read or iteration. The check can follow a visible
+predicate one call deep. A real delete, a pointer to the argument or
+an unknown recipient rules out that proof. The [music query example](../experiments/data-integer-ranges/generated/vev/relation/README.md)
+shows how this protects automatic cleanup at the caller. Explicitly
+owned parameters still transfer ownership.
 
 ## Borrow Events
 

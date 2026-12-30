@@ -15,6 +15,13 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "transduce_uses_the_local_scalar_reducer_signature",
+    "local_lifetimes_distinguish_row_copies_from_container_cleanup",
+    "local_lifetimes_do_not_infer_element_cleanup_through_conditional_code",
+    "record_reader_with_cleanup_name_preserves_the_caller_buffer",
+    "record_reader_rechecks_the_imported_predicate_body",
+    "projected_reducer_separates_copies_from_borrowed_views",
+    "projected_reducer_rechecks_an_imported_result",
     "empty_buffer_evidence_stops_at_growth_aliases_and_joins",
     "deferred_cleanup_follows_the_selected_array_parameter",
     "local_lifetimes_trace_loop_carried_owners_and_final_release",

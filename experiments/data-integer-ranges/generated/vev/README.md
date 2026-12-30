@@ -263,3 +263,18 @@ The [pinned binding test](binding/README.md) separates the final buffer
 from allocations inside old candidates. The [transaction report test](snapshot/README.md)
 separates 40 warnings about `after` from a leak of nine allocations
 when resetting a populated connection. Both use isolated archives.
+
+## Reading the sixth candidate report
+
+Against `b51c71b3` the full contact went from 542 to 498 warnings.
+The [query comparison](relation/README.md) accounts for all 44 removals.
+Two callers already cleaned up the input query correctly. A read-only
+procedure with a name referring to a music release had been treated
+as a possible destructor. The direct import now has 495 warnings and
+produces the same Odin as before.
+
+The [binding driver](binding/README.md) accepts `--inspect` to compare
+the storage paths before and after shallow cleanup, and `--nested` to
+run seven more cases. Temporary edits to the application reduced 21
+leaks to zero in those seven cases. Only one warning disappeared.
+Use the memory checks as well as the report when evaluating a change.

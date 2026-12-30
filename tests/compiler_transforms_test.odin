@@ -3330,3 +3330,114 @@ projected_view_escape_requires_an_owner :: proc(t: ^testing.T) {
         testing.expectf(t, !ok && strings.contains(err.message, sample[1]), "%s: %s", sample[0], err.message)
     }
 }
+
+@(test)
+projected_reducer_separates_copies_from_borrowed_views :: proc(t: ^testing.T) {
+    prefix :: `(package main)
+(defstruct Box [items: []int])
+(defstruct Cursor [])
+(defn pull [c: ^Cursor] -> [v: int ok: bool] (return 0 false))
+(defiter numbers [] -> Cursor :yield int :next pull (zero Cursor))
+(defn project [x: int] -> [row: [dynamic]int ok: bool] (return ([dynamic]int [x]) true))
+(defn view [row: [dynamic]int] -> []int (slice row 0))
+(defn wrap [row: [dynamic]int] -> Box (Box (slice row 0)))
+(defn choose [acc: []int slots: []int] -> []int (let [alias slots] (if (> (count slots) 0) alias acc)))
+(defn copied [row: []int] -> []int (make []int 2))
+(defn stash [acc: ^Box slots: []int] -> ^Box (set! acc.items slots) acc)
+(def selected (keep project))
+(def views (comp selected (map view)))
+(def wrapped (comp selected (map wrap)))
+`
+    for body in ([]string{
+        "(defn run [xs: []int init: []int] -> []int (transduce views choose init xs))",
+        "(defn run [init: []int] -> []int (transduce views choose init (numbers)))",
+        "(defn run [xs: []int init: []int] -> []int (transduce selected (fn [a: []int v: [dynamic]int] -> []int (view v)) init xs))",
+        "(defn run [xs: []int init: Box] -> Box (transduce views (fn [a: Box v: []int] -> Box (Box v)) init xs))",
+        "(defn run [xs: []int init: []int] -> []int (transduce wrapped (fn [a: []int v: Box] -> []int (reduced v.items)) init xs))",
+        "(defn run [xs: []int init: ^Box] -> ^Box (transduce views stash init xs))",
+        "(defn run [xs: []int init: []int] -> []int (transduce (comp views (map copied)) (fn [a: []int x: []int] -> []int (if (> x[0] 0) x (reduced x[1:]))) init xs))",
+    }) {
+        source := strings.concatenate({prefix, body}, context.temp_allocator)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, !ok && strings.contains(err.message, "view of a temporary projected row"), "%s: %s", body, err.message)
+    }
+    shadow :: prefix + `
+(defn run [choose: (fn [a: []int x: []int] -> []int) xs: []int init: []int] -> []int
+  (transduce views choose init xs))`
+    bad, shadow_err, valid := kvist.compile_source(shadow)
+    defer delete(bad)
+    defer kvist.compile_error_delete(&shadow_err)
+    testing.expect(t, !valid && strings.contains(shadow_err.message, "reducer choose is a local binding"), shadow_err.message)
+    when kvist.EXPERIMENTAL_EXTENSIONS {
+        adapter :: `(package main)
+(import "kvist:protocols" :refer [extend-type])
+(import coll "kvist:coll")
+(defstruct Sample [n: int])
+(defn offer [step: (fn [acc: $A x: int] -> [next: A done?: bool]) init: A xs: Sample] -> A
+  (let [[next done?] (step init xs.n)] next))
+(extend-type Sample coll.Reducible (reduce-step offer))
+`
+        source := strings.concatenate({adapter, prefix[len("(package main)"):],
+            "(defn run [init: []int] -> []int (transduce views choose init (Sample 3)))"}, context.temp_allocator)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !ok && strings.contains(err.message, "view of a temporary projected row"), err.message)
+    }
+}
+
+@(test)
+projected_reducer_rechecks_an_imported_result :: proc(t: ^testing.T) {
+    dir, problem := os.make_directory_temp("", "kvist-projection-fold-*", context.allocator)
+    if !testing.expect(t, problem == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path := fmt.tprintf("%s/main.kvist", dir)
+    cache := fmt.tprintf("%s/cache", dir)
+    lib := fmt.tprintf("%s/lib", dir)
+    testing.expect(t, os.make_directory(lib) == nil)
+    testing.expect(t, os.make_directory(cache) == nil)
+    source :: `(package main)
+(import lib "./lib")
+(defn project [x: int] -> [row: [dynamic]int ok: bool] (return ([dynamic]int [x]) true))
+(defn slots [row: [dynamic]int] -> []int (slice row 0))
+(def views (comp (keep project) (map slots)))
+(defn run [init: []int xs: []int] -> []int (transduce views lib.choose init xs))`
+    testing.expect(t, os.write_entire_file_from_string(path, source) == nil)
+    for safe, i in ([]bool{true, true, false, true}) {
+        code := fmt.tprintf(`(package lib)
+(defn- pick [acc: []int row: []int] -> []int %s)
+(defn choose [acc: []int row: []int] -> []int (pick acc row))`, safe ? "acc" : "row")
+        testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/lib.kvist", lib), code) == nil)
+        graph, issue, ok := kvist.compile_path_with_package_artifacts(path, cache_dir = cache)
+        defer kvist.compile_error_delete(&issue)
+        defer { if ok { kvist.package_emit_result_delete(&graph) } }
+        if !testing.expectf(t, ok == safe, "step %d: %s", i, issue.message) { continue }
+        if i == 1 { testing.expect(t, graph.packages_reused >= 2) }
+        if !safe { testing.expect(t, strings.contains(issue.message, "view of a temporary projected row"), issue.message) }
+    }
+}
+
+@(test)
+transduce_uses_the_local_scalar_reducer_signature :: proc(t: ^testing.T) {
+    source :: `(package demo)
+(defn step [a: int x: int] -> int a)
+(defn call [step: (fn [a: int x: int] -> int) xs: []int] -> int
+  (transduce (take 1) step 9 xs))`
+    output, err, valid := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, valid, err.message) { return }
+    testing.expect(t, strings.contains(output, "})(step, xs, 9)"), output)
+
+    // The declaration above accepts int. The lexical parameter requires
+    // bool, so falling back to the package declaration would type-check.
+    mismatch, _ := strings.replace_all(source, "fn [a: int x: int]", "fn [a: int x: bool]")
+    defer delete(mismatch)
+    rejected, issue, ok := kvist.compile_source(mismatch)
+    defer delete(rejected)
+    defer kvist.compile_error_delete(&issue)
+    testing.expect(t, !ok && strings.contains(issue.message, "must be int"), issue.message)
+}

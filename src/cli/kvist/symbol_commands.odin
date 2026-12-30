@@ -25,18 +25,20 @@ symbols_command :: proc(input: string) {
 }
 
 inspect_source_command :: proc(
-    start: int,
     inspect: proc(string, string, bool) -> (string, kvist.Compile_Error, bool),
+    require_locals := false,
 ) {
-    if len(os.args) < start {
+    if len(os.args) < 3 {
         print_usage()
         exit_with_timing(2)
     }
     input := os.args[2]
     read_path := input
-    directory, overlay := false, false
-    for i := start; i < len(os.args); i += 1 {
-        if os.args[i] == "--directory" && !directory {
+    directory, overlay, locals := false, false, false
+    for i := 3; i < len(os.args); i += 1 {
+        if os.args[i] == "--locals" && require_locals && !locals {
+            locals = true
+        } else if os.args[i] == "--directory" && !directory {
             directory = true
         } else if os.args[i] == "--source" && !overlay && i+1 < len(os.args) {
             overlay = true
@@ -46,6 +48,10 @@ inspect_source_command :: proc(
             print_usage()
             exit_with_timing(2)
         }
+    }
+    if require_locals && !locals {
+        print_usage()
+        exit_with_timing(2)
     }
     data := read_source_or_exit(read_path)
     defer delete(transmute([]byte)data)

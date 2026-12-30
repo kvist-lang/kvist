@@ -255,8 +255,10 @@ kvist lifetimes file.kvist --locals --source /tmp/buffer
 kvist lifetimes file.kvist --locals --directory
 ```
 
-Use `--locals` to follow a particular binding through a procedure. For
-example, saving a view before replacing it preserves the original borrow.
+Use `--locals` to follow a particular binding through a procedure.
+After the filename, `--locals`, `--directory` and `--source PATH` can
+appear in any order. For example, saving a view before replacing it
+preserves the original borrow.
 
 ```clojure
 (defn saved [input: []int] -> []int
@@ -348,6 +350,37 @@ and Data destructuring. An empty report gives no safety guarantee.
 In Emacs, `C-c g l` inspects the enclosing declaration in the unsaved
 buffer. Use `C-u C-c g l` for the whole file, `RET` to visit an event and
 `g` to refresh after editing.
+
+### Trace storage inside an array
+
+`element-storage` rows describe one operation on a tracked array.
+The path `rows[].items` means the dynamic buffer in the `items` field
+of a row. Consider copying the rows and then freeing the old array.
+
+```clojure
+(for [candidate current]
+  (arr.push! out candidate))
+(delete current)
+```
+
+| Operation | Detail |
+| --- | --- |
+| Append the row | `out[].items shares storage with current[].items` |
+| Release the old array | `delete of current does not release current[].items` |
+
+Here the second line explains why the copy can still use its buffers.
+If you discard the rows instead, check whether another owner will free
+each inner array. A visible helper that iterates over the elements and
+deletes a field before deleting the container gets a separate entry.
+If an element in that field holds yet another dynamic array, the report
+shows where the delete stops.
+
+This inspection covers direct iteration, whole-row appends and simple
+deletes. It follows fields in records stored by value up to a bounded
+search. It stops at pointers, slices, hidden helpers and transformations
+whose results might be different rows. The report cannot decide which
+side of a copy should own a shared payload. It adds no cleanup. Compare
+the [tracked tuple tests](../experiments/data-integer-ranges/generated/vev/binding/README.md#inspect-the-two-deletes).
 
 ### Inspect individual calls
 

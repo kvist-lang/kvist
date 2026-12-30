@@ -479,16 +479,12 @@ parse_symbols_command :: proc() {
 }
 
 parse_lifetimes_command :: proc() {
-    if len(os.args) >= 4 && os.args[3] == "--locals" {
-        inspect_source_command(4, kvist.lifetimes_locals_source)
+    calls := len(os.args) == 4 && os.args[3] == "--calls"
+    if len(os.args) == 3 || calls {
+        lifetimes_command(os.args[2], calls)
         return
     }
-    calls := len(os.args) == 4 && os.args[3] == "--calls"
-    if len(os.args) != 3 && !calls {
-        print_usage()
-        exit_with_timing(2)
-    }
-    lifetimes_command(os.args[2], calls)
+    inspect_source_command(kvist.lifetimes_locals_source, require_locals = true)
 }
 
 parse_explain_command :: proc() {
@@ -618,9 +614,9 @@ main :: proc() {
     case "symbols":
         parse_symbols_command()
     case "package-context":
-        inspect_source_command(3, kvist.package_context_source)
+        inspect_source_command(kvist.package_context_source)
     case "requirements":
-        inspect_source_command(3, kvist.requirements_source)
+        inspect_source_command(kvist.requirements_source)
     case "lifetimes":
         parse_lifetimes_command()
     case "explain":
