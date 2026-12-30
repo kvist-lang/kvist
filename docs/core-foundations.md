@@ -399,6 +399,11 @@ selected value type, including for empty input. Bind `$V` when the
 signature mentions `V`. Bare names can also refer to Odin types, so
 an unbound name may otherwise reach Odin's type checker.
 
+The [Vev attribute example](../experiments/core-foundations/lookup/README.md#borrowed-text-in-an-associated-slot)
+documents why an associated `string` still needs a lifetime proof,
+including the case where the receiver selects the type and another
+argument supplies the bytes.
+
 **P76. How long can a reader keep its buffer?** The [line reader](../experiments/core-foundations/reader-consumer/README.md)
 consumes each prefix before the next pull. It needs one slice and
 the number of valid bytes. An adapter can fill caller storage or

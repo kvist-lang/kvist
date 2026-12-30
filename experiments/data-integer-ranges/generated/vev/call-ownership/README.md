@@ -54,10 +54,13 @@ There are two separate decisions at `query_dispatch.kvist` lines 439–450.
   The [address checks](vev/main.kvist) use allocated indexes and release
   each allocation once after all three lookups.
 
-The second case is enough to reproduce a possible cleanup without a
-destructor. The [small lookup](main.kvist) hands back the input DB,
-and its caller only reads it. Two fields get KVO008 and later deletes
-get conservative KVO003. Both exits pass memory tracking. The application
+At `01def979` the [small lookup](main.kvist) triggered two KVO008
+warnings and the later deletes triggered two conservative KVO003.
+Both exits return the same DB and its caller only reads it. The
+[returned record proof](../../../../../docs/ownership.md#reading-a-returned-record)
+removes those four warnings. The old datoms handle and the second
+string append still trigger KVO003. Both exits pass memory tracking.
+The application
 test separately exercises the query on an empty DB and the caller's six
 explicit index deletes. Empty arrays can have no allocation, which is
 why the small case also tests allocated indexes.
@@ -68,6 +71,18 @@ query semantics and is **compile-only**. It removes exactly 13 KVO008
 on line 443 and six conservative KVO003 on lines 445–450. The warning
 on 444 stays. This comparison identifies the evidence behind the
 diagnostics. It cannot establish that every query path borrows the DB.
+
+### Why the full lookup still needs analysis
+
+The real lookup can also return `source.db` from a loop. Its 15 call
+sites include a further return in `query_relation.kvist:587` and a
+reassignment in `runtime.kvist:744`. A short path through
+`query_resident_clause.kvist:707` passes the selected DB to
+`append-bindings-after-clause-profiled!` at line 662. That function
+constructs a scan whose index view refers to database storage. The
+scan destructor at line 753 releases a separate allocation. Proving
+this pattern requires following the lifetimes of individual fields
+through another function. The immediate read proof does not cover it.
 
 ## Isolated comparisons
 

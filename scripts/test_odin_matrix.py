@@ -32,6 +32,9 @@ FOCUSED = (
     "local_lifetimes_do_not_infer_element_cleanup_through_conditional_code",
     "record_reader_with_cleanup_name_preserves_the_caller_buffer",
     "record_reader_rechecks_the_imported_predicate_body",
+    "returned_record_read_checks_each_exit_and_the_last_use",
+    "returned_record_read_rechecks_the_imported_lookup",
+    "returned_record_read_keeps_later_conditional_cleanup",
     "projected_reducer_separates_copies_from_borrowed_views",
     "projected_reducer_rechecks_an_imported_result",
     "empty_buffer_evidence_stops_at_growth_aliases_and_joins",
@@ -491,6 +494,9 @@ def verify(source, lane, compiler, options):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"experiments/{suite}/main.kvist",
             "--track-memory", "--ownership-audit")
+    # Exercise both explicit and automatic cleanup on both lookup exits.
+    # The driver also checks the local report and compile-only controls.
+    print(run(sys.executable, "-B", "experiments/returned-aliases/verify.py", "--compiler", "./kvist"), flush=True)
     if options.experimental:
         for suite in EXPERIMENTAL_SUITES:
             print(f"  tracked experiment {suite}", flush=True)

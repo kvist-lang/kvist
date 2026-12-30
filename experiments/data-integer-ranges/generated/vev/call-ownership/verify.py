@@ -36,10 +36,6 @@ def reduced(work, compiler):
     expected = [
         ("KVO003", "item_text", False),
         ("KVO003", "datoms", False),
-        ("KVO003", "empty.current", True),
-        ("KVO003", "empty.aux", True),
-        ("KVO008", "empty.current", True),
-        ("KVO008", "empty.aux", True),
     ]
 
     def matches(entry):
@@ -52,7 +48,7 @@ def reduced(work, compiler):
                 "append(&parts, item_text)", "append(&owned_parts, item_text)", "delete(part)",
                 "delete(datoms)", "delete(empty.current)", "delete(empty.aux)"))):
         raise RuntimeError(warnings)
-    print("Three tracked paths passed with six expected warnings.")
+    print("Three tracked paths passed with only the two independent transfer warnings.")
     entry.write_text(entry.read_text().replace("(delete datoms)", "(delete empty.datoms)"))
     moved, _ = invoke(work, compiler, tests=3)
     if [w for w in warnings if "owned local datoms " not in w] != moved:

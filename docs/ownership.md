@@ -78,6 +78,45 @@ an unknown recipient rules out that proof. The [music query example](../experime
 shows how this protects automatic cleanup at the caller. Explicitly
 owned parameters still transfer ownership.
 
+### Reading a returned record
+
+Copying an Odin record copies the descriptors of its dynamic arrays.
+The copy can therefore read the same elements without becoming a second
+owner. For example, this lookup always returns the input record in its
+first result, even on a miss.
+
+```clojure
+(defstruct DB [index: [dynamic]int])
+
+(defn lookup [db: DB hit: bool] -> [selected: DB ok: bool]
+  (when hit (return db true))
+  (return db false))
+
+(defn read-index [db: DB hit: bool] -> int
+  (let [[selected ok] (lookup :hit hit :db db)]
+    (if ok selected.index[0] selected.index[1])))
+
+(defn query [hit: bool] -> int
+  (let [owner (DB ([dynamic]int [4 9]))]
+    (read-index owner hit)))
+```
+
+Here `query` owns the array. Kvist can schedule one
+`defer delete(owner.index)`. An explicit delete after the read also
+works. In that version `lifetimes --locals` reports the explicit delete
+and no release at `read-index`.
+
+This proof applies at the binding that receives the record. The compiler
+must see the same parameter returned directly in the same slot on every
+exit, with plain scalar siblings. It checks the other arguments and
+the operations up to the last read, including later initializers in
+the same `let`. It recognizes array measurements and indexing that
+copies a plain scalar. A call through an unknown function, a store of
+the descriptor, a further return or a possible release through another
+handle can prevent the proof. A different call to the same lookup may
+therefore still transfer ownership. See the [tracked examples and
+compile-only controls](../experiments/returned-aliases/README.md).
+
 ### When cleanup depends on a condition
 
 An aggregate field may be released along just one path through a helper.

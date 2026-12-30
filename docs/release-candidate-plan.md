@@ -12,7 +12,7 @@ Make an ordinary installation the test of what a programmer can rely on.
 The next milestone is a candidate we can evaluate. Versioning and publication
 remain separate decisions.
 
-See [the latest results](#eighth-candidate-work) and the
+See [the latest results](#ninth-candidate-work) and the
 [readiness review](#readiness-review-after-seven-candidates) for progress since the baseline.
 
 ## Why change the order now?
@@ -1186,3 +1186,81 @@ does not by itself justify suppressing them.
 Keep collection transfers separate. A string appended to two arrays
 needs evidence about which array releases its elements. Solving a
 returned record alias alone cannot answer that question.
+
+## Ninth candidate work
+
+30 December 2026 · Compared with `01def979`
+
+### The cost of treating a read as a transfer
+
+The [two lookup paths](../experiments/returned-aliases/README.md)
+return the same DB on a hit and a miss. An immediate caller reads one
+integer, directly or through a profile. With explicit deletion the
+previous compiler warned three times. With automatic cleanup it omitted
+both deletes. The direct path leaked silently. The profile path had
+KVO008. Memory tracking showed two leaks per exit, four in total.
+
+[Returned record analysis](../src/odin/kvist/returned_record_reads.odin)
+now checks each exit, maps the source argument to its parameter and
+checks the destructured result up to the last read. This is a decision
+about one call in a particular `let`. The procedure can still transfer
+the record to a different caller. Parameter inference, possible and
+definite field cleanup, lowering and local inspection use the same
+decision. A later conditional delete keeps its own guard.
+
+The producer must visibly return the same input in one result slot
+and the other results must be scalar. The caller has to supply every
+argument. Another argument can release the allocation through a third
+handle, as can a statement before the last read. Unknown effects in
+that interval block the proof. The [compiler tests](../tests/compiler_cleanup_arguments_test.odin)
+also change the imported lookup body without changing its signature
+and check both directions with a warm package cache.
+
+The [toolchain matrix](../scripts/test_odin_matrix.py) runs the reader
+with and without explicit cleanup, inspects local reports and compiles
+four negative controls. Only safe cases execute. See the
+[ownership guide](ownership.md#reading-a-returned-record) for the
+supported forms.
+
+### Results
+
+* With automatic cleanup the two paths now emit one defer each. Both
+  exits pass memory tracking with zero leaks and zero invalid frees.
+  With explicit cleanup the three warnings disappear. The compiled
+  Odin for the explicit reader and four compile-only controls is
+  byte-identical to the previous compiler. The controls still produce
+  four definite KVO003 warnings. The [small Vev example](../experiments/data-integer-ranges/generated/vev/call-ownership/README.md)
+  loses only the four warnings for the database read.
+* Both the standard build and the combined five-switch build passed
+  1,556 compiler tests and 33 CLI tests. A separate sweep ran 32
+  combinations in each build, varying the result position, early
+  return, argument order and cleanup. Each ran both lookup exits.
+  All 750 ownership property checks, 24 CLI reference tests and
+  12 Emacs tests passed.
+* On macOS arm64, the Homebrew Odin 2026-12a installation passed
+  173 focused tests, 33 CLI tests, 470 tracked tests in 28 suites,
+  the returned-record checks, nREPL and both REPL configurations.
+  The toolchain pin remains unchanged.
+* The Ro Agent Ops, Kimen and Vev checks passed. The full Vev direct
+  import still emits the same 4,470,361 bytes of Odin and the same
+  495 warnings with cold and warm caches. The contact report matches
+  the previous JSON byte for byte, including 498 warnings at 373
+  positions. The 19 warnings around the DB query remain.
+
+### Next decision
+
+The [scan example](../experiments/returned-aliases/README.md#passing-the-result-to-another-reader)
+isolates the next question. A helper builds a record that borrows
+the database index and owns a separate label. Passing the original DB
+works. Passing the lookup result instead still warns when the caller
+deletes its index. Prove the lifetime of the view across the helper
+and the target of the scan destructor before widening the rule.
+The real lookup also has a third source and several callers that
+store or return the result. Clearing all 19 warnings is not an
+acceptance criterion for a single reader.
+
+The [associated text experiment](../experiments/core-foundations/lookup/README.md#borrowed-text-in-an-associated-slot)
+raises a related question about fields. A type selected by a protocol
+can borrow bytes from a different argument. Preserve the distinction
+between static text, a borrowed field and an unknown source before
+allowing such results in the experimental protocol contract.
