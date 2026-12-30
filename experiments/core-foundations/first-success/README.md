@@ -52,13 +52,26 @@ The [driver](verify.py) reads three pinned Git blobs into a temporary
 directory. Supply `--compiler /path/to/kvist` to reuse a standard build.
 On macOS arm64 with Odin `dev-2026-09:a2fb372b7`, all three variants
 passed all 21 application tests with the same 33 ownership warnings.
-Those tests run without memory tracking. The original suite leaks under
-tracking, including an unfreed slice from splitting the incident key.
+Those tests run without memory tracking because the full suite has
+other leaks. The separate [tracked probe](probe.kvist) runs the same three
+lookups with each parser. It checks the strict lower bound, inclusive
+upper bound, the order of two valid timestamps, a miss and an empty input.
 
-The separate [tracked probe](probe.kvist) borrows the first key segment
-with `strings.split_iterator` in all three variants. This separates key
-parsing from the allocation cost of the search. All variants allocated zero
-times across a match, a miss and an empty input. They reported the same
-two ownership warnings elsewhere in the imported modules. The probe
-also checks the strict lower bound, inclusive upper bound and the order
-of two valid timestamps. It does not compare execution times.
+| Key parsing across three calls | Loop | `find` | `some` |
+|---|---|---|---|
+| Original `(get (strings.split incident.key ":") 0)` | 3 allocations, 3 frees | 3 allocations, 3 frees | 3 allocations, 3 frees |
+| Borrowed `strings.split_iterator` | 0 allocations | 0 allocations | 0 allocations |
+
+All six runs ended with zero outstanding bytes and the same two ownership
+warnings elsewhere in the imported modules. The original split creates
+an array of string descriptors. After copying the selected descriptor,
+Kvist can free the temporary array. Its text still borrows the incident
+key. The iterator reads the first part without allocating the array.
+The probe measures allocations, not execution time.
+
+The [core tests](../../../examples/coverage/packages/core-collection-tests.kvist)
+also exercise callbacks that allocate before deciding whether to return a
+hit. Direct `some`, `keep` and `keep-indexed` calls release rejected fresh
+dynamic arrays of plain elements. The tests explicitly free successful
+results and mutate borrowed inputs after rejection to check that a callback
+with the same signature can safely return a view instead.

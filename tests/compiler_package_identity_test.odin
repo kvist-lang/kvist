@@ -136,3 +136,46 @@ nested_reduction_requires_a_direct_adapter_import :: proc(t: ^testing.T) {
         testing.expect_value(t, consumer[issue.span.start:issue.span.end], "(v.facts n)")
     }
 }
+
+@(test)
+branches_follow_reexported_struct_aliases_without_erasing_distinct_types :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-branch-alias-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    for child in ([]string{"model", "api"}) {
+        if !testing.expect(t, os.make_directory_all(fmt.tprintf("%s/%s", dir, child)) == nil) { return }
+    }
+    for file in ([][2]string{
+        {"model/stamp.kvist", "(package model) (defstruct Stamp [id: int])"},
+        {"api/api.kvist", `(package api)
+(import m "../model")
+(def Revision m.Stamp)
+(def Version Revision)
+(def Other (distinct Revision))
+(defn read-stamp [] -> m.Stamp (m.Stamp 1))
+(defn read-other [] -> Other (Other (m.Stamp 3)))`},
+    }) {
+        if !testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/%s", dir, file[0]), file[1]) == nil) { return }
+    }
+    path := fmt.tprintf("%s/main.kvist", dir)
+    for arms, i in ([]string{"first (a.Revision 2)", "(a.Version 2) first", "first (a.read-other)"}) {
+        source := fmt.tprintf(`(package main)
+(import a "api")
+(defn main []
+  (let [first (a.read-stamp)
+        x (if (= first.id 1) %s)]
+    (println x.id)))`, arms)
+        if !testing.expect(t, os.write_entire_file_from_string(path, source) == nil) { return }
+        output, issue, ok := kvist.compile_path(path)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if i == 2 {
+            testing.expect_value(t, ok, false)
+            testing.expect(t, strings.contains(issue.message, "branches have different obvious types"), issue.message)
+        } else {
+            testing.expect(t, ok, issue.message)
+            testing.expect(t, strings.contains(output, "x.id"))
+        }
+    }
+}

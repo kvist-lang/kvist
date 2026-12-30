@@ -1,0 +1,47 @@
+(package tests)
+(import t "kvist:test")
+
+;; An empty relation still owns buffers. On failure the partial builder
+;; must be released before returning a new, independently owned empty row.
+(defstruct Row [items: [dynamic]int flags: [dynamic]bool used: int])
+
+(defn fresh [n: int] -> Row
+  (Row :items (make [dynamic]int n) :flags (make [dynamic]bool n)))
+
+(defn empty-row [] -> Row (fresh 0))
+
+(defn release [row: Row]
+  (delete row.items)
+  (delete row.flags))
+
+(defn populate! [row: ^Row ok: bool] -> bool
+  (set! row^.items[0] 42)
+  (set! row^.flags[0] ok)
+  (set! row^.used 1)
+  ok)
+
+(defn attempt [enabled: bool ok: bool] -> [row: Row hit?: bool]
+  (when (not enabled) (return (empty-row) false))
+  (let [partial (fresh 1)
+        scratch (make [dynamic]int 1)]
+    (defer (delete scratch))
+    (when (not (populate! (addr partial) ok))
+      (release partial)
+      (return (empty-row) false))
+    (return partial true)))
+
+(defn step [enabled: bool ok: bool] -> Row
+  (let [[candidate hit?] (attempt enabled ok)]
+    (when hit? (return candidate))
+    (release candidate))
+  (fresh 2))
+
+(t.deftest three-exits
+  (let [skipped (step false true)
+        failed (step true false)
+        hit (step true true)]
+    (t.is (= (len skipped.items) 2))
+    (t.is (= (len failed.flags) 2))
+    (t.is (= hit.used 1))
+    (t.is (= hit.items[0] 42))
+    (t.is hit.flags[0])))

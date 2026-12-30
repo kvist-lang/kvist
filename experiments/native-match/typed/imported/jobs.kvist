@@ -1,0 +1,18 @@
+(package tests)
+(import t "kvist:test")
+
+;; The caller supplies its private union. Follow its own private members.
+(defenum- Status [Normal Busy])
+(defstruct- Job [status: Status size: int])
+(def- Pending Job)
+(defunion- Task [queued: Pending])
+
+(defn- duration [x: Task] -> int
+  (payload-case Task x
+    (Task :queued (Pending :status .Busy :size n)) n
+    _ 0))
+
+(t.deftest private-caller-members
+  (t.is (= (duration (Task :queued (Job .Busy 12))) 12))
+  (t.is (= (duration (Task :queued (Job .Normal 12))) 0))
+  (t.is (= (duration (zero Task)) 0)))

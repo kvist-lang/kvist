@@ -367,6 +367,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             mark_core_get_or_default(e)
             return emit_call_text("kvist_get_or_default", []string{map_target, key, default_value}), {}, true
         }
+        if native_split_projection(e, form) { return emit_split_projection(e, target, key), {}, true }
         return fmt.tprintf("%s[%s]", map_target, key), {}, true
     }
 
@@ -473,6 +474,9 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         target, err_target, ok_target := emit_expr(e, form.items[1])
         if !ok_target {
             return "", err_target, false
+        }
+        if native_split_projection(e, form.items[1]) {
+            return "", {message = "cannot address a temporary split element. Bind the split result before taking its address", span = form.items[1].span}, false
         }
         return addr_expr_text(target), {}, true
     }
@@ -754,7 +758,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                     if err_mapping.message != "" { return "", err_mapping, false }
                 }
             }
-            specialized_call, handled_specialized, err_specialized, ok_specialized := emit_specialized_proc_call_if_needed(e, call_name, proc_decl, call_args, form.span, collection_call, emitted_name)
+            specialized_call, handled_specialized, err_specialized, ok_specialized := emit_specialized_proc_call_if_needed(e, call_name, proc_decl, origin, call_args, form.span, collection_call, emitted_name)
             if handled_specialized {
                 if !ok_specialized {
                     return "", err_specialized, false
@@ -789,6 +793,9 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                     } else {
                         arg_texts_with_defaults[0] = fmt.tprintf("(proc(%s) -> %s)(%s)", mapping.inputs, mapping.output, arg_texts_with_defaults[0])
                     }
+                }
+                if len(call_args) == 2 && len(arg_texts_with_defaults) == 2 {
+                    arg_texts_with_defaults[0] = projection_callback_text(e, origin, call_args[0], arg_texts_with_defaults[0])
                 }
             }
             if specialized, found := static_callback_forward(e, proc_decl, call_args, arg_texts_with_defaults[:], emitted_name); found {
@@ -1076,6 +1083,7 @@ emit_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) 
             if !ok_index {
                 return "", err_index, false
             }
+            if native_split_projection(e, form) { return emit_split_projection(e, target, index), {}, true }
             return fmt.tprintf("(%s)[%s]", target, index), {}, true
         }
         if is_symbol(form.items[0], "__kvist_slice") {

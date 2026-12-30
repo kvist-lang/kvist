@@ -2340,7 +2340,7 @@ append_unique_typeid_binding :: proc(bindings: ^[dynamic]Param, binding: Param) 
     append(bindings, binding)
 }
 
-emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, proc_decl: ^Proc_Decl, args: []CST_Form, span: Span, collection_call: bool, emitted_name: ^string) -> (text: string, handled: bool, err: Compile_Error, ok: bool) {
+emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, proc_decl, origin: ^Proc_Decl, args: []CST_Form, span: Span, collection_call: bool, emitted_name: ^string) -> (text: string, handled: bool, err: Compile_Error, ok: bool) {
     slots: [dynamic]Callback_Specialization
     Callback_Value :: struct { expression: string, captures: [dynamic]string }
     values: [dynamic]Callback_Value
@@ -2360,6 +2360,11 @@ emit_specialized_proc_call_if_needed :: proc(e: ^Emitter, call_name: string, pro
         expression, captures, field, specialized, issue, valid := captured_callback_arg_context(e, arg, expected)
         if !valid { return "", true, issue, false }
         if !specialized { continue }
+        when CORE_COLLECTIONS {
+            if idx == 0 && len(args) == 2 && decl_head_name(arg) == "fn" {
+                expression = projection_callback_text(e, origin, arg, expression, captures[:])
+            }
+        }
         append(&slots, Callback_Specialization{idx, len(captures), field})
         append(&values, Callback_Value{expression, captures})
     }

@@ -27,6 +27,7 @@ Result_Path_Proof :: struct {
     library_finish: ^Proc_Decl,
     library_site: Span,
     nested_cleanup: ^Nested_Cleanup_Paths,
+    record_paths: ^Record_Result_Paths,
 }
 
 Result_Path_Frame :: struct {
@@ -69,6 +70,7 @@ result_path_returns :: proc(frame: Result_Path_Frame, form: CST_Form, tail: bool
     case "quote", "quasiquote", "fn":
         return !tail
     case "return":
+        if frame.proof.record_paths != nil { return record_result_exit(frame, form) }
         if (frame.proof.try_storage != nil || frame.proof.nested_cleanup != nil) && form.try_operand && len(form.items) == 1 {
             return try_array_result_untouched(decl, slot)
         }
@@ -124,6 +126,7 @@ result_path_returns :: proc(frame: Result_Path_Frame, form: CST_Form, tail: bool
         return true
     }
     if tail {
+        if frame.proof.record_paths != nil { return false }
         return !result_form_contains_return(form) && result_path_value(next, form, ty, slot, count)
     }
     for item in form.items {

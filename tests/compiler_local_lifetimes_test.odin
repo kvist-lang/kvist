@@ -119,8 +119,144 @@ local_lifetimes_identify_pattern_siblings_and_owned_fields :: proc(t: ^testing.T
     for expected in ([]string{
         "\t8\t20\tstep\thit?\t8\t14\tinitializer\t(fast ok)",
         "\t8\t20\tstep\trow.items\t8\t10\tacquire\t(fast ok)",
-        "\t9\t24\tstep\trow.items\t8\t10\ttransfer\tReturn",
-        "\t10\t13\tstep\trow.items\t8\t10\tdelete\trow.items",
+        "\t9\t24\tstep\trow.items\t8\t10\ttransfer\tReturn [hit? at 9:11 true]",
+        "\t10\t13\tstep\trow.items\t8\t10\tdelete\trow.items [hit? at 9:11 false]",
     }) { testing.expect(t, strings.contains(rows, expected), rows) }
     testing.expect_value(t, strings.count(rows, "\thit?\t"), 1)
+}
+
+@(test)
+local_lifetimes_follow_guarded_cleanup_into_generated_odin :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defstruct Row [items: [dynamic]int])
+(defn fresh [n: int] -> Row
+  (Row :items (make [dynamic]int n)))
+(defn fast [ok: bool] -> [row: Row hit?: bool]
+  (return (fresh 1) ok))
+(defn step [ok: bool] -> Row
+  (let [[row hit?] (fast ok)]
+    (when hit? (return row)))
+  (fresh 2))`
+    rows, issue, ok := kvist.lifetimes_locals_source("step.kvist", source)
+    defer delete(rows)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    for expected in ([]string{
+        "\tstep\trow.items\t8\t10\tacquire\t(fast ok)\n",
+        "\tstep\trow.items\t8\t10\ttransfer\tReturn [hit? at 9:11 true]\n",
+        "\tstep\trow.items\t8\t10\tcleanup-needed\tAlways on Fallthrough (Synthetic) [hit? at 9:11 false]\n",
+    }) { testing.expect(t, strings.contains(rows, expected), rows) }
+    testing.expect_value(t, strings.count(rows, "cleanup-needed"), 1)
+    output, failure, compiled := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&failure)
+    if !testing.expect(t, compiled, failure.message) { return }
+    step := aggregate_handoff_proc_body(output, "step")
+    testing.expect(t, strings.contains(step, "if hit_p {\n            return row\n        }\n        delete(row.items)"), step)
+    testing.expect_value(t, strings.count(step, "delete("), 1)
+}
+
+@(test)
+local_lifetimes_keep_only_guards_shared_at_joins_and_loop_exits :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn keep-one [outer: bool inner: bool xs: []int] -> int
+  (let [buf (make [dynamic]int 1)]
+    (if outer
+      (do
+        (when inner (return (len buf)))
+        (println buf))
+      (println xs))
+    (delete buf)
+    3))
+(defn retry [flag: bool xs: []int] -> int
+  (let [buf (make [dynamic]int 1)]
+    (for [x xs]
+      (when flag (return (len buf)))
+      (when (> x 0) (break)))
+    (delete buf)
+    3))`
+    rows, issue, ok := kvist.lifetimes_locals_source("loop.kvist", source)
+    defer delete(rows)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    for expected in ([]string{
+        "\tcleanup-needed\tAlways on Return (Explicit) [outer at 4:9 true] [inner at 6:15 true]\n",
+        "\tlast-use\tbuf [outer at 4:9 true] [inner at 6:15 false]\n",
+        "\tkeep-one\tbuf\t3\t9\tdelete\tbuf\n",
+        "\tcleanup-needed\tAlways on Return (Explicit) [[x xs] at 13:10 iteration] [flag at 14:13 true]\n",
+        "\tretry\tbuf\t12\t9\tdelete\tbuf\n",
+    }) { testing.expect(t, strings.contains(rows, expected), rows) }
+}
+
+@(test)
+local_lifetimes_distinguish_conditional_borrows_from_joined_escapes :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn leak [flag: bool input: []int] -> []int
+  (let [a ([2]int [1 2]) v a[:]]
+    (when flag (return v))
+    input))
+(defn choose [flag: bool] -> []int
+  (let [a ([2]int [1 2]) b ([2]int [3 4]) v (if flag a[:] b[:])]
+    v))
+(defn assign [flag: bool x: []int y: []int] -> int
+  (let [v x]
+    (if flag (do (set! v y) (println v)) (set! v x))
+    (len v)))
+(defunion Choice [text: string number: int])
+(defn read [c: Choice x: []int y: []int] -> int
+  (let [v x]
+    (type-case c
+      (string name) (do (println name) (set! v y))
+      (set! v x))
+    (len v)))`
+    rows, issue, ok := kvist.lifetimes_locals_source("views.kvist", source)
+    defer delete(rows)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    for expected in ([]string{
+        "\tdiagnostic\tKVO005 definite local storage escape [flag at 4:11 true]\n",
+        "\tescape\tv [flag at 4:11 true]\n",
+        "\tborrow\tlocal storage of a at 7:9 [flag at 7:49 true]\n",
+        "\tborrow\tlocal storage of b at 7:26 [flag at 7:49 false]\n",
+        "\tdiagnostic\tKVO005 possible escape\n",
+        "\treassign\ty [flag at 11:9 true]\n",
+        "\treassign\tx [flag at 11:9 false]\n",
+        "\tassign\tv\t10\t9\tlast-use\tv\n",
+        "\treassign\ty [arm at 17:21]\n",
+        "\treassign\tx [arm at 18:7]\n",
+        "\tread\tv\t15\t9\tlast-use\tv\n",
+    }) { testing.expect(t, strings.contains(rows, expected), rows) }
+}
+
+@(test)
+visible_element_writes_override_cleanup_name_hints :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn- release [items: []int] (set! items[0] 0))
+(defn main []
+  (let [items (make []int 2) :defer]
+    (release items)
+    (println items[0])))`
+    result, issue, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect_value(t, len(result.warnings), 0)
+    testing.expect_value(t, strings.count(result.output, "defer delete(items)"), 1)
+
+    rows, err, inspected := kvist.lifetimes_locals_source("main.kvist", source)
+    defer delete(rows)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, inspected, err.message) { return }
+    testing.expect(t, strings.contains(rows, "\tdefer\titems"))
+    testing.expect(t, !strings.contains(rows, "\tdelete\t"))
+
+    // Keeping :defer after an actual deletion would free the buffer twice.
+    destructive, _ := strings.replace_all(source, "(set! items[0] 0)", "(delete items)")
+    defer delete(destructive)
+    output, failure, accepted := kvist.compile_source(destructive)
+    defer delete(output)
+    defer kvist.compile_error_delete(&failure)
+    testing.expect(t, !accepted && strings.contains(failure.message, "ownership is transferred before scope exit"), failure.message)
 }

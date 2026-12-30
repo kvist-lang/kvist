@@ -350,3 +350,61 @@
     (defer (delete pair))
     (t.is found)
     (t.is (= 2 pair[1]))))
+
+;; Start allocating before we know whether a projection will be kept.
+;; The consumer owns only the successful buffers.
+(defn positive-buffer [x: int] -> [value: [dynamic]int, ok: bool]
+  (return ([dynamic]int [x]) (> x 0)))
+
+(defn positive-position [i: int, x: int] -> [value: [dynamic]int, ok: bool]
+  (return ([dynamic]int [i x]) (> x 0)))
+
+(t.deftest native-projections-release-rejected-buffers
+  (let [xs ([]int [-1 2 -3 4])
+        [first-hit found] (some positive-buffer xs)
+        [empty present] (some positive-buffer ([]int [-1 -2]))
+        hits (keep positive-buffer xs) :defer
+        positions (keep-indexed positive-position xs) :defer]
+    (defer (delete first-hit))
+    (t.is (and found (= first-hit[0] 2)))
+    (t.is (and (not present) (= (len empty) 0)))
+    (t.is (and (= 2 (len hits)) (= 2 hits[0][0]) (= 4 hits[1][0])))
+    (t.is (and (= 2 (len positions)) (= 1 positions[0][0]) (= 3 positions[1][0])))
+    (for [hit hits] (delete hit))
+    (for [position positions] (delete position))))
+
+;; All three callbacks have the same signature. A rejected descriptor
+;; can still be owned by the caller.
+(defstruct Buffer-Row [items: [dynamic]int, accepted: bool])
+(defn copy-buffer [row: Buffer-Row] -> [value: [dynamic]int, ok: bool]
+  (return ([dynamic]int [row.items[0]]) row.accepted))
+(defn select-buffer [row: Buffer-Row] -> [value: [dynamic]int, ok: bool]
+  (return row.items row.accepted))
+(defn copy-hit [row: Buffer-Row] -> [value: [dynamic]int, ok: bool]
+  (if row.accepted
+    (return ([dynamic]int [row.items[0]]) true)
+    (return row.items false)))
+
+(t.deftest native-projections-preserve-borrowed-buffers
+  (let [items ([dynamic]int [2]) :defer
+        rows ([]Buffer-Row [(Buffer-Row items false) (Buffer-Row items true)])
+        [fresh accepted] (some copy-buffer rows)
+        [view found] (some select-buffer rows)
+        [copy ok] (some copy-hit rows)
+        hits (keep select-buffer rows) :defer]
+    (defer (delete copy))
+    (defer (delete fresh))
+    (set! items[0] 7)
+    (t.is (and accepted (= fresh[0] 2)))
+    (t.is (and found ok (= copy[0] 2) (= view[0] 7) (= hits[0][0] 7)))))
+
+(t.deftest native-projections-clean-up-inline-and-captured-misses
+  (let [xs ([]int [-1 1 2])
+        limit 1
+        [a found] (some (fn [x: int] -> [value: [dynamic]int, ok: bool]
+                          (return ([dynamic]int [x]) (> x 0))) xs)
+        [b ok] (some (fn [x: int] -> [value: [dynamic]int, ok: bool]
+                       (return ([dynamic]int [x]) (> x limit))) xs)]
+    (defer (delete a))
+    (defer (delete b))
+    (t.is (and found ok (= a[0] 1) (= b[0] 2)))))

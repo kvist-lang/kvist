@@ -120,7 +120,7 @@ Ownership_IR_Active_Place :: struct {
 }
 
 Ownership_IR_Lowering :: struct {
-    inspected_writes: ^[dynamic]Inspected_Local_Write,
+    inspection: ^Inspected_Local_Flow,
     emitter: ^Emitter,
     result:  Ownership_IR_Shadow_Proc,
     names:   [dynamic]Ownership_IR_Name_Binding,
@@ -896,8 +896,9 @@ ownership_ir_lower_borrow_value :: proc(
         return ownership_ir_lower_borrow_assignment(lowering, target, value, block, typed_slice)
     }
     join := ownership_ir_add_block(&lowering.result.graph)
-    for arm in value.items[2:] {
+    for arm, index in value.items[2:] {
         branch := ownership_ir_add_block(&lowering.result.graph)
+        inspect_local_arm(lowering.inspection, branch, value.items[1].span, "true" if index == 0 else "false")
         _ = ownership_ir_add_successor(&lowering.result.graph, block, branch)
         last := ownership_ir_lower_borrow_value(lowering, target, arm, branch, typed_slice)
         if !ownership_ir_form_never_returns(lowering.emitter, arm) {
@@ -1033,8 +1034,8 @@ ownership_ir_lower_binding :: proc(
     block: int,
     scope_places: ^[dynamic]int,
 ) -> int {
-    if lowering.inspected_writes != nil {
-        inspect_local_binding(lowering.inspected_writes, original, block)
+    if lowering.inspection != nil {
+        inspect_local_binding(&lowering.inspection.writes, original, block)
     }
     binding := original
     binding.value = ownership_ir_forwarded_local(lowering, binding.value)
@@ -1539,6 +1540,8 @@ ownership_ir_lower_binding_value :: proc(
     then_block := ownership_ir_add_block(&lowering.result.graph)
     else_block := ownership_ir_add_block(&lowering.result.graph)
     join_block := ownership_ir_add_block(&lowering.result.graph)
+    inspect_local_arm(lowering.inspection, then_block, value.items[1].span, "true")
+    inspect_local_arm(lowering.inspection, else_block, value.items[1].span, "false")
     _ = ownership_ir_add_successor(&lowering.result.graph, block, then_block)
     _ = ownership_ir_add_successor(&lowering.result.graph, block, else_block)
     then_exit := ownership_ir_lower_binding_value(
@@ -3059,7 +3062,7 @@ ownership_ir_lower_call :: proc(
                                 parameter_index,
                             )
                 if consumes {
-                    event_kind = .Destroy if cleanup_call_head(head) else .Transfer
+                    event_kind = .Destroy if call_may_be_cleanup(lowering.emitter, form, head) else .Transfer
                 }
                 if event_kind == .Borrow {
                     for shadow_place in lowering.result.places {
@@ -3069,7 +3072,7 @@ ownership_ir_lower_call :: proc(
                                 head,
                             ) ||
                             (shadow_place.diagnose_unreleased &&
-                             cleanup_call_head(head))) {
+                             call_may_be_cleanup(lowering.emitter, form, head))) {
                             event_kind = .Destroy
                             break
                         }
@@ -3212,7 +3215,7 @@ ownership_ir_lower_call :: proc(
                     head,
                 ) ||
                 (shadow_place.diagnose_unreleased &&
-                 cleanup_call_head(head))) {
+                 call_may_be_cleanup(lowering.emitter, form, head))) {
                 event_kind = .Destroy
                 break
             }
@@ -3528,7 +3531,7 @@ ownership_ir_schedule_deferred_form :: proc(
                 ) &&
                 !((shadow_place.cleanup_kind != .None ||
                    shadow_place.diagnose_unreleased) &&
-                  (head == "delete" || cleanup_call_head(head)))) {
+                  (head == "delete" || call_may_be_cleanup(lowering.emitter, form, head)))) {
                 continue
             }
             _ = ownership_ir_add_event(
@@ -3671,6 +3674,7 @@ ownership_ir_lower_multiway_branches :: proc(
     join := -1
     for branch in branches {
         branch_block := ownership_ir_add_block(&lowering.result.graph)
+        inspect_local_arm(lowering.inspection, branch_block, branch.span, "arm")
         _ = ownership_ir_add_successor(
             &lowering.result.graph,
             block,
@@ -3779,6 +3783,7 @@ ownership_ir_lower_loop :: proc(
     } else {
         ownership_ir_lower_value_uses(lowering, condition, header)
     }
+    inspect_local_arm(lowering.inspection, body_entry, condition.span, "iteration" if is_for else "true")
     _ = ownership_ir_add_successor(&lowering.result.graph, header, body_entry)
     _ = ownership_ir_add_successor(&lowering.result.graph, header, after_loop)
 
@@ -4113,6 +4118,8 @@ ownership_ir_lower_form :: proc(
         ownership_ir_lower_value_uses(lowering, form.items[1], block)
         then_block := ownership_ir_add_block(&lowering.result.graph)
         else_block := ownership_ir_add_block(&lowering.result.graph)
+        inspect_local_arm(lowering.inspection, then_block, form.items[1].span, "true")
+        inspect_local_arm(lowering.inspection, else_block, form.items[1].span, "false")
         _ = ownership_ir_add_successor(&lowering.result.graph, block, then_block)
         _ = ownership_ir_add_successor(&lowering.result.graph, block, else_block)
         then_flow := ownership_ir_lower_form(
@@ -4258,8 +4265,8 @@ ownership_ir_lower_form :: proc(
                         form.items[1].text,
                     )
             }
-            if lowering.inspected_writes != nil && (found_borrow_target || found_target) {
-                append(lowering.inspected_writes, Inspected_Local_Write{
+            if lowering.inspection != nil && (found_borrow_target || found_target) {
+                append(&lowering.inspection.writes, Inspected_Local_Write{
                     place = borrow_target if found_borrow_target else target,
                     block = block, value = form.items[2].span,
                 })
@@ -4433,7 +4440,7 @@ ownership_ir_lower_forms :: proc(
 ownership_ir_lower_proc :: proc(
     e: ^Emitter,
     decl: ^Proc_Decl,
-    inspected_writes: ^[dynamic]Inspected_Local_Write = nil,
+    inspection: ^Inspected_Local_Flow = nil,
 ) -> Ownership_IR_Shadow_Proc {
     return_count := 0
     #partial switch decl.returns.kind {
@@ -4444,7 +4451,7 @@ ownership_ir_lower_proc :: proc(
     case .None:
     }
     lowering := Ownership_IR_Lowering{
-        inspected_writes = inspected_writes,
+        inspection = inspection,
         emitter = e,
         result = {
             name = strings.clone(decl.name),
@@ -4461,6 +4468,7 @@ ownership_ir_lower_proc :: proc(
         decl.returns.kind != .None,
     )
     ownership_ir_flow_delete(&flow)
+    enable_record_exit_cleanup(e, decl, &lowering.result)
     return lowering.result
 }
 
@@ -4473,9 +4481,9 @@ ownership_ir_plan_proc :: proc(
     Compile_Error,
     bool,
 ) {
-    writes: [dynamic]Inspected_Local_Write
+    inspection: Inspected_Local_Flow
     inspect := e != nil && inspecting_local_source(e)
-    shadow := ownership_ir_lower_proc(e, decl, &writes if inspect else nil)
+    shadow := ownership_ir_lower_proc(e, decl, &inspection if inspect else nil)
     analysis := ownership_ir_analyze(shadow.graph)
     ownership_ir_enable_safe_aggregate_reassign_cleanup(&shadow, analysis)
     plan := ownership_ir_build_cleanup_plan(shadow, analysis)
@@ -4520,7 +4528,7 @@ ownership_ir_plan_proc :: proc(
         }, false
     }
     if inspect {
-        inspect_local_plan(e.local_inspection, shadow, analysis, plan, writes[:])
+        inspect_local_plan(e.local_inspection, shadow, analysis, plan, inspection)
     }
     ownership_ir_analysis_delete(&analysis)
     return shadow, plan, {}, true

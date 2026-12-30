@@ -658,6 +658,21 @@ Structs have positional and named constructor forms:
 (User :age 36 :name "Ada")      ; named fields
 ```
 
+A Kvist type alias preserves the original type across package imports.
+For example, an API can import a model as `m`, declare
+`(def Revision m.Stamp)` and return `m.Stamp` from `read-stamp`.
+A caller that imports the API as `a` can use either spelling in a branch.
+
+```clojure
+(let [first (a.read-stamp)
+      x (if (= first.id 1) first (a.Revision 2))]
+  (println x.id))
+```
+
+A declaration such as `(def Revision (distinct m.Stamp))` gives the
+type its own identity. The two branches would then need an explicit
+conversion. See the [package tests](../tests/compiler_package_identity_test.odin).
+
 Kvist also recognizes simple aliases of imported Odin structs and
 short vector types. For example, `core:io` declares `Reader :: Stream`.
 With `io` as the import name, `(io.Reader :procedure read-pair :data (addr r))`

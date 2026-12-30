@@ -414,7 +414,7 @@ infer_result_lifecycle_from_let_tail :: proc(
                 safe = name == mapped_name && !binding.deferred_delete && !binding.defer_with_cleanup
                 delete(mapped_name)
                 for item in intervening_forms {
-                    if form_assigns_name(item, name) || form_contains_delete_of_name(item, name) ||
+                    if form_assigns_name(item, name) || form_contains_delete_of_name(e, item, name) ||
                        form_transfers_owned_name(e, item, name, false) || composite_literal_transfers_owned_name(e, item, name) ||
                        result_lifecycle_native_address_escapes(e, item, name) || body_contains_result_capture([]CST_Form{item}, name) {
                         safe = false
@@ -1290,7 +1290,7 @@ form_contains_potential_owned_transfer :: proc(
     if can_transfer_final && composite_value_transfers_owned_name(e, form, name) {
         return true
     }
-    if form_is_delete_of_name(form, name) {
+    if form_is_delete_of_name(e, form, name) {
         return true
     }
     head, has_head := form_head_symbol_text(form)

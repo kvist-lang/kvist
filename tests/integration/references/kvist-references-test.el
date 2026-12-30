@@ -280,6 +280,49 @@
         (kill-buffer buffer))
       (delete-directory dir t))))
 
+(ert-deftest kvist-lifetimes-refreshes-guards-and-exits-from-unsaved-source ()
+  (let* ((dir (make-temp-file "kvist-local-guards-" t))
+         (file (expand-file-name "main.kvist" dir))
+         (source "(package sample)\n")
+         buffer refresh displayed)
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert source))
+          (setq buffer (find-file-noselect file))
+          (with-current-buffer buffer
+            (kvist-mode)
+            (goto-char (point-max))
+            (insert "(defn step [accept: bool allow: bool] -> [dynamic]int\n"
+                    "  (let [buf (make [dynamic]int 1)]\n"
+                    "    (when accept (return buf)))\n"
+                    "  (make [dynamic]int 2))\n")
+            (search-backward "when accept")
+            (let ((xref-show-xrefs-function
+                   (lambda (fetcher _action)
+                     (setq refresh fetcher displayed (funcall fetcher)))))
+              (kvist-show-local-lifetimes nil)
+              (should (equal (xref-item-summary (car displayed))
+                             "step  buf (3:9)  cleanup-needed  Always on Fallthrough (Synthetic) [accept at 4:11 false]"))
+              (should (equal (xref-item-summary (car (last displayed)))
+                             "step  buf (3:9)  transfer  Return [accept at 4:11 true]"))
+              (search-forward "accept")
+              (replace-match "allow")
+              (let* ((updated (with-temp-buffer (funcall refresh)))
+                     (transfer (car (last updated)))
+                     (location (xref-item-location transfer)))
+                (should (equal (xref-item-summary (car updated))
+                               "step  buf (3:9)  cleanup-needed  Always on Fallthrough (Synthetic) [allow at 4:11 false]"))
+                (should (equal (xref-item-summary transfer)
+                               "step  buf (3:9)  transfer  Return [allow at 4:11 true]"))
+                (should (= (xref-file-location-line location) 4))
+                (should (= (xref-file-location-column location)
+                           (length "    (when allow (return "))))
+              (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string)) source)))))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer))
+      (delete-directory dir t))))
+
 (ert-deftest kvist-requirements-imported-evidence-and-utf8 ()
   (let* ((dir (make-temp-file "kvist-requirements-import-" t))
          (target (expand-file-name "lib.kvist" dir)))

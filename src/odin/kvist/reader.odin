@@ -966,6 +966,7 @@ unquote_regex_literal :: proc(text: string) -> string {
 // Package prefixes and source-level names keep their original spelling.
 escaped_odin_keyword :: proc(text: string) -> string {
     switch text {
+    case "foreign":  return "kvist_keyword_foreign"
     case "append":   return "kvist_keyword_append"
     case "map":      return "kvist_keyword_map"
     case "distinct": return "kvist_keyword_distinct"
@@ -997,6 +998,7 @@ map_value_path :: proc(text: string, field := false) -> string {
     if len(text) > 3 && (strings.has_prefix(text, "map.") || strings.has_prefix(text, "distinct.") ||
                          strings.contains(text, ".map") || strings.contains(text, ".distinct") ||
                          strings.has_prefix(text, "dynamic.") || strings.contains(text, ".dynamic") ||
+                         strings.has_prefix(text, "foreign.") || strings.contains(text, ".foreign") ||
                          strings.has_prefix(text, "append.")) {
         builder := strings.builder_make()
         defer strings.builder_destroy(&builder)

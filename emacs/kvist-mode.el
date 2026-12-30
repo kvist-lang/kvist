@@ -964,7 +964,7 @@ Select a result to visit its evidence.  Refresh with `g' after editing."
           (_ (user-error "Malformed row from kvist lifetimes --locals")))))))
 
 (defun kvist-show-local-lifetimes (&optional whole-file)
-  "Show local storage, replacements, uses and exits for the enclosing form.
+  "Show local lifetimes, branch conditions and exits for the enclosing form.
 With a prefix argument WHOLE-FILE, or between forms, show the entire file.
 Select a result to visit the event.  Refresh with `g' after editing."
   (interactive "P")

@@ -65,7 +65,7 @@ borrowed_slice_form_cleanup :: proc(
         if ok { return borrowed_slice_cleanup(e, bindings[:], form.items[2:], names) }
     }
     for name in names {
-        if form_is_delete_of_name(form, name) { return form.span, true, false }
+        if form_is_delete_of_name(e, form, name) { return form.span, true, false }
     }
     for arg, i in form.items {
         location, found, view := borrowed_slice_form_cleanup(e, arg, names)

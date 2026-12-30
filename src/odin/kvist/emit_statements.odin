@@ -1046,7 +1046,7 @@ emit_stmt :: proc(
                             )
                     } else {
                         install_managed_cleanup =
-                            !body_deletes_name(body[:], binding.name)
+                            !body_deletes_name(e, body[:], binding.name)
                     }
                 }
             }
@@ -1130,6 +1130,14 @@ emit_stmt :: proc(
     case "switch":
         return Compile_Error{message = "`switch` has been removed; use `case` for subject dispatch or `cond` for predicate branches", span = head.span}, false
     case "return":
+        for returned in form.items[1:] {
+            if native_split_projection(e, returned) && borrowed_view_owner_has_nested_owned_value(e, returned) {
+                return Compile_Error{
+                    message = "cannot return a borrowed view that depends on an owned intermediate; bind the pipeline locally or return an owned result",
+                    span = returned.span,
+                }, false
+            }
+        }
         return_context := returns
         if return_context.kind == .None {
             return_context = e.current_proc_returns

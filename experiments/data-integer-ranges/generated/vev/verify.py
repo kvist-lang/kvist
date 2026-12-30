@@ -43,7 +43,35 @@ def ownership_report(work, stderr):
     return dict(vev_revision=VEV, **counts(warnings), by_category=by_category, warnings=warnings)
 
 
-def check(work, repo, compiler=None, report_path=None):
+def trace_producer(work, compiler, env):
+    # This package is normally imported as a directory. Supply a file entry
+    # point in the staged copy so a direct inspection sees the same imports.
+    package = work / "src/vev"
+    with (package / "vev.kvist").open("x") as anchor:
+        anchor.write("(package vev)\n")
+    source = package / "query_resident_rule_memo.kvist"
+    report = subprocess.check_output([compiler, "lifetimes", source, "--locals"],
+                                     cwd=work, env=env, text=True, timeout=240)
+    expected = {(f"deduped.{field}", kind)
+                for field in ("attr_index", "attr_sources", "attrs", "tuples", "typed_columns")
+                for kind in ("delete", "transfer")}
+    for line in report.splitlines()[1:]:
+        _, row, col, proc, local, binding, start, kind, detail = line.split("\t")
+        if (proc != "query-relation-dedupe-typed" or not local.startswith("deduped.")
+                or kind not in ("delete", "transfer")):
+            continue
+        site = ("701", "30", "true") if kind == "delete" else ("703", "13", "false")
+        if ((local, kind) not in expected or (binding, start) != ("697", "9")
+                or (row, col) != site[:2] or " at 695:9 false]" not in detail
+                or not detail.endswith(f" at 700:11 {site[2]}]")):
+            raise RuntimeError(f"unexpected producer event: {line}")
+        expected.remove((local, kind))
+    if expected:
+        raise RuntimeError(f"missing producer events: {sorted(expected)}")
+    print("Vev dedupe producer verified five guarded deletes and five transfers.")
+
+
+def check(work, repo, compiler=None, report_path=None, trace=False):
     env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"), KVIST_CACHE_DIR=str(work / "cache"),
                GIT_NO_LAZY_FETCH="1")
 
@@ -81,14 +109,18 @@ def check(work, repo, compiler=None, report_path=None):
                   f"{counts['locations']} positions")
     print(f"Vev {VEV[:8]} passed, including the original contact boundary ({report['total']} upstream warnings).")
     print(p.stdout.strip())
+    if trace:
+        trace_producer(work, compiler, env)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--vev", type=Path, required=True)
     parser.add_argument("--compiler", type=lambda p: Path(p).resolve())
+    parser.add_argument("--trace-producer", action="store_true",
+                        help="also verify both exits in the original Vev dedupe producer")
     parser.add_argument("--ownership-report", type=Path, metavar="FILE",
                         help="write ownership counts and staged source locations as JSON")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="kvist-reader-vev-") as work:
-        check(Path(work).resolve(), args.vev.resolve(), args.compiler, args.ownership_report)
+        check(Path(work).resolve(), args.vev.resolve(), args.compiler, args.ownership_report, args.trace_producer)

@@ -1,5 +1,8 @@
 package kvist
 
+import "core:fmt"
+import "core:strings"
+
 // A split owns a slice of descriptors. The bytes of each part still
 // belong to the first argument, never to the separator or limit.
 // Restrict automatic delete to the default allocator and positional calls.
@@ -8,8 +11,9 @@ native_string_split_call :: proc(e: ^Emitter, form: CST_Form) -> bool {
        form.items[0].local_call { return false }
     head := map_name(form.items[0].text)
     defer delete(head)
-    _, member, ok := imported_interop_call_parts(head)
-    if !ok { return false }
+    alias, member, ok := imported_interop_call_parts(head)
+    if !ok || e == nil { return false }
+    if _, local := lookup_local_type(e, alias); local { return false }
     arity: int
     switch member {
     case "split", "split_after", "split_lines_n", "split_lines_after_n": arity = 2
@@ -19,6 +23,21 @@ native_string_split_call :: proc(e: ^Emitter, form: CST_Form) -> bool {
     }
     return len(form.items) == arity + 1 && first_keyword_arg_tail_start(form.items[1:]) < 0 &&
            imported_interop_call_matches(e, head, "core:strings", member)
+}
+
+// Reading an element copies a descriptor, so the temporary array may
+// be released immediately. The text still borrows the first split argument.
+native_split_projection :: proc(e: ^Emitter, form: CST_Form) -> bool {
+    return len(form.items) == 3 &&
+           (decl_head_name(form) == "odin-get" || decl_head_name(form) == "__kvist_index") &&
+           native_string_split_call(e, form.items[1])
+}
+
+// An ordinary call keeps the split and the index at their original
+// evaluation sites, even inside a short-circuit expression or a loop.
+emit_split_projection :: proc(e: ^Emitter, target, index: string) -> string {
+    if e.features != nil { e.features.core_split_part = true }
+    return emit_call_text("kvist_split_part", []string{target, "context.allocator", index})
 }
 
 // Collect facts across all paths. An unknown leaf prevents cleanup even
@@ -124,6 +143,7 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
         }
     }
     if callee, found := result_path_call(frame, form); found && callee.returns.kind == .Single {
+        record_view_dependency(e, callee.name)
         if arg, forwarded := mapcat_forwarded_buffer(callee, form); forwarded {
             return result_path_returns(frame, arg, true)
         }
@@ -140,16 +160,80 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
     return true
 }
 
+// Both mapcat and the native projections need a proof for slot zero.
+// A successful projection transfers the buffer. A miss discards it.
+callback_buffer_paths :: proc(e: ^Emitter, decl: ^Proc_Decl) -> (paths: Mapcat_Buffer_Paths, complete: bool) {
+    if decl.name != "" { record_view_dependency(e, decl.name) }
+    proof := Result_Path_Proof{e = e, seen = make(map[Result_Dependency_Key]bool), buffer = &paths}
+    defer delete(proof.seen)
+    complete = result_path_proc(&proof, {decl = decl})
+    return
+}
+
+// Two callbacks with the same signature can disagree about ownership.
+// Adapt the static callback at this use, never the shared reduction body.
+projection_callback_text :: proc(
+    e: ^Emitter, origin: ^Proc_Decl, arg: CST_Form, text: string, captures: []string = nil,
+) -> string {
+    if arg.local_call { return text }
+    short := extension_display_name(origin.name)
+    if short != "some" && short != "native_keep" && short != "native_keep_indexed" { return text }
+    decl: ^Proc_Decl
+    literal: Proc_Decl
+    if arg.kind == .Symbol {
+        if _, local := lookup_local_type(e, text); local { return text }
+        decl, _ = find_proc_decl(e, text)
+    } else if decl_head_name(arg) == "fn" {
+        fn, _, parsed := parse_proc_literal_form(arg)
+        if !parsed { return text }
+        literal = {params = fn.params, returns = fn.returns, body = fn.body}
+        decl = &literal
+    }
+    if decl == nil || len(decl.returns.named) != 2 || decl.returns.named[1].ty != "bool" ||
+       len(decl.params) != 1 + int(short == "native_keep_indexed") { return text }
+    ty := decl.returns.named[0].ty
+    element, is_dyn := dynamic_array_element_type(ty)
+    if !is_dyn || !type_text_is_plain_value(e, element) ||
+       reduction_collection_operation(e, origin.name) != short { return text }
+    paths, complete := callback_buffer_paths(e, decl)
+    if !complete || !paths.allocated || paths.unknown || paths.unsupported_element { return text }
+
+    // Captured values precede the ordinary callback parameters in Odin.
+    params, args: strings.Builder
+    defer strings.builder_destroy(&params)
+    defer strings.builder_destroy(&args)
+    for i in 0..<len(captures)+len(decl.params) {
+        input: string
+        if i < len(captures) {
+            local, known := lookup_local_type(e, captures[i])
+            if !known { return text }
+            input = proc_literal_capture_param(captures[i], local).ty
+        } else {
+            input = decl.params[i-len(captures)].ty
+        }
+        if strings.contains(input, "$") || type_text_has_managed_lifecycle(e, input) { return text }
+        if i > 0 {
+            strings.write_string(&params, ", ")
+            strings.write_string(&args, ", ")
+        }
+        name := fmt.tprintf("kvist_projection_%d", i)
+        if name == text { name = "kvist_projection_arg" }
+        fmt.sbprintf(&params, "%s: %s", name, input)
+        strings.write_string(&args, name)
+    }
+    return fmt.tprintf(
+        "proc(%s) -> (%s, bool) {{ kvist_item, kvist_ok := (%s)(%s); if !kvist_ok {{ %s(kvist_item); return nil, false }}; return kvist_item, true }}",
+        strings.to_string(params), ty, text, strings.to_string(args), native_delete_target(e),
+    )
+}
+
 mapcat_buffer_cleanup :: proc(
     e: ^Emitter, decl: ^Proc_Decl, span: Span, ty: string,
 ) -> (cleanup: bool, err: Compile_Error, ok: bool) {
     is_dynamic := type_text_is_dynamic_array(ty)
     if !is_dynamic && !type_text_is_slice(ty) { return false, {}, true }
     if len(decl.body) > 0 {
-        paths: Mapcat_Buffer_Paths
-        proof := Result_Path_Proof{e = e, seen = make(map[Result_Dependency_Key]bool), buffer = &paths}
-        defer delete(proof.seen)
-        complete := result_path_proc(&proof, {decl = decl})
+        paths, complete := callback_buffer_paths(e, decl)
         if paths.unsupported_element {
             return false, {
                 message = "mapcat cannot release this fresh buffer safely. Return plain elements or strings with stable backing storage, or manage the buffer explicitly",
