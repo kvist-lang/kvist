@@ -46,6 +46,7 @@ clone_macro_param_kinds :: proc(values: []Macro_Param_Kind) -> [dynamic]Macro_Pa
 User_Macro :: struct {
     protocol_adapter: bool,
     core_function: bool,
+    native_match: bool,
     core_string_op: Build_String_Op,
     package_qualified: bool,
     name:      string,

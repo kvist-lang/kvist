@@ -6,11 +6,9 @@
 The [design principles](design-principles.md) stand. The
 [experiment inventory](experiment-status.md) and the language guides
 describe what users can rely on today. See the
-[fourth milestone](#fourth-milestone) for the current results and the
-[next decision](#next-decision-after-the-invoice-trial). The
-[first](#first-milestone), [second](#second-milestone) and
-[third](#third-milestone) milestones record how the standard contracts
-were opened.
+[fifth milestone](#fifth-milestone) for current results and
+[the next decision](#after-native-match). The earlier milestones
+record how the standard contracts were opened and tested with Vev.
 
 ## What success looks like
 
@@ -435,3 +433,111 @@ intermediate tests. Keep both examples in the syntax review.
    and invoice code against a pinned compiler. Count the public helpers
    it can remove and any remaining workarounds. Add core operations
    only when another domain shares the need.
+
+## Fifth milestone
+
+**30 December 2026 · building on `85912456`.** Native constructor
+patterns now work in the standard compiler and REPL. The first
+constructor selects a union declaration. A plain `case` remains a
+short way to branch on payload types. Use a nested pattern when the
+branch also depends on fields.
+
+```clojure
+(match event
+  (Event :arrived (Parcel :express true :city city)) city
+  (Event :arrived _) "sorting"
+  (Event :delayed 0) "today"
+  (Event :delayed _) "later"
+  _ "unknown")
+```
+
+The [parcel example](../examples/language/match.kvist) emits a single
+Odin type switch. The [planner](../src/kvist/core/internal/native_match.kvist)
+is written in Kvist. The compiler embeds it and loads its private
+macro table on demand. It can inspect declarations in the scope of
+the call. User macros gain no public reflection API.
+
+### What changed since the trial
+
+* A subject runs once. Kvist checks its nominal type after expansion.
+  Ordinary aliases, including re-exports, work. A bare payload and a
+  different union with identical payloads fail at the match site.
+  When only Odin knows the type, a compile-time guard keeps an invalid
+  switch out of the specialization and reports a single error.
+* Access follows the declaring package. A final `_` handles omitted
+  variants and the empty union. Naming a private payload through an
+  imported variant or a public alias remains an error. A public record
+  can still ignore one of its fields without inspecting its private type.
+  The [guide](language.md#constructor-patterns) describes the supported
+  field tests and the bound on combined boolean coverage.
+* The [comparison](../experiments/native-match/README.md) runs the
+  reference macro and standard `match` against the same `case` results.
+  Each passes 15 diagnostic probes and 108 reachability decisions
+  over 12 inputs. The REPL uses types defined in the submission and
+  earlier in the session. An invalid arm leaves the next query usable.
+* [Seven memory tests](../experiments/native-match/ownership/README.md)
+  cover a fresh build, a client edit with cached imports and optimized
+  code. A new local union containing an inline record with a Data field
+  previously lost two allocations for `(Packet :row (Row data))`.
+  The union now releases that fresh payload. A separately bound record
+  keeps its own cleanup. A captured Data result retains one reference
+  through the end of its temporary subject's scope. This does not turn
+  every native union into a managed type.
+
+### Reader evidence and the limit of the proof
+
+The [standard reader tests](../tests/compiler_optional_text_test.odin)
+now cover fully supplied named arguments on ordinary overloads. A
+label can occupy different positions in different members. The audit
+follows the selected argument and `lifetimes --calls` reports both the
+Odin group and the borrow source.
+
+The [private comparison](../experiments/core-foundations/lookup/text/README.md)
+uses the same input values in an ordinary overload and a constrained
+protocol call. With direct string inputs the two paths agree through
+a wrapper, a named wrapper call, `try`, a fallback and five builds
+with a changing adapter body. Flat and packaged compilation each give
+`12 12 2 2 12` KVO005 warnings. The two persistent warnings are reads
+after deleting the fallback's owner. The safe reads allocate nothing.
+
+A projection still breaks the proof. With a reader returning `key.text`
+from `(Caption s)`, the constrained wrapper can lose the warning at a
+later read after `(delete s)`. The direct reader preserves it. Keep the
+associated string restriction in standard Kvist. The private experiment
+also rejects projections until the field path survives specialization.
+
+### What Vev removed
+
+Vev `bbe07a66` adopted Kvist `85912456`. Its attribute macro now makes
+the generated scalar readers private. Two explicit helper names
+disappeared from the invoice consumer. The public attributes work in
+both saved and inline transformations. The reader implementations
+remain private functions. There is no new Vev-specific operation in core.
+
+Vev `2eccc472` adds reference transfers and approval checks. The
+[comparison](../experiments/functional-vev/attributes/README.md)
+reconstructs the earlier public readers in an archive. Restoring the
+shipping field macro and catalog gives identical generated client code
+at nine direct calls. Both variants pass 31 tracked tests per build.
+Adding the local union comparison gives 32. The two earlier Vev
+snapshots also pass with native patterns in the standard compiler.
+
+The unchanged `2eccc472` archive passes 189 tests in 30 functional
+suites and 30 invoice tests in each of the debug and optimized builds.
+The release board and invoice process checks pass. The audit continues
+to report the file handle at `durable/pages/read.kvist:52`. The older
+`2dce405c` report is byte-identical to the preceding Kvist candidate.
+
+### After native match
+
+1. Preserve the field path as well as the input slot in a constrained
+   reader. Use two fields with independent owners and swap them in an
+   imported adapter without changing its signature. Require agreement
+   between the audit, local lifetime reports and generated cleanup.
+2. Check real Vev transfer decisions before proposing any larger pattern
+   grammar. Keep ordinary predicates for guards and dot access for
+   struct reads. A status field alone need not become a union.
+3. Check editor navigation through pattern bindings and generated
+   declarations. A user should be able to find the capture and the
+   field declaration without reading the expansion. Keep internal
+   planner operations private.

@@ -1,0 +1,192 @@
+(package core)
+
+;; Private to the compiler. The evaluator supplies declaration inspection
+;; only while this planner is handling an actual constructor match.
+(defmacro- complain [message token field]
+  (if (= field '_) (error-at token message) (error-at token message field)))
+
+;; A member carries its declaration location. A child type must be
+;; resolved again in this package before the typed helper can inspect it.
+(defmacro- field-row [record key rows]
+  (cond
+    (= (count rows) 0) (complain (str "unknown " (source record) " field " (source key)) key '_)
+    (= (name (first (first rows))) (name key)) (first rows)
+    :else (field-row record key (rest rows))))
+
+(defmacro- fields-plan [record rows path fields seen plan]
+  (if (= (count fields) 0)
+    plan
+    (let [key (first fields)]
+      (cond
+        (not (keyword? key)) (complain (str "expected field keyword in " (source record)) key '_)
+        (< (count fields) 2) (complain (str "missing pattern for " (source key)) key '_)
+        (contains? seen key) (complain (str "repeated field " (source key)) key '_)
+        :else
+        (let [row (field-row record key rows)
+              child (symbol (str (source path) "." (name key)))
+              next (if (= (nth fields 1) '_)
+                     plan
+                     (pattern-plan (type.member-type row) child (nth fields 1) plan row))]
+          (fields-plan record rows path (slice fields 2) (forms seen key) next))))))
+
+(defmacro- dotted [variant] (symbol (str "." (name variant))))
+
+;; A plan holds all conditions and a flat let vector. Project the captures
+;; only inside the winning arm. Each path starts at a fresh payload name.
+(defmacro- pattern-plan [ty path p plan field]
+  (let [tests (first plan)
+        bindings (nth plan 1)]
+    (cond
+      (= p '_) plan
+      (or (and (= ty 'bool) (contains? '[true false] p))
+          (and (= ty 'string) (string? p))
+          (and (= ty 'int) (number? p))
+          (and (symbol? p) (= (slice (source p) 0 1) ".")
+               (contains? (map dotted (type.variants ty)) p)))
+      (vector `[~@(slice tests 0) (= ~path ~p)] bindings)
+
+      (and (list? p) (> (count p) 0) (= (first p) ty) (type.record? ty))
+      (fields-plan ty (type.fields ty) path (rest p) (forms) plan)
+
+      (and (symbol? p) (not (contains? '[true false nil] p))
+           (not (contains? (source p) ".")))
+      (if (contains? bindings p)
+        (complain (str "duplicate capture " (source p)) p field)
+        (vector tests `[~@(slice bindings 0) ~p ~path]))
+
+      :else (complain (str "expected " (source ty) " pattern at " (source p)) p field))))
+
+(defmacro- variant-key [row] (keyword (name (first row))))
+(defmacro- checked-arms [T pairs variants]
+  (if (= (count pairs) 0) true
+    (let [pair (first pairs)
+          p (first pair)]
+      (cond
+        (not (= (count pair) 2)) (complain "expected a result for every pattern" p '_)
+        (= p '_) (complain "put the wildcard last" p '_)
+        (not (and (list? p) (= (count p) 3) (= (first p) T)))
+        (complain (str "expected a constructor pattern for " (source T)) p '_)
+        (not (contains? variants (nth p 1)))
+        (complain (str "unknown " (source T) " variant " (source (nth p 1))) (nth p 1) '_)
+        :else (checked-arms T (rest pairs) variants)))))
+
+(defmacro- check-final [variant pairs]
+  (if (= (count pairs) 0)
+    true
+    (let [p (first (first pairs))]
+      (if (= (nth p 1) variant)
+        (complain (str "unreachable arm after unconstrained " (source variant)) p '_)
+        (check-final variant (rest pairs))))))
+
+;; All tests in an arm are literal equalities on the same fresh root.
+;; If a single earlier arm needs a subset of the new tests it always
+;; wins first, regardless of field order or capture names.
+(defmacro- has-test? [tests wanted]
+  (and (> (count tests) 0)
+       (or (= (first tests) wanted) (has-test? (rest tests) wanted))))
+
+(defmacro- covers? [prior tests]
+  (or (= (count prior) 0)
+      (and (has-test? tests (first prior))
+           (covers? (rest prior) tests))))
+
+(defmacro- covered? [earlier tests]
+  (and (> (count earlier) 0)
+       (or (covers? (first earlier) tests) (covered? (rest earlier) tests))))
+
+;; A native enum can contain an undeclared discriminant. An unconstrained
+;; enum field must therefore still match a value that fails every literal
+;; comparison. Only split on booleans. Keep enum, string and integer tests
+;; when the new arm already fixes their value.
+(defmacro- free-bool [row tests]
+  (if (= (count row) 0)
+    '_
+    (let [test (first row)
+          path (nth test 1)]
+      (if (and (contains? '[true false] (nth test 2))
+               (not (has-test? tests `(= ~path true)))
+               (not (has-test? tests `(= ~path false))))
+        path
+        (free-bool (rest row) tests)))))
+
+(defmacro- next-split [earlier tests]
+  (if (= (count earlier) 0)
+    '_
+    (let [path (free-bool (first earlier) tests)]
+      (if (= path '_) (next-split (rest earlier) tests) path))))
+
+;; Prove each partition independently. Limit the search to at most
+;; sixteen leaves per arm. Giving up leaves the arm in source order.
+(defmacro- jointly-covered? [earlier tests fuel]
+  (or (covered? earlier tests)
+      (and (> fuel 0)
+           (let [path (next-split earlier tests)]
+             (and (not (= path '_))
+                  (jointly-covered? earlier `[~@(slice tests 0) (= ~path true)] (- fuel 1))
+                  (jointly-covered? earlier `[~@(slice tests 0) (= ~path false)] (- fuel 1)))))))
+
+(defmacro- arm-branch [variant ty path pairs fallback earlier]
+  (if (= (count pairs) 0)
+    fallback
+    (let [pair (first pairs)
+          p (first pair)]
+      (if (= (nth p 1) variant)
+        (let [plan (pattern-plan ty path (nth p 2) '[[] []] '_)
+              tests (first plan)
+              bindings (nth plan 1)
+              value (nth pair 1)
+              body (if (= (count bindings) 0) value `(let [~@(slice bindings 0)] ~value))]
+          (cond
+            (covered? earlier tests)
+            (complain (str "unreachable arm covered by an earlier " (source variant) " pattern") p '_)
+            (and (> (count earlier) 1) (jointly-covered? earlier tests 4))
+            (complain (str "unreachable arm covered by earlier " (source variant) " patterns together") p '_)
+            (= (count tests) 0)
+            (do (check-final variant (rest pairs)) body)
+            (= (count tests) 1) `(if ~(first tests) ~body
+                                   ~(arm-branch variant ty path (rest pairs) fallback (forms earlier tests)))
+            :else `(if (and ~@(slice tests 0)) ~body
+                     ~(arm-branch variant ty path (rest pairs) fallback (forms earlier tests)))))
+        (arm-branch variant ty path (rest pairs) fallback earlier)))))
+
+;; The final fallback already covers variants with no explicit arm.
+;; Avoid resolving (or binding) a payload the caller never names.
+(defmacro- has-arm? [variant pairs]
+  (and (> (count pairs) 0)
+       (or (= (nth (first (first pairs)) 1) variant)
+           (has-arm? variant (rest pairs)))))
+
+(defmacro- branches [rows pairs fallback]
+  (if (= (count rows) 0)
+    (forms)
+    (let [row (first rows)
+          variant (variant-key row)]
+      (if (has-arm? variant pairs)
+        (let [ty (type.member-type row)
+              path (gensym (name variant))]
+          (forms (list ty path) (arm-branch variant ty path pairs fallback (forms))
+                 (branches (rest rows) pairs fallback)))
+        (branches (rest rows) pairs fallback)))))
+
+(defmacro- expand-cases [T subject arms]
+  (let [end (- (count arms) 2)]
+    (if (or (< end 0) (not (= (nth arms end) '_)))
+      (error (str "constructor matching needs a final _ arm for the empty " (source T)))
+      (let [pairs (partition 2 (slice arms 0 end))
+            fallback (nth arms (+ end 1))
+            rows (type.payloads T)]
+        (checked-arms T pairs (map variant-key rows))
+        (if (= (count pairs) 0)
+          `(let [~(gensym "ignored") ~subject] ~fallback)
+          `(type-case ~subject ~@(branches rows pairs fallback) ~fallback))))))
+
+;; The first constructor supplies the schema. Let Odin infer the actual
+;; subject type after expansion, with all local bindings in scope. A typed
+;; assignment here would silently turn a bare payload into a union.
+(defmacro- native-constructor-match [subject & arms]
+  (let [ty (type.constructor (first (first arms)))
+        saved (gensym "subject")
+        message (str "match expects a subject of type " (source ty))
+        checked `(__kvist_match_type ~saved ~ty ~message)
+        body (expand-cases ty checked arms)]
+    `(let [~saved ~subject] ~body)))

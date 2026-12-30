@@ -1,16 +1,16 @@
 # Attributes as readers
 
-Vev revision `9cbef5a4` pins Kvist `7d682747`. Its attribute macro
+Vev `2eccc472` pins Kvist `85912456`. Its attribute macro
 defines two functions. Given an integer ID, the attribute identifies
 a slot for a later write. Given an entity, it reads a value and a status.
 The entity type determines which function the transformation needs.
 
 ```clojure
-(def- stored-days (keep b.payment-days))
+(def- recorded-days (keep b.payment-days))
 (def- companies (comp (keep a.company) (take 1)))
 
-(transduce stored-days + 0 rows)
-(transduce stored-days add-term 0 rows)
+(transduce recorded-days + 0 rows)
+(transduce recorded-days add-term 0 rows)
 ```
 
 The [driver](verify.py) makes a temporary archive from a local Vev
@@ -21,16 +21,20 @@ python3 -Bu experiments/functional-vev/attributes/verify.py \
   --vev ~/Projects/vev --compiler ./kvist
 ```
 
-1. Run the 19 invoice tests and [one more](summary.kvist) with explicit
-   `b.read-payment-days` and `a.read-company` inside `keep`.
-2. Make the generated readers private. Direct references must fail.
-   Replace only the callbacks with `b.payment-days` and `a.company`.
-3. Run the same 20 tests again. Each version runs with memory tracking
-   in debug and optimized builds. The generated Odin test client must
-   be byte-for-byte identical, including five direct numeric reader
-   calls and two direct text reader calls. The client uses the same
-   directory and filename in both runs. Imported implementations and
-   their visibility metadata are outside this comparison.
+1. The latest snapshot already uses the public attribute names. The
+   driver reconstructs the older callbacks `b.read-payment-days` and
+   `a.read-company` and makes those readers public in a temporary copy.
+   It runs the original suite plus [one extra test](summary.kvist).
+2. Make the readers private. Direct references must fail. Restore
+   `b.payment-days` and `a.company`. The original catalog and the field
+   macro must now match the archived files byte for byte.
+3. Run the tests again with memory tracking in debug and optimized
+   builds. The generated Odin test clients must be byte-identical.
+   There are six numeric and three text reader calls in the latest
+   snapshot. Imported implementations and visibility metadata are
+   outside this comparison.
+4. Run the [constructor comparison](decisions.kvist) on the same
+   standard compiler, including both optimization settings.
 
 Two of four rows have stored terms totalling 30 days. A stored zero
 counts as present. The first company after an absent entity is Syd.
@@ -40,34 +44,24 @@ allocator. All string reads finish before the snapshot closes. The
 audit can still report the known KVO008 for a file handle at
 `durable/pages/read.kvist:52`.
 
-Pass `--snapshot navigation` to either command to repeat the comparison
-on Vev `8fe427a7`. That revision adds reference navigation and ordered
-invoice batches. The expected counts per build are as follows.
+Pass `--snapshot attributes` or `--snapshot navigation` to run the
+previous revisions. They started with explicit readers, so the driver
+makes the change in the other direction. Counts are per build.
 
-| Snapshot | Original tests | With either reader spelling | With constructor comparison |
-| --- | ---: | ---: | ---: |
-| `attributes` (default) | 19 | 20 | 21 |
-| `navigation` | 23 | 24 | 25 |
+| Snapshot | Vev | Original | With either reader spelling | With native patterns |
+| --- | --- | ---: | ---: | ---: |
+| `attributes` | `9cbef5a4` | 19 | 20 | 21 |
+| `navigation` | `8fe427a7` | 23 | 24 | 25 |
+| `transfers` (default) | `2eccc472` | 30 | 31 | 32 |
 
-Both revisions pin the same Kvist baseline. Run Vev's own
-`experiments/functional/check.sh test` with `KVIST_ROOT` pointing to the
-Kvist checkout and `KVIST_REVISION_OVERRIDE` set to the candidate commit
-to cover the unchanged applications independently of these variants.
+Run Vev's own `experiments/functional/check.sh test` with `KVIST_ROOT`
+pointing to the Kvist checkout and `KVIST_REVISION_OVERRIDE` set to
+the candidate commit to check the unchanged applications.
 
-## An optional constructor comparison
-
-The [fourth compiler](../../native-match/typed/README.md#matching-an-expression)
-is a private experiment. Build it under a fresh temporary directory.
-
-```sh
-trial=$(mktemp -d)
-python3 -B experiments/native-match/typed/verify.py --constructors "$trial"
-python3 -Bu experiments/functional-vev/attributes/verify.py \
-  --vev ~/Projects/vev --compiler ./kvist --constructors "$trial/candidate"
-```
+## Constructor comparison
 
 The driver adds [a local union](decisions.kvist) over two existing
-invoice types. It runs 21 tests in each build. Six decisions exercise
+invoice types. Six decisions exercise
 zero days, a missing account, 30 days, invalid terms, an empty union
 and 14 days. Both forms must give `[0 -1 30 -2 -3 14]`. A counter checks
 that each subject expression runs once. The union belongs to this

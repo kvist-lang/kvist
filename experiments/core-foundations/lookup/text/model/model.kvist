@@ -1,0 +1,26 @@
+(package model)
+(import "kvist:protocols" :refer [extend-type])
+
+(defprotocol Field
+  (read-field [key: $Self a: string b: string hit: bool] -> [v: (result Self) ok: bool]))
+
+(defstruct Title [id: int])
+(defstruct Cost [id: int])
+(defn read-title [key: Title a: string b: string hit: bool] -> [v: string ok: bool]
+  (return a hit))
+(defn read-cost [key: Cost a: string b: string hit: bool] -> [v: int ok: bool]
+  (return key.id hit))
+
+(extend-type Title Field (read-field read-title))
+(extend-type Cost Field (read-field read-cost))
+(def read-ordinary (overload read-title read-cost))
+
+(defn relay [key: (Field $K $V) a: string b: string hit: bool fallback: V] -> V
+  (or-else (read-field key a b hit) fallback))
+
+;; The two wrappers below give named arguments the same public surface.
+(defn concrete [key: Title a: string b: string hit: bool fallback: string] -> string
+  (or-else (read-ordinary key a b hit) fallback))
+
+(defn named [key: Title a: string b: string hit: bool fallback: string] -> string
+  (relay key a b hit fallback))

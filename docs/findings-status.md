@@ -1,6 +1,6 @@
 # Status of the 56 design review findings
 
-29 December 2026 · Baseline `e7013ae4` · Updated after P82 · [Original review](design-review-2026-12-25.md) · [Consolidation plan](consolidation-2026-12-29.md#work-in-priority-order)
+30 December 2026 · Baseline `e7013ae4` · Updated after the [fifth milestone](abstractions-plan.md#fifth-milestone) · [Original review](design-review-2026-12-25.md) · [Consolidation plan](consolidation-2026-12-29.md#work-in-priority-order)
 
 The numbers follow the original review. This snapshot separates the behavior
 people can rely on from the work still needed to generalize it. For later
@@ -22,7 +22,7 @@ resolves the remaining numeric policy decision (8). All ten initial
 examples now have an implementation or an explicit decision. The two
 naming fixes have broader work left.
 
-**Current totals are 10 verified, 3 decisions, 23 partial, 4 trials and 16 open.**
+**Current totals are 11 verified, 3 decisions, 23 partial, 3 trials and 16 open.**
 
 - **Verified** means the standard implementation covers the stated case and has executable evidence.
 - **Decision** means the existing behavior was deliberately retained.
@@ -76,7 +76,7 @@ for the scope of the preceding full run.
 | # | Finding | Status | Evidence and disposition |
 |---|---|---|---|
 | 18 | Exhaustive `case` | Partial | [Known Kvist enums](../experiments/exhaustive-case/README.md) support omitted defaults in standard code, including imported definitions. Specify coverage for foreign enums and union variants including nil before widening the rule. |
-| 19 | Native `match` | Trial | A [private macro](../experiments/native-match/README.md) compares nested constructor patterns with ordinary `case` and checks capture lifetimes. A [typed version](../experiments/native-match/typed/README.md) compares schema access and field diagnostics. The private build checks imported visibility and complementary boolean arms. It requires a fallback for the empty union. Resolve subject inference and multi-form types before extending Data matching. |
+| 19 | Native `match` | Verified | [Constructor patterns](language.md#constructor-patterns) support nested records, aliases and private payload boundaries. [Coverage and lifetime tests](../experiments/native-match/README.md) compare the reference macro with the standard CLI and REPL. A final `_` handles the empty union. |
 | 20 | Struct access and sequence bindings | Partial | [Bindings](language.md#bindings-blocks-and-local-flow) keep dot access for structs and `:keys` for Data. Flat native sequence bindings work. Resolve native rest and nested patterns, temporary lifetimes and interaction with exact-arity multiple returns separately. |
 | 21 | `loop` and `recur` | Verified | [Executable cases](../experiments/recur/README.md) exercise standard tail recurrence, simultaneous updates and direct tail self-calls on a small stack. Keep the tail-position restrictions explicit. |
 | 22 | `try` | Verified | [Propagation tests](../experiments/try/README.md) cover ordinary status results and cleanup on early return. Keep explicit handling where the failure contract is unknown. |

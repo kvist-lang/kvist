@@ -15,6 +15,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "native_match_checks_the_subject_before_switching",
+    "native_match_preserves_private_members_and_import_edits",
+    "native_match_uses_private_planner_and_bounded_diagnostics",
+    "native_match_repl_uses_package_and_session_types",
+    "struct_reader_maps_named_arguments_per_member_order",
+    "struct_reader_reports_odin_group_and_source_argument",
     "storage_evidence_follows_the_argument_and_guard",
     "storage_evidence_distinguishes_iteration_disposal_and_transfer",
     "a_guarded_return_can_bypass_forwarded_record_cleanup",
@@ -509,7 +515,7 @@ def verify(source, lane, compiler, options):
     for suite in ("collection-contracts", "collection-contracts/access", "collection-contracts/selection",
                   "collection-contracts/keyed", "collection-contracts/methods", "collection-contracts/text",
                   "static-extensions/reduction-only", "core-foundations/lookup", "core-foundations/lookup-methods",
-                  "exhaustive-case", "native-match", "try/imports", "try/cleanup", "try/ordering",
+                  "exhaustive-case", "native-match", "native-match/ownership", "try/imports", "try/cleanup", "try/ordering",
                   "framed-stream/sink-tests", "try/scopes", "try/retries", "try/files", "try/partials",
                   "recur/basics", "recur/ordering", "recur/ownership", "transform-bindings", "core-expansion",
                   "core-foundations/automatic-identity/tests", "core-foundations/native-maps", "data-integer-ranges",

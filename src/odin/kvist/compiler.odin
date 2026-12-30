@@ -1266,25 +1266,36 @@ compile_eval_path_with_map :: proc(
     stage: Compile_Time_Scope
     stage_forms: [dynamic]CST_Top_Form
     defer delete(stage_forms)
-    when EXPERIMENTAL_TYPED_MACROS {
+    // Native match needs the same declarations at the prompt as in a
+    // file, even without user-defined typed macros. Borrow the package
+    // snapshot when no session definitions can change its backing array.
+    declarations := expanded_forms[:]
+    interactive_count := len(repl_retained_forms)+len(repl_batch.definitions)
+    if interactive_count > 0 {
         append(&stage_forms, ..expanded_forms[:])
-        // Include both retained and submitted definitions before expanding
-        // the expression. Later declarations replace earlier bindings.
-        for i in 0..<len(repl_retained_forms)+len(repl_batch.definitions) {
+        // Later session declarations shadow earlier types. Only type
+        // definitions, aliases and compile-time helpers need rewriting.
+        for i in 0..<interactive_count {
             retained := i < len(repl_retained_forms)
             form := repl_retained_forms[i].form if retained else repl_batch.definitions[i-len(repl_retained_forms)]
-            switch decl_head_name(form) {
-            case "defn", "defn-", "defstruct", "defstruct-", "defenum", "defenum-":
+            head := decl_head_name(form)
+            rewrite := head == "defstruct" || head == "defstruct-" || head == "defenum" || head == "defenum-" ||
+                       head == "defunion" || head == "defunion-" ||
+                       ((head == "def" || head == "def-") && len(form.items) == 3 && form.items[2].kind == .Symbol) ||
+                       (EXPERIMENTAL_TYPED_MACROS && (head == "defn" || head == "defn-"))
+            if rewrite {
                 rewritten, issue, valid := rewrite_form_symbols(form, &session_locals, aliases, "")
                 if !valid {
                     context.allocator = old_allocator
                     return result, clone_compile_error(issue, result_allocator), false
                 }
-                append(&stage_forms, declaration_source({form = rewritten}, true, retained, repl_session_source, eval_source))
+                form = rewritten
             }
+            append(&stage_forms, declaration_source({form = form}, true, retained, repl_session_source, eval_source))
         }
+        declarations = stage_forms[:]
     }
-    begin_compile_time_scope(&stage, stage_forms[:], macros[:])
+    begin_compile_time_scope(&stage, declarations, macros[:])
     defer end_compile_time_scope(&stage)
     previous_macro_anchor := macro_eval_set_anchor(path)
     // Re-expansion can change a generated body without changing its ABI.

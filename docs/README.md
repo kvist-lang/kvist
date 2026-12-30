@@ -111,6 +111,7 @@ adds refunds and uses the same pattern.
 
 - Read the [design principles](design-principles.md) to see how Kvist balances expressiveness, safety and native costs.
 - Try a [small change with a coding agent](tooling.md#working-with-a-coding-agent) using the same invoice report.
+- For native unions, try [constructor patterns](language.md#constructor-patterns) and the [parcel example](../examples/language/match.kvist).
 - For input and output with varying shapes, read [native values and Data](DATA-ORIENTED-PROGRAMMING.md).
 - To decide whether you need a [function, macro or compile-time value](macros.md#choosing-a-function-a-macro-or-comptime), start with what the caller needs.
 - To use an existing package, see [Odin interoperability](odin.md).

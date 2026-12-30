@@ -1,0 +1,19 @@
+(package main)
+
+(defstruct Parcel [city: string express: bool])
+(defunion Event [arrived: Parcel delayed: int])
+
+(defn destination [event: Event] -> string
+  (match event
+    (Event :arrived (Parcel :express true :city city)) city
+    (Event :arrived _) "sorting"
+    (Event :delayed 0) "today"
+    (Event :delayed _) "later"
+    _ "unknown"))
+
+(defn main []
+  (println (destination (Event :arrived (Parcel "Bergen" true))))
+  (println (destination (Event :arrived (Parcel "Oslo" false))))
+  (println (destination (Event :delayed 0)))
+  (println (destination (Event :delayed 2)))
+  (println (destination (zero Event))))

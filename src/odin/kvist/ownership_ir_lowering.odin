@@ -1085,6 +1085,32 @@ ownership_ir_empty_buffer :: proc(lowering: ^Ownership_IR_Lowering, value: CST_F
     return name not_in lowering.exposed_addresses
 }
 
+ownership_ir_acquire_union :: proc(
+    lowering: ^Ownership_IR_Lowering, binding: Binding, name: string, bindings: []Binding, binding_index: int,
+    body: []CST_Form, block: int, scope_places: ^[dynamic]int, result_index, result_count: int,
+) -> bool {
+    union_type, variant_type, known := proc_call_owned_union_result_variant_at(
+        lowering.emitter, binding.value, result_index, result_count,
+    )
+    defer delete(union_type)
+    defer delete(variant_type)
+    if !known { return false }
+    owner_group := ownership_ir_owner_group_for_binding(lowering, name, binding.target_span)
+    place := ownership_ir_add_shadow_place(
+        lowering, name, "", .Always, -1, .None, false, binding.target_span,
+        ty = union_type, owner_group = owner_group,
+        aggregate_cleanup_unsupported = later_binding_aliases_name(bindings, binding_index, name) ||
+            ownership_ir_body_has_deferred_transfer(lowering.emitter, body, name),
+        diagnose_use_after_transfer = true,
+        cleanup_kind = .Owned_Union_Result, cleanup_form = binding.value,
+        cleanup_result_index = result_index, cleanup_result_count = result_count,
+    )
+    append(scope_places, place)
+    _ = ownership_ir_add_event(&lowering.result.graph, block,
+                               {kind = .Acquire, place = place, span = binding.value.span})
+    return true
+}
+
 ownership_ir_lower_binding :: proc(
     lowering: ^Ownership_IR_Lowering,
     original: Binding,
@@ -1162,6 +1188,11 @@ ownership_ir_lower_binding :: proc(
     }
     if !binding.is_destructure && !binding.is_result_binding &&
        binding.name != "" {
+        if !binding.deferred_delete && !binding.err_deferred_delete && !binding.defer_with_cleanup &&
+           inline_managed_union_variant(lowering.emitter, binding.value) != nil {
+            _ = ownership_ir_acquire_union(lowering, binding, binding.name, bindings, binding_index,
+                                           body, current_block, scope_places, 0, 1)
+        }
         returned_fields := proc_call_owned_result_fields(
             lowering.emitter,
             binding.value,
@@ -1246,61 +1277,10 @@ ownership_ir_lower_binding :: proc(
                     }
                 }
                 delete_struct_field_slice(&returned_fields)
-                union_type, variant_type, has_owned_union :=
-                    proc_call_owned_union_result_variant_at(
-                        lowering.emitter,
-                        binding.value,
-                        result_index,
-                        result_count,
-                    )
-                if has_owned_union {
-                    owner_group := ownership_ir_owner_group_for_binding(
-                        lowering,
-                        name,
-                        binding.target_span,
-                    )
-                    place := ownership_ir_add_shadow_place(
-                        lowering,
-                        name,
-                        "",
-                        .Always,
-                        -1,
-                        .None,
-                        false,
-                        binding.target_span,
-                        ty = union_type,
-                        owner_group = owner_group,
-                        aggregate_cleanup_unsupported =
-                            later_binding_aliases_name(
-                                bindings,
-                                binding_index,
-                                name,
-                            ) ||
-                            ownership_ir_body_has_deferred_transfer(
-                                lowering.emitter,
-                                body,
-                                name,
-                            ),
-                        diagnose_use_after_transfer = true,
-                        cleanup_kind = .Owned_Union_Result,
-                        cleanup_form = binding.value,
-                        cleanup_result_index = result_index,
-                        cleanup_result_count = result_count,
-                    )
-                    append(scope_places, place)
+                if ownership_ir_acquire_union(lowering, binding, name, bindings, binding_index,
+                                              body, current_block, scope_places, result_index, result_count) {
                     acquired_place = true
-                    _ = ownership_ir_add_event(
-                        &lowering.result.graph,
-                        current_block,
-                        {
-                            kind = .Acquire,
-                            place = place,
-                            span = binding.value.span,
-                        },
-                    )
                 }
-                delete(union_type)
-                delete(variant_type)
                 lifecycle, known_lifecycle := infer_result_lifecycle(
                     lowering.emitter,
                     binding.value,
@@ -1828,6 +1808,32 @@ proc_call_owned_result_fields_at :: proc(
     return infer_proc_native_result_leaves(e, proc_decl, result_index, result_count)
 }
 
+// Constructing a managed record inline transfers or retains its fields.
+// No local owns that record after it enters the union. A staged record
+// already has a lexical owner and the union only borrows it.
+inline_managed_union_variant :: proc(e: ^Emitter, form: CST_Form) -> ^Union_Variant {
+    if form.kind != .List || (len(form.items) != 2 && len(form.items) != 3) ||
+       form.items[0].kind != .Symbol || form.items[0].local_call { return nil }
+    value := form.items[len(form.items)-1]
+    if value.kind != .List || len(value.items) == 0 || value.items[0].kind != .Symbol || value.items[0].local_call { return nil }
+    name := map_name(form.items[0].text)
+    defer delete(name)
+    decl, found := find_union_decl(e, name)
+    if !found { return nil }
+    record := map_name(value.items[0].text)
+    defer delete(record)
+    if _, ok := find_struct_decl(e, record); !ok || !type_text_has_data_lifecycle(e, record) { return nil }
+    for &variant in decl.variants {
+        if variant.ty != record { continue }
+        if len(form.items) == 3 {
+            tag, ok := brace_key_name(form.items[1])
+            if !ok || tag != variant.name { return nil }
+        }
+        return &variant
+    }
+    return nil
+}
+
 proc_call_owned_union_result_variant_at :: proc(
     e: ^Emitter,
     form: CST_Form,
@@ -1839,6 +1845,11 @@ proc_call_owned_union_result_variant_at :: proc(
         return "", "", false
     }
     head := form.items[0].text
+    if result_count == 1 {
+        if payload := inline_managed_union_variant(e, form); payload != nil {
+            return map_name(head), strings.clone(payload.ty), true
+        }
+    }
     _, proc_decl, ok_proc := resolve_proc_call_decl(e, head)
     if !ok_proc || proc_decl == nil || len(proc_decl.body) == 0 {
         return "", "", false

@@ -232,7 +232,7 @@ find_user_macro :: proc(macros: []User_Macro, name: string) -> (User_Macro, bool
 macro_error_with_expansion_context :: proc(macro_decl: User_Macro, err: Compile_Error) -> Compile_Error {
     // Installed composition helpers are private implementation details.
     // Keep the diagnostic at the source operand, without a macro stack.
-    if macro_decl.core_function { return err }
+    if macro_decl.core_function || planning_native_match() { return err }
     name := macro_decl.name
     if macro_decl.package_qualified && ((EXPERIMENTAL_DERIVATION && active_derivation != nil) ||
        (EXPERIMENTAL_TYPED_MACROS && (active_typed_macro || macro_has_typed_params(macro_decl.params)))) {
@@ -255,6 +255,7 @@ typed_macro_visible :: proc(decl: User_Macro, head: CST_Form) -> bool {
 }
 
 invoke_user_macro_value :: proc(macro_decl: User_Macro, call: CST_Form, macros: []User_Macro) -> (Macro_Value, Compile_Error, bool) {
+    if macro_decl.native_match { return invoke_native_match(call) }
     when EXPERIMENTAL_TYPED_MACROS {
         if len(call.items) > 0 && !typed_macro_visible(macro_decl, call.items[0]) {
             return {}, {message = "macro is private or undefined", span = call.items[0].span}, false
@@ -968,6 +969,14 @@ macro_eval_expr :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_
         }
         head := form.items[0]
         if head.kind == .Symbol {
+            if planning_native_match() {
+                switch head.text {
+                case "type.constructor", "type.member-type", "type.record?", "type.fields", "type.variants", "type.payloads":
+                    return native_match_inspect(form, macros, bindings)
+                case "error-at":
+                    return native_match_error(form, macros, bindings)
+                }
+            }
             when EXHAUSTIVE_CASE {
                 if head.text == "kvist-intrinsic-enum-case?" {
                     return macro_enum_case_candidate(form, macros, bindings)

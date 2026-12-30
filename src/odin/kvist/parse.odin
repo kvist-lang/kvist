@@ -1028,10 +1028,8 @@ parse_defstruct_fields :: proc(form: CST_Form, syntax: ^[dynamic]CST_Form = nil)
         if !ok_type {
             return fields, err_type, false
         }
-        when EXPERIMENTAL_DERIVATION || EXPERIMENTAL_TYPED_MACROS {
-            if syntax != nil {
-                append(syntax, declaration_field_form(key, source_name, form.items[type_start:next_i]))
-            }
+        if syntax != nil {
+            append(syntax, declaration_field_form(key, source_name, form.items[type_start:next_i]))
         }
         using_field := false
         has_default := false
@@ -1075,7 +1073,7 @@ parse_defstruct_fields :: proc(form: CST_Form, syntax: ^[dynamic]CST_Form = nil)
     return fields, {}, true
 }
 
-parse_union_variants :: proc(form: CST_Form) -> (variants: [dynamic]Union_Variant, err: Compile_Error, ok: bool) {
+parse_union_variants :: proc(form: CST_Form, syntax: ^[dynamic]CST_Form = nil) -> (variants: [dynamic]Union_Variant, err: Compile_Error, ok: bool) {
     if form.kind != .Vector {
         return variants, Compile_Error{message = "union variants use a vector such as [value: Type]", span = form.span}, false
     }
@@ -1085,13 +1083,16 @@ parse_union_variants :: proc(form: CST_Form) -> (variants: [dynamic]Union_Varian
             return variants, Compile_Error{message = "missing union variant type", span = form.span}, false
         }
         key := form.items[i]
-        variant_name, _, type_start, ok_typed := typed_name_parts(form.items[:], i)
+        variant_name, source_name, type_start, ok_typed := typed_name_parts(form.items[:], i)
         if !ok_typed {
             return variants, Compile_Error{message = "expected typed union variant such as value: Type", span = key.span}, false
         }
         type_text, next_i, err_type, ok_type := parse_type_text_from_forms(form.items[:], type_start)
         if !ok_type {
             return variants, err_type, false
+        }
+        if syntax != nil {
+            append(syntax, declaration_field_form(key, source_name, form.items[type_start:next_i]))
         }
         append(&variants, Union_Variant{
             name = variant_name,

@@ -19,15 +19,21 @@ Compile_Time_Scope :: struct {
     generator_path: string,
     positions: map[string]u32,
     outer_typed: bool,
+    pattern_macros: [dynamic]User_Macro,
+    planning_match: bool,
+    imported_declarations: []CST_Top_Form,
+    package_path: string,
 }
 
 begin_compile_time_scope :: proc(scope: ^Compile_Time_Scope, forms: []CST_Top_Form, macros: []User_Macro) {
+    // Native constructor patterns share the declaration index. Build
+    // that index and load the planner only on first use.
+    scope.outer = active_compile_scope
+    scope.declarations = forms
+    active_compile_scope = scope
     when EXPERIMENTAL_TYPED_MACROS {
-        scope.outer = active_compile_scope
-        scope.declarations = forms
         scope.outer_typed = active_typed_macro
         active_typed_macro = false
-        active_compile_scope = scope
         active_compile_helpers = &scope.helpers
         // Match macro lookup order, including a later local override.
         for m in macros {
@@ -54,10 +60,11 @@ begin_compile_time_scope :: proc(scope: ^Compile_Time_Scope, forms: []CST_Top_Fo
 }
 
 end_compile_time_scope :: proc(scope: ^Compile_Time_Scope) {
+    active_compile_scope = scope.outer
+    delete(scope.positions)
+    delete_user_macro_slice(&scope.pattern_macros)
     when EXPERIMENTAL_TYPED_MACROS {
-        active_compile_scope = scope.outer
         active_compile_helpers = &scope.outer.helpers if scope.outer != nil else nil
-        delete(scope.positions)
         active_typed_macro = scope.outer_typed
         build_helpers_delete(&scope.helpers)
     }

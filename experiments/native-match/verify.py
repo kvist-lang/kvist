@@ -1,6 +1,7 @@
-"""Check the private Event macro's diagnostics without running rejected code."""
+"""Compare the private Event macro and native match with the same case reference."""
 
 import argparse
+import json
 from itertools import product
 from pathlib import Path
 import shutil
@@ -40,7 +41,7 @@ CASES = [
 ]
 
 
-def truth_table(cli, entry, env):
+def truth_table(cli, entry, env, head):
     """An independent finite model, including an unknown enum discriminant."""
     flags = ("true", "false")
     roles = (".Admin", ".Member")
@@ -68,7 +69,7 @@ def truth_table(cli, entry, env):
         seen = set().union(*(domain(p) for p in prefix))
         for target in patterns:
             arms = " ".join(map(arm, [*prefix, target]))
-            form = f"(event-case v {arms} _ 0)"
+            form = f"({head} v {arms} _ 0)"
             r = subprocess.run([cli, "macroexpand", entry, form], env=env,
                                text=True, capture_output=True, timeout=30)
             if domain(target) <= seen:
@@ -80,10 +81,18 @@ def truth_table(cli, entry, env):
 
 
 def verify(cli, work, schema=HERE / "schema.kvist", env=None):
-    for path in (HERE / "main.kvist", HERE / "patterns.kvist", schema):
-        shutil.copyfile(path, work / path.name)
     entry = work / "main.kvist"
-    subprocess.run([cli, "test", entry, "--track-memory", "--ownership-audit"], check=True, env=env)
+    head = "event-case" if schema else "match"
+    if schema:
+        for path in (HERE / "main.kvist", HERE / "patterns.kvist", schema):
+            shutil.copyfile(path, work / path.name)
+    else:
+        # Keep the case implementation and all runtime expectations intact.
+        # No planner helpers or handwritten schema are staged in this package.
+        source = (HERE / "main.kvist").read_text(encoding="utf-8")
+        entry.write_text(source.replace("(event-case ", "(match "), encoding="utf-8")
+    subprocess.run([cli, "test", entry, "--track-memory", "--ownership-audit"],
+                   check=True, env=env, timeout=180)
 
     def check(source, issue=None):
         (work / "probe.kvist").write_text(source, encoding="utf-8")
@@ -95,22 +104,49 @@ def verify(cli, work, schema=HERE / "schema.kvist", env=None):
             raise RuntimeError(f"expected {issue!r} at the call site for {source}\n{result.stderr}")
 
     for arms, issue in CASES:
-        check(f"(package tests)\n(defn probe [v: Event] -> int (event-case v {arms}))\n", issue)
+        check(f"(package tests)\n(defn probe [v: Event] -> int ({head} v {arms}))\n", issue)
     for body, issue in [('name', 'returned value depends on `storage`'), ('(text.clone name)', None)]:
         check(f'''(package tests)
 (import text "core:strings")
 (defn probe [] -> string
   (let [storage (text.clone "Ada") :defer event (login .Admin true storage)]
-    (event-case event
+    ({head} event
       (Event :login (Account :profile (Profile :name name))) {body}
       _ "")))''', issue)
     (work / "probe.kvist").unlink()
     print(f"{len(CASES)} pattern diagnostics and both capture lifetimes checked")
-    truth_table(cli, entry, env)
+    truth_table(cli, entry, env, head)
+    if not schema:
+        check_repl(cli, entry, env)
+
+
+def check_repl(cli, entry, env):
+    forms = [
+        "(classify (Event :retry 7))",
+        "(match (Event :retry 7) (Event :retry x) (+ x 10) _ 0)",
+        "(match (Event :retry 7) (Event :bad _) 1 _ 0)",
+        "(match (zero Event) (Event :login _) 1 _ 4)",
+    ]
+    requests = "".join(json.dumps(dict(id=str(i), op="eval", source=text)) + "\n"
+                       for i, text in enumerate(forms))
+    result = subprocess.run([cli, "repl", entry, "--protocol", "jsonl"], env=env,
+                            text=True, input=requests, capture_output=True, timeout=180, check=True)
+    events = [json.loads(line) for line in result.stdout.splitlines()]
+    values = [e["text"].strip() for e in events if e["kind"] == "output"]
+    done = [e for e in events if e["kind"] == "complete"]
+    if values != ["17", "17", "4"] or [e["success"] for e in done] != [True, True, False, True]:
+        raise AssertionError((values, done))
+    column = 1 + forms[2].index(":bad")
+    if f":<eval>:1:{column}: unknown Event variant :bad" not in done[2]["message"]:
+        raise AssertionError(done[2])
+    print("REPL matched a constructor, located the unknown tag and recovered.")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
-    with tempfile.TemporaryDirectory(prefix="kvist-patterns-") as directory:
-        verify(parser.parse_args().compiler.resolve(), Path(directory))
+    cli = parser.parse_args().compiler.resolve()
+    for name, schema in (("event-case", HERE / "schema.kvist"), ("match", None)):
+        print(name, flush=True)
+        with tempfile.TemporaryDirectory(prefix="kvist-patterns-") as directory:
+            verify(cli, Path(directory), schema)

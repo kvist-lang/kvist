@@ -514,6 +514,54 @@ case_type_payload_pattern :: proc(clause: CST_Form) -> (ty, binding: string, ign
     return ty, binding, ignored, {}, true
 }
 
+// An imported alias can also be re-exported by an ordinary symbol def.
+// Follow only those simple links and never erase a distinct type.
+match_subject_type :: proc(e: ^Emitter, ty: string) -> string {
+    context.allocator = context.temp_allocator
+    current := ty
+    for _ in 0..<16 {
+        current = resolved_zero_type_text(e, current, preserve_distinct = true)
+        idx, found := e.const_indices[current]
+        if !found { break }
+        decl := &e.decls[idx].const_decl
+        if decl.has_ty || decl.value.kind != .Symbol { break }
+        current = map_name(decl.value.text)
+    }
+    return current
+}
+
+// The constructor planner saves the subject in an inferred local. An
+// annotated binding would silently accept a bare payload. Compare nominal
+// types in the actual local scope, including aliases and shadowed locals.
+// For a generic or foreign type, guard the whole switch at compile time so
+// a mismatch never also causes an invalid Odin type switch.
+emit_constructor_match_guard :: proc(e: ^Emitter, check: CST_Form, saved: string) -> (bool, Compile_Error) {
+    ty, err, ok := parse_type_text(check.items[2])
+    if !ok { return false, err }
+    defer delete(ty)
+    expected := match_subject_type(e, ty)
+    name := map_name(check.items[1].text)
+    defer delete(name)
+    if actual, known := lookup_local_type(e, name); known {
+        resolved := match_subject_type(e, actual)
+        if resolved == expected { return false, {} }
+        _, union_type := find_union_decl(e, resolved)
+        _, record := find_struct_decl(e, resolved)
+        _, enum_type := find_enum_decl(e, resolved)
+        if union_type || record || enum_type || type_text_is_builtin_odin_scalar(resolved) || resolved == "Data" {
+            message := unquote_string(check.items[3].text)
+            defer delete(message)
+            return false, {message = fmt.tprintf("%s, got %s", message, extension_display_name(actual)), span = check.span}
+        }
+    }
+    // Odin checks 'when' before variables in the same scope are bound.
+    emit_line(e, "{")
+    e.indent += 1
+    emit_line_mapped(e, fmt.tprintf("when (type_of(%s) == %s) {{", saved, ty), check.span)
+    e.indent += 1
+    return true, {}
+}
+
 emit_case_type_payload_stmt :: proc(
     e: ^Emitter,
     form: CST_Form,
@@ -528,9 +576,17 @@ emit_case_type_payload_stmt :: proc(
         return Compile_Error{message = "case expects clause/body pairs followed by default", span = form.span}, false
     }
 
-    subject, err_subject, ok_subject := emit_expr(e, form.items[1])
-    if !ok_subject {
-        return err_subject, false
+    check := form.items[1]
+    constructor := decl_head_name(check) == "__kvist_match_type" && len(check.items) == 4 &&
+                   check.items[1].kind == .Symbol && check.items[3].kind == .String
+    value := check.items[1] if constructor else check
+    subject, err_subject, ok_subject := emit_expr(e, value)
+    if !ok_subject { return err_subject, false }
+    guarded := false
+    if constructor {
+        issue: Compile_Error
+        guarded, issue = emit_constructor_match_guard(e, check, subject)
+        if issue.message != "" { return issue, false }
     }
 
     temp := fmt.tprintf("kvist_case_%d", e.temp_counter + 1)
@@ -595,6 +651,17 @@ emit_case_type_payload_stmt :: proc(
     e.indent -= 1
 
     emit_line(e, "}")
+    if guarded {
+        e.indent -= 1
+        emit_line(e, "} else {")
+        e.indent += 1
+        emit_line_mapped(e, fmt.tprintf("#assert(false, %s)", check.items[3].text), check.span)
+        emit_line(e, "unreachable()")
+        e.indent -= 1
+        emit_line(e, "}")
+        e.indent -= 1
+        emit_line(e, "}")
+    }
     return {}, true
 }
 
@@ -1009,6 +1076,22 @@ emit_stmt :: proc(
                 e,
                 binding,
             )
+            // An expression-local let can be emitted after ownership
+            // lowering. In that case there is no aggregate cleanup plan.
+            if binding.name != "" && !binding.deferred_delete && !binding.err_deferred_delete &&
+               !binding.defer_with_cleanup && inline_managed_union_variant(e, binding.value) != nil {
+                planned := false
+                if e.current_ownership_shadow != nil {
+                    _, planned = ownership_ir_shadow_owner_group_for_binding(
+                        e.current_ownership_shadow^, binding.name, binding.target_span,
+                    )
+                }
+                if !planned && !later_bindings_transfer_name(e, bindings[:], binding_index, binding.name) &&
+                   !body_assigns_name(body[:], binding.name) &&
+                   !body_deletes_or_returns_name(e, body[:], binding.name, true) {
+                    _ = emit_owned_union_result_cleanup(e, binding.value, 0, 1, binding.name, true)
+                }
+            }
             install_managed_cleanup := false
             plan_tracks_managed_owner := false
             cleanup_plan_tracked := false

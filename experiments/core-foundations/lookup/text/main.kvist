@@ -1,0 +1,38 @@
+(package tests)
+(import m "./model")
+(import strings "core:strings")
+(import t "kvist:test")
+(import mem "core:mem")
+
+(defn- retained [hit: bool] -> string
+  (let [a (strings.clone "A") :defer
+        b (strings.clone "B") :defer
+        fallback (strings.clone "miss") :defer
+        selected (m.relay (m.Title 9) a b hit fallback)]
+    (strings.clone selected)))
+
+(t.deftest text-and-cost-use-the-same-protocol
+  (let [key (m.Title 9) a (strings.clone "A") :defer b (strings.clone "B") :defer
+        missing (strings.clone "miss") :defer
+        allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [direct (m.concrete key a b true missing)
+          hit (m.relay key a b true missing)
+          miss (m.relay key a b false missing)
+          named (m.named :b b :a a :key key :fallback missing :hit true)
+          amount (m.relay (m.Cost 9) a b true -1)
+          empty (m.relay (m.Cost 0) a b false -1)]
+      (set! context.allocator allocator)
+      (t.is (= 0 track.total-allocation-count))
+      (t.is (= (raw-data direct) (raw-data a)))
+      (t.is (= (raw-data hit) (raw-data a)))
+      (t.is (= (raw-data named) (raw-data a)))
+      (t.is (= (raw-data miss) (raw-data missing)))
+      (t.is (and (= amount 9) (= empty -1))))))
+
+(t.deftest only-the-copy-survives
+  (let [saved (retained true) :defer other (retained false) :defer]
+    (t.is (= "A" saved))
+    (t.is (= "miss" other))))

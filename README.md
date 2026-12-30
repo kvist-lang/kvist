@@ -54,6 +54,9 @@ for kvist_item in kvist_source {
 - **Choose the representation.** Use native structs, slices, maps and pointers
   for concrete layouts. Use immutable [`Data`](docs/data.md) for messages,
   queries and other values whose shape varies.
+- **Match a native union.** [Constructor patterns](docs/language.md#constructor-patterns)
+  test a variant and bind nested fields in one expression. The subject
+  runs once. A final `_` handles an empty union.
 - **Program against collection operations.** Familiar names such as `map`,
   `filter` and `reduce` are [available by default](docs/packages.md#core-collections).
   Kvist selects an implementation from the input type at compile time.
