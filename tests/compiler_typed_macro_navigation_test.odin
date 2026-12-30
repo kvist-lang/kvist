@@ -65,6 +65,17 @@ typed_macro_navigation_links_definitions_to_callers_without_expansion :: proc(t:
     }
     testing.expect(t, !strings.contains(rows, "private-name") && !strings.contains(rows, "inspected-name"))
 
+    // A use targets the destination argument, even across a package
+    // boundary and with a generator that would fail on expansion.
+    definitions, def_err, found := kvist.references_path(app, "m/encode", {
+        root = dir, line = 3, column = 33, definitions = true,
+    })
+    defer delete(definitions)
+    defer kvist.compile_error_delete(&def_err)
+    testing.expect(t, found, def_err.message)
+    testing.expect_value(t, strings.count(definitions, "\n"), 1)
+    testing.expect(t, strings.has_suffix(definitions, "model/requests.kvist:2:14\tproc\tencode\n"), definitions)
+
     // The declaration, a use, and either spelling of an import agree.
     for query in ([]struct{file, name: string, line, column: int}{
         {requests, "encode", 2, 14}, {model, "encode", 0, 0},

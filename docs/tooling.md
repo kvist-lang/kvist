@@ -149,36 +149,67 @@ For automatic collection operations, `doc` names the public `kvist:core`
 API. The location and `xref` point to its implementation in the installed
 `coll` directory.
 
-`xref` finds definitions; `references` (also available as `usages`) finds source
-uses, excluding declaration sites. Each result is a tab-separated row:
-`absolute-file:line:column<TAB>symbol<TAB>source-line`. Positions are one-based;
-columns count UTF-8 bytes, as in compiler diagnostics. An unused symbol produces
-empty output with a successful exit status.
+`xref` finds definitions. `references` (also available as `usages`) finds
+source uses and excludes declaration sites. Each command prints one
+tab-separated row per location.
 
-The search covers `.kvist` files below the nearest Git root, or the input's
-directory outside a Git project. Use `--root DIR` to choose another search scope.
-Hidden directories, build output, generated `.packages` trees and symlinked
-directories are skipped. The input file is always included.
+| Command | Location | Second column | Third column |
+| --- | --- | --- | --- |
+| `xref` | `absolute-file:line:column` | declaration kind | name |
+| `references` | `absolute-file:line:column` | spelling at the use | source line |
+
+Positions are one-based. Columns count UTF-8 bytes, as in compiler
+diagnostics. An unused declaration produces empty `references` output
+with a successful exit status.
+
+Without a position the name resolves in the file's top-level context.
+For a particular occurrence, supply both `--line` and `--column`. For
+example, in the [parcel program](../examples/language/match.kvist),
+the same name appears three times in this arm.
+
+```clojure
+    (Event :arrived (Parcel :express true :city city)) city
+```
+
+```sh
+# The keyword points to the field in Parcel on line 3.
+kvist xref examples/language/match.kvist :city --line 8 --column 43
+# The result points to the capture in the same arm at column 49.
+kvist xref examples/language/match.kvist city --line 8 --column 56
+# Start at the capture to find its use at column 56.
+kvist references examples/language/match.kvist city --line 8 --column 49
+```
+
+Each `match` arm has its own scope, for both Data and native patterns.
+Nested constructor keywords link to struct fields and union variants,
+including through imports and simple type aliases. Finding uses from a
+field or variant declaration includes named constructors as well as
+patterns. Emacs uses the same positions for `M-.` and `M-?`.
+
+The source index covers `.kvist` files below the nearest Git root, or the
+input's directory outside a Git project. Use `--root DIR` to choose another
+search scope. Hidden directories, build output, generated `.packages`
+trees and symlinked directories are skipped. The input file is always
+included. Editors can pass `--source PATH` with a position to use a
+read-only buffer snapshot while retaining the file's identity and import
+context. Other files are read from disk.
 
 ```sh
 kvist references app/main.kvist service.fetch --root .
 kvist usages app/main.kvist value --line 12 --column 9
 ```
 
-Without a position, the name is resolved in the file's top-level context.
-Supply both `--line` and `--column` to resolve a particular local binding or
-shadowed parameter. Imports, aliases, `:refer`, dot/slash qualification,
-procedure/macro parameters, `let`, result-binding conditionals, loops and compact
-native type annotations are indexed from the parser. Comments, strings,
-discarded forms and quoted data are excluded; executable unquotes are included.
-The search does not compile or execute the application.
+Positional `xref` and `references` parse source without compiling the
+application or executing macros. They track imports, aliases, `:refer`,
+dot/slash qualification, function and macro parameters, `let`, result-binding
+conditionals, loops and compact native type annotations. They skip comments,
+strings, discarded forms, quoted data and unparseable unrelated files.
+Executable unquotes are included. An invalid input is an error.
 
-Editors can pass `--source PATH` to substitute a read-only buffer snapshot for
-the input file while retaining its real file identity and import context. Other
-files are read from disk. Unparseable unrelated files are skipped; an invalid
-input is an error. This is a source reference index, not full type inference:
-individual struct fields, enum members, custom macro-introduced bindings,
-generated macro references and raw Odin bodies are not resolved.
+The index does not infer the receiver type of an ordinary field access
+such as `parcel.city`. Enum members, arbitrary macro-generated bindings and
+raw Odin bodies remain outside its scope. Use plain `xref` without a
+position for compiler-provided definitions and Odin packages.
 
 ## Protocol requirements
 

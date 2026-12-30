@@ -741,6 +741,11 @@ ownership_ir_append_origin :: proc(
         // A copied record still carries the borrowed descriptors. A
         // wrapper may select any of them, so keep the candidate fields.
         for field in fields { append(origins, Borrow_Origin{field.place, false, indirect}) }
+    } else if tracked && indirect && lowering.result.places[borrower].borrowed_text_field {
+        // The source can be passed as key.left after the record took
+        // ownership. Copy its descriptor origin, just as for a reader
+        // that projects the same field inside its body.
+        append(origins, Borrow_Origin{borrower, false, indirect})
     } else if tracked && lowering.result.places[borrower].local_array_storage {
         append(origins, Borrow_Origin{borrower, true, indirect})
     } else if storage, found := ownership_ir_lookup_name(lowering, name); found {
@@ -2923,6 +2928,10 @@ ownership_ir_lower_call :: proc(
             hinted_cleanup = hinted && storage_may_be_cleanup(fact)
             if lowering.inspection != nil { inspect_local_array_argument(lowering, form, fact, block, false) }
         }
+        if !aggregate_constructor && inline_text_input(lowering.emitter, form, item_index) {
+            for value in item.items[1:] { ownership_ir_lower_value_uses(lowering, value, block, inline_read = true) }
+            continue
+        }
         if named_start >= 0 && item_index >= named_start {
             named_offset := item_index-named_start
             if named_offset%2 == 0 {
@@ -3369,6 +3378,7 @@ ownership_ir_lower_value_uses :: proc(
     lowering: ^Ownership_IR_Lowering,
     form: CST_Form,
     block: int,
+    inline_read := false,
 ) {
     if form.kind == .Symbol {
         ownership_ir_lower_borrow_use(
@@ -3384,7 +3394,7 @@ ownership_ir_lower_value_uses :: proc(
             _ = ownership_ir_add_event(
                 &lowering.result.graph,
                 block,
-                {kind = .Borrow, place = place, span = form.span},
+                {kind = .Borrow, place = place, span = form.span, inline_read = inline_read},
             )
         }
         return
@@ -6057,6 +6067,7 @@ ownership_ir_active_event_place :: proc(
     name: string,
     span: Span,
     kind: Ownership_IR_Event_Kind,
+    inline_read := false,
 ) -> (int, bool) {
     if e == nil || e.current_ownership_shadow == nil {
         return -1, false
@@ -6073,7 +6084,7 @@ ownership_ir_active_event_place :: proc(
             for block in e.current_ownership_shadow.graph.blocks {
                 for event in block.events {
                     if event.place == place.place &&
-                       event.kind == kind &&
+                       event.kind == kind && (!inline_read || event.inline_read) &&
                        event.span == span {
                         return place.place, true
                     }

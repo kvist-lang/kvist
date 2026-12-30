@@ -807,6 +807,9 @@ specialize_params :: proc(params: []Param, names, types: []string) -> (out: [dyn
     for param in params {
         specialized := param
         specialized.ty = substitute_type_names(param.ty, names, types)
+        if param.has_default && form_is_zero_call(param.default_value) {
+            specialized.default_value = specialize_zero_default(param.default_value, names, types)
+        }
         append(&out, specialized)
     }
     return out

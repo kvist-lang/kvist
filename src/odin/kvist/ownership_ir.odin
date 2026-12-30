@@ -62,6 +62,7 @@ Ownership_IR_Event :: struct {
     // Whole-record operations can carry a complete native buffer through
     // a field. Reading just the field still produces a borrow.
     record_transfer: bool,
+    inline_read: bool, // An inline constructor lends this value without a store.
     span:        Span,
 }
 

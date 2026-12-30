@@ -949,6 +949,16 @@ closest_proc_param_keyword :: proc(proc_decl: ^Proc_Decl, name: string) -> (stri
     return best, true
 }
 
+// A default expands at the call site. A static callback can supply a
+// generic type even when the corresponding value argument is omitted.
+// A caller's own $T is a binder in its signature and a use of T here.
+specialize_zero_default :: proc(form: CST_Form, names, types: []string) -> CST_Form {
+    context.allocator = context.temp_allocator
+    actual := make([]string, len(types))
+    for ty, i in types { actual[i], _ = strings.replace_all(ty, "$", "", context.temp_allocator) }
+    return specialize_managed_generic_form(form, names, actual)
+}
+
 emit_default_expr_for_call :: proc(e: ^Emitter, default_form: CST_Form, provided_names: []string, provided_forms: []CST_Form) -> (string, Compile_Error, bool) {
     if default_form.kind == .List &&
        len(default_form.items) == 2 &&
@@ -1297,7 +1307,8 @@ dotted_head_member_starts_upper :: proc(head_name: string) -> bool {
     return ch >= 'A' && ch <= 'Z'
 }
 
-emit_mixed_call_with_defaults :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, positional_args, named_args: []CST_Form, span: Span) -> (arg_texts: [dynamic]string, err: Compile_Error, ok: bool) {
+emit_mixed_call_with_defaults :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: []CST_Form, split: int, span: Span) -> (arg_texts: [dynamic]string, err: Compile_Error, ok: bool) {
+    positional_args, named_args := args[:split], args[split:]
     if len(positional_args) > len(proc_decl.params) {
         return arg_texts, Compile_Error{message = fmt.tprintf("%s expects at most %d arguments", proc_decl.name, len(proc_decl.params)), span = span}, false
     }
@@ -1383,6 +1394,14 @@ emit_mixed_call_with_defaults :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, positi
         if param.has_default {
             if default_is_odin_caller_intrinsic(param.default_value) {
                 continue
+            }
+            if form_is_zero_call(param.default_value) {
+                names, types, known := proc_decl_call_type_bindings(e, proc_decl, args)
+                defer delete(names)
+                defer delete(types)
+                if known && len(names) > 0 {
+                    param.default_value = specialize_zero_default(param.default_value, names[:], types[:])
+                }
             }
             default_text, err_default, ok_default := emit_default_expr_for_call(e, param.default_value, provided_names[:], provided_forms[:])
             if !ok_default {

@@ -36,3 +36,31 @@
   (let [saved (retained true) :defer other (retained false) :defer]
     (t.is (= "A" saved))
     (t.is (= "miss" other))))
+
+(t.deftest projected-text-belongs-to-the-selected-field
+  (let [left (strings.clone "L") right (strings.clone "R")
+        key (m.Caption left right)
+        missing (strings.clone "miss") :defer
+        allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [ordinary (m.ordinary-caption key "" "" true missing)
+          hit (m.relay key "" "" true missing)
+          named (m.named-caption :b "" :key key :a "" :fallback missing :hit true)
+          miss (m.relay key "" "" false missing)]
+      (set! context.allocator allocator)
+      (t.is (= 0 track.total-allocation-count))
+      (t.is (= (raw-data ordinary) (raw-data key.left)))
+      (t.is (= (raw-data hit) (raw-data ordinary)))
+      (t.is (= (raw-data named) (raw-data ordinary)))
+      (t.is (= (raw-data miss) (raw-data missing))))))
+
+(t.deftest inline-caption-borrows-from-callers
+  (let [left (strings.clone "L") right (strings.clone "R")
+        projected (m.relay (m.Caption left right) "" "" true "")
+        ordinary (m.ordinary-caption (m.Caption left right) "" "" true "")
+        named (m.named-caption :a "" :b "" :hit true :key (m.Caption left right) :fallback "")]
+    (t.is (= (raw-data projected) (raw-data left)))
+    (t.is (= (raw-data ordinary) (raw-data projected)))
+    (t.is (= (raw-data named) (raw-data projected)))))

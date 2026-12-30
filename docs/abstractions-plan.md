@@ -6,8 +6,8 @@
 The [design principles](design-principles.md) stand. The
 [experiment inventory](experiment-status.md) and the language guides
 describe what users can rely on today. See the
-[fifth milestone](#fifth-milestone) for current results and
-[the next decision](#after-native-match). The earlier milestones
+[sixth milestone](#sixth-milestone) for current results and
+[the next decision](#after-the-recovery-comparison). The earlier milestones
 record how the standard contracts were opened and tested with Vev.
 
 ## What success looks like
@@ -541,3 +541,100 @@ to report the file handle at `durable/pages/read.kvist:52`. The older
    declarations. A user should be able to find the capture and the
    field declaration without reading the expansion. Keep internal
    planner operations private.
+
+## Sixth milestone
+
+**30 December 2026 · building on `423c28e0`.** The three checks from the
+fifth milestone are complete. Vev also supplied two smaller examples
+from a new application capability, building a view during recovery.
+
+### What a library can ask the compiler to infer
+
+One static function introduces a generic parameter. A second can use
+the same parameter. A missing initial value can use `:default (zero A)`
+when `A` follows from the first callback. The compiler specializes the
+default at the call site and binds shared types before declaring the
+forwarded procedures in Odin. The [language guide](language.md#calls)
+and [execution test](../tests/compiler_static_forwarding_test.odin)
+show both forms.
+
+Vev `6a2e9e8f` pins Kvist `423c28e0` and supplies the initial value
+explicitly. The [recovery comparison](../experiments/functional-vev/recovery/README.md)
+removes eight empty `Log` constructions in an archive. Three calls go
+through another generic function. Two nonempty prefixes stay explicit.
+The invoice view also needs an explicit account selector. Both versions
+pass 17 session and 33 invoice tests per build with memory tracking in
+debug and optimized mode.
+
+### Where the bytes live
+
+The [standard reader](ownership.md#reading-a-text-field) follows a
+selected field through aliases, named arguments and wrappers that
+reconstruct the record with fields in a different order. A second field
+can supply the fallback. If the record is bound, it can own both
+allocations. An inline record passed to a proven reader lends existing
+strings and leaves cleanup with the caller. This fixes a two-allocation
+leak in `(pick (Caption left right))`. Constructing a fresh string inside
+that temporary now gives a diagnostic at the allocation. Bind the
+record before the call.
+
+The [private comparison](../experiments/core-foundations/lookup/text/README.md)
+adds the concrete associated type before the same walk. Across five
+edits and cache lookups, 48 field probes per mode give
+`25 25 24 24 25` KVO005 diagnostics at the expected reads. The other
+28 KVO003 diagnostics in each build belong to bound records whose
+initializers are deliberately deleted after transfer. Safe programs
+run separately with tracking. The adapter still needs a common field
+on every projected path. The experiment cannot prove the lifetime of
+an arbitrary external handle. Keep plain associated results in standard
+Kvist and use concrete functions or overloads for borrowed text.
+
+### Does match help a real decision?
+
+Vev `2eccc472` uses a preview flag and receipt text for two commands.
+The [Request comparison](../experiments/functional-vev/requests/README.md)
+gives both commands one decision and removes a parameter from each
+signature. A private constant constructs the preview once. An empty
+union and an empty approval both fail closed. The CLI grows by 11 code
+lines. Keep the ordered checks inside the lower-level transfer operation.
+One marker record is insufficient reason to change union syntax.
+
+In [editor queries](tooling.md#symbols), the field and binding in
+`:city city` now have separate identities. Each arm owns its captures.
+Use the cursor position to navigate through a renamed import, a type
+alias or a generated declaration. The source index never needs to
+run a user macro to find the pattern. Ordinary dot access still needs
+receiver type information.
+
+### Verification
+
+Standard and expanded builds each passed 1,596 compiler tests and 33
+CLI tests. The December Odin build passed the 215 focused tests, 33
+CLI tests and the nREPL checks. The position queries passed 28 CLI
+integration tests and 13 Emacs tests. The five text memory tests
+passed in debug and optimized mode.
+
+On the unchanged Vev `2eccc472` archive, 30 functional suites passed
+189 tests per build, followed by 30 invoice tests per build and the
+application checks. The conservative KVO008 at `durable/pages/read.kvist:52`
+remains. The older `2dce405c` ownership report is byte-identical to the
+previous Kvist candidate.
+
+### After the recovery comparison
+
+1. **Test a shared library contract on two real sources.** Compare
+   recovery with an independent file or row reader. Exercise a named
+   transformation, zero demand, early stop, failure after partial
+   progress and cleanup of an explicit seed. Identify what ordinary
+   Kvist and the current reduction contracts already express before
+   proposing a new core operation. In Vev, the writer still requires
+   validation through the end of the journal even when a consumer stops.
+2. **Keep field tracking available to tools.** Connect a concrete
+   receiver type to a dot access in an unsaved buffer. Preserve the
+   current source-only path for lexical bindings and constructor labels.
+   Test shadowing and a changed import before adding broader inference.
+3. **Keep the public lifetime boundary narrow.** Revisit associated
+   text when an independent client needs it. Require a check for a
+   changed descriptor, a call through an opaque alias and storage that
+   expires before the result. Avoid adding a lifetime syntax to solve
+   a single database example.

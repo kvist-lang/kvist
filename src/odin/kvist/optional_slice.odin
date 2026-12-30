@@ -163,6 +163,14 @@ optional_value_sources :: proc(
     optional_value_argument(lowering, form.items[3], origins, inferred)
 }
 
+projected_constructor_arg :: proc(e: ^Emitter, form: CST_Form, name: string) -> (CST_Form, bool) {
+    if form.kind != .List || len(form.items) < 2 { return {}, false }
+    for arg, i in form.items[1:] {
+        if field, ok := ownership_ir_struct_field_for_call_arg(e, form, i+1); ok && field.name == name { return arg, true }
+    }
+    return {}, false
+}
+
 // Project only the selected field. A constructor can supply that field
 // directly, without a local record binding.
 optional_value_argument :: proc(
@@ -175,14 +183,9 @@ optional_value_argument :: proc(
                 append(origins, Borrow_Origin{selected, false, inferred})
                 return
             }
-        } else if form_is_struct_or_union_constructor(lowering.emitter, value) {
-            for arg, i in value.items[1:] {
-                member, ok := ownership_ir_struct_field_for_call_arg(lowering.emitter, value, i+1)
-                if ok && member.name == field {
-                    ownership_ir_argument_sources(lowering, arg, origins, inferred)
-                    return
-                }
-            }
+        } else if arg, ok := projected_constructor_arg(lowering.emitter, value, field); ok {
+            ownership_ir_argument_sources(lowering, arg, origins, inferred)
+            return
         }
     }
     // An inline array lives as long as a named local.
@@ -336,11 +339,28 @@ optional_text_call_sources :: proc(
     for slot, i in positions {
         param := fn.params[i]
         if slot == 0 || static_proc_param(param) || param.ownership == .Owned || type_text_is_plain_value(e, param.ty) { continue }
-        seen: bool
-        query := Result_Dependency_Query{projected = true, optional_view = &seen}
-        defer delete(query.states)
-        if result_dependency_proc(e, fn, 0, u64(1) << uint(i), &query, 0, call.items[1:]) && seen {
+        // A whole-record edge loses inline constructor inputs and
+        // makes every field of a named record look like the owner.
+        // Ask separately for each descriptor, including a possible
+        // fallback from another field of the same record.
+        if record, ok := find_struct_decl(e, param.ty); ok {
+            for field in record.fields {
+                if type_text_is_plain_value(e, field.ty) { continue }
+                if optional_text_depends(e, fn, call.items[1:], i, field.name) {
+                    optional_value_argument(lowering, call.items[slot], origins, true, field.name)
+                }
+            }
+        } else if optional_text_depends(e, fn, call.items[1:], i, "") {
             ownership_ir_argument_sources(lowering, call.items[slot], origins, true)
         }
     }
+}
+
+optional_text_depends :: proc(e: ^Emitter, fn: ^Proc_Decl, args: []CST_Form, index: int, field: string) -> bool {
+    seen: bool
+    query := Result_Dependency_Query{projected = true, optional_view = &seen, optional_field = field}
+    defer delete(query.states)
+    bit := u64(1) << uint(index)
+    if !result_dependency_proc(e, fn, 0, bit, &query, 0, args, bit if field != "" else 0) { return false }
+    return seen || (field != "" && !query.uncertain && len(fn.body) == 1 && record_read_interval(e, fn.body[0]))
 }

@@ -61,6 +61,91 @@ class ReferencesTest(unittest.TestCase):
     def locations(self, rows):
         return [row[0].removeprefix(str(self.root) + '/') for row in rows]
 
+    def test_match_scopes_separate_captures_from_subject_and_other_arms(self):
+        self.main.write_text('''(package main)
+(def text "global")
+(defunion Reply [ok: string error: int])
+(defn summarize [text: Reply] -> string
+  (match text
+    (Reply :ok text) (let [a text text "inner"] (str text a))
+    (Reply :error text) (str text)
+    _ (str text)))
+(defn shadow [match: $F] (match text (Reply :ok text) text))
+''')
+        self.assertEqual(self.locations(self.query('text')), ['main.kvist:9:33', 'main.kvist:9:49', 'main.kvist:9:55'])
+        for line, column, use_sites in [
+                (4, 18, [(5, 10), (8, 12)]),
+                (6, 16, [(6, 30)]),
+                (6, 35, [(6, 54)]),
+                (7, 19, [(7, 30)])]:
+            uses = self.query('text', '--line', str(line), '--column', str(column))
+            self.assertEqual(self.locations(uses), [f'main.kvist:{n}:{c}' for n, c in use_sites])
+            for n, c in use_sites:
+                self.assertEqual(self.query('text', '--line', str(n), '--column', str(c), command='xref'),
+                                 [(f'{self.main}:{line}:{column}', 'local', 'text')])
+
+    def test_match_member_navigation_follows_aliases_and_preserves_utf8_offsets(self):
+        self.lib.write_text('''(package lib)
+(defstruct Row [city: string])
+(defstruct Parcel [city: string row: Row])
+(defunion Event [arrived: Parcel])
+''')
+        self.write('api/api.kvist', '(package api) (import src "../lib") (def Arrival src.Event)')
+        self.write('imports.kvist', '(package main) (import "lib" :as m :refer [Row])')
+        source = '''(package main)
+(import api "api")
+(def Event api.Arrival)
+(def city "elsewhere")
+(defn get [e: Event] -> string
+  (match e
+    (Event :arrived (m.Parcel :city "å" :row (Row :city city))) city
+    _ city))
+(defn make [] (Event :arrived (m.Parcel :city city :row (Row :city city))))
+'''
+        overlay = self.write('edit.tmp', source)
+        self.main.write_text(source)
+        for name, offset, line, column, kind in [
+                ('arrived', 12, 4, 18, 'variant'), ('city', 31, 3, 20, 'field'),
+                ('city', 52, 2, 17, 'field'), ('row', 42, 3, 33, 'field')]:
+            position = ('--line', '7', '--column', str(offset))
+            target = [(f'{self.lib}:{line}:{column}', kind, name)]
+            self.assertEqual(self.query(':' + name, *position, command='xref'), target)
+            uses = self.query(name, *position)
+            self.assertEqual(uses, self.query(name, '--line', str(line), '--column', str(column), file=self.lib))
+            self.assertEqual(len(uses), 2)
+            self.assertEqual(self.locations(uses)[0], f'main.kvist:7:{offset}')
+            self.assertEqual(uses[0][1], ':' + name)
+        self.main.write_text('(package main)')
+        here = ('--source', str(overlay), '--line', '7', '--column', '66')
+        self.assertEqual(self.query('city', *here, command='xref'), [(f'{self.main}:7:58', 'local', 'city')])
+        self.assertEqual(self.locations(self.query('city', *here)), ['main.kvist:7:66'])
+        self.assertEqual(self.main.read_text(), '(package main)')
+
+    def test_member_in_directory_package_without_anchor(self):
+        self.main.write_text('(package main) (import p "parcels")')
+        model = self.write('parcels/models.kvist', """(package parcels)
+(defstruct Parcel [city: string])
+(defunion Event [arrived: Parcel])
+""")
+        client = self.write('parcels/reader.kvist', """(package parcels)
+(defn city [x: Event] -> string
+  (match x (Event :arrived (Parcel :city city)) city _ ""))
+""")
+        self.assertEqual(self.query('city', '--line', '3', '--column', '36', file=client, command='xref'),
+                         [(f'{model}:2:20', 'field', 'city')])
+
+    def test_data_match_captures_exclude_keys_and_quoted_literals(self):
+        self.main.write_text('''(package main)
+(def x 3)
+(defn read [v: Data]
+  (match v
+    (as all {'x (kind :vector [x & xs])}) (println x all xs)
+    'x (println x)
+    :else (println x)))
+''')
+        self.assertEqual(self.locations(self.query('x')), ['main.kvist:6:17', 'main.kvist:7:20'])
+        self.assertEqual(self.locations(self.query('x', '--line', '5', '--column', '32')), ['main.kvist:5:52'])
+
     def test_globals_exclude_shadowed_bindings_and_noncode(self):
         rows = self.query('answer')
         self.assertEqual(self.locations(rows), ['main.kvist:10:12', 'main.kvist:14:15', 'main.kvist:14:22'])

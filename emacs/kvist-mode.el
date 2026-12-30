@@ -756,6 +756,12 @@ When WATCH is non-nil, include `--watch'."
                   (kvist--editor-symbols))))))))
 
 (cl-defmethod xref-backend-definitions ((_backend (eql kvist)) identifier)
+  "Prefer a lexical definition at point, then try the session and library."
+  (or (and buffer-file-name (equal identifier (kvist--identifier-at-point))
+           (ignore-errors (kvist--source-xrefs identifier t)))
+      (kvist--symbol-definitions identifier)))
+
+(defun kvist--symbol-definitions (identifier)
   (let* ((xref-matches (seq-filter
                         #'kvist--navigable-symbol-p
                         (or (ignore-errors (kvist--xref-symbols identifier)) nil)))
@@ -799,6 +805,10 @@ When WATCH is non-nil, include `--watch'."
 
 (cl-defmethod xref-backend-references ((_backend (eql kvist)) identifier)
   "Find source references to IDENTIFIER, using the unsaved buffer at point."
+  (kvist--source-xrefs identifier nil))
+
+(defun kvist--source-xrefs (identifier definitions)
+  "Query source uses of IDENTIFIER or, with DEFINITIONS, its declarations."
   (unless buffer-file-name
     (user-error "Kvist references requires a file-backed buffer"))
   (save-restriction
@@ -817,8 +827,8 @@ When WATCH is non-nil, include `--watch'."
                                  (position-bytes (line-beginning-position)))))))
            (temp (kvist--source-temp-file)))
       (unwind-protect
-          (pcase-let* ((args (append (list "references" source-file identifier
-                                          "--root" root "--source" temp)
+          (pcase-let* ((args (append (list (if definitions "xref" "references")
+                                          source-file identifier "--root" root "--source" temp)
                                     (when position
                                       (list "--line" (number-to-string line)
                                             "--column" (number-to-string column)))))
@@ -829,11 +839,13 @@ When WATCH is non-nil, include `--watch'."
             (let (references)
               (dolist (row (split-string output "\n" t))
                 (when (string-match
-                       "\\`\\(.*\\):\\([0-9]+\\):\\([0-9]+\\)\t[^\t]*\t\\(.*\\)\\'" row)
+                       "\\`\\(.*\\):\\([0-9]+\\):\\([0-9]+\\)\t\\([^\t]*\\)\t\\(.*\\)\\'" row)
                   (let* ((reported-file (match-string 1 row))
                          (line (string-to-number (match-string 2 row)))
                          (byte-column (string-to-number (match-string 3 row)))
-                         (summary (match-string 4 row))
+                         (summary (if definitions
+                                      (concat (match-string 4 row) " " (match-string 5 row))
+                                    (match-string 5 row)))
                          (file (if (file-equal-p reported-file source-file)
                                    source-file reported-file))
                          ;; Compiler columns count UTF-8 bytes; xref uses chars.

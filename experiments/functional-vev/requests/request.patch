@@ -1,0 +1,85 @@
+--- a/examples/invoicing/main.kvist
++++ b/examples/invoicing/main.kvist
+@@ -41,15 +41,27 @@
+ (defn- receipt [rev: db.Revision account: int id: int ore: int] -> string
+   (fmt.aprintf "%d-%d-%d-%d-%d-%d-%d" rev.stream rev.id rev.parent rev.actor account id ore))
+
+-(defn- decide! [writer: ^db.Session account: int id: int ore: int preview: bool token: string] -> int
++(defstruct- Preview [])
++(defunion- Request [preview: Preview approve: string])
++(def- preview-request (Request :preview (Preview)))
++(defenum- Action [Stale Preview Publish])
++
++(defn- decide [request: Request expected: string] -> Action
++  (match request
++    (Request :preview _) Action.Preview
++    (Request :approve token) (if (= token expected) Action.Publish Action.Stale)
++    _ Action.Stale))
++
++(defn- decide! [writer: ^db.Session account: int id: int ore: int request: Request] -> int
+   (when (or (= account 0) (= id 0) (= ore 0)) (return (usage)))
+   (let [scratch (v.Memory) out (books.Outbox)
+-        expected (receipt (db.revision writer^) account id ore) :defer]
++        expected (receipt (db.revision writer^) account id ore) :defer
++        action (decide request expected)]
+     (defer (books.release! (addr out)) (v.close (addr scratch)))
+-    (when (and (not preview) (!= token expected)) (println "Stale") (return 1))
++    (when (= action .Stale) (println "Stale") (return 1))
+     (let [[draft issue] (books.prepare (addr scratch) writer^ account id ore)]
+       (when (!= issue .None) (println issue) (return 1))
+-      (when preview
++      (when (= action .Preview)
+         (println "Preview")
+         (discard (show draft.plan.preview id))
+         (println "Receipt" expected)
+@@ -65,13 +77,14 @@
+   (println result)
+   (if (or (= result .Committed) (= result .Unchanged)) 0 1))
+
+-(defn- transfer! [writer: ^db.Session account: int owner: int preview: bool token: string] -> int
++(defn- transfer! [writer: ^db.Session account: int owner: int request: Request] -> int
+   (when (or (= account 0) (= owner 0)) (return (usage)))
+   (let [edit (b.Transfer :account account :owner owner)
+         rev (db.revision writer^)
+         expected (fmt.aprintf "transfer-%d-%d-%d-%d-%d-%d"
+-                               rev.stream rev.id rev.parent rev.actor account owner) :defer]
+-    (when preview
++                               rev.stream rev.id rev.parent rev.actor account owner) :defer
++        action (decide request expected)]
++    (when (= action .Preview)
+       (let [scratch (v.Memory) start (v.plan (addr scratch) (db.value writer^))
+             [after issue] (b.transfer start.preview edit)]
+         (defer (v.close (addr scratch)))
+@@ -84,7 +97,7 @@
+           (println "Recipient" recipient.email)
+           (println "Receipt" expected)
+           (return 0))))
+-    (when (!= token expected) (println "Stale") (return 1))
++    (when (= action .Stale) (println "Stale") (return 1))
+     (let [[issue result] (db.transact! writer rev b.transfer edit b.Problem.None 14)]
+       (report-edit issue result))))
+
+@@ -138,8 +151,8 @@
+       (let [writer (db.memory (books.original (addr memory)) 1 11)]
+         (when (!= 0 (migrate! (addr writer))) (return 1))
+         (let [token (receipt (db.revision writer) 100 300 12500) :defer]
+-          (when (!= 0 (decide! (addr writer) 100 300 12500 true "")) (return 1))
+-          (return (decide! (addr writer) 100 300 12500 false token)))))
++          (when (!= 0 (decide! (addr writer) 100 300 12500 preview-request)) (return 1))
++          (return (decide! (addr writer) 100 300 12500 (Request :approve token))))))
+     (when (< n 2) (return (usage)))
+     (let [action args[0] path args[1]]
+       (when (and (= action "init") (= n 2))
+@@ -161,10 +174,10 @@
+           (and (= action "show") (= n 3)) (show (db.value writer) (positive args[2]))
+           (or (and (= action "preview-transfer") (= n 4)) (and (= action "transfer") (= n 5)))
+             (transfer! (addr writer) (positive args[2]) (positive args[3])
+-                       (= n 4) (if (= n 5) args[4] ""))
++                       (if (= n 4) preview-request (Request :approve args[4])))
+           (or (and (= action "preview") (= n 5)) (and (= action "issue") (= n 6)))
+             (decide! (addr writer) (positive args[2]) (positive args[3]) (positive args[4])
+-                     (= n 5) (if (= n 6) args[5] ""))
++                     (if (= n 5) preview-request (Request :approve args[5])))
+           :else (usage))))))
+
+ (defn main []
