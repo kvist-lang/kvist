@@ -158,3 +158,42 @@ scratch_group_cannot_store_the_reused_view :: proc(t: ^testing.T) {
     testing.expect(t, strings.contains(err.message, "borrowed reduction item"), err.message)
     testing.expect_value(t, source[err.span.start:err.span.end], "(Scratch 3)")
 }
+
+@(test)
+mapcat_reducible_respects_scratch_lifetime :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    prefix :: scratch_adapter + `
+(defn scratch [n: int] -> Scratch (Scratch n))
+(defstruct Stable [items: []int])
+(defn offer-stable [step: (fn [a: $A x: []int] -> [next: A done?: bool]) init: A xs: Stable] -> A
+  (let [[next _] (step init xs.items)] next))
+(extend-type Stable coll.Reducible (reduce-step offer-stable))
+(defn wrap [items: []int] -> Stable (Stable items))
+(defstruct Wrapped [items: []int])
+(defn offer-record [step: (fn [a: $A x: Stable] -> [next: A done?: bool]) init: A xs: Wrapped] -> A
+  (let [[next _] (step init (Stable xs.items))] next))
+(extend-type Wrapped coll.Reducible (reduce-step offer-record))
+(defn records [items: []int] -> Wrapped (Wrapped items))
+(defn width [items: []int] -> int (len items))
+`
+    for sample in ([]struct{body: string, escapes: bool}{
+        {`(defn bad [ns: []int] -> [dynamic][]int (into [dynamic][]int (mapcat scratch) ns))`, true},
+        {`(defn bad [ns: []int] -> []int
+  (transduce (mapcat scratch) (fn [a: []int x: []int] -> []int (reduced x)) (zero []int) ns))`, true},
+        {`(defn bad [ns: []int s: ^Sink] -> int
+  (transduce (mapcat scratch) (fn [a: int x: []int] -> int (set! s.saved x) a) 0 ns))`, true},
+        {`(defn bad [] -> [dynamic][]int (into [dynamic][]int (mapcat wrap) (Scratch 2)))`, true},
+        {`(defn bad [] -> [dynamic]Stable (into [dynamic]Stable (mapcat records) (Scratch 2)))`, true},
+        {`(defn ok [ns: []int] -> [dynamic]int (into [dynamic]int (comp (mapcat scratch) (map width)) ns))`, false},
+        {`(defn ok [] -> int (transduce (comp (mapcat wrap) (map width)) + 0 (Scratch 2)))`, false},
+        {`(defn ok [xs: [][]int] -> [dynamic][]int (into [dynamic][]int (mapcat wrap) xs))`, false},
+    }) {
+        source := strings.concatenate({prefix, sample.body})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, ok == !sample.escapes && (ok || strings.contains(err.message, "borrowed reduction item")),
+                        "%s: %s", sample.body, err.message)
+    }
+}
