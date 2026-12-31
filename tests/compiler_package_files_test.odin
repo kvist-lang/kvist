@@ -640,7 +640,11 @@ imported_postfix_fields_preserve_the_selector :: proc(t: ^testing.T) {
 (defn value [xs: []Entry] -> int xs[0].block)
 (defn by-call [xs: []Entry] -> int (select xs).block)
 (defn by-macro [xs: []Entry] -> int (from-template xs))
-(defn write [xs: []Entry] (set! xs[0].block (block)))`
+(defn write [xs: []Entry] (set! xs[0].block (block)))
+(defvar active: ^Entry nil)
+(defn bump [] (inc! active^.block))
+(defn shadow [active: ^Entry] (inc! active^.block))
+(defn local [other: ^Entry] (let [active other] (inc! active^.block)))`
     entry :: `(package main)
 (import m "./model")
 (defn main []
@@ -656,6 +660,8 @@ imported_postfix_fields_preserve_the_selector :: proc(t: ^testing.T) {
         testing.expect_value(t, strings.count(output, "return m__select(xs).block"), 2)
         testing.expect(t, strings.contains(output, "(xs)[0].block = m__block()"), output)
         testing.expect(t, !strings.contains(output, ".m__block"), output)
+        testing.expect_value(t, strings.count(output, "m__active^.block += 1"), 1)
+        testing.expect_value(t, strings.count(output, "active^.block += 1"), 3)
     }
     flat, issue, ok := kvist.compile_path(path)
     defer delete(flat)
