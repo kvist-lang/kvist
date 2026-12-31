@@ -42,11 +42,14 @@ callable_package_constants_as_unary_callbacks :: proc(t: ^testing.T) {
 (defn label [attr: u.Number] -> int (len attr.key))
 (defn read-one [f: (fn [x: u.User] -> int) user: u.User] -> int (f user))
 (defn apply-one [$f: (fn [x: u.User] -> int) user: u.User] -> int (f user))
+(defn check-email [f: (fn [x: u.User] -> [text: string state: u.Status]) user: u.User] -> bool
+  (let [[_ state] (f user)] (= state .Missing)))
 (defn report [users: []u.User]
   (let [values (map u.amount users)
         active (filter u.active? users)
         totals (into [dynamic]int selected users)]
     (println values active totals (transduce selected + 0 users))
+    (println (check-email u.email users[0]))
     (println (label u.amount) (read-one u.amount users[0]) (apply-one u.amount users[1]))))`) == nil)
     code, issue, ok := kvist.compile_path(main)
     defer delete(code)
@@ -55,7 +58,7 @@ callable_package_constants_as_unary_callbacks :: proc(t: ^testing.T) {
     for fragment in ([]string{
         "(u__amount__kvist_invoke, users)", "(u__active_p__kvist_invoke, users)",
         "u__active_p__kvist_invoke(kvist_item)", "u__amount__kvist_invoke(kvist_item)",
-        "label(u__amount)", "read_one(u__amount__kvist_invoke,", "apply_one(u__amount__kvist_invoke,",
+        "check_email(u__email__kvist_invoke,", "label(u__amount)", "read_one(u__amount__kvist_invoke,", "apply_one(u__amount__kvist_invoke,",
     }) {
         testing.expect(t, strings.contains(code, fragment), fragment)
     }
@@ -69,12 +72,15 @@ callable_callbacks_require_matching_input_and_result :: proc(t: ^testing.T) {
         {"(filter email users)", "email", "handle the status"},
         {"(into [dynamic]string (map email) users)", "email", "handle the status"},
         {"(read-one email users[0])", "email", "handle the status"},
+        {"(wrong-status email users[0])", "email", "matching concrete result types"},
         {"(map amount ([]int [1]))", "amount", "expects User, got int"},
         {"(filter amount users)", "amount", "must return bool, got int"},
         {"(read-one active? users[0])", "active?", "must return int, got bool"},
     }) {
         source := strings.concatenate({CALLABLE_CALLBACKS,
             `(defn read-one [f: (fn [x: User] -> int) user: User] -> int (f user))
+(defn wrong-status [f: (fn [x: User] -> [text: string state: bool]) user: User] -> bool
+  (let [[_ state] (f user)] state))
 (defn bad [users: []User] (let [v `, sample.expr, "] (println v)))"})
         defer delete(source)
         output, issue, ok := kvist.compile_source(source)
@@ -83,4 +89,20 @@ callable_callbacks_require_matching_input_and_result :: proc(t: ^testing.T) {
         if !testing.expectf(t, !ok && strings.contains(issue.message, sample.expected), "%s: %s", sample.expr, issue.message) { continue }
         testing.expect_value(t, source[issue.span.start:issue.span.end], sample.label)
     }
+}
+
+@(test)
+callable_callback_shadowing_respects_saved_rule :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    source :: CALLABLE_CALLBACKS + `
+(def saved (map amount))
+(defn read-one [f: (fn [x: User] -> int) user: User] -> int (f user))
+(defn apply [amount: (fn [x: User] -> int) users: []User] -> int
+  (+ (read-one amount users[0]) (transduce saved + 0 users)))`
+    code, issue, ok := kvist.compile_source(source)
+    defer delete(code)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.contains(code, "read_one(amount,"))
+    testing.expect(t, strings.contains(code, "amount__kvist_invoke(kvist_item)"))
 }

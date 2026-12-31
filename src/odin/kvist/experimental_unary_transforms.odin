@@ -72,11 +72,12 @@ generic_unary_transform_call :: proc(
 
 // Both types borrow from the signature. Named returns keep their own
 // ownership and arity rules, including in source [name: Type] notation.
-unary_callback_types :: proc(ty: string) -> (input, output: string, ok: bool) {
+unary_callback_types :: proc(ty: string, allow_named := false) -> (input, output: string, ok: bool) {
     params, result, parsed := proc_type_parts(ty)
-    if !parsed || result == "" || strings.has_prefix(result, "(") ||
+    if !parsed || result == "" { return }
+    if !allow_named && (strings.has_prefix(result, "(") ||
        (strings.has_prefix(result, "[") && strings.has_suffix(result, "]") &&
-        top_level_colon_index(result[1:len(result)-1]) >= 0) { return }
+        top_level_colon_index(result[1:len(result)-1]) >= 0)) { return }
     parts := split_top_level_commas(params)
     defer delete(parts)
     if len(parts) != 1 { return }
@@ -88,23 +89,29 @@ unary_callback_types :: proc(ty: string) -> (input, output: string, ok: bool) {
 // A callable constant remains a value outside a callback position. Its
 // generated procedure has all of the original results. A scalar consumer
 // cannot decide what to do with a separate status.
-callable_scalar_callback :: proc(
-    e: ^Emitter, callback: CST_Form, input, result: string,
-) -> (fn: ^Proc_Decl, issue: Compile_Error) {
-    fn = callable_constant_proc(e, callback)
-    if fn == nil { return }
+check_callable_callback :: proc(
+    e: ^Emitter, fn: ^Proc_Decl, callback: CST_Form, input, result: string,
+) -> Compile_Error {
     label := mapping_call_label(callback)
-    if fn.returns.kind != .Single {
-        return nil, {message = fmt.tprintf("%s returns multiple values. This callback needs one result. Use a typed fn to handle the status", label), span = callback.span}
-    }
     if input != "" && !strings.contains(input, "$") && !callback_type_texts_equivalent(e, input, fn.params[0].ty) {
-        return nil, {message = fmt.tprintf("callback %s expects %s, got %s", label, extension_display_name(fn.params[0].ty), extension_display_name(input)), span = callback.span}
+        return {message = fmt.tprintf("callback %s expects %s, got %s", label,
+                  extension_display_name(fn.params[0].ty), extension_display_name(input)), span = callback.span}
     }
-    if result != "" && !strings.contains(result, "$") && !mapping_result_matches(e, result, fn.returns.single_ty) {
-        return nil, {message = fmt.tprintf("callback %s must return %s, got %s", label, extension_display_name(result), extension_display_name(fn.returns.single_ty)), span = callback.span}
+    if fn.returns.kind == .Named {
+        matches, named := named_callback_returns_match_expected(e, result, fn.returns.named[:])
+        if !named {
+            return {message = fmt.tprintf("%s returns multiple values. This callback needs one result. Use a typed fn to handle the status", label),
+                    span = callback.span}
+        }
+        if !matches || strings.contains(result, "$") {
+            return {message = fmt.tprintf("callback %s needs matching concrete result types for all returned values", label), span = callback.span}
+        }
+    } else if result != "" && !strings.contains(result, "$") && !mapping_result_matches(e, result, fn.returns.single_ty) {
+        return {message = fmt.tprintf("callback %s must return %s, got %s", label,
+                  extension_display_name(result), extension_display_name(fn.returns.single_ty)), span = callback.span}
     }
-    if err, ok := validate_callback_decl(e, fn, callback.span); !ok { return nil, err }
-    return
+    issue, _ := validate_callback_decl(e, fn, callback.span)
+    return issue
 }
 
 // A collection supplies the same item type to an eager callback and to
@@ -114,14 +121,16 @@ generic_unary_callback_value :: proc(
     e: ^Emitter, callback: CST_Form, expected: string,
 ) -> (text: string, err: Compile_Error, handled: bool) {
     if callback.kind != .Symbol || !type_text_is_proc(expected) { return }
-    input, result, unary := unary_callback_types(expected)
-    if !unary { return }
-    if selected, issue := callable_scalar_callback(e, callback, input, result); issue.message != "" {
-        return "", issue, true
-    } else if selected != nil {
+    selected := callable_constant_proc(e, callback)
+    input, result, unary := unary_callback_types(expected, allow_named = selected != nil)
+    if selected != nil {
+        if !unary { return "", {message = "a Callable constant needs a unary callback with a result", span = callback.span}, true }
+        if issue := check_callable_callback(e, selected, callback, input, result); issue.message != "" {
+            return "", issue, true
+        }
         return selected.name, {}, true
     }
-    if strings.contains(expected, "$") { return }
+    if !unary || strings.contains(expected, "$") { return }
     name, fn, found := resolve_proc_call_decl(e, callback.text)
     if !found {
         when !EXPERIMENTAL_EXTENSIONS { return }
@@ -151,8 +160,9 @@ transform_unary_member :: proc(
     e: ^Emitter, callback: CST_Form, name, input: string,
 ) -> (selected: ^Proc_Decl, err: Compile_Error) {
     if fn, ok := find_proc_decl(e, name); ok { return fn, {} }
-    if fn, issue := callable_scalar_callback(e, callback, input, ""); fn != nil || issue.message != "" {
-        return fn, issue
+    if fn := callable_constant_proc(e, callback); fn != nil {
+        if issue := check_callable_callback(e, fn, callback, input, ""); issue.message != "" { return nil, issue }
+        return fn, {}
     }
     group, found := find_overload_decl(e, name)
     if !found || input == "" { return }
