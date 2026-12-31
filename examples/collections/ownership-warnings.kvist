@@ -4,9 +4,9 @@
 (import arr "kvist:arr")
 
 (defn leaked-owned-local-demo []
-  ;; Reassignment prevents automatic scope cleanup because the previous
-  ;; allocation would otherwise be overwritten first.
-  (let [xs (arr.empty int)]
+  ;; Reserve storage so the first reassignment loses a live allocation.
+  ;; An untouched zero-capacity array has no storage to lose.
+  (let [xs (arr.empty int 1)]
     (set! xs (arr.empty int))
     (println (count xs))))
 

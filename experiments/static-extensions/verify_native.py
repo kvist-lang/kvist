@@ -263,7 +263,10 @@ def test_application_edits(compiler, work, app, run):
             if not hit:
                 assert report["imports_reused"] == reused, report
                 if reused:
-                    assert report["packages_emitted"] == 2 and report["packages_reused"] > 0, report
+                    # The entry package depends on the edited procedure body
+                    # for borrow analysis. Recheck it along with the changed
+                    # package and shared declarations, reusing all other packages.
+                    assert report["packages_emitted"] == 3 and report["packages_reused"] > 0, report
             cached = compile_graph(run, compiler, main, folder, env)
             clean = compile_graph(run, compiler, main, folder, fresh)
             changed = [p for p in cached.keys() | clean.keys() if clean.get(p) != cached.get(p)]
