@@ -8,7 +8,7 @@ Run this self-contained Vev example from the Kvist checkout.
 
 The [invoice package](invoices/invoices.kvist) returns a fresh array for
 each draft or group of edits. Its words point to string literals. The
-[consumer](main.kvist) checks four behaviors.
+[consumer](main.kvist) checks six behaviors.
 
 - Combining a draft with itself copies the entries into independent storage.
 - Flattening two groups keeps both invoice order and edit order. Each
@@ -17,6 +17,10 @@ each draft or group of edits. Its words point to string literals. The
   trigger a panic. Memory tracking also covers this early exit.
 - The amount reader returns a value and a presence flag. Both `into` and
   `transduce` skip the absent value. The collected amounts retain zero.
+- A transform copies the initial draft even when the source is empty
+  or the pipeline takes zero items. The quota applies to new edits.
+- A decision keeps its result after the temporary prefix is released.
+  Both the two-argument and the transformed `into` run inside a record.
 
 ## Replay the Vev transaction suite
 
@@ -51,3 +55,28 @@ suite. Both `(->> ids (mapcat deactivate) (into seed))` and
 duplicate changes. The test covers IDs, entity slices, indexed selections
 and empty input. It edits the result to check that the original survives
 and relies on automatic cleanup for every transaction.
+
+## Close an account and deactivate its members
+
+```sh
+python3 -Bu experiments/functional-vev/transactions/verify_network.py --vev ~/Projects/vev --compiler ./kvist
+```
+
+The [network replay](verify_network.py) uses Vev `226dafe9`. It checks
+the original nine tests, a temporary prefix passed to two-argument
+`into` inside a record, and both ways to thread a selection into a
+transaction. It restores the original test file and runs it again.
+
+```clojure
+(defn deactivate [member: raw.Entity] -> v.Tx
+  (v.tx [member u.active false]))
+
+(defn close-account [account: raw.Entity members: q.Entities] -> Decision
+  (Decision (->> members (mapcat deactivate) (into (v.tx [account a.closed true])))
+            account.id))
+```
+
+A change made from an entity carries its source database identity.
+The replay checks both members and verifies that applying their changes
+to the next database version fails. It also removes the explicit cleanup
+of the grouped transaction in `pair` to exercise automatic cleanup.

@@ -481,6 +481,23 @@ the partially read second array. The caller owns the result. An existing
 array can also seed a new one. `(into a a)` copies both sets of entries
 into independent storage and leaves `a` unchanged.
 
+When the destination is a dynamic array value, `into` copies its
+entries first. The following forms produce the same result. A thread
+that ends a sequence of core steps containing `mapcat` with `into`
+runs those steps as a single transform.
+
+```clojure
+(into prefix (mapcat edits) ids)
+(->> ids (into prefix (mapcat edits)))
+(->> ids (mapcat edits) (into prefix))
+```
+
+The prefix can be a named array or an expression such as
+`(Tx [(Change 10 "draft")])`. Kvist evaluates it once. With
+`(->> ids (mapcat edits) (take 3) (into prefix))`, a one-entry prefix
+and three new changes give four entries. An empty source or a limit of
+zero still returns an independent copy of the prefix.
+
 The copies share the string bytes. Keep their backing storage alive
 through the last read. See [ownership of the temporary arrays](ownership.md#mapcat-records).
 
