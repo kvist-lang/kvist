@@ -704,3 +704,20 @@
                       2 ([]int [4 5]))]
     (t.is (= first-value 6))
     (t.is (= calls 2))))
+
+(t.deftest inline-reduce-return-continues-until-reduced
+  (reset-traces!)
+  (let [xs ([]int [1 2 3 4])
+        count-after-skip (reduce (fn [acc: int n: int] -> int
+                                   (when (= n 1) (return acc))
+                                   (+ acc 1))
+                                 0 xs[:3])
+        total (reduce (fn [acc: int n: int] -> int
+                        (let [marker (text.clone "x") :defer]
+                          (when (= (visit n) (len marker)) (return acc))
+                          (if (= n 3) (reduced acc) (return (+ acc n)))))
+                      0 xs)]
+    (t.is (= count-after-skip 2))
+    (t.is (= total 2))
+    (t.is (= visits 3)))
+  (reset-traces!))
