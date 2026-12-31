@@ -82,6 +82,14 @@
                  (return (step acc x) false))
     init xs))
 
+;; Keep cond responsible for tests and side effects. Only the last form
+;; in each vector clause returns the accumulator and the stop flag.
+(defmacro- step-clause [clause]
+  (if (or (not (vector? clause)) (< (count clause) 2))
+    (error "reduce expects a test and result in every cond clause")
+    (let [end (- (count clause) 1)]
+      `[~@(slice clause 0 end) ~(step-body (nth clause end))])))
+
 ;; Only tail expressions control the enclosing reduction. Return names are
 ;; fresh so captures such as value and done? remain ordinary user bindings.
 (defmacro- step-body [expr]
@@ -91,6 +99,14 @@
     (if (= (count expr) 2)
       `(return ~(nth expr 1) true)
       (error "reduced expects one value"))
+    (or (= (first expr) 'cond) (= (first expr) 'core.cond))
+    (let [parts (rest expr)
+          clauses (if (vector? (first parts)) parts (partition 2 parts))
+          branches (map step-clause clauses)
+          end (- (count branches) 1)]
+      (if (and (>= end 0) (= (first (nth branches end)) :else))
+        `(cond ~@branches)
+        (error "reduce requires a final :else in cond")))
     (= (first expr) 'if)
     (if (= (count expr) 4)
       `(if ~(nth expr 1)

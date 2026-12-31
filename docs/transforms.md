@@ -602,6 +602,18 @@ inline reducer. Inline reducers can stop early with `reduced`:
   orders)
 ```
 
+In both `reduce` and `transduce`, a `cond` can also select the result.
+Supply a final `:else` clause. A vector clause may perform work before
+its last expression. Only the selected branch runs.
+
+```clojure
+(reduce (fn [n: int x: int] -> int
+          (cond (> x 2) (reduced n)
+                (= x 1) n
+                :else (+ n 1)))
+  0 ([]int [1 2 3 2]))  ; 1, stopping at 3
+```
+
 A branch can record a side effect and then stop. A `let` in this reducer
 can unpack the plain results of a known Kvist function. In the
 [executable example](../experiments/transform-bindings/reduced.kvist),
