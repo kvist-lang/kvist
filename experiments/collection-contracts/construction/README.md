@@ -62,35 +62,34 @@ a priority keeps the first ID and checks the cursor before publishing.
 
 ## A separate ownership control
 
-[Returning a map and a boolean](optional/main.kvist) exposes a compiler
-limitation. The reducer receives the address of a new map. On failure
-the function deletes it and returns `nil false`. On success it returns
-the map to the caller. Both paths are safe with this explicit cleanup.
+[Returning a map and a boolean](optional/main.kvist) exercises two
+ownership paths. On failure the producer deletes the partial map and
+returns `nil false`. On success the caller receives the new map.
 
 ```clojure
-(let [[index complete?] (collect ([]int [1 2]) success) :defer]
+(let [[index complete?] (collect ([]int [1 2]) success)]
   (println complete? (len index)))
 ```
 
-On Kvist `aecd971c` the audit still reports KVO008. With `:defer`
-the generated caller contains one `defer delete(index)`. Removing
-`:defer` also removes that cleanup. The compiler cannot yet establish
-that the selected reducer only writes entries through the pointer.
-Treat this as a separate control when evaluating future inference changes.
+The caller gets one `defer delete(index)`. A second test supplies
+`:defer` explicitly and still gets one delete. The [ownership proof](../../../docs/ownership.md#returning-a-map-built-through-a-pointer)
+checks the selected traversal and the callback separately. A callback
+that stores the pointer elsewhere or replaces the destination falls outside
+this proof. Those [negative controls](../../../tests/compiler_storage_effects_test.odin)
+are compiled only.
 
 ```sh
-./kvist test experiments/collection-contracts/construction/optional/main.kvist \
-  --ownership-audit --track-memory
+./kvist lifetimes experiments/collection-contracts/construction/optional/main.kvist --calls
 ```
 
-## Run the three suites
+## Run the four suites
 
 From the repository root with a compiler built from this checkout, run
 
 ```sh
 export KVIST_ROOT="$PWD/src/kvist"
 root=experiments/collection-contracts/construction
-for suite in "$root" "$root/checked" "$root/snapshots"; do
+for suite in "$root" "$root/checked" "$root/snapshots" "$root/optional"; do
   ./kvist test "$suite/main.kvist" --track-memory --ownership-audit || exit 1
 done
 ```

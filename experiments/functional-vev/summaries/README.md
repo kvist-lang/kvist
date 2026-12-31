@@ -2,7 +2,7 @@
 
 The [driver](verify.py) unpacks Vev `908c1a34` into a temporary directory.
 It runs the original 13 task tests, then five [summary tests](main.kvist),
-two [page tests](pages.kvist) and two [bookmark tests](bookmarks.kvist)
+two [page tests](pages.kvist) and three [bookmark tests](bookmarks.kvist)
 on the same application packages with memory tracking in debug and
 optimized builds.
 The [benchmark](bench/main.kvist) runs with `-o:speed`.
@@ -100,14 +100,17 @@ refresh. The tests reuse one destination across all three states on
 both tree and flat snapshots. The counting benchmark below measures a
 different query.
 
-An earlier version of the builder returned an owned map and `true` on
-success. It deleted the partial map and returned `nil false` on failure.
-On Kvist `9811d02d` the ownership audit gave conservative KVO008 for
-that combination, even with a deferred delete at the caller. The
-caller-owned destination also makes the old index available on failure.
-A [smaller control](../../collection-contracts/construction/README.md#a-separate-ownership-control)
-shows why the caller must keep the deferred delete in the returning
-variant.
+`build-bookmarks` returns a fresh index on success and releases the
+partial index before returning `nil false` on failure. The caller closes
+Vev before checking the numbers and leaves cleanup to Kvist. Both scan
+implementations exercise success and failure. The [smaller slice example](../../collection-contracts/construction/README.md#a-separate-ownership-control)
+also checks explicit cleanup.
+
+With this test on Vev `908c1a34`, Kvist `bba8a185` reported KVO008 and
+leaked 320 bytes per successful index, 640 bytes in total. With Kvist
+`9832b250`, all 13 task and ten summary tests passed with memory tracking
+and no warnings in debug and optimized builds on macOS arm64. The
+standard and five-switch compilers both passed.
 
 On 31 December 2026, Kvist `9811d02d` with Odin `dev-2026-09:a2fb372b7`
 on macOS arm64 passed all 13 task and nine summary tests in both modes
