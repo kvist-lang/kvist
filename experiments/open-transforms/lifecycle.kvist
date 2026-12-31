@@ -1,4 +1,5 @@
 (package tests)
+(import xf "kvist:xf")
 (import t "kvist:test")
 (import batch "batch")
 (import interval "../static-extensions/reduction-only/interval")
@@ -15,7 +16,7 @@
   (return id^ true))
 (defn- close-stage [id: ^int] (record (+ 4 id^)))
 (defmacro- probe [id]
-  `(experimental-step [open-stage forward flush-stage close-stage ~id]))
+  `(xf.step open-stage forward flush-stage close-stage ~id))
 
 (t.deftest ordered-completion-and-reverse-cleanup
   (let [xs ([]int [10 20])
