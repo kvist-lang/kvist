@@ -1032,8 +1032,9 @@ Keywords and Data maps can be called as map lookups:
 ```
 
 These forms borrow the stored value. The optional fallback is used only when
-the key is absent; a present Data nil is preserved. This is Data-specific
-lookup syntax, not a general callable-value protocol.
+the key is absent. A present Data nil is preserved. For a typed struct,
+use [Callable](protocols.md#calling-a-struct-value) to register a reader
+that takes one input and keeps all of its results.
 
 Tagged Data values are created with `data.tagged` or read from tagged EDN.
 

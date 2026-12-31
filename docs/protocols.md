@@ -231,6 +231,58 @@ The [file](../experiments/collection-contracts/runs/README.md#resuming-at-the-ne
 and [database](../experiments/functional-vev/summaries/README.md) examples
 exercise errors and cancellation.
 
+## Calling a struct value
+
+A typed attribute can serve as a key in one expression and read a row
+in the next. Import `Callable` from `kvist:protocols` and register the
+reader once for the struct type. The reader takes the attribute first
+and one input second.
+
+```clojure
+(import "kvist:protocols" :refer [extend-type Callable])
+
+(defstruct Scale [factor: int])
+(def double-it (Scale 2))
+(defn- apply-scale [scale: Scale x: int] -> int (* scale.factor x))
+(extend-type Scale Callable (invoke apply-scale))
+
+(defn scale-one [scale: Scale x: int] -> int (scale x))
+(defn demo [xs: []int]
+  (let [doubled (map double-it xs) :defer]
+    (println (double-it 7) (scale-one double-it 7) doubled)))
+```
+
+Here `(double-it 7)` calls `(apply-scale double-it 7)`. The value
+passed to `scale-one` is still a `Scale`. A direct call can also use a
+local whose concrete struct type Kvist can infer. A package constant
+can serve as a unary callback in `map`, `filter`, a saved `comp`, or a
+function parameter with a matching signature. Kvist generates a
+procedure that supplies the constant. A local receiver needs an explicit
+`fn` to capture it in a callback.
+
+The [attribute example](../experiments/callable/README.md) uses the same
+mechanism with a reader that returns a string and a status.
+
+```clojure
+(let [[address status] (u.email user)
+      [stored known] (u.read-text u.email user)]
+  (and (= address stored) (= status known)))
+```
+
+Both calls retain every result. A callback parameter that explicitly
+accepts the pair can receive `u.email`. A scalar `map` needs a decision
+about missing values, so `(map u.email users)` reports an error at
+`u.email`. The [client](../experiments/callable/main.kvist) uses
+`(map address-or-label selected)` to preserve a stored empty string
+and label a missing address. Its boolean reader works directly in
+`(filter u.active? users)`.
+
+Each concrete struct has at most one registration. The two parameters
+must be concrete and borrowed, without defaults. The reader may be
+private. The usual import rules apply to separate adapters. This
+built-in protocol gets its full result signature from the reader.
+It adds no runtime dispatch or implicit conversion of ordinary values.
+
 ## Using a method as a callback
 
 A unary method with a fixed scalar result can be a predicate or mapper.
@@ -360,7 +412,8 @@ string in an associated result came from.
 | Independent named adapters for `Counted`, `Indexed` and `Reducible` on Kvist structs | Automatic iterator registration and qualified Odin receivers |
 | `defprotocol`, one explicit constraint and ordinary qualified or referred calls | Inferred public constraints and overloads of constrained procedures |
 | `extend-type` with a named, typed procedure, including a private one | Inline method bodies, grouped adoptions and `:source` iterators |
-| Unary scalar methods in typed pipelines and plain lookup methods as static readers | Runtime method values, arbitrary callback results and dispatch on attribute objects |
+| Unary scalar methods in typed pipelines and plain lookup methods as static readers | Runtime method values and arbitrary callback results |
+| [Callable struct values](#calling-a-struct-value) with one input and static callbacks for constants | Multiple arities, implicit capture of local receivers and discarding a status in a scalar pipeline |
 | One application-wide choice per pair, made at compile time | Runtime dispatch and per-call adapter selection |
 
 Use an ordinary function argument when the caller already knows which

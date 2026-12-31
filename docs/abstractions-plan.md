@@ -241,11 +241,11 @@ independent ways to select behavior.
   generated code and `lifetimes --calls`, even after a same-size edit
   with an unchanged timestamp.
 
-This answers part of the question about callable attributes. A named
-protocol method works in higher-order code. An attribute object still
-needs a reader. The plain projection here materializes an array. It
-does not establish zero-copy navigation or the lifetime of returned
-text. Keep direct reads as the baseline.
+The [Callable trial](../experiments/callable/README.md) registers one
+concrete reader per attribute type. Direct calls keep the status, and a
+constant can supply a matching static callback. The plain projection
+above still materializes an array. Keep direct reads as the baseline
+for comparing storage costs and the lifetime of returned text.
 
 ### Library decisions
 
