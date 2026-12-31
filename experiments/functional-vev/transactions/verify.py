@@ -13,9 +13,9 @@ VEV = "72fb0494febac137dfdd89c7121533f2238124da"
 SUITE = Path("experiments/functional/api-trials/transactions/main.kvist")
 
 
-def check(work, compiler, env, variant, count=8):
+def check(work, compiler, env, variant, count=8, suite=SUITE):
     result = subprocess.run(
-        [compiler, "test", SUITE, "--ownership-audit", "--track-memory",
+        [compiler, "test", suite, "--ownership-audit", "--track-memory",
          "--generated", work / "transactions.odin"],
         cwd=work, env=env, capture_output=True, text=True, timeout=180)
     log = result.stdout + result.stderr

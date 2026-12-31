@@ -333,6 +333,17 @@ emit_struct_field_value_text :: proc(e: ^Emitter, field: Struct_Field, value: CS
             span = value.span,
         }, false
     }
+    // The record takes the result of into. Its temporary prefix belongs
+    // only to the field expression, even in a conditional constructor.
+    if type_text_is_dynamic_array(expected_type) && len(value.items) == 3 &&
+       value.items[1].kind == .List && form_produces_owned_value(value.items[1], e) {
+        name := map_name(decl_head_name(value))
+        defer delete(name)
+        if reduction_collection_operation(e, name) == "into_impl" {
+            text, _, issue, valid := emit_scoped_nested_expr(e, value, field.ty)
+            return text, issue, valid
+        }
+    }
     value_text, err_value, ok_value := emit_expr_for_expected_type(e, value, field.ty)
     if !ok_value {
         return "", err_value, false

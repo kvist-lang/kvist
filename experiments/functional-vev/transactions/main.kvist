@@ -31,3 +31,38 @@
         amounts (into [dynamic]int (keep i.amount) rows) :defer]
     (t.is (and (= (len amounts) 2) (= amounts[0] 250) (= amounts[1] 0)))
     (t.is (= (transduce (keep i.amount) + 0 rows) 250))))
+
+(defn close-selection [prefix: i.Tx ids: []int] -> i.Tx
+  (->> ids (mapcat i.edits) (into prefix)))
+
+(t.deftest a-prefix-is-independent-of-demand
+  (let [prefix (i.draft 10)
+        ids ([]int [20 30])
+        all (close-selection prefix ids)
+        first-three (->> ids (mapcat i.edits) (take 3) (into prefix))
+        none (into prefix (comp (map checked-id) (mapcat i.edits) (take 0)) ([]int [-1]))
+        empty-source (into (i.draft 10) (mapcat i.edits) ([]int []))]
+    (t.is (and (= (count all) 5) (= (count first-three) 4)
+               (= (count none) 1) (= (count empty-source) 1)))
+    (t.is (and (= all[0] prefix[0]) (= first-three[3] (i.Change 30 "paid"))
+               (= all[4] (i.Change 30 "posted"))))
+    (set! all[0] (i.Change 10 "sent"))
+    (set! none[0] (i.Change 10 "void"))
+    (t.is (and (= prefix[0] (i.Change 10 "draft")) (= empty-source[0] prefix[0])))))
+
+(defstruct Decision [changes: i.Tx id: int])
+
+(defn plan [ids: []int] -> Decision
+  (Decision (->> ids (into (i.draft 10) (mapcat i.edits))) 10))
+
+(defn prepend-draft [changes: i.Tx] -> Decision
+  (Decision (into (i.Tx [(i.Change 10 "draft")]) changes) 10))
+
+(t.deftest a-decision-keeps-only-the-result
+  (let [ids ([]int [20]) edits (i.edits 20)
+        planned (plan ids) prebuilt (prepend-draft edits)]
+    (defer (delete planned.changes))
+    (defer (delete prebuilt.changes))
+    (t.is (and (= (count planned.changes) 3) (= (count prebuilt.changes) 3)
+               (= planned.changes[0] prebuilt.changes[0])
+               (= planned.changes[2] edits[1]) (= prebuilt.changes[1] edits[0])))))

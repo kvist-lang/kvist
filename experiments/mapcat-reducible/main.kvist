@@ -97,3 +97,13 @@
     ;; [1 5] crosses a group boundary. The pending 6 is flushed once.
     (t.is (and (= (len out) 2) (= out[0] 6) (= out[1] 6)))
     (t.is (= stats (r.Stats 0 2 3)))))
+
+(t.deftest a-prefix-does-not-consume-cursor-demand
+  (let [stats (r.Stats) closes 0
+        prefix ([dynamic]int [9])
+        out (into prefix (comp (map .first) (take 1))
+              (groups (addr stats) (addr closes)))]
+    (t.is (and (= (len out) 2) (= out[0] 9) (= out[1] 2)))
+    (t.is (and (= 1 stats.groups) (= 1 closes)))
+    (set! out[0] 0)
+    (t.is (= prefix[0] 9))))
