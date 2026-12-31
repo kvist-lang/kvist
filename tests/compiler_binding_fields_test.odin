@@ -123,3 +123,74 @@ local_binding_fields_keep_their_package_prefix :: proc(t: ^testing.T) {
         testing.expect_value(t, strings.count(code, "__unique(org_number.key)"), 2)
     }
 }
+
+@(test)
+imported_record_fields_resolve_after_initializer_expansion :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-expanded-fields-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    for name in ([]string{"values", "fields", "billing", "cache"}) {
+        if !testing.expect(t, os.make_directory(fmt.tprintf("%s/%s", dir, name)) == nil) { return }
+    }
+    cache := fmt.tprintf("%s/cache", dir)
+    entry := fmt.tprintf("%s/main.kvist", dir)
+    model := fmt.tprintf("%s/fields/fields.kvist", dir)
+    for source in ([][2]string{
+        {"values/values.kvist", `(package values)
+(defstruct Text [id: int])
+(defn- read-text [x: Text] -> int x.id)
+(defn- read-int [x: int] -> int x)
+(def read (overload read-text read-int))`},
+        {"billing/billing.kvist", `(package billing)
+(import f "../fields")
+(import v "../values")
+(def terms (f.attr 6))
+(def direct (f.Text (v.Text 7)))
+(defvar current: f.Text)
+(def- hidden (f.attr 8))`},
+    }) {
+        path := fmt.tprintf("%s/%s", dir, source[0])
+        testing.expect(t, os.write_entire_file_from_string(path, source[1]) == nil)
+    }
+    prefix :: `(package main)
+(import v "./values")
+(import b "./billing")
+`
+    source :: prefix + `(defn main [] (println (v.read b.terms.key) (v.read b.direct.key) (v.read b.current.key)))`
+    testing.expect(t, os.write_entire_file_from_string(entry, source) == nil)
+    for field, i in ([]string{"key", "key", "tag", "tag", "key"}) {
+        schema := fmt.tprintf(`(package fields)
+(import v "../values")
+(defstruct Text [%s: v.Text])
+(defmacro attr [id] ` + "`" + `(Text (v.Text ~id)))`, field)
+        testing.expect(t, os.write_entire_file_from_string(model, schema) == nil)
+        flat, issue, valid := kvist.compile_path(entry)
+        defer delete(flat)
+        defer kvist.compile_error_delete(&issue)
+        graph, failure, ok := kvist.compile_path_with_package_artifacts(entry, cache_dir = cache)
+        defer kvist.package_emit_result_delete(&graph)
+        defer kvist.compile_error_delete(&failure)
+        if field != "key" {
+            message :: "source package member is private or undefined: b.terms.key"
+            testing.expect(t, !valid && issue.message == message, issue.message)
+            testing.expect(t, !ok && failure.message == message, failure.message)
+            continue
+        }
+        if !testing.expect(t, valid, issue.message) || !testing.expect(t, ok, failure.message) { return }
+        if i == 1 { testing.expect(t, graph.packages_reused >= 3) }
+        for binding in ([]string{"terms", "direct", "current"}) {
+            testing.expect(t, strings.contains(flat, fmt.tprintf("v__read(b__%s.key)", binding)), flat)
+            testing.expect(t, strings.contains(graph.root.output, fmt.tprintf(".b__%s.key)", binding)), graph.root.output)
+        }
+    }
+    for member in ([]string{"hidden.key", "terms.id", "terms.key.id", "direct.typo"}) {
+        bad := fmt.tprintf("%s(defn main [] (println b.%s))", prefix, member)
+        testing.expect(t, os.write_entire_file_from_string(entry, bad) == nil)
+        graph, issue, ok := kvist.compile_path_with_package_artifacts(entry, cache_dir = cache)
+        defer kvist.package_emit_result_delete(&graph)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, !ok, member)
+        testing.expect_value(t, issue.message, fmt.tprintf("source package member is private or undefined: b.%s", member))
+    }
+}

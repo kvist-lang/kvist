@@ -27,8 +27,10 @@ importing repository for shipped packages.
 ## Fields of package bindings
 
 A package can export a record binding. A caller can read a direct field
-when the record type is declared in that package and is visible from
-the binding's type annotation or constructor.
+when the binding's annotation or constructor identifies a declared record.
+The record may come from another package. A macro such as `(f.attr 6)`
+can also expand to the constructor. Kvist checks the field against the
+expanded declaration without evaluating the macro a second time.
 
 ```clojure
 ;; In the billing package

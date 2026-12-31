@@ -45,12 +45,16 @@ record_member_scope :: proc(forms: []CST_Top_Form, prefix: string) {
     }
 }
 
-// Checking a package without a potential generator remains immediate.
-// For a candidate, bind the canonical name now and require proof of a
-// public declaration before publishing a snapshot or emitting any code.
+// A public binding can use a constructor from another package, possibly
+// revealed by expanding its initializer. Require proof of the exact field
+// before publishing a snapshot, even when the package has no generator.
 defer_member_lookup :: proc(alias: Alias_Prefix, name: string, span: Span) -> bool {
     state := discovering_members
-    if state == nil || state.finished || !state.candidates[alias.prefix] { return false }
+    if state == nil || state.finished { return false }
+    if !state.candidates[alias.prefix] {
+        dot := strings.index(name, ".")
+        if dot <= 0 || !contains_text(alias.exports[:], name[:dot]) { return false }
+    }
     append(&state.pending, Pending_Member{
         prefix = strings.clone(alias.prefix), alias = strings.clone(alias.alias),
         name = strings.clone(name), span = span, path = strings.clone(state.current_path),
@@ -88,13 +92,52 @@ publish_generated_exports :: proc(state: ^Generated_Members, aliases: []Alias_Pr
     }
 }
 
+// An initializer can now name a record from a different package. Use the
+// canonical names on both declarations and the same field checks as for
+// local constructors. Index only when a dotted reference needs proof.
+expanded_binding_fields :: proc(expanded: []CST_Top_Form, pending: []Pending_Member) -> (paths: map[string]bool) {
+    requested: map[string]bool
+    defer delete(requested)
+    for ref in pending {
+        if dot := strings.index(ref.name, "."); dot > 0 {
+            requested[fmt.tprintf("%s__%s", ref.prefix, ref.name[:dot])] = true
+        }
+    }
+    if len(requested) == 0 { return }
+    records: map[string]CST_Form
+    defer delete(records)
+    bindings: [dynamic]CST_Form
+    defer delete(bindings)
+    for top in expanded {
+        form := top.form
+        if i, ok := symbols_defstruct_field_index(form); ok {
+            records[form.items[1].text] = form.items[i]
+            continue
+        }
+        head := decl_head_name(form)
+        if head != "def" && head != "defvar" { continue }
+        if name, ok := decl_symbol_name(form); ok && requested[name] { append(&bindings, form) }
+    }
+    names: [dynamic]string
+    defer delete(names)
+    for form in bindings {
+        name, _ := decl_symbol_name(form)
+        append_binding_field_paths(&names, records, form, name)
+    }
+    for name in names { paths[name] = true }
+    return
+}
+
 finish_generated_members :: proc(expanded: []CST_Top_Form, imports: ^Root_Imports) -> (Compile_Error, bool) {
     state := discovering_members
     if state == nil || state.finished { return {}, true }
     state.finished = true
+    fields := expanded_binding_fields(expanded, state.pending[:])
+    defer delete(fields)
     for ref in state.pending {
         pkg := state.packages[ref.prefix]
-        if !contains_text(pkg.exports[:], ref.name) {
+        if !contains_text(pkg.exports[:], ref.name) &&
+           (len(fields) == 0 || !fields[fmt.tprintf("%s__%s", ref.prefix, ref.name)]) {
             return {
                 message = fmt.tprintf("source package member is private or undefined: %s.%s", ref.alias, ref.name),
                 span = ref.span, source_path = ref.path,
