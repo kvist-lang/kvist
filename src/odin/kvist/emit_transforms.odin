@@ -1549,6 +1549,11 @@ reduced_plain_results :: proc(e: ^Emitter, binding: Binding) -> bool {
 }
 
 emit_reduced_body_update_text :: proc(e: ^Emitter, form: CST_Form, acc_text, acc_ty: string, stop := "") -> (string, Compile_Error, bool) {
+    // An empty vector-clause body in cond expands to (do). Every
+    // reducer branch must supply an accumulator, even when it stops.
+    if decl_head_name(form) == "do" && len(form.items) == 1 {
+        return "", {message = "transduce expects a reducer result expression", span = form.span}, false
+    }
     if branch, ok := reduced_do_tail(form); ok {
         return emit_reduced_branch_update_text(e, branch, acc_text, acc_ty, stop)
     }

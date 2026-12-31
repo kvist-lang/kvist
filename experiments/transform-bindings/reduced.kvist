@@ -1,5 +1,6 @@
 (package tests)
 (import t "kvist:test")
+(import k "kvist:core")
 
 (defn- accept [x: int calls: ^int] -> [amount: int ok?: bool]
   (inc! calls^)
@@ -27,3 +28,33 @@
                    (if (< amount 0) (reduced total) (+ total amount))))
                0 xs) 10))
     (t.is (= calls 6))))
+
+(t.deftest cond-can-stop-an-inline-reducer
+  (let [xs ([]int [1 2 3 2])]
+    (t.is (= 1 (reduce (fn [n: int x: int] -> int
+                         (cond (> x 2) (reduced n)
+                               (= x 1) n
+                               :else (+ n 1)))
+                 0 xs)))
+    (t.is (= 1 (transduce (take 4)
+                 (fn [n: int x: int] -> int
+                   (cond (> x 2) (reduced n)
+                         (= x 1) n
+                         :else (+ n 1)))
+                 0 xs)))))
+
+(t.deftest vector-clauses-run-effects-only-on-the-selected-path
+  (let [xs ([]int [2 3 4])
+        seen 0 p (addr seen)
+        direct (reduce (fn [n: int x: int] -> int
+                         (k.cond [(= x 2) (+ n x)]
+                                 [:else (inc! p^) (reduced (+ n x))]))
+                 0 xs)
+        fused (transduce (take 3)
+                (fn [n: int x: int] -> int
+                  (cond [(= x 2) (+ n x)]
+                        [:else (inc! p^) (reduced (+ n x))]))
+                0 xs)]
+    (t.is (= direct 5))
+    (t.is (= fused 5))
+    (t.is (= seen 2))))

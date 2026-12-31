@@ -159,3 +159,34 @@ checked_reducers_select_one_handler_per_error_domain :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+inline_reducer_cond_requires_a_result_on_every_path :: proc(t: ^testing.T) {
+    for sample in ([]struct{op, clauses, diagnostic: string}{
+        {"reduce", "(> x 2) (reduced n) (= x 1) n :else (+ n 1)", ""},
+        {"transduce (take 4)", "(> x 2) (reduced n) (= x 1) n :else (+ n 1)", ""},
+        {"reduce", "(> x 2) (reduced n)", "final :else"},
+        {"transduce (take 4)", "(> x 2) (reduced n)", "expects test, then, and else"},
+        {"reduce", "(> x 2) (reduced n) :else n x", "test and result"},
+        {"reduce", "[(> x 2) (reduced n)] [:else]", "test and result"},
+        {"transduce (take 4)", "[(> x 2) (reduced n)] [:else]", "reducer result expression"},
+        {"reduce", "(> x 2) (reduced n x) :else n", "reduced expects one value"},
+        {"transduce (take 4)", "(> x 2) (reduced n x) :else n", "reduced expects one value"},
+        {"reduce", "(reduced n) x :else n", "as a result branch"},
+        {"transduce (take 4)", "(reduced n) x :else n", "as a result branch"},
+    }) {
+        source := strings.concatenate({`(package main)
+(defn count-until [xs: []int] -> int
+  (`, sample.op, " (fn [n: int x: int] -> int (cond ", sample.clauses, ")) 0 xs))"})
+        defer delete(source)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expectf(t, ok == (sample.diagnostic == ""), "%s: %s", source, issue.message) { continue }
+        if ok {
+            testing.expect(t, !strings.contains(output, "reduced("), output)
+        } else {
+            testing.expect(t, strings.contains(issue.message, sample.diagnostic), issue.message)
+        }
+    }
+}
