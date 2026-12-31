@@ -430,8 +430,10 @@ the resulting alias.
 
 This proof covers plain scalar keys, values and sibling results. Keeping
 the pointer, replacing the map or returning a borrowed table on one exit
-can prevent automatic cleanup. The [compiler tests](../tests/compiler_storage_effects_test.odin)
-check these cases and repeat the analysis after editing an imported
+can prevent automatic cleanup. Raw Odin can refer to the pointer inside
+a string, so the analysis also stops at opaque code in the producer's
+binding scope, adapter, callback or predicate.
+The [compiler tests](../tests/compiler_storage_effects_test.odin) check these cases and repeat the analysis after editing an imported
 callback or adapter. Inspect the linked decision with `kvist lifetimes`
 and `kvist lifetimes --calls`. A source-only symbol query can report an
 uncertain result before the imports and protocol implementation are linked.

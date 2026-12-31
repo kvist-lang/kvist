@@ -1,7 +1,7 @@
 package kvist
 
-import "core:strings"
 import "core:fmt"
+import "core:strings"
 
 // Facts about a selected parameter, not instructions to emit a delete.
 // In particular, consuming an argument need not destroy it. Unknown is
@@ -50,6 +50,19 @@ argument_storage :: proc(e: ^Emitter, arg: Call_Argument, field := "") -> (fact:
         fact.returns_argument = returns_argument
     }
     return
+}
+
+// Raw Odin can name a descriptor inside the literal, bypassing every
+// symbol-based use check. Include nested expressions and binding vectors.
+storage_has_opaque_code :: proc(forms: []CST_Form) -> bool {
+    for form in forms {
+        if len(form.items) == 0 { continue }
+        switch decl_head_name(form) {
+        case "odin", "raw-odin": return true
+        }
+        if storage_has_opaque_code(form.items[:]) { return true }
+    }
+    return false
 }
 
 // Only plain elements need no private destructor. A write through a
@@ -120,6 +133,7 @@ parameter_element_effect :: proc(e: ^Emitter, decl: ^Proc_Decl, param: Param) ->
     }
     record_view_dependency(e, decl.name)
     body := decl.body[:]
+    if storage_has_opaque_code(body) { return false, false }
     if indirect && decl.returns.single_ty == param.ty {
         last := body[len(body)-1]
         if decl_head_name(last) == "return" && len(last.items) == 2 { last = last.items[1] }
@@ -130,7 +144,6 @@ parameter_element_effect :: proc(e: ^Emitter, decl: ^Proc_Decl, param: Param) ->
     proof := Result_Path_Proof{e = e}
     frame := Result_Path_Frame{proof = &proof, key = {decl = decl}}
     for stmt in body {
-        if decl_head_name(stmt) == "odin" || decl_head_name(stmt) == "raw-odin" { return false, false }
         if returns_argument && result_form_contains_return(stmt) { return false, false }
         if !record_mentions(stmt, param.name) { continue }
         if decl_head_name(stmt) == "if" && len(stmt.items) == 4 {
@@ -158,7 +171,7 @@ storage_threads_accumulator :: proc(e: ^Emitter, adapter: ^Proc_Decl, depth := 0
     switch reduction_collection_operation(e, adapter.name) {
     case "reduce_slice", "reduce_cursor": return true
     }
-    if len(adapter.body) != 1 { return false }
+    if len(adapter.body) != 1 || storage_has_opaque_code(adapter.body[:]) { return false }
     call := adapter.body[0]
     proof := Result_Path_Proof{e = e}
     frame := Result_Path_Frame{proof = &proof, key = {decl = adapter}}
