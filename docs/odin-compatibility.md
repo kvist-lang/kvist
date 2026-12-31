@@ -6,6 +6,61 @@ Keep the August CI pin for now. On macOS arm64 the
 The release archives still fail mandatory REPL discovery with LLVM 20.
 Record the distribution and LLVM version when comparing results.
 
+## Results on 31 December 2026
+
+The candidate `bba8a185` and the next review have separate results.
+The macOS host was an M1 Pro running Sequoia 15.5. The Linux runs used
+native arm64 Odin in Ubuntu 24.04.5 under LinuxKit with Clang installed.
+These checks do not cover a native Windows or Linux amd64 runner.
+
+| Kvist | Host and distribution | Result |
+| --- | --- | --- |
+| `bba8a185` | macOS, Homebrew September `a2fb372b7`, LLVM 22.1.8 | Installation, 1,612 compiler tests, 33 CLI tests, 51 tracked suites, nREPL and both REPL configurations passed. |
+| `bba8a185` | macOS, August archive `902106f`, LLVM 20.1.8 | Installation, 231 focused compiler tests and 33 CLI tests passed. The backend stopped on `collection-contracts/pipeline` in the matrix and three direct runs. |
+| `bba8a185` | Linux, August archive `902106f`, LLVM 20.1.8 | Installation passed. The backend stopped on `examples/collections/frost-spells.kvist`. |
+| `8e6e42ec` | macOS, August archive | The six library step tests, two optional map tests and billing example passed. The pipeline failure persisted. |
+| `8e6e42ec` | Linux, August archive | The optimized installation passed, including both new suites, lookup of the installed `xf.step` macro and the billing report. |
+| `8e6e42ec` | Linux, December 12a archive `0cb00f8`, LLVM 20.1.8 | A single-module CLI printed `5` for the static overload and the expected three billing lines. All 6 step, 2 optional map and 13 pipeline tests passed with tracked memory. |
+
+With the December Homebrew bottle on macOS, the five-switch build of
+`8e6e42ec` passed the static callback control, 250 focused compiler tests,
+33 CLI tests and all 53 standard suites. Object checks passed for Linux
+amd64, arm64 and i386, Windows amd64 and Darwin amd64. The expanded
+run then stopped in the experimental `open-transforms` suite. Odin
+reported a missing local procedure in `llvm_backend_general.cpp(4577)`.
+Three single-module attempts on the generated suite from `1a52d1cd`
+also failed. This prevents qualifying that distribution for the full
+experimental configuration.
+
+Both August stops reported `src/llvm_backend_const.cpp(2093)` and
+`values[i] == nullptr`. In separate runs, both August archives and the
+December Linux archive passed the 18 ordinary REPL tests and failed
+only `incremental_llvm_uses_the_installed_odin_toolchain` when LLVM
+discovery was mandatory. The ordinary REPL can use a fallback.
+
+Single-module compilation is insufficient for August. Three successive
+single-module builds of the macOS pipeline control each failed a runtime
+assertion. In one case the reader made six pulls and reached invalid input
+after the writer should have stopped it at four pulls. Linux reported invalid LLVM indices on the
+same suite. Keep the execution checks alongside the object checks.
+
+On Linux arm64, a default December debug build at `bba8a185` failed at
+link time. The linker reported a thread-local definition of
+`kvist::active_derivation` and a non-thread-local reference from another
+object. The following build worked on both revisions and also ran the
+frost example on the candidate.
+
+```sh
+odin build src/cli/kvist -use-single-module -warnings-as-errors -out:./kvist
+./kvist run examples/collections/frost-spells.kvist
+./kvist test experiments/collection-contracts/pipeline/main.kvist --track-memory --ownership-audit
+```
+
+A pin change needs a distribution with a working native build, these
+application checks and mandatory LLVM discovery on the intended runners.
+Keep the August and December failures visible until that combination
+is verified.
+
 ## Overloads with constant callbacks
 
 The [entity update control](../experiments/static-extensions/overloaded-callback/main.kvist)
