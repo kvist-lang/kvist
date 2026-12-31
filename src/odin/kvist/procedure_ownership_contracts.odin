@@ -108,7 +108,7 @@ procedure_result_ownership_contract :: proc(
                        (decl.returns.kind == .Single &&
                        len(decl.body) > 0 &&
                        (borrowed_source_param_tracked(
-                            decl.body[len(decl.body)-1],
+                            e, decl.body[len(decl.body)-1],
                             decl.returns.single_ty,
                             decl.params[:],
                         ) ||

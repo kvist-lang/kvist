@@ -25,7 +25,7 @@ has_reducible_mapcat :: proc(e: ^Emitter, steps: []Transform_Step, input: string
         if !transform_changes_value(step.kind) { continue }
         ty = distinct_projection_type(e, step.callback, ty, step.kind)
         if step.kind != .Mapcat || ty == "Data" { continue }
-        if item, array := collection_element_type(ty); array {
+        if item, array := collection_element_type(native_array_type(e, ty)); array {
             ty = item
         } else {
             return ty != "" && transform_reduction_member(e, ty) != nil

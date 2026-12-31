@@ -25,14 +25,12 @@ type_text_can_borrow_return_from_param :: proc(return_ty, param_ty: string) -> b
     return false
 }
 
-borrowed_return_type_text :: proc(returns: Return_Spec) -> (string, bool) {
+borrowed_return_type_text :: proc(e: ^Emitter, returns: Return_Spec) -> (string, bool) {
     if returns.kind == .Single {
-        if returns.single_ty == "Data" ||
-           type_text_is_dynamic_array(returns.single_ty) ||
-           type_text_is_map(returns.single_ty) ||
-           type_text_is_string(returns.single_ty) ||
-           type_text_is_slice_or_fixed_array(returns.single_ty) {
-            return returns.single_ty, true
+        ty := native_array_type(e, returns.single_ty)
+        if ty == "Data" || type_text_is_dynamic_array(ty) || type_text_is_map(ty) ||
+           type_text_is_string(ty) || type_text_is_slice_or_fixed_array(ty) {
+            return ty, true
         }
         return "", false
     }
@@ -975,7 +973,25 @@ proc_decl_specialized_signature_for_args :: proc(e: ^Emitter, proc_decl: ^Proc_D
     return specialize_params(proc_decl.params[:], names[:], types[:]), result, true
 }
 
+// Keep the spelling of declarations, including distinct types. Collection
+// operations and cleanup work on the shape of a transparent array alias.
+native_array_type :: proc(e: ^Emitter, ty: string) -> string {
+    if e == nil || ty == "" || !type_identifier_start(ty[0]) { return ty }
+    ensure_emitter_indexes(e)
+    if _, found := e.const_indices[ty]; !found { return ty }
+    resolved := resolved_zero_type_text(e, ty, preserve_distinct = true)
+    if type_text_is_dynamic_array(resolved) || type_text_is_slice(resolved) || type_text_is_fixed_array(resolved) {
+        return resolved
+    }
+    return ty
+}
+
 obvious_form_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
+    ty, known := obvious_form_type_unresolved(e, form)
+    return native_array_type(e, ty), known
+}
+
+obvious_form_type_unresolved :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
     // Core macros lower type-obvious intrinsics such as count and casts to
     // odin-call. Preserve that result information so an enclosing block can
     // infer its IIFE return type without requiring an annotation from outside.
