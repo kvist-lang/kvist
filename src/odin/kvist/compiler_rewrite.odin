@@ -234,6 +234,17 @@ rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Al
             return strings.clone("kvist.append"), {}, true
         }
     }
+    // A compact map is one symbol. Resolve both component types as in
+    // (map K V), including package aliases and nested array spellings.
+    if key, value, ok := map_type_parts(body); ok && key != "" && value != "" && value[0] != '.' {
+        k, key_err, key_ok := rewrite_type_form_symbols(make_symbol_form(key, span), locals, aliases, prefix)
+        if !key_ok { return "", key_err, false }
+        v, value_err, value_ok := rewrite_type_form_symbols(make_symbol_form(value, span), locals, aliases, prefix)
+        if !value_ok { return "", value_err, false }
+        if k.text != key || v.text != value {
+            return fmt.tprintf("%s%smap[%s]%s", quote_prefix, operator_prefix, k.text, v.text), {}, true
+        }
+    }
     if len(body) > 0 && body[0] == '[' {
         close := -1
         for ch, i in body {
