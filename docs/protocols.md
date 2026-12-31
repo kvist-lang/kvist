@@ -277,6 +277,12 @@ about missing values, so `(map u.email users)` reports an error at
 and label a missing address. Its boolean reader works directly in
 `(filter u.active? users)`.
 
+A reader returning a named pair such as `[n: int found: bool]` can
+serve as a `keep` transform. For example, `(transduce (keep i.amount)
++ 0 ids)` sums only the values whose flag is true. The second result
+must be a boolean. An enum status requires an explicit decision about
+which values to keep.
+
 Each concrete struct has at most one registration. The two parameters
 must be concrete and borrowed, without defaults. The reader may be
 private. The usual import rules apply to separate adapters. This

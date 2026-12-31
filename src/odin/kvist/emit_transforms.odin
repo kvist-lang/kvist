@@ -909,6 +909,14 @@ keep_callback_member :: proc(
     e: ^Emitter, callback: CST_Form, name, input: string, indexed: bool,
 ) -> (^Proc_Decl, Compile_Error) {
     if fn, found := find_proc_decl(e, name); found { return fn, {} }
+    // A closed Callable reader supplies the receiver. Its one remaining
+    // parameter is the item, and keep checks the full named result below.
+    if !indexed {
+        if fn := callable_constant_proc(e, callback); fn != nil {
+            if issue := callable_callback_input_error(e, fn, callback, input); issue.message != "" { return nil, issue }
+            return fn, {}
+        }
+    }
     group, found := find_overload_decl(e, name)
     if !found || input == "" || group.operation != nil ||
        group.derived_overload != nil || len(group.extension_members) != 0 { return nil, {} }
@@ -947,10 +955,19 @@ keep_callback_call :: proc(
                 return "", "", Compile_Error{message = fmt.tprintf("%s transform callback expects %s but pipeline has %s", op, param.ty, params[start+i].ty), span = callback.span}, false
             }
         }
-        if failure, valid := validate_callback_decl(e, decl, callback.span); !valid {
+        // The unary wrapper forwards both results. Inspect the reader's
+        // own body to distinguish a borrowed alias from consumption and
+        // to prove whether the projected value needs cleanup.
+        producer := decl
+        if decl.name != name && callable_constant_proc(e, callback) == decl {
+            if reader, found := find_proc_decl(e, decl_head_name(decl.body[0])); found {
+                producer = reader
+            }
+        }
+        if failure, valid := validate_callback_decl(e, producer, callback.span); !valid {
             return "", "", failure, false
         }
-        resolved^ = decl^
+        resolved^ = producer^
         returns = decl.returns
         callee := callback
         if decl.name != name {

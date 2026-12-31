@@ -11,17 +11,22 @@ CALLABLE_CALLBACKS :: `(package attributes)
 (defstruct User [amount: int active: bool])
 (defstruct Number [key: string])
 (defstruct Predicate [key: string])
+(defstruct Optional [key: string])
 (defstruct Text [key: string])
 (defenum Status [Ok Missing])
 (def amount (Number "user/amount"))
 (def active? (Predicate "user/active"))
+(def present (Optional "user/present"))
 (def email (Text "user/email"))
 (defn- read-amount [attr: Number user: User] -> int user.amount)
 (defn- enabled? [attr: Predicate user: User] -> bool user.active)
+(defn- read-present [attr: Optional user: User] -> [n: int found: bool]
+  (return user.amount user.active))
 (defn- read-email [attr: Text user: User] -> [value: string status: Status]
   (return "" .Missing))
 (extend-type Number Callable (invoke read-amount))
 (extend-type Predicate Callable (invoke enabled?))
+(extend-type Optional Callable (invoke read-present))
 (extend-type Text Callable (invoke read-email))
 `
 
@@ -39,6 +44,7 @@ callable_package_constants_as_unary_callbacks :: proc(t: ^testing.T) {
     testing.expect(t, os.write_entire_file_from_string(main, `(package main)
 (import u "./attrs")
 (def selected (comp (filter u.active?) (map u.amount)))
+(def kept (keep u.present))
 (defn label [attr: u.Number] -> int (len attr.key))
 (defn read-one [f: (fn [x: u.User] -> int) user: u.User] -> int (f user))
 (defn apply-one [$f: (fn [x: u.User] -> int) user: u.User] -> int (f user))
@@ -47,7 +53,9 @@ callable_package_constants_as_unary_callbacks :: proc(t: ^testing.T) {
 (defn report [users: []u.User]
   (let [values (map u.amount users)
         active (filter u.active? users)
-        totals (into [dynamic]int selected users)]
+        totals (into [dynamic]int selected users)
+        amounts (into [dynamic]int kept users)]
+    (println amounts (transduce (keep u.present) + 0 users))
     (println values active totals (transduce selected + 0 users))
     (println (check-email u.email users[0]))
     (println (label u.amount) (read-one u.amount users[0]) (apply-one u.amount users[1]))))`) == nil)
@@ -55,6 +63,7 @@ callable_package_constants_as_unary_callbacks :: proc(t: ^testing.T) {
     defer delete(code)
     defer kvist.compile_error_delete(&issue)
     if !testing.expect(t, ok, issue.message) { return }
+    testing.expect_value(t, strings.count(code, "u__present__kvist_invoke(kvist_item)"), 2)
     for fragment in ([]string{
         "(u__amount__kvist_invoke, users)", "(u__active_p__kvist_invoke, users)",
         "u__active_p__kvist_invoke(kvist_item)", "u__amount__kvist_invoke(kvist_item)",
@@ -68,6 +77,9 @@ callable_package_constants_as_unary_callbacks :: proc(t: ^testing.T) {
 callable_callbacks_require_matching_input_and_result :: proc(t: ^testing.T) {
     when !kvist.STATIC_PROTOCOLS { return }
     for sample in ([]struct{expr, label, expected: string}{
+        {"(transduce (keep email) + 0 users)", "email", "must return [value: T ok: bool]"},
+        {"(into [dynamic]int (keep amount) users)", "amount", "must return [value: T ok: bool]"},
+        {"(transduce (keep present) + 0 ([]int [1]))", "present", "expects User, got int"},
         {"(map email users)", "email", "handle the status"},
         {"(filter email users)", "email", "handle the status"},
         {"(into [dynamic]string (map email) users)", "email", "handle the status"},
@@ -105,4 +117,32 @@ callable_callback_shadowing_respects_saved_rule :: proc(t: ^testing.T) {
     if !testing.expect(t, ok, issue.message) { return }
     testing.expect(t, strings.contains(code, "read_one(amount,"))
     testing.expect(t, strings.contains(code, "amount__kvist_invoke(kvist_item)"))
+}
+
+@(test)
+callable_keep_preserves_reader_ownership :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    for sample in ([]struct{body: string, deletes: int}{
+        {"(return (make [dynamic]int 3) (> (len xs) 0))", 1},
+        {"(return xs true)", 0},
+        {"(delete xs) (return (make [dynamic]int 3) true)", -1},
+    }) {
+        source := fmt.tprintf(`(package main)
+(import "kvist:protocols" :refer [extend-type Callable])
+(defstruct Field [])
+(def row (Field))
+(defn read-row [field: Field xs: [dynamic]int] -> [value: [dynamic]int present: bool]
+  %s)
+(extend-type Field Callable (invoke read-row))
+(defn run [rows: [][dynamic]int] -> [dynamic][dynamic]int
+  (into [dynamic][dynamic]int (keep row) rows))`, sample.body)
+        code, issue, ok := kvist.compile_source(source)
+        defer delete(code)
+        defer kvist.compile_error_delete(&issue)
+        if sample.deletes < 0 {
+            testing.expect(t, !ok && strings.contains(issue.message, "callback inputs are borrowed"), issue.message)
+        } else if testing.expect(t, ok, issue.message) {
+            testing.expect_value(t, strings.count(code, "delete(kvist_xform_"), sample.deletes)
+        }
+    }
 }
