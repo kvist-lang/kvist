@@ -1,0 +1,22 @@
+(package preview)
+(import data "kvist:data")
+(import bundle "../src/target_config_bundle")
+(import plan "../src/target_config_plan")
+
+;; The portable document omits authority, usage history and local revision.
+(defn project [snapshot: Data] -> [document: Data ok?: bool]
+  (when (not (data.map? snapshot)) (return nil false))
+  (bundle.project-v1 (get snapshot :source)))
+
+(defn compare [snapshot: Data desired: Data] -> [report: Data problem: string]
+  (let [validation (bundle.validate-v1 desired)]
+    (when (!= validation .Ok)
+      (return nil (bundle.validation-code-text validation))))
+  (let [[current ready?] (project snapshot)]
+    (when (not ready?) (return nil "invalid-snapshot"))
+    (let [facts (get snapshot :evidence)]
+      (when (not (data.map? facts)) (return nil "invalid-evidence"))
+      (let [evidence (data.assoc facts :current current)
+            [result code] (plan.plan-v1 desired evidence)]
+        (when (!= code .Ok) (return nil (plan.plan-code-text code)))
+        (return result "")))))
