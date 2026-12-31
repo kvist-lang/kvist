@@ -1,0 +1,27 @@
+{:source
+ {:custom-kinds
+  [{:id "kind-exhibit" :workspace-id "museum-demo"
+    :singular-name "Exhibit" :plural-name "Exhibits"
+    :status-enabled true :order 1 :retired false :deleted false
+    :ever-used true :created-by "curator" :created-operation-id "setup"
+    :modified-by "curator" :modified-operation-id "revision-five"}]
+  :extension-definitions [] :relationship-roles []
+  :statuses
+  [{:id "status-on-loan" :workspace-id "museum-demo"
+    :item-kind "kind-exhibit" :label "On loan" :role "active"
+    :order 2 :retired false :deleted false :ever-used true
+    :created-by "curator" :created-operation-id "setup"
+    :modified-by "curator" :modified-operation-id "revision-five"}]
+  :actors [] :agent-profiles [] :saved-views [] :capture-presets []}
+ :evidence
+ {:workspace-revision 5 :current nil
+  :authority {:custom-kind true :property-definition false :relationship-role false
+              :status true :agent-actor false :saved-view false :capture-preset false}
+  :preflight
+  [{:id "kind-exhibit" :found true :family "custom-kind" :state "active"
+    :ever-used true :builtin false :profile-found false :profile-revision 0
+    :used-property-definition-ids []}
+   {:id "status-on-loan" :found true :family "status" :state "active"
+    :ever-used true :builtin false :profile-found false :profile-revision 0
+    :used-property-definition-ids []}]
+  :dependencies []}}

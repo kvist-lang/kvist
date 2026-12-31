@@ -1,0 +1,44 @@
+(package main)
+(import fmt "core:fmt")
+(import os "core:os")
+(import edn "kvist:edn")
+(import data "kvist:data")
+(import bundle "../src/target_config_bundle")
+(import preview "../preview")
+
+(defn- error [path: string message: string] -> int
+  (fmt.eprintf "%s: %s\n" path message)
+  1)
+
+(defn- run [command: string path: string target: string] -> int
+  (let [[doc issue ok] (edn.try-read-file path)]
+    (when (not ok)
+      (let [message (edn.format-error issue) :defer] (return (error path message))))
+    (when (= command "export")
+      (let [[portable valid] (preview.project doc)]
+        (when (not valid) (return (error path "invalid-snapshot")))
+        (let [text (bundle.encode-v1 portable) :defer]
+          (println text)
+          (return 0))))
+    (when (= command "validate")
+      (let [code (bundle.validate-v1 doc)]
+        (when (!= code .Ok) (return (error path (bundle.validation-code-text code))))
+        (println "valid")
+        (return 0)))
+    (let [[snapshot problem read?] (edn.try-read-file target)]
+      (when (not read?)
+        (let [message (edn.format-error problem) :defer] (return (error target message))))
+      (let [[report failure] (preview.compare snapshot doc)]
+        (when (!= failure "")
+          (return (error (if (or (= failure "invalid-snapshot") (= failure "invalid-evidence"))
+                           target path) failure)))
+        (edn.prn report)
+        (if (data.bool (get report :blocked)) 3 0)))))
+
+(defn main []
+  (when (and (= (count os.args) 3) (or (= os.args[1] "export") (= os.args[1] "validate")))
+    (os.exit (run os.args[1] os.args[2] "")))
+  (when (and (= (count os.args) 4) (= os.args[1] "plan"))
+    (os.exit (run "plan" os.args[2] os.args[3])))
+  (fmt.eprintln "Usage: config export SNAPSHOT | validate BUNDLE | plan BUNDLE SNAPSHOT")
+  (os.exit 2))

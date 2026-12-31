@@ -1,0 +1,63 @@
+(package checks)
+(import t "kvist:test")
+(import os "core:os")
+(import fmt "core:fmt")
+(import edn "kvist:edn")
+(import data "kvist:data")
+(import bundle "../src/target_config_bundle")
+(import preview "../preview")
+
+;; Kvist runs tests in a build directory. Keep fixture paths independent of it.
+(defn- fixture [name: string] -> Data
+  (let [dir (os.get-env "CONFIG_FIXTURES" context.temp-allocator)]
+    (edn.read-file (fmt.tprintf "%s/%s" dir name))))
+
+(t.deftest a-portable-export-preserves-the-snapshot-and-round-trips
+  (let [snapshot (fixture "snapshot.edn")
+        original (edn.write snapshot) :defer
+        [doc ok] (preview.project snapshot)
+        text (bundle.encode-v1 doc) :defer
+        copy (edn.read text)
+        [result failure] (preview.compare snapshot copy)]
+    (t.is ok)
+    (t.is (data.equal? doc copy))
+    (t.is (= failure ""))
+    (t.is (not (data.bool (get result :blocked))))
+    (t.is (= (data.int (get result :workspace-revision)) 5))
+    (t.is (= (data.count (get result :actions)) 2))
+    (for [action (get result :actions)]
+      (t.is (= (data.string (get action :action)) "no-op"))
+      (t.is (= (data.count (get action :fields)) 0)))
+    (let [after (edn.write snapshot) :defer] (t.is (= original after)))))
+
+(t.deftest a-label-change-updates-one-field
+  (let [snapshot (fixture "snapshot.edn")
+        desired (fixture "rename.edn")
+        [result failure] (preview.compare snapshot desired)
+        actions (get result :actions)
+        unchanged (data.item-at actions 0)
+        renamed (data.item-at actions 1)
+        fields: Data [":label"]]
+    (t.is (= failure ""))
+    (t.is (not (data.bool (get result :blocked))))
+    (t.is (= (data.count actions) 2))
+    (t.is (= (data.string (get unchanged :action)) "no-op"))
+    (t.is (= (data.string (get renamed :id)) "status-on-loan"))
+    (t.is (= (data.string (get renamed :action)) "update"))
+    (t.is (data.equal? fields (get renamed :fields)))))
+
+(t.deftest an-immutable-change-blocks-the-plan
+  (let [snapshot (fixture "snapshot.edn")
+        desired (fixture "immutable.edn")
+        [result failure] (preview.compare snapshot desired)
+        kind (data.item-at (get result :actions) 0)]
+    (t.is (= failure ""))
+    (t.is (data.bool (get result :blocked)))
+    (t.is (= (data.string (get kind :code)) "immutable-semantic-mismatch"))))
+
+(t.deftest an-unknown-kind-never-reaches-the-plan
+  (let [snapshot (fixture "snapshot.edn")
+        desired (fixture "bad.edn")
+        [result failure] (preview.compare snapshot desired)]
+    (t.is (= failure "invalid-internal-reference"))
+    (t.is (data.nil? result))))
