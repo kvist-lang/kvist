@@ -58,6 +58,25 @@ mapcat_record_overload :: proc(frame: Result_Path_Frame, name: string, args: []C
     return callback_member_for_inputs(&scope, name, inputs)
 }
 
+// A producer may pass its borrowed input to a helper that reads an
+// opaque handle. Only the helper's by-value result may leave the call.
+// Leave the parameter bit clear so no text or handle can depend on it.
+mapcat_handle_input :: proc(frame: Result_Path_Frame, arg: CST_Form, param: Param) -> bool {
+    if param.ownership == .Owned || param.mutable || arg.kind != .Symbol ||
+       len(frame.key.decl.params) != 1 || frame.key.parameters & 1 == 0 { return false }
+    input := frame.key.decl.params[0]
+    if input.ty != param.ty || input.ownership == .Owned || !result_symbol_maps_to_name(arg, input.name) { return false }
+    if _, local := result_path_lookup(frame, input.name); local { return false }
+    e := frame.proof.e
+    record, known := find_struct_decl(e, input.ty)
+    if !known { return false }
+    for field in record.fields {
+        if field.owns_string || field.owns_dynamic_array { return false }
+        if !type_text_is_plain_value(e, field.ty) && resolved_zero_type_text(e, field.ty) != "rawptr" { return false }
+    }
+    return result_path_stable(frame, input.name, input.ty, frame.key.decl.body[:])
+}
+
 // Follow literal text, borrowed inputs and the actual arguments of a
 // producer. Neither a string-producing allocation nor a local view
 // suffices as a proof of stable backing.
@@ -112,8 +131,11 @@ mapcat_record_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
     key := Result_Dependency_Key{decl = fn}
     for p, i in fn.params {
         if type_text_is_plain_value(e, p.ty) { continue }
-        if (p.ty != "string" && !mapcat_record_type(e, p.ty)) ||
-           !result_path_value(next, form.items[i+1], p.ty) { return false }
+        if p.ty != "string" && !mapcat_record_type(e, p.ty) {
+            if !mapcat_handle_input(frame, form.items[i+1], p) { return false }
+            continue
+        }
+        if !result_path_value(next, form.items[i+1], p.ty) { return false }
         key.parameters |= u64(1) << uint(i)
     }
     return result_path_proc(frame.proof, key, next.depth)
