@@ -666,6 +666,17 @@ to clean up its elements. Kvist follows simple helpers and local aliases.
 A callback may also return `nil`. Mixing a proven allocation with a
 borrowed result or returning a window into that allocation is rejected.
 
+#### Mapcat records
+
+A fresh dynamic array literal can also hold records with plain fields
+and borrowed text, including nested records. Kvist checks each result
+path and follows helpers to the returned fields. String literals and
+proven borrows can outlive the temporary array. A newly allocated string
+inside a record would need its own cleanup. The compiler rejects that
+case, along with nested dynamic buffers and results with unclear ownership.
+A [transaction example](transforms.md#composing-arrays-of-changes)
+shows how to return several records from one input.
+
 A named transform callback must resolve to the procedure whose body
 was checked. If a parameter shadows a package procedure, call the
 parameter inside a typed `fn`. Its result cannot inherit the package

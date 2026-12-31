@@ -249,6 +249,12 @@ where supported:
 Only successful results pass to the next step. A temporary Data result
 is released even when the callback returns `false` or a later step stops.
 
+A constant [Callable reader](protocols.md#calling-a-struct-value) with
+a named result pair such as `[amount: int present: bool]` works in
+`(into [dynamic]int (keep i.amount) rows)`. A recorded zero survives.
+If the second result is an enum, use a function to decide which
+statuses count as present.
+
 An ordinary overload can serve as the reader. Kvist selects a single
 member from the type reaching this step, plus the index type `int`
 for `keep-indexed`. Then it checks the pair and its cleanup. A matching
@@ -451,6 +457,32 @@ expansion. It excludes that value and never resumes at the next input.
 A reducer's `reduced` ends the whole reduction. A `break` in a transformed
 `for` exits that loop, including all generated `mapcat` loops. A nested
 user-written `for` or `while` keeps its own `break` target.
+
+### Composing arrays of changes
+
+A transparent array alias works as a collection and as an output type.
+The following [invoice example](../experiments/functional-vev/transactions/README.md)
+uses an independent array for every group of changes.
+
+```clojure
+(defstruct Change [id: int word: string])
+(def Tx (dynamic Change))
+
+(defn edits [id: int] -> Tx
+  ([dynamic]Change [(Change id "paid") (Change id "posted")]))
+
+(defn first-three [ids: []int] -> Tx
+  (into Tx (comp (mapcat edits) (take 3)) ids))
+```
+
+For IDs 100 and 200, the result contains both changes for 100 and only
+the first change for 200. Each temporary array is released, including
+the partially read second array. The caller owns the result. An existing
+array can also seed a new one. `(into a a)` copies both sets of entries
+into independent storage and leaves `a` unchanged.
+
+The copies share the string bytes. Keep their backing storage alive
+through the last read. See [ownership of the temporary arrays](ownership.md#mapcat-records).
 
 ### Expanding a Reducible value with mapcat
 
