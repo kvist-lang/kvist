@@ -1,5 +1,4 @@
 (package main)
-(import belt "belt")
 (import fmt "core:fmt")
 (import os "core:os")
 (import edn "kvist:edn")

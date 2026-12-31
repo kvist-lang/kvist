@@ -76,11 +76,18 @@ comparison places 1.0.4 first. In `local-order` a parameter named `compare`
 shadows the import. Its caller supplies a comparison by patch alone, so
 patch 4 follows patch 0.
 
+- A registration declared in the package that defines the receiver struct
+  follows that type through imports. If `items` defines `Items` and registers
+  it with `coll.Reducible`, a `model` package can use `(transduce (filter
+  positive?) + 0 (i.Items 3))`. The application only needs to import `model`.
+  The [package tests](../tests/compiler_package_identity_test.odin) cover
+  sibling files, import order and a second package with its own `Items`.
 - The application selects one implementation per protocol and concrete
-  receiver for the whole program. An adapter in the entry package also
-  works. Loading the same package through a [dependency](../experiments/protocol-candidate/bridge/bridge.kvist)
-  alone leaves its adapter inactive. Removing the direct import must point
-  to the receiver in `ops.later` and identify the adapter to import.
+  receiver for the whole program. To register a type from another package,
+  declare the adapter in the entry package or import the adapter directly.
+  Loading a separate adapter through a [dependency](../experiments/protocol-candidate/bridge/bridge.kvist)
+  alone leaves it inactive. Removing the direct import points to the
+  receiver in `ops.later` and identifies the adapter to import.
 - Two visible registrations are an error. The diagnostic must name both
   source locations in a stable order. Changing import order cannot choose
   a winner.

@@ -464,8 +464,9 @@ The [checker](../../src/odin/kvist/experimental_protocols.odin) uses the
 same linked members as static call resolution. It compares fully qualified
 types after resolving aliases. A second package's Invoice remains distinct.
 Validation runs after the application selects visible adapters and before
-specialization or Odin emission. A purely transitive adapter import adds
-no registrations. A receiver with no visible implementation of any member
+specialization or Odin emission. Registrations declared alongside a
+receiver struct follow that type. A transitive import of a separate
+adapter adds no registrations. A receiver with no visible implementation of any member
 has made no promise. Calling an unsupported operation still gives the
 ordinary missing implementation error.
 
@@ -1281,9 +1282,9 @@ only check scale. The dependency graph is the reason to pursue B.
 
 ## Behavior under test
 
-- The application opts in by declaring adapters locally or importing them
-  directly. One set applies to the whole compilation. A transitive import
-  alone has no effect, even if it loads the package first.
+- A package can implement a protocol for its own struct across any import
+  chain. The application opts in to separate adapters by declaring them
+  locally or importing them directly. One set applies to the whole compilation.
 - A missing invoice adapter gives a Kvist error from the lookup in
   `same-id?`. Two competing adapters give the same conflict with both
   source locations in either import order. Adding the adapter back works.

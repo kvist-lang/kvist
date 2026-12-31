@@ -15,14 +15,16 @@ def test_dispatch(compiler, work, app, run):
     assert any(t.endswith("belt__Belt") for t in receivers), receivers
 
     main = root / "main.kvist"
-    # Importing plan alone cannot activate its belt adapter. A failure
-    # should identify the registration before the entry import is restored.
+    # Belt owns its registrations. A redundant entry import, even if
+    # loaded before plan, must produce the same manifest as plan alone.
     original = main.read_text()
-    main.write_text(original.replace('(import belt "belt")\n', ''))
+    assert '(import belt "belt")' not in original
+    main.write_text(original.replace('(package main)', '(package main)\n(import belt "belt")'))
     try:
-        diagnostic = run(compiler, "frontend-check", main, failure="Import the adapter package directly")
-        assert "Belt" in diagnostic.stderr and "Reducible" in diagnostic.stderr
-        assert "belt.kvist" in diagnostic.stderr and "plan.kvist" in diagnostic.stderr
+        control = work / "direct-cli"
+        run(compiler, "build", main, "--out", control, "--ownership-audit")
+        direct = run(control, root / "sample.edn").stdout
+        assert direct == (root / "sample.txt").read_text()
     finally:
         main.write_text(original)
     binary = work / "dispatch-cli"

@@ -51,8 +51,9 @@ diff "$app/sample.txt" "$work/next.edn"
 ## Code and checks
 
 The [belt adapter](belt/belt.kvist) supplies Counted and Indexed. Its
-iterator also supplies Reducible. The application imports the adapter
-directly to opt in. The view borrows a slice of validated native
+iterator also supplies Reducible. The entry package imports only the
+planner and its runtime dependencies. The planner imports `belt`, which
+also owns the `Belt` struct. The view borrows a slice of validated native
 records. [Planning](plan/plan.kvist) uses a reduction with a captured
 slice of flags. The reduction stops as soon as the van is full.
 Two filters traverse the belt to report selected and deferred parcels

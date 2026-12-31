@@ -568,8 +568,9 @@ native dynamic array, even for Data input. Adapter authors can use
 reader one item at a time.
 
 Use `extend-type` from `kvist:protocols` to register a type with Counted,
-Indexed or Reducible. Declare an adapter in the application package or
-import its package directly. Transitive imports do not activate adapters.
+Indexed or Reducible. A registration in the struct's own package follows
+the struct through imports. For a [separate adapter](protocols.md#what-the-application-chooses),
+declare it in the application package or import its package directly.
 The compiler selects the target statically. A single implementation of
 `reduce-step` supports the positional queries and [fused transforms](transforms.md#sources)
 as well as eager reduction. Supply an iterator for `for` loops.
@@ -578,10 +579,8 @@ Build with `-define:KVIST_EXPERIMENTAL_EXTENSIONS=true` for inline
 implementations, multiple methods and automatic registration of an
 iterator with `coll.reducible-from`. In the experimental
 [conveyor application](../experiments/static-extensions/dispatch/README.md)
-the entry package imports both `plan` and `belt`. Importing only `plan`
-leaves the compiler without a reduction for `Belt`. If it can identify
-the indirect registration, the diagnostic points to the file that
-provides the adapter.
+the entry package imports only `plan`. The planner imports `belt`, which
+defines `Belt` and registers its reduction, size and indexing operations.
 
 ### Counting by a key
 

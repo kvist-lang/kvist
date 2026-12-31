@@ -1267,8 +1267,10 @@ scalar, project a record or return a plain value and a presence flag.
 A scalar method accepts a plain struct or a record with borrowed string
 fields, including strings in nested records. Keep the text alive for
 the call. The [collection contracts](protocols.md#collection-contracts)
-let a struct provide reduction, size or indexing independently. Register a named procedure in the entry package or
-import the adapter package directly. The compiler checks the signature
+let a struct provide reduction, size or indexing independently. A registration
+in the struct's defining package follows the type through imports. For an
+external adapter, register a named procedure in the entry package or import
+the adapter package directly. The compiler checks the signature
 and rejects conflicting registrations. The selected method becomes a
 direct procedure call. Pass a function explicitly when different calls
 in the same program need different policies.
