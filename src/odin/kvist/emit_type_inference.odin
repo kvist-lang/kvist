@@ -634,9 +634,25 @@ collection_overload_member :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_
     return nil
 }
 
-// Destructuring fixes the result count. If every viable declaration with
-// that count agrees, callbacks can capture those locals by value. Keep the
-// overload intact for Odin and never infer a result owner from agreement.
+// A concrete struct without promoted fields cannot be a different
+// struct or a scalar. Opaque types and generic parameters may still
+// match. This filter never ranks implicit conversions.
+binding_argument_struct :: proc(e: ^Emitter, arg: CST_Form) -> ^Struct_Decl {
+    if arg.kind != .Symbol && arg.kind != .List { return nil }
+    if arg.kind == .List && len(arg.items) > 0 && arg.items[0].local_call { return nil }
+    ty, known := obvious_form_type(e, arg)
+    if !known { return nil }
+    record, found := find_struct_decl(e, ty)
+    if !found { return nil }
+    for field in record.fields {
+        if field.is_using { return nil }
+    }
+    return record
+}
+
+// Destructuring fixes the result count. Bind the types only when the
+// remaining declarations agree. Leave dispatch to Odin and never infer
+// a result owner from this agreement.
 overload_binding_results :: proc(e: ^Emitter, name: string, call: CST_Form, count: int) -> []Named_Return {
     if count < 2 || call.items[0].local_call { return nil }
     group, found := find_overload_decl(e, name)
@@ -644,14 +660,29 @@ overload_binding_results :: proc(e: ^Emitter, name: string, call: CST_Form, coun
     if _, local := lookup_local_type(e, name); local { return nil }
     args := call.items[1:]
     if first_keyword_arg_tail_start(args) >= 0 { return nil }
+    actuals: []^Struct_Decl
+    defer delete(actuals)
     common: []Named_Return
-    for member in group.overload_members {
+    candidates: for member in group.overload_members {
         fn, known := find_proc_decl(e, member)
         if !known { return nil }
         if !proc_accepts_positional_arg_count(fn, len(args)) || len(fn.returns.named) != count { continue }
         vars := proc_decl_generic_candidates(fn)
         defer delete(vars)
         if len(vars) != 0 { return nil }
+        if actuals == nil {
+            actuals = make([]^Struct_Decl, len(args))
+            for arg, i in args { actuals[i] = binding_argument_struct(e, arg) }
+        }
+        for actual, i in actuals {
+            if actual == nil { continue }
+            expected := fn.params[i].ty
+            if other, concrete := find_struct_decl(e, expected); concrete {
+                if other != actual { continue candidates }
+            } else if type_text_is_plain_value_scalar(expected) || expected == "string" {
+                continue candidates
+            }
+        }
         if common == nil {
             common = fn.returns.named[:]
             continue

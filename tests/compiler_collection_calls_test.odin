@@ -1,5 +1,6 @@
 package tests
 
+import "core:fmt"
 import "core:strings"
 import "core:testing"
 import kvist "../src/odin/kvist"
@@ -86,4 +87,74 @@ collection_into_preserves_data_array_and_user_generic_dispatch :: proc(t: ^testi
     testing.expect(t, strings.contains(output, "__data__into(before, xs)"))
     testing.expect(t, strings.contains(output, "return c__into_array__kvist_mapping_"))
     testing.expect(t, strings.contains(output, "return client__into_array__kvist_mapping_"))
+}
+
+@(test)
+destructured_overloads_keep_concrete_reduction_sources :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    source :: `(package main)
+(import c "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+(defstruct Item [id: int])
+(defstruct Rows [items: []Item])
+(defstruct Joined [items: []Item])
+(defstruct Field [n: int])
+(def field (Field 1))
+(defn by [n: int] -> Field (Field n))
+(defn get-field [key: Field] -> [row: Item ok: bool] (return (Item key.n) true))
+(defn get-number [key: int] -> [n: int ok: bool] (return key true))
+(def lookup (overload get-number get-field))
+(defn from-one [item: Item key: Field] -> [rows: Rows ok: bool] (return (Rows) true))
+(defn from-many [items: Rows key: Field] -> [joined: Joined ok: bool] (return (Joined items.items) true))
+(def select (overload from-many from-one))
+(defn visit [step: (fn [a: $A x: Item] -> [v: A done?: bool]) init: A xs: Rows] -> A
+  (c.reduce-slice step init xs.items))
+(defn scan [step: (fn [a: $A x: Item] -> [v: A done?: bool]) init: A xs: Joined] -> A
+  (c.reduce-slice step init xs.items))
+(extend-type Rows c.Reducible (reduce-step visit))
+(extend-type Joined c.Reducible (reduce-step scan))
+(defn main []
+  (let [[item _] (lookup field)
+        [rows _] (select item field)
+        [x hit] (first rows)
+        [same _] (lookup (by 1))
+        [more _] (select same field)
+        [joined _] (select more field)
+        ids (into [dynamic]int (map .id) joined) :defer]
+    (println hit x.id (len ids))))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    // Odin still dispatches the overloads. Kvist can select both distinct
+    // adapters when lowering the next uses of the destructured values.
+    for fragment in ([]string{
+        "rows, _ := select(item, field)", "joined, _ := select(more, field)",
+        "visit__kvist_capture_", "_ = scan(kvist_step,",
+    }) {
+        testing.expect(t, strings.contains(output, fragment), fragment)
+    }
+}
+
+@(test)
+destructured_overloads_leave_ambiguous_sources_unknown :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    for sample in ([]struct{other, actual: string}{
+        {"Rich", "Rich"}, {"$T", "Key"}, {"any", "Key"},
+    }) {
+        source := fmt.tprintf(`(package main)
+(defstruct Key [n: int])
+(defstruct Rich [key: Key :using])
+(defn left [x: Key] -> [rows: []int ok: bool] (return nil true))
+(defn right [x: %s] -> [rows: []string ok: bool] (return nil true))
+(def lookup (overload left right))
+(defn probe [key: %s]
+  (let [[rows ok] (lookup key) [value hit] (first rows)]
+    (println value hit ok)))`, sample.other, sample.actual)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, !ok && strings.contains(err.message, "cannot infer receiver type for Reducible"),
+                        "%v: %s", sample, err.message)
+    }
 }
