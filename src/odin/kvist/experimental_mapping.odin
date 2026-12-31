@@ -203,7 +203,7 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
     if len(item_names) > 0 {
         for p, idx in callee.params {
             if !type_text_is_proc(p.ty) { continue }
-            mapping, err := protocol_item_callback(e, callee.protocol_items, item_names[:], item_types[:], p.ty, args[idx], true)
+            mapping, err := protocol_item_callback(e, callee, item_names[:], item_types[:], p.ty, args[idx], args)
             if err.message != "" { return {}, err }
             if mapping.member != "" {
                 if _, local := lookup_local_type(e, mapping.member); !local { call.items[idx+1].text = mapping.member }

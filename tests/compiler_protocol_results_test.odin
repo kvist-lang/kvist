@@ -271,3 +271,45 @@ protocol_slice_alias_cleanup_follows_the_result_expression :: proc(t: ^testing.T
                        fmt.tprintf("%s: %s", sample.body, issue.message))
     }
 }
+
+@(test)
+reducible_callback_checks_applied_result_against_destination :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    prefix :: `(package main)
+(import coll "kvist:coll")
+(import map "kvist:map")
+(defn write! [$entry: (fn [item: T] -> (map.entry $K $V))
+              dst: (ptr (map K V)) xs: (coll.Reducible $C $T)] -> int
+  (coll.reduce-step
+    (fn [n: int x: T] -> [next: int done?: bool]
+      (let [pair (entry x)]
+        (set! (get (deref dst) pair.key) pair.value)
+        (return (+ n 1) false)))
+    0 xs))
+(defn reading [x: int] -> (map.entry bool int)
+  ((map.entry bool int) :key (< x 0) :value x))
+(defn flag [x: bool] -> (map.entry bool int)
+  ((map.entry bool int) :key x :value 0))
+(def project (overload reading flag))
+`
+    for callback in ([]string{"reading", "project"}) {
+        for dest in ([]string{"bool int", "int int", "bool bool"}) {
+            source := fmt.aprintf(`%s(defn main []
+  (let [dst (make (map %s)) :defer]
+    (println (write! %s (addr dst) ([]int [1 2])))))`, prefix, dest, callback)
+            defer delete(source)
+            output, issue, ok := kvist.compile_source(source)
+            defer delete(output)
+            defer kvist.compile_error_delete(&issue)
+            if dest == "bool int" {
+                testing.expect(t, ok, issue.message)
+                testing.expect(t, strings.contains(output, "(reading, &dst,"), output)
+            } else {
+                testing.expect(t, !ok, dest)
+                testing.expect(t, strings.contains(issue.message, "must return"), issue.message)
+                testing.expect(t, strings.contains(issue.message, "entry(bool, int)"), issue.message)
+                testing.expect(t, !strings.contains(issue.message, "$"), issue.message)
+            }
+        }
+    }
+}

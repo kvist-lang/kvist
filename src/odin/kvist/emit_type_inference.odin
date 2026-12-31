@@ -784,7 +784,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                         resolved = true
                     }
                     if len(proc_decl.protocol_items) > 0 && !resolved {
-                        mapping, _ := protocol_item_callback(e, proc_decl.protocol_items, names[:], types[:], param.ty, actuals[idx], false)
+                        mapping, _ := protocol_item_callback(e, proc_decl, names[:], types[:], param.ty, actuals[idx])
                         if mapping.output != "" {
                             signature := fmt.tprintf("proc(%s) -> %s", mapping.inputs, mapping.output)
                             if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, signature) {

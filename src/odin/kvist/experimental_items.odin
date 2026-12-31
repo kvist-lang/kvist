@@ -353,9 +353,10 @@ protocol_callback_type :: proc(items: []Protocol_Item, names, types: []string, t
 // An overload can depend on several items, in any argument order.
 // Resolve it only after the receiver arguments have bound all those types.
 protocol_item_callback :: proc(
-    e: ^Emitter, items: []Protocol_Item, names, types: []string,
-    ty: string, arg: CST_Form, validate: bool,
+    e: ^Emitter, callee: ^Proc_Decl, names, types: []string,
+    ty: string, arg: CST_Form, call_args: []CST_Form = nil,
 ) -> (Mapping_Callback, Compile_Error) {
+    items := callee.protocol_items
     params, valid := proc_type_param_types(ty)
     defer delete(params)
     if !valid || len(params) == 0 { return {}, {} }
@@ -372,5 +373,23 @@ protocol_item_callback :: proc(
     if protocol == "" { return {}, {} }
     result, _ := protocol_callback_type(items, names, types, output)
     if result == "" { return {}, {} }
-    return resolve_mapping_callback(e, arg, protocol, params[:], result, validate)
+    // A result such as entry($K, $V) also depends on ordinary arguments
+    // (e.g. a destination map). Inference already has those bindings.
+    // During emission recover them only for a type application. Keep the
+    // original input names above to select the associated protocol item.
+    validating := call_args != nil
+    specialized: string
+    defer delete(specialized)
+    if strings.has_suffix(output, ")") && strings.index(output, "(") > 0 && !type_text_is_proc(output) {
+        if validating {
+            bound, actual, _ := proc_decl_call_type_bindings(e, callee, call_args)
+            defer delete(bound)
+            defer delete(actual)
+            specialized = substitute_type_names(output, bound[:], actual[:])
+        } else {
+            specialized = substitute_type_names(output, names, types)
+        }
+        result = specialized
+    }
+    return resolve_mapping_callback(e, arg, protocol, params[:], result, validating)
 }
