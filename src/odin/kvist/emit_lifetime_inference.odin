@@ -1535,6 +1535,11 @@ proc_decl_infers_owned_alloc_result_depth :: proc(e: ^Emitter, proc_decl: ^Proc_
     if !return_spec_matches_owned_alloc_kind(proc_decl.returns, kind) {
         return false
     }
+    if e != nil && kind == .Container && proc_decl.returns.kind == .Named {
+        for ret, slot in proc_decl.returns.named {
+            if type_text_is_map(ret.ty) && named_result_origin(e, proc_decl, slot).allocated { return true }
+        }
+    }
     if e != nil && kind == .Container && proc_decl.returns.kind == .Named && len(proc_decl.returns.named) == 2 &&
        type_text_is_dynamic_array(proc_decl.returns.named[0].ty) && body_has_flow_exit(proc_decl.body[:]) {
         return try_storage_slot(e, proc_decl, 0) == .Owned_Delete

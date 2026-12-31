@@ -67,7 +67,7 @@ record_result_exit :: proc(frame: Result_Path_Frame, form: CST_Form) -> bool {
         name := map_name(value.text)
         defer delete(name)
         local, found := result_path_lookup(frame, name)
-        if !found || local.cleanup || local.count != 1 || !record_local_intact(frame, form, local) { return false }
+        if !found || local.cleanup || local.count != 1 || !result_local_intact(frame, form, local) { return false }
         value = local.value
     }
     if result_form_contains_return(value) { return false }
@@ -84,8 +84,9 @@ record_result_exit :: proc(frame: Result_Path_Frame, form: CST_Form) -> bool {
 // A successful local must be the directly returned binding of the final
 // let. An earlier branch can release it only when that branch terminates
 // with a different result. The shared visitor checks that result separately.
-record_local_intact :: proc(frame: Result_Path_Frame, exit: CST_Form, local: Result_Path_Local) -> bool {
+result_local_intact :: proc(frame: Result_Path_Frame, exit: CST_Form, local: Result_Path_Local) -> bool {
     fn := frame.key.decl
+    ty := result_dependency_type(fn, frame.key.result_index)
     scope := fn.body[len(fn.body)-1]
     if decl_head_name(scope) != "let" || len(scope.items) < 3 { return false }
     body := scope.items[2:]
@@ -98,8 +99,10 @@ record_local_intact :: proc(frame: Result_Path_Frame, exit: CST_Form, local: Res
     for binding in bindings {
         if binding_declares_mapped_name(binding, local.name) {
             if seen || binding.name != local.name { return false }
-            frame.proof.record_paths.local_span = binding.target_span
-            frame.proof.record_paths.local_name = local.name
+            if paths := frame.proof.record_paths; paths != nil {
+                paths.local_span = binding.target_span
+                paths.local_name = local.name
+            }
             seen = true
         } else if seen && (record_mentions(binding.value, local.name) || record_mentions(binding.cleanup, local.name)) {
             return false
@@ -108,20 +111,34 @@ record_local_intact :: proc(frame: Result_Path_Frame, exit: CST_Form, local: Res
     if !seen { return false }
     for item in body[:len(body)-1] {
         if !record_mentions(item, local.name) { continue }
+        if frame.proof.record_paths == nil && storage_element_store(item, local.name, false) { continue }
+        call := item
+        discarded := decl_head_name(item) == "discard" && len(item.items) == 2
+        if discarded { call = item.items[1] }
+        effect := storage_call_effect(frame, call, local.name, ty)
+        if effect.kind == .Write_Elements && (discarded || !effect.returns_argument) { continue }
+
         if decl_head_name(item) != "if" || len(item.items) != 4 ||
            decl_head_name(item.items[3]) != "zero" { return false }
         condition := item.items[1]
         if decl_head_name(condition) == "not" && len(condition.items) == 2 { condition = condition.items[1] }
-        if record_mentions(condition, local.name) && !record_fill_preserves_fields(frame, condition, local.name) { return false }
+        if record_mentions(condition, local.name) {
+            fill := storage_call_effect(frame, condition, local.name, ty)
+            if fill.kind != .Write_Elements || fill.argument.decl.returns.single_ty != "bool" { return false }
+        }
         failure := item.items[2]
         if decl_head_name(failure) == "do" && len(failure.items) == 3 {
             release := failure.items[1]
-            helper, found := result_path_call(frame, release)
-            if !found || len(helper.params) != 1 || !result_symbol_maps_to_name(release.items[1], local.name) { return false }
-            record_view_dependency(frame.proof.e, helper.name)
-            paths := frame.proof.record_paths
-            for i in paths.fields {
-                if !procedure_definitely_cleans_parameter_field(helper, 0, paths.record.fields[i].name, frame.proof.e) { return false }
+            if paths := frame.proof.record_paths; paths != nil {
+                helper, found := result_path_call(frame, release)
+                if !found || len(helper.params) != 1 || !result_symbol_maps_to_name(release.items[1], local.name) { return false }
+                record_view_dependency(frame.proof.e, helper.name)
+                for i in paths.fields {
+                    if !procedure_definitely_cleans_parameter_field(helper, 0, paths.record.fields[i].name, frame.proof.e) { return false }
+                }
+            } else if decl_head_name(release) != "delete" || len(release.items) != 2 || release.items[0].local_call ||
+                      !procedure_uses_builtin_delete(frame.proof.e, fn) || !result_symbol_maps_to_name(release.items[1], local.name) {
+                return false
             }
             failure = failure.items[2]
         }
@@ -139,43 +156,6 @@ record_mentions :: proc(form: CST_Form, name: string) -> bool {
     }
     for item in form.items { if record_mentions(item, name) { return true } }
     return false
-}
-
-// Only stores of plain values to scalar metadata or indexed elements
-// preserve the owning descriptors. Reject pointer forwarding, replacement,
-// hidden aliases and opaque calls rather than treating them as writes.
-record_fill_preserves_fields :: proc(frame: Result_Path_Frame, call: CST_Form, name: string) -> bool {
-    helper, found := result_path_call(frame, call)
-    if !found || len(helper.body) == 0 || helper.returns.single_ty != "bool" { return false }
-    record := frame.proof.record_paths.record
-    root := ""
-    for arg, i in call.items[1:] {
-        if !record_mentions(arg, name) { continue }
-        if root != "" || decl_head_name(arg) != "addr" || len(arg.items) != 2 ||
-           !result_symbol_maps_to_name(arg.items[1], name) ||
-           helper.params[i].ty != fmt.tprintf("^%s", record.name) { return false }
-        root = helper.params[i].name
-    }
-    if root == "" { return false }
-    record_view_dependency(frame.proof.e, helper.name)
-    for item in helper.body {
-        if !record_mentions(item, root) { continue }
-        if decl_head_name(item) != "set!" || len(item.items) != 3 || record_mentions(item.items[2], root) { return false }
-        target := item.items[1]
-        indexed := decl_head_name(target) == "__kvist_index"
-        if indexed {
-            if len(target.items) != 3 || record_mentions(target.items[2], root) { return false }
-            target = target.items[1]
-        }
-        matched := false
-        for field in record.fields {
-            if !cleanup_arg_names_direct_field(target, root, field.name) { continue }
-            matched = indexed == (type_text_is_dynamic_array(field.ty) || type_text_is_slice(field.ty))
-            break
-        }
-        if !matched { return false }
-    }
-    return true
 }
 
 // A partial owner that is returned only on success needs edge cleanup,
