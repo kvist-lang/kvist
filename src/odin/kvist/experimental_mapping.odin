@@ -453,9 +453,8 @@ resolve_mapping_callback :: proc(
         }
     }
     if callback.kind == .Symbol && !bound && !field && !overloaded && len(inputs) == 1 && !named {
-        if fn, issue := callable_scalar_callback(e, callback, inputs[0], output); issue.message != "" {
-            return {}, issue
-        } else if fn != nil {
+        if fn := callable_constant_proc(e, callback); fn != nil {
+            if issue := check_callable_callback(e, fn, callback, inputs[0], output); issue.message != "" { return {}, issue }
             return {inputs = inputs[0], output = fn.returns.single_ty, member = fn.name}, {}
         }
         if fn, found := find_proc_decl(e, name); found {
