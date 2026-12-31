@@ -1,0 +1,88 @@
+(package tests)
+(import t "kvist:test")
+(import mem "core:mem")
+(import arr "kvist:arr")
+(import r "rows")
+
+(defn number [idx: int item: int] -> int (+ (* 100 idx) item))
+(def first-three (comp (mapcat r.children) (map-indexed number) (take 3)))
+
+(t.deftest quota-and-index-span-empty-groups-and-reset-on-reuse
+  (let [stats (r.Stats) p (addr stats)
+        groups ([]r.Group [(r.Group 1 3 p) (r.Group 5 5 p)
+                           (r.Group 7 1000000 p) (r.Group 9 10 p)])
+        out (into [dynamic]int first-three groups) :defer]
+    (t.is (and (= 3 (len out)) (= 1 out[0]) (= 102 out[1]) (= 207 out[2])))
+    (t.is (= stats (r.Stats 0 3 3)))
+    (t.is (= 320 (transduce first-three + 10 (r.Groups groups))))
+    (t.is (= stats (r.Stats 3 6 6)))))
+
+(t.deftest upstream-take-admits-whole-groups
+  (let [stats (r.Stats) p (addr stats)
+        groups (r.Groups ([]r.Group [(r.Group 0 0 p) (r.Group 2 5 p) (r.Group 9 12 p)]))
+        out (into [dynamic]int (comp (take 2) (mapcat r.children)) groups) :defer]
+    (t.is (and (= 3 (len out)) (= 2 out[0]) (= 3 out[1]) (= 4 out[2])))
+    (t.is (= stats (r.Stats 2 2 3)))))
+
+(t.deftest zero-demand-and-a-rejected-last-item
+  (let [stats (r.Stats) p (addr stats)
+        groups (r.Groups ([]r.Group [(r.Group 1 5 p) (r.Group 6 10 p)]))]
+    (t.is (= 9 (transduce (comp (mapcat r.children) (take 0)) + 9 groups)))
+    (t.is (= stats (r.Stats)))
+    (t.is (= 9 (transduce (comp (mapcat r.children) (take 2) (drop 2)) + 9 groups)))
+    (t.is (= stats (r.Stats 1 1 2)))))
+
+(t.deftest reduced-stops-both-sources-without-a-buffer
+  (let [stats (r.Stats) p (addr stats)
+        groups (r.Groups ([]r.Group [(r.Group 2 4 p) (r.Group 8 1000000 p) (r.Group 99 100 p)]))
+        allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [total (transduce (mapcat r.children)
+                  (fn [acc: int x: int] -> int
+                    (if (= x 8) (reduced (+ acc x)) (+ acc x)))
+                  10 groups)]
+      (set! context.allocator allocator)
+      (t.is (= total 23))
+      (t.is (= stats (r.Stats 2 2 3)))
+      (t.is (= 0 track.total-allocation-count)))))
+
+(t.deftest nested-stop-reaches-the-original-source
+  (let [stats (r.Stats) p (addr stats)
+        batch (r.Groups ([]r.Group [(r.Group 1 5 p) (r.Group 7 9 p)]))
+        out ([dynamic]int [0]) :defer
+        offset 10]
+    (arr.into! out
+      (comp (mapcat (fn [rows: r.Groups] -> r.Groups rows))
+            (mapcat r.children)
+            (map (fn [x: int] -> int (+ offset x)))
+            (take-while (fn [x: int] -> bool (< x 13))))
+      ([]r.Groups [batch batch]))
+    ;; 13 fails inside the first group of the first batch.
+    (t.is (and (= 3 (len out)) (= 0 out[0]) (= 11 out[1]) (= 12 out[2])))
+    (t.is (= stats (r.Stats 1 1 3)))))
+
+(defstruct Cursor [stats: ^r.Stats closes: ^int])
+(defn next-group [cursor: ^Cursor] -> [row: r.Group ok?: bool]
+  (inc! cursor.stats^.groups)
+  (return (r.Group 2 4 cursor.stats) (<= cursor.stats^.groups 3)))
+(defn close-groups [cursor: ^Cursor] (inc! cursor.closes^))
+(defiter groups [stats: ^r.Stats closes: ^int] -> Cursor :yield r.Group
+  :next next-group
+  :dispose close-groups
+  (Cursor stats closes))
+
+(defn duplicate [row: r.Group] -> [2]r.Group ([2]r.Group [row row]))
+(defn pair [x: int] -> [dynamic]int ([dynamic]int [x (+ x 10)]))
+
+(t.deftest stop-inside-an-array-after-a-reducible-expansion
+  (let [stats (r.Stats) closes 0
+        out (into [dynamic]int
+              (comp (mapcat duplicate) (mapcat r.children) (mapcat pair) (take 5))
+              (groups (addr stats) (addr closes))) :defer]
+    ;; Both copies of the first group open. Stop mid-pair in the second.
+    (t.is (and (= 5 (len out)) (= 2 out[0]) (= 12 out[1])
+               (= 3 out[2]) (= 13 out[3]) (= 2 out[4])))
+    (t.is (= stats (r.Stats 1 2 3)))
+    (t.is (= 1 closes))))

@@ -1,0 +1,40 @@
+(package rows)
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+
+;; Neither source offers a length, index or iterator. Count each outer
+;; offer, callback invocation and inner offer independently.
+(defstruct Stats [groups: int opens: int items: int])
+(defstruct Group [first: int limit: int stats: ^Stats])
+(defstruct Groups [rows: []Group])
+(defstruct Children [group: Group])
+
+(defn children [row: Group] -> Children
+  (inc! row.stats^.opens)
+  (Children row))
+
+(defn- reduce-groups
+  [step: (fn [acc: $A row: Group] -> [next: A done?: bool])
+   init: A xs: Groups] -> A
+  (let [acc init]
+    (for [row xs.rows]
+      (inc! row.stats^.groups)
+      (let [[next done?] (step acc row)]
+        (when done? (return next))
+        (set! acc next)))
+    acc))
+
+(defn- reduce-children
+  [step: (fn [acc: $A item: int] -> [next: A done?: bool])
+   init: A xs: Children] -> A
+  (let [row xs.group acc init item row.first]
+    (while (< item row.limit)
+      (inc! row.stats^.items)
+      (let [[next done?] (step acc item)]
+        (when done? (return next))
+        (set! acc next))
+      (inc! item))
+    acc))
+
+(extend-type Groups coll.Reducible (reduce-step reduce-groups))
+(extend-type Children coll.Reducible (reduce-step reduce-children))
