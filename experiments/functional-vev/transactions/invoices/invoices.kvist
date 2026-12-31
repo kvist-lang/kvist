@@ -1,0 +1,19 @@
+(package invoices)
+(import "kvist:protocols" :refer [extend-type Callable])
+
+(defstruct Invoice [minor: int recorded: bool])
+(defstruct Number [ident: string])
+(def amount (Number "invoice/amount"))
+
+(defn- read-amount [field: Number row: Invoice] -> [value: int found: bool]
+  (return row.minor (and (= field.ident amount.ident) row.recorded)))
+(extend-type Number Callable (invoke read-amount))
+
+(defstruct Change [id: int word: string])
+(def Tx (dynamic Change))
+
+(defn draft [id: int] -> Tx
+  ([dynamic]Change [(Change id "draft")]))
+
+(defn edits [id: int] -> [dynamic]Change
+  ([dynamic]Change [(Change id "paid") (Change id "posted")]))
