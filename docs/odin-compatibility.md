@@ -1,9 +1,9 @@
 # Testing Kvist with several Odin versions
 
-Keep the August CI pin for now. On macOS arm64 the
-[30 December comparison](#results-on-30-december-2026) favors the
-`2026-12a` Sequoia bottle with LLVM 22 for local qualification.
-The release archives still fail mandatory REPL discovery with LLVM 20.
+Keep the August CI pin. The [incremental REPL](#llvm-discovery-on-macos)
+now works with both the macOS August archive (LLVM 20) and the
+September Homebrew build (LLVM 22). The [Linux arm64 archive](#linux-arm64-with-a-system-llvm)
+needs a separate shared library for incremental execution.
 Record the distribution and LLVM version when comparing results.
 
 ## Results on 31 December 2026
@@ -122,17 +122,56 @@ passes both versions.
 
 ### LLVM discovery on macOS
 
-The August archive passed 253 focused compiler tests, 33 CLI tests,
-55 tracked suites, nREPL and the ordinary REPL tests at `4760c689`.
-Only mandatory discovery of Odin's own LLVM failed. The archive stores
-its library in `libs` and refers to zstd relative to the executable.
-Even after loading it, LLVM 20.1.8 lacks two symbols required by the
-[REPL](../src/odin/kvist_repl/incremental_llvm.odin),
-`LLVMOrcCreateNewThreadSafeContextFromLLVMContext` and
-`LLVMParseIRInContext2`. Changing the search path alone is insufficient.
-For local use, setting `KVIST_LLVM_LIBRARY` to the Homebrew LLVM 22
-`libLLVM.dylib` allowed backend initialization. Mandatory discovery
-still checks the selected Odin installation independently.
+At `4760c689`, only mandatory LLVM discovery failed on the August
+macOS archive. At `90e44b49`, the [REPL](../src/odin/kvist_repl/incremental_llvm.odin)
+selects the context and parser APIs by exported symbols. LLVM 20 lends
+the parser a context owned by ORC and consumes the IR buffer even on
+failure. LLVM 22 can wrap a context and leave buffer cleanup to the
+caller. The mandatory test rejects malformed IR, then compiles and
+runs two definitions through the selected library.
+
+The macOS archive stores LLVM under `libs` and links zstd relative to
+the executable. Kvist adds that directory to the worker's fallback
+search path before launch. The worker reports JIT availability to
+the controller. Running `kvist repl` needs no shell setup. The
+[comparison script](../scripts/test_odin_matrix.py) also exercises
+the normal CLI and verifies both definitions use `incremental-native`.
+For a standalone test executable, supply the loader path at launch.
+
+```sh
+root=$(odin root)
+DYLD_FALLBACK_LIBRARY_PATH="${DYLD_FALLBACK_LIBRARY_PATH:+$DYLD_FALLBACK_LIBRARY_PATH:}$root/libs" \
+  KVIST_TEST_REQUIRE_ODIN_LLVM=1 "$root/odin" test src/odin/kvist_repl \
+  -warnings-as-errors -define:ODIN_TEST_THREADS=1
+```
+
+| macOS arm64 at `90e44b49` | Result |
+| --- | --- |
+| August archive, standard | 253 focused compiler tests, 33 CLI tests, 55 tracked suites, nREPL and both REPL runs passed. All 15 additional CLI REPL tests passed. |
+| September Homebrew, expanded | 268 focused compiler tests, 33 CLI tests, 55 standard and 39 experimental suites, nREPL and both REPL runs passed. |
+| December 12a archive | All 18 tests passed with mandatory discovery. |
+
+The August cross-compilation checks passed for Linux arm64 and amd64,
+Windows amd64 and Darwin amd64. They check object files only.
+
+### Linux arm64 with a system LLVM
+
+The August arm64 archive contains a statically linked compiler and no
+shared LLVM library. Mandatory discovery of Odin's own library still
+fails on the unmodified archive. For an ordinary REPL, the Ubuntu
+24.04.5 arm64 package `libllvm20` provides a compatible library.
+To select it explicitly in that environment, run
+
+```sh
+KVIST_LLVM_LIBRARY=/usr/lib/aarch64-linux-gnu/libLLVM.so.20.1 \
+  ./kvist repl examples/language/hello.kvist
+```
+
+At `90e44b49` all 18 ordinary REPL tests passed in a Linux arm64
+container with that setting. The CLI executed two incremental definitions
+returning 28 and 42. The frost example and 13 tracked pipeline tests
+also passed. A separate macOS control with LLVM unavailable used
+`native-compile` and returned the same result.
 
 ## Overloads with constant callbacks
 
@@ -226,8 +265,10 @@ Each configuration has a private temporary directory and cache. A PATH
 wrapper records Odin invocations. The harness checks that Kvist builds
 the emitted hello program through that wrapper. It removes other Odin
 directories from PATH and clears inherited root and LLVM overrides.
-The mandatory integration check specifically looks for LLVM from the
-selected Odin toolchain. Ordinary REPL execution can use a fallback.
+The mandatory integration check loads LLVM from the selected Odin
+toolchain. On macOS with bundled libraries, it invokes the selected
+compiler directly because the shell wrapper clears loader variables.
+Ordinary REPL execution can use a fallback.
 
 One deliberate exception to cache isolation exercises the invoice
 program across toolchain changes. The script compiles it twice against

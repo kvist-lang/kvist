@@ -787,10 +787,10 @@ the language reference. Keep explicit signatures and mutable `let` bindings.
 The [Odin comparison](odin-compatibility.md) covers four macOS
 distributions, [repeated library loads](odin-compatibility.md#native-generations-on-macos)
 and seven cross-compilation targets including [two i386 targets](odin-compatibility.md#32-bit-limits).
-Keep the August CI pin. The next
-checks need native Windows execution, Linux process handles and a
-compatible LLVM library in the candidate distribution. Object generation
-alone cannot verify these dependencies.
+Keep the August CI pin. [LLVM 20 and 22](odin-compatibility.md#llvm-discovery-on-macos)
+both work on macOS. Linux arm64 passed with a system LLVM library.
+The Linux archive still lacks a shared library of its own. Native
+Windows execution and Linux process handles need separate checks.
 
 Follow the [review's compatibility checklist](design-review-2026-12-25.md#odin-10-readiness).
 The versions below are the recorded baseline and proposed comparison.
@@ -849,6 +849,8 @@ KVIST_WORKFLOW_COMPILER="$PWD/kvist" ./scripts/repl_workflow_report.sh \
   benchmarks/repl_native_packages.kvist benchmarks/repl_workflow.jsonl
 ```
 
+For the standalone REPL test with the macOS archive, use the
+[archive loader setting](odin-compatibility.md#llvm-discovery-on-macos).
 Use the [testing guide](testing.md) for the separate PBT dependency and
 [benchmark guide](../benchmarks/README.md) for Vev and HTML checkout paths.
 Set overrides when running from a temporary checkout. Record every dependency
