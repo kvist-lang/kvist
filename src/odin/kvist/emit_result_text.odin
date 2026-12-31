@@ -22,6 +22,7 @@ Result_Path_Proof :: struct {
     allow_copies: bool,
     optional: ^Optional_Text_Paths,
     buffer: ^Mapcat_Buffer_Paths,
+    mapcat_record: bool,
     try_storage: ^Try_Storage_Paths,
     named: ^Named_Result_Paths,
     library_finish: ^Proc_Decl,
@@ -223,6 +224,7 @@ optional_text_value :: proc(frame: Result_Path_Frame, form: CST_Form) -> bool {
 
 result_path_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, index := 0, count := 1) -> bool {
     if frame.depth > 64 { return false }
+    if frame.proof.mapcat_record { return count == 1 && mapcat_record_value(frame, form, ty) }
     if frame.proof.named != nil { return named_result_value(frame, form, ty, index, count) }
     if frame.proof.nested_cleanup != nil {
         // Keep visiting other returns after an unknown branch so mixed

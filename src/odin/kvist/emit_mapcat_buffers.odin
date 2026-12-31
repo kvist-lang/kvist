@@ -105,11 +105,19 @@ mapcat_buffer_stable :: proc(frame: Result_Path_Frame, local: Result_Path_Local,
 
 mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string) -> bool {
     paths := frame.proof.buffer
+    e := frame.proof.e
+    ty := resolved_zero_type_text(e, ty, preserve_distinct = true)
     if form_is_owned_result_zero_value(form, .Slice) { return true }
     if form.kind == .Symbol {
         name := map_name(form.text)
         defer delete(name)
         if local, found := result_path_lookup(frame, name); found && local.count == 1 {
+            // A later slot write could replace a borrowed string with a
+            // fresh allocation. Restrict record proofs to direct literals.
+            if elem, array := dynamic_array_element_type(ty); array && !type_text_is_plain_value(e, elem) {
+                paths.unknown = true
+                return true
+            }
             if !mapcat_buffer_stable(frame, local, ty) {
                 paths.unknown = true
             }
@@ -119,7 +127,6 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
             return result_path_returns(outer, local.value, true)
         }
     }
-    e := frame.proof.e
     if (ty == "[]string" && native_string_split_call(e, form)) || native_plain_slice_clone(e, form, ty) {
         name := map_name(form.items[0].text)
         defer delete(name)
@@ -151,7 +158,7 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
     }
     if type_text_is_dynamic_array(ty) && form_is_owned_constructor_result(form) {
         elem, array := collection_element_type(ty)
-        if array && type_text_is_plain_value(e, elem) {
+        if array && (type_text_is_plain_value(e, elem) || mapcat_record_literal(frame, form, elem)) {
             paths.allocated = true
             return true
         }
@@ -161,7 +168,7 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
         if arg, forwarded := mapcat_forwarded_buffer(callee, form); forwarded {
             return result_path_returns(frame, arg, true)
         }
-        if callee.returns.single_ty == ty {
+        if resolved_zero_type_text(e, callee.returns.single_ty, preserve_distinct = true) == ty {
             return result_path_proc(frame.proof, {decl = callee}, frame.depth+1)
         }
     }
@@ -180,7 +187,11 @@ callback_buffer_paths :: proc(e: ^Emitter, decl: ^Proc_Decl) -> (paths: Mapcat_B
     if decl.name != "" { record_view_dependency(e, decl.name) }
     proof := Result_Path_Proof{e = e, seen = make(map[Result_Dependency_Key]bool), buffer = &paths}
     defer delete(proof.seen)
-    complete = result_path_proc(&proof, {decl = decl})
+    // A unary callback borrows its input. Helpers must establish their
+    // own argument provenance before forwarding any descriptor.
+    key := Result_Dependency_Key{decl = decl}
+    if len(decl.params) == 1 { key.parameters = 1 }
+    complete = result_path_proc(&proof, key)
     return
 }
 

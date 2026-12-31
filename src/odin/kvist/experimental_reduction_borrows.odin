@@ -304,6 +304,7 @@ reduction_callback_borrows :: proc(
         if len(fn.returns.named) != 2 || fn.returns.named[1].ty != "bool" { return false }
         ty = fn.returns.named[0].ty
     }
+    if flatten { ty = resolved_zero_type_text(e, ty, preserve_distinct = true) }
     projected_ty := ty
     if flatten {
         // A slice of descriptors owns only its slots. Flattening it
@@ -314,7 +315,10 @@ reduction_callback_borrows :: proc(
            array && !type_text_is_plain_value(e, inner) && ty == input { return false }
         item, array := collection_element_type(ty)
         if array {
-            if type_text_is_dynamic_array(ty) || !reduction_contains_views(item) { return false }
+            if type_text_is_dynamic_array(ty) {
+                // Owning the slots does not own a record's string fields.
+                if type_text_is_plain_value(e, item) || !mapcat_record_type(e, item) { return false }
+            } else if !reduction_contains_views(item) { return false }
             projected_ty = item
         } else {
             // The callback constructs the receiver. Its reduce-step
