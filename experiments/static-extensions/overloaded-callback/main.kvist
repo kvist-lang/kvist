@@ -1,0 +1,15 @@
+(package main)
+
+;; An unrelated overload must not prevent specialization of num.
+(defn- num [n: int $op: (fn [n: int x: $A] -> int) x: A] -> int
+  (op n x))
+
+(defn- flag [b: bool $op: (fn [b: bool x: $A] -> bool) x: A] -> bool
+  (op b x))
+
+(def change (overload num flag))
+
+(defn add [n: int x: int] -> int (+ n x))
+
+(defn main []
+  (println (change 2 add 3)))

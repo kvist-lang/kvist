@@ -15,6 +15,11 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "library_steps_are_resolved_statically",
+    "library_step_descriptors_are_private_to_xf",
+    "storage_effects_agree_on_cleanup_and_inspection",
+    "storage_effects_reject_escapes_and_alternate_owners",
+    "storage_effects_recheck_selected_adapter_and_callback_after_edits",
     "projected_count_keys_require_live_text",
     "overload_defaults_select_before_emitting_and_tracking_arguments",
     "overload_defaults_require_an_unambiguous_visible_member",
@@ -451,6 +456,11 @@ def verify(source, lane, compiler, options):
     if options.cross_only:
         return
 
+    if options.require_static_overloads:
+        print("  generic static callbacks in an overload group", flush=True)
+        run("./kvist", "run", "experiments/static-extensions/overloaded-callback/main.kvist",
+            expected="5")
+
     if options.installed:
         print("  isolated standard installation", flush=True)
         print(run("./scripts/test_install.sh"), flush=True)
@@ -535,7 +545,7 @@ def verify(source, lane, compiler, options):
             "--track-memory", "--ownership-audit")
     for suite in ("collection-contracts", "collection-contracts/access", "collection-contracts/selection",
                   "collection-contracts/construction", "collection-contracts/construction/checked",
-                  "collection-contracts/construction/snapshots", "collection-contracts/keyed",
+                  "collection-contracts/construction/optional", "collection-contracts/construction/snapshots", "collection-contracts/keyed",
                   "collection-contracts/pipeline", "collection-contracts/methods", "collection-contracts/text",
                   "collection-contracts/cursor", "collection-contracts/rows", "collection-contracts/batches",
                   "collection-contracts/runs", "collection-contracts/runs/cursor", "collection-contracts/counts",
@@ -543,7 +553,7 @@ def verify(source, lane, compiler, options):
                   "static-extensions/reduction-only", "core-foundations/lookup", "core-foundations/lookup-methods",
                   "exhaustive-case", "native-match", "native-match/ownership", "try/imports", "try/cleanup", "try/ordering",
                   "framed-stream/sink-tests", "try/scopes", "try/retries", "try/files", "try/partials",
-                  "recur/basics", "recur/ordering", "recur/ownership", "transform-bindings", "core-expansion",
+                  "recur/basics", "recur/ordering", "recur/ownership", "transform-bindings", "open-transforms/standard", "core-expansion",
                   "core-foundations/automatic-identity/tests", "core-foundations/native-maps", "data-integer-ranges",
                   "data-integer-ranges/generated/vev/reference-count"):
         print(f"  tracked suite {suite}", flush=True)
@@ -578,6 +588,8 @@ def main():
     parser.add_argument("--revision", default="HEAD", help="committed Kvist revision to archive")
     parser.add_argument("--installed", action="store_true",
                         help="also test the optimized standard installation outside the archive")
+    parser.add_argument("--require-static-overloads", action="store_true",
+                        help="require specialization of generic callbacks in overload groups")
     parser.add_argument("--full", action="store_true", help="run all compiler tests")
     parser.add_argument("--release", action="store_true", help="build the CLI with -o:speed")
     parser.add_argument("--nrepl", action="store_true", help="also exercise the nREPL adapter")
@@ -592,7 +604,7 @@ def main():
         parser.error("--installed requires a native standard build")
     if options.cross_only and not options.target:
         parser.error("--cross-only requires at least one --target")
-    if options.cross_only and (options.full or options.nrepl):
+    if options.cross_only and (options.full or options.nrepl or options.require_static_overloads):
         parser.error("--cross-only cannot run --full or --nrepl")
     if os.name != "posix":
         parser.error("this harness requires a POSIX shell")

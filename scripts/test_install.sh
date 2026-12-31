@@ -16,7 +16,7 @@ cli="$prefix/bin/kvist"
 mkdir "$work/consumer"
 cd "$work/consumer"
 test "$("$cli" root)" = "$prefix"
-for package in batch runs coll data/collections condition debug odin/kvist_condition odin/kvist_repl; do
+for package in batch runs xf coll data/collections condition debug odin/kvist_condition odin/kvist_repl; do
     test -d "$prefix/$package"
 done
 "$cli" check "$root/examples/language/conditions.kvist"
@@ -26,10 +26,23 @@ done
 cp -R "$root/experiments/collection-contracts" readings
 cp -R "$root/experiments/core-foundations/lookup" lookup
 for suite in readings readings/access readings/selection readings/keyed readings/methods readings/text readings/cursor readings/rows \
-             readings/runs readings/runs/cursor readings/counts readings/batches \
+             readings/construction/optional readings/runs readings/runs/cursor readings/counts readings/batches \
              readings/extrema readings/extrema/compat readings/extrema/compat/coll lookup; do
     "$cli" test "$suite/main.kvist" --ownership-audit --track-memory
 done
+
+# A library, a report and an unrelated consumer share only the installed SDK.
+mkdir open-transforms collection-contracts
+cp -R readings/signal collection-contracts/
+for package in batch billing distance example standard; do
+    cp -R "$root/experiments/open-transforms/$package" open-transforms/
+done
+"$cli" test open-transforms/standard/main.kvist --track-memory --ownership-audit
+"$cli" lookup open-transforms/standard/main.kvist xf.step | grep -F "$prefix/xf/xf.kvist"
+report=$("$cli" run open-transforms/example/main.kvist)
+test "$report" = "Batches [145, 50]
+Revenue 195
+First batch 145" || { echo "Unexpected report: $report" >&2; exit 1; }
 
 run_suite() {
     cp "$root/$1" main.kvist

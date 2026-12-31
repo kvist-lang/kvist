@@ -6,6 +6,35 @@ Keep the August CI pin for now. On macOS arm64 the
 The release archives still fail mandatory REPL discovery with LLVM 20.
 Record the distribution and LLVM version when comparing results.
 
+## Overloads with constant callbacks
+
+The [entity update control](../experiments/static-extensions/overloaded-callback/main.kvist)
+reduces a Vev operation to `(change 2 add 3)`. It should print `5`. The
+following standalone Odin reproduces the same behavior without Kvist.
+
+```odin
+package main
+import "core:fmt"
+num  :: proc(n: int,  $op: proc(n: int,  x: $A) -> int,  x: A) -> int  { return op(n, x) }
+flag :: proc(b: bool, $op: proc(b: bool, x: $A) -> bool, x: A) -> bool { return op(b, x) }
+change :: proc{num, flag}
+add :: proc(n: int, x: int) -> int { return n + x }
+main :: proc() { fmt.println(change(2, add, 3)) }
+```
+
+On macOS arm64, both programs fail in the unselected `flag` member
+with Odin `902106f` and `a2fb372b7`. The diagnostic is
+`A parameter must be a valid constant type, got invalid type`. Both
+print `5` with `0cb00f889`. A direct call to `num` preserves static
+specialization on the older toolchains. Use `op:` in both members
+when a runtime callback is acceptable.
+
+Run `./kvist run experiments/static-extensions/overloaded-callback/main.kvist`
+to check this case alone. Include `--require-static-overloads` when
+qualifying a future Odin upgrade with `scripts/test_odin_matrix.py`.
+This check requires native execution. The existing August pin cannot
+satisfy it.
+
 ## Forwarding constant procedures
 
 On 27 December, Homebrew Odin `dev-2026-09:a2fb372b7` on macOS arm64
