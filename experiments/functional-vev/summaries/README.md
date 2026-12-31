@@ -1,9 +1,10 @@
 # Resuming an index scan and ranking tasks
 
 The [driver](verify.py) unpacks Vev `908c1a34` into a temporary directory.
-It runs the original 13 task tests, then five [summary tests](main.kvist) and
-two [page tests](pages.kvist) on the same application packages, with
-memory tracking in both debug and optimized builds.
+It runs the original 13 task tests, then five [summary tests](main.kvist),
+two [page tests](pages.kvist) and two [bookmark tests](bookmarks.kvist)
+on the same application packages with memory tracking in debug and
+optimized builds.
 The [benchmark](bench/main.kvist) runs with `-o:speed`.
 
 ```sh
@@ -65,6 +66,50 @@ priority with width two. Removing task 5's priority leaves the first
 page in the map and reports `Failed`. Task 4 was waiting for its
 partner and never counts as a short page. Check the status before
 publishing the map as a complete result.
+
+## Refresh bookmarks from the project index
+
+A [bookmark](bookmarks.kvist) lets a reader jump to a task at a given
+priority. Project 7 visits IDs 1, 3, 4, 5 and 6 at priorities 0, 0, 1,
+1 and 2. A native map can retain just the numbers after closing Vev.
+
+```clojure
+(defn- bookmark [item: v.Fact] -> (map.entry int int)
+  ((map.entry int int) :key item.n :value item.e))
+
+(into (map int int) (map bookmark) (Project (addr cursor)))
+```
+
+For the **last** task at each priority, `into` already does the job. It
+assigns each entry as it arrives. A shortcut to the **first** task needs
+a different duplicate rule. The local `first-task!` reducer inserts only
+missing keys. Both consumers visit each project member once.
+
+| Project input | Cursor pulls | Caller-owned result of `into` | First-task index after `refresh!` |
+| --- | ---: | --- | --- |
+| Complete sample | 6 including end | `{0 3, 1 5, 2 6}` | `{0 1, 1 4, 2 6}` |
+| Task 5 missing priority | 4 including failure | Partial `{0 3, 1 4}` | Previous complete index still available |
+| Empty project | 1 for end | Empty | Replaced by an empty index |
+
+`Project` reports a missing priority through its cursor. The caller must
+check that status before using the result of `into`, and release the map
+even on failure. The checked builder stages its own table. On failure it
+deletes that table. On success it releases the old index and hands the
+new one to the caller. This requires room for both indexes during a
+refresh. The tests reuse one destination across all three states on
+both tree and flat snapshots. The counting benchmark below measures a
+different query.
+
+An earlier version of the builder returned an owned map and `true` on
+success. It deleted the partial map and returned `nil false` on failure.
+On Kvist `9811d02d` the ownership audit gave conservative KVO008 for
+that combination, even with a deferred delete at the caller. The
+caller-owned destination also makes the old index available on failure.
+
+On 31 December 2026, Kvist `9811d02d` with Odin `dev-2026-09:a2fb372b7`
+on macOS arm64 passed all 13 task and nine summary tests in both modes
+on both Vev revisions without warnings. The five-switch compiler also
+passed both suites on `908c1a34`.
 
 ## Preview a shared prerequisite
 

@@ -1,0 +1,62 @@
+(package tests)
+(import map "kvist:map")
+
+;; Build a jump target for each priority in the project's ID-ordered list.
+;; No label or snapshot reference should survive in the resulting index.
+(defn- bookmark [item: v.Fact] -> (map.entry int int)
+  ((map.entry int int) :key item.n :value item.e))
+
+(defn- first-task! [dst: (ptr (map int int)) item: v.Fact] -> (ptr (map int int))
+  (when (not (map.contains? (deref dst) item.n))
+    (set! (deref dst)[item.n] item.e))
+  dst)
+
+;; Replace the old navigation index only after the entire source succeeds.
+(defn- refresh! [published: (ptr (map int int)) source: Project] -> bool
+  (let [out (make (map int int))]
+    (discard (reduce first-task! (addr out) source))
+    (when (not (valid? source))
+      (delete out)
+      (return false))
+    (delete (deref published))
+    (set! (deref published) out)
+    true))
+
+(t.deftest jump-to-the-first-or-last-task-at-each-priority
+  (for [flat ([]bool [false true])]
+    (let [owner (v.Memory)
+          db (task.sample (if flat (v.empty-flat (addr owner)) (v.empty (addr owner))))
+          a (project-cursor db) b (project-cursor db)
+          last-ids (into (map int int) (map bookmark) (Project (addr a))) :defer
+          first-ids (make (map int int)) :defer
+          ok (refresh! (addr first-ids) (Project (addr b)))]
+      (v.close (addr owner))
+      (t.is (and ok (not a.failed) (= a.trace 13456) (= a.pulls 6)))
+      (t.is (and (= b.trace a.trace) (= b.pulls a.pulls)))
+      (t.is (and (= (len last-ids) 3) (= last-ids[0] 3) (= last-ids[1] 5) (= last-ids[2] 6)))
+      (t.is (and (= (len first-ids) 3) (= first-ids[0] 1) (= first-ids[1] 4) (= first-ids[2] 6))))))
+
+(t.deftest a-failed-refresh-keeps-the-old-index-but-an-empty-project-replaces-it
+  (for [flat ([]bool [false true])]
+    (let [owner (v.Memory) empty (if flat (v.empty-flat (addr owner)) (v.empty (addr owner)))
+          db (task.sample empty)
+          initial (project-cursor db)
+          published (make (map int int)) :defer
+          [bad err] (v.with db ([]v.Change [(v.retract (v.quantity 5 task.priority 1))]))]
+      (defer (v.close (addr owner)))
+      (t.is (= err .None))
+      (t.is (refresh! (addr published) (Project (addr initial))))
+      ;; Reuse one destination across a failed refresh and a valid empty one.
+      (for [broken ([]bool [true false])]
+        (let [snapshot (if broken bad empty)
+              a (project-cursor snapshot) b (project-cursor snapshot)
+              pending (into (map int int) (map bookmark) (Project (addr a))) :defer
+              ok (refresh! (addr published) (Project (addr b)))]
+          (t.is (and (= a.trace b.trace) (= a.pulls b.pulls) (= broken a.failed) (= broken b.failed)))
+          (t.is (= ok (not broken)))
+          (if broken
+            (do
+              (t.is (and (= a.pulls 4) (= a.trace 1345)))
+              (t.is (and (= (len published) 3) (= published[0] 1) (= published[1] 4) (= published[2] 6)))
+              (t.is (and (= (len pending) 2) (= pending[0] 3) (= pending[1] 4))))
+            (t.is (and (= a.pulls 1) (= (len pending) 0) (= (len published) 0)))))))))
