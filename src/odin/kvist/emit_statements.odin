@@ -997,6 +997,9 @@ emit_stmt :: proc(
                     managed_ty, managed = ty, true
                 } else {
                     if err, ok := emit_let_value_binding_assignment(e, binding, returns); !ok { return err, false }
+                    if known && type_text_is_dynamic_array(ty) && binding_supports_automatic_native_cleanup(e, binding) {
+                        managed_ty, managed, automatic_native = ty, true, true
+                    }
                     when EXPERIMENTAL_EXTENSIONS {
                         if !binding_has_explicit_cleanup_for_name(binding, binding.name) {
                             lifecycle, known := infer_result_lifecycle(e, binding.value, 0, 1)
