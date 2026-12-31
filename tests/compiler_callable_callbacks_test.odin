@@ -1,0 +1,86 @@
+package tests
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import kvist "../src/odin/kvist"
+
+CALLABLE_CALLBACKS :: `(package attributes)
+(import "kvist:protocols" :refer [extend-type Callable])
+(defstruct User [amount: int active: bool])
+(defstruct Number [key: string])
+(defstruct Predicate [key: string])
+(defstruct Text [key: string])
+(defenum Status [Ok Missing])
+(def amount (Number "user/amount"))
+(def active? (Predicate "user/active"))
+(def email (Text "user/email"))
+(defn- read-amount [attr: Number user: User] -> int user.amount)
+(defn- enabled? [attr: Predicate user: User] -> bool user.active)
+(defn- read-email [attr: Text user: User] -> [value: string status: Status]
+  (return "" .Missing))
+(extend-type Number Callable (invoke read-amount))
+(extend-type Predicate Callable (invoke enabled?))
+(extend-type Text Callable (invoke read-email))
+`
+
+@(test)
+callable_package_constants_as_unary_callbacks :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    dir, err := os.make_directory_temp("", "kvist-callable-callbacks-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    if !testing.expect(t, os.make_directory(fmt.tprintf("%s/attrs", dir)) == nil) { return }
+    main := fmt.tprintf("%s/main.kvist", dir)
+    attrs := fmt.tprintf("%s/attrs/attrs.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(attrs, CALLABLE_CALLBACKS) == nil)
+    testing.expect(t, os.write_entire_file_from_string(main, `(package main)
+(import u "./attrs")
+(def selected (comp (filter u.active?) (map u.amount)))
+(defn label [attr: u.Number] -> int (len attr.key))
+(defn read-one [f: (fn [x: u.User] -> int) user: u.User] -> int (f user))
+(defn apply-one [$f: (fn [x: u.User] -> int) user: u.User] -> int (f user))
+(defn report [users: []u.User]
+  (let [values (map u.amount users)
+        active (filter u.active? users)
+        totals (into [dynamic]int selected users)]
+    (println values active totals (transduce selected + 0 users))
+    (println (label u.amount) (read-one u.amount users[0]) (apply-one u.amount users[1]))))`) == nil)
+    code, issue, ok := kvist.compile_path(main)
+    defer delete(code)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    for fragment in ([]string{
+        "(u__amount__kvist_invoke, users)", "(u__active_p__kvist_invoke, users)",
+        "u__active_p__kvist_invoke(kvist_item)", "u__amount__kvist_invoke(kvist_item)",
+        "label(u__amount)", "read_one(u__amount__kvist_invoke,", "apply_one(u__amount__kvist_invoke,",
+    }) {
+        testing.expect(t, strings.contains(code, fragment), fragment)
+    }
+}
+
+@(test)
+callable_callbacks_require_matching_input_and_result :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    for sample in ([]struct{expr, label, expected: string}{
+        {"(map email users)", "email", "handle the status"},
+        {"(filter email users)", "email", "handle the status"},
+        {"(into [dynamic]string (map email) users)", "email", "handle the status"},
+        {"(read-one email users[0])", "email", "handle the status"},
+        {"(map amount ([]int [1]))", "amount", "expects User, got int"},
+        {"(filter amount users)", "amount", "must return bool, got int"},
+        {"(read-one active? users[0])", "active?", "must return int, got bool"},
+    }) {
+        source := strings.concatenate({CALLABLE_CALLBACKS,
+            `(defn read-one [f: (fn [x: User] -> int) user: User] -> int (f user))
+(defn bad [users: []User] (let [v `, sample.expr, "] (println v)))"})
+        defer delete(source)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expectf(t, !ok && strings.contains(issue.message, sample.expected), "%s: %s", sample.expr, issue.message) { continue }
+        testing.expect_value(t, source[issue.span.start:issue.span.end], sample.label)
+    }
+}
