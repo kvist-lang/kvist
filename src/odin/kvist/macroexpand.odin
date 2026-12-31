@@ -1112,7 +1112,9 @@ macroexpand_eval_in_context :: proc(
         }
         declarations = expanded[:]
         if len(loaded.eval_aliases) > 0 {
-            rewritten, issue, success := rewrite_form_symbols(eval_form, nil, loaded.eval_aliases, "")
+            names := collect_local_decl_names(forms[:])
+            locals := index_rewrite_locals(names[:])
+            rewritten, issue, success := rewrite_form_symbols(eval_form, &locals, loaded.eval_aliases, "")
             if !success { return result, clone_compile_error(issue, result_allocator), false }
             eval_form = rewritten
         }
