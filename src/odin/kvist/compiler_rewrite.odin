@@ -714,6 +714,9 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
             }
             rewritten.items[idx] = child
         }
+        when CORE_COLLECTIONS {
+            if head == "->>" { rewrite_threaded_mapcat(&rewritten, locals, aliases, scope) }
+        }
     }
     return rewritten, Compile_Error{}, true
 }

@@ -288,3 +288,46 @@ append_core_collections :: proc(
     append_loaded_declarations(result, &library)
     return {}, true
 }
+
+// Core mapcat only has a transform arity. Pass a run of steps containing
+// it straight to into, which gives the pipeline its destination and item
+// type. Other threads keep their ordinary eager calls and evaluation order.
+rewrite_threaded_mapcat :: proc(
+    form: ^CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, scope: ^Refer_Scope,
+) {
+    if len(form.items) < 4 || len(aliases) == 0 || aliases[len(aliases)-1].alias != CORE_COLLECTION_ALIAS ||
+       form.items[0].local_call || scope_contains_name(scope, "mapcat") || rewrite_has_local(locals, "mapcat") { return }
+    prefix := fmt.tprintf("%s__", aliases[len(aliases)-1].prefix)
+    begin, out := 2, 2
+    flatten := false
+    for i in 2 ..< len(form.items) {
+        step := form.items[i]
+        head := decl_head_name(step)
+        op := ""
+        if len(step.items) == 2 && head != "" && !step.items[0].local_call {
+            if head == "mapcat" {
+                op = head
+                flatten = true
+            } else if strings.has_prefix(head, prefix) {
+                op = head[len(prefix):]
+            }
+        }
+        if op == "into" && flatten {
+            steps := form.items[begin:out]
+            spec := steps[0]
+            if len(steps) > 1 {
+                spec = transform_comp_spec_from_forms(steps, spec.span)
+                spec.items[0].resolved_transform_head = true
+            }
+            append(&step.items, spec)
+            out = begin
+        }
+        if _, recognized := transform_step_kind(op); !recognized || op == "distinct" {
+            begin = out+1
+            flatten = false
+        }
+        form.items[out] = step
+        out += 1
+    }
+    resize(&form.items, out)
+}
