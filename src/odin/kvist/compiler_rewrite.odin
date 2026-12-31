@@ -68,24 +68,27 @@ index_rewrite_locals :: proc(names: []string) -> (locals: Rewrite_Locals) {
 }
 
 rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string) -> bool {
+    // In ptr^.field only ptr names the binding.
+    // Match the same root against lexical shadows and package declarations.
+    root := ""
+    if dot := strings.index(name, "."); dot > 0 { root = strings.trim_suffix(name[:dot], "^") }
     for current := locals; current != nil; current = current.outer {
         if current.outer == nil {
             if name in current.declarations { return true }
             // Qualify a package binding at the root of a local field path.
             // Its concrete type may come from a different package.
-            dot := strings.index(name, ".")
-            if dot <= 0 || name[:dot] not_in current.declarations { return false }
-            if current.declarations[name[:dot]] { return true }
+            if root == "" || root not_in current.declarations { return false }
+            if current.declarations[root] { return true }
             for top in current.forms {
                 switch decl_head_name(top.form) {
                 case "def", "def-", "defvar", "defvar-":
-                    if binding, ok := decl_symbol_name(top.form); ok && binding == name[:dot] { return true }
+                    if binding, ok := decl_symbol_name(top.form); ok && binding == root { return true }
                 }
             }
             return false
         }
         if contains_text(current.shadowed, name) do return false
-        if dot := strings.index(name, "."); dot > 0 && contains_text(current.shadowed, name[:dot]) { return false }
+        if root != "" && contains_text(current.shadowed, root) { return false }
     }
     return false
 }
