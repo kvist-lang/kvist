@@ -14,7 +14,7 @@ library_cursor_fixture :: open_step_fixture + `
 
 @(test)
 library_iterator_streams_borrowed_items :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     src :: library_cursor_fixture + `
 (defn run [] -> int (transduce (comp (map snapshot) (pass 1) (take 1)) + 0 (views)))`
     output, err, ok := kvist.compile_source(src)
@@ -29,7 +29,7 @@ library_iterator_streams_borrowed_items :: proc(t: ^testing.T) {
 
 @(test)
 library_iterator_diagnoses_invalid_stages_and_stores :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     for sample in ([]struct{body, message, place: string}{
         {`(defn bad [] -> int (transduce (pass 1) + 0 (views)))`, "expects int but pipeline produces []int", ""},
         {`(defn bad [] -> int (transduce (pass 1) + 0 (views 1)))`, "expects 0 arguments", ""},

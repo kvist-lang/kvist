@@ -61,7 +61,7 @@ emit_transform_source_expr :: proc(
     if !parsed { return "", step_err, false }
     if e.call_inspection != nil { inspect_call_use(e, form.span, "implementation", source.name, "iterator") }
     iterator := Reduction_Iterator{source, args[:]}
-    if EXPERIMENTAL_EXTENSIONS && has_library_stage(steps[:]) {
+    if has_library_stage(steps[:]) {
         // A cursor may reuse the same storage on every pull, even when
         // the state itself needs no explicit disposal.
         if !type_text_is_plain_value(e, item_ty) {

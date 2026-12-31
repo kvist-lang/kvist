@@ -1778,7 +1778,7 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
     if !ok_steps {
         return "", err_steps, false
     }
-    if EXPERIMENTAL_EXTENSIONS && has_library_stage(steps[:]) {
+    if has_library_stage(steps[:]) {
         defer delete(steps)
         return emit_native_library_reduction(e, source_ty, source_elem_ty, source_text, source_is_loop_source,
                                              transform_form, {kind = .Collect, output = output_spec}, steps[:])
@@ -1895,7 +1895,7 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_steps {
         return "", err_steps, false
     }
-    if EXPERIMENTAL_EXTENSIONS && has_library_stage(steps[:]) {
+    if has_library_stage(steps[:]) {
         defer delete(steps)
         return emit_native_library_reduction(e, source_ty, source_elem_ty, source_text, source_is_loop_source,
                                              transform_form, {kind = .Append, target = target_text, result_ty = target_ty}, steps[:])
@@ -2055,7 +2055,7 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_steps {
         return "", err_steps, false
     }
-    if EXPERIMENTAL_EXTENSIONS && has_library_stage(steps[:]) {
+    if has_library_stage(steps[:]) {
         defer delete(steps)
         return emit_native_library_reduction(e, source_ty, source_elem_ty, source_text, source_is_loop_source,
                                              form.items[1], sink, steps[:])

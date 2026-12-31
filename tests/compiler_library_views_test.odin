@@ -5,6 +5,7 @@ import "core:testing"
 import kvist "../src/odin/kvist"
 
 view_step_fixture :: `(package main)
+(import xf "kvist:xf")
 (defstruct State [items: [2]int])
 (defn start [n: int] -> State (zero State))
 (defn feed [s: ^State x: int] -> [v: []int emit?: bool]
@@ -12,7 +13,7 @@ view_step_fixture :: `(package main)
   (return s.items[:1] true))
 (defn finish [s: ^State] -> [v: []int emit?: bool] (return nil false))
 (defn close [s: ^State] (discard s))
-(def views (experimental-step [start feed finish close 2]))
+(def views (xf.step start feed finish close 2))
 (defn total [xs: []int] -> int
   (let [acc 0]
     (for [x xs] (mut! acc += x))
@@ -21,7 +22,16 @@ view_step_fixture :: `(package main)
 
 @(test)
 library_views_require_immediate_plain_projection :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
+    when !kvist.EXPERIMENTAL_EXTENSIONS {
+        source :: view_step_fixture + `
+(defn run [xs: []int] -> int (transduce (comp views (map total)) + 0 xs))`
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, !ok && strings.contains(issue.message, "borrowed step outputs require"), issue.message)
+        return
+    }
     for example in ([]struct {body, expected: string}{
         {`(defn ok [xs: []int] -> int (transduce (comp views (map total)) + 0 xs))`, ""},
         {`(defn save [xs: []int] -> [dynamic][]int (into [dynamic][]int views xs))`, "requires an immediate"},
