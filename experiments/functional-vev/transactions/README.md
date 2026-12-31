@@ -37,3 +37,17 @@ package that defines `Change`, uses it in `v.tx` and `v.conj`, and writes
 the selection as `(into v.Tx (comp (map .id) (mapcat deactivate)) active)`.
 Finally it restores both files and repeats the tests with the same cache.
 No Vev checkout is edited.
+
+## Thread into an existing transaction
+
+```sh
+python3 -Bu experiments/functional-vev/transactions/verify_seeded.py --vev ~/Projects/vev --compiler ./kvist
+```
+
+This [replay](verify_seeded.py) uses Vev `12632bae`, which exports `v.Tx`.
+It adds [one test](seeded.kvist.in) to a temporary copy of the original
+suite. Both `(->> ids (mapcat deactivate) (into seed))` and
+`(->> ids (into seed (mapcat deactivate)))` keep the prefix, including
+duplicate changes. The test covers IDs, entity slices, indexed selections
+and empty input. It edits the result to check that the original survives
+and relies on automatic cleanup for every transaction.

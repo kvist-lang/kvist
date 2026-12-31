@@ -1,6 +1,7 @@
 """Run the unmodified Vev transaction tests, then remove their two workarounds."""
 
 import argparse
+from contextlib import contextmanager
 import os
 from pathlib import Path
 import subprocess
@@ -12,21 +13,22 @@ VEV = "72fb0494febac137dfdd89c7121533f2238124da"
 SUITE = Path("experiments/functional/api-trials/transactions/main.kvist")
 
 
-def check(work, compiler, env, variant):
+def check(work, compiler, env, variant, count=8):
     result = subprocess.run(
         [compiler, "test", SUITE, "--ownership-audit", "--track-memory",
          "--generated", work / "transactions.odin"],
         cwd=work, env=env, capture_output=True, text=True, timeout=180)
     log = result.stdout + result.stderr
-    if (result.returncode or "Finished 8 tests in " not in log
+    if (result.returncode or f"Finished {count} tests in " not in log
             or "All tests were successful" not in log or "Memory tracking is enabled" not in log
             or any(s in log for s in ("[WARN ", "+++ leak", "+++ bad free", "warning["))):
         raise RuntimeError(f"{variant} failed\n{log[:4000]}")
-    print(f"{variant} passed all eight tracked tests")
+    print(f"{variant} passed all {count} tracked tests")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+@contextmanager
+def snapshot(revision, description):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--vev", type=Path, required=True)
     parser.add_argument("--compiler", type=Path, required=True)
     parser.add_argument("--library", type=Path, default=HERE.parents[2] / "src/kvist")
@@ -38,10 +40,14 @@ def main():
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
             env.pop(key, None)
         archive = subprocess.check_output(
-            ["git", "-C", args.vev.resolve(), "archive", VEV, "experiments/functional"], env=env)
+            ["git", "-C", args.vev.resolve(), "archive", revision, "experiments/functional"], env=env)
         subprocess.run(["tar", "-xf", "-"], cwd=work, input=archive, check=True)
-        compiler = args.compiler.resolve()
-        print(f"Vev {VEV}")
+        print(f"Vev {revision}")
+        yield work, args.compiler.resolve(), env
+
+
+def main():
+    with snapshot(VEV, __doc__) as (work, compiler, env):
         check(work, compiler, env, "Original")
         path = work / SUITE
         original = path.read_text()

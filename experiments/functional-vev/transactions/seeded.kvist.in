@@ -1,0 +1,34 @@
+(defn close [ids: []int] -> v.Tx
+  (->> ids (mapcat deactivate) (into (v.tx [100 u.active false]))))
+
+(defn close-rows [rows: []raw.Entity] -> v.Tx
+  (->> rows (into (v.tx [100 u.active false]) (comp (map .id) (mapcat deactivate)))))
+
+(defn close-selection [seed: v.Tx rows: q.Entities] -> v.Tx
+  (->> rows (map .id) (mapcat deactivate) (into seed)))
+
+(defn in-order? [tx: v.Tx] -> bool
+  (and (= (count tx) 5)
+       (= tx[0] (v.change 100 u.active false))
+       (= tx[1] (v.change 100 u.active false)) (= tx[2] (v.clear 100 u.name))
+       (= tx[3] (v.change 101 u.active false)) (= tx[4] (v.clear 101 u.name))))
+
+(t.deftest seeded-transactions-preserve-the-prefix-and-own-their-storage
+  (let [memory (raw.Memory) base (sample (addr memory))
+        [active ready] (v.where base u.active true)
+        ids ([]int [100 101])
+        rows ([]raw.Entity [(raw.entity base 100) (raw.entity base 101)])
+        seed (v.tx [100 u.active false])
+        by-id (close ids)
+        by-row (close-rows rows)
+        by-index (close-selection seed active)
+        named (->> ids (into seed (mapcat deactivate)))
+        empty-input (->> ([]int []) (mapcat deactivate) (into seed))]
+    (defer (raw.close (addr memory)))
+    (t.is (and (= ready .Ok) (in-order? by-id) (in-order? by-row)
+               (in-order? by-index) (in-order? named)))
+    (t.is (and (= (count empty-input) 1) (= empty-input[0] seed[0])))
+    (set! by-index[0] (v.clear 100 u.active))
+    (set! empty-input[0] (v.clear 100 u.active))
+    (t.is (and (= (count seed) 1) (= seed[0] (v.change 100 u.active false))
+               (in-order? named)))))
