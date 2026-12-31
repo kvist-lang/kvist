@@ -180,6 +180,15 @@ reduction_item_receivers :: proc(
         }
         return
     }
+    // A shallow copy of literal slots still aliases each element's views.
+    if call.kind == .Vector || (call.kind == .List && len(call.items) == 2 &&
+       call.items[1].kind == .Vector && form_is_owned_constructor_result(call, e)) {
+        slots := call if call.kind == .Vector else call.items[1]
+        for slot in slots.items {
+            reduction_item_receivers(search, scope, slot, .Result, fields, depth+1)
+        }
+        return
+    }
     if call.kind != .List || len(call.items) < 2 { return }
     head := decl_head_name(call)
     args := call.items[1:]
@@ -230,7 +239,11 @@ reduction_item_receivers :: proc(
             }
             return
         case "into":
-            if len(args) == 3 && transform_passes_borrow(e, args[1], source.item_ty) {
+            // Only the source passes through the transform. Existing entries
+            // in the seed keep their own backing, even with (take 0).
+            if len(args) != 3 { return }
+            reduction_item_receivers(search, scope, args[0], .Elements, fields, depth+1)
+            if transform_passes_borrow(e, args[1], source.item_ty) {
                 reduction_item_receivers(search, scope, args[2], .Elements, fields, depth+1)
             }
             return
@@ -426,11 +439,14 @@ collection_borrow_inputs :: proc(
 ) -> (collection, value: int) {
     name := map_name(decl_head_name(call))
     defer delete(name)
-    prefix := strings.trim_suffix(source.protocol_operation, "reduce_step")
-    if !strings.has_suffix(prefix, "__") || !strings.has_prefix(name, prefix) { return 0, 0 }
     short := reduction_collection_operation(e, name)
     if short == "" { return 0, 0 }
     n := len(call.items)-1
+    // A native seed can contain views from an explicit iterator even
+    // when that iterator is not itself a registered Reducible receiver.
+    if short == "into_impl" && n == 2 && projection != .First_Result { return 2, 1 }
+    prefix := strings.trim_suffix(source.protocol_operation, "reduce_step")
+    if !strings.has_suffix(prefix, "__") || !strings.has_prefix(name, prefix) { return 0, 0 }
     if projection == .First_Result { return collection_item_query_input(e, name, n), 0 }
     switch short {
     case "reduce_full":
@@ -439,7 +455,7 @@ collection_borrow_inputs :: proc(
         if n == 2 { return 2, 1 }
     case "nth":
         if n == 2 && projection == .Result { return 1, 0 }
-    case "filter", "remove", "take", "drop", "take_while", "drop_while", "take_nth", "into_impl":
+    case "filter", "remove", "take", "drop", "take_while", "drop_while", "take_nth":
         if n == 2 { return 2, 0 }
     case "dedupe", "distinct_impl", "first_item":
         if n == 1 { return 1, 0 }
