@@ -25,10 +25,12 @@ source and result. A second use starts with an empty group.
 (transduce (comp report (take 1)) + 0 orders) ; 145
 ```
 
-Ordinary `def`, `let` and `comp` already work for built-in steps.
-[The grouping implementation](batch/batch.kvist) is an experimental
-Kvist library. Its macro expands to a private compiler interface under
-`KVIST_EXPERIMENTAL_EXTENSIONS`. The grouping steps stay in the example library.
+The standard compiler runs this example. [The grouping implementation](batch/batch.kvist)
+uses the provisional [`xf.step` interface](../../docs/transforms.md#write-a-stateful-library-step).
+The [distance library](distance/distance.kvist) uses the same interface
+to check odometer readings in pairs. The [consumer](standard/main.kvist)
+uses `xf.checked` to report a reversed pair or a trip left open at EOF.
+Neither library requires compiler registration.
 
 The [telemetry program](telemetry.md) applies one rule to a native array
 and a buffered stream. It combines two independent error types and
@@ -37,8 +39,16 @@ bytes the destination accepted.
 
 ## Run the experiment
 
-From the repository root, with Odin on the path, run the complete
-[verification](verify.py) or build the example separately.
+From the repository root run the billing application and both libraries'
+tests with an ordinary compiler.
+
+```sh
+./kvist run experiments/open-transforms/example/main.kvist
+./kvist test experiments/open-transforms/standard/main.kvist --track-memory --ownership-audit
+```
+
+The complete [verification](verify.py) builds both compilers. To run the
+additional experimental suite separately, use the extensions build.
 
 ```sh
 python3 -B experiments/open-transforms/verify.py
@@ -47,7 +57,6 @@ work=$(mktemp -d)
 odin build src/cli/kvist -warnings-as-errors \
   -define:KVIST_EXPERIMENTAL_EXTENSIONS=true -out:"$work/kvist"
 export KVIST_ROOT="$PWD/src/kvist" KVIST_CACHE_DIR="$work/cache"
-"$work/kvist" run experiments/open-transforms/example/main.kvist
 "$work/kvist" test experiments/open-transforms/main.kvist \
   --track-memory --ownership-audit
 ```
@@ -55,8 +64,9 @@ export KVIST_ROOT="$PWD/src/kvist" KVIST_CACHE_DIR="$work/cache"
 The verifier changes the grouping width while preserving file size and
 modification time. Then it renames the library step to `groups-of` with
 the same compiler binary. Cold and warm builds must agree on generated
-code and results. Pass `--stock /path/to/kvist` to check the diagnostic
-from a compiler built without extensions.
+code and results. Pass `--stock /path/to/kvist` to reuse a standard
+compiler for these checks, the demand and lifecycle tests, and the two
+libraries above. Pass `--compiler /path/to/kvist` for the extended suite.
 
 ## How the step runs
 
@@ -75,10 +85,11 @@ configuration expression once. Each consumer gets fresh state.
 
 The [basic contract](batch/batch.kvist) returns a value and an emission
 flag from feed and finish. A single call can offer at most one value.
-The stage can return a plain value, owned Data or a [temporary view](views.md)
-that the next step immediately converts to a plain value.
+The stage can return a plain value or owned Data. The extensions build
+also accepts a [temporary view](views.md) that the next step immediately
+converts to a plain value.
 
-A second contract gives the stage a **statically selected callback**.
+A second, experimental contract gives the stage a **statically selected callback**.
 [The stream package](stream/stream.kvist) implements both `interpose`
 and `reverse-blocks` this way. One input can produce many outputs and
 finish can offer an entire partial block.

@@ -31,15 +31,41 @@ def verify(work, compiler, stock):
         compiler = work / "kvist"
         run("odin", "build", "src/cli/kvist", "-warnings-as-errors",
             "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true", "-out:" + str(compiler))
-    suite = work / "tests.odin"
-    run(compiler, "test", HERE / "main.kvist", "--track-memory", "--ownership-audit",
-        "--generated", suite)
-    # Match kvist test. Odin's parallel checker can report spurious
-    # declaration cycles between local procedures in the same package.
-    run("odin", "test", suite, "-file", "-warnings-as-errors", "-o:speed",
-        "-no-threaded-checker", "-thread-count:1", "-define:ODIN_TEST_THREADS=1",
-        "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
-        "-out:" + str(work / "tests"))
+    if not stock:
+        stock = work / "stock"
+        run("odin", "build", "src/cli/kvist", "-warnings-as-errors", "-out:" + str(stock))
+
+    def tracked(cli, main, name):
+        suite = work / (name + ".odin")
+        run(cli, "test", main, "--track-memory", "--ownership-audit", "--generated", suite)
+        run("odin", "test", suite, "-file", "-warnings-as-errors", "-o:speed",
+            "-no-threaded-checker", "-thread-count:1", "-define:ODIN_TEST_THREADS=1",
+            "-define:ODIN_TEST_TRACK_MEMORY=true", "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true",
+            "-out:" + str(work / (name + "-tests")))
+
+    tracked(stock, HERE / "standard/main.kvist", "billing-and-distance")
+    # An unchecked collector must never interpret a truncated trip log
+    # as ordinary end of input. Use only the public package API here.
+    shutil.copytree(HERE / "distance", work / "distance")
+    unsupported = work / "unchecked/main.kvist"
+    unsupported.parent.mkdir()
+    unsupported.write_text(
+        '(package main)\n(import distance "../distance")\n'
+        '(defn main [] (let [out (into [dynamic]int (distance.trips 50) ([]int [1]))] (println out)))\n')
+    run(stock, "compile", unsupported, "--packages", "-o", work / "unchecked.odin",
+        error="checked transduce reducer")
+    # Reuse the same lifecycle and demand tests in both builds. The root
+    # package also has experimental tests which need the extended compiler.
+    basic = work / "basic"
+    shutil.copytree(HERE / "batch", basic / "batch")
+    interval = Path("static-extensions/reduction-only/interval")
+    shutil.copytree(HERE.parent / interval, work / interval)
+    for name in ("main.kvist", "demand.kvist", "lifecycle.kvist"):
+        shutil.copy(HERE / name, basic / name)
+    tracked(stock, basic / "main.kvist", "basic")
+    tracked(compiler, HERE / "main.kvist", "extended")
+    print("Standard and extended library steps passed tracked debug and speed tests.")
+
     # A global rule and a local rule each have multiple consumers. The
     # borrow belongs to each use, even if the rule expands from another line.
     windows = HERE / "windows.kvist"
@@ -60,11 +86,7 @@ def verify(work, compiler, stock):
     timings = work / "timings.json"
     rule = work / "billing/billing.kvist"
     original = rule.read_text()
-    if stock:
-        line = next(i for i, text in enumerate(original.splitlines(), 1) if "(partition-all 2)" in text)
-        run(stock, "compile", main, "--packages", "-o", output,
-            error=f"billing.kvist:{line}:9: library transform steps require -define:KVIST_EXPERIMENTAL_EXTENSIONS=true")
-    command = (compiler, "compile", main, "--packages", "-o", output, "--timings-json", timings)
+    command = (stock, "compile", main, "--packages", "-o", output, "--timings-json", timings)
 
     def check(batches, first):
         run(*command)

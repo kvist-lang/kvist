@@ -1,5 +1,6 @@
 (package batch)
 (import data "kvist:data")
+(import xf "kvist:xf")
 
 (defstruct- Totals [width: int count: int sum: int])
 
@@ -23,7 +24,7 @@
 (defn- close [s: ^Totals] (discard s))
 
 (defmacro sums [width]
-  `(experimental-step [start add flush close ~width]))
+  `(xf.step start add flush close ~width))
 
 ;; Freeze each completed group into an independent Data vector.
 (defstruct- Buffer [width: int items: [dynamic]int])
@@ -48,4 +49,4 @@
 (defn- close-buffer [s: ^Buffer] (delete s.items))
 
 (defmacro partition-all [width]
-  `(experimental-step [open-buffer feed finish close-buffer ~width]))
+  `(xf.step open-buffer feed finish close-buffer ~width))

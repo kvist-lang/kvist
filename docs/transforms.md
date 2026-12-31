@@ -198,7 +198,8 @@ A single step can appear directly in any transform position.
 
 ## Steps
 
-Supported steps are:
+You can [write a stateful library step](#write-a-stateful-library-step)
+or compose the following built-in steps.
 
 ```clojure
 (map f)
@@ -527,23 +528,91 @@ Map loops can keep the key while transforming the value:
   (println key total))
 ```
 
-### Experimental library steps
+## Write a stateful library step
 
-The [billing example](../experiments/open-transforms/README.md) uses a
-Kvist library to supply `partition-all` inside a named composition. One
-application collects the subtotals, sums them and requests just the first
-one. The library step requires the extensions flag and a native array,
-slice, [iterator](../experiments/open-transforms/iterator.md) or
-reduction-only source. Its implementation interface is private.
-`partition-all` is available only through the example package.
+The standard compiler supports the **provisional** [`kvist:xf`](../src/kvist/xf/xf.kvist)
+interface. Use it when the next output depends on previous inputs. For
+example, the [billing rule](../experiments/open-transforms/billing/billing.kvist)
+groups paid amounts in pairs, then sums each group.
 
-Library steps can also [offer multiple items](../experiments/open-transforms/stream/stream.kvist),
-[lend a group for immediate use](../experiments/open-transforms/views.md)
-or [report a typed error](../experiments/open-transforms/failure.md#separate-errors-from-items).
-Both single and multiple offers support checked failure. Ordinary
-`transduce`, `into` and `arr.into!` require infallible steps. The
+```clojure
+(import "../batch" :refer [partition-all])
+
+(def report
+  (comp (filter paid?) (map order-total) (partition-all 2) (map sum)))
+
+(into [dynamic]int report orders)             ; [145, 50]
+(transduce report + 0 orders)                 ; 195
+(transduce (comp report (take 1)) + 0 orders) ; 145
+```
+
+The [batch library](../experiments/open-transforms/batch/batch.kvist)
+defines `partition-all` in Kvist. Its public macro supplies four named
+functions and a configuration value. The functions can stay private.
+
+```clojure
+(import xf "kvist:xf")
+
+(defmacro partition-all [width]
+  `(xf.step open-buffer feed finish close-buffer ~width))
+```
+
+| Function | Signature | When it runs |
+|---|---|---|
+| Start | `[config: C] -> State` | Once per traversal with demand. Each use gets fresh state. |
+| Feed | `[s: ^State x: I] -> [value: O emit?: bool]` | Once for each input reaching the step. |
+| Finish | `[s: ^State] -> [value: O emit?: bool]` | Once when upstream ends and downstream still wants output. |
+| Close | `[s: ^State]` | Once per opened step, in reverse order, including after cancellation and errors. |
+
+Configuration and input must be plain values. A global rule needs a
+static configuration. A local rule can evaluate it once in `let`. Check
+a runtime limit before binding the rule if an invalid limit must always
+be reported. A zero quota skips start, feed, finish and close.
+
+Feed and finish each return at most one plain value or owned `Data`.
+A false flag skips the offer. The pipeline releases owned outputs after
+use. A library that keeps scratch storage in its state must free it in
+close. In the billing example, finish offers the final unpaired amount
+and close deletes the scratch array. A `take` before grouping can leave
+a partial group to finish. A `take` after grouping cancels further groups.
+
+Use `into`, `arr.into!` or `transduce` over a native array, slice,
+[iterator](../experiments/open-transforms/iterator.md) or reduction-only
+source. A library step cannot be used as a `for` transform.
+
+### Check a failure during feed or finish
+
+The [distance library](../experiments/open-transforms/distance/distance.kvist)
+reads odometer values in pairs. Feed can reject a reversed reading. Only
+finish can tell that a departure has no arrival. Both functions append the
+same error enum to their results, for example
+`[km: int emit?: bool err: Trip-Error]`. Use an enum accepted by `try`
+with a zero success value. Return `nil` for success.
+
+```clojure
+(def journeys (distance.trips 50))
+(transduce journeys (xf.checked record reject) (zero Receipt) readings)
+```
+
+The [consumer](../experiments/open-transforms/standard/main.kvist)
+uses a plain accumulator. A named error handler takes the error alone or
+the current accumulator followed by the error, and returns the accumulator
+type. The latter lets a receipt keep the accepted prefix. On failure the
+pipeline skips remaining offers and finishes, then closes every open step.
+A checked reducer handles step errors. A source that reports its own read
+errors separately still needs its own check.
+
+Fallible steps require `transduce` with `xf.checked`. Plain `transduce`,
+`into` and `arr.into!` reject them. The
 [checked consumers](../experiments/open-transforms/checked/collect.kvist)
-demonstrate separate policies for fresh and caller-owned storage.
+explore separate policies for fresh and caller-owned storage.
+
+### Experimental extensions
+
+[Multiple offers per call](../experiments/open-transforms/stream/stream.kvist)
+and [borrowed output views](../experiments/open-transforms/views.md)
+still require `KVIST_EXPERIMENTAL_EXTENSIONS`. The descriptor forms used
+in these experiments are private.
 
 The [stream decoder](../experiments/open-transforms/telemetry.md)
 uses one named rule on a slice and an input stream. Two stages report

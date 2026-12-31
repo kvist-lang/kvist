@@ -1,0 +1,28 @@
+(package distance)
+(import xf "kvist:xf")
+
+;; Each trip has a departure and an arrival odometer reading. A log can
+;; end between trips, never halfway through one.
+(defenum Trip-Error [None InvalidReading Reversed TooFar Incomplete])
+(defstruct- Trip [limit: int departure: int])
+
+(defn- start [limit: int] -> Trip (Trip limit -1))
+
+(defn- feed [s: ^Trip reading: int] -> [km: int emit?: bool err: Trip-Error]
+  (when (< reading 0) (return 0 false .InvalidReading))
+  (when (< s.departure 0)
+    (set! s.departure reading)
+    (return 0 false nil))
+  (when (< reading s.departure) (return 0 false .Reversed))
+  (let [km (- reading s.departure)]
+    (when (> km s.limit) (return 0 false .TooFar))
+    (set! s.departure -1)
+    (return km true nil)))
+
+(defn- finish [s: ^Trip] -> [km: int emit?: bool err: Trip-Error]
+  (if (< s.departure 0) (return 0 false nil) (return 0 false .Incomplete)))
+
+(defn- close [s: ^Trip] (discard s))
+
+(defmacro trips [max-km]
+  `(xf.step start feed finish close ~max-km))
