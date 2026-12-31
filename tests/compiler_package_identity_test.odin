@@ -167,7 +167,7 @@ nested_struct_keeps_its_own_protocol_registration :: proc(t: ^testing.T) {
 
 @(test)
 nested_reduction_requires_a_direct_adapter_import :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     dir, err := os.make_directory_temp("", "kvist-nested-reduction-*", context.allocator)
     if !testing.expect(t, err == nil) { return }
     defer delete(dir)
