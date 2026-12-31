@@ -1,0 +1,12 @@
+(package tests)
+(import "kvist:protocols" :refer [extend-type Callable])
+
+(defn- text [field: v.Text item: raw.Entity] -> [value: string status: v.Status]
+  (v.get item field))
+
+;; The consumer also binds a local named flag before a second call to u.active.
+(defn- flag [field: v.Flag item: raw.Entity] -> [value: bool status: v.Status]
+  (v.get item field))
+
+(extend-type v.Text Callable (invoke text))
+(extend-type v.Flag Callable (invoke flag))
