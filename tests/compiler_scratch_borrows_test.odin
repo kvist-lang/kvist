@@ -6,7 +6,7 @@ import "core:testing"
 import kvist "../src/odin/kvist"
 
 scratch_adapter :: `(package main)
-(import "kvist:protocols" :refer [extend-type])
+(import "kvist:protocols" :refer [extend-type Callable])
 (import coll "kvist:coll")
 (import slice "core:slice")
 (defstruct Scratch [n: int])

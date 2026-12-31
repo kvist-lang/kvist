@@ -146,3 +146,56 @@ callable_keep_preserves_reader_ownership :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+saved_callable_keep_rechecks_reader_after_import_edit :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    dir, err := os.make_directory_temp("", "kvist-callable-keep-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    path := fmt.tprintf("%s/main.kvist", dir)
+    cache := fmt.tprintf("%s/cache", dir)
+    if !testing.expect(t, os.make_directory(cache) == nil) { return }
+    if !testing.expect(t, os.make_directory(fmt.tprintf("%s/attrs", dir)) == nil) { return }
+    source :: `(package main)
+(import a "./attrs")
+(def selected (keep a.row))
+(defn run [rows: [][dynamic]int] -> [dynamic][dynamic]int
+  (into [dynamic][dynamic]int selected rows))`
+    if !testing.expect(t, os.write_entire_file_from_string(path, source) == nil) { return }
+    for fresh, i in ([]bool{true, true, false, true}) {
+        code := fmt.tprintf(`(package attrs)
+(import "kvist:protocols" :refer [extend-type Callable])
+(defstruct Field [])
+(def row (Field))
+(defn- read-row [field: Field xs: [dynamic]int] -> [value: [dynamic]int ok: bool]
+  (return %s (> (len xs) 0)))
+(extend-type Field Callable (invoke read-row))`, fresh ? "(make [dynamic]int 3)" : "xs")
+        testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/attrs/attrs.kvist", dir), code) == nil)
+        graph, issue, ok := kvist.compile_path_with_package_artifacts(path, cache_dir = cache)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, ok, issue.message) { return }
+        defer kvist.package_emit_result_delete(&graph)
+        if i == 1 { testing.expect(t, graph.packages_reused >= 2) }
+        testing.expectf(t, strings.count(graph.root.output, "delete(kvist_xform_") == (fresh ? 1 : 0),
+                        "step %d: %s", i, graph.root.output)
+    }
+}
+
+@(test)
+callable_keep_cannot_retain_scratch_storage :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS || !kvist.STATIC_PROTOCOLS { return }
+    source :: scratch_adapter + `
+(defstruct Field [])
+(def row (Field))
+(defn read-row [field: Field xs: []int] -> [value: []int ok: bool]
+  (return xs true))
+(extend-type Field Callable (invoke read-row))
+(def selected (keep row))
+(defn bad [] -> [dynamic][]int (into [dynamic][]int selected (Scratch 3)))`
+    code, issue, ok := kvist.compile_source(source)
+    defer delete(code)
+    defer kvist.compile_error_delete(&issue)
+    testing.expect(t, !ok && strings.contains(issue.message, "borrowed reduction item"), issue.message)
+}
