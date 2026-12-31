@@ -161,6 +161,7 @@ Import_Decl :: struct {
 }
 
 Struct_Decl :: struct {
+    invoke: string, // Resolved implementation of the installed Callable protocol.
     name:   string,
     fields: [dynamic]Struct_Field,
 }
@@ -172,6 +173,8 @@ Const_Init_Kind :: enum {
 }
 
 Const_Decl :: struct {
+    callable_protocol: bool,
+    callable_wrapper: string,
     name:          string,
     has_ty:        bool,
     ty:            string,

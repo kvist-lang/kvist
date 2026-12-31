@@ -47,6 +47,7 @@ lower_program :: proc(program: AST_Program) -> (lowered: IR_Program, err: Compil
     for decl in program.decls {
         when CORE_COLLECTIONS {
             if decl.kind == .Const {
+                if decl.const_decl.callable_protocol { continue }
                 switch decl_head_name(decl.const_decl.value) {
                 case "experimental-result":
                     append(&result_types, decl)
@@ -60,6 +61,7 @@ lower_program :: proc(program: AST_Program) -> (lowered: IR_Program, err: Compil
         append(&lowered.decls, IR_Decl(decl))
     }
     when CORE_COLLECTIONS {
+        if issue := lower_callables(&lowered); issue.message != "" { return lowered, issue, false }
         if link_err, linked := link_operation_contracts(lowered.decls[:], protocols[:], result_types[:]); !linked {
             return lowered, link_err, false
         }

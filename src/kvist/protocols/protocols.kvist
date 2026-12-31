@@ -40,3 +40,11 @@
   (if (and (symbol? receiver) (symbol? protocol))
     (extend-groups receiver protocol (forms) methods)
     (error "extend-type expects a type followed by a protocol name")))
+
+;; The concrete invoke procedure supplies both the input and the full result
+;; signature. Only this installed declaration enables call syntax.
+(def Callable
+  "A statically callable struct. Register (extend-type T Callable (invoke read))
+  where read takes the receiver and one input. Calling (field x) preserves
+  every result of (read field x)."
+  (experimental-protocol :explicit))

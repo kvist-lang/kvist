@@ -1875,6 +1875,8 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
     defer delete(extensions)
     library: string
     defer delete(library)
+    callable_library: string
+    defer delete(callable_library)
     for form in forms {
         head := decl_head_name(form.form)
         if is_extension_registration(head) {
@@ -1884,6 +1886,10 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
             append(&extensions, form)
             continue
         }
+        callable_protocol := STATIC_PROTOCOLS && head == "def" && len(form.form.items) >= 3 &&
+            extension_display_name(form.form.items[1].text) == "Callable" &&
+            decl_head_name(form.form.items[len(form.form.items)-1]) == "experimental-protocol" &&
+            installed_package_source(form.source_path, &callable_library, "kvist:protocols")
         user_method := false
         when STANDARD_PROTOCOLS {
             // Check after macro expansion as well as at the import boundary.
@@ -1892,7 +1898,7 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
                 value := decl_head_name(form.form.items[len(form.form.items)-1])
                 switch value {
                 case "experimental-operation", "experimental-protocol", "experimental-result":
-                    if !core_protocol_source(form.source_path, &library) {
+                    if !callable_protocol && !core_protocol_source(form.source_path, &library) {
                         if issue := standard_protocol_declaration_error(form); issue.message != "" {
                             return decls, issue, false
                         }
@@ -1916,6 +1922,7 @@ parse_decls :: proc(forms: []CST_Top_Form) -> (decls: [dynamic]AST_Decl, err: Co
                 op.user_method = true
             }
         }
+        if callable_protocol { decl.const_decl.callable_protocol = true }
         decl.source_path = form.source_path
         decl.source_file = form.source_file
         if decl.kind != .Ignored {

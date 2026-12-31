@@ -117,11 +117,13 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
     procs := make(map[string]^AST_Decl)
     structs := make(map[string]^AST_Decl)
     defer delete(structs)
+    callable := ""
     seen := make(map[string]int)
     defer delete(groups)
     defer delete(procs)
     defer delete(seen)
     for &decl in decls {
+        if decl.kind == .Const && decl.const_decl.callable_protocol { callable = decl.const_decl.name }
         if decl.kind == .Const && decl.const_decl.is_overload { groups[decl.const_decl.name] = &decl.const_decl }
         if decl.kind == .Proc { procs[decl.proc_decl.name] = &decl }
         if decl.kind == .Struct { structs[decl.struct_decl.name] = &decl }
@@ -135,7 +137,11 @@ link_extensions :: proc(decls: []AST_Decl, registrations: []CST_Top_Form) -> (Co
     defer delete(adoptions)
     for top, i in registrations {
         if decl_head_name(top.form) == "experimental-extend-protocol" {
-            if err, ok := expand_protocol_registration(top, decls, groups, procs, structs, &expanded); !ok { return err, false }
+            if callable != "" && len(top.form.items) >= 3 && map_name(top.form.items[1].text) == callable {
+                if issue := link_callable(top, structs, procs); issue.message != "" { return issue, false }
+            } else if err, ok := expand_protocol_registration(top, decls, groups, procs, structs, &expanded); !ok {
+                return err, false
+            }
             key := Adoption{map_name(top.form.items[1].text), map_name(top.form.items[2].text)}
             if previous, duplicate := adoptions[key]; duplicate {
                 return extension_error(top, fmt.tprintf(
