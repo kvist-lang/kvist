@@ -30,7 +30,10 @@ A package can export a record binding. A caller can read a direct field
 when the binding's annotation or constructor identifies a declared record.
 The record may come from another package. A macro such as `(f.attr 6)`
 can also expand to the constructor. Kvist checks the field against the
-expanded declaration without evaluating the macro a second time.
+expanded declaration without evaluating the macro a second time. The
+binding itself may also be generated. For instance, a macro that emits
+`(def owner-attr (attr 3))` can make `a.owner-attr.key` available through
+the package where the macro was called.
 
 ```clojure
 ;; In the billing package

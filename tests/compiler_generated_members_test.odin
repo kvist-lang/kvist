@@ -147,3 +147,56 @@ generated_package_constants_bind_in_the_invoking_package :: proc(t: ^testing.T) 
         }
     }
 }
+
+@(test)
+generated_binding_fields_follow_nested_constructors_and_cache_edits :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-generated-field-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    for name in ([]string{"fields", "accounts", "cache"}) {
+        if !testing.expect(t, os.make_directory(fmt.tprintf("%s/%s", dir, name)) == nil) { return }
+    }
+    entry := fmt.tprintf("%s/main.kvist", dir)
+    model := fmt.tprintf("%s/fields/fields.kvist", dir)
+    cache := fmt.tprintf("%s/cache", dir)
+    accounts := fmt.tprintf("%s/accounts/accounts.kvist", dir)
+    if !testing.expect(t, os.write_entire_file_from_string(accounts, `(package accounts)
+(import f "../fields")
+(f.defref owner 3)`) == nil) { return }
+    for field, i in ([]string{"key", "key", "tag", "tag", "key"}) {
+        schema := fmt.tprintf(`(package fields)
+(defstruct Link [%s: int])
+(defmacro attr [id] (quasiquote (Link (unquote id))))
+(defmacro defref [binding id]
+  (let [key (symbol (str (name binding) "-attr"))]
+    (forms
+      (quasiquote (def (unquote key) (attr (unquote id))))
+      (quasiquote (def- hidden (attr (unquote id)))))))`, field)
+        if !testing.expect(t, os.write_entire_file_from_string(model, schema) == nil) { return }
+        for path in ([]string{"owner-attr.key", "hidden.key", "owner-attr.unknown"}) {
+            source := fmt.tprintf(`(package main)
+(import a "./accounts")
+(defn read [key: int] -> int key)
+(defn main [] (println (read a.%s)))`, path)
+            if !testing.expect(t, os.write_entire_file_from_string(entry, source) == nil) { return }
+            flat, issue, valid := kvist.compile_path(entry)
+            defer delete(flat)
+            defer kvist.compile_error_delete(&issue)
+            graph, failure, ok := kvist.compile_path_with_package_artifacts(entry, cache_dir = cache)
+            defer kvist.package_emit_result_delete(&graph)
+            defer kvist.compile_error_delete(&failure)
+            if field != "key" || path != "owner-attr.key" {
+                message := fmt.tprintf("source package member is private or undefined: a.%s", path)
+                testing.expect(t, !valid && issue.message == message, issue.message)
+                testing.expect(t, !ok && failure.message == message, failure.message)
+                testing.expect_value(t, failure.span.start, strings.index(source, fmt.tprintf("a.%s", path)))
+                continue
+            }
+            if !testing.expect(t, valid, issue.message) || !testing.expect(t, ok, failure.message) { return }
+            if i == 1 { testing.expect(t, graph.packages_reused >= 2) }
+            testing.expect(t, strings.contains(flat, "read(a__owner_attr.key)"), flat)
+            testing.expect(t, strings.contains(graph.root.output, ".a__owner_attr.key)"), graph.root.output)
+        }
+    }
+}

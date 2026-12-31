@@ -186,6 +186,8 @@ FOCUSED = (
     "optional_slice_tracks_both_return_paths", "optional_slice_requires_explicit_ownership",
     "optional_slice_allows_in_scope_views", "qualified_binding_fields_follow_package_exports_and_edits",
     "local_binding_fields_keep_their_package_prefix", "imported_record_fields_resolve_after_initializer_expansion",
+    "generated_binding_fields_follow_nested_constructors_and_cache_edits",
+    "reducible_callback_checks_applied_result_against_destination",
     "standard_collection_projections", "standard_collection_boundaries",
     "standard_protocols_admit_explicit_value_calls", "standard_protocols_reject_wider_contracts",
     "source_import_identity_uses_the_importer_even_without_a_directory",

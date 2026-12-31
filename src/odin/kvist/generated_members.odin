@@ -132,23 +132,6 @@ finish_generated_members :: proc(expanded: []CST_Top_Form, imports: ^Root_Import
     state := discovering_members
     if state == nil || state.finished { return {}, true }
     state.finished = true
-    fields := expanded_binding_fields(expanded, state.pending[:])
-    defer delete(fields)
-    for ref in state.pending {
-        pkg := state.packages[ref.prefix]
-        if !contains_text(pkg.exports[:], ref.name) &&
-           (len(fields) == 0 || !fields[fmt.tprintf("%s__%s", ref.prefix, ref.name)]) {
-            return {
-                message = fmt.tprintf("source package member is private or undefined: %s.%s", ref.alias, ref.name),
-                span = ref.span, source_path = ref.path,
-            }, false
-        }
-    }
-    if len(state.packages) == 0 { return {}, true }
-    publish_generated_exports(state, state.aliases)
-    if imports != nil {
-        for &scope in imports.index.scopes { publish_generated_exports(state, scope.aliases[:]) }
-    }
     // Resolve newly introduced names in declarations in the originating
     // package, including forward references in sibling files. Reuse normal
     // lexical shadowing rules. Pre-existing package names stay canonical.
@@ -187,6 +170,25 @@ finish_generated_members :: proc(expanded: []CST_Top_Form, imports: ^Root_Import
             }
             top = resolved
         }
+    }
+    // Generated bindings acquire their canonical prefix in the pass above.
+    // Check their field paths before publishing any exports to the cache.
+    fields := expanded_binding_fields(expanded, state.pending[:])
+    defer delete(fields)
+    for ref in state.pending {
+        pkg := state.packages[ref.prefix]
+        if !contains_text(pkg.exports[:], ref.name) &&
+           (len(fields) == 0 || !fields[fmt.tprintf("%s__%s", ref.prefix, ref.name)]) {
+            return {
+                message = fmt.tprintf("source package member is private or undefined: %s.%s", ref.alias, ref.name),
+                span = ref.span, source_path = ref.path,
+            }, false
+        }
+    }
+    if len(state.packages) == 0 { return {}, true }
+    publish_generated_exports(state, state.aliases)
+    if imports != nil {
+        for &scope in imports.index.scopes { publish_generated_exports(state, scope.aliases[:]) }
     }
     return {}, true
 }
