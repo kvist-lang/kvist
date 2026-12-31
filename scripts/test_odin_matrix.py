@@ -16,6 +16,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
     "inline_reduce_returns_continue_the_source",
+    "reduction_state_types_distinguish_different_layouts",
     "library_steps_are_resolved_statically",
     "library_step_descriptors_are_private_to_xf",
     "storage_effects_agree_on_cleanup_and_inspection",

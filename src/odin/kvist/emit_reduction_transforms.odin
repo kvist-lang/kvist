@@ -96,7 +96,15 @@ emit_prepared_reduction :: proc(
     source_name := transform_item_name(e, nil, body, "source")
     init_name := transform_item_name(e, nil, body, "init")
     state := transform_item_name(e, nil, body, "state")
-    state_ty := transform_item_name(e, nil, body, "state_type")
+    // Odin 2026-08 can conflate same-named local structs passed through
+    // generic calls, even across packages. Give each layout its own name.
+    e.temp_counter += 1
+    // The literal prefix is the emitted package ID, empty for flat output.
+    stem := fmt.tprintf("state_type_%d", e.temp_counter)
+    if e.data_literal_prefix != "" {
+        stem = fmt.tprintf("%s_%s", stem, e.data_literal_prefix)
+    }
+    state_ty := transform_item_name(e, nil, body, stem)
     callback := transform_item_name(e, nil, body, "step")
     out := transform_item_name(e, nil, body, "out")
     if sink.kind == .Append {

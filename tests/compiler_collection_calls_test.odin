@@ -60,6 +60,29 @@ INTO_SIGNAL_PREFIX :: `(package main)
 `
 
 @(test)
+reduction_state_types_distinguish_different_layouts :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    source := INTO_SIGNAL_PREFIX + `(defn twice [x: int] -> int (* 2 x))
+(defn plain [xs: Signal] -> int (transduce (map twice) + 0 xs))
+(defn limited [xs: Signal] -> int (transduce (take 2) + 0 xs))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+
+    previous := ""
+    count := 0
+    for line in strings.split_lines(output, context.temp_allocator) {
+        if !strings.contains(line, " :: struct { result: ^int") { continue }
+        name := strings.trim_space(line[:strings.index(line, " :: struct")])
+        testing.expect(t, name != previous)
+        previous = name
+        count += 1
+    }
+    testing.expect_value(t, count, 2)
+}
+
+@(test)
 collection_into_rejects_reducible_source_for_data_target :: proc(t: ^testing.T) {
     when !kvist.CORE_COLLECTIONS { return }
     source := INTO_SIGNAL_PREFIX + `(defn build [before: Data source: Signal]
