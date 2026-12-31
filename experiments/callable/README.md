@@ -30,12 +30,15 @@ python3 -Bu experiments/callable/vev/verify.py --vev ~/Projects/vev --compiler .
 The [driver](vev/verify.py) exports Vev `b2bb9c61` from local Git into a
 temporary directory. It runs the eight existing named attribute tests,
 then adds [two forwarding methods](vev/named.kvist.in) and
-[one consumer test](vev/attributes.kvist.in) in that directory. It
-uses the original attribute declarations, catalog, readers and storage.
+[one consumer test](vev/attributes.kvist.in) in that directory. A third
+run removes those methods and registers [private readers](vev/entry.kvist.in)
+in the entry package. The consumer is unchanged. The package that exports
+`u.email` cannot refer back to the entry package's private reader.
+All three runs use the original declarations, catalog, readers and storage.
 
 The same `u.email` value works in a write, a unique lookup, an explicit
 `get` and a direct call. Stored `false` and empty text have status `.Ok`
 in the edited entity and `.Missing` in the original. The replay also
 checks an undeclared field (`.Schema`) and a reserved entity ID
-(`.Invalid`). Both runs track memory and allow the existing KVO008
+(`.Invalid`). All runs track memory and allow the existing KVO008
 warning for the file handle in Vev's `durable/pages/read.kvist:53`.

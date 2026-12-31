@@ -50,6 +50,11 @@ def main():
             shutil.copyfile(HERE / f"{package}.kvist.in", work / TRIALS / package / "callable.kvist")
         check(work, env, args.compiler.resolve(), "callable", 9)
 
+        # Keep the same consumer and constants, move only the registrations.
+        (work / TRIALS / "named/callable.kvist").unlink()
+        shutil.copyfile(HERE / "entry.kvist.in", work / TRIALS / "attributes/entry.kvist")
+        check(work, env, args.compiler.resolve(), "entry", 9)
+
 
 if __name__ == "__main__":
     main()
