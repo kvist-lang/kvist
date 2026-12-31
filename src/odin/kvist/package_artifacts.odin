@@ -892,6 +892,10 @@ prepare_package_cache_hashes :: proc(
     extension_hash: u64
     when CORE_COLLECTIONS {
         for decl in program.decls {
+            if decl.kind == .Struct && decl.struct_decl.invoke != "" {
+                extension_hash = package_artifact_hash_text(extension_hash, decl.struct_decl.name)
+                extension_hash = package_artifact_hash_text(extension_hash, decl.struct_decl.invoke)
+            }
             if decl.kind == .Source && decl.source_decl.protocol_operation != "" {
                 extension_hash = package_artifact_hash_text(extension_hash, decl.source_decl.protocol_operation)
                 extension_hash = package_artifact_hash_text(extension_hash, decl.source_decl.name)

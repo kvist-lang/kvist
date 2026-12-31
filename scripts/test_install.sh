@@ -23,9 +23,10 @@ done
 "$cli" check "$root/examples/reload/reload_step_demo/main.kvist"
 
 # Check explicit adapters with only the installed libraries available.
+cp -R "$root/experiments/callable" callable
 cp -R "$root/experiments/collection-contracts" readings
 cp -R "$root/experiments/core-foundations/lookup" lookup
-for suite in readings readings/access readings/selection readings/keyed readings/methods readings/text readings/cursor readings/rows \
+for suite in callable readings readings/access readings/selection readings/keyed readings/methods readings/text readings/cursor readings/rows \
              readings/construction/optional readings/runs readings/runs/cursor readings/counts readings/batches \
              readings/extrema readings/extrema/compat readings/extrema/compat/coll lookup; do
     "$cli" test "$suite/main.kvist" --ownership-audit --track-memory

@@ -61,10 +61,10 @@ lower_program :: proc(program: AST_Program) -> (lowered: IR_Program, err: Compil
         append(&lowered.decls, IR_Decl(decl))
     }
     when CORE_COLLECTIONS {
-        if issue := lower_callables(&lowered); issue.message != "" { return lowered, issue, false }
         if link_err, linked := link_operation_contracts(lowered.decls[:], protocols[:], result_types[:]); !linked {
             return lowered, link_err, false
         }
+        if issue := lower_callables(&lowered); issue.message != "" { return lowered, issue, false }
         infer_extension_requirements(lowered.decls[:])
         when STANDARD_PROTOCOLS {
             if issue := standard_protocol_requirement_error(lowered.decls[:]); issue.message != "" {

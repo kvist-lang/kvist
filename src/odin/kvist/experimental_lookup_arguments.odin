@@ -16,7 +16,7 @@ lookup_argument_error :: proc(e: ^Emitter, form: CST_Form, params: []Param) -> C
         defer delete(expected)
         if _, record := find_struct_decl(e, expected); !record && !type_text_is_plain_value_scalar(expected) { continue }
         actual, known := obvious_form_type(e, args[i])
-        if !known || callback_type_texts_equivalent(e, expected, actual) ||
+        if !known || actual == "" || callback_type_texts_equivalent(e, expected, actual) ||
            form_accepts_expected_numeric_type(e, args[i], expected) { continue }
         return {message = fmt.tprintf("%s argument %d (%s) expected %s, got %s",
                  extension_display_name(form.items[0].text), i+1, p.name,

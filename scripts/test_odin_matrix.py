@@ -198,6 +198,11 @@ FOCUSED = (
     "collection_into_rejects_reducible_source_for_data_target",
     "collection_into_preserves_data_array_and_user_generic_dispatch",
     "standard_collection_projections", "standard_collection_boundaries",
+    "callable_values_preserve_results_and_scope", "callable_checks_registration_and_arity",
+    "callable_adapters_keep_dependencies_acyclic_and_invalidate_callers",
+    "callable_package_constants_as_unary_callbacks", "callable_callbacks_require_matching_input_and_result",
+    "callable_callback_shadowing_respects_saved_rule",
+    "destructured_overloads_keep_concrete_reduction_sources", "destructured_overloads_leave_ambiguous_sources_unknown",
     "standard_protocols_admit_explicit_value_calls", "standard_protocols_reject_wider_contracts",
     "source_import_identity_uses_the_importer_even_without_a_directory",
     "source_import_identity_preserves_aliases_and_distinct_roots",
@@ -545,7 +550,7 @@ def verify(source, lane, compiler, options):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"examples/coverage/packages/{suite}-tests.kvist",
             "--track-memory", "--ownership-audit")
-    for suite in ("collection-contracts", "collection-contracts/access", "collection-contracts/selection",
+    for suite in ("callable", "collection-contracts", "collection-contracts/access", "collection-contracts/selection",
                   "collection-contracts/construction", "collection-contracts/construction/checked",
                   "collection-contracts/construction/optional", "collection-contracts/construction/snapshots", "collection-contracts/keyed",
                   "collection-contracts/pipeline", "collection-contracts/methods", "collection-contracts/text",

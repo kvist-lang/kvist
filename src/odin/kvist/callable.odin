@@ -47,10 +47,10 @@ callable_constant_proc :: proc(e: ^Emitter, form: CST_Form) -> ^Proc_Decl {
     return fn
 }
 
-// Build a closed unary procedure in the constant's package. Its ordinary
+// Build a closed unary procedure for each static receiver. Its ordinary
 // call body participates in signature, lifetime and package analysis.
 lower_callables :: proc(program: ^IR_Program) -> Compile_Error {
-    methods: map[string]string
+    methods := make(map[string]string)
     defer delete(methods)
     for decl in program.decls {
         if decl.kind == .Struct && decl.struct_decl.invoke != "" {
@@ -63,13 +63,16 @@ lower_callables :: proc(program: ^IR_Program) -> Compile_Error {
     for decl, i in program.decls { names[decl_name(decl)] = i }
     wrappers: [dynamic]IR_Decl
     defer delete(wrappers)
-    for &decl in program.decls {
+    for &decl, i in program.decls {
         if decl.kind != .Const { continue }
         c := &decl.const_decl
         ty := c.ty
         if !c.has_ty { ty = map_name(decl_head_name(c.value)) }
         method, ok := methods[ty]
         if !ok { continue }
+        // Packages are loaded dependencies first. Putting a wrapper in the
+        // earlier package could make a library import its adapter or main.
+        owner := &program.decls[max(i, names[method])]
         impl := &program.decls[names[method]].proc_decl
         wrapper := fmt.aprintf("%s__kvist_invoke", c.name)
         if wrapper in names {
@@ -79,11 +82,25 @@ lower_callables :: proc(program: ^IR_Program) -> Compile_Error {
         c.callable_wrapper = wrapper
         arg := impl.params[1]
         arg.name = "kvist_invoke_input"
-        fn := Proc_Decl{name = wrapper, name_span = decl.span, returns = impl.returns}
+        for (arg.name in names || callable_return_name(impl, arg.name)) {
+            arg.name = strings.concatenate({arg.name, "_"})
+        }
+        fn := Proc_Decl{name = wrapper, name_span = owner.span, returns = impl.returns}
+        fn.returns.named = nil
+        for slot, j in impl.returns.named {
+            result := slot
+            if result.name == c.name || result.name == method {
+                result.name = fmt.aprintf("kvist_invoke_result_%d", j)
+                for (result.name in names || callable_return_name(impl, result.name)) {
+                    result.name = strings.concatenate({result.name, "_"})
+                }
+            }
+            append(&fn.returns.named, result)
+        }
         append(&fn.params, arg)
-        append(&fn.body, flow_form(method, decl.span, make_symbol_form(c.name, decl.span), make_symbol_form(arg.name, decl.span)))
-        append(&wrappers, IR_Decl{kind = .Proc, proc_decl = fn, span = decl.span,
-                                  source_path = decl.source_path, source_file = decl.source_file})
+        append(&fn.body, flow_form(method, owner.span, make_symbol_form(c.name, owner.span), make_symbol_form(arg.name, owner.span)))
+        append(&wrappers, IR_Decl{kind = .Proc, proc_decl = fn, span = owner.span,
+                                  source_path = owner.source_path, source_file = owner.source_file})
     }
     append(&program.decls, ..wrappers[:])
     features: Emitter_Features
@@ -110,6 +127,27 @@ lower_callables :: proc(program: ^IR_Program) -> Compile_Error {
     return {}
 }
 
+callable_return_name :: proc(fn: ^Proc_Decl, name: string) -> bool {
+    for slot in fn.returns.named {
+        if slot.name == name { return true }
+    }
+    return false
+}
+
+// Even a local whose type is unknown hides the package constant.
+callable_bind_names :: proc(e: ^Emitter, binding: Binding, start: int) {
+    names: [dynamic]string
+    defer delete(names)
+    binding_declared_names_append(binding, &names)
+    for name in names {
+        known := false
+        for local in e.local_types[start:] {
+            if local.name == name { known = true; break }
+        }
+        if !known { bind_local_type(e, name, "") }
+    }
+}
+
 lower_callable_forms :: proc(e: ^Emitter, forms: []CST_Form) -> Compile_Error {
     for &form in forms {
         if len(form.items) == 0 { continue }
@@ -125,6 +163,7 @@ lower_callable_forms :: proc(e: ^Emitter, forms: []CST_Form) -> Compile_Error {
             ends: [dynamic]int
             defer delete(ends)
             bindings, _, ok := parse_let_bindings(form.items[1], &ends)
+            defer delete(bindings)
             if !ok { continue }
             push_local_type_scope(e)
             defer pop_local_type_scope(e)
@@ -137,9 +176,44 @@ lower_callable_forms :: proc(e: ^Emitter, forms: []CST_Form) -> Compile_Error {
                 if issue := lower_callable_forms(e, values); issue.message != "" { return issue }
                 bound := b
                 bound.value = values[0]
+                start := len(e.local_types)
                 bind_obvious_binding_types(e, bound)
+                callable_bind_names(e, bound, start)
             }
             if issue := lower_callable_forms(e, form.items[2:]); issue.message != "" { return issue }
+            continue
+        case "for":
+            if len(form.items) < 3 || form.items[1].kind != .Vector { continue }
+            items := form.items[1].items[:]
+            source := len(items)-1
+            if source >= 3 && items[source-1].text == ":transform" { source -= 2 }
+            if source < 1 { continue }
+            if issue := lower_callable_forms(e, items[source:]); issue.message != "" { return issue }
+            push_local_type_scope(e)
+            defer pop_local_type_scope(e)
+            start := len(e.local_types)
+            if source == len(items)-1 && source <= 2 && items[0].kind == .Symbol {
+                second := ""
+                if source == 2 { second = map_name(items[1].text) }
+                bind_for_in_types(e, items[source], map_name(items[0].text), second)
+            }
+            for item in items[:source] {
+                callable_bind_names(e, {target = item, name = map_name(item.text)}, start)
+            }
+            if issue := lower_callable_forms(e, form.items[2:]); issue.message != "" { return issue }
+            continue
+        case "match":
+            if len(form.items) < 4 { continue }
+            if issue := lower_callable_forms(e, form.items[1:2]); issue.message != "" { return issue }
+            for i := 2; i+1 < len(form.items); i += 2 {
+                push_local_type_scope(e)
+                defer pop_local_type_scope(e)
+                names: [dynamic]string
+                defer delete(names)
+                _, _ = validate_match_pattern(form.items[i], &names)
+                for name in names { bind_local_type(e, name, "") }
+                if issue := lower_callable_forms(e, form.items[i+1:i+2]); issue.message != "" { return issue }
+            }
             continue
         case "fn":
             literal, _, valid := parse_proc_literal_form(form)
@@ -155,16 +229,30 @@ lower_callable_forms :: proc(e: ^Emitter, forms: []CST_Form) -> Compile_Error {
         name := map_name(head.text)
         defer delete(name)
         method := ""
+        wrapper: ^Proc_Decl
         if local := lookup_local_binding(e, name); local != nil {
             if record, ok := find_struct_decl(e, local.ty); ok { method = record.invoke }
         } else if fn := callable_constant_proc(e, head); fn != nil {
+            wrapper = fn
             method = decl_head_name(fn.body[0])
         }
         if method == "" { continue }
         if len(form.items) != 2 {
             return {message = "a Callable value expects exactly one argument", span = form.span}
         }
-        form = flow_form(method, form.span, head, form.items[1])
+        if impl, ok := find_proc_decl(e, method); ok {
+            if err := lookup_argument_error(e, form, impl.params[1:]); err.message != "" { return err }
+        }
+        // A local named like the private reader must not intercept a
+        // statically selected call. The wrapper closes over the same value.
+        if lookup_local_binding(e, method) != nil {
+            if wrapper == nil || lookup_local_binding(e, wrapper.name) != nil {
+                return {message = fmt.tprintf("local %s shadows the Callable implementation. Rename the local", method), span = head.span}
+            }
+            form = flow_form(wrapper.name, form.span, form.items[1])
+        } else {
+            form = flow_form(method, form.span, head, form.items[1])
+        }
     }
     return {}
 }
