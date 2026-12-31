@@ -396,6 +396,46 @@ scalar metadata and indexed elements. Passing the pointer on, deleting
 a field, replacing its descriptor or returning a borrowed field prevents
 this proof. Keep cleanup explicit when a field needs a deeper destructor.
 
+### Returning a map built through a pointer
+
+A helper can fill a fresh map through its address and return the map
+alongside a status. In this [example](../experiments/collection-contracts/construction/optional/main.kvist),
+the reducer writes entries and returns the original pointer.
+
+```clojure
+(defn add! [dst: (ptr (map int int)) n: int] -> (ptr (map int int))
+  (set! (deref dst)[n] n)
+  dst)
+
+(defn collect [xs: []int ok?: bool] -> [index: (map int int) complete?: bool]
+  (let [out (make (map int int))]
+    (discard (reduce add! (addr out) xs))
+    (when (not ok?) (delete out) (return nil false))
+    (return out true)))
+```
+
+The failure branch releases the partial table and exits. On success the
+caller owns the map. A caller that only reads the result gets one scoped
+delete, which is also safe for `nil`. An explicit `:defer` still schedules
+just one delete.
+
+The [argument analysis](../src/odin/kvist/call_storage.odin) distinguishes
+writing an entry from replacing the descriptor. It checks the selected
+parameter of a direct helper, or both the driver and the step of a
+reduction. The installed slice and cursor drivers thread the accumulator
+through a step. A user adapter can forward its step and seed unchanged
+to one of those drivers, as in [Vev's project scan](../experiments/functional-vev/summaries/pages.kvist).
+The callback must return the same pointer and the producer must discard
+the resulting alias.
+
+This proof covers plain scalar keys, values and sibling results. Keeping
+the pointer, replacing the map or returning a borrowed table on one exit
+can prevent automatic cleanup. The [compiler tests](../tests/compiler_storage_effects_test.odin)
+check these cases and repeat the analysis after editing an imported
+callback or adapter. Inspect the linked decision with `kvist lifetimes`
+and `kvist lifetimes --calls`. A source-only symbol query can report an
+uncertain result before the imports and protocol implementation are linked.
+
 ### Views into local arrays
 
 A fixed array in a by-value parameter needs addressable storage before

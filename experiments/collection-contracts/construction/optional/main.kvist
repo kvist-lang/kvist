@@ -11,7 +11,7 @@
     (when (not ok?) (delete out) (return nil false))
     (return out true)))
 
-;; The caller owns every nonempty result, including a fresh empty map.
+;; The caller owns each map returned on success.
 ;; Let Kvist schedule cleanup and keep explicit cleanup as a control.
 (t.deftest checked-results
   (for [success ([]bool [true false])]
