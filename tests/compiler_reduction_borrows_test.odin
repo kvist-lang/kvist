@@ -575,3 +575,61 @@ mapcat_reducible_tracks_outer_borrow :: proc(t: ^testing.T) {
     check_reduction_borrow(t, prefix,
         `] (defer (delete log.events)) (transduce (mapcat (fn [s: string] -> Row (Row "fixed"))) pick "" log)))`, "")
 }
+
+@(test)
+borrowed_reduction_tracks_into_seed_elements :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    prefix :: `(package main)
+(defstruct Log [events: []byte])
+(defstruct Scan [text: string])
+(defn read [it: ^Scan] -> [item: string, ok: bool] (return it.text true))
+(defiter entries [log: Log] -> Scan :yield string :next read (Scan (string log.events)))
+(def Words (dynamic string))
+(defn fixed [s: string] -> string "safe")
+(defn pick [old: string, s: string] -> string s)
+(defn demo [input: Log, other: Log] -> [dynamic]string
+  (let [log input `
+    // Seed elements are copied unchanged, even if the transform replaces
+    // every item from the new source. Each backing buffer is independent.
+    check_reduction_borrow(t, prefix, `seed (into Words (take 1) (entries log))]
+        (defer (delete log.events)) (defer (delete other.events))
+        (into seed (map fixed) (entries other))))`, "log.events")
+    check_reduction_borrow(t, prefix, `seed (into Words (take 1) (entries log))]
+        (defer (delete log.events)) (defer (delete other.events))
+        (into seed (take 1) (entries other))))`, "log.events", "other.events")
+    check_reduction_borrow(t, prefix, `word (transduce (take 1) pick "" (entries log))]
+        (defer (delete log.events)) (into (Words [word]) (map fixed) (entries other))))`, "log.events")
+    check_reduction_borrow(t, prefix, `seed (into Words (map fixed) (entries log))]
+        (defer (delete log.events)) (into seed (take 1) (entries other))))`, "")
+    check_reduction_borrow(t, prefix, `seed (into Words (take 1) (entries log))]
+        (defer (delete log.events)) (into seed ([]string ["safe"]))))`, "log.events")
+}
+
+@(test)
+deferred_into_seed_protects_slots_and_text_separately :: proc(t: ^testing.T) {
+    prefix :: `(package main)
+(import strings "core:strings")
+(defstruct Change [label: string])
+(def Tx (dynamic Change))
+(defn release [xs: Tx] (delete xs))
+(defn demo [xs: []Change] -> Tx
+  (let [`
+    for c in ([]struct{body, owner: string}{
+        {`seed (Tx [(Change "start")]) :defer] (into seed (take 1) xs)))`, ""},
+        {`seed (Tx [(Change "start")]) :defer result (into seed (take 1) xs)] result))`, ""},
+        {`seed (Tx [(Change "start")]) :defer] seed))`, "seed"},
+        {`seed (Tx [(Change "start")]) :defer-with release] (into seed (take 1) xs)))`, "seed"},
+        {`seed (Tx [(Change "start")]) :defer]
+            (into seed (map (fn [x: Change] -> Change seed[0])) xs)))`, "seed"},
+        {`label (strings.clone "start") :defer seed (Tx [(Change label)]) :defer]
+            (into seed (take 1) xs)))`, "label"},
+    }) {
+        source := strings.concatenate({prefix, c.body})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, ok == (c.owner == ""), "%s - %s", c.body, err.message)
+        if !ok { testing.expectf(t, strings.contains(err.message, c.owner), "%s", err.message) }
+    }
+}
