@@ -17,3 +17,20 @@ each draft or group of edits. Its words point to string literals. The
   trigger a panic. Memory tracking also covers this early exit.
 - The amount reader returns a value and a presence flag. Both `into` and
   `transduce` skip the absent value. The collected amounts retain zero.
+
+## Replay the Vev transaction suite
+
+From the Kvist checkout, use a compiler and standard packages from the
+same revision.
+
+```sh
+python3 -Bu experiments/functional-vev/transactions/verify.py --vev ~/Projects/vev --compiler ./kvist
+```
+
+The [driver](verify.py) exports Vev `72fb0494` to a temporary directory.
+It runs all eight transaction tests with memory tracking on each edit.
+First it checks the original fixed pair returned by `deactivate`. Then
+it uses a fresh dynamic array for each contribution to the indexed
+selection. Next it gives `exchange`, `rename` and `deactivate` the shared
+return type `(def Tx (dynamic v.Change))`. Finally it restores the original
+file and repeats the tests with the same cache. No Vev checkout is edited.

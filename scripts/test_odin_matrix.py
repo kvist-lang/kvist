@@ -205,7 +205,8 @@ FOCUSED = (
     "callable_values_preserve_results_and_scope", "callable_checks_registration_and_arity",
     "callable_adapters_keep_dependencies_acyclic_and_invalidate_callers",
     "callable_package_constants_as_unary_callbacks", "callable_callbacks_require_matching_input_and_result",
-    "callable_callback_shadowing_respects_saved_rule",
+    "callable_callback_shadowing_respects_saved_rule", "callable_keep_preserves_reader_ownership",
+    "saved_callable_keep_rechecks_reader_after_import_edit",
     "destructured_overloads_keep_concrete_reduction_sources", "destructured_overloads_leave_ambiguous_sources_unknown",
     "standard_protocols_admit_explicit_value_calls", "standard_protocols_reject_wider_contracts",
     "source_import_identity_uses_the_importer_even_without_a_directory",
@@ -554,7 +555,7 @@ def verify(source, lane, compiler, options):
         focused.extend((
             "requirements_follow_associated_values_and_static_callbacks",
             "requirements_ignore_shadowed_calls_and_terminate_on_cycles",
-            "keep_overloads_preserve_borrow_checks",
+            "keep_overloads_preserve_borrow_checks", "callable_keep_cannot_retain_scratch_storage",
             "mapcat_reducible_tracks_outer_borrow",
             "protocol_slice_alias_cleanup_follows_the_result_expression",
             "protocol_lookup_keys_report_the_bad_argument",
@@ -579,7 +580,8 @@ def verify(source, lane, compiler, options):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"examples/coverage/packages/{suite}-tests.kvist",
             "--track-memory", "--ownership-audit")
-    for suite in ("callable", "mapcat-reducible", "collection-contracts", "collection-contracts/access", "collection-contracts/selection",
+    for suite in ("callable", "mapcat-reducible", "functional-vev/transactions",
+                  "collection-contracts", "collection-contracts/access", "collection-contracts/selection",
                   "collection-contracts/construction", "collection-contracts/construction/checked",
                   "collection-contracts/construction/optional", "collection-contracts/construction/snapshots", "collection-contracts/keyed",
                   "collection-contracts/pipeline", "collection-contracts/methods", "collection-contracts/text",

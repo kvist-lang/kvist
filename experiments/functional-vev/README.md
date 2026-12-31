@@ -37,6 +37,10 @@ decisions using `case` and native constructor patterns. The separate
 [request comparison](requests/README.md) tries one union for preview
 and approval in the two real CLI handlers and checks the journal.
 
+The [transaction example](transactions/README.md) combines a named array
+type, invoice changes and an optional amount reader. It runs independently
+of Vev. A separate replay exercises the same operations in Vev's adapter.
+
 ## Run the comparison
 
 Use Odin on `PATH` and local Git checkouts containing the pinned revisions.
