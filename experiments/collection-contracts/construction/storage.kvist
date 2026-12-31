@@ -1,0 +1,34 @@
+(package tests)
+(import mem "core:mem")
+
+;; The stream gets longer without gaining a new channel. Compare fresh
+;; table construction with writing into an already reserved destination.
+(t.deftest repeated-keys-do-not-require-storage-per-offer
+  (let [meter (s.Meter)
+        short (s.Signal ([]s.Run [(s.Run 100 1) (s.Run 211 1)]) (addr meter))
+        long (s.Signal ([]s.Run [(s.Run 100 10000) (s.Run 211 10000)]) (addr meter))
+        allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [small (into (map int int) (map reading) short)
+          small-bytes track.current-memory-allocated
+          first-allocs track.total-allocation-count
+          large (into (map int int) (map reading) long)
+          large-bytes (- track.current-memory-allocated small-bytes)
+          next-allocs (- track.total-allocation-count first-allocs)
+          dst (make (map int int) 2)
+          reserved track.total-allocation-count
+          written (build.put! reading (addr dst) long)
+          extra (- track.total-allocation-count reserved)]
+      (set! context.allocator allocator)
+      (t.is (and (latest? small) (latest? large) (latest? dst)))
+      (t.is (= meter (s.Meter 3 40002)))
+      (t.is (= written 20000))
+      (t.is (and (> small-bytes 0) (= small-bytes large-bytes)))
+      (t.is (= first-allocs next-allocs))
+      (t.is (= extra 0))
+      (delete small)
+      (delete large)
+      (delete dst)
+      (t.is (= track.current-memory-allocated 0)))))
