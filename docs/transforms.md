@@ -671,6 +671,17 @@ inline reducer. Inline reducers can stop early with `reduced`:
   orders)
 ```
 
+In an inline `reduce` function, `return` finishes the current call.
+The source continues with the returned accumulator. Use `reduced` to
+stop reading the source entirely.
+
+```clojure
+(reduce (fn [acc: int n: int] -> int
+          (when (= n 1) (return acc))
+          (+ acc 1))
+  0 ([]int [1 2 3]))  ; 2, counting both items after 1
+```
+
 In both `reduce` and `transduce`, a `cond` can also select the result.
 Supply a final `:else` clause. A vector clause may perform work before
 its last expression. Only the selected branch runs.

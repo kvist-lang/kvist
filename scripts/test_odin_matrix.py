@@ -15,6 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "inline_reduce_returns_continue_the_source",
     "library_steps_are_resolved_statically",
     "library_step_descriptors_are_private_to_xf",
     "storage_effects_agree_on_cleanup_and_inspection",
@@ -605,7 +606,7 @@ def main():
     if options.cross_only and not options.target:
         parser.error("--cross-only requires at least one --target")
     if options.cross_only and (options.full or options.nrepl or options.require_static_overloads):
-        parser.error("--cross-only cannot run --full or --nrepl")
+        parser.error("--cross-only cannot run --full, --nrepl or --require-static-overloads")
     if os.name != "posix":
         parser.error("this harness requires a POSIX shell")
     revision = subprocess.check_output(
