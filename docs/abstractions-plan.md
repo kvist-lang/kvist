@@ -6,8 +6,8 @@
 The [design principles](design-principles.md) stand. The
 [experiment inventory](experiment-status.md) and the language guides
 describe what users can rely on today. See the
-[eleventh milestone](#eleventh-milestone) for the latest library trial and
-[the next decision](#after-per-key-updates). The earlier milestones
+[twelfth milestone](#twelfth-milestone) for the latest library trial and
+[the next decision](#after-checked-construction). The earlier milestones
 record how the standard contracts were opened and tested with Vev.
 
 ## What success looks like
@@ -1103,3 +1103,93 @@ keys and a failed input. Verify which side owns a partially built result
 and whether an existing operation can express that rule. Keep the
 [callback limitation](../experiments/collection-contracts/keyed/README.md#callback-boundary)
 as a separate compiler question. A typed callback suffices here.
+
+## Twelfth milestone
+
+**31 December 2026 · construction and partial input.** Work continues on
+`review/kvist-native-main` from local `main` at `118eeacb`. Replaying
+the 56 changes following the equivalent tree at `9fa0d880` produced
+`9ce857de`. Its files match the earlier review tip `795d839e`. The new
+branch retains the local history.
+
+### Choose the duplicate rule and the owner
+
+The [construction trial](../experiments/collection-contracts/construction/README.md)
+uses the same projection on a slice and a compressed signal. For a new
+native table with the last value per key, `into` already suffices.
+The local `build.put!` adds a write count and preserves unrelated entries
+in an existing destination. A `take 2` in the `into` pipeline stops
+after two offers even if they share a key. On two channels the fresh
+table used the same live bytes and allocation count for two and 20,000
+offers. The reserved table needed no further allocations.
+
+A [weather file](../experiments/collection-contracts/construction/checked/main.kvist)
+failed on the fourth row. Direct writes left three assignments in the
+destination. A checked replacement retained the previous lookup and
+released the provisional table. Replacing from an empty file succeeded
+and cleared the old table. The same distinction matters in
+[Vev](../experiments/functional-vev/summaries/README.md#refresh-bookmarks-from-the-project-index).
+The first task at each priority is a useful bookmark. A direct `into`
+keeps the last task instead. The first-task reducer checks the source
+before replacing the index on both database representations.
+
+For an [immutable snapshot](../experiments/collection-contracts/construction/snapshots/README.md),
+`into` can materialize Data entries and then add them to a previous map.
+A single `reduce` with `data.assoc` avoids that intermediate vector and
+can return the original snapshot as soon as an invalid entry appears.
+The failing trial stopped after three offers with 1,000 remaining.
+
+### Compiler changes driven by callers
+
+* A projection can declare `(map.entry $K $V)` as its result. The
+  destination supplies both type arguments. Named and overloaded
+  projectors reject mismatched key and value types.
+* The two-argument `into` with a Data destination and a native reducible
+  now diagnoses the incompatible source in Kvist. The existing Data
+  overload takes sequential Data. Native arrays keep their own overload.
+* [Generated bindings](packages.md#fields-of-package-bindings) acquire
+  their package prefix before field validation. Vev's `a.owner-attr.key`
+  resolves through two macro expansions. A private binding and an
+  unknown field still fail, including after a cached import changes.
+
+### Verification of the twelfth milestone
+
+On macOS arm64 with Odin 2026-09, Kvist `aecd971c` passed 1,612
+compiler tests, 33 CLI tests and 750 ownership checks in each of the
+standard and five-switch configurations. The 12 construction tests
+and 22 keyed and file tests passed with memory tracking in debug and
+optimized builds on both compilers. The [separate ownership control](../experiments/collection-contracts/construction/README.md#a-separate-ownership-control)
+also passed both ways with one expected KVO008. The CLI reference suite
+passed 28 tests and Emacs passed 13.
+
+Vev `908c1a34` passed 13 task and nine summary tests in both modes
+on both compilers. The standard compiler repeated the run on `5954b496`.
+A separate copy of the invoicing example returned 3 for the generated
+owner key on cold and warm builds. All 44 invoice tests passed on both
+compilers with the direct `b.terms.key` calls. The known page reader
+warning remained at `durable/pages/read.kvist:53:43` in that copy.
+
+Odin 2026-12a with LLVM 22.1.8 passed the installation check, 231 focused
+compiler tests, 33 CLI tests, 51 tracked suites, both REPL configurations
+and nREPL. The expanded compiler passed object and type checks for
+Linux amd64, arm64 and i386, Windows amd64 and Darwin amd64. These
+were cross-compilation checks. Execution was limited to macOS arm64.
+
+### After checked construction
+
+Keep `build.put!` local. No new collection protocol is needed for the
+three destinations above. Next establish when a reducer can safely
+receive the address of a fresh map. The [optional result control](../experiments/collection-contracts/construction/optional/main.kvist)
+returns a table or `nil false`. KVO008 currently requires attention at
+the caller. A separate Vev test on `b1e2290b` with the bookmark reducer
+from `feb65971` leaked 320 bytes when the caller omitted cleanup. An
+explicit deferred delete brought the Vev variant to ten passing tests.
+In the smaller control, `:defer` releases the result once on both paths.
+The checked refresh keeps ownership with the caller and passes without
+that warning.
+
+Require evidence across the selected call and the reducer before
+inferring automatic cleanup. A pointer retained by the callback, a
+borrowed return, a replaced table and a scheduled deletion must remain
+separate cases. Compare generated cleanup and tracked memory with the
+working caller-owned implementation.

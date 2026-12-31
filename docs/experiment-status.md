@@ -1,6 +1,6 @@
 # What ships in Kvist
 
-30 December 2026 · [Consolidation plan](consolidation-2026-12-29.md) ·
+31 December 2026 · [Consolidation plan](consolidation-2026-12-29.md) ·
 [Language](language.md) · [Packages](packages.md) · [Static protocols](protocols.md)
 
 An experiment directory can contain both a regression for shipped behavior
@@ -28,6 +28,7 @@ build. It does not change an installed binary when passed to a Kvist program.
 | Standard | [Checked integers](data.md#checked-integers) | Use `:integers :checked` on either reader, with or without strict key checks. [Tests](../experiments/data-integer-ranges/generated/README.md) cover mixed policies, nested errors and target widths. |
 | Candidate | [Typed source macros and bounded comptime](../experiments/typed-macros/README.md), [ordinary helpers](../experiments/buildtime/README.md) and [macro hygiene](../experiments/macro-hygiene/verify.py) | Check scopes, dependency invalidation and target widths independently. Keep source macros available without these switches. |
 | Library trials | [Transformed counts](../experiments/collection-contracts/counts/README.md#counting-transformed-keys) and [buffered groups](../experiments/collection-contracts/pipeline/README.md) | Keep `tally.into!` explicit. A group can emit one independent summary after validation. General transformation steps remain private. |
+| Library trials | [Building a lookup](../experiments/collection-contracts/construction/README.md) and [Vev task bookmarks](../experiments/functional-vev/summaries/README.md#refresh-bookmarks-from-the-project-index) | Use `into` for a fresh last-write-wins map. Keep the write count, duplicate policy and acceptance of partial input explicit in a local reducer when required. |
 | Library trials | [Per-key updates](../experiments/collection-contracts/keyed/README.md) and [Vev link previews](../experiments/functional-vev/summaries/README.md#preview-a-shared-prerequisite) | Share the update rule across individual events and streams. The caller chooses storage and owns the result. Keep `update-entry!` and `by-key!` in the experiment. |
 | Library trials | [Core foundations](../experiments/core-foundations/README.md) beyond the standard subset, [native distinct keys](../experiments/native-keys/README.md) and reduction-only variants in the expansion and binding trials | Decide names, representation and costs one family at a time. Prefer ordinary Kvist procedures where they express the contract. |
 | Internal mechanisms | [Library transducers](../experiments/library-transducers/README.md), [open steps](../experiments/open-transforms/README.md), [owned groups](../experiments/owned-groups/README.md) and [framed delivery](../experiments/framed-stream/README.md) | Keep step construction private while testing completion, error exits and ownership. The ordinary sink in the delivery example works today. |

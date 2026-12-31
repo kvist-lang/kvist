@@ -105,6 +105,9 @@ success. It deleted the partial map and returned `nil false` on failure.
 On Kvist `9811d02d` the ownership audit gave conservative KVO008 for
 that combination, even with a deferred delete at the caller. The
 caller-owned destination also makes the old index available on failure.
+A [smaller control](../../collection-contracts/construction/README.md#a-separate-ownership-control)
+shows why the caller must keep the deferred delete in the returning
+variant.
 
 On 31 December 2026, Kvist `9811d02d` with Odin `dev-2026-09:a2fb372b7`
 on macOS arm64 passed all 13 task and nine summary tests in both modes

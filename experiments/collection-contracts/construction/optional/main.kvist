@@ -1,0 +1,20 @@
+(package tests)
+(import t "kvist:test")
+
+(defn add! [dst: (ptr (map int int)) n: int] -> (ptr (map int int))
+  (set! (deref dst)[n] n)
+  dst)
+
+(defn collect [xs: []int ok?: bool] -> [index: (map int int) complete?: bool]
+  (let [out (make (map int int))]
+    (discard (reduce add! (addr out) xs))
+    (when (not ok?) (delete out) (return nil false))
+    (return out true)))
+
+;; KVO008 remains conservative here. The only nonempty result is fresh.
+;; One deferred delete releases that result and is harmless for nil.
+(t.deftest checked-results
+  (for [success ([]bool [true false])]
+    (let [[index complete?] (collect ([]int [1 2]) success) :defer]
+      (t.is (= complete? success))
+      (t.is (= (len index) (if success 2 0))))))

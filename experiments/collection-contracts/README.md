@@ -32,6 +32,10 @@ must bypass the reducer entirely. Other tests check that `find` and
 and that the scalar transformation makes no allocations through
 `context.allocator`.
 
+The [construction tests](construction/README.md) feed the same signal
+to a new map, an existing table and a Data snapshot. A file reader
+shows which results remain valid after a failed read.
+
 The [access tests](access/main.kvist) use separate contracts.
 A header implements `Counted` by summing run lengths. A clock implements
 `Indexed` by calculating a timestamp. Neither needs a traversal method.
