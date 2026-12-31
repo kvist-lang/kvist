@@ -1,6 +1,7 @@
 (package tests)
 (import t "kvist:test")
 (import mem "core:mem")
+(import arr "kvist:arr")
 (import r "rows")
 
 (defn number [idx: int item: int] -> int (+ (* 100 idx) item))
@@ -46,3 +47,18 @@
       (t.is (= total 23))
       (t.is (= stats (r.Stats 2 2 3)))
       (t.is (= 0 track.total-allocation-count)))))
+
+(t.deftest nested-stop-reaches-the-original-source
+  (let [stats (r.Stats) p (addr stats)
+        batch (r.Groups ([]r.Group [(r.Group 1 5 p) (r.Group 7 9 p)]))
+        out ([dynamic]int [0]) :defer
+        offset 10]
+    (arr.into! out
+      (comp (mapcat (fn [rows: r.Groups] -> r.Groups rows))
+            (mapcat r.children)
+            (map (fn [x: int] -> int (+ offset x)))
+            (take-while (fn [x: int] -> bool (< x 13))))
+      ([]r.Groups [batch batch]))
+    ;; 13 fails inside the first group of the first batch.
+    (t.is (and (= 3 (len out)) (= 0 out[0]) (= 11 out[1]) (= 12 out[2])))
+    (t.is (= stats (r.Stats 1 1 3)))))
