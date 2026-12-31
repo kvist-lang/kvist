@@ -1477,8 +1477,11 @@ compile_source_package_rewrites_compact_types_and_keeps_enum_variants :: proc(t:
 
 (defstruct Box [
   items: [dynamic]Item
+  groups: map[Term-Kind][dynamic]Item
   kind: Term-Kind
 ])
+
+(defn empty [] -> map[string]Item (make map[string]Item))
 
 (defn make-box [] -> Box
   (Box :items (make [dynamic]Item)
@@ -1503,7 +1506,9 @@ compile_source_package_rewrites_compact_types_and_keeps_enum_variants :: proc(t:
 
 (defn main [] -> int
   (let [box (m.make-box)
-        items ([]m.Item [])]
+        items ([]m.Item [])
+        values (m.empty)]
+    (delete values)
     (m.count-items box items)))`
     main_write_err := os.write_entire_file_from_string(main_path, main_source)
     testing.expect_value(t, main_write_err == nil, true)
@@ -1519,6 +1524,9 @@ compile_source_package_rewrites_compact_types_and_keeps_enum_variants :: proc(t:
     }
     defer delete(output)
 
+    testing.expect(t, strings.contains(output, "groups: map[m__Term_Kind][dynamic]m__Item"), output)
+    testing.expect(t, strings.contains(output, "m__empty :: proc() -> map[string]m__Item"), output)
+    testing.expect(t, strings.contains(output, "make(map[string]m__Item)"), output)
     testing.expect_value(t, strings.contains(output, "items: [dynamic]m__Item"), true)
     testing.expect_value(t, strings.contains(output, "count_items :: proc(box: m__Box, items: []m__Item) -> int"), true)
     testing.expect_value(t, strings.contains(output, "items := []m__Item{}"), true)
