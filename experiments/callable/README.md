@@ -42,3 +42,26 @@ in the edited entity and `.Missing` in the original. The replay also
 checks an undeclared field (`.Schema`) and a reserved entity ID
 (`.Invalid`). All runs track memory and allow the existing KVO008
 warning for the file handle in Vev's `durable/pages/read.kvist:53`.
+
+### Vev's own adapter
+
+Vev `0f284fcd` adds an independent adapter and invoice queries. On
+31 December 2026 the standard Kvist compiler at `b0711f5e` passed all
+36 tests in that revision's six API suites with memory tracking. The
+only ownership warning was the same page handle. This check uses the
+full Vev archive because the edit suite imports the invoicing example.
+
+```sh
+(
+  set -eu
+  work=$(mktemp -d)
+  trap 'rm -rf "$work"' EXIT
+  git -C ~/Projects/vev archive 0f284fcd | tar -xf - -C "$work"
+  export KVIST_ROOT="$PWD/src/kvist" KVIST_CACHE_DIR="$work/cache"
+  for suite in callable attributes collections edits identity reads
+  do
+    ./kvist test "$work/experiments/functional/api-trials/$suite/main.kvist" \
+      --track-memory --ownership-audit
+  done
+)
+```
