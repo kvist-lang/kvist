@@ -75,7 +75,7 @@ def main():
         shutil.copytree(HERE, work / destination, ignore=shutil.ignore_patterns("*.py", "*.md", "__pycache__"))
         shutil.copytree(HERE.parents[1] / "collection-contracts/pipeline/groups", work / destination / "groups")
         shutil.copytree(HERE.parents[1] / "collection-contracts/keyed/fold", work / destination / "fold")
-        check(work, env, cli, destination / "main.kvist", "summaries", 7)
+        check(work, env, cli, destination / "main.kvist", "summaries", 9)
         measure(work, env, cli)
 
 
