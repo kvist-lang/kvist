@@ -68,6 +68,7 @@ storage_effects_reject_escapes_and_alternate_owners :: proc(t: ^testing.T) {
     when !kvist.CORE_COLLECTIONS { return }
     // Compile only. These controls intentionally include invalid ownership.
     for change in ([]string{
+        `(when item.stop (odin "delete(dst^)"))`,
         "(set! item.saved^ dst)",
         "(set! (deref dst) item.other)",
         "(delete (deref dst))",
@@ -90,6 +91,7 @@ storage_effects_reject_escapes_and_alternate_owners :: proc(t: ^testing.T) {
         expect_unproven_storage(t, source, change)
     }
     for change in ([]string{
+        `(when ok (odin "delete(out)"))`,
         "(when (not ok) (delete out))",
         "(defer (delete out))",
         "(when (not ok) (delete out) (return other false))",
@@ -104,6 +106,28 @@ storage_effects_reject_escapes_and_alternate_owners :: proc(t: ^testing.T) {
     (return out true)))
 (defn inspect [other: (map int int)]
   (let [[table _] (build other true)] (println (len table))))`, change)
+        expect_unproven_storage(t, source, change)
+    }
+    // The predicate has a visible membership read too. That read alone
+    // cannot prove that the descriptor survives the rest of the body.
+    for change in ([]string{
+        `(when (odin "len(dst^) == 0") (odin "delete(dst^)"))`,
+        `(when (opaque? (deref dst)) (set! (deref dst)[2] 3))`,
+    }) {
+        source := fmt.tprintf(`(package main)
+(defn opaque? [m: (map int int)] -> bool
+  (when (odin-contains m 1) (odin "delete(m)"))
+  true)
+(defn fill! [dst: (ptr (map int int))]
+  (set! (deref dst)[1] 2)
+  %s)
+(defn build [ok: bool] -> [table: (map int int) valid: bool]
+  (let [out (make (map int int))]
+    (fill! (addr out))
+    (when (not ok) (delete out) (return nil false))
+    (return out true)))
+(defn inspect []
+  (let [[table _] (build true)] (println (len table))))`, change)
         expect_unproven_storage(t, source, change)
     }
 }

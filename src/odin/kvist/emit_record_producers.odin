@@ -88,7 +88,7 @@ result_local_intact :: proc(frame: Result_Path_Frame, exit: CST_Form, local: Res
     fn := frame.key.decl
     ty := result_dependency_type(fn, frame.key.result_index)
     scope := fn.body[len(fn.body)-1]
-    if decl_head_name(scope) != "let" || len(scope.items) < 3 { return false }
+    if decl_head_name(scope) != "let" || len(scope.items) < 3 || storage_has_opaque_code(scope.items[:]) { return false }
     body := scope.items[2:]
     last := body[len(body)-1]
     if decl_head_name(last) != "return" || &last.items[0] != &exit.items[0] { return false }
