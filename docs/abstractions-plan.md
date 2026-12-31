@@ -26,6 +26,35 @@ when a concrete program shows what the simpler contract cannot express.
 A failing program, an incorrect ownership decision or a release blocker
 takes precedence over growing the catalogue of collection helpers.
 
+### Review evidence
+
+At `1a52d1cd`, the [library verifier](../experiments/open-transforms/verify.py)
+passed in standard and expanded builds. A library author can now supply
+state and cleanup through [two provisional macros](transforms.md#write-a-stateful-library-step).
+Keep the single-output boundary until an application demonstrates a need
+for more. The [bookmark control](../experiments/functional-vev/summaries/README.md)
+no longer leaks 320 bytes on each of the two index implementations. Vev
+`908c1a34` passed 23 tests in both debug and optimized builds. The
+ownership property suite passed all 750 checks. The [offline Ro run](../experiments/ro-config/README.md)
+passed 17 upstream tests and four preview tests on `f6ef5a3b`. Two
+existing ownership warnings remain in the archived application.
+
+At `76e112f2`, an inline `reduce` callback can return the current
+accumulator and continue reading. A Vev query supplied two small cases.
+On `1a52d1cd`, the generated callback returned one value where Odin
+expected two. Using an `if` result worked around it. Both a slice and
+`v.facts` now accept the early return. The four local query tests passed
+with either spelling on a copy of Vev `b0eaea39`. The query itself was a
+local trial. The [tracked regression](../examples/coverage/packages/transform-exit-tests.kvist)
+covers skip, stop and cleanup without that checkout.
+
+The two reviews can be integrated in order by fast-forward from local
+`main`. In a disposable copy, the twelve pending documentation and example
+files exactly reproduced the first candidate change. Setting them aside
+there allowed both updates and preserved the four unrelated files.
+Recheck the live files before integration. The next release decision
+depends on [native Odin qualification](odin-compatibility.md#results-on-31-december-2026).
+
 ## What success looks like
 
 A library author implements a small operation in ordinary Kvist. A

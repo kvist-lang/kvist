@@ -16,6 +16,9 @@ These checks do not cover a native Windows or Linux amd64 runner.
 | Kvist | Host and distribution | Result |
 | --- | --- | --- |
 | `bba8a185` | macOS, Homebrew September `a2fb372b7`, LLVM 22.1.8 | Installation, 1,612 compiler tests, 33 CLI tests, 51 tracked suites, nREPL and both REPL configurations passed. |
+| `1a52d1cd` | macOS, Homebrew September | 1,616 compiler tests, 33 CLI tests, 53 tracked suites, nREPL and both REPL configurations passed. |
+| `76e112f2` | macOS, Homebrew September | After the inline reducer change, installation, 237 focused compiler tests, 33 CLI tests, 53 tracked suites, nREPL and both REPL configurations passed. |
+| `76e112f2` | Linux, December 12a archive | With a single-module CLI, the skip case printed `2`, the billing report matched and all 55 tracked tests passed across transform exits, steps, optional maps and the grouped pipeline. |
 | `bba8a185` | macOS, August archive `902106f`, LLVM 20.1.8 | Installation, 231 focused compiler tests and 33 CLI tests passed. The backend stopped on `collection-contracts/pipeline` in the matrix and three direct runs. |
 | `bba8a185` | Linux, August archive `902106f`, LLVM 20.1.8 | Installation passed. The backend stopped on `examples/collections/frost-spells.kvist`. |
 | `8e6e42ec` | macOS, August archive | The six library step tests, two optional map tests and billing example passed. The pipeline failure persisted. |
