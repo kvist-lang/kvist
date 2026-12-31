@@ -20,14 +20,14 @@ the success flag to false and returns `(reduced before)`. The test sees
 three offers, including the invalid reading, and skips the remaining
 1,000. Empty input returns the same snapshot with a true flag.
 
-## API boundary at Kvist 9811d02d
+## API boundary
 
-With `before: Data` and `source: s.Signal`, `(into before source)` selects
-the native array implementation. Odin then reports that the Data argument
-cannot be assigned to `[dynamic]int`. The two-argument Data operation
-expects sequential Data containing entries. In the three-argument form
-`(into before (map entry) source)`, Kvist expects an output type in the
-first position. Use `Data` there to construct the vector shown above.
+With `before: Data` and `source: s.Signal`, Kvist rejects `(into before source)`
+at the source argument. The two-argument Data operation requires sequential
+Data. A map destination expects each item to be a key/value pair. Use
+`(into Data (map entry) source)` to build those pairs, or fold directly
+over the signal. The three-argument form takes an output type in the first
+position, so it cannot take `before` as a seed.
 
 ## Repeat the checks
 
