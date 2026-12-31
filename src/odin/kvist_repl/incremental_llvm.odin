@@ -43,8 +43,11 @@ Incremental_LLVM_API :: struct {
     memory_buffer_create: LLVM_Memory_Buffer_Create `dynlib:"LLVMCreateMemoryBufferWithMemoryRangeCopy"`,
     memory_buffer_dispose: LLVM_Memory_Buffer_Dispose `dynlib:"LLVMDisposeMemoryBuffer"`,
     parse_ir: LLVM_Parse_IR `dynlib:"LLVMParseIRInContext2"`,
+    parse_ir_consuming: LLVM_Parse_IR `dynlib:"LLVMParseIRInContext"`,
     message_dispose: LLVM_Message_Dispose `dynlib:"LLVMDisposeMessage"`,
     thread_context_create: LLVM_Thread_Context_Create `dynlib:"LLVMOrcCreateNewThreadSafeContextFromLLVMContext"`,
+    thread_context_new: proc "c" () -> rawptr `dynlib:"LLVMOrcCreateNewThreadSafeContext"`,
+    thread_context_get: proc "c" (rawptr) -> rawptr `dynlib:"LLVMOrcThreadSafeContextGetContext"`,
     thread_context_dispose: LLVM_Thread_Context_Dispose `dynlib:"LLVMOrcDisposeThreadSafeContext"`,
     thread_module_create: LLVM_Thread_Module_Create `dynlib:"LLVMOrcCreateNewThreadSafeModule"`,
     thread_module_dispose: LLVM_Thread_Module_Dispose `dynlib:"LLVMOrcDisposeThreadSafeModule"`,
@@ -91,14 +94,19 @@ incremental_llvm_probe_complete: bool
 incremental_llvm_probe_path: string
 
 incremental_llvm_api_complete :: proc(api: ^Incremental_LLVM_API) -> bool {
-    return api != nil && api.__handle != nil && api.create_jit != nil &&
+    if api == nil { return false }
+    owns_context := api.context_create != nil && api.context_dispose != nil &&
+                    api.thread_context_create != nil
+    borrows_context := api.thread_context_new != nil && api.thread_context_get != nil
+    return (owns_context || borrows_context) &&
+           api.__handle != nil && api.create_jit != nil &&
            api.dispose_jit != nil && api.get_triple != nil &&
            api.get_data_layout != nil && api.get_main_dylib != nil &&
            api.add_module != nil && api.lookup != nil &&
-           api.context_create != nil && api.context_dispose != nil &&
            api.memory_buffer_create != nil &&
-           api.memory_buffer_dispose != nil && api.parse_ir != nil &&
-           api.message_dispose != nil && api.thread_context_create != nil &&
+           ((api.parse_ir != nil && api.memory_buffer_dispose != nil) ||
+            api.parse_ir_consuming != nil) &&
+           api.message_dispose != nil &&
            api.thread_context_dispose != nil &&
            api.thread_module_create != nil &&
            api.thread_module_dispose != nil && api.error_message != nil &&
@@ -401,6 +409,7 @@ incremental_llvm_odin_toolchain_paths :: proc(
         incremental_llvm_append_unique_text(&directories, root)
         incremental_llvm_append_joined_path(&directories, root, "bin")
         incremental_llvm_append_joined_path(&directories, root, "lib")
+        incremental_llvm_append_joined_path(&directories, root, "libs")
         parent, _ := os.split_path(root)
         if parent != "" && parent != root {
             incremental_llvm_append_unique_text(&directories, parent)
@@ -692,9 +701,17 @@ incremental_llvm_backend_initialize :: proc(
     if backend.initialized {
         return backend.available
     }
-    backend.initialized = true
     path := incremental_llvm_library_path()
     defer delete(path)
+    return incremental_llvm_backend_initialize_at(backend, path)
+}
+
+incremental_llvm_backend_initialize_at :: proc(
+    backend: ^Incremental_LLVM_Backend,
+    path: string,
+) -> bool {
+    if backend == nil || backend.initialized { return false }
+    backend.initialized = true
     if path == "" {
         backend.reason = strings.clone(
             "incremental native execution needs an Odin toolchain with reusable LLVM, or KVIST_LLVM_LIBRARY/LLVM_CONFIG",
@@ -3375,6 +3392,62 @@ incremental_llvm_names_delete :: proc(names: ^[dynamic]string) {
     names^ = nil
 }
 
+// ORC either takes an existing context (LLVM 22) or lends us the
+// context it created (LLVM 20). In both cases the thread-safe module
+// retains the context after we drop our own reference.
+incremental_llvm_parse_module :: proc(
+    api: ^Incremental_LLVM_API,
+    source: string,
+) -> (thread_module: rawptr, message: string) {
+    context_ref, thread_context: rawptr
+    if api.thread_context_create != nil && api.context_create != nil && api.context_dispose != nil {
+        context_ref = api.context_create()
+        if context_ref != nil {
+            thread_context = api.thread_context_create(context_ref)
+            if thread_context == nil { api.context_dispose(context_ref) }
+        }
+    } else {
+        thread_context = api.thread_context_new()
+        if thread_context != nil { context_ref = api.thread_context_get(thread_context) }
+    }
+    if thread_context == nil {
+        return nil, strings.clone("failed to create LLVM thread-safe context")
+    }
+    defer api.thread_context_dispose(thread_context)
+    if context_ref == nil {
+        return nil, strings.clone("failed to obtain LLVM context")
+    }
+
+    buffer := api.memory_buffer_create(
+        strings.clone_to_cstring(source, context.temp_allocator),
+        uintptr(len(source)),
+        "kvist-incremental",
+    )
+    if buffer == nil {
+        return nil, strings.clone("failed to allocate LLVM IR buffer")
+    }
+    module: rawptr
+    diagnostic: cstring
+    failed: bool
+    if api.parse_ir != nil && api.memory_buffer_dispose != nil {
+        failed = api.parse_ir(context_ref, buffer, &module, &diagnostic) != 0
+        api.memory_buffer_dispose(buffer)
+    } else {
+        // LLVMParseIRInContext consumes the buffer even on parse failure.
+        failed = api.parse_ir_consuming(context_ref, buffer, &module, &diagnostic) != 0
+    }
+    defer if diagnostic != nil { api.message_dispose(diagnostic) }
+    if failed || module == nil {
+        if diagnostic != nil { return nil, strings.clone(string(diagnostic)) }
+        return nil, strings.clone("failed to parse generated LLVM IR")
+    }
+    thread_module = api.thread_module_create(module, thread_context)
+    if thread_module == nil {
+        return nil, strings.clone("failed to create LLVM thread-safe module")
+    }
+    return thread_module, ""
+}
+
 incremental_llvm_compile_program :: proc(
     backend: ^Incremental_LLVM_Backend,
     program: ^repl_program.Program,
@@ -3451,72 +3524,9 @@ incremental_llvm_compile_program :: proc(
                strings.clone("incremental program cannot be lowered to LLVM"),
                false
     }
-    source_c := strings.clone_to_cstring(source, context.temp_allocator)
-    name_c := strings.clone_to_cstring(
-        "kvist-incremental",
-        context.temp_allocator,
-    )
-    memory_buffer := api.memory_buffer_create(
-        source_c,
-        uintptr(len(source)),
-        name_c,
-    )
-    if memory_buffer == nil {
-        return nil,
-               nil,
-               nil,
-               strings.clone("failed to allocate LLVM IR buffer"),
-               false
-    }
-    context_ref := api.context_create()
-    if context_ref == nil {
-        api.memory_buffer_dispose(memory_buffer)
-        return nil,
-               nil,
-               nil,
-               strings.clone("failed to allocate LLVM context"),
-               false
-    }
-    module: rawptr
-    parse_message: cstring
-    parse_failed := api.parse_ir(
-        context_ref,
-        memory_buffer,
-        &module,
-        &parse_message,
-    ) != 0
-    api.memory_buffer_dispose(memory_buffer)
-    if parse_failed || module == nil {
-        api.context_dispose(context_ref)
-        result := strings.clone("failed to parse generated LLVM IR")
-        if parse_message != nil {
-            delete(result)
-            result = strings.clone(string(parse_message))
-            api.message_dispose(parse_message)
-        }
-        return nil, nil, nil, result, false
-    }
-    if parse_message != nil {
-        api.message_dispose(parse_message)
-    }
-    thread_context := api.thread_context_create(context_ref)
-    if thread_context == nil {
-        // The ownership transfer occurs only on success.
-        api.context_dispose(context_ref)
-        return nil,
-               nil,
-               nil,
-               strings.clone("failed to create LLVM thread-safe context"),
-               false
-    }
-    thread_module := api.thread_module_create(module, thread_context)
-    api.thread_context_dispose(thread_context)
+    thread_module, parse_error := incremental_llvm_parse_module(api, source)
     if thread_module == nil {
-        return nil,
-               nil,
-               nil,
-               strings.clone("failed to create LLVM thread-safe module"),
-               false
+        return nil, nil, nil, parse_error, false
     }
     dylib := api.get_main_dylib(engine)
     if dylib == nil {
