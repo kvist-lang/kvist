@@ -198,6 +198,7 @@ FOCUSED = (
     "collection_into_rejects_reducible_source_for_data_target",
     "collection_into_preserves_data_array_and_user_generic_dispatch",
     "standard_collection_projections", "standard_collection_boundaries",
+    "compile_source_package_rewrites_compact_types_and_keeps_enum_variants", "callable_repl_uses_the_same_reader",
     "callable_values_preserve_results_and_scope", "callable_checks_registration_and_arity",
     "callable_adapters_keep_dependencies_acyclic_and_invalidate_callers",
     "callable_package_constants_as_unary_callbacks", "callable_callbacks_require_matching_input_and_result",

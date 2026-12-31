@@ -342,6 +342,15 @@ emit_eval_decls_with_source_map :: proc(
         }
     }
     input := original_eval_form
+    // REPL expressions bypass procedure lowering. Apply the same call
+    // resolution to a private copy before transforms and flow analysis.
+    for record in e.structs {
+        if record.invoke == "" { continue }
+        forms := [1]CST_Form{clone_cst_form(input)}
+        if issue := lower_callable_forms(&e, forms[:]); issue.message != "" { return result, issue, false }
+        input = forms[0]
+        break
+    }
     lowered, binding_issue := lower_transform_body(&e, nil, {input})
     if binding_issue.message != "" { return result, binding_issue, false }
     if len(lowered) == 1 { input = lowered[0] }

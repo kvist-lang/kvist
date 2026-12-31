@@ -112,3 +112,19 @@ callable_adapters_keep_dependencies_acyclic_and_invalidate_callers :: proc(t: ^t
         if i == 2 { testing.expect(t, result.packages_reused >= 2) }
     }
 }
+
+@(test)
+callable_repl_uses_the_same_reader :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    result, issue, ok := kvist.compile_eval_path_with_map(
+        "experiments/callable/main.kvist",
+        `(let [[address status] (u.email (zero u.User))] (= status .Missing))`,
+        repl_generation = true,
+    )
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect(t, strings.contains(result.output, "address, status := u__read_text(u__email,"))
+}
