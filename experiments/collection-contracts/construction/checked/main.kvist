@@ -1,0 +1,98 @@
+(package tests)
+(import t "kvist:test")
+(import map "kvist:map")
+(import str "kvist:str")
+(import w "../../rows/weather")
+(import build "../build")
+(import os "core:os")
+(import mem "core:mem")
+
+(defn reading [tenths: int] -> (map.entry bool int)
+  ((map.entry bool int) :key (< tenths 0) :value tenths))
+
+;; The caller keeps the previous table until the entire input succeeds.
+(defn replace! [dst: (ptr (map bool int)) file: w.File] -> bool
+  (let [pending (into (map bool int) (map reading) file)]
+    (when (!= file.report^.status .End)
+      (delete pending)
+      (return false))
+    (delete (deref dst))
+    (set! (deref dst) pending)
+    true))
+
+(defmacro- with-file [path contents & body]
+  (let [dir (gensym "dir") err (gensym "error")]
+    `(let [[~dir ~err] (os.make-directory-temp "" "kvist-report-*" context.allocator) :defer]
+       (t.is (= ~err nil))
+       (when (= ~err nil)
+         (defer (os.remove-all ~dir))
+         (let [~path (str.join ([]string [~dir "readings"]) "/") :defer]
+           (t.is (= (os.write-entire-file-from-string ~path ~contents) nil))
+           ~@body)))))
+
+(t.deftest writes-before-a-bad-row-stay-visible
+  (with-file path "25\n-7\n0\nbad\n31\n"
+    (let [report (w.Report) file (w.File path (addr report))
+          table (make (map bool int)) :defer]
+      (set! table[false] 42)
+      (t.is (= 3 (build.put! reading (addr table) file)))
+      (t.is (= report (w.Report .Invalid 1 1 4 3)))
+      (t.is (= 2 (len table)))
+      (t.is (= 0 table[false]))
+      (t.is (= -7 table[true])))))
+
+(t.deftest a-failed-replacement-releases-the-prefix
+  (with-file path "25\n-7\n0\nbad\n31\n"
+    (let [report (w.Report) file (w.File path (addr report))
+          allocator context.allocator track (zero mem.Tracking-Allocator)]
+      (mem.tracking-allocator-init (addr track) allocator allocator)
+      (defer (mem.tracking-allocator-destroy (addr track)))
+      (set! context.allocator (mem.tracking-allocator (addr track)))
+      (let [table (make (map bool int))]
+        (set! table[false] 42)
+        (let [before track.current-memory-allocated
+              ok (replace! (addr table) file)
+              after track.current-memory-allocated]
+          (set! context.allocator allocator)
+          (t.is (not ok))
+          (t.is (= report (w.Report .Invalid 1 1 4 3)))
+          (t.is (> before 0))
+          (t.is (> track.peak-memory-allocated before))
+          (t.is (= before after))
+          (t.is (= 1 (len table)))
+          (t.is (= 42 table[false]))
+          (delete table)
+          (t.is (= 0 track.current-memory-allocated)))))))
+
+(t.deftest a-complete-file-replaces-all-previous-storage
+  (with-file path "25\n-7\n0"
+    (let [report (w.Report) file (w.File path (addr report))
+          allocator context.allocator track (zero mem.Tracking-Allocator)]
+      (mem.tracking-allocator-init (addr track) allocator allocator)
+      (defer (mem.tracking-allocator-destroy (addr track)))
+      (set! context.allocator (mem.tracking-allocator (addr track)))
+      ;; Reserve extra capacity so retaining this table is observable.
+      (let [table (make (map bool int) 128)]
+        (set! table[false] 42)
+        (let [before track.current-memory-allocated
+              ok (replace! (addr table) file)
+              after track.current-memory-allocated]
+          (set! context.allocator allocator)
+          (t.is ok)
+          (t.is (= report (w.Report .End 1 1 4 3)))
+          (t.is (> before after))
+          (t.is (> after 0))
+          (t.is (= 2 (len table)))
+          (t.is (= 0 table[false]))
+          (t.is (= -7 table[true]))
+          (delete table)
+          (t.is (= 0 track.current-memory-allocated)))))))
+
+(t.deftest a-complete-empty-file-clears-the-table
+  (with-file path ""
+    (let [report (w.Report) file (w.File path (addr report))
+          table (make (map bool int)) :defer]
+      (set! table[false] 42)
+      (t.is (replace! (addr table) file))
+      (t.is (= report (w.Report .End 1 1 1 0)))
+      (t.is (= 0 (len table))))))
