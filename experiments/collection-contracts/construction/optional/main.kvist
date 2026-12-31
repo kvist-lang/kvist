@@ -11,10 +11,14 @@
     (when (not ok?) (delete out) (return nil false))
     (return out true)))
 
-;; KVO008 remains conservative here. The only nonempty result is fresh.
-;; One deferred delete releases that result and is harmless for nil.
+;; The caller owns every nonempty result, including a fresh empty map.
+;; Let Kvist schedule cleanup and keep explicit cleanup as a control.
 (t.deftest checked-results
   (for [success ([]bool [true false])]
-    (let [[index complete?] (collect ([]int [1 2]) success) :defer]
+    (let [[index complete?] (collect ([]int [1 2]) success)]
       (t.is (= complete? success))
       (t.is (= (len index) (if success 2 0))))))
+
+(t.deftest explicit-cleanup-still-runs-once
+  (let [[index complete?] (collect ([]int [3]) true) :defer]
+    (t.is (and complete? (= index[3] 3)))))

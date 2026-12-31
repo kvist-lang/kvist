@@ -12,7 +12,7 @@ direct_named_return :: proc(fn: ^Proc_Decl) -> bool {
         if param.has_default { return false }
     }
     for ret in fn.returns.named {
-        if type_text_is_slice(ret.ty) || type_text_is_string(ret.ty) { return true }
+        if type_text_is_slice(ret.ty) || type_text_is_string(ret.ty) || type_text_is_map(ret.ty) { return true }
     }
     return false
 }
@@ -46,7 +46,13 @@ named_result_paths :: proc(
 ) -> Named_Result_Origin {
     if e == nil || !direct_named_return(fn) || index < 0 || index >= len(fn.returns.named) || depth > 64 { return {} }
     result := fn.returns.named[index]
-    if result.ownership != .Default || (!type_text_is_slice(result.ty) && result.ty != "string") { return {} }
+    if result.ownership != .Default { return {} }
+    if type_text_is_map(result.ty) {
+        if !plain_storage_elements(result.ty) { return {} }
+        for sibling, i in fn.returns.named {
+            if i != index && !type_text_is_plain_value_scalar(sibling.ty) { return {} }
+        }
+    } else if !type_text_is_slice(result.ty) && result.ty != "string" { return {} }
     key := Result_Dependency_Key{decl = fn, result_index = index}
     if prior, ok := memo^[key]; ok { return prior }
     // A cycle may permute the actual arguments. Leave its origin unknown.
@@ -86,6 +92,9 @@ named_result_paths :: proc(
             }
         }
     }
+    // A zero-only descriptor establishes neither an allocation nor a
+    // static borrow. It can be joined with a proven owner on another exit.
+    if type_text_is_map(result.ty) && !paths.origin.allocated { return {} }
     memo^[key] = paths.origin
     return paths.origin
 }
@@ -295,4 +304,29 @@ direct_named_result :: proc(e: ^Emitter, declared: ^Proc_Decl, args: []CST_Form,
         result.sources |= u128(1) << uint(slot-1)
     }
     return result
+}
+
+// A scalar status says nothing about who owns the accompanying buffer.
+// Require every nonzero exit to produce an independent allocation. Check
+// sibling expressions too: a call there could invalidate a returned local.
+named_storage_exit :: proc(frame: Result_Path_Frame, exit: CST_Form, ty: string) -> bool {
+    slot := frame.key.result_index
+    for sibling, i in exit.items[1:] {
+        if i != slot && sibling.kind != .Bool && sibling.kind != .Number && sibling.kind != .Symbol { return false }
+    }
+    value := exit.items[slot+1]
+    if value.kind == .Nil { return true }
+    if value.kind == .Symbol {
+        name := map_name(value.text)
+        defer delete(name)
+        local, found := result_path_lookup(frame, name)
+        if !found || local.cleanup || local.count != 1 || !result_local_intact(frame, exit, local) { return false }
+        value = local.value
+    }
+    if decl_head_name(value) != "make" || len(value.items) < 2 || value.items[0].local_call { return false }
+    made, _, ok := parse_type_text(value.items[1])
+    defer delete(made)
+    if !ok || made != ty || result_form_contains_return(value) { return false }
+    frame.proof.named.origin.allocated = true
+    return true
 }

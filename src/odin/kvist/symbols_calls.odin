@@ -254,7 +254,7 @@ inspect_named_results :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbo
     args := form.items[1:]
     complete := true
     for ret, index in fn.returns.named {
-        if !type_text_is_string(ret.ty) && !type_text_is_slice(ret.ty) { continue }
+        if !type_text_is_string(ret.ty) && !type_text_is_slice(ret.ty) && !type_text_is_map(ret.ty) { continue }
         origin := direct_named_result(e, fn, args, index)
         label := unescape_odin_keyword(ret.name)
         if origin.changed != "" {

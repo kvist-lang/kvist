@@ -60,3 +60,27 @@
               (t.is (and (= (len published) 3) (= published[0] 1) (= published[1] 4) (= published[2] 6)))
               (t.is (and (= (len pending) 2) (= pending[0] 3) (= pending[1] 4))))
             (t.is (and (= a.pulls 1) (= (len pending) 0) (= (len published) 0)))))))))
+
+;; Return a fresh index to the caller. On a failed scan, release the
+;; partial index here. No key or value depends on the database lifetime.
+(defn- build-bookmarks [source: Project] -> [index: (map int int) ok?: bool]
+  (let [out (make (map int int))]
+    (discard (reduce first-task! (addr out) source))
+    (when (not (valid? source))
+      (delete out)
+      (return nil false))
+    (return out true)))
+
+(t.deftest returning-the-first-bookmarks-transfers-only-a-complete-index
+  (for [flat ([]bool [false true])]
+    (let [owner (v.Memory)
+          db (task.sample (if flat (v.empty-flat (addr owner)) (v.empty (addr owner))))
+          [bad err] (v.with db ([]v.Change [(v.retract (v.quantity 5 task.priority 1))]))
+          good-scan (project-cursor db)
+          bad-scan (project-cursor bad)
+          [index ok?] (build-bookmarks (Project (addr good-scan)))
+          [partial complete?] (build-bookmarks (Project (addr bad-scan)))]
+      (v.close (addr owner))
+      (t.is (and (= err .None) ok? (not complete?)))
+      (t.is (and (= bad-scan.trace 1345) (= (len partial) 0)))
+      (t.is (and (= (len index) 3) (= index[0] 1) (= index[1] 4) (= index[2] 6))))))

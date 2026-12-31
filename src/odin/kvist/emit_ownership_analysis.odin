@@ -143,26 +143,6 @@ storage_may_be_cleanup :: proc(effect: Call_Storage) -> bool {
     return effect.kind != .Read && effect.kind != .Write_Elements
 }
 
-parameter_writes_elements :: proc(e: ^Emitter, decl: ^Proc_Decl, param: Param) -> bool {
-    if !type_text_is_slice(param.ty) && !type_text_is_dynamic_array(param.ty) { return false }
-    elem, ok := collection_element_type(param.ty)
-    if !ok || !type_text_is_plain_value_scalar(elem) { return false }
-    record_view_dependency(e, decl.name)
-    writes := false
-    for stmt in decl.body {
-        if !record_mentions(stmt, param.name) { continue }
-        if decl_head_name(stmt) != "set!" || len(stmt.items) != 3 { return false }
-        target := stmt.items[1]
-        if decl_head_name(target) != "__kvist_index" || len(target.items) != 3 ||
-           !result_symbol_maps_to_name(target.items[1], param.name) ||
-           record_mentions(target.items[2], param.name) || record_mentions(stmt.items[2], param.name) {
-            return false
-        }
-        writes = true
-    }
-    return writes
-}
-
 // Prove that a by-value parameter only lends storage for reads. A record
 // can lend its array fields. A native map can lend its entries to a loop
 // binding copies of both the key and the value.
@@ -229,9 +209,12 @@ parameter_buffer_reads :: proc(reader: ^Parameter_Buffer_Reader, form: CST_Form)
     }
     source, read := parameter_buffer_read_source(reader, form)
     if reader.record == nil {
-        // For a map only admit direct iteration. In particular, an
-        // indexed value can be the target of a write or address-taking.
-        if head == "for" && read == 1 && result_symbol_maps_to_name(source, param.name) {
+        // Membership and direct iteration read a descriptor. An indexed
+        // value, in contrast, can be the target of a write or address-taking.
+        if head == "odin-contains" && len(form.items) == 3 && result_symbol_maps_to_name(form.items[1], param.name) {
+            read = 1
+            reader.observed = true
+        } else if head == "for" && read == 1 && result_symbol_maps_to_name(source, param.name) {
             header := form.items[1].items
             if len(header) != 3 { return false }
             for binding in header[:2] {

@@ -75,6 +75,7 @@ result_path_returns :: proc(frame: Result_Path_Frame, form: CST_Form, tail: bool
             return try_array_result_untouched(decl, slot)
         }
         if len(form.items) == count+1 {
+            if frame.proof.named != nil && type_text_is_map(ty) { return named_storage_exit(frame, form, ty) }
             for value in form.items[1:] {
                 if result_form_contains_return(value) { return false }
             }
@@ -159,14 +160,18 @@ result_text_literal :: proc(frame: Result_Path_Frame, form: CST_Form) -> bool {
     return false
 }
 
-result_path_call :: proc(frame: Result_Path_Frame, form: CST_Form) -> (^Proc_Decl, bool) {
+result_path_callee :: proc(frame: Result_Path_Frame, form: CST_Form) -> (^Proc_Decl, bool) {
     if form.kind != .List || len(form.items) == 0 ||
        form.items[0].kind != .Symbol || form.items[0].local_call { return nil, false }
     name := map_name(form.items[0].text)
     defer delete(name)
     if _, local := result_path_lookup(frame, name); local { return nil, false }
     for param in frame.key.decl.params { if param.name == name { return nil, false } }
-    decl, found := find_proc_decl(frame.proof.e, name)
+    return find_proc_decl(frame.proof.e, name)
+}
+
+result_path_call :: proc(frame: Result_Path_Frame, form: CST_Form) -> (^Proc_Decl, bool) {
+    decl, found := result_path_callee(frame, form)
     if !found || len(decl.params) != len(form.items)-1 ||
        first_keyword_arg_tail_start(form.items[1:]) >= 0 { return nil, false }
     return decl, true
