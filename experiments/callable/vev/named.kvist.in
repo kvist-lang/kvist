@@ -1,0 +1,11 @@
+(package named)
+(import "kvist:protocols" :refer [extend-type Callable])
+
+(defn- invoke-text [attr: Text item: coredb.Entity] -> [value: string status: Status]
+  (read-text item attr))
+
+(defn- invoke-flag [attr: Flag item: coredb.Entity] -> [value: bool status: Status]
+  (read-flag item attr))
+
+(extend-type Text Callable (invoke invoke-text))
+(extend-type Flag Callable (invoke invoke-flag))
