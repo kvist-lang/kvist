@@ -1,0 +1,30 @@
+(package users)
+(import "kvist:protocols" :refer [extend-type Callable])
+
+(defenum Status [Ok Missing Schema])
+(defstruct User [email: string has-email: bool attempts: int has-attempts: bool active: bool])
+
+(defstruct Text [ident: string])
+(defstruct Number [ident: string])
+(defstruct Predicate [ident: string])
+
+(def email (Text "user/email"))
+(def attempts (Number "user/attempts"))
+(def active? (Predicate "user/active"))
+
+(defn read-text [attr: Text user: User] -> [value: string status: Status]
+  (when (!= attr.ident email.ident) (return "" .Schema))
+  (when (not user.has-email) (return "" .Missing))
+  (return user.email .Ok))
+
+(defn read-number [attr: Number user: User] -> [value: int status: Status]
+  (when (!= attr.ident attempts.ident) (return 0 .Schema))
+  (when (not user.has-attempts) (return 0 .Missing))
+  (return user.attempts .Ok))
+
+(defn test-flag [attr: Predicate user: User] -> bool
+  (and (= attr.ident active?.ident) user.active))
+
+(extend-type Text Callable (invoke read-text))
+(extend-type Number Callable (invoke read-number))
+(extend-type Predicate Callable (invoke test-flag))

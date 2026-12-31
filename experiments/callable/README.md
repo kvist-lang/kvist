@@ -1,0 +1,41 @@
+# Typed attributes as callables
+
+The [users package](users/users.kvist) declares `email` once as a value.
+The [client](main.kvist) can pass it to an explicit reader or call it
+directly. Both reads return a string and a status.
+
+```clojure
+(let [[address status] (u.email user)
+      [stored known] (u.read-text u.email user)]
+  (and (= address stored) (= status known)))
+```
+
+The tests distinguish stored `""` and `0` from missing values. An unknown
+attribute of the same type returns `.Schema`. A scalar predicate works
+as `(filter u.active? users)`. To map addresses, the client explicitly
+chooses a label for missing values and keeps stored empty strings.
+
+Run from the Kvist root with a standard compiler built from this tree.
+
+```sh
+KVIST_ROOT="$PWD/src/kvist" ./kvist test experiments/callable/main.kvist --track-memory --ownership-audit
+```
+
+## Optional replay on Vev
+
+```sh
+python3 -Bu experiments/callable/vev/verify.py --vev ~/Projects/vev --compiler ./kvist
+```
+
+The [driver](vev/verify.py) exports Vev `b2bb9c61` from local Git into a
+temporary directory. It runs the eight existing named attribute tests,
+then adds [two forwarding methods](vev/named.kvist.in) and
+[one consumer test](vev/attributes.kvist.in) in that directory. It
+uses the original attribute declarations, catalog, readers and storage.
+
+The same `u.email` value works in a write, a unique lookup, an explicit
+`get` and a direct call. Stored `false` and empty text have status `.Ok`
+in the edited entity and `.Missing` in the original. The replay also
+checks an undeclared field (`.Schema`) and a reserved entity ID
+(`.Invalid`). Both runs track memory and allow the existing KVO008
+warning for the file handle in Vev's `durable/pages/read.kvist:53`.

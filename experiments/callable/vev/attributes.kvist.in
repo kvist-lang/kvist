@@ -1,0 +1,23 @@
+(package tests)
+
+(t.deftest read-the-same-attribute-used-to-write-and-find
+  (let [memory (raw.Memory)
+        [empty ready] (v.empty (addr memory) [u.email u.name u.active])
+        [base saved] (update empty 100 assoc u.email "ada@example.org")
+        [user hit] (get base [u.email "ada@example.org"])
+        [address read] (u.email user)
+        [stored known] (get user u.email)
+        [edited changed] (assoc user u.name "" u.active false)
+        [blank present] (u.name edited)
+        [flag valid] (u.active edited)
+        [explicit found] (get edited u.active)
+        [old absent] (u.active user)
+        [missing before] (u.name user)
+        [_ schema] (u.external-id user)
+        [_ invalid] (u.email (raw.entity base 1))]
+    (defer (raw.close (addr memory)))
+    (t.is (and (= ready .Ok) (= saved .Ok) (= hit .Ok) (= changed .Ok)))
+    (t.is (and (= read .Ok) (= known read) (= address stored) (= address "ada@example.org")))
+    (t.is (and (= present .Ok) (= blank "") (= valid .Ok) (not flag) (= found valid) (= explicit flag)))
+    (t.is (and (= absent .Missing) (not old) (= before .Missing) (= missing "")))
+    (t.is (and (= schema .Schema) (= invalid .Invalid)))))
