@@ -534,3 +534,44 @@ borrowed_reduction_follows_record_fields_and_independent_owners :: proc(t: ^test
         (defer (delete log.events)) (let [alt second r (choose log alt)]
           (defer (delete alt.events)) r.left)))`, "alt.events")
 }
+
+@(test)
+mapcat_reducible_tracks_outer_borrow :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    prefix :: `(package main)
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+(import strings "core:strings")
+(defstruct Log [events: []byte])
+(defstruct Scan [text: string])
+(defn read [it: ^Scan] -> [item: string ok: bool] (return it.text true))
+(defiter entries [log: Log] -> Scan :yield string
+  :next read (Scan (string log.events)))
+(coll.reducible-from entries)
+(defstruct Row [value: string])
+(defn emit-row [step: (fn [acc: $A x: string] -> [next: A done?: bool]) init: A row: Row] -> A
+  (let [[next _] (step init row.value)] next))
+(extend-type Row coll.Reducible (reduce-step emit-row))
+(defn wrap [s: string] -> Row (Row s))
+(defn copy-text [s: string] -> string (strings.concatenate ([]string [s ""])))
+(defn pick [prev: string s: string] -> string s)
+(defn demo [input: Log] -> string
+  (let [log input`
+    // A cursor can overwrite the same view on the next pull. Reject
+    // retaining its item even before considering the deferred owner.
+    for body in ([]string{
+        `] (defer (delete log.events)) (transduce (mapcat wrap) pick "" log)))`,
+        ` rows (into [dynamic]string (mapcat wrap) log) :defer] (defer (delete log.events)) rows[0]))`,
+    }) {
+        source := strings.concatenate({prefix, body})
+        defer delete(source)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, !ok && strings.contains(err.message, "borrowed reduction item"), "%s: %s", body, err.message)
+    }
+    check_reduction_borrow(t, prefix,
+        `] (defer (delete log.events)) (transduce (comp (mapcat wrap) (map copy-text)) pick "" log)))`, "")
+    check_reduction_borrow(t, prefix,
+        `] (defer (delete log.events)) (transduce (mapcat (fn [s: string] -> Row (Row "fixed"))) pick "" log)))`, "")
+}

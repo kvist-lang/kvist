@@ -313,8 +313,17 @@ reduction_callback_borrows :: proc(
         if inner, array := collection_element_type(input); type_text_is_slice(input) &&
            array && !type_text_is_plain_value(e, inner) && ty == input { return false }
         item, array := collection_element_type(ty)
-        if !array || type_text_is_dynamic_array(ty) || !reduction_contains_views(item) { return false }
-        projected_ty = item
+        if array {
+            if type_text_is_dynamic_array(ty) || !reduction_contains_views(item) { return false }
+            projected_ty = item
+        } else {
+            // The callback constructs the receiver. Its reduce-step
+            // implementation supplies the downstream item, which may
+            // itself wrap a view in a record.
+            member := transform_reduction_member(e, ty)
+            if member == nil || type_text_is_plain_value(e, member.item) { return false }
+            projected_ty = member.item
+        }
     } else if !reduction_contains_views(ty) {
         // A reducer can package its item directly in the accumulator.
         // The dependency query inspects non-scalar fields individually.
