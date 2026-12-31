@@ -82,19 +82,34 @@
                  (return (step acc x) false))
     init xs))
 
-;; Keep cond responsible for tests and side effects. Only the last form
-;; in each vector clause returns the accumulator and the stop flag.
+;; The adapter returns [value done?] even when a statement exits the
+;; reducer early. A nested function owns its returns, and quoted data is
+;; never a control flow statement.
+(defmacro- step-statement [expr]
+  (cond
+    (vector? expr) `[~@(map step-statement expr)]
+    (or (not (list? expr)) (= (count expr) 0)) expr
+    (or (= (first expr) 'fn) (= (first expr) 'quote) (= (first expr) 'quasiquote)) expr
+    (= (first expr) 'return)
+    (if (= (count expr) 2)
+      (step-body (nth expr 1))
+      (error "reduce expects return with one accumulator value"))
+    :else `(~@(map step-statement expr))))
+
+;; Keep cond responsible for the tests. Each vector clause can have
+;; early returns before the final result expression.
 (defmacro- step-clause [clause]
   (if (or (not (vector? clause)) (< (count clause) 2))
     (error "reduce expects a test and result in every cond clause")
     (let [end (- (count clause) 1)]
-      `[~@(slice clause 0 end) ~(step-body (nth clause end))])))
+      `[~@(map step-statement (slice clause 0 end)) ~(step-body (nth clause end))])))
 
-;; Only tail expressions control the enclosing reduction. Return names are
+;; Only reduced stops the enclosing reduction. Return names are
 ;; fresh so captures such as value and done? remain ordinary user bindings.
 (defmacro- step-body [expr]
   (cond
     (not (list? expr)) `(return ~expr false)
+    (= (first expr) 'return) (step-statement expr)
     (= (first expr) 'reduced)
     (if (= (count expr) 2)
       `(return ~(nth expr 1) true)
@@ -117,7 +132,7 @@
     (let [last-index (- (count expr) 1)]
       (if (< last-index (if (= (first expr) 'let) 2 1))
         (error "reduce expects a result expression")
-        `(~@(slice expr 0 last-index) ~(step-body (nth expr last-index)))))
+        `(~@(map step-statement (slice expr 0 last-index)) ~(step-body (nth expr last-index)))))
     :else `(return ~expr false)))
 
 (defmacro reduce
@@ -131,7 +146,7 @@
             result (gensym "result")
             done (gensym "done")]
         `(reduce-step (fn ~(nth step 1) -> [~result : ~(nth step 3), ~done : bool]
-                        ~@(slice step 4 last-index)
+                        ~@(map step-statement (slice step 4 last-index))
                         ~(step-body (nth step last-index)))
            ~init ~xs))
       (error "reduce expects a typed fn with a result expression"))

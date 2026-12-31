@@ -178,6 +178,7 @@ inline_reducer_cond_requires_a_result_on_every_path :: proc(t: ^testing.T) {
         {"reduce", "[(> x 2) (reduced n)] [:else]", "test and result"},
         {"transduce (take 4)", "[(> x 2) (reduced n)] [:else]", "reducer result expression"},
         {"reduce", "(> x 2) (reduced n x) :else n", "reduced expects one value"},
+        {"reduce", "(> x 2) (return n true) :else n", "return with one accumulator value"},
         {"transduce (take 4)", "(> x 2) (reduced n x) :else n", "reduced expects one value"},
         {"reduce", "(reduced n) x :else n", "as a result branch"},
         {"transduce (take 4)", "(reduced n) x :else n", "as a result branch"},
@@ -196,4 +197,48 @@ inline_reducer_cond_requires_a_result_on_every_path :: proc(t: ^testing.T) {
             testing.expect(t, strings.contains(issue.message, sample.diagnostic), issue.message)
         }
     }
+}
+
+@(test)
+inline_reduce_returns_continue_the_source :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    source :: INTO_SIGNAL_PREFIX + `
+(defn total [xs: []int] -> int
+  (reduce (fn [acc: int n: int] -> int
+            (when (= n 1) (return acc))
+            (+ acc 1)) 0 xs))
+(defn call [f: (fn [n: int] -> int) n: int] -> int (f n))
+(defn process [xs: Signal] -> int
+  (reduce (fn [acc: int n: int] -> int
+            (let [x (call (fn [input: int] -> int (return input)) n)]
+              (when (= x 1) (return acc))
+              (cond
+                [(= x 2) (when (= acc 0) (return (+ acc 10))) acc]
+                [(= x 3) (reduced (+ acc 20))]
+                [:else (return (+ acc x))]))) 0 xs))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect_value(t, strings.count(output, "return acc, false"), 3)
+    for fragment in ([]string{
+        "return (acc) + (1), false", "return (acc) + (10), false",
+        "return (acc) + (20), true", "return (acc) + (x), false", "return input\n",
+    }) {
+        testing.expect(t, strings.contains(output, fragment), fragment)
+    }
+
+    // A returned accumulator still goes through ordinary ownership checks.
+    bad := `(package main)
+(import strings "core:strings")
+(defn bad [xs: []int] -> string
+  (reduce (fn [acc: string n: int] -> string
+            (let [value (strings.clone "sample") :defer]
+              (when (= n 1) (return value))
+              acc)) "" xs))`
+    result, err, valid := kvist.compile_source(bad)
+    defer delete(result)
+    defer kvist.compile_error_delete(&err)
+    testing.expect(t, !valid && strings.contains(err.message, "ownership is transferred"), err.message)
+    if !valid { testing.expect_value(t, bad[err.span.start:err.span.end], "value") }
 }
