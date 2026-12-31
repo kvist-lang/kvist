@@ -1,0 +1,33 @@
+(package tests)
+(import t "kvist:test")
+(import i "invoices")
+
+(t.deftest combining-a-draft-with-itself-keeps-the-original
+  (let [a (i.draft 100) :defer
+        b (into a a) :defer]
+    (t.is (and (= (count a) 1) (= (count b) 2)))
+    (t.is (and (= b[0] a[0]) (= b[1] a[0])))
+    (set! b[0] (i.Change 100 "sent"))
+    (t.is (and (= a[0] (i.Change 100 "draft")) (= b[1] a[0])))))
+
+(t.deftest collect-edits-in-invoice-order
+  (let [ids ([]int [100 200])
+        tx (into [dynamic]i.Change (mapcat i.edits) ids) :defer]
+    (t.is (and (= (len tx) 4)
+               (= tx[0] (i.Change 100 "paid")) (= tx[1] (i.Change 100 "posted"))
+               (= tx[2] (i.Change 200 "paid")) (= tx[3] (i.Change 200 "posted"))))))
+
+(defn checked-id [id: int] -> int
+  (when (< id 0) (panic "read past the requested edits"))
+  id)
+
+(t.deftest stop-inside-the-second-transaction
+  (let [ids ([]int [100 200 -1])
+        tx (into [dynamic]i.Change (comp (map checked-id) (mapcat i.edits) (take 3)) ids) :defer]
+    (t.is (and (= (len tx) 3) (= tx[2] (i.Change 200 "paid"))))))
+
+(t.deftest keep-a-recorded-zero-and-skip-absent-amounts
+  (let [rows ([]i.Invoice [(i.Invoice 250 true) (i.Invoice 99 false) (i.Invoice 0 true)])
+        amounts (into [dynamic]int (keep i.amount) rows) :defer]
+    (t.is (and (= (len amounts) 2) (= amounts[0] 250) (= amounts[1] 0)))
+    (t.is (= (transduce (keep i.amount) + 0 rows) 250))))
