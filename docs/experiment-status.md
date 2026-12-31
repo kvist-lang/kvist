@@ -13,6 +13,7 @@ build. It does not change an installed binary when passed to a Kvist program.
 | Status | Surface | Next check |
 |---|---|---|
 | Standard | [Exhaustive enum case](../experiments/exhaustive-case/README.md), [try](../experiments/try/README.md), [loop, recur and direct tail calls](../experiments/recur/README.md) | Keep diagnostics, cleanup and generated control flow covered by ordinary builds. |
+| Standard | [Nested reductions with mapcat](transforms.md#expanding-a-reducible-value-with-mapcat) | Keep [invoice order, exact visit counts and early termination](../experiments/mapcat-reducible/README.md) covered across both reductions. |
 | Standard | [Reusable transforms](../experiments/transform-bindings/README.md), eager [core operations](packages.md#core-collections) and the qualified [expansion helpers](../experiments/core-expansion/README.md#standard-kvist) | Preserve evaluation order, early exit and the distinction between eager output and a saved step. |
 | Standard | [Automatic identity](../experiments/core-foundations/automatic-identity/README.md), direct calls and simple generic unary callbacks | Test installed source, shadowing, borrowed slices, native result cleanup and Data. The P71 compiler switch has been removed. |
 | Standard | [Calling struct values](protocols.md#calling-a-struct-value) | Exercise direct calls, scalar callbacks and explicit status handling in the [attribute example and Vev replay](../experiments/callable/README.md). |

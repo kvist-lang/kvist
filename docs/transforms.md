@@ -452,6 +452,33 @@ A reducer's `reduced` ends the whole reduction. A `break` in a transformed
 `for` exits that loop, including all generated `mapcat` loops. A nested
 user-written `for` or `while` keeps its own `break` target.
 
+### Expanding a Reducible value with mapcat
+
+A `mapcat` callback can return a concrete type that implements
+`coll.Reducible`. Each inner source supplies items directly to the rest
+of the transform. For example, `issued-to` can check a lookup status and
+return the invoices associated with one account.
+
+```clojure
+(into [dynamic]int
+      (comp (mapcat issued-to) (filter unpaid?) (map .id) (take 3))
+      accounts)
+```
+
+This collects up to three unpaid invoice IDs across all accounts.
+Empty accounts contribute no rows. Once the third ID arrives, the
+consumer signals completion to both reductions. Reversing the order
+to `(comp (take 3) (mapcat issued-to))` reads every invoice from the
+first three accounts, including any accounts with no invoices.
+
+Use this form with `transduce`, transformed `into` or `arr.into!`.
+A transformed `for` needs an iterable expansion. The inner receiver is
+borrowed for the duration of its reduction. Keep its backing storage
+alive outside the transform. If the adapter reuses scratch storage,
+copy the item or project a stable value before collecting it.
+The [nested reduction tests](../experiments/mapcat-reducible/README.md)
+include a replay of the invoice query and count visits to both sources.
+
 ## Static predicates and mappers
 
 The input type selects a [protocol method](protocols.md#using-a-method-as-a-callback)
