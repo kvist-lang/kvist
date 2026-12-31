@@ -81,8 +81,10 @@ incremental_llvm_uses_the_installed_odin_toolchain :: proc(
         "KVIST_TEST_REQUIRE_ODIN_LLVM",
         context.temp_allocator,
     ) == "1"
-    if require_integration {
-        testing.expect_value(t, library != "", true)
+    if require_integration && testing.expect(t, library != "") {
+        // Pin this worker to Odin's library even if the default probe
+        // already found another LLVM through an environment override.
+        worker_test_incremental_redefinition(t, library)
     }
 }
 
@@ -1947,10 +1949,34 @@ worker_incremental_native_program_redefines_a_typed_proc :: proc(
         // CI exercises this test whenever LLVM's C API is discoverable.
         return
     }
+    worker_test_incremental_redefinition(t)
+}
+
+worker_test_incremental_redefinition :: proc(t: ^testing.T, library := "") {
     sync.lock(&worker_execution_plan_test_mutex)
     defer sync.unlock(&worker_execution_plan_test_mutex)
     worker := Worker{}
     defer worker_delete(&worker)
+
+    if library != "" {
+        backend := &worker.incremental_backend
+        initialized := incremental_llvm_backend_initialize_at(backend, library)
+        if !testing.expect(t, initialized, backend.reason) {
+            return
+        }
+
+        // Exercise parser cleanup before compiling two valid generations.
+        module, issue := incremental_llvm_parse_module(
+            &backend.api,
+            "define i64 @broken() { ret i64 }",
+        )
+        defer delete(issue)
+        if module != nil {
+            backend.api.thread_module_dispose(module)
+        }
+        testing.expect_value(t, module == nil, true)
+        testing.expect_value(t, issue != "", true)
+    }
 
     first := worker_test_incremental_scale_program(2)
     first_encoded, first_encoded_ok := repl_program.program_encode(first)
@@ -2009,7 +2035,9 @@ worker_incremental_native_program_redefines_a_typed_proc :: proc(
             native_address = slot.address
         }
     }
-    testing.expect_value(t, native_address != nil, true)
+    if !testing.expect(t, native_address != nil) {
+        return
+    }
     native_scale := transmute(proc(int) -> int)native_address
     testing.expect_value(t, native_scale(14), 42)
 }
