@@ -64,6 +64,76 @@ application checks and mandatory LLVM discovery on the intended runners.
 Keep the August and December failures visible until that combination
 is verified.
 
+### Local integration on 31 December
+
+Homebrew September on macOS arm64 passed both configurations at
+`4760c689`. The standard build ran 253 focused compiler tests and
+the expanded build ran 268. Both passed 33 CLI tests, 55 tracked suites,
+nREPL and mandatory LLVM discovery. The expanded build also passed 39
+experimental suites. The eight API suites from Vev `49dd60de` passed
+all 47 tests with memory tracking in both ordinary and optimized builds.
+
+### Local reduction types on the August compiler
+
+At `4760c689`, [the emitter](../src/odin/kvist/emit_reduction_transforms.odin)
+gives each reduction state a distinct name using a counter and the
+emitted package ID. On macOS arm64, the August, September and December
+12a compilers each passed three runs of all 13 tracked pipeline tests
+and produced the same four lines for `frost-spells`. The August build
+also emitted the expected object headers for that example on Linux
+arm64 and amd64, Windows amd64 and Darwin amd64. Execution was on
+macOS arm64 only.
+
+This control reproduces the August failure without Kvist. Place the
+two files in a new directory and run `odin run .`.
+
+```odin
+// fold/fold.odin
+package fold
+step :: proc(f: proc(^$T) -> int, s: ^T) -> int { return f(s) }
+```
+
+```odin
+// main.odin
+package main
+import "fold"
+reduce :: proc(ptr: ^$T) -> int {
+    return (proc(p: ^T) -> int {
+        State :: struct { n: int, weight: int, other: ^T }
+        read :: proc(s: ^State) -> int { return s.n + s.other.value }
+        s := State{10, 0, p}
+        return fold.step(read, &s)
+    })(ptr)
+}
+main :: proc() {
+    x := (proc() -> int {
+        State :: struct { value: int }
+        s := State{32}
+        return reduce(&s)
+    })()
+    assert(x == 42)
+}
+```
+
+August `902106f` fails at `llvm_backend_const.cpp(2093)` with
+`values[i] == nullptr`. Renaming the three uses of `State` inside
+`reduce` to `Inner` makes the program pass. September `a2fb372b7`
+passes both versions.
+
+### LLVM discovery on macOS
+
+The August archive passed 253 focused compiler tests, 33 CLI tests,
+55 tracked suites, nREPL and the ordinary REPL tests at `4760c689`.
+Only mandatory discovery of Odin's own LLVM failed. The archive stores
+its library in `libs` and refers to zstd relative to the executable.
+Even after loading it, LLVM 20.1.8 lacks two symbols required by the
+[REPL](../src/odin/kvist_repl/incremental_llvm.odin),
+`LLVMOrcCreateNewThreadSafeContextFromLLVMContext` and
+`LLVMParseIRInContext2`. Changing the search path alone is insufficient.
+For local use, setting `KVIST_LLVM_LIBRARY` to the Homebrew LLVM 22
+`libLLVM.dylib` allowed backend initialization. Mandatory discovery
+still checks the selected Odin installation independently.
+
 ## Overloads with constant callbacks
 
 The [entity update control](../experiments/static-extensions/overloaded-callback/main.kvist)

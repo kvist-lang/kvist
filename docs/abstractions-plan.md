@@ -1,8 +1,8 @@
 # Programming against abstractions
 
-**31 December 2026** · Keep the integration candidate at `bba8a185` on
-`review/kvist-native-main`. It descends from local `main` at `118eeacb`.
-Review the following changes together on `review/kvist-next`. The
+**31 December 2026** · Local `main` now includes both review points,
+`review/kvist-native-main` at `bba8a185` and `review/kvist-next` at
+`6d01e970`. Publication remains a separate decision. The
 [design principles](design-principles.md) and [experiment inventory](experiment-status.md)
 describe the intended language and the current boundaries.
 
@@ -16,7 +16,7 @@ can write and ship. Keep these four efforts parallel.
 | Library-defined transformations | A [billing library](../experiments/open-transforms/example/main.kvist) can batch paid orders across packages on a standard installation. A second library exercises failure, early stop and cleanup. |
 | Shared ownership decisions | The [optional result](../experiments/collection-contracts/construction/optional/main.kvist) gets one cleanup on success and leaks nothing on failure. Check the same decision in diagnostics, inspection and output. Retained or replaced storage must stay conservative. |
 | Application use | Reproduce a [configuration change](../experiments/ro-config/README.md) from a pinned application outside the compiler tree. Verify valid, unchanged and rejected edits, navigation, incremental builds and memory. |
-| Integration | Rehearse the local fast-forward with pending files preserved. Qualify the [Odin distributions](odin-compatibility.md) separately. Record execution, cross-compilation and LLVM availability independently. |
+| Integration | Qualify the [Odin distributions](odin-compatibility.md) separately. Record execution, cross-compilation and LLVM availability independently. |
 
 At review, decide whether another author can implement and consume a
 transformation using the documented contract. Require an independent
@@ -48,12 +48,13 @@ with either spelling on a copy of Vev `b0eaea39`. The query itself was a
 local trial. The [tracked regression](../examples/coverage/packages/transform-exit-tests.kvist)
 covers skip, stop and cleanup without that checkout.
 
-The two reviews can be integrated in order by fast-forward from local
-`main`. In a disposable copy, the twelve pending documentation and example
-files exactly reproduced the first candidate change. Setting them aside
-there allowed both updates and preserved the four unrelated files.
-Recheck the live files before integration. The next release decision
-depends on [native Odin qualification](odin-compatibility.md#results-on-31-december-2026).
+Local `main` advanced from `118eeacb` to `bba8a185` and then to
+`19633733` by fast-forward. The latter includes both review points and
+two verifier corrections. The ownership example now overwrites allocated
+storage. The incremental check expects the caller to be checked again
+when its borrow analysis depends on an edited procedure. All 131 examples
+and the static extension verifier passed. Release qualification still
+depends on [native Odin results](odin-compatibility.md#results-on-31-december-2026).
 
 ## What success looks like
 
