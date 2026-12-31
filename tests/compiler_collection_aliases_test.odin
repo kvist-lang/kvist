@@ -113,3 +113,33 @@ collection_aliases_track_make_literals_and_borrowed_identity :: proc(t: ^testing
     }
     testing.expect(t, !strings.contains(result.output, "(&view, &kvist_owner_"))
 }
+
+@(test)
+collection_aliases_clean_up_fresh_let_initializers :: proc(t: ^testing.T) {
+    source := `(package main)
+(def Tx (dynamic int))
+(defn build [] -> Tx
+  (let [outgoing (let [id 42] (Tx [id]))] outgoing))
+(defn demo []
+  (let [people (let [id 100] (Tx [id 101]))
+        blank (let [n 2] (make Tx n))
+        plain (let [x 7] ([dynamic]int [x]))
+        view: Tx (let [same people] same)
+        manual (let [y 8] (Tx [y])) :defer
+        received (build)]
+    (println (count people) blank plain view manual received)))`
+    result, issue, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect_value(t, len(result.warnings), 0)
+    for name in ([]string{"people", "blank", "plain", "received"}) {
+        testing.expect_value(t, strings.count(result.output, fmt.tprintf("(&%s, &kvist_owner_", name)), 1)
+    }
+    for name in ([]string{"view", "manual", "outgoing"}) {
+        testing.expect(t, !strings.contains(result.output, fmt.tprintf("(&%s, &kvist_owner_", name)))
+    }
+    testing.expect_value(t, strings.count(result.output, "defer delete(manual)"), 1)
+}

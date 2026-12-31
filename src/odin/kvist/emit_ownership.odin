@@ -273,6 +273,16 @@ form_supports_automatic_native_delete :: proc(form: CST_Form, e: ^Emitter = nil)
 
 binding_value_produces_owned_value :: proc(binding: Binding, e: ^Emitter = nil) -> bool {
     if binding.value.recur_slice { return true }
+    // A flattened let assigns its last expression to the outer binding.
+    // Only a direct allocation proves ownership. A local name can just
+    // forward an existing array, even when a type annotation is present.
+    if binding_value_is_let(binding) && len(binding.value.items) >= 3 {
+        tail := binding.value.items[len(binding.value.items)-1]
+        if form_is_owned_constructor_result(tail, e) || form_is_owned_allocation_result(tail, e) {
+            ty, known := obvious_binding_type(e, binding)
+            return known && type_text_is_dynamic_array(ty)
+        }
+    }
     if binding.is_typed &&
        (binding.value.kind == .Vector || binding.value.kind == .Brace || binding.value.kind == .Set) {
         return type_text_is_owned_result(native_array_type(e, binding.ty))
