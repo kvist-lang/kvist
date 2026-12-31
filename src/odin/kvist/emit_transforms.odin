@@ -1752,9 +1752,13 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
     if len(form.items) < 4 {
         return "", Compile_Error{message = "into transform expects output type, transform, and source", span = form.span}, false
     }
-    output_ty, next_i, err_output_ty, ok_output_ty := parse_type_text_from_forms(form.items[:], 1)
-    if !ok_output_ty {
-        return "", err_output_ty, false
+    output_ty, seeded := transform_into_seed_type(e, form)
+    next_i := 2
+    if !seeded {
+        issue: Compile_Error
+        valid: bool
+        output_ty, next_i, issue, valid = parse_type_text_from_forms(form.items[:], 1)
+        if !valid { return "", issue, false }
     }
     if next_i+2 != len(form.items) {
         return "", Compile_Error{message = "into transform expects output type, transform, and source", span = form.span}, false
@@ -1765,6 +1769,13 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
     if !ok_output_spec {
         err_output_spec.span = form.items[1].span
         return "", err_output_spec, false
+    }
+    if seeded {
+        seed := form.items[1]
+        text, issue, valid := emit_expr(e, seed)
+        if !valid { return "", issue, false }
+        output_spec.seed = text
+        output_spec.seed_owned = form_produces_owned_value(seed, e)
     }
     if source_form, source, ok_source_call := iteration_source(e, source_form); ok_source_call {
         return emit_transform_source_expr(e, form, transform_form, source_form, source, {kind = .Collect, output = output_spec})
@@ -1826,6 +1837,7 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
     call_texts: [dynamic]string
     defer delete(param_texts)
     defer delete(call_texts)
+    seed_name := transform_seed_parameter(e, output_spec, &param_texts, &call_texts)
     for capture in captures {
         append(&param_texts, fmt.tprintf("%s: %s", capture.name, capture.ty))
         append(&call_texts, capture.name)
@@ -1842,7 +1854,7 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
         return "", err_prelude, false
     }
     capacity_text := transform_output_capacity_text(source, source_ty, steps[:])
-    fmt.sbprintf(&builder, "    %s := %s\n", out, transform_into_make_text(output_spec, capacity_text))
+    emit_transform_output_init(e, &builder, output_spec, out, seed_name, capacity_text)
     if output_spec.kind == .Data_Vector {
         mark_data_type(e)
         fmt.sbprintf(&builder, "    defer {{ for kvist_value in %s {{ kvist_data_release(kvist_value) }}; delete(%s) }}\n", out, out)

@@ -591,6 +591,7 @@ form_has_owned_output_type_operand :: proc(e: ^Emitter, form: CST_Form) -> bool 
     if raw_head != "into" {
         return false
     }
+    if _, seeded := transform_into_seed_type(e, form); seeded { return true }
     output_ty, _, _, ok_output_ty := parse_type_text_from_forms(form.items[:], 1)
     if !ok_output_ty {
         return false
@@ -2056,6 +2057,10 @@ owned_result_usage_error :: proc(
             transfers_arg := (form.kind == .List &&
                               ((form_is_native_append(e, form) && absolute_index >= 2) ||
                                call_arg_transfers_owned_result(e, form, absolute_index)))
+            // An inline seed is copied and released by the transform.
+            if absolute_index == 1 && form.kind == .List {
+                if _, seeded := transform_into_seed_type(e, form); seeded { transfers_arg = true }
+            }
             // A constructor passed on to an owner can store either arm
             // of a conditional. This does not prove unconditional ownership
             // of a local field, which still requires a fresh allocation.

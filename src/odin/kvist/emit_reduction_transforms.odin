@@ -107,6 +107,7 @@ emit_prepared_reduction :: proc(
     state_ty := transform_item_name(e, nil, body, stem)
     callback := transform_item_name(e, nil, body, "step")
     out := transform_item_name(e, nil, body, "out")
+    seed_name := transform_seed_parameter(e, sink.output, &params, &args)
     if sink.kind == .Append {
         append(&params, fmt.tprintf("%s: ^%s", out, result_ty))
         append(&args, address_of_expr_text(sink.target))
@@ -145,7 +146,7 @@ emit_prepared_reduction :: proc(
     if sink.kind == .Fold {
         fmt.sbprintf(&b, "    %s := %s\n", out, init_name)
     } else if sink.kind == .Collect {
-        fmt.sbprintf(&b, "    %s := %s\n", out, transform_into_make_text(sink.output, "0"))
+        emit_transform_output_init(e, &b, sink.output, out, seed_name, "0")
         if sink.output.kind == .Data_Vector {
             mark_data_type(e)
             fmt.sbprintf(&b, "    defer {{ for kvist_value in %s {{ kvist_data_release(kvist_value) }}; delete(%s) }}\n", out, out)

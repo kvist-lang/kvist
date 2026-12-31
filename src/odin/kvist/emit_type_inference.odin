@@ -1312,6 +1312,7 @@ obvious_form_type_unresolved :: proc(e: ^Emitter, form: CST_Form) -> (string, bo
             }
         }
         if form.items[0].text == "into" && len(form.items) >= 4 {
+            if ty, seeded := transform_into_seed_type(e, form); seeded { return ty, true }
             ty, _, _, ok_ty := parse_type_text_from_forms(form.items[:], 1)
             return ty, ok_ty
         }

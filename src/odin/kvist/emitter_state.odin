@@ -94,6 +94,8 @@ Transform_Into_Output_Kind :: enum {
 }
 
 Transform_Into_Output :: struct {
+    seed:       string,
+    seed_owned: bool,
     kind:       Transform_Into_Output_Kind,
     output_ty:  string,
     value_ty:   string,

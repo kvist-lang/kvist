@@ -92,6 +92,7 @@ emit_direct_iterator_transform :: proc(
     body := []CST_Form{form}
     name := transform_item_name(e, nil, body, "source")
     out := transform_item_name(e, nil, body, "acc" if sink.kind == .Fold else "out")
+    seed_name := transform_seed_parameter(e, sink.output, &params, &args)
     if sink.kind == .Append {
         append(&params, fmt.tprintf("%s: ^%s", out, sink.result_ty))
         append(&args, address_of_expr_text(sink.target))
@@ -118,7 +119,7 @@ emit_direct_iterator_transform :: proc(
     fmt.sbprintf(&b, "(proc(%s)%s {{\n", param_list, returns)
     emit_reduction_iterator_open(&b, iterator.source, name, open_call)
     if sink.kind == .Fold { fmt.sbprintf(&b, "    %s := %s\n", out, init) }
-    if sink.kind == .Collect { fmt.sbprintf(&b, "    %s := make(%s)\n", out, sink.output.output_ty) }
+    if sink.kind == .Collect { emit_transform_output_init(e, &b, sink.output, out, seed_name, "") }
     if err, ok := emit_transform_state_prelude(e, &b, steps, 1, item_ty); !ok { return "", err, false }
     item := transform_item_name(e, nil, body)
     ok := transform_item_name(e, nil, body, "source_ok")
