@@ -1149,6 +1149,10 @@ obvious_form_type_unresolved :: proc(e: ^Emitter, form: CST_Form) -> (string, bo
     }
     if form.kind == .List && len(form.items) >= 1 && form.items[0].kind == .Symbol {
         head_name := map_name(form.items[0].text)
+        if len(form.items) == 2 && form.items[1].kind == .Vector && !form.items[0].local_call &&
+           type_text_is_dynamic_array(native_array_type(e, head_name)) {
+            return head_name, true
+        }
         if _, ok := find_struct_decl(e, head_name); ok {
             return head_name, true
         }
@@ -1390,7 +1394,7 @@ emit_inferred_literal :: proc(e: ^Emitter, form: CST_Form, expected_type := "") 
         if type_text_is_dynamic_soa(prefix) {
             return emit_dynamic_soa_vector_literal(e, prefix, form)
         }
-        if type_text_is_dynamic_array(prefix) {
+        if type_text_is_dynamic_array(native_array_type(e, prefix)) {
             mark_dynamic_literals(e)
         }
         return emit_vector_literal(e, prefix, form)
@@ -1441,7 +1445,7 @@ emit_inferred_literal :: proc(e: ^Emitter, form: CST_Form, expected_type := "") 
 emit_typed_literal_value :: proc(e: ^Emitter, type_form: CST_Form, type_text: string, value: CST_Form) -> (string, Compile_Error, bool, bool) {
     #partial switch value.kind {
     case .Vector:
-        if type_form_needs_dynamic_literals(type_form) {
+        if type_form_needs_dynamic_literals(type_form) || type_text_is_dynamic_array(native_array_type(e, type_text)) {
             mark_dynamic_literals(e)
         }
         if type_text_is_dynamic_soa(type_text) {
@@ -1630,7 +1634,7 @@ obvious_binding_type :: proc(e: ^Emitter, binding: Binding) -> (string, bool) {
         return "", false
     }
     if binding.is_typed {
-        return binding.ty, true
+        return native_array_type(e, binding.ty), true
     }
     if binding.value.kind == .List && len(binding.value.items) > 0 && binding.value.items[0].kind == .Symbol {
         switch binding.value.items[0].text {

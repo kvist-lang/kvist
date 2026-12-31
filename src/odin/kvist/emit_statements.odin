@@ -2254,7 +2254,7 @@ emit_eval_print_expr :: proc(e: ^Emitter, form: CST_Form) -> (Compile_Error, boo
         emit_line_mapped(e, `fmt.println("nil")`, form.span)
         return {}, true
     }
-    if form_is_owned_result(form, e) || form_is_owned_allocation_result(form) {
+    if form_is_owned_result(form, e) || form_is_owned_allocation_result(form, e) {
         ty, _ := obvious_form_type(e, form)
         value, err_value, ok_value := emit_owned_collection_expr(e, form, ty)
         if !ok_value {

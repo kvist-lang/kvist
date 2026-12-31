@@ -249,8 +249,8 @@ Local_Slice_Result :: enum { Unknown, Complete, Partial, Loses_Allocation_Info }
 // Odin deletes a slice using its length and the current allocator. A
 // dynamic array instead remembers both its capacity and its allocator.
 local_array_can_transfer_as_slice :: proc(e: ^Emitter, form: CST_Form) -> bool {
-    if form_is_owned_constructor_result(form) { return true }
-    if !form_is_owned_allocation_result(form) { return false }
+    if form_is_owned_constructor_result(form, e) { return true }
+    if !form_is_owned_allocation_result(form, e) { return false }
     switch len(form.items) {
     case 2:
         return true
@@ -298,7 +298,7 @@ local_slice_result :: proc(e: ^Emitter, bindings: []Binding, body: []CST_Form) -
     if !native_slice_is_complete(view) { return .Partial }
     // Lifetime and escape checks can run before let emission installs the
     // locals used to distinguish make's length argument from an allocator.
-    scope_length := len(bindings) > 1 && len(owner.value.items) == 3 && form_is_owned_allocation_result(owner.value)
+    scope_length := len(bindings) > 1 && len(owner.value.items) == 3 && form_is_owned_allocation_result(owner.value, e)
     if scope_length {
         push_local_type_scope(e)
         for prior in bindings[:len(bindings)-1] { bind_obvious_binding_types(e, prior) }
@@ -736,7 +736,7 @@ form_is_owned_alloc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_Kind, 
         // materializes a new dynamic array, even through a returning wrapper.
         // A typed into allocates its output independently of the source.
         // Propagate that fact through generic wrappers and explicit returns.
-        return form_is_owned_allocation_result(form) || form_is_owned_constructor_result(form) ||
+        return form_is_owned_allocation_result(form, e) || form_is_owned_constructor_result(form, e) ||
                form_has_owned_output_type_operand(e, form) || form_is_transform_source_call(e, form)
     }
     if form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
@@ -2088,7 +2088,7 @@ owned_result_usage_error :: proc(
 }
 
 form_has_nested_owned_value :: proc(form: CST_Form, e: ^Emitter = nil) -> bool {
-    if form_is_owned_constructor_result(form) || form_is_literal_constructor_call(form, e) ||
+    if form_is_owned_constructor_result(form, e) || form_is_literal_constructor_call(form, e) ||
        form_is_transform_loop_call(form) {
         return false
     }
