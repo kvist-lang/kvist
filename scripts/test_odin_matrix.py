@@ -380,6 +380,29 @@ def check_borrow_diagnostic(run, lane, root):
     print("  REPL local view error, storage origin and recovery", flush=True)
 
 
+def check_incremental_generations(run):
+    # Exercise the actual worker with the ordinary CLI environment. Verify
+    # the execution path so a successful native fallback cannot mask a miss.
+    requests = []
+    for factor in (2, 3):
+        requests.extend([
+            dict(op="eval", id=f"define-{factor}", no_print=True, defer_debug_values=True,
+                 source=f"(defn scale [n: int] -> int (* n {factor}))"),
+            dict(op="eval", id=f"call-{factor}", source="(scale 14)"),
+        ])
+    requests.append(dict(op="close", id="close"))
+    response = run("./kvist", "repl", "examples/language/hello.kvist", "--protocol", "jsonl",
+                   stdin="".join(json.dumps(r) + "\n" for r in requests))
+    events = [json.loads(line) for line in response.splitlines()]
+    definitions = [e.get("id") for e in events if e.get("kind") == "timings"
+                   and e.get("execution_path") == "incremental-native"]
+    values = [e.get("text") for e in events if e.get("kind") == "output"]
+    if (definitions != ["define-2", "define-3"] or values != ["28\n", "42\n"]
+            or any(e.get("success") is False for e in events)):
+        raise ValueError(f"incremental REPL redefinition failed\n{response[-3000:]}")
+    print("  two incremental REPL definitions and calls verified", flush=True)
+
+
 def check_native_generations(run, lane):
     # More than eight generations expose accidental sharing of the Odin
     # thread-local cleaner table. A generic context also catches attempts
@@ -448,7 +471,8 @@ def verify(source, lane, compiler, options):
             raise ValueError(f"{args} printed {output!r}, expected {expected!r}")
         return output
 
-    print(run("odin", "version"), run("odin", "root"), flush=True)
+    odin_root = run("odin", "root")
+    print(run("odin", "version"), odin_root, flush=True)
     report = run("odin", "report")
     if "Backend: LLVM" not in report:
         raise ValueError(f"Odin did not report an LLVM backend\n{report}")
@@ -591,7 +615,15 @@ def verify(source, lane, compiler, options):
     print("  REPL tests", flush=True)
     run(*repl)
     print("  checking mandatory LLVM discovery", flush=True)
-    run(*repl, KVIST_TEST_REQUIRE_ODIN_LLVM="1")
+    required = {"KVIST_TEST_REQUIRE_ODIN_LLVM": "1"}
+    libs = Path(odin_root) / "libs"
+    if sys.platform == "darwin" and (libs / "libLLVM.dylib").is_file():
+        # The standalone test binary hosts LLVM itself. Give it the same
+        # zstd search path as the worker. /bin/sh strips DYLD_* on macOS.
+        repl[0] = compiler
+        required["DYLD_FALLBACK_LIBRARY_PATH"] = str(libs)
+    run(*repl, **required)
+    check_incremental_generations(run)
 
 
 def main():

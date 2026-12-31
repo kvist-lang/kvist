@@ -510,6 +510,7 @@ Repl_Worker_Process :: struct {
     output:  ^os.File,
     reader:  bufio.Reader,
     alive:   bool,
+    llvm_checked, llvm_available: bool,
     stderr_file:      ^os.File,
     stderr_dir:       string,
     stderr_path:      string,
@@ -2983,6 +2984,13 @@ repl_worker_command :: proc() -> int {
             delete(raw)
             return 0
         }
+        if line == "__incremental_supported__" {
+            delete(raw)
+            available := kvist_repl.incremental_native_backend_supported()
+            fmt.println("KVIST_LLVM_READY" if available else "KVIST_LLVM_UNAVAILABLE")
+            _ = os.flush(os.stdout)
+            continue
+        }
         if strings.has_prefix(line, "__trace_next__\t") {
             fields := strings.split(line, "\t", context.temp_allocator)
             if len(fields) == 3 {
@@ -3523,6 +3531,60 @@ repl_worker_take_stderr :: proc(worker: ^Repl_Worker_Process) -> string {
     return captured
 }
 
+// The macOS archive links LLVM to zstd relative to the executable.
+// Only the worker loads LLVM. Its loader needs the archive directory
+// at startup, while the controller and Odin builds keep their own env.
+repl_worker_environment :: proc() -> []string {
+    when ODIN_OS == .Darwin {
+        root := kvist_repl.incremental_llvm_odin_root()
+        defer delete(root)
+        if !os.is_absolute_path(root) || strings.contains(root, ":") { return nil }
+        libs := fmt.tprintf("%s/libs", root)
+        if !os.is_file(fmt.tprintf("%s/libLLVM.dylib", libs)) { return nil }
+        env, err := os.environ(context.temp_allocator)
+        if err != nil { return nil }
+        key :: "DYLD_FALLBACK_LIBRARY_PATH="
+        for &entry in env {
+            if strings.has_prefix(entry, key) {
+                if len(entry) > len(key) {
+                    entry = fmt.tprintf("%s:%s", entry, libs)
+                } else {
+                    entry = fmt.tprintf("%s%s", key, libs)
+                }
+                return env
+            }
+        }
+        result := make([]string, len(env)+1, context.temp_allocator)
+        copy(result, env)
+        result[len(env)] = fmt.tprintf("%s%s", key, libs)
+        return result
+    } else {
+        return nil
+    }
+}
+
+// Ask the process that will actually compile and run the program. Cache
+// the reply per worker so a restart always probes the new process.
+repl_worker_supports_incremental :: proc(worker: ^Repl_Worker_Process) -> bool {
+    if worker == nil || !worker.alive { return false }
+    if worker.llvm_checked { return worker.llvm_available }
+    _, err := os.write_string(worker.input, "__incremental_supported__\n")
+    if err != nil {
+        worker.alive = false
+        return false
+    }
+    _ = os.flush(worker.input)
+    reply, ok := repl_read_line(&worker.reader)
+    defer delete(reply)
+    if !ok {
+        worker.alive = false
+        return false
+    }
+    worker.llvm_checked = true
+    worker.llvm_available = repl_trim_line(reply) == "KVIST_LLVM_READY"
+    return worker.llvm_available
+}
+
 repl_start_worker :: proc() -> (worker: Repl_Worker_Process, message: string, ok: bool) {
     child_input, parent_input, input_err := os.pipe()
     if input_err != nil {
@@ -3580,6 +3642,7 @@ repl_start_worker :: proc() -> (worker: Repl_Worker_Process, message: string, ok
 
     process, start_err := os.process_start(os.Process_Desc{
         command = {os.args[0], "__repl-worker"},
+        env = repl_worker_environment(),
         stdin = child_input,
         stdout = child_output,
         stderr = stderr_file,
@@ -9147,6 +9210,7 @@ repl_compile_generation :: proc(
     capture_debug_values := false,
     fast_native_build := false,
     allow_execution_plan := true,
+    incremental_worker: ^Repl_Worker_Process = nil,
     allow_resident_scalar := true,
     require_resident_execution := false,
     allow_loaded_native_reuse := false,
@@ -9361,7 +9425,7 @@ repl_compile_generation :: proc(
     incremental_program_eligible :=
         allow_execution_plan && session != nil && pause_id == "" &&
         !inspect_only && !native_debug_symbols && !capture_debug_values &&
-        kvist_repl.incremental_native_backend_supported()
+        repl_worker_supports_incremental(incremental_worker)
     read_macro_files := false
     result, compile_err, compiled := kvist.compile_eval_path_with_map(
         input,
@@ -10109,6 +10173,7 @@ repl_handle_eval :: proc(
         defer_debug_values,
         generators = &generators,
         allow_execution_plan = resident_plan_enabled,
+        incremental_worker = worker,
         allow_resident_scalar = resident_adapter_enabled,
         require_resident_execution = require_resident_execution,
         allow_loaded_native_reuse =
