@@ -69,6 +69,8 @@ FOCUSED = (
     "generated_package_procedures_follow_the_invocation_scope",
     "generated_package_procedures_validate_visibility_after_expansion",
     "mapcat_uses_the_emitted_callback_scope_for_cleanup",
+    "mapcat_reducible_respects_scratch_lifetime", "mapcat_checks_inner_source_contract",
+    "compile_take_scoped_to_each_mapcat_input", "compile_mapcat_releases_only_fresh_buffers",
     "exhaustive_case_never_proves_a_local_type_from_the_package",
     "local_slice_fields_follow_struct_copies_and_replacements",
     "compile_borrow_growth_warns_at_use", "compile_borrow_growth_preserves_current_views",
@@ -528,6 +530,7 @@ def verify(source, lane, compiler, options):
             "requirements_follow_associated_values_and_static_callbacks",
             "requirements_ignore_shadowed_calls_and_terminate_on_cycles",
             "keep_overloads_preserve_borrow_checks",
+            "mapcat_reducible_tracks_outer_borrow",
             "protocol_slice_alias_cleanup_follows_the_result_expression",
             "protocol_lookup_keys_report_the_bad_argument",
             "protocol_lookup_keys_select_the_operation_callback",
@@ -551,7 +554,7 @@ def verify(source, lane, compiler, options):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"examples/coverage/packages/{suite}-tests.kvist",
             "--track-memory", "--ownership-audit")
-    for suite in ("callable", "collection-contracts", "collection-contracts/access", "collection-contracts/selection",
+    for suite in ("callable", "mapcat-reducible", "collection-contracts", "collection-contracts/access", "collection-contracts/selection",
                   "collection-contracts/construction", "collection-contracts/construction/checked",
                   "collection-contracts/construction/optional", "collection-contracts/construction/snapshots", "collection-contracts/keyed",
                   "collection-contracts/pipeline", "collection-contracts/methods", "collection-contracts/text",

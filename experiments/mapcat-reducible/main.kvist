@@ -3,6 +3,7 @@
 (import mem "core:mem")
 (import arr "kvist:arr")
 (import r "rows")
+(import batch "../open-transforms/batch")
 
 (defn number [idx: int item: int] -> int (+ (* 100 idx) item))
 (def first-three (comp (mapcat r.children) (map-indexed number) (take 3)))
@@ -86,3 +87,13 @@
                (= 3 out[2]) (= 13 out[3]) (= 2 out[4])))
     (t.is (= stats (r.Stats 1 2 3)))
     (t.is (= 1 closes))))
+
+(t.deftest the-last-partial-batch-survives-an-inner-stop
+  (let [stats (r.Stats) p (addr stats)
+        groups ([]r.Group [(r.Group 1 2 p) (r.Group 5 9 p) (r.Group 9 10 p)])
+        out (into [dynamic]int
+              (comp (mapcat r.children) (take 3) (batch.sums 2))
+              groups) :defer]
+    ;; [1 5] crosses a group boundary. The pending 6 is flushed once.
+    (t.is (and (= (len out) 2) (= out[0] 6) (= out[1] 6)))
+    (t.is (= stats (r.Stats 0 2 3)))))

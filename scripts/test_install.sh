@@ -38,6 +38,8 @@ cp -R readings/signal collection-contracts/
 for package in batch billing distance example standard; do
     cp -R "$root/experiments/open-transforms/$package" open-transforms/
 done
+cp -R "$root/experiments/mapcat-reducible" mapcat-reducible
+"$cli" test mapcat-reducible/main.kvist --track-memory --ownership-audit
 "$cli" test open-transforms/standard/main.kvist --track-memory --ownership-audit
 "$cli" lookup open-transforms/standard/main.kvist xf.step | grep -F "$prefix/xf/xf.kvist"
 report=$("$cli" run open-transforms/example/main.kvist)
