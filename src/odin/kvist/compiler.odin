@@ -216,9 +216,11 @@ load_path_expanded_forms :: proc(
         }
     }
     when STATIC_PROTOCOLS {
+        owners := extension_receiver_owners(expanded_forms[:])
+        defer delete(owners)
         visible := 0
         for top in expanded_forms {
-            if is_extension_registration(decl_head_name(top.form)) && !extension_visible(top, direct_imports[:]) {
+            if is_extension_registration(decl_head_name(top.form)) && !extension_visible(top, direct_imports[:], owners) {
                 if indirect != nil && decl_head_name(top.form) == "experimental-extend-protocol" { append(indirect, top) }
                 continue
             }

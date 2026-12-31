@@ -36,11 +36,35 @@ installed_package_source :: proc(path: string, library: ^string, package_name: s
     return ok && source_dir == library^
 }
 
-// A transitive import never opts the application into an adapter. Test the
-// actual resolved package, not its first alias in the depth-first load order.
-extension_visible :: proc(top: CST_Top_Form, imports: []string) -> bool {
+// A protocol registration in the struct's own package travels with the
+// type. Index fully resolved names before filtering, so declaration order
+// and the first alias used to load a dependency cannot change adoption.
+extension_receiver_owners :: proc(forms: []CST_Top_Form) -> map[string]string {
+    owners := make(map[string]string)
+    for top in forms {
+        head := decl_head_name(top.form)
+        if head != "defstruct" && head != "defstruct-" { continue }
+        items := top.form.items
+        if len(items) > 1 && items[1].kind == .Symbol {
+            owners[items[1].text] = top.source_path
+        }
+    }
+    return owners
+}
+
+// Separate adapter packages and plain overload extensions still need
+// an explicit application import. Compare resolved packages, never aliases.
+extension_visible :: proc(top: CST_Top_Form, imports: []string, owners: map[string]string) -> bool {
     dir, _, ok := source_package_dir(top.source_path)
     if !ok { return false }
+    items := top.form.items
+    if decl_head_name(top.form) == "experimental-extend-protocol" && len(items) >= 3 && items[2].kind == .Symbol {
+        if path, declared := owners[items[2].text]; declared {
+            owner, _, found := source_package_dir(path)
+            defer delete(owner)
+            if found && dir == owner { return true }
+        }
+    }
     for path in imports {
         if strings.has_suffix(path, ".kvist") {
             file, err := os.get_absolute_path(path, context.allocator)

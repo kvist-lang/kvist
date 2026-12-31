@@ -168,6 +168,7 @@ FOCUSED = (
     "runtime_def_alias_reads_the_imported_binding", "runtime_data_alias_retains_the_original_value",
     "runtime_def_alias_stays_immutable", "runtime_def_alias_never_infers_a_second_native_owner",
     "imported_postfix_fields_preserve_the_selector", "nested_reduction_requires_a_direct_adapter_import",
+    "nested_struct_keeps_its_own_protocol_registration",
     "conditional_tuple_binds_after_selected_call", "conditional_tuple_preserves_aliases_and_branch_cleanup",
     "conditional_tuple_reports_incompatible_branches", "conditional_sequence_and_data_still_destructure_one_value",
     "conditional_tuple_specializes_before_result_guard",
