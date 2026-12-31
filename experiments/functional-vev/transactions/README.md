@@ -32,5 +32,8 @@ It runs all eight transaction tests with memory tracking on each edit.
 First it checks the original fixed pair returned by `deactivate`. Then
 it uses a fresh dynamic array for each contribution to the indexed
 selection. Next it gives `exchange`, `rename` and `deactivate` the shared
-return type `(def Tx (dynamic v.Change))`. Finally it restores the original
-file and repeats the tests with the same cache. No Vev checkout is edited.
+return type `(def Tx (dynamic v.Change))`. It then exports `Tx` from the
+package that defines `Change`, uses it in `v.tx` and `v.conj`, and writes
+the selection as `(into v.Tx (comp (map .id) (mapcat deactivate)) active)`.
+Finally it restores both files and repeats the tests with the same cache.
+No Vev checkout is edited.

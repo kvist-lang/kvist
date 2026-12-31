@@ -50,10 +50,26 @@ def main():
         named = named.replace("-> [dynamic]v.Change", "-> Tx")
         if dynamic == original or named.count("-> Tx") != 3:
             raise RuntimeError("Unexpected Vev declarations")
-        for label, source in (("Dynamic contributions", dynamic), ("Tx return types", named),
-                              ("Restored original", original)):
+        for label, source in (("Dynamic contributions", dynamic), ("Tx return types", named)):
             path.write_text(source)
             check(work, compiler, env, label)
+
+        # Export the alias from the defining package. Exercise the macro,
+        # conj, and the consumer's into destination across the same cache.
+        package = path.parent.parent / "named/tx.kvist"
+        declarations = package.read_text()
+        exported = declarations.replace("(defmacro change", "(def Tx (dynamic Change))\n\n(defmacro change")
+        exported = exported.replace("[dynamic]Change", "Tx")
+        begin = original.index("(defn deactivate")
+        end = original.index("(t.deftest", begin)
+        consumer = (original[:begin] + "(defn deactivate [id: int] -> v.Tx\n"
+                    "  (v.tx [id u.active false] (v.clear id u.name)))\n\n" + original[end:])
+        package.write_text(exported)
+        path.write_text(consumer.replace("[dynamic]v.Change", "v.Tx"))
+        check(work, compiler, env, "Exported v.Tx and v.tx macro")
+        package.write_text(declarations)
+        path.write_text(original)
+        check(work, compiler, env, "Restored original")
 
 
 if __name__ == "__main__":
