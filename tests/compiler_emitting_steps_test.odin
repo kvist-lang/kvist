@@ -29,13 +29,20 @@ reduced_diagnoses_unbound_calls_and_allows_explicit_bindings :: proc(t: ^testing
 
 @(test)
 emitting_library_steps_validate_the_static_continuation :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     valid :: open_step_fixture + `
 (defn send [s: ^State x: int ctx: (ptr $C) $emit: (fn [c: (ptr C) x: int] -> bool)] -> bool
   (emit ctx x))
 (defn flush [s: ^State ctx: (ptr $D) $emit: (fn [c: (ptr D) x: int] -> bool)] (discard s))
-(def rule (experimental-step [start send flush close 2]))
+(def rule (xf.step start send flush close 2))
 (defn total [xs: []int] -> int (transduce rule + 0 xs))`
+    when !kvist.EXPERIMENTAL_EXTENSIONS {
+        output, issue, ok := kvist.compile_source(valid)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, !ok && strings.contains(issue.message, "multiple emissions require"), issue.message)
+        return
+    }
     for sample in ([]struct{from, to, diagnostic: string}{
         {"send flush", "send flush", ""},
         {"$emit:", "emit:", "static $emit"},
@@ -61,22 +68,22 @@ emitting_library_steps_validate_the_static_continuation :: proc(t: ^testing.T) {
 
 @(test)
 fallible_library_steps_require_a_matching_error_handler :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     checked :: open_step_fixture + `
 (defenum Read-Error [None Invalid])
 (defn read [s: ^State x: int] -> [v: int emit?: bool err: Read-Error] (return x true nil))
 (defn done [s: ^State] -> [v: int emit?: bool err: Read-Error] (return 0 false nil))
 (defn failed [err: Read-Error] -> int -1)
 (defn incorrect [err: int] -> int 0)
-(def rule (experimental-step [start read done close 2]))
+(def rule (xf.step start read done close 2))
 `
     for sample in ([]struct{expr, diagnostic: string}{
         {`(transduce rule + 0 xs)`, "checked transduce reducer"},
         {`(into [dynamic]int rule xs)`, "checked transduce reducer"},
-        {`(transduce rule (experimental-checked-reducer +) 0 xs)`, "a named error handler"},
-        {`(transduce rule (experimental-checked-reducer + incorrect) 0 xs)`, "checked transduce reducer"},
-        {`(transduce rule (experimental-checked-reducer + absent) 0 xs)`, "plain accumulator type"},
-        {`(transduce rule (experimental-checked-reducer + failed) 0 xs)`, ""},
+        {`(transduce rule (xf.checked +) 0 xs)`, "expects 2 arguments"},
+        {`(transduce rule (xf.checked + incorrect) 0 xs)`, "checked transduce reducer"},
+        {`(transduce rule (xf.checked + absent) 0 xs)`, "plain accumulator type"},
+        {`(transduce rule (xf.checked + failed) 0 xs)`, ""},
     }) {
         src := strings.concatenate({checked, "(defn run [xs: []int] -> int ", sample.expr, ")"})
         defer delete(src)
@@ -102,14 +109,14 @@ checked_emitting_steps_share_the_error_contract :: proc(t: ^testing.T) {
   (return (emit ctx x) nil))
 (defn flush [s: ^State ctx: (ptr $D) $emit: (fn [c: (ptr D) x: int] -> bool)] -> Read-Error .None)
 (defn failed [err: Read-Error] -> int -1)
-(def rule (experimental-step [start send flush close 2]))
-(defn total [xs: []int] -> int (transduce rule (experimental-checked-reducer + failed) 0 xs))`
+(def rule (xf.step start send flush close 2))
+(defn total [xs: []int] -> int (transduce rule (xf.checked + failed) 0 xs))`
     for sample in ([]struct{from, to, diagnostic: string}{
         {"send flush", "send flush", ""},
         {"-> Read-Error .None", "-> Write-Error .None", "same error enum"},
         {"-> Read-Error .None", "(discard s)", "same error enum"},
         {"stop?: bool", "stop?: int", "bool stop result"},
-        {"(experimental-checked-reducer + failed)", "+", "checked transduce reducer"},
+        {"(xf.checked + failed)", "+", "checked transduce reducer"},
     }) {
         source, _ := strings.replace_all(valid, sample.from, sample.to, context.temp_allocator)
         output, err, ok := kvist.compile_source(source)
@@ -126,7 +133,7 @@ checked_emitting_steps_share_the_error_contract :: proc(t: ^testing.T) {
 
 @(test)
 checked_reducers_select_one_handler_per_error_domain :: proc(t: ^testing.T) {
-    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    when !kvist.CORE_COLLECTIONS { return }
     prefix :: open_step_fixture + `
 (defenum Read-Error [None Invalid])
 (defenum Write-Error [None Full])
@@ -136,7 +143,7 @@ checked_reducers_select_one_handler_per_error_domain :: proc(t: ^testing.T) {
 (defn reset-prefix [err: Read-Error] -> int -1)
 (defn write-failed [err: Write-Error] -> int 0)
 (defn wrong-acc [x: bool err: Read-Error] -> int 0)
-(def rule (experimental-step [start read done close 2]))
+(def rule (xf.step start read done close 2))
 `
     for example in ([][2]string{
         {"(overload keep-prefix write-failed)", ""},
@@ -145,7 +152,7 @@ checked_reducers_select_one_handler_per_error_domain :: proc(t: ^testing.T) {
         {"(overload wrong-acc write-failed)", "plain accumulator type"},
     }) {
         source := strings.concatenate({prefix, "(def failed ", example[0],
-            ")\n(defn run [xs: []int] -> int (transduce rule (experimental-checked-reducer + failed) 0 xs))"})
+            ")\n(defn run [xs: []int] -> int (transduce rule (xf.checked + failed) 0 xs))"})
         defer delete(source)
         output, err, ok := kvist.compile_source(source)
         defer delete(output)

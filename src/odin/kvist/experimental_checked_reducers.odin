@@ -6,8 +6,11 @@ import "core:fmt"
 // also consume an infallible built-in rule without emitting a handler.
 checked_reduction_consumer :: proc(e: ^Emitter, marker: CST_Form, acc, init: string) -> (Reduction_Consumer, Compile_Error) {
     sink := Reduction_Consumer{kind = .Fold, reducer = marker, init = init, result_ty = acc}
-    if !EXPERIMENTAL_EXTENSIONS || decl_head_name(marker) != "experimental-checked-reducer" {
+    if !CORE_COLLECTIONS || decl_head_name(marker) != "experimental-checked-reducer" {
         return sink, {}
+    }
+    if !EXPERIMENTAL_EXTENSIONS && !marker.items[0].resolved_transform_head {
+        return {}, {message = "private checked reducer descriptor. Import kvist:xf and use xf.checked", span = marker.span}
     }
     if len(marker.items) != 3 || marker.items[2].kind != .Symbol {
         return {}, {message = "checked reducer expects a reducer and a named error handler", span = marker.span}
@@ -58,5 +61,5 @@ resolve_library_failure :: proc(stage: ^Library_Stage, handlers: []^Proc_Decl, t
             return {}
         }
     }
-    return {message = fmt.tprintf("fallible library step needs a checked transduce reducer handling %s", stage.error_ty), span = site}
+    return {message = fmt.tprintf("fallible library step needs a checked transduce reducer handling %s. Use (xf.checked reducer handler)", stage.error_ty), span = site}
 }

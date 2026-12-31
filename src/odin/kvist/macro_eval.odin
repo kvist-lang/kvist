@@ -150,11 +150,8 @@ parse_user_macro_decl :: proc(top: CST_Top_Form) -> (macro_decl: User_Macro, err
     if params_index+1 >= len(form.items) {
         return macro_decl, Compile_Error{message = "defmacro body is empty", span = form.span}, false
     }
-    body: [dynamic]CST_Form
-    defer delete(body)
-    for item in form.items[params_index+1:] {
-        append(&body, item)
-    }
+    body := clone_cst_form_slice(form.items[params_index+1:])
+    resolve_library_step_template(top, body[:])
     return User_Macro{
         protocol_adapter = standard_protocol_adapter_macro(top),
         core_function = installed_core_function(top),
@@ -168,7 +165,7 @@ parse_user_macro_decl :: proc(top: CST_Top_Form) -> (macro_decl: User_Macro, err
             has_rest    = params.has_rest,
             rest_name   = strings.clone(params.rest_name),
         },
-        body      = clone_cst_form_slice(body[:]),
+        body      = body,
         span      = form.span,
     }, Compile_Error{}, true
 }

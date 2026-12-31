@@ -1,0 +1,14 @@
+(package xf)
+
+(defmacro step
+  "Provisional stateful transform. Start fresh state from config on each
+  traversal. Feed and finish each offer at most one result. Close releases
+  resources even on cancellation. See docs/transforms.md for signatures."
+  [start feed finish close config]
+  `(experimental-step [~start ~feed ~finish ~close ~config]))
+
+(defmacro checked
+  "Handle a fallible step in transduce. The named handler converts an
+  error, optionally with the current accumulator, to the result type."
+  [reducer on-error]
+  `(experimental-checked-reducer ~reducer ~on-error))

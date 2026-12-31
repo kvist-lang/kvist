@@ -4,7 +4,7 @@ import "core:fmt"
 import "core:strings"
 
 // A source macro describes four concrete procedures and one argument.
-// The descriptor is private to the extension experiment. No library name
+// The descriptor is private to the xf package. No library name
 // participates in dispatch, and a run never stores a procedure pointer.
 Library_Stage :: struct {
     start, feed, finish, close: string,
@@ -35,9 +35,28 @@ emit_native_library_reduction :: proc(
     return emit_prepared_reduction(e, {item = item_ty, ty = source_ty, text = source_text}, transform, sink, steps)
 }
 
+// Only the installed xf templates can select these private heads in a
+// standard build. Resolve the literal before interpolation so a caller's
+// operands and forwarding macros never acquire that privilege.
+resolve_library_step_template :: proc(top: CST_Top_Form, body: []CST_Form) {
+    if !CORE_COLLECTIONS || top.source_path == "" || len(body) != 1 ||
+       !macro_is_symbol_call(body[0], "quasiquote") || len(body[0].items) != 2 { return }
+    call := body[0].items[1]
+    head := decl_head_name(call)
+    if head != "experimental-step" && head != "experimental-checked-reducer" { return }
+    library := installed_source_directory(top.source_path, "kvist:xf")
+    defer delete(library)
+    dir, _, found := source_package_dir(top.source_path)
+    defer delete(dir)
+    if found && library != "" && dir == library { call.items[0].resolved_transform_head = true }
+}
+
 library_stage_shape :: proc(form: CST_Form) -> (Compile_Error, bool) {
-    if !EXPERIMENTAL_EXTENSIONS {
-        return {message = "library transform steps require -define:KVIST_EXPERIMENTAL_EXTENSIONS=true", span = form.span}, false
+    if !CORE_COLLECTIONS {
+        return {message = "library transform steps require core collections", span = form.span}, false
+    }
+    if !EXPERIMENTAL_EXTENSIONS && !form.items[0].resolved_transform_head {
+        return {message = "private library step descriptor. Import kvist:xf and use xf.step", span = form.span}, false
     }
     if len(form.items) != 2 || form.items[1].kind != .Vector || len(form.items[1].items) != 5 {
         return {message = "library step expects [start feed finish close argument]", span = form.span}, false
@@ -102,6 +121,9 @@ library_stage_decl :: proc(e: ^Emitter, step: Transform_Step, suffix: []Transfor
         return {}, {message = fmt.tprintf("library step close expects [%s] with no result", ptr), span = step.callback.items[3].span}
     }
     if len(feed.params) == 4 {
+        when !EXPERIMENTAL_EXTENSIONS {
+            return {}, {message = "multiple emissions require -define:KVIST_EXPERIMENTAL_EXTENSIONS=true. Use a feed returning [value: T emit?: bool]", span = step.callback.items[1].span}
+        }
         checked := feed.returns.kind == .Named && len(feed.returns.named) == 2 && feed.returns.named[0].ty == "bool"
         if feed.params[0].ty != ptr || !type_text_is_plain_value(e, feed.params[1].ty) ||
            (!checked && (feed.returns.kind != .Single || feed.returns.single_ty != "bool")) {
@@ -134,8 +156,11 @@ library_stage_decl :: proc(e: ^Emitter, step: Transform_Step, suffix: []Transfor
     }
     input, output := feed.params[1].ty, feed.returns.named[0].ty
     view := type_text_is_slice(output) && type_text_is_plain_value(e, output[2:])
-    if !type_text_is_plain_value(e, input) || !(view || type_text_is_plain_value(e, output) || output == "Data") {
-        return {}, {message = "library step needs plain input and a plain value, Data or a view of plain elements as output. Copy borrowed fields before buffering", span = step.span}
+    if !type_text_is_plain_value(e, input) {
+        return {}, {message = "library step needs plain input. Copy borrowed fields before buffering", span = step.span}
+    }
+    if !(view || type_text_is_plain_value(e, output) || output == "Data") {
+        return {}, {message = "library step must return a plain value or owned Data", span = step.span}
     }
     if len(finish.params) != 1 || finish.params[0].ty != ptr || finish.returns.kind != .Named ||
        len(finish.returns.named) != len(feed.returns.named) || finish.returns.named[0].ty != output || finish.returns.named[1].ty != "bool" {
@@ -149,6 +174,9 @@ library_stage_decl :: proc(e: ^Emitter, step: Transform_Step, suffix: []Transfor
         }
     }
     if view {
+        when !EXPERIMENTAL_EXTENSIONS {
+            return {}, {message = "borrowed step outputs require -define:KVIST_EXPERIMENTAL_EXTENSIONS=true. Return a plain value or owned Data", span = step.callback.items[1].span}
+        }
         if issue := check_library_view_storage(e, feed, finish, step, site); issue.message != "" { return {}, issue }
         record_view_dependency(e, feed.name)
         record_view_dependency(e, finish.name)
