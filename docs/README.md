@@ -107,6 +107,31 @@ The total includes every paid invoice. The second report stops after
 `n` paid invoices. Each call runs its own loop. The [billing example](../examples/collections/reusable-transforms.kvist)
 adds refunds and uses the same pattern.
 
+## Group payments across packages
+
+Run a [second report](../experiments/open-transforms/example/main.kvist)
+that pays attention to the order of the invoices.
+
+```sh
+./kvist run experiments/open-transforms/example/main.kvist
+```
+
+```text
+Batches [145, 50]
+Revenue 195
+First batch 145
+```
+
+The [billing rule](../experiments/open-transforms/billing/billing.kvist)
+skips the unpaid order and subtracts refunds. The first two payments
+are 100 and 45. The final 50 forms a short group when the input ends.
+With `(take 1)`, the reader stops as soon as the first pair is ready.
+
+Read [partition-all](../experiments/open-transforms/batch/batch.kvist)
+to see how the grouping library creates fresh state for each report,
+then [write a stateful library step](transforms.md#write-a-stateful-library-step)
+using the provisional `kvist:xf` package.
+
 ## Where to go next
 
 - Read the [design principles](design-principles.md) to see how Kvist balances expressiveness, safety and native costs.

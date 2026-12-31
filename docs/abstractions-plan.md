@@ -1,14 +1,30 @@
 # Programming against abstractions
 
-**Current plan · agreed 30 December 2026 · starting at `3ce877cd` on
-`review/kvist-native`.** This sets the priorities after the
-[ninth candidate](release-candidate-plan.md#ninth-candidate-work).
-The [design principles](design-principles.md) stand. The
-[experiment inventory](experiment-status.md) and the language guides
-describe what users can rely on today. See the
-[twelfth milestone](#twelfth-milestone) for the latest library trial and
-[the next decision](#after-checked-construction). The earlier milestones
-record how the standard contracts were opened and tested with Vev.
+**31 December 2026** · Keep the integration candidate at `bba8a185` on
+`review/kvist-native-main`. It descends from local `main` at `118eeacb`.
+Review the following changes together on `review/kvist-next`. The
+[design principles](design-principles.md) and [experiment inventory](experiment-status.md)
+describe the intended language and the current boundaries.
+
+## Current priorities
+
+Judge progress by the programs a library author and an application developer
+can write and ship. Keep these four efforts parallel.
+
+| Work | Acceptance check |
+| --- | --- |
+| Library-defined transformations | A [billing library](../experiments/open-transforms/example/main.kvist) can batch paid orders across packages on a standard installation. A second library exercises failure, early stop and cleanup. |
+| Shared ownership decisions | The [optional result](../experiments/collection-contracts/construction/optional/main.kvist) gets one cleanup on success and leaks nothing on failure. Check the same decision in diagnostics, inspection and output. Retained or replaced storage must stay conservative. |
+| Application use | Reproduce a [configuration change](../experiments/ro-config/README.md) from a pinned application outside the compiler tree. Verify valid, unchanged and rejected edits, navigation, incremental builds and memory. |
+| Integration | Rehearse the local fast-forward with pending files preserved. Qualify the [Odin distributions](odin-compatibility.md) separately. Record execution, cross-compilation and LLVM availability independently. |
+
+At review, decide whether another author can implement and consume a
+transformation using the documented contract. Require an independent
+application before widening that contract. Keep typed macros, broader
+protocol syntax and general compile-time evaluation opt-in. Revisit them
+when a concrete program shows what the simpler contract cannot express.
+A failing program, an incorrect ownership decision or a release blocker
+takes precedence over growing the catalogue of collection helpers.
 
 ## What success looks like
 
@@ -54,7 +70,7 @@ same time. They should help each other in both directions.
 
 ## Priorities
 
-The shares guide effort over several milestones. They are not quotas
+The following shares from 30 December guide effort over several milestones. They are not quotas
 for individual changes. Use application evidence throughout.
 
 | Work | Share | Next outcome |
@@ -1176,6 +1192,8 @@ Linux amd64, arm64 and i386, Windows amd64 and Darwin amd64. These
 were cross-compilation checks. Execution was limited to macOS arm64.
 
 ### After checked construction
+
+This was the starting point for the [shared ownership work](#current-priorities) at `bba8a185`.
 
 Keep `build.put!` local. No new collection protocol is needed for the
 three destinations above. Next establish when a reducer can safely

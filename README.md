@@ -114,6 +114,11 @@ The [four function helpers](docs/packages.md#composing-functions) are
 written in Kvist and imported explicitly. Ordinary `comp` keeps its
 transform meaning.
 
+A library can also [define a stateful step](docs/transforms.md#write-a-stateful-library-step)
+with the provisional `kvist:xf` package. In the [billing example](experiments/open-transforms/example/main.kvist),
+one package groups payments in pairs, another computes revenue and the
+caller chooses how many groups to read. It runs with a standard build.
+
 ## Data as a language
 
 A page and a database query can both be ordinary immutable values.
