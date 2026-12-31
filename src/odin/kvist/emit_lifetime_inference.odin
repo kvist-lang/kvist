@@ -14,7 +14,7 @@ borrowed_name_tracked :: proc(form: CST_Form, borrowed_names: []string) -> bool 
     return string_slice_contains_name(borrowed_names, name)
 }
 
-borrowed_source_param_tracked :: proc(form: CST_Form, return_ty: string, params: []Param) -> bool {
+borrowed_source_param_tracked :: proc(e: ^Emitter, form: CST_Form, return_ty: string, params: []Param) -> bool {
     if form.kind != .Symbol {
         return false
     }
@@ -23,7 +23,7 @@ borrowed_source_param_tracked :: proc(form: CST_Form, return_ty: string, params:
     for param in params {
         if param.name == name &&
            param.ownership != .Owned &&
-           type_text_can_borrow_return_from_param(return_ty, param.ty) {
+           type_text_can_borrow_return_from_param(native_array_type(e, return_ty), native_array_type(e, param.ty)) {
             return true
         }
     }
@@ -312,7 +312,7 @@ proc_decl_infers_borrowed_tail_call_form :: proc(e: ^Emitter, form: CST_Form, de
     if e == nil || depth > 8 {
         return false
     }
-    if borrowed_name_tracked(form, borrowed_names) || borrowed_source_param_tracked(form, return_ty, params) {
+    if borrowed_name_tracked(form, borrowed_names) || borrowed_source_param_tracked(e, form, return_ty, params) {
         return true
     }
     if form_is_borrowed_interop_view_result(e, form) {
@@ -505,7 +505,7 @@ proc_decl_infers_borrowed_tail_call :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, 
     if proc_decl == nil {
         return false
     }
-    return_ty, ok_return := borrowed_return_type_text(proc_decl.returns)
+    return_ty, ok_return := borrowed_return_type_text(e, proc_decl.returns)
     if !ok_return {
         return false
     }
@@ -583,7 +583,7 @@ form_is_borrowed_interop_view_result :: proc(e: ^Emitter, form: CST_Form) -> boo
     return false
 }
 
-form_has_owned_output_type_operand :: proc(form: CST_Form) -> bool {
+form_has_owned_output_type_operand :: proc(e: ^Emitter, form: CST_Form) -> bool {
     if form.kind != .List || len(form.items) < 4 || form.items[0].kind != .Symbol {
         return false
     }
@@ -596,7 +596,7 @@ form_has_owned_output_type_operand :: proc(form: CST_Form) -> bool {
         return false
     }
     defer delete(output_ty)
-    return type_text_is_owned_result(output_ty)
+    return type_text_is_owned_result(native_array_type(e, output_ty))
 }
 
 Owned_Alloc_Result_Kind :: enum {
@@ -737,7 +737,7 @@ form_is_owned_alloc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_Kind, 
         // A typed into allocates its output independently of the source.
         // Propagate that fact through generic wrappers and explicit returns.
         return form_is_owned_allocation_result(form) || form_is_owned_constructor_result(form) ||
-               form_has_owned_output_type_operand(form) || form_is_transform_source_call(e, form)
+               form_has_owned_output_type_operand(e, form) || form_is_transform_source_call(e, form)
     }
     if form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
         return false
@@ -779,9 +779,9 @@ return_type_matches_owned_alloc_kind :: proc(ty: string, kind: Owned_Alloc_Resul
     return false
 }
 
-return_spec_matches_owned_alloc_kind :: proc(returns: Return_Spec, kind: Owned_Alloc_Result_Kind) -> bool {
+return_spec_matches_owned_alloc_kind :: proc(e: ^Emitter, returns: Return_Spec, kind: Owned_Alloc_Result_Kind) -> bool {
     if returns.kind == .Single {
-        return return_type_matches_owned_alloc_kind(returns.single_ty, kind)
+        return return_type_matches_owned_alloc_kind(native_array_type(e, returns.single_ty), kind)
     }
     if returns.kind == .Named {
         for named in returns.named {
@@ -1098,7 +1098,7 @@ form_is_owned_source_proc_call :: proc(form: CST_Form, kind: Owned_Alloc_Result_
         decl, found := find_proc_decl(e, name)
         return found && decl.returns.kind == .Single && len(decl.mapping_requirements) == 0 &&
                decl.owns_result && !decl.borrows_result &&
-               return_type_matches_owned_alloc_kind(decl.returns.single_ty, kind)
+               return_type_matches_owned_alloc_kind(native_array_type(e, decl.returns.single_ty), kind)
     }
     if _, proc_decl, ok := resolve_call_with_args(e, form.items[0].text, form.items[1:]); ok {
         when CORE_COLLECTIONS {
@@ -1532,7 +1532,7 @@ proc_decl_infers_owned_alloc_result_depth :: proc(e: ^Emitter, proc_decl: ^Proc_
     if depth > 8 {
         return false
     }
-    if !return_spec_matches_owned_alloc_kind(proc_decl.returns, kind) {
+    if !return_spec_matches_owned_alloc_kind(e, proc_decl.returns, kind) {
         return false
     }
     if e != nil && kind == .Container && proc_decl.returns.kind == .Named {
@@ -1655,7 +1655,7 @@ proc_decl_may_return_owned_result :: proc(
         .Container,
     }
     for kind in kinds {
-        if !return_spec_matches_owned_alloc_kind(proc_decl.returns, kind) {
+        if !return_spec_matches_owned_alloc_kind(e, proc_decl.returns, kind) {
             continue
         }
         scoped_names: [dynamic]string
@@ -1777,7 +1777,7 @@ form_is_owned_result :: proc(form: CST_Form, e: ^Emitter = nil) -> bool {
     if proc_decl_owned_result_call(e, form) {
         return true
     }
-    if form_has_owned_output_type_operand(form) {
+    if form_has_owned_output_type_operand(e, form) {
         return true
     }
     return false

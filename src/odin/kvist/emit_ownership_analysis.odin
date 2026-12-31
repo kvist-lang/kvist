@@ -1104,7 +1104,7 @@ form_contains_delete_of_name :: proc(e: ^Emitter, form: CST_Form, name: string) 
 }
 
 borrow_source_type :: proc(e: ^Emitter, ty, param: string) -> bool {
-    if type_text_can_borrow_return_from_param(ty, param) { return true }
+    if type_text_can_borrow_return_from_param(ty, native_array_type(e, param)) { return true }
     if type_text_is_string(ty) && param == "Data" { return true }
     if !type_text_is_slice(ty) { return false }
     if record, found := find_struct_decl(e, param); found {
@@ -1117,7 +1117,7 @@ borrow_source_type :: proc(e: ^Emitter, ty, param: string) -> bool {
 // otherwise. The first slice in the signature may only supply a bound.
 // Positions here refer to the actual call, including named arguments.
 borrowed_call_arguments :: proc(e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form, result_index := -1) -> []CST_Form {
-    ty, known := borrowed_return_type_text(decl.returns)
+    ty, known := borrowed_return_type_text(e, decl.returns)
     if result_index >= 0 {
         ty = result_dependency_type(decl, result_index)
         known = type_text_is_slice(ty) || type_text_is_string(ty)
@@ -1146,7 +1146,7 @@ borrowed_call_arguments :: proc(e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form,
         defer delete(query.states)
         for slot in 0..<result_dependency_count(decl) {
             if result_index >= 0 && slot != result_index { continue }
-            if result_dependency_type(decl, slot) != ty { continue }
+            if native_array_type(e, result_dependency_type(decl, slot)) != ty { continue }
             if result_dependency_proc(e, decl, slot, u64(1) << uint(index), &query, 0) || query.uncertain {
                 append(&result, arg)
                 break

@@ -1369,6 +1369,7 @@ emit_transform_pipeline_body :: proc(
                 current_text = inner_temp
                 current_ty = "Data"
             } else {
+                mapped_ty = native_array_type(e, mapped_ty)
                 inner_ty, ok_inner_ty := collection_element_type(mapped_ty)
                 if !ok_inner_ty {
                     member := transform_reduction_member(e, mapped_ty)
@@ -1743,7 +1744,7 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
     }
     transform_form := form.items[next_i]
     source_form := form.items[next_i+1]
-    output_spec, err_output_spec, ok_output_spec := transform_into_output_spec(output_ty)
+    output_spec, err_output_spec, ok_output_spec := transform_into_output_spec(native_array_type(e, output_ty))
     if !ok_output_spec {
         err_output_spec.span = form.items[1].span
         return "", err_output_spec, false

@@ -1,0 +1,85 @@
+package tests
+
+import "core:fmt"
+import "core:os"
+import "core:strings"
+import "core:testing"
+import kvist "../src/odin/kvist"
+
+@(test)
+collection_aliases_preserve_independent_owners_across_packages :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    dir, err := os.make_directory_temp("", "kvist-collection-aliases-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    if !testing.expect(t, os.make_directory(fmt.tprintf("%s/changes", dir)) == nil) { return }
+    main := fmt.tprintf("%s/main.kvist", dir)
+    changes := fmt.tprintf("%s/changes/changes.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(changes, `(package changes)
+(defstruct Change [id: int])
+(def Tx (dynamic Change))
+(defn edits [id: int] -> Tx ([dynamic]Change [(Change id)]))
+(defn accepted? [x: Change] -> bool (> x.id 0))
+(defn id-of [x: Change] -> int x.id)
+(defn selected [xs: Tx] -> Tx (into Tx (filter accepted?) xs))`) == nil)
+    testing.expect(t, os.write_entire_file_from_string(main, `(package main)
+(import v "./changes")
+(def Tx (dynamic v.Change))
+(def Batch Tx)
+(defn report []
+  (let [a (v.edits 20)
+        b (into a a)
+        c (into Batch (filter v.accepted?) b)
+        d (v.selected c)
+        ids (map v.id-of d)]
+    (println (count a) (count b) ids (transduce (map v.id-of) + 0 c))))`) == nil)
+    code, issue, ok := kvist.compile_path(main)
+    defer delete(code)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    for name in ([]string{"a", "b", "c", "d", "ids"}) {
+        testing.expect_value(t, strings.count(code, fmt.tprintf("(&%s, &kvist_owner_", name)), 1)
+    }
+    testing.expect(t, strings.contains(code, "(a, a)"))
+    testing.expect(t, strings.contains(code, "-> Batch {"))
+    testing.expect(t, !strings.contains(code, " = false"))
+}
+
+@(test)
+collection_aliases_preserve_slice_dependencies :: proc(t: ^testing.T) {
+    source := `(package main)
+(def Tx (dynamic int))
+(def View []int)
+(defn view [a: Tx] -> View (slice a 0))
+(defn demo []
+  (let [a ([dynamic]int [2 3 4])
+        xs (view a)]
+    (delete a)
+    (println xs[0])))`
+    result, issue, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    if !testing.expect_value(t, len(result.warnings), 1) { return }
+    testing.expect_value(t, result.warnings[0].code, kvist.Compile_Warning_Code.Ownership_Borrowed_Escape)
+    testing.expect(t, strings.contains(result.warnings[0].message, "after owner `a`"))
+    testing.expect(t, !strings.contains(result.output, "(&xs, &kvist_owner_"))
+}
+
+@(test)
+collection_aliases_stop_at_distinct_types :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    source := `(package main)
+(def Tx (dynamic int))
+(def Distinct (distinct Tx))
+(def Other Distinct)
+(defn combine [a: Other] -> Tx (into a a))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    testing.expect(t, !ok)
+    testing.expect(t, strings.contains(issue.message, "expected Reducible receiver, got Other"), issue.message)
+}
