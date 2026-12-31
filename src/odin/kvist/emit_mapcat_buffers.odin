@@ -144,7 +144,7 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
     if head == "make" && len(form.items) == 3 {
         target, _, valid := parse_type_text(form.items[1])
         defer delete(target)
-        if valid && target == ty {
+        if valid && native_array_type(e, target) == ty {
             elem, array := collection_element_type(ty)
             // The descriptor array from make([]string, n) has the
             // same lifetime as strings.split's result. Neither owns the
@@ -156,7 +156,7 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
             return true
         }
     }
-    if type_text_is_dynamic_array(ty) && form_is_owned_constructor_result(form) {
+    if type_text_is_dynamic_array(ty) && form_is_owned_constructor_result(form, e) {
         elem, array := collection_element_type(ty)
         if array && (type_text_is_plain_value(e, elem) || mapcat_record_literal(frame, form, elem)) {
             paths.allocated = true

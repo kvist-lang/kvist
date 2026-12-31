@@ -23,7 +23,7 @@
 
 (t.deftest stop-inside-the-second-transaction
   (let [ids ([]int [100 200 -1])
-        tx (into [dynamic]i.Change (comp (map checked-id) (mapcat i.edits) (take 3)) ids) :defer]
+        tx (into i.Tx (comp (map checked-id) (mapcat i.edits) (take 3)) ids) :defer]
     (t.is (and (= (len tx) 3) (= tx[2] (i.Change 200 "paid"))))))
 
 (t.deftest keep-a-recorded-zero-and-skip-absent-amounts

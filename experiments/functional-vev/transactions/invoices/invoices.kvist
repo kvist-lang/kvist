@@ -15,5 +15,5 @@
 (defn draft [id: int] -> Tx
   ([dynamic]Change [(Change id "draft")]))
 
-(defn edits [id: int] -> [dynamic]Change
-  ([dynamic]Change [(Change id "paid") (Change id "posted")]))
+(defn edits [id: int] -> Tx
+  (Tx [(Change id "paid") (Change id "posted")]))

@@ -70,6 +70,7 @@ FOCUSED = (
     "generated_package_procedures_follow_the_invocation_scope",
     "generated_package_procedures_validate_visibility_after_expansion",
     "collection_aliases_preserve_independent_owners_across_packages",
+    "collection_aliases_track_make_literals_and_borrowed_identity",
     "collection_aliases_preserve_slice_dependencies", "collection_aliases_stop_at_distinct_types",
     "mapcat_record_slots_require_independent_text", "mapcat_record_slots_reject_nested_owners",
     "mapcat_record_slots_keep_the_borrowed_input_live", "mapcat_record_slots_follow_the_selected_constructor",
