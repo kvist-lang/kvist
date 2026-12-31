@@ -763,7 +763,7 @@ try_storage_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, 
             paths.allocated = true
             return true
         }
-        if type_text_is_dynamic_array(ty) && (form_is_owned_allocation_result(form) || form_is_owned_constructor_result(form)) {
+        if type_text_is_dynamic_array(ty) && (form_is_owned_allocation_result(form, frame.proof.e) || form_is_owned_constructor_result(form, frame.proof.e)) {
             paths.allocated = true
             return true
         }
@@ -881,7 +881,7 @@ infer_result_lifecycle :: proc(
             condition_index = -1,
         }, true
     }
-    if result_index == 0 && result_count == 1 && form_is_owned_allocation_result(form) {
+    if result_index == 0 && result_count == 1 && form_is_owned_allocation_result(form, e) {
         ty, known := obvious_form_type(e, form)
         if known {
             return Result_Lifecycle{

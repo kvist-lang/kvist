@@ -1316,6 +1316,14 @@ proc_decl_transfers_param_in_result :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, 
     name := map_name(proc_decl.params[param_index].name)
     defer delete(name)
     final := proc_decl.body[len(proc_decl.body)-1]
+    // A borrowed identity copies the array descriptor, including its
+    // pointer. The caller remains responsible for the original allocation.
+    if param.ownership != .Owned && proc_decl.returns.kind == .Single &&
+       type_text_is_dynamic_array(native_array_type(e, param.ty)) &&
+       result_symbol_maps_to_name(final, name) &&
+       borrowed_source_param_tracked(e, final, proc_decl.returns.single_ty, proc_decl.params[:]) {
+        return false
+    }
     if form_transfers_owned_name(e, final, name, true) {
         return !record_forward_can_be_skipped(e, proc_decl.body[:], param)
     }

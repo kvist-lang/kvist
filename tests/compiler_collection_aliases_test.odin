@@ -83,3 +83,33 @@ collection_aliases_stop_at_distinct_types :: proc(t: ^testing.T) {
     testing.expect(t, !ok)
     testing.expect(t, strings.contains(issue.message, "expected Reducible receiver, got Other"), issue.message)
 }
+
+@(test)
+collection_aliases_track_make_literals_and_borrowed_identity :: proc(t: ^testing.T) {
+    source := `(package main)
+(def Tx (dynamic int))
+(defn allocated [] -> Tx (make Tx 4))
+(defn literal [] -> Tx (Tx [1 2 3]))
+(defn echo [xs: Tx] -> Tx xs)
+(defn demo []
+  (let [a (make Tx 3)
+        b (allocated)
+        c (Tx [2 3])
+        d (literal)
+        typed: Tx [4 5]
+        view (echo a)]
+    (println (count a) (count view) b c d typed)))`
+    result, issue, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    testing.expect_value(t, len(result.warnings), 0)
+    testing.expect(t, strings.contains(result.output, "#+feature dynamic-literals"))
+    testing.expect(t, strings.contains(result.output, "c := Tx{2, 3}"))
+    for name in ([]string{"a", "b", "c", "d", "typed"}) {
+        testing.expect_value(t, strings.count(result.output, fmt.tprintf("(&%s, &kvist_owner_", name)), 1)
+    }
+    testing.expect(t, !strings.contains(result.output, "(&view, &kvist_owner_"))
+}

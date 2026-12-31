@@ -170,7 +170,7 @@ emit_result_binding_named_return_assignment :: proc(e: ^Emitter, binding: Bindin
     emit_prefixed_expr_mapped(e, "", strings.clone(strings.to_string(line_builder)), binding.value.span)
 }
 
-form_is_owned_allocation_result :: proc(form: CST_Form) -> bool {
+form_is_owned_allocation_result :: proc(form: CST_Form, e: ^Emitter = nil) -> bool {
     if form.kind != .List || len(form.items) < 2 || form.items[0].kind != .Symbol {
         return false
     }
@@ -183,10 +183,10 @@ form_is_owned_allocation_result :: proc(form: CST_Form) -> bool {
         return false
     }
     defer delete(type_text)
-    return type_text_is_dynamic_array(type_text) || type_text_is_dynamic_soa(type_text) || type_text_is_map(type_text)
+    return type_text_is_dynamic_array(native_array_type(e, type_text)) || type_text_is_dynamic_soa(type_text) || type_text_is_map(type_text)
 }
 
-form_is_owned_constructor_result :: proc(form: CST_Form) -> bool {
+form_is_owned_constructor_result :: proc(form: CST_Form, e: ^Emitter = nil) -> bool {
     if form.kind == .Vector || form.kind == .Brace || form.kind == .Set {
         return true
     }
@@ -198,6 +198,8 @@ form_is_owned_constructor_result :: proc(form: CST_Form) -> bool {
         type_text, _, ok_type := parse_type_text(form.items[0])
         if ok_type {
             defer delete(type_text)
+            if form.items[1].kind == .Vector && !form.items[0].local_call &&
+               type_text_is_dynamic_array(native_array_type(e, type_text)) { return true }
             return type_text_is_dynamic_array(type_text) || type_text_is_dynamic_soa(type_text) || type_text_is_map(type_text)
         }
     }
@@ -273,7 +275,7 @@ binding_value_produces_owned_value :: proc(binding: Binding, e: ^Emitter = nil) 
     if binding.value.recur_slice { return true }
     if binding.is_typed &&
        (binding.value.kind == .Vector || binding.value.kind == .Brace || binding.value.kind == .Set) {
-        return type_text_is_owned_result(binding.ty)
+        return type_text_is_owned_result(native_array_type(e, binding.ty))
     }
     return form_produces_owned_value(binding.value, e)
 }
@@ -293,5 +295,5 @@ with_temp_allocator_escape_error :: proc(e: ^Emitter, body: []CST_Form, last_in_
 }
 
 loop_collection_needs_temp_binding :: proc(e: ^Emitter, form: CST_Form) -> bool {
-    return form_is_owned_result(form, e) || form_is_owned_allocation_result(form) || form_is_owned_constructor_result(form)
+    return form_is_owned_result(form, e) || form_is_owned_allocation_result(form, e) || form_is_owned_constructor_result(form, e)
 }

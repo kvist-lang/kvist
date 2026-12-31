@@ -206,7 +206,7 @@ recur_allocation :: proc(s: ^Flow_Lowering, form: CST_Form, ty: string) -> bool 
         return ok && made == ty
     }
     if type_text_is_dynamic_array(ty) || type_text_is_map(ty) {
-        return form_is_owned_allocation_result(form) || form_is_owned_constructor_result(form) ||
+        return form_is_owned_allocation_result(form, s.e) || form_is_owned_constructor_result(form, s.e) ||
                form_is_owned_result(form, s.e)
     }
     if ty == "string" { return form_produces_owned_value(form, s.e) }

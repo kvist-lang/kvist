@@ -124,7 +124,7 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
        (form.kind == .Vector || form.kind == .Brace || form.kind == .Set) {
         return emit_expr_for_expected_type(e, form, expected_type)
     }
-    if form_is_owned_constructor_result(form) || form_is_literal_constructor_call(form, e) ||
+    if form_is_owned_constructor_result(form, e) || form_is_literal_constructor_call(form, e) ||
        form_is_transform_loop_call(form) {
         return emit_expr_for_expected_type(e, form, expected_type)
     }
