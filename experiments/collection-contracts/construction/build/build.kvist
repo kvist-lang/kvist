@@ -1,0 +1,15 @@
+(package build)
+(import coll "kvist:coll")
+
+(defn put!
+  "Assign the projected key and value fields in source order. Last write
+  wins. Return the write count, including replacements. The caller owns
+  the destination. Use plain values that need no cleanup on replacement."
+  [$entry: (fn [item: T] -> $E) dst: (ptr (map $K $V))
+   xs: (coll.Reducible $C $T)] -> int
+  (coll.reduce-step
+    (fn [n: int item: T] -> [next: int done?: bool]
+      (let [pair (entry item)]
+        (set! (get (deref dst) pair.key) pair.value)
+        (return (+ n 1) false)))
+    0 xs))

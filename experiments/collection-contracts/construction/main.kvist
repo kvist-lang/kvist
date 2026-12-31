@@ -1,0 +1,60 @@
+(package tests)
+(import t "kvist:test")
+(import map "kvist:map")
+(import build "build")
+(import s "../signal")
+
+;; Channel 1 reports 5 as 105, then resets to zero with 100.
+(defn reading [x: int] -> (map.entry int int)
+  ((map.entry int int) :key (/ x 100) :value (% x 100)))
+
+(defn latest? [table: (map int int)] -> bool
+  (and (= 2 (len table)) (contains? table 1) (= 0 table[1]) (= 11 table[2])))
+
+(t.deftest last-value-wins-in-both-tables
+  (let [xs ([]int [105 211 100 211])
+        fresh (into (map int int) (map reading) xs) :defer
+        out (make (map int int)) :defer]
+    (t.is (= 4 (build.put! reading (addr out) xs)))
+    (t.is (latest? out))
+    (t.is (latest? fresh))))
+
+(t.deftest append-to-the-same-map-from-two-representations
+  (let [meter (s.Meter)
+        xs (s.Signal ([]s.Run [(s.Run 211 3) (s.Run 100 1)]) (addr meter))
+        fresh (into (map int int) (map reading) xs) :defer
+        out (make (map int int)) :defer]
+    (t.is (latest? fresh))
+    (t.is (= 4 meter.offers))
+    (t.is (= 2 (build.put! reading (addr out) ([]int [105 312]))))
+    (t.is (= 4 (build.put! reading (addr out) xs)))
+    (t.is (= 8 meter.offers))
+    (t.is (= 2 meter.starts))
+    (t.is (= 3 (len out)))
+    (t.is (= 0 out[1]))
+    (t.is (= 11 out[2]))
+    (t.is (= 12 out[3]))))
+
+(t.deftest empty-source-preserves-an-existing-table
+  (let [meter (s.Meter)
+        xs (s.Signal (zero []s.Run) (addr meter))
+        fresh (into (map int int) (map reading) xs) :defer
+        out (make (map int int)) :defer]
+    (set! out[3] 12)
+    (t.is (= 0 (len fresh)))
+    (t.is (= 0 (build.put! reading (addr out) xs)))
+    (t.is (= 0 (build.put! reading (addr out) (zero []int))))
+    (t.is (= 0 meter.offers))
+    (t.is (= 1 (len out)))
+    (t.is (= 12 out[3]))))
+
+(t.deftest into-limits-writes-including-replacements
+  (let [meter (s.Meter)
+        xs (s.Signal ([]s.Run [(s.Run 105 2) (s.Run 100 1000000)]) (addr meter))
+        none (into (map int int) (comp (map reading) (take 0)) xs) :defer
+        first-two (into (map int int) (comp (map reading) (take 2)) xs) :defer]
+    (t.is (= 0 (len none)))
+    (t.is (= 1 meter.starts))
+    (t.is (= 2 meter.offers))
+    (t.is (= 1 (len first-two)))
+    (t.is (= 5 first-two[1]))))
