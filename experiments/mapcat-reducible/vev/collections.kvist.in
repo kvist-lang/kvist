@@ -1,0 +1,38 @@
+(package tests)
+
+;; Each account supplies its own borrowed index cursor. The fixture declares
+;; i.customer for the whole snapshot, so a failed lookup is a test failure.
+(defn- issued-to [account: raw.Entity] -> q.Entities
+  (let [[rows status] (v.referrers account i.customer)]
+    (when (!= status .Ok) (panic "invalid account lookup"))
+    rows))
+
+(t.deftest mapcat-agrees-with-the-incoming-index-join
+  (let [memory (raw.Memory) db (fixture (addr memory))
+        [user _] (v.get db [u.email "ada@example.org"])
+        [accounts _] (v.referrers user a.owner)
+        [joined ok] (v.referrers-many accounts i.customer)
+        expected (into [dynamic]int (comp (filter unpaid?) (map .id)) joined) :defer
+        actual (into [dynamic]int
+                 (comp (mapcat issued-to) (filter unpaid?) (map .id)) accounts) :defer]
+    (defer (raw.close (addr memory)))
+    ;; Account 201 is empty. The next invoice must come from account 202.
+    (t.is (and (= ok .Ok) (= (len expected) 5) (= (len actual) 5)))
+    (for [id n expected] (t.is (= id actual[n])))))
+
+(t.deftest take-stops-both-invoice-and-account-traversal
+  (let [memory (raw.Memory) db (fixture (addr memory))
+        [user _] (v.get db [u.email "ada@example.org"])
+        [accounts _] (v.referrers user a.owner)
+        opened 0 outer (addr opened)
+        visited 0 inner (addr visited)
+        id (transduce
+             (comp (mapcat (fn [account: raw.Entity] -> q.Entities
+                              (inc! outer^) (issued-to account)))
+                   (filter (fn [invoice: raw.Entity] -> bool
+                             (inc! inner^) (unpaid? invoice)))
+                   (map .id) (take 1))
+             + 0 accounts)]
+    (defer (raw.close (addr memory)))
+    ;; 410 is paid. Stop at 411 before 412 or another account is visited.
+    (t.is (and (= id 411) (= opened 1) (= visited 2)))))
