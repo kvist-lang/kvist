@@ -1152,6 +1152,7 @@ emit_transform_pipeline_body :: proc(
     skip_input := "",
     fold := Reduction_Consumer{},
     loop_view: ^bool = nil,
+    expansion: ^Mapcat_Expansion = nil,
 ) -> (value_text, value_ty: string, close_count: int, err: Compile_Error, ok: bool) {
     fold_ty := fold.result_ty if fold.kind == .Fold else ""
     current_text := initial_text
@@ -1368,12 +1369,24 @@ emit_transform_pipeline_body :: proc(
                 current_text = inner_temp
                 current_ty = "Data"
             } else {
-                cleanup, err_cleanup, ok_cleanup := mapcat_buffer_cleanup(e, &resolved, step.callback.span, mapped_ty)
-                if !ok_cleanup { return "", "", 0, err_cleanup, false }
                 inner_ty, ok_inner_ty := collection_element_type(mapped_ty)
                 if !ok_inner_ty {
-                    return "", "", 0, Compile_Error{message = fmt.tprintf("mapcat transform expects array-family callback result, got %s", mapped_ty), span = step.callback.span}, false
+                    member := transform_reduction_member(e, mapped_ty)
+                    if member == nil {
+                        return "", "", 0, {message = fmt.tprintf("mapcat transform expects an array, Data or a Reducible source, got %s", mapped_ty), span = step.callback.span}, false
+                    }
+                    if expansion == nil {
+                        return "", "", 0, {message = "mapcat over a Reducible result requires into, arr.into! or transduce", span = step.callback.span}, false
+                    }
+                    if issue := mapcat_receiver_issue(e, &resolved, mapped_ty, step.callback.span); issue.message != "" {
+                        return "", "", 0, issue, false
+                    }
+                    finish_projection(builder, current_depth, &handed_off, type_text_is_plain_value(e, member.item))
+                    expansion^ = {member = member, position = i}
+                    return mapped_text, mapped_ty, close_count, {}, true
                 }
+                cleanup, err_cleanup, ok_cleanup := mapcat_buffer_cleanup(e, &resolved, step.callback.span, mapped_ty)
+                if !ok_cleanup { return "", "", 0, err_cleanup, false }
                 // An inner slice may borrow the projected row. Release the
                 // row only after leaving the expansion, even on early stop.
                 finish_projection(builder, current_depth, &handed_off, type_text_is_plain_value_scalar(inner_ty))
@@ -1778,9 +1791,9 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
     if !ok_steps {
         return "", err_steps, false
     }
-    if has_library_stage(steps[:]) {
+    if has_library_stage(steps[:]) || has_reducible_mapcat(e, steps[:], source_elem_ty) {
         defer delete(steps)
-        return emit_native_library_reduction(e, source_ty, source_elem_ty, source_text, source_is_loop_source,
+        return emit_native_push_reduction(e, source_ty, source_elem_ty, source_text, loop_source_spec,
                                              transform_form, {kind = .Collect, output = output_spec}, steps[:])
     }
     captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
@@ -1895,9 +1908,9 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_steps {
         return "", err_steps, false
     }
-    if has_library_stage(steps[:]) {
+    if has_library_stage(steps[:]) || has_reducible_mapcat(e, steps[:], source_elem_ty) {
         defer delete(steps)
-        return emit_native_library_reduction(e, source_ty, source_elem_ty, source_text, source_is_loop_source,
+        return emit_native_push_reduction(e, source_ty, source_elem_ty, source_text, loop_source_spec,
                                              transform_form, {kind = .Append, target = target_text, result_ty = target_ty}, steps[:])
     }
     captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
@@ -2055,9 +2068,9 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_steps {
         return "", err_steps, false
     }
-    if has_library_stage(steps[:]) {
+    if has_library_stage(steps[:]) || has_reducible_mapcat(e, steps[:], source_elem_ty) {
         defer delete(steps)
-        return emit_native_library_reduction(e, source_ty, source_elem_ty, source_text, source_is_loop_source,
+        return emit_native_push_reduction(e, source_ty, source_elem_ty, source_text, loop_source_spec,
                                              form.items[1], sink, steps[:])
     }
     captures, err_captures, captured := transform_consumer_captures(e, steps[:], sink)

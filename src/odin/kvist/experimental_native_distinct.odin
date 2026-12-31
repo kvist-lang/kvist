@@ -53,7 +53,15 @@ distinct_key_type :: proc(e: ^Emitter, step: Transform_Step, prefix: []Transform
                 input = distinct_projection_type(e, prior.callback, input, prior.kind)
             case .Mapcat:
                 input = distinct_projection_type(e, prior.callback, input, prior.kind)
-                if input != "Data" { input, _ = collection_element_type(input) }
+                if input != "Data" {
+                    if item, array := collection_element_type(input); array {
+                        input = item
+                    } else if member := transform_reduction_member(e, input); member != nil {
+                        input = member.item
+                    } else {
+                        return ""
+                    }
+                }
             case .Library:
                 input = distinct_projection_type(e, prior.callback.items[2], "")
             }

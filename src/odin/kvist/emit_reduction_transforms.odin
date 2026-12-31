@@ -20,6 +20,7 @@ Reduction_Source :: struct {
     item: string,
     ty, text, adapter: string,
     iterator: Reduction_Iterator,
+    loop: Transform_Loop_Source,
 }
 
 Reduction_Consumer :: struct {
@@ -171,7 +172,8 @@ emit_prepared_reduction :: proc(
             return "", issue, false
         }
     }
-    if len(stages) > 0 {
+    track_stop := len(stages) > 0 || has_mapcat(steps)
+    if track_stop {
         append(&fields, "stopped: int")
         append(&values, "0")
     }
@@ -193,7 +195,7 @@ emit_prepared_reduction :: proc(
             last = boundary.position
             if boundary.emit != "" { emit_library_continuation(&b, boundary^, index+1, state_ty) }
         }
-        level := index+1 if len(stages) > 0 else 0
+        level := index+1 if track_stop else 0
         if problem := emit_reduction_segment(e, &b, steps[first:last], name, ctx, state_ty, item, input, captures[:],
                                               sink, result_ty, transform, boundary, level); problem.message != "" {
             return "", problem, false
@@ -210,8 +212,11 @@ emit_prepared_reduction :: proc(
         if source := src.iterator.source; source != nil {
             ok := transform_item_name(e, nil, body, "source_ok")
             emit_iterator_pull_loop(&b, source, source_name, item, ok)
+        } else if src.loop.item_text != "" {
+            fmt.sbprintf(&b, "    for %s, %s in %s {{\n", src.loop.key_name, src.loop.value_name, source_name)
+            fmt.sbprintf(&b, "        %s := %s\n", item, src.loop.item_text)
         } else {
-            fmt.sbprintf(&b, "    for %s in %s {{\n", item, source_name)
+            fmt.sbprintf(&b, "    %s\n", transform_source_loop_header(src.ty, source_name, "", item))
         }
         done := transform_temp_name(e)
         fmt.sbprintf(&b, "        _, %s := %s(&%s, %s)\n        if %s {{ break }}\n    }}\n", done, callback, state, item, done)
@@ -257,11 +262,15 @@ reduction_segment_return :: proc(ctx, condition, stop: string, level: int) -> st
 }
 
 emit_reduction_segment :: proc(
-    e: ^Emitter, b: ^strings.Builder, steps: []Transform_Step,
+    e: ^Emitter, target: ^strings.Builder, steps: []Transform_Step,
     callback, ctx, state_ty, item, input: string, captures: []Param,
     sink: Reduction_Consumer, result_ty: string, transform: CST_Form,
     boundary: ^Library_Stage, level: int,
 ) -> Compile_Error {
+    // Emit an inner callback before the enclosing procedure that uses it.
+    prefix := strings.builder_make()
+    defer strings.builder_destroy(&prefix)
+    b := &prefix
     fmt.sbprintf(b, "    %s :: proc(%s: ^%s, %s: %s) -> (^%s, bool) {{\n", callback, ctx, state_ty, item, input, state_ty)
     for c, i in captures { fmt.sbprintf(b, "        %s := %s.capture_%d\n", c.name, ctx, i) }
     stop := fmt.tprintf("return %s, true", ctx)
@@ -269,10 +278,23 @@ emit_reduction_segment :: proc(
     quota := transform_quota_condition(steps[:])
     next := reduction_segment_return(ctx, quota, stop, level)
     fold := sink if boundary == nil else Reduction_Consumer{}
-    value, ty, close, err, emitted := emit_transform_pipeline_body(e, b, steps[:], item, input, 2, stop, next, fold)
+    expansion: Mapcat_Expansion
+    value, ty, close, err, emitted := emit_transform_pipeline_body(e, b, steps[:], item, input, 2, stop, next, fold, expansion = &expansion)
     if !emitted { return err }
     result := fmt.tprintf("%s.result^", ctx)
-    if boundary != nil {
+    if inner := expansion.member; inner != nil {
+        step := steps[expansion.position]
+        rest := steps[expansion.position+1:]
+        if issue := scratch_transform_error(e, inner, rest, sink, step.callback); issue.message != "" { return issue }
+        if e.call_inspection != nil { inspect_call_use(e, step.span, "implementation", inner.name, "Reducible") }
+        offer := transform_temp_name(e)
+        if issue := emit_reduction_segment(e, target, rest, offer, ctx, state_ty, item, inner.item, captures,
+                                           sink, result_ty, transform, boundary, level); issue.message != "" { return issue }
+        append_indent(b, 2+close)
+        fmt.sbprintf(b, "_ = %s(%s, %s, %s)\n", inner.name, offer, ctx, value)
+        append_indent(b, 2+close)
+        fmt.sbprintf(b, "if %s.stopped >= %d {{ return %s, true }}\n", ctx, level, ctx)
+    } else if boundary != nil {
         if ty != boundary.input {
             return {message = fmt.tprintf("library step expects %s but pipeline produces %s", boundary.input, ty), span = transform.span}
         }
@@ -325,5 +347,6 @@ emit_reduction_segment :: proc(
     }
     emit_transform_closers(b, 2+close, close)
     fmt.sbprintf(b, "        %s\n    }}\n", next)
+    strings.write_string(target, strings.to_string(prefix))
     return {}
 }
