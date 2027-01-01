@@ -11,7 +11,9 @@ Collection_Contract :: struct {
     receiver, callback, seed: int,
     input, arity, outputs: int,
     input_type, next_type: string,
-    result: enum {None, Item, Optional_Item, Buffer, Value_Projection, Projection, Optional_Projection, Fold, Grouped},
+    // Zero denotes a single result. Named results use one-based slots, like Operation_Contract.
+    result_slot: int,
+    result: enum {None, Item, Buffer, Value_Projection, Projection, Optional_Projection, Fold, Grouped},
 }
 
 // Protocol linking has already verified the callback-first convention.
@@ -66,7 +68,7 @@ collection_contracts :: proc(e: ^Emitter, fn: ^Proc_Decl, include_intermediate :
     optional := fn.returns.kind == .Named && len(fn.returns.named) == 2 && fn.returns.named[1].ty == "bool"
     output := fn.returns.single_ty
     if optional { output = fn.returns.named[0].ty }
-    else if fn.returns.kind != .Single && !include_intermediate { return nil }
+    else if fn.returns.kind != .Single && fn.returns.kind != .Named && !include_intermediate { return nil }
     elem, array := dynamic_array_element_type(output)
     result := output if !array || optional else elem
     callbacks: [dynamic]Collection_Callback
@@ -99,8 +101,18 @@ collection_contracts :: proc(e: ^Emitter, fn: ^Proc_Decl, include_intermediate :
         fact := root
         fact.receiver, fact.item, fact.operation = item.index, item.name, item.operation
         append(&roots, fact)
+        // Item identity is independent of the other results. A status
+        // enum, counter or second item need not be a boolean success flag.
+        if fn.returns.kind == .Named {
+            for field, slot in fn.returns.named {
+                if field.ty != item.name { continue }
+                fact.result, fact.result_slot = .Item, slot+1
+                append(&facts, fact)
+            }
+            continue
+        }
         if output == item.name {
-            fact.result = .Optional_Item if optional else .Item
+            fact.result = .Item
         } else if !optional && array && elem == item.name {
             fact.result = .Buffer
         } else if inner, grouped := collection_group_item(output); !optional && grouped && inner == item.name {
@@ -141,7 +153,7 @@ collection_contracts :: proc(e: ^Emitter, fn: ^Proc_Decl, include_intermediate :
                                 fact.seed = j
                             }
                         }
-                        if optional { fact.result = .Optional_Projection }
+                        if optional { fact.result, fact.result_slot = .Optional_Projection, 1 }
                         else if array { fact.result = .Projection }
                         else if fact.seed >= 0 { fact.result = .Fold }
                         else if fact.next_type != "" { fact.result = .Value_Projection }
@@ -195,8 +207,8 @@ collection_call_contracts :: proc(e: ^Emitter, call: CST_Form, name: string) -> 
                 fact.input, fact.arity, fact.outputs = len(op.inputs)-1, len(op.inputs), 2
             } else if len(op.inputs) == 0 {
                 if op.associated { fact.result = .Item }
-                if op.item_slot == 1 && len(op.named_results) == 2 && op.named_results[1].ty == "bool" {
-                    fact.result = .Optional_Item
+                if op.item_slot > 0 && op.item_slot <= len(op.named_results) {
+                    fact.result, fact.result_slot = .Item, op.item_slot
                 }
             }
             facts := make([]Collection_Contract, 1, context.temp_allocator)

@@ -24,6 +24,20 @@ def require(condition, detail):
         raise RuntimeError(detail)
 
 
+def with_single(source):
+    """Replace just the pinned planner's final field classification."""
+    start = source.index('          (cond\n            (= (data.count fields) 0)')
+    end = source.index('\n\n(defn- append-action!', start)
+    branch = """          (let [[field status] (coll.single fields)]
+            (cond
+              (= status .Empty) (action-row family id "no-op" "ok" fields)
+              (and (= status .One) (= (data.string field) ":order"))
+                (action-row family id "reorder" "ok" fields)
+              :else (action-row family id "update" "ok" fields))))))))"""
+    return (source[:start].replace('(import arr ', '(import coll "kvist:coll")\n(import arr ', 1)
+            + branch + source[end:])
+
+
 def verify(repo, work):
     install, app = work / "standard", work / "project"
     app.mkdir()
@@ -46,10 +60,8 @@ def verify(repo, work):
     print("Kvist", run("git", "-C", ROOT, "rev-parse", "HEAD").stdout.strip())
     print("Ro Next", RO)
     print(run("odin", "version").stdout.strip())
-    for name in MEMBERS:
-        path = app / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(subprocess.check_output(["git", "-C", repo, "show", f"{RO}:{name}"], env=env))
+    archive = subprocess.check_output(["git", "-C", repo, "archive", RO, *MEMBERS], env=env)
+    subprocess.run(["tar", "-xf", "-"], input=archive, cwd=app, env=env, check=True)
     for directory in ("cli", "preview", "checks"):
         shutil.copytree(HERE / directory, app / directory)
     shutil.copyfile(HERE / "snapshot.edn", app / "snapshot.edn")
@@ -82,11 +94,14 @@ def verify(repo, work):
     (app / "bundle.edn").write_text(exported)
     for name, old, new in (
         ("rename", '"On loan"', '"Visiting another museum"'),
+        ("reorder", ":order 2", ":order 3"),
         ("immutable", ":status-enabled true", ":status-enabled false"),
         ("bad", ':item-kind "kind-exhibit"', ':item-kind "kind-missing"'),
     ):
         require(exported.count(old) == 1, old)
         (app / f"{name}.edn").write_text(exported.replace(old, new))
+    renamed = (app / "rename.edn").read_text()
+    (app / "both.edn").write_text(renamed.replace(":order 2", ":order 3"))
     (app / "broken.edn").write_text("{")
     # Without the placeholder, assoc appends :current after :dependencies.
     raw = (app / "snapshot.edn").read_text()
@@ -98,6 +113,10 @@ def verify(repo, work):
     require(baseline.count(':action "no-op"') == 2 and ":blocked false" in baseline, baseline)
     edited = config("plan", "rename.edn", "snapshot.edn")
     require(edited.count(':action "update"') == 1 and ':fields [":label"]' in edited, edited)
+    reordered = config("plan", "reorder.edn", "snapshot.edn")
+    require(':action "reorder"' in reordered and ':fields [":order"]' in reordered, reordered)
+    both = config("plan", "both.edn", "snapshot.edn")
+    require(':action "update"' in both and ':fields [":label" ":order"]' in both, both)
     blocked = config("plan", "immutable.edn", "snapshot.edn", status=3)
     require(":blocked true" in blocked and "immutable-semantic-mismatch" in blocked, blocked)
     config("validate", "broken.edn", status=1, error="unterminated")
@@ -108,13 +127,34 @@ def verify(repo, work):
     print("Rename plan:", edited.strip())
     print("No-op, blocked update, malformed EDN, missing reference and wrong field order checked.")
 
-    for suite, count in ((UPSTREAM, 17), ("checks/main.kvist", 4)):
+    def test(suite, count):
         result = run(cli, "test", suite, "--track-memory", "--ownership-audit")
         log = result.stdout + result.stderr
         require(f"Finished {count} tests" in log and "All tests were successful" in log
                 and "Memory tracking is enabled" in log
                 and not any(m in log for m in ("+++ leak", "+++ bad free", "[WARN ")), log[-1200:])
         print(f"{suite}: {count} tracked tests, {log.count('warning[KVO008/')} known KVO008 sites")
+
+    test(UPSTREAM, 17)
+    test("checks/main.kvist", 5)
+
+    # Change only the archived planner. Compare entire reports, including :fields,
+    # then restore the source and binary before checking navigation and edits.
+    planner = app / PLAN
+    original_plan = planner.read_text()
+    try:
+        planner.write_text(with_single(original_plan))
+        build("coll.single", "miss")
+        for name, expected in (("bundle", baseline), ("rename", edited), ("reorder", reordered),
+                               ("both", both), ("immutable", blocked)):
+            actual = config("plan", f"{name}.edn", "snapshot.edn", status=3 if name == "immutable" else 0)
+            require(actual == expected, (name, expected, actual))
+        test(UPSTREAM, 17)
+        test("checks/main.kvist", 5)
+        print("coll.single preserved all five plans.")
+    finally:
+        planner.write_text(original_plan)
+    require(build("original planner", "hit") == cold, "restored planner diagnostics changed")
 
     # Check an unsaved buffer after adding one line above the real call.
     preview = app / LIB

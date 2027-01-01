@@ -34,8 +34,7 @@ add_flat_library :: proc(link: ^Flat_Collections, decls: []IR_Decl, package_name
     }
     if len(group.decls) == 0 || !collection_group_is_pure(group) { return false }
     for decl in group.decls {
-        if decl.kind == .Proc { link.origins[decl.proc_decl.name] = decl.source_path }
-        if decl.kind == .Const { link.origins[decl.const_decl.name] = decl.source_path }
+        if name := decl_name(decl); name != "" { link.origins[name] = decl.source_path }
     }
     return true
 }

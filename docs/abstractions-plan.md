@@ -26,6 +26,38 @@ when a concrete program shows what the simpler contract cannot express.
 A failing program, an incorrect ownership decision or a release blocker
 takes precedence over growing the catalogue of collection helpers.
 
+### Library reuse on 1 January 2027
+
+The [exactly-one query](packages.md#selecting-exactly-one-item) now ships
+as `coll.single` through an explicit import. The same implementation
+distinguishes missing, unique and ambiguous owners in
+[Vev](../experiments/functional-vev/README.md#trying-the-same-query-in-vev)
+and classifies the changed fields in a
+[Ro Next plan](../experiments/ro-config/README.md#is-the-display-order-the-only-change).
+Both comparisons use private copies of pinned application sources.
+
+A [calculated clock and sensor columns](../experiments/collection-contracts/indexed/README.md)
+opt in to `Reducible` using `coll.reduce-by-index`. The library macro binds
+the source once and uses the existing count and index operations.
+`coll.single` stops after the second row even if more are available.
+A generic procedure accepting an independently polymorphic step still
+has the [inference limitation](../experiments/collection-contracts/indexed/README.md#why-a-source-macro)
+shown in the example.
+
+The compiler tracks which result slot can carry a borrowed item.
+Returning the status alone is independent of the selected view.
+The [ownership guide](ownership.md#selecting-a-borrowed-item) explains
+the limits of the check. A separate [edit replay](../experiments/functional-vev/transactions/README.md#evaluate-a-grouped-edit-once)
+checks that one macro expansion can serve both `try` and a direct
+multi-result binding while evaluating the subject once.
+
+With standard Kvist `871bdaf5`, Vev `9cf195b9` passed seven entity tests
+before and after the change. Ro Next `f6ef5a3b` passed 22 tests in each
+version and produced identical output and exit codes for all five plans.
+Vev `36bc6f14` passed 95 API tests in each build. The 18 report tests
+also passed with both workarounds removed, in debug and optimized
+builds with memory tracking. The existing `KVO008` warnings remain.
+
 ### Review evidence
 
 At `1a52d1cd`, the [library verifier](../experiments/open-transforms/verify.py)
@@ -213,9 +245,9 @@ core name.
 Prioritize library reuse. Test a second common application operation
 against a native source and a Vev view. Start with lookup and update
 or keyed reduction. Compare the code, allocations, stop behavior and
-cleanup with the existing implementation. Keep `single` an explicit
-trial until its scope for managed and borrowed values is understood.
-Promote a library interface when its contract is useful outside Vev.
+cleanup with the existing implementation. The [January comparison](#library-reuse-on-1-january-2027)
+resolved the earlier question about shipping `single` after a second
+application and tests for managed and borrowed values.
 
 Borrowed text remains the next significant compiler boundary. Keep the
 concrete reader in Vev until the compiler can distinguish a borrow,

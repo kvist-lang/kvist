@@ -116,9 +116,7 @@ emit_selected_decls_with_source_map :: proc(
         }
         part := false
         if len(link.origins) > 0 {
-            name := ""
-            if decl.kind == .Proc { name = decl.proc_decl.name }
-            if decl.kind == .Const { name = decl.const_decl.name }
+            name := decl_name(decl)
             part = decl.source_path != "" && link.origins[name] == decl.source_path
             if part { begin_collection_part(&link, &e, name) }
         }

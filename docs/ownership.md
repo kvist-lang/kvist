@@ -537,6 +537,35 @@ The field check covers direct slice and fixed array fields.
 Nested records, arbitrary pointer aliases, closure captures and storage in
 containers can escape these checks.
 
+### Selecting a borrowed item
+
+Copying a string or slice out of a collection copies its descriptor.
+The bytes still belong to the original owner. For example, the following
+[selection](packages.md#selecting-exactly-one-item) triggers a conservative
+`KVO005` on return.
+
+```clojure
+(import coll "kvist:coll")
+(import data "kvist:data")
+
+(defn expired [] -> string
+  (let [owner (data.from-string "Ada")
+        names ([]string [(data.string owner)])
+        [name status] (coll.single names)]
+    name))
+```
+
+Keep the owner in the caller or return a stable copy. Returning only the
+status does not carry the borrow. A selected `Data` value itself retains
+a reference. For a local slice literal, temporary managed items are
+released at scope exit and named items keep their original owners.
+
+The audit follows the possible element owners of local slice and fixed
+array literals containing strings or slices. It joins possible elements,
+so it can warn even when a particular index always selects independent
+storage. It does not track every subsequent write through an element
+alias or arbitrary pointer.
+
 ### Replacing an owned field through a pointer
 
 A procedure can replace an owned array without transferring its final

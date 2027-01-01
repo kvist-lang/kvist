@@ -1741,8 +1741,8 @@ bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding, track_map_keys
         delete(names)
         return
     }
-    if binding_is_conditional_tuple(binding) {
-        types, issue := conditional_tuple_types(e, binding.value, len(binding.pattern))
+    if binding_needs_tuple_slots(binding) {
+        types, issue := binding_tuple_types(e, binding.value, len(binding.pattern))
         defer delete(types)
         if issue.message == "" {
             for name, i in binding.pattern {

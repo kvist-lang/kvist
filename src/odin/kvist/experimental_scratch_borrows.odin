@@ -288,7 +288,7 @@ scratch_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) -> Comp
                 selected := collection_callback_member(e, fact, args)
                 err := scratch_callback(e, args[fact.callback], fact.result != .None, selected = selected, input_index = fact.input)
                 if err.message != "" { return err }
-            } else if fact.result == .Item || fact.result == .Optional_Item || fact.result == .Buffer {
+            } else if fact.result == .Item || fact.result == .Buffer {
                 return scratch_escape(form)
             }
         }

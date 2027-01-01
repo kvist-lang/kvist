@@ -131,11 +131,14 @@ does not establish support for [borrowed text in an associated result](../core-f
 
 Add `--single` to run a separate experiment after the unmodified entity
 checks. The driver makes a second temporary copy of the functional app
-and copies in the [generic library trial](../collection-contracts/README.md#asking-for-exactly-one-item).
+and imports [`single`](../../docs/packages.md#selecting-exactly-one-item)
+from the standard library.
 Only this copy replaces the two cursor reads inside `owner`.
 
 ```clojure
-(let [e a.ref [id result] (c.single (v.values e.db e.id owned-by))]
+(import coll "kvist:coll")
+
+(let [e a.ref [id result] (coll.single (v.values e.db e.id owned-by))]
   (when (= result .Empty) (return (User) .Missing))
   (when (= result .Many) (return (User) .Ambiguous))
   (let [[person ok] (user e.db id)]
@@ -147,7 +150,8 @@ The library answers a question about the number of results. Vev decides
 what missing, ambiguous and wrongly typed links mean, and which database
 snapshot to read. The driver checks all seven entity tests and the calls
 in the generated model package. The selected `single` takes a concrete
-`Neighbors` and calls its reduction procedure.
+`Neighbors` and calls its reduction procedure. The [Ro planner trial](../ro-config/README.md#is-the-display-order-the-only-change)
+uses the same query on a Data vector of changed fields.
 
 ```sh
 python3 -Bu experiments/functional-vev/verify.py --vev ~/Projects/vev --compare --full --single

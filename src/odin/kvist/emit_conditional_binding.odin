@@ -4,18 +4,19 @@ import "core:fmt"
 import "core:strings"
 
 // Native sequence and Data destructuring take precedence at the call sites.
-binding_is_conditional_tuple :: proc(binding: Binding) -> bool {
-    return (binding.is_destructure || binding.is_result_binding) &&
-           len(binding.pattern) > 1 && decl_head_name(binding.value) == "if"
+binding_needs_tuple_slots :: proc(binding: Binding) -> bool {
+    if (!binding.is_destructure && !binding.is_result_binding) || len(binding.pattern) < 2 { return false }
+    head := decl_head_name(binding.value)
+    return head == "if" || head == "let" || form_head_is_do(binding.value)
 }
 
-conditional_tuple_types :: proc(e: ^Emitter, form: CST_Form, count: int) -> ([dynamic]string, Compile_Error) {
+binding_tuple_types :: proc(e: ^Emitter, form: CST_Form, count: int) -> ([dynamic]string, Compile_Error) {
     if decl_head_name(form) != "if" {
         types := try_call_result_types(e, form)
         if len(types) != count {
-            message := "conditional destructuring requires calls with known result signatures"
+            message := "destructuring requires calls with known result signatures"
             if len(types) != 0 {
-                message = fmt.tprintf("conditional destructuring expects %d results, got %d", count, len(types))
+                message = fmt.tprintf("destructuring expects %d results, got %d", count, len(types))
             }
             delete(types)
             return nil, {message = message, span = form.span}
@@ -25,9 +26,9 @@ conditional_tuple_types :: proc(e: ^Emitter, form: CST_Form, count: int) -> ([dy
     if len(form.items) != 4 {
         return nil, {message = "conditional destructuring requires a test and both branches", span = form.span}
     }
-    left, left_issue := conditional_tuple_types(e, form.items[2], count)
+    left, left_issue := binding_tuple_types(e, form.items[2], count)
     if left_issue.message != "" { return nil, left_issue }
-    right, right_issue := conditional_tuple_types(e, form.items[3], count)
+    right, right_issue := binding_tuple_types(e, form.items[3], count)
     defer delete(right)
     if right_issue.message != "" { delete(left); return nil, right_issue }
     for ty, i in left {
@@ -52,10 +53,40 @@ emit_binding_rhs :: proc(e: ^Emitter, form: CST_Form, ty: string) -> (string, Co
     return emit_expr_for_expected_type(e, form, ty)
 }
 
-emit_tuple_assignment :: proc(e: ^Emitter, form: CST_Form, names: string, scope: []CST_Form) -> (Compile_Error, bool) {
+// Keep every prefix and its cleanup in the original lexical scope.
+// Destructure the final call once, then copy its results to the same outer
+// slots used for if branches. User bindings become visible afterwards.
+tuple_assignment_block :: proc(e: ^Emitter, form: CST_Form, temps: []string, scope: []CST_Form) -> CST_Form {
+    if decl_head_name(form) == "let" || form_head_is_do(form) {
+        last := len(form.items)-1
+        block := make_list_form(form.items[:last], form.span)
+        append(&block.items, tuple_assignment_block(e, form.items[last], temps, scope))
+        return block
+    }
+    local := make_vector_form(nil, form.span)
+    tail := flow_form("let", form.span)
+    for _ in temps {
+        name := thread_temp_name(e)
+        for transform_item_name_taken(e, name, temps, scope) { name = thread_temp_name(e) }
+        append(&local.items, make_symbol_form(name, form.span))
+    }
+    append(&tail.items, make_vector_form({local, form}, form.span))
+    for temp, i in temps {
+        slot := make_symbol_form(temp, form.span)
+        append(&tail.items, flow_form("set!", form.span, slot, local.items[i]))
+    }
+    return tail
+}
+
+emit_tuple_assignment :: proc(e: ^Emitter, form: CST_Form, temps: []string, scope: []CST_Form) -> (Compile_Error, bool) {
+    if decl_head_name(form) == "let" || form_head_is_do(form) {
+        block := tuple_assignment_block(e, form, temps, scope)
+        return emit_stmt(e, block, false, e.current_proc_returns)
+    }
     if decl_head_name(form) != "if" {
         value, issue, ok := emit_binding_rhs(e, form, "")
         if !ok { return issue, false }
+        names := strings.join(temps, ", ", context.temp_allocator)
         emit_prefixed_expr_mapped(e, fmt.tprintf("%s = ", names), value, form.span)
         return {}, true
     }
@@ -65,7 +96,7 @@ emit_tuple_assignment :: proc(e: ^Emitter, form: CST_Form, names: string, scope:
     for branch, i in form.items[2:] {
         if i > 0 { emit_line(e, "} else {") }
         e.indent += 1
-        err, emitted := emit_tuple_assignment(e, branch, names, scope)
+        err, emitted := emit_tuple_assignment(e, branch, temps, scope)
         e.indent -= 1
         if !emitted { return err, false }
     }
@@ -74,22 +105,22 @@ emit_tuple_assignment :: proc(e: ^Emitter, form: CST_Form, names: string, scope:
 }
 
 emit_let_binding_value :: proc(e: ^Emitter, binding: Binding, let_form: CST_Form) -> (string, Compile_Error, bool) {
-    if !binding_is_conditional_tuple(binding) {
+    if !binding_needs_tuple_slots(binding) {
         return emit_binding_rhs(e, binding.value, binding.ty)
     }
-    types, issue := conditional_tuple_types(e, binding.value, len(binding.pattern))
+    types, issue := binding_tuple_types(e, binding.value, len(binding.pattern))
     defer delete(types)
     if issue.message != "" { return "", issue, false }
 
-    // Odin ternaries cannot carry multiple results. Evaluate only the selected
-    // call and introduce the user's names after the entire initializer, so
-    // both the condition and the arguments still see outer bindings.
+    // Results must be safe to copy before the initializer's scope ends.
+    // Explicit opaque handles keep the same external lifetime as a direct
+    // record projection. Views and owned buffers need a separate proof.
     temps: [dynamic]string
     defer delete(temps)
     for ty, i in types {
-        if !type_text_is_plain_value(e, resolved_zero_type_text(e, ty)) {
+        if !type_text_is_plain_value(e, resolved_zero_type_text(e, ty)) && !standard_protocol_record(e, ty) {
             return "", {
-                message = fmt.tprintf("conditional destructuring requires plain values, result %d is %s. Bind the results inside each branch", i+1, ty),
+                message = fmt.tprintf("destructuring requires plain values, result %d is %s. Bind the results inside the block or branch", i+1, ty),
                 span = binding.value.span,
             }, false
         }
@@ -101,6 +132,6 @@ emit_let_binding_value :: proc(e: ^Emitter, binding: Binding, let_form: CST_Form
         emit_line_mapped(e, fmt.tprintf("%s: %s", temp, ty), binding.value.span)
     }
     names := strings.join(temps[:], ", ", context.temp_allocator)
-    if err, ok := emit_tuple_assignment(e, binding.value, names, let_form.items[1:]); !ok { return "", err, false }
+    if err, ok := emit_tuple_assignment(e, binding.value, temps[:], let_form.items[1:]); !ok { return "", err, false }
     return names, {}, true
 }

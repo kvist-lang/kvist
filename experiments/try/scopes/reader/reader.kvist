@@ -9,3 +9,12 @@
 (defn twice [id: int] -> [value: int err: Input-Error]
   (let [n (try (decode id))]
     (return (* n 2) nil)))
+
+(defn combine [left: int right: int] -> [value: int err: Input-Error]
+  (when (< left 1) (return -1 .Missing))
+  (return (+ left right) nil))
+
+;; Use the same operand twice without evaluating it twice.
+(defmacro double-read [expr]
+  (let [n (gensym "n")]
+    `(let [~n ~expr] (combine ~n ~n))))

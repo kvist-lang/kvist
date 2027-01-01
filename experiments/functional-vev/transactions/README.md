@@ -80,3 +80,22 @@ A change made from an entity carries its source database identity.
 The replay checks both members and verifies that applying their changes
 to the next database version fails. It also removes the explicit cleanup
 of the grouped transaction in `pair` to exercise automatic cleanup.
+
+## Evaluate a grouped edit once
+
+The [report replay](verify_reports.py) uses Vev `36bc6f14`. The adapter
+must use the same entity in the edit and in the transaction it constructs.
+The tests count evaluations of that entity and check that a failed group
+leaves it unchanged.
+
+```sh
+python3 -Bu experiments/functional-vev/transactions/verify_reports.py --vev ~/Projects/vev --compiler ./kvist
+```
+
+First run the pinned source. Then take the counter's address directly
+inside the argument block. Finally move the entity binding outside the
+call in the macro expansion. This last version uses both `try` and an
+ordinary two-result binding. Restore the original files in the private
+archive and run the same tests with the warm cache. Each pass checks
+both debug and optimized builds with memory tracking. The known
+`KVO008` at `durable/pages/read.kvist:53` remains visible to the check.

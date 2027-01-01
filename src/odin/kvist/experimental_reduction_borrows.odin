@@ -70,7 +70,7 @@ reduction_forwarded_result :: proc(form: CST_Form) -> CST_Form {
 
 // Ask which collection supplied the returned storage. A buffer of views
 // owns its slots, while each element can still point into the iterator.
-Reduction_Projection :: enum { Result, Elements, First_Result, Receiver }
+Reduction_Projection :: enum { Result, Elements, Receiver }
 
 // Search every returned reference field. A record may contain values
 // from several sources, and several fields can share one backing buffer.
@@ -108,7 +108,7 @@ reduction_mutates_binding :: proc(form: CST_Form, name: string) -> bool {
 
 reduction_item_receivers :: proc(
     search: ^Reduction_Search, scope: ^Reduction_Scope, call: CST_Form,
-    projection := Reduction_Projection.Result, fields: []string = nil, depth := 0,
+    projection := Reduction_Projection.Result, fields: []string = nil, depth := 0, result_slot := 0,
 ) {
     // Bound branching as well as depth in recursive record constructors.
     if depth > 24 || search.remaining <= 0 { return }
@@ -121,7 +121,7 @@ reduction_item_receivers :: proc(
             // Keep the caller's suffix when a helper returns a subrecord.
             n := len(path)
             append(&path, ..fields)
-            reduction_item_receivers(search, scope, base, projection, path[:], depth+1)
+            reduction_item_receivers(search, scope, base, projection, path[:], depth+1, result_slot)
             resize(&path, n)
             return
         }
@@ -159,21 +159,24 @@ reduction_item_receivers :: proc(
             prior := scope^
             prior.bindings = bindings[:i]
             if binding.is_destructure {
-                if len(binding.pattern) != 2 || binding.pattern[0] != name { return }
-                reduction_item_receivers(search, &prior, binding.value, .First_Result, fields, depth+1)
+                for target, slot in binding.pattern {
+                    if target != name { continue }
+                    reduction_item_receivers(search, &prior, binding.value, .Result, fields, depth+1, slot+1)
+                    break
+                }
                 return
             }
-            reduction_item_receivers(search, &prior, binding.value, projection, fields, depth+1)
+            reduction_item_receivers(search, &prior, binding.value, projection, fields, depth+1, result_slot)
             return
         }
         if scope.parent != nil {
             if scope.params == nil {
-                reduction_item_receivers(search, scope.parent, call, projection, fields, depth+1)
+                reduction_item_receivers(search, scope.parent, call, projection, fields, depth+1, result_slot)
                 return
             }
             for param, i in scope.params {
                 if name == param.name {
-                    reduction_item_receivers(search, scope.parent, scope.args[i], projection, fields, depth+1)
+                    reduction_item_receivers(search, scope.parent, scope.args[i], projection, fields, depth+1, result_slot)
                     return
                 }
             }
@@ -202,14 +205,14 @@ reduction_item_receivers :: proc(
         defer delete(local)
         if !ok { return }
         inner := Reduction_Scope{parent = scope, bindings = local[:], body = args[1:]}
-        reduction_item_receivers(search, &inner, args[len(args)-1], projection, fields, depth+1)
+        reduction_item_receivers(search, &inner, args[len(args)-1], projection, fields, depth+1, result_slot)
         return
     }
     if head == "return" && len(args) == 1 {
-        reduction_item_receivers(search, scope, args[0], projection, fields, depth+1)
+        reduction_item_receivers(search, scope, args[0], projection, fields, depth+1, result_slot)
         return
     }
-    if projection != .First_Result {
+    if result_slot == 0 {
         mapped := map_name(head)
         defer delete(mapped)
         if _, record := find_struct_decl(e, mapped); record {
@@ -227,7 +230,7 @@ reduction_item_receivers :: proc(
         }
         switch head {
         case "slice", "odin-slice", "__kvist_slice", "string":
-            reduction_item_receivers(search, scope, args[0], projection, fields, depth+1)
+            reduction_item_receivers(search, scope, args[0], projection, fields, depth+1, result_slot)
             return
         case "__kvist_index", "odin-get":
             if len(args) == 2 { reduction_item_receivers(search, scope, args[0], .Elements, fields, depth+1) }
@@ -253,15 +256,15 @@ reduction_item_receivers :: proc(
         reduction_item_receivers(search, scope, args[0], .Receiver, fields, depth+1)
         return
     }
-    if collection_result_receivers(search, scope, call, projection, fields, depth) { return }
-    if projection == .First_Result { return }
+    if collection_result_receivers(search, scope, call, result_slot, fields, depth) { return }
+    if result_slot != 0 { return }
     name, decl, found := resolve_proc_call_decl(e, head)
     defer delete(name)
     if !found || decl == nil || len(decl.body) != 1 || decl.owns_result ||
        len(args) != len(decl.params) || decl.returns.kind != .Single ||
        type_text_is_plain_value(e, decl.returns.single_ty) { return }
     inner := Reduction_Scope{parent = scope, params = decl.params[:], args = args}
-    reduction_item_receivers(search, &inner, decl.body[0], projection, fields, depth+1)
+    reduction_item_receivers(search, &inner, decl.body[0], projection, fields, depth+1, result_slot)
 }
 
 reduction_view_type :: proc(ty: string) -> bool {
@@ -433,7 +436,7 @@ collection_borrow_inputs :: proc(e: ^Emitter, facts: []Collection_Contract, args
 // backing even when every callback returns a fresh value.
 collection_result_receivers :: proc(
     search: ^Reduction_Search, scope: ^Reduction_Scope, call: CST_Form,
-    projection: Reduction_Projection, fields: []string, depth: int,
+    result_slot: int, fields: []string, depth: int,
 ) -> bool {
     e := search.emitter
     name := map_name(decl_head_name(call))
@@ -445,9 +448,7 @@ collection_result_receivers :: proc(
     live := collection_borrow_inputs(e, facts, args)
     defer delete(live)
     for fact, idx in facts {
-        if fact.result == .None { continue }
-        optional := fact.result == .Optional_Item || fact.result == .Optional_Projection
-        if optional != (projection == .First_Result) { continue }
+        if fact.result == .None || fact.result_slot != result_slot { continue }
         matched = true
         if fact.seed >= 0 {
             reduction_item_receivers(search, scope, args[fact.seed], .Result, fields, depth+1)

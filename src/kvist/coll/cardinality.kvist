@@ -1,10 +1,11 @@
-(package cardinality)
-(import coll "kvist:coll")
+(package coll)
 
 (defenum Multiplicity [Empty One Many])
 
-;; At most two offers. A missing or ambiguous result has no preferred item.
-(defn single [xs: (coll.Reducible $C $T)] -> [value: T status: Multiplicity]
+(defn single
+  "Return the only item and .One, or the item zero value and .Empty or .Many.
+  Stop at the second item. Native views still borrow their original storage."
+  [xs: (Reducible $C $T)] -> [value: T status: Multiplicity]
   (let [status: Multiplicity .Empty
         state (addr status)
         value (reduce (fn [prior: T x: T] -> T

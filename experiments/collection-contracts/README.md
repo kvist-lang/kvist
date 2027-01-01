@@ -68,32 +68,29 @@ writer requires validation through the final frame.
 
 ## Asking for exactly one item
 
-The [cardinality package](cardinality/cardinality.kvist) is a library
-trial written entirely in Kvist. It imports only `kvist:coll`. The
-caller can distinguish an empty source, one item and several items.
+The [library function](../../src/kvist/coll/cardinality.kvist) `coll.single`
+distinguishes an empty source, exactly one item and several items.
 This matters for rules such as “each account has exactly one owner”.
 
 ```clojure
-(import c "../cardinality")
+(import coll "kvist:coll")
 
-(c.single ([]int []))       ;; 0, .Empty
-(c.single ([]int [0]))      ;; 0, .One
-(c.single ([]int [9 9]))    ;; 0, .Many
+(coll.single ([]int []))       ;; 0, .Empty
+(coll.single ([]int [0]))      ;; 0, .One
+(coll.single ([]int [9 9]))    ;; 0, .Many
 ```
 
-Read the first slot only on `.One`. The other two cases return the zero
-value of the item type. Equal items still count as two offers.
-`single` uses the existing `(coll.Reducible $C $T)` constraint. It carries
-the item as the accumulator, records the status locally and returns
-`(reduced (zero T))` on the second offer. It needs no length, indexing,
-second traversal or intermediate array.
+Check the [status](../../docs/packages.md#selecting-exactly-one-item) before
+using the item. The function carries the first item as the accumulator
+and returns `(reduced (zero T))` on the second offer. It needs no length,
+indexing, second traversal or intermediate array.
 
-The [tests](selection/main.kvist) cover integers, ordinary job records
-and a million readings from one run. The last case enters the reducer
-once and stops at the second offer. The [Vev trial](../functional-vev/README.md#trying-the-same-query-in-vev)
-uses the same package for database neighbors. The trial covers plain
-items. Managed values and borrowed items need separate lifetime evidence
-before adopting a general library API.
+The [tests](selection/main.kvist) check a million readings from one run.
+The reducer starts once and stops at the second offer. The tests also
+return managed values after releasing the source and change a native
+buffer to show that a selected slice still reads from it. The
+[Vev trial](../functional-vev/README.md#trying-the-same-query-in-vev)
+uses the same query for database neighbors.
 
 The same suite bills three readings under a single tariff. Both inputs
 to `fold-with-single` are `coll.Reducible`. A missing or ambiguous tariff

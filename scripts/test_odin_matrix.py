@@ -15,6 +15,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "immediate_blocks_address_the_callers_storage",
+    "address_of_inner_shadow_leaves_outer_capture_by_value",
+    "immediate_blocks_check_address_uses_for_aggregate_results",
+    "immediate_blocks_preserve_unproven_address_boundaries",
+    "block_tuple_scopes_inputs_and_results",
+    "block_tuple_rejects_escaping_storage",
     "inline_reduce_returns_continue_the_source",
     "reduction_state_types_distinguish_different_layouts",
     "library_steps_are_resolved_statically",
@@ -76,6 +82,8 @@ FOCUSED = (
     "projection_cleanup_wraps_each_two_input_callback_once",
     "projection_cleanup_proves_each_callback_independently",
     "projection_cleanup_ignores_unrelated_receiver",
+    "collection_item_borrows_follow_named_results",
+    "collection_item_slots_reject_scratch_storage",
     "scratch_checks_each_combining_input",
     "scratch_stops_at_independent_callback_results",
     "scratch_separates_receivers_with_equal_item_types",
@@ -113,6 +121,8 @@ FOCUSED = (
     "thread_last_mapcat_uses_into_transform", "thread_last_mapcat_preserves_ordinary_calls",
     "deferred_into_seed_protects_slots_and_text_separately", "borrowed_reduction_tracks_into_seed_elements",
     "mapcat_record_slots_only_copy_scalars_from_handles", "collection_aliases_clean_up_fresh_let_initializers",
+    "collection_enums_follow_native_specializations",
+    "native_selection_packages_follow_indirect_helpers",
     "collection_aliases_preserve_independent_owners_across_packages",
     "collection_aliases_track_make_literals_and_borrowed_identity",
     "collection_aliases_preserve_slice_dependencies", "collection_aliases_stop_at_distinct_types",
@@ -605,6 +615,7 @@ def verify(source, lane, compiler, options):
             "requirements_follow_associated_values_and_static_callbacks",
             "requirements_ignore_shadowed_calls_and_terminate_on_cycles",
             "keep_overloads_preserve_borrow_checks", "callable_keep_cannot_retain_scratch_storage",
+            "collection_item_slots_protect_cursor_views",
             "mapcat_reducible_tracks_outer_borrow",
             "protocol_slice_alias_cleanup_follows_the_result_expression",
             "protocol_lookup_try_tracks_each_forwarded_receiver",
@@ -632,7 +643,7 @@ def verify(source, lane, compiler, options):
             "--track-memory", "--ownership-audit")
     for suite in ("callable", "mapcat-reducible", "functional-vev/transactions",
                   "collection-contracts", "collection-contracts/access", "collection-contracts/selection",
-                  "collection-contracts/effects",
+                  "collection-contracts/effects", "collection-contracts/indexed",
                   "collection-contracts/projections",
                   "collection-contracts/construction", "collection-contracts/construction/checked",
                   "collection-contracts/construction/optional", "collection-contracts/construction/snapshots", "collection-contracts/keyed",

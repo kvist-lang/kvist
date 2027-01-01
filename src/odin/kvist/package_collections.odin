@@ -36,6 +36,9 @@ collection_group_is_pure :: proc(group: IR_Package_Group) -> bool {
                 if directive != "#force_inline" { return false }
             }
             if len(decl.proc_decl.suffix_directives) != 0 { return false }
+        case .Enum:
+            // A named enum has no initializer. Keep it when a signature or body refers to it.
+            continue
         case .Const:
             if !decl.const_decl.is_overload { return false }
         case:
@@ -112,8 +115,7 @@ collection_link_view :: proc(
     defer delete(selected)
     append(&selected, IR_Decl{kind = .Package, package_name = groups[coll].id})
     for decl in groups[coll].decls {
-        if decl.kind == .Proc && !needed[decl.proc_decl.name] { continue }
-        if decl.kind == .Const && !needed[decl.const_decl.name] { continue }
+        if name := decl_name(decl); name != "" && !needed[name] { continue }
         append(&selected, decl)
     }
     view := Collection_Link{coll = coll, data = data}

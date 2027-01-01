@@ -130,6 +130,7 @@ Ownership_IR_Lowering :: struct {
     names:   [dynamic]Ownership_IR_Name_Binding,
     borrows: [dynamic]Ownership_IR_Name_Binding,
     borrow_fields: map[int][dynamic]Ownership_IR_Name_Binding,
+    borrow_elements: map[int]int,
     active_owner_group_bindings: [dynamic]int,
     deferred_slice_scope: []Binding,
     current_scope_places: ^[dynamic]int,
@@ -215,6 +216,7 @@ ownership_ir_lowering_delete :: proc(lowering: ^Ownership_IR_Lowering) {
     delete(lowering.borrows)
     for _, fields in lowering.borrow_fields { delete(fields) }
     delete(lowering.borrow_fields)
+    delete(lowering.borrow_elements)
     delete(lowering.active_owner_group_bindings)
     for name in lowering.exposed_addresses { delete(name) }
     delete(lowering.exposed_addresses)
@@ -688,6 +690,7 @@ Borrow_Origin :: struct {
 ownership_ir_view_sources :: proc(
     lowering: ^Ownership_IR_Lowering, form: CST_Form, origins: ^[dynamic]Borrow_Origin, inferred := false,
 ) {
+    ownership_ir_selected_elements(lowering, form, 0, origins)
     if decl := optional_value_reader(lowering.emitter, form); decl != nil &&
        (type_text_is_slice(decl.returns.named[0].ty) || decl.returns.named[0].ty == "string") {
         optional_value_sources(lowering, form, decl, origins, inferred)
@@ -775,7 +778,7 @@ ownership_ir_bind_borrowed_results :: proc(lowering: ^Ownership_IR_Lowering, bin
     // A fresh first result can hide a borrowed sibling of a different type
     // from the older whole-procedure classification.
     borrowed := decl.borrows_result || proc_decl_infers_borrowed_tail_call(e, decl, 0)
-    if !borrowed && !direct_named_return(decl) { return entry }
+    direct := borrowed || direct_named_return(decl)
     block := entry
     pending: [dynamic]Ownership_IR_Name_Binding
     defer delete(pending)
@@ -783,16 +786,19 @@ ownership_ir_bind_borrowed_results :: proc(lowering: ^Ownership_IR_Lowering, bin
         if is_discard_binding_name(name) { continue }
         origins: [dynamic]Borrow_Origin
         defer delete(origins)
-        origin := direct_named_result(e, decl, call.items[1:], index)
-        if origin.sources != 0 {
-            for arg, i in call.items[1:] {
-                if origin.sources & (u128(1) << uint(i)) != 0 {
-                    optional_value_argument(lowering, arg, &origins, true, origin.field)
+        ownership_ir_selected_elements(lowering, call, index+1, &origins)
+        if direct {
+            origin := direct_named_result(e, decl, call.items[1:], index)
+            if origin.sources != 0 {
+                for arg, i in call.items[1:] {
+                    if origin.sources & (u128(1) << uint(i)) != 0 {
+                        optional_value_argument(lowering, arg, &origins, true, origin.field)
+                    }
                 }
-            }
-        } else if origin.kind == .Unknown && borrowed {
-            for owner in borrowed_call_arguments(e, decl, call.items[1:], index) {
-                ownership_ir_argument_sources(lowering, owner, &origins, true)
+            } else if origin.kind == .Unknown && borrowed {
+                for owner in borrowed_call_arguments(e, decl, call.items[1:], index) {
+                    ownership_ir_argument_sources(lowering, owner, &origins, true)
+                }
             }
         }
         if len(origins) == 0 { continue }
@@ -933,7 +939,11 @@ ownership_ir_lower_borrow_value :: proc(
         if fields, ok := lowering.borrow_fields[target]; ok {
             return ownership_ir_assign_borrow_fields(lowering, target, fields[:], value, block)
         }
-        return ownership_ir_lower_borrow_assignment(lowering, target, value, block, typed_slice)
+        last := block
+        if elements, known := lowering.borrow_elements[target]; known {
+            last = ownership_ir_assign_elements(lowering, elements, value, block)
+        }
+        return ownership_ir_lower_borrow_assignment(lowering, target, value, last, typed_slice)
     }
     join := ownership_ir_add_block(&lowering.result.graph)
     for arm, index in value.items[2:] {
@@ -1152,6 +1162,7 @@ ownership_ir_lower_binding :: proc(
         binding_ty, has_binding_ty = obvious_binding_type(lowering.emitter, binding)
         if has_binding_ty {
             ownership_ir_add_borrow_fields(lowering, borrow_place, binding_ty)
+            ownership_ir_add_element_borrow(lowering, borrow_place, binding_ty)
             if lowering.inspection != nil {
                 inspect_local_builder(lowering, original.value, borrow_place, binding_ty, block)
             }
@@ -1565,11 +1576,11 @@ ownership_ir_lower_binding_value :: proc(
        value.items[1].kind == .Vector {
         if type_text, _, ok_type := parse_type_text(value.items[0]); ok_type {
             defer delete(type_text)
-            // Neither a local slice nor a fixed array runs element
-            // destructors. The original Data or string bindings retain
-            // ownership, as in a contextually typed vector initializer.
+            // A local view borrows named managed values, including
+            // records containing Data. Only dynamic arrays take them.
             elem, sequence := collection_element_type(type_text)
-            if sequence && (elem == "Data" || elem == "string") && !type_text_is_dynamic_array(type_text) {
+            if sequence && !type_text_is_dynamic_array(type_text) &&
+               (elem == "string" || type_text_has_data_lifecycle(lowering.emitter, elem)) {
                 ownership_ir_lower_value_uses(lowering, value.items[1], block)
                 return block
             }
