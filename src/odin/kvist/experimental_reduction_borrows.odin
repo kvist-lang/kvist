@@ -286,7 +286,7 @@ reduction_contains_views :: proc(ty: string) -> bool {
 // same input without passing its backing on to the next callback.
 reduction_callback_borrows :: proc(
     e: ^Emitter, callback: CST_Form, arity, outputs: int, reduced := false, flatten := false,
-    selected: ^Proc_Decl = nil, next_item: ^string = nil, input_index := -1, output_index := 0,
+    selected: ^Proc_Decl = nil, next_item: ^string = nil, input_index := -1, output_index := 0, data_views := false,
 ) -> bool {
     fn: Proc_Literal
     if selected != nil {
@@ -311,6 +311,7 @@ reduction_callback_borrows :: proc(
         if len(fn.returns.named) != outputs { return false }
         ty = fn.returns.named[output_index].ty
     } else if outputs != 1 { return false }
+    if data_views && (fn.params[slot].ty != "Data" || ty != "string") { return false }
     if flatten { ty = resolved_zero_type_text(e, ty, preserve_distinct = true) }
     projected_ty := ty
     if flatten {
@@ -344,6 +345,7 @@ reduction_callback_borrows :: proc(
     query := Result_Dependency_Query{
         states = make(map[Result_Dependency_Key]Result_Dependency_State),
         projected = true,
+        data_views = data_views,
         reduced = reduced && callback.kind == .List,
     }
     defer delete(query.states)

@@ -326,7 +326,10 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
             // enclosing get/contains/operator dispatch still needs it.
             if temp_type != "" {
                 append(&temp_types, temp_type)
-                bind_local_type(e, temp, temp_type)
+                // A descriptor copied into a table can outlive the
+                // temporary whose cleanup was just scheduled.
+                owned := !transfers_owned && (item_is_owned_managed || item_is_owned_native)
+                bind_local_type(e, temp, temp_type, .Owned if owned else .Default)
             }
 
             if !cloned {
