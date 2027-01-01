@@ -1,0 +1,23 @@
+(defstruct Charge [minor: int status: v.Status keep?: bool])
+
+(defn- charge [invoice: raw.Entity] -> [unit: string value: Charge]
+  (let [[line keep?] (outstanding invoice)]
+    (return line.currency (Charge line.minor line.status keep?))))
+
+(defn- add! [report: ^Report unit: string item: Charge] -> [next: ^Report done?: bool]
+  (when (not item.keep?) (return report false))
+  (case item.status
+    .Missing (inc! report^.missing)
+    .Ok (let [prior report^.totals[unit]]
+          (set! report^.totals[unit]
+            (Total (+ prior.invoices 1) (+ prior.minor item.minor))))
+    (do (set! report^.status item.status) (return report true)))
+  (return report false))
+
+(defn summarize [rows: v.Incoming] -> Report
+  (let [result (Report (make (map string Total)) 0 .Ok)]
+    (discard (coll.keyed charge add! (addr result) rows))
+    (when (!= result.status .Ok)
+      (clear (addr result.totals))
+      (set! result.missing 0))
+    result))

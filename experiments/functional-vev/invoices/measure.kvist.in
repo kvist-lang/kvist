@@ -1,0 +1,34 @@
+;; Count the invoice rows delivered to the fold. Only the summary and
+;; deletion of its map run under the private allocator.
+(defn- measure [db: raw.DB expected: v.Status n: int] -> bool
+  (let [[rows ok] (i.issued db "ada@example.org")
+        visits 0
+        old context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (when (!= ok .Ok) (return false))
+    (set! rows.offers (addr visits))
+    (mem.tracking-allocator-init (addr track) old old)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [report (i.summarize rows)
+          valid (and (= report.status expected)
+                  (if (= expected .Ok)
+                    (and (= report.missing 2) (= (len report.totals) 2)
+                         (= report.totals["NOK"] (i.Total 2 250))
+                         (= report.totals["EUR"] (i.Total 1 70)))
+                    (and (= report.missing 0) (= (len report.totals) 0))))]
+      (delete report.totals)
+      (set! context.allocator old)
+      (println "invoice" visits track.total-allocation-count track.peak-memory-allocated)
+      (and valid (= visits n) (= track.current-memory-allocated 0)))))
+
+(t.deftest invalid-payment-stops-before-the-last-invoice
+  (let [memory (raw.Memory) db (fixture (addr memory))
+        [unpaid _] (v.where db i.paid false)
+        field (raw.Number unpaid.hits.key.a)
+        [broken edited] (raw.with db ([]raw.Change [(raw.assert-fact (raw.quantity 302 field 2))]))]
+    (defer (raw.close (addr memory)))
+    (t.is (= edited .None))
+    (t.is (measure db .Ok 7))
+    ;; A missing amount on 301 and both currency totals precede the error.
+    (t.is (measure broken .Invalid 6))))
