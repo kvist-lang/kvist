@@ -27,6 +27,7 @@ Result_Path_Proof :: struct {
     mapcat_record: bool,
     try_storage: ^Try_Storage_Paths,
     named: ^Named_Result_Paths,
+    projection: ^Projection_Paths,
     library_finish: ^Proc_Decl,
     library_site: Span,
     nested_cleanup: ^Nested_Cleanup_Paths,
@@ -69,6 +70,9 @@ result_path_returns :: proc(frame: Result_Path_Frame, form: CST_Form, tail: bool
     ty := result_dependency_type(decl, slot)
     count := result_dependency_count(decl)
     head, _ := form_head_symbol_text(form)
+    if frame.proof.projection != nil && frame.proof.projection.checking_reads && head != "let" {
+        return projection_read(frame, form)
+    }
     switch head {
     case "quote", "quasiquote", "fn":
         return !tail
@@ -108,6 +112,7 @@ result_path_returns :: proc(frame: Result_Path_Frame, form: CST_Form, tail: bool
             scope := len(locals)
             for name, i in names {
                 cleanup := binding.deferred_delete || binding.err_deferred_delete || binding.defer_with_cleanup
+                if cleanup && frame.proof.projection != nil { return false }
                 append(&locals, Result_Path_Local{name, binding.ty, binding.value, i, len(names), scope, cleanup, nil})
             }
             next.locals = locals[:]
@@ -119,7 +124,7 @@ result_path_returns :: proc(frame: Result_Path_Frame, form: CST_Form, tail: bool
     case "for", "match", "type-case":
         // The binder may shadow a parameter or local whose value was
         // proven static. A literal in an early return remains safe.
-        if frame.proof.named != nil { return !tail && !result_form_contains_return(form) }
+        if frame.proof.named != nil || frame.proof.projection != nil { return !tail && !result_form_contains_return(form) }
         next.locals = nil
         next.key.parameters = 0
     case "if":
@@ -236,6 +241,7 @@ optional_text_value :: proc(frame: Result_Path_Frame, form: CST_Form) -> bool {
 result_path_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, index := 0, count := 1) -> bool {
     if frame.depth > 64 { return false }
     if frame.proof.mapcat_record { return count == 1 && mapcat_record_value(frame, form, ty) }
+    if frame.proof.projection != nil { return projection_exit(frame, form, ty, index, count) }
     if frame.proof.named != nil { return named_result_value(frame, form, ty, index, count) }
     if frame.proof.nested_cleanup != nil {
         // Keep visiting other returns after an unknown branch so mixed

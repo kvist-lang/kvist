@@ -22,6 +22,7 @@ direct_named_return :: proc(fn: ^Proc_Decl) -> bool {
 // the caller cannot choose a destructor from the signature alone.
 Named_Result_Origin :: struct {
     allocated: bool,
+    indirect: bool, // Input storage reached through a pointer or collection.
     literal, empty: bool, // Only the zero string is safe to delete alongside a clone.
     field: string, // A common direct field, or empty for unprojected/alternative sources.
     inputs: u64, // Formal parameters, before substitution at a call.
@@ -182,11 +183,16 @@ named_text_source :: proc(frame: Result_Path_Frame, value: CST_Form, field := ""
     defer delete(path)
     name, projection := path, field
     if dot := strings.index_byte(path, '.'); dot > 0 {
-        if field != "" { return false }
+        if field != "" || strings.contains(path[dot+1:], ".") || path[dot-1] == '^' {
+            return projected_text_source(frame, value, field)
+        }
         name, projection = path[:dot], path[dot+1:]
     }
     fn := frame.key.decl
     if local, found := result_path_lookup(frame, name); found {
+        if projection != "" && (local.count != 1 || local.value.kind != .Symbol) {
+            return projected_text_source(frame, value, field)
+        }
         if local.cleanup || local.count != 1 || !result_path_stable(frame, name, local.ty, fn.body[:]) { return false }
         next := frame
         next.depth += 1
@@ -276,7 +282,9 @@ named_result_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string,
     for slot, i in positions {
         if origin.inputs & (u64(1) << uint(i)) == 0 { continue }
         if ty == "string" && decl_head_name(form.items[slot]) != "__kvist_slice" {
-            if !named_text_source(frame, form.items[slot], origin.field) { return false }
+            if origin.indirect {
+                if !projected_text_source(frame, form.items[slot], "", root_only = true) { return false }
+            } else if !named_text_source(frame, form.items[slot], origin.field) { return false }
             continue
         }
         inputs := named_view_inputs(frame, form.items[slot], called.params[i].ty)

@@ -249,6 +249,14 @@ validate_try_cleanup :: proc(e: ^Emitter, call: CST_Form) -> (Compile_Error, boo
         }
         ownership, known := infer_result_lifecycle(e, call, i, len(types))
         defer result_lifecycle_delete(&ownership)
+        if ty == "string" && decl != nil && ownership.kind == .Borrowed {
+            origin := direct_named_result(e, decl, call.items[1:], i)
+            if origin.sources != 0 {
+                if arg, owned := owned_reader_argument(e, call, decl, origin.sources); owned {
+                    return {message = "try cannot keep an owned reader argument alive. Bind the argument separately and keep its owner alive", span = arg}, false
+                }
+            }
+        }
         if !known && try_storage_slot(e, decl, i) != .Borrowed {
             origin := direct_named_result(e, decl, call.items[1:], i)
             if origin.changed != "" {

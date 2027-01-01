@@ -38,7 +38,7 @@ projection_calls_follow_forwarded_record_fields :: proc(t: ^testing.T) {
         defer kvist.compile_error_delete(&err)
         if !testing.expect(t, inspected, err.message) { continue }
         testing.expect(t, strings.contains(rows, "\tread\tborrow\tread\t"), rows)
-        testing.expect(t, strings.contains(rows, "\tread\tresult text borrows argument 2 (source) field text"), rows)
+        testing.expect(t, strings.contains(rows, "\tread\tresult text may borrow argument 2 (source) field text"), rows)
     }
 }
 

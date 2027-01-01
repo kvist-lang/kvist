@@ -82,6 +82,19 @@ optional_text_signature :: proc(e: ^Emitter, fn: ^Proc_Decl, args: []CST_Form) -
     return nil
 }
 
+// A temporary inside a by-value argument has no binding to keep its
+// storage alive. A known result can narrow the check to its input mask.
+owned_reader_argument :: proc(e: ^Emitter, call: CST_Form, decl: ^Proc_Decl, sources := ~u128(0)) -> (Span, bool) {
+    positions, scratch := direct_call_arguments(e, decl, call.items[1:])
+    defer delete(scratch)
+    for slot, i in positions {
+        param := decl.params[i]
+        if slot == 0 || param.ownership == .Owned || sources & (u128(1) << uint(slot-1)) == 0 { continue }
+        if optional_value_may_own(e, call.items[slot], param.ty) { return call.items[slot].span, true }
+    }
+    return {}, false
+}
+
 // Odin discards the first result on a miss. A fresh allocation needs
 // its own binding and cleanup even on that path.
 optional_value_error :: proc(e: ^Emitter, form: CST_Form, decl: ^Proc_Decl) -> Compile_Error {
@@ -91,16 +104,8 @@ optional_value_error :: proc(e: ^Emitter, form: CST_Form, decl: ^Proc_Decl) -> C
         return {message = "or-else cannot discard a managed result on a miss. Bind the value and status separately", span = call.span}
     }
     if !type_text_is_slice(ty) && !type_text_is_string(ty) { return {} }
-    // The pair must stay intact for or_else. Owned argument expressions
-    // cannot be silently left in the call without a matching cleanup.
-    positions, scratch := direct_call_arguments(e, decl, call.items[1:])
-    defer delete(scratch)
-    for slot, i in positions {
-        param := decl.params[i]
-        if slot == 0 || param.ownership == .Owned { continue }
-        if optional_value_may_own(e, call.items[slot], param.ty) {
-            return {message = "or-else cannot keep an owned reader argument alive. Bind the argument separately and keep its owner alive", span = call.items[slot].span}
-        }
+    if arg, owned := owned_reader_argument(e, call, decl); owned {
+        return {message = "or-else cannot keep an owned reader argument alive. Bind the argument separately and keep its owner alive", span = arg}
     }
     origin := direct_named_result(e, decl, call.items[1:], 0)
     if type_text_is_string(ty) {

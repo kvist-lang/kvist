@@ -15,6 +15,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "projection_calls_follow_forwarded_record_fields",
+    "projection_calls_recheck_imported_record_fields",
+    "projection_storage_joins_conditional_inputs",
+    "projection_storage_rejects_owned_argument_temporaries",
+    "projection_storage_rejects_unproven_cursor_updates",
+    "projection_storage_tracks_only_the_returned_root",
     "overload_argument_shapes_preserve_captures_and_try",
     "distinct_keys_select_plain_and_borrowed_results_before_try",
     "distinct_keys_require_a_unique_member_and_proven_storage",
