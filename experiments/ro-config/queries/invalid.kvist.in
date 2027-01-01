@@ -1,0 +1,7 @@
+(package main)
+(import q "../review")
+
+(defn main []
+  (let [actions: Data [{:code "ok" :fields []}]
+        counts (map q.width actions) :defer]
+    (println counts)))
