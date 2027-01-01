@@ -404,7 +404,7 @@ signature mentions `V`. Bare names can also refer to Odin types, so
 an unbound name may otherwise reach Odin's type checker.
 
 The [Vev attribute example](../experiments/core-foundations/lookup/README.md#borrowed-text-in-an-associated-slot)
-documents why an associated `string` still needs a lifetime proof,
+shows how the compiler proves the source of an associated `string`,
 including the case where the receiver selects the type and another
 argument supplies the bytes.
 

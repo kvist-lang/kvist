@@ -403,11 +403,10 @@ It also shows a second supported case. A static reader may return a
 plain associated item followed by a boolean. Its receiver, key and
 result must agree with the concrete signature at the call.
 
-For a borrowed string, use a concrete reader and keep its owner live.
-A [named static callback](ownership.md) can expose the source of the
-text. A protocol's associated result still requires a plain value.
-The [invoice example](../experiments/functional-vev/attributes/README.md)
-uses an ordinary overload for an attribute that reads text.
+For a borrowed string, keep the underlying storage live. A
+[named reader](ownership.md#reading-a-text-field) can identify the
+source of the text. The [invoice example](../experiments/functional-vev/attributes/README.md)
+keeps an ordinary overload for the database lookup.
 
 ## A value and a presence flag
 
@@ -428,9 +427,36 @@ In the [catalog example](../experiments/core-foundations/lookup/README.md)
 the same function returns an integer for a dense counter and a product
 record for a sparse inventory. The adapter determines `V` even for empty
 input. The caller's fallback must already match. A stored zero is present.
-The receiver may contain slices. The returned item must be a concrete
-plain value. Strings, slices, pointers, Data and records containing
-those fields need further ownership information.
+The receiver may contain slices. The associated item can be a concrete
+plain value or a string with a known origin. Slices, pointers, Data
+and records containing borrowed or managed fields remain outside
+this result contract.
+
+### Returning text from a lookup
+
+A string in the first slot of a pair ending in `bool` can refer to a
+literal, a string argument or a borrowed string field. The compiler
+checks every exit of the selected reader, including a miss. A fresh
+allocation, a changed descriptor, an unknown origin or a choice between
+different fields inside the reader fails this check.
+
+```clojure
+(defprotocol Label
+  (label [row: $Self present: bool] -> [value: (result Self) ok: bool]))
+(defstruct Caption [title: string])
+(defn read-title [row: Caption present: bool] -> [v: string ok: bool]
+  (return row.title present))
+(extend-type Caption Label (label read-title))
+
+(defn label-or [row: (Label $R $V) present: bool fallback: V] -> V
+  (or-else (label row present) fallback))
+```
+
+Keep both `row.title` and `fallback` alive while a result can refer to
+either one. The boolean alone borrows neither. The
+[comparison](../experiments/core-foundations/lookup/text/README.md)
+follows the selected implementation through forwarding calls, `try`,
+destructuring and fallback, including after an imported reader changes.
 
 ## Returning an existing record
 
@@ -451,14 +477,15 @@ Both records may contain plain values and opaque handles declared with
 its resource. The application keeps that resource alive. This rule
 does not apply to an associated item. [Vev](../experiments/functional-vev/README.md)
 uses it to recover an entity including its snapshot, then calls an ordinary
-overload to read text. A protocol cannot yet infer where a borrowed
-string in an associated result came from.
+overload to read text. A separate [invoice projection](../experiments/functional-vev/borrowed/README.md)
+can expose an existing email field through a protocol. The opaque
+database handle alone cannot prove how long that email stays valid.
 
 ## Where to draw the boundary
 
 | Standard compiler | Outside this contract |
 |---|---|
-| One user method with a fixed scalar result on a plain struct or one containing borrowed text, a record projection or a plain associated value and flag | Arbitrary result tuples, multiple requirements, custom callback protocols and managed or borrowed results |
+| One user method with a fixed scalar result on a plain struct or one containing borrowed text, a record projection, or a plain value or proven text view with a flag | Arbitrary result tuples, multiple requirements, custom callback protocols, managed results and unproven views |
 | Independent named adapters for `Counted`, `Indexed` and `Reducible` on Kvist structs | Automatic iterator registration and qualified Odin receivers |
 | `defprotocol`, explicit constraints on several receivers and ordinary qualified or referred calls | Inferred public constraints and overloads of constrained procedures |
 | `extend-type` with a named, typed procedure, including a private one | Inline method bodies, grouped adoptions and `:source` iterators |

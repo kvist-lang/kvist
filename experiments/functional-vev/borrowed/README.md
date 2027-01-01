@@ -23,7 +23,7 @@ It uses `git archive` to stage the functional engine and invoice example.
 All three tests run with memory tracking under `kvist test --ownership-audit` and again with Odin
 `-o:speed` on the same generated code. The checkout and pins stay intact.
 
-Importing `books.Row` also compiles the page reader. The verifier permits
+Importing `books.Row` also compiles the page reader. The runtime suite permits
 the existing conservative KVO008 for its file handle at
 `durable/pages/read.kvist:52:43` and rejects other ownership warnings.
 
@@ -31,7 +31,7 @@ the existing conservative KVO008 for its file handle at
 
 | Operation | Evidence from the nested tracking allocator |
 | --- | --- |
-| Read invoice 300 and request a message for absent invoice 301 | No allocation calls through `context.allocator` across the two reads. |
+| Read invoice 300 and request a message for absent invoice 301 | No allocation calls through `context.allocator` for the reads, projections or miss. |
 | Inspect the projected company, organization number and email | Each pointer is a live allocation and matches a fact of invoice 300. Equal literal text would fail this test. |
 | Render invoice 300 | One additional live allocation. Formatting can grow its buffer, so this measures retained storage. |
 | Close all revisions | Only the rendered string remains. Its address is still tracked and its contents match the expected invoice. |
@@ -40,6 +40,40 @@ the existing conservative KVO008 for its file handle at
 A separate test verifies that a missing term yields 14 days without
 writing a fact, an explicit zero stays zero, and a present empty email
 rejects issuance with `.EmptyEmail` and leaves the database unchanged.
+
+## Project a captured delivery address
+
+The [delivery reader](projection/projection.kvist) takes the presence bit
+from `billing.invoice`. The same generic wrapper selects a string from
+`InvoiceRecipient` and an integer from `Invoice`.
+
+```clojure
+(p.value-or invoice.recipient found "")
+(p.value-or invoice found 0)
+```
+
+Kvist `189f0acd` passed the original three tests on this Vev revision.
+It rejected the new adapter with `associated result 1 (value) must be
+a concrete plain value, got string`.
+
+The test issues invoice 300, then changes the user's email. Vev's existing
+`fields.get` overload reports the new address on the later revision.
+The protocol and the ordinary projection overload still return the
+original address from the invoice. Both share its exact buffer. On a
+miss the string result shares the supplied fallback's buffer.
+
+The [compile-only clients](escape.kvist.in) use separately allocated
+strings in the real recipient type. Both `compile` and `check` must
+report KVO005 for reading the address after deleting its bytes through
+either API and for reading a deleted fallback. Releasing only the
+company name leaves the address valid. The verifier never runs these
+clients.
+
+The application still owns the database lifetime. A final check in the
+temporary archive tries to register Vev's text lookup on its existing
+`Scalar` protocol. The compiler rejects that adapter because the database
+handle cannot identify the backing string. Keep the concrete overload at
+that boundary and read the projected field while Vev is open.
 
 ## Reduce rows with borrowed text
 

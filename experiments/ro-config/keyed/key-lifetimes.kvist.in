@@ -1,0 +1,15 @@
+(package target-config-bundle)
+
+(defn actor-flags [actors: Data] -> (map string bool)
+  (let [active (make (map string bool))]
+    (discard (coll.by-key! actor-entry any-active (addr active) actors))
+    active))
+
+(defn- all-actors [actor: Data] -> [id: string eligible: bool]
+  (return "all" (active-agent? actor)))
+
+(defn overall [text: string] -> (map string bool)
+  (let [actors (edn.read text)
+        active (make (map string bool))]
+    (discard (coll.by-key! all-actors any-active (addr active) actors))
+    active))

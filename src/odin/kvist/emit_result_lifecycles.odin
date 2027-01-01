@@ -164,9 +164,8 @@ named_result_call_decl :: proc(e: ^Emitter, form: CST_Form) -> (^Proc_Decl, bool
     if form.items[0].local_call { return nil, false }
     name, decl, _ := resolve_direct_source_call(e, form.items[0].text, form.items[1:])
     if decl == nil { decl = struct_text_reader(e, name, form.items[1:]) }
-    when EXPERIMENTAL_EXTENSIONS {
-        found := decl != nil
-        if !found {
+    when STATIC_PROTOCOLS {
+        if decl == nil {
             contract := operation_contract(e, name)
             if contract == nil || len(contract.named_results) == 0 { return nil, false }
             // A shadowed implementation name changes the spelling of
@@ -175,7 +174,7 @@ named_result_call_decl :: proc(e: ^Emitter, form: CST_Form) -> (^Proc_Decl, bool
         }
     }
     if decl == nil || decl.returns.kind != .Named { return nil, false }
-    return decl, true
+    return selected_text_wrapper(e, decl, form.items[1:]), true
 }
 
 result_lifecycle_call_result_count :: proc(

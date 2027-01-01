@@ -103,6 +103,10 @@ of eligible actors once and reuses it across profiles. The [Vev invoice
 comparison](../../functional-vev/invoices/README.md) keeps the original
 transducer as a control. Filtering paid invoices is simpler with `keep`.
 Both examples borrow strings from a source that outlives the table.
+The [Ro controls](../../ro-config/keyed/key-lifetimes.kvist.in) also
+return a table with keys borrowed from the caller and one with a static
+key. The compiler rejects a variant that would return keys borrowed
+from local Data, even though the update itself returns only a boolean.
 
 ### Callback boundary
 

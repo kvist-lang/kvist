@@ -35,6 +35,9 @@ Result_Dependency_Query :: struct {
     // or an unclassified sibling in a foreign tuple is insufficient
     // evidence on its own. Independence proofs remain conservative.
     trace_views: bool,
+    // A retained Data descriptor keeps its children alive only as long
+    // as its owner. Trace those children when locating a native text view.
+    data_views: bool,
     // An iterator query can start from a single cursor field. In that
     // case the initial name is a path, while local aliases are names.
     projected: bool,
@@ -142,7 +145,7 @@ result_dependency_native_mutation :: proc(e: ^Emitter, form: CST_Form, names: []
 
 result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: u64, query: ^Result_Dependency_Query, depth: int, args: []CST_Form = nil, projections: u64 = 0) -> bool {
     ty := result_dependency_type(decl, index)
-    if mask == 0 || type_text_is_managed_value(e, ty) || type_text_is_plain_value(e, ty) { return false }
+    if mask == 0 || dependency_stops_at_value(e, ty, query) { return false }
     if element, array := dynamic_array_element_type(ty); array && !query.trace_views && !type_text_is_plain_value(e, element) && !type_text_is_managed_value(e, element) {
         // Native element containers need element-level borrow provenance;
         // owning their buffer alone does not make their elements independent.
@@ -188,7 +191,7 @@ result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: 
             if type_text_is_plain_value(e, param.ty) { continue }
             // Data extraction can borrow its backing even when a local alias
             // retains that backing only until the callee returns.
-            if type_text_has_data_lifecycle(e, param.ty) {
+            if type_text_has_data_lifecycle(e, param.ty) && !query.data_views {
                 query.uncertain = true
                 query.states[key] = .Dependent
                 return true
@@ -250,9 +253,37 @@ result_dependency_body :: proc(e: ^Emitter, forms: []CST_Form, names: []string, 
     return false
 }
 
+dependency_stops_at_value :: proc(e: ^Emitter, ty: string, query: ^Result_Dependency_Query) -> bool {
+    if query.data_views && ty == "Data" { return false }
+    return type_text_is_managed_value(e, ty) || type_text_is_plain_value(e, ty)
+}
+
+// Destructuring and or-else select the same string slot. Substitute a
+// projected field at its actual argument before walking the wrapper.
+text_reader_dependency :: proc(
+    e: ^Emitter, selected: ^Proc_Decl, call: CST_Form, names: []string,
+    query: ^Result_Dependency_Query, depth: int,
+) -> (bool, bool) {
+    origin := named_result_origin(e, selected, 0)
+    if origin.inputs == 0 && !origin.literal && !origin.empty { return false, false }
+    query.optional_view^ = true
+    positions, scratch := direct_call_arguments(e, selected, call.items[1:])
+    defer delete(scratch)
+    for slot, i in positions {
+        if slot == 0 || origin.inputs & (u64(1) << uint(i)) == 0 { continue }
+        arg := call.items[slot]
+        if origin.field != "" {
+            if origin.field != query.optional_field && projected_record_alias(arg, names, query.optional_field) { continue }
+            if member, ok := projected_constructor_arg(e, arg, origin.field); ok { arg = member }
+        }
+        if result_dependency_expr(e, arg, names, "", 0, 1, query, depth+1) { return true, true }
+    }
+    return false, true
+}
+
 result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty: string, index, count: int, query: ^Result_Dependency_Query, depth: int, value := true) -> bool {
     if depth > 96 { query.uncertain = true; return true }
-    if value && (type_text_is_managed_value(e, ty) || type_text_is_plain_value(e, ty)) { return false }
+    if value && dependency_stops_at_value(e, ty, query) { return false }
     if !result_dependency_name(form, names, query.projected, query.optional_field) { return false }
     if value && ty == "" {
         if inferred, known := obvious_form_type(e, form); known && type_text_is_plain_value(e, inferred) { return false }
@@ -270,9 +301,18 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
     head := form.items[0].text
     native_head := map_name(head)
     defer delete(native_head)
+    if query.data_views && value && known_odin_call_lifetime(form) == .Borrowed && len(form.items) == 3 {
+        return result_dependency_expr(e, form.items[2], names, "", 0, 1, query, depth+1)
+    }
     if (head == "__kvist_index" || head == "odin-get") && len(form.items) >= 2 {
         target_type, known := obvious_form_type(e, form.items[1])
         if known {
+            if query.data_views && value && target_type == "Data" {
+                // The lookup key is observed. Only the collection and a
+                // possible fallback can provide the returned child.
+                return result_dependency_expr(e, form.items[1], names, "Data", 0, 1, query, depth+1) ||
+                       (len(form.items) == 4 && result_dependency_expr(e, form.items[3], names, "Data", 0, 1, query, depth+1))
+            }
             if target_type == "string" { return false }
             if element, collection := collection_element_type(target_type); collection && type_text_is_plain_value(e, element) { return false }
             if type_text_is_managed_value(e, target_type) { return false }
@@ -371,6 +411,13 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
         }
         return false
     }
+    if query.optional_view != nil && count == 2 {
+        if reader, known := named_result_call_decl(e, form); known && len(reader.returns.named) == 2 &&
+           reader.returns.named[0].ty == "string" && reader.returns.named[1].ty == "bool" {
+            if index != 0 { return false }
+            if dependent, proven := text_reader_dependency(e, reader, form, names, query, depth); proven { return dependent }
+        }
+    }
     if query.optional_view != nil && head == "odin-infix" {
         if call := optional_value_call(form); call != nil {
             // Only the first result supplies storage. A static parameter
@@ -383,18 +430,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
             }
             query.optional_view^ = true
             if selected != nil {
-                origin := named_result_origin(e, selected, 0)
-                positions, scratch := direct_call_arguments(e, selected, call.items[1:])
-                defer delete(scratch)
-                for slot, i in positions {
-                    if slot == 0 || origin.inputs & (u64(1) << uint(i)) == 0 { continue }
-                    arg := call.items[slot]
-                    if origin.field != "" {
-                        if origin.field != query.optional_field && projected_record_alias(arg, names, query.optional_field) { continue }
-                        if member, ok := projected_constructor_arg(e, arg, origin.field); ok { arg = member }
-                    }
-                    if result_dependency_expr(e, arg, names, "", 0, 1, query, depth+1) { return true }
-                }
+                if depends, _ := text_reader_dependency(e, selected, call^, names, query, depth); depends { return true }
             } else if result_dependency_expr(e, call^, names, ty, 0, 2, query, depth+1) { return true }
             return result_dependency_expr(e, form.items[3], names, ty, 0, 1, query, depth+1)
         }
@@ -457,6 +493,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
         mask, projections: u64
         if len(called.params) > 64 { return true }
         args := form.items[1:]
+        if query.optional_view != nil { called = selected_text_wrapper(e, called, args) }
         params := selected_arguments(called, args)
         for arg, arg_index in args {
             parameter_index, found := call_parameter_index(params, arg_index)

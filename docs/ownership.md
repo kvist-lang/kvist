@@ -907,9 +907,27 @@ or a static string does not need the input after the reduction.
 Keep the source in the caller through the last lookup, or use
 `(data.count-by data.retain (names))` for an independent Data map.
 The [return check](../tests/compiler_projected_keys_test.odin) follows
-simple forwarding calls and local bindings. An arbitrary projection,
-a later reassignment or a write through `coll.count-into!` still needs
-the programmer to check the lifetime of the bytes.
+simple forwarding calls and local bindings. It also applies to a
+locally bound map updated through `coll.count-into!` or `coll.by-key!`.
+The result of the update can be a boolean even when the map retains
+part of the input.
+
+```clojure
+(defn counts [rows: Data] -> (map string int)
+  (let [dst (make (map string int))]
+    (coll.count-into! data.string (addr dst) rows)
+    dst))
+```
+
+Here the caller must keep `rows` alive. Building the input locally
+and returning `dst` would leave the keys pointing at released bytes.
+Use `kvist lifetimes FILE --calls` to see which argument supplies
+the keys. The check follows visible writes through simple forwarding
+functions and matches the callback result used as a key. A fixed key
+can be safe even when the callback's second result reads the input.
+The [Ro comparison](../experiments/ro-config/keyed/README.md) exercises
+both cases. Check writes through other pointer aliases, stored values,
+later assignments and arbitrary mutation separately.
 
 ### Returning a decoded record
 
@@ -1141,6 +1159,13 @@ its effects behind an opaque call does not qualify. This analysis does
 not make every record field borrowed. Do not return a selected string
 past the cleanup of its owner. Use `strings.clone` for an independent
 result.
+
+A [protocol lookup](protocols.md#returning-text-from-a-lookup) can
+also expose a string in the first result slot. Its selected adapter
+must establish an origin on every exit. A wrapper can introduce a
+second possible owner on a miss. The [invoice tests](../experiments/functional-vev/borrowed/README.md)
+check the borrowed address, a separate fallback and an independent
+rendered copy that survives closing the database.
 
 ### Owned reader results
 
