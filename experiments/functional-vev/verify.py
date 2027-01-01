@@ -137,24 +137,23 @@ def single_query(root, original, candidate):
     trial = root / "single-query"
     app = trial / "functional"
     shutil.copytree(original, app)
-    shutil.copytree(ROOT / "experiments/collection-contracts/cardinality",
-                    app / "entities/cardinality")
     model = app / "entities/model/model.kvist"
     source = model.read_text()
     start = source.index("  (let [e a.ref ids (v.ids")
     end = source.index("    (let [[person ok]", start)
-    source = source[:start] + """  (let [e a.ref [id result] (c.single (v.values e.db e.id owned-by))]
+    source = source[:start] + """  (let [e a.ref [id result] (coll.single (v.values e.db e.id owned-by))]
     (when (= result .Empty) (return (User) .Missing))
     (when (= result .Many) (return (User) .Ambiguous))
 """ + source[end:]
-    model.write_text(source.replace("(package model)", '(package model)\n(import c "../cardinality")', 1))
+    model.write_text(source.replace("(package model)", '(package model)\n(import coll "kvist:coll")', 1))
     verify(trial, app, ("entities",), "with-single", *candidate)
     packages = trial / "with-single/entities.odin.packages"
-    markers = ("__owner :: proc(", "id, result := m__c__single__kvist_mapping_",
-               ".v__Neighbors)", "value := v__reduce_neighbors__kvist_capture_")
     for path in packages.glob("*/package.odin"):
         source = path.read_text()
-        if all(marker in source for marker in markers):
+        # Follow the actual call. The imported package prefix varies with the import graph.
+        call = re.search(r"__owner :: proc\([^}]*id, result := (\w+__single__kvist_mapping_\d+)\(", source)
+        if call and re.search(rf"{call[1]} :: proc\(xs: \w+\.v__Neighbors\)[^}}]*"
+                              r"value := v__reduce_neighbors__kvist_capture_", source):
             print("  owner calls single specialized for Neighbors and uses its reducer")
             return
     raise RuntimeError("expected a concrete single query for Neighbors in the model package")

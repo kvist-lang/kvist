@@ -7,7 +7,7 @@ decision. The program has no apply operation.
 
 ## Run the whole workflow
 
-From the Kvist repository, with Python 3, Git, Odin on `PATH` and a
+From the Kvist repository, with Python 3, Git, tar, Odin on `PATH` and a
 local Ro Next clone containing `f6ef5a3bed0d97ea608a30b6da8d2ae42cf821d7`, run
 
 ```sh
@@ -17,7 +17,7 @@ TMPDIR=/tmp python3 -Bu experiments/ro-config/verify.py --ro "$HOME/Projects/ro/
 The [driver](verify.py) creates a temporary home, installs standard
 Kvist with [the installer](../../scripts/install.sh) and builds a
 separate project with no `KVIST_ROOT` or experimental switches.
-It reads only four Git objects from the pinned revision. Three modules
+It archives four source files from the pinned revision. Three modules
 provide the domain, bundle and planning APIs. The fourth file is their
 test suite. No service, database or real workspace is involved.
 The snapshot and all decisions in the example are synthetic. Only
@@ -47,6 +47,8 @@ The second plan leaves the kind untouched and contains this status action.
 | Input prepared by the driver | Expected result |
 | --- | --- |
 | `rename.edn` | One label change at revision 5, exit 0 |
+| `reorder.edn` | Only the display order changes, action `reorder`, exit 0 |
+| `both.edn` | The label and order change together, action `update`, exit 0 |
 | `immutable.edn` | Changing an in-use kind's status setting returns a blocked plan with `immutable-semantic-mismatch`, exit 3 |
 | `bad.edn` | A status points to a missing kind. Both validation and planning print `bad.edn: invalid-internal-reference` on stderr with no plan, exit 1 |
 | `broken.edn` | The EDN reader reports the location of an unterminated map, exit 1 |
@@ -55,6 +57,33 @@ The second plan leaves the kind untouched and contains this status action.
 The driver compares all input files byte for byte before and after,
 then repeats the original export and plan. [The Kvist tests](checks/main.kvist)
 also encode the same in-memory snapshot before and after planning.
+
+## Is the display order the only change?
+
+The pinned planner checks how many fields changed and searches the field
+list for `":order"`. The driver tries a second implementation inside the
+temporary archive. It imports `kvist:coll` and asks a single question about
+the planner's managed Data vector.
+
+```clojure
+(let [[field status] (coll.single fields)]
+  (cond
+    (= status .Empty) (action-row family id "no-op" "ok" fields)
+    (and (= status .One) (= (data.string field) ":order"))
+      (action-row family id "reorder" "ok" fields)
+    :else (action-row family id "update" "ok" fields)))
+```
+
+An empty vector and a vector with two fields both return a nil item.
+Only `.One` makes it meaningful to read the string. The application keeps
+the complete vector for the report, including both fields in `both.edn`.
+The [Vev owner query](../functional-vev/README.md#trying-the-same-query-in-vev)
+uses the same operation on a native neighbor traversal.
+
+The driver compares the complete output and exit code for five plans
+across both implementations. It runs 17 upstream and five preview tests
+with memory tracking on each version, then restores the original planner
+and checks the build cache. The application checkout stays unchanged.
 
 ## Change code and find its callers
 
