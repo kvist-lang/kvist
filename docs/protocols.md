@@ -197,6 +197,13 @@ The [clock and sensor columns](../experiments/collection-contracts/indexed/READM
 use the same traversal for computed timestamps and records assembled from
 two arrays. Both work with ordinary consumers such as `find` and `into`.
 
+A generic caller can also pass a typed step, its seed and an explicit
+bound to a [library scan](../experiments/collection-contracts/indexed/README.md#why-a-source-macro).
+The receiver determines the element type. The seed can carry an independent
+type variable declared by the caller. Kvist checks the step's input and
+return types in that scope and preserves the helper's own accumulator
+parameter in the generated procedure.
+
 ### Reading from a cursor
 
 When a reader already has a next operation, use `coll.reduce-cursor`

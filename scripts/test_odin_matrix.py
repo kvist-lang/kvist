@@ -75,6 +75,7 @@ FOCUSED = (
     "generated_package_constants_bind_in_the_invoking_package",
     "generated_package_procedures_follow_the_invocation_scope",
     "generated_package_procedures_validate_visibility_after_expansion",
+    "mapping_preserves_caller_generics",
     "protocol_callbacks_share_a_result_binding_in_either_order",
     "protocol_callback_overloads_can_use_a_later_callbacks_result",
     "protocol_chains_trace_each_join_input_and_stop_at_copies",

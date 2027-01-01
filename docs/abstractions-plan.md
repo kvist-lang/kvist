@@ -1,6 +1,6 @@
 # Programming against abstractions
 
-**31 December 2026** · Local `main` now includes both review points,
+**1 January 2027** · Local `main` now includes both review points,
 `review/kvist-native-main` at `bba8a185` and `review/kvist-next` at
 `6d01e970`. Publication remains a separate decision. The
 [design principles](design-principles.md) and [experiment inventory](experiment-status.md)
@@ -36,13 +36,13 @@ and classifies the changed fields in a
 [Ro Next plan](../experiments/ro-config/README.md#is-the-display-order-the-only-change).
 Both comparisons use private copies of pinned application sources.
 
-A [calculated clock and sensor columns](../experiments/collection-contracts/indexed/README.md)
-opt in to `Reducible` using `coll.reduce-by-index`. The library macro binds
+The [clock and sensor columns](../experiments/collection-contracts/indexed/README.md)
+opt in to `Reducible`. The columns use `coll.reduce-by-index`, which binds
 the source once and uses the existing count and index operations.
 `coll.single` stops after the second row even if more are available.
-A generic procedure accepting an independently polymorphic step still
-has the [inference limitation](../experiments/collection-contracts/indexed/README.md#why-a-source-macro)
-shown in the example.
+The [generic scan](../experiments/collection-contracts/indexed/README.md#why-a-source-macro)
+also works with a separately supplied bound. Kvist resolves the receiver
+and item while Odin binds the independent accumulator type.
 
 The compiler tracks which result slot can carry a borrowed item.
 Returning the status alone is independent of the selected view.
@@ -242,12 +242,27 @@ core name.
 
 ### Next decision
 
-Prioritize library reuse. Test a second common application operation
-against a native source and a Vev view. Start with lookup and update
-or keyed reduction. Compare the code, allocations, stop behavior and
-cleanup with the existing implementation. The [January comparison](#library-reuse-on-1-january-2027)
-resolved the earlier question about shipping `single` after a second
-application and tests for managed and borrowed values.
+The [keyed comparison](packages.md#reducing-by-key) now covers the
+same library in three application settings. It supports an explicit
+`kvist:coll` import. Keep ownership with the caller and the action on
+read failure in the application.
+
+* [Vev tasks](../experiments/functional-vev/summaries/README.md#preview-a-shared-prerequisite)
+  use one step for a stream and a proposed link. A second dependent
+  stops the scan after both IDs have been recorded.
+* [Ro Next](../experiments/ro-config/keyed/README.md) reuses one index
+  across profiles. With 64 matches this cut allocations from 3,904 to
+  1,893. With one early hit it raised allocations from 121 to 190.
+  Check the workload before choosing an index.
+* [Vev invoices](../experiments/functional-vev/invoices/README.md)
+  stop at the same invalid item with either fold. Keep the original
+  `keep` pipeline there. It expresses skipping directly and the two
+  implementations allocate the same amount on this fixture.
+
+Include stored keys when investigating borrowed text. A key can borrow
+from an input descriptor while the step returns only a boolean. The
+[Ro comparison](../experiments/ro-config/keyed/README.md) keeps the input
+alive until the index is destroyed.
 
 Borrowed text remains the next significant compiler boundary. Keep the
 concrete reader in Vev until the compiler can distinguish a borrow,
