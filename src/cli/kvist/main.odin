@@ -37,11 +37,11 @@ print_usage :: proc() {
     fmt.println("  kvist requirements <input.kvist> [--directory] [--source PATH]")
     fmt.println("  kvist lifetimes <input.kvist> [(--calls | --locals) [--directory] [--source PATH]]")
     fmt.println("  kvist explain <diagnostic-code-or-name>")
-    fmt.println("  kvist editor-symbols <input.kvist> [identifier]")
-    fmt.println("  kvist lookup <input.kvist> <identifier>")
-    fmt.println("  kvist complete <input.kvist> [prefix]")
-    fmt.println("  kvist doc <input.kvist> <identifier>")
-    fmt.println("  kvist xref <input.kvist> <identifier> [--line N --column N [--root dir] [--source overlay]]")
+    fmt.println("  kvist editor-symbols <input.kvist> [identifier] [--source PATH]")
+    fmt.println("  kvist lookup <input.kvist> <identifier> [--source PATH]")
+    fmt.println("  kvist complete <input.kvist> [prefix] [--source PATH]")
+    fmt.println("  kvist doc <input.kvist> <identifier> [--source PATH]")
+    fmt.println("  kvist xref <input.kvist> <identifier> [--line N --column N [--root dir]] [--source PATH]")
     fmt.println("  kvist references <input.kvist> <identifier> [--root dir] [--line N --column N] [--source overlay]")
     fmt.println("  kvist builtin-symbols")
     fmt.println("  kvist imported-symbols <input.kvist>")
@@ -494,46 +494,6 @@ parse_explain_command :: proc() {
     explain_warning_command(os.args[2])
 }
 
-parse_editor_symbols_command :: proc() {
-    if len(os.args) != 3 && len(os.args) != 4 {
-        print_usage()
-        exit_with_timing(2)
-    }
-    identifier := ""
-    if len(os.args) == 4 {
-        identifier = os.args[3]
-    }
-    editor_symbols_command(os.args[2], identifier)
-}
-
-parse_lookup_command :: proc() {
-    if len(os.args) != 4 {
-        print_usage()
-        exit_with_timing(2)
-    }
-    lookup_command(os.args[2], os.args[3])
-}
-
-parse_complete_command :: proc() {
-    if len(os.args) != 3 && len(os.args) != 4 {
-        print_usage()
-        exit_with_timing(2)
-    }
-    prefix := ""
-    if len(os.args) == 4 {
-        prefix = os.args[3]
-    }
-    complete_command(os.args[2], prefix)
-}
-
-parse_doc_command :: proc() {
-    if len(os.args) != 4 {
-        print_usage()
-        exit_with_timing(2)
-    }
-    doc_command(os.args[2], os.args[3])
-}
-
 parse_builtin_symbols_command :: proc() {
     if len(os.args) != 2 {
         print_usage()
@@ -612,17 +572,14 @@ main :: proc() {
         parse_lifetimes_command()
     case "explain":
         parse_explain_command()
-    case "editor-symbols":
-        parse_editor_symbols_command()
-    case "lookup":
-        parse_lookup_command()
-    case "complete":
-        parse_complete_command()
-    case "doc":
-        parse_doc_command()
+    case "editor-symbols", "lookup", "complete", "doc":
+        editor_query_command()
     case "xref":
-        if len(os.args) == 4 { xref_command(os.args[2], os.args[3]) }
-        else { parse_references_command(definitions = true) }
+        if len(os.args) == 4 || (len(os.args) == 6 && os.args[4] == "--source") {
+            editor_query_command()
+        } else {
+            parse_references_command(definitions = true)
+        }
     case "references", "usages":
         parse_references_command()
     case "builtin-symbols":

@@ -90,6 +90,38 @@
       (when (buffer-live-p buffer) (kill-buffer buffer))
       (delete-directory dir t))))
 
+(ert-deftest kvist-editor-queries-use-the-entire-unsaved-buffer-at-its-real-path ()
+  (let* ((dir (make-temp-file "kvist-editor-overlay-" t))
+         (file (expand-file-name "main.kvist" dir))
+         (other (expand-file-name "other.kvist" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert "(package widgets)\n(defn stale [] -> int 1)\n"))
+          (with-temp-file other (insert "(package widgets)\n(defn sibling [] -> int 2)\n"))
+          (with-temp-buffer
+            (kvist-mode)
+            (setq buffer-file-name file)
+            (insert-file-contents file)
+            (cl-letf (((symbol-function 'kvist--live-tooling-symbols) (lambda (&rest _) nil)))
+              (should (seq-find (lambda (s) (equal (plist-get s :name) "stale"))
+                                (kvist--editor-symbols)))
+              (goto-char (point-min))
+              (search-forward "stale")
+              (replace-match "fresh")
+              (narrow-to-region (line-beginning-position) (point-max))
+              (let ((kvist--manual-completion-request t))
+                (should-not (kvist--completion-symbols "stale")))
+              (should (equal (plist-get (car (kvist--complete-symbols "fre")) :file) file))
+              (should (equal (plist-get (car (kvist--lookup-symbols "sibling")) :file) other))
+              (should (equal (plist-get (car (kvist--xref-symbols "fresh")) :line) 2))
+              (should (string-match-p (regexp-quote (concat file ":2"))
+                                      (kvist--doc-text "fresh")))
+              (should-not (seq-find (lambda (s) (equal (plist-get s :name) "stale"))
+                                    (kvist--editor-symbols)))
+              (should (kvist--complete-symbols "stale" file))
+              (should-not (directory-files dir nil "\\.kvist-symbols-")))))
+      (delete-directory dir t))))
+
 (ert-deftest kvist-xref-identifier-completion-keeps-source-context ()
   (with-temp-buffer
     (kvist-mode)
