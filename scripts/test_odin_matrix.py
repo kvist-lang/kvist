@@ -80,6 +80,7 @@ FOCUSED = (
     "scratch_stops_at_independent_callback_results",
     "scratch_separates_receivers_with_equal_item_types",
     "standard_protocols_match_each_explicit_receiver",
+    "mapcat_record_locals_check_mutations_through_helpers",
     "protocol_callback_borrows_follow_reordered_declarations",
     "protocol_fold_tracks_seed_and_items_separately",
     "protocol_buffer_arguments_check_the_declared_item_slot",
