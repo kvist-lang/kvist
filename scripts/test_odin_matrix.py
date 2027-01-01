@@ -17,6 +17,9 @@ ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
     "transform_callbacks_accept_reexported_item_types",
     "transform_callbacks_keep_distinct_item_identity",
+    "transform_destinations_accept_reexported_item_types",
+    "transform_destinations_preserve_nominal_types_and_entry_fields",
+    "transform_destinations_retain_aliased_data",
     "imported_for_bindings_shadow_package_declarations_only_in_the_body",
     "borrowed_result_cleanup_checks_the_selected_slot",
     "projection_calls_follow_forwarded_record_fields",

@@ -331,8 +331,7 @@ emit_reduction_segment :: proc(
         write_transform_reduce_text(b, 2+close, update)
     } else {
         spec := sink.output
-        if sink.kind == .Append { spec, _, _ = transform_into_output_spec(result_ty) }
-        if !transform_into_output_accepts_value(spec, ty) {
+        if !transform_into_output_accepts_value(e, spec, ty) {
             return {message = fmt.tprintf("into transform output value type is %s, but pipeline produces %s", transform_into_output_value_description(spec), ty), span = transform.span}
         }
         emit_transform_into_output_write(b, 2+close, spec, value, result)

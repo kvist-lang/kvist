@@ -184,18 +184,19 @@ emit_direct_transform :: proc(
         update, err, ok := transform_reduce_update_text(e, sink.reducer, out, sink.result_ty, value, ty)
         if !ok { return "", err, false }
         write_transform_reduce_text(&b, 2+close, update)
-    } else if sink.kind == .Append {
-        expected, _ := dynamic_array_element_type(sink.result_ty)
-        if ty != expected {
-            return "", {message = fmt.tprintf("into! transform target element type is %s, but pipeline produces %s", expected, ty), span = form.items[1].span}, false
-        }
-        append_indent(&b, 2+close)
-        emit_transform_array_append(&b, out, value, ty)
     } else {
-        if !transform_into_output_accepts_value(sink.output, ty) {
+        if !transform_into_output_accepts_value(e, sink.output, ty) {
+            if sink.kind == .Append {
+                return "", {message = fmt.tprintf("into! transform target element type is %s, but pipeline produces %s", sink.output.value_ty, ty), span = form.items[1].span}, false
+            }
             return "", {message = fmt.tprintf("into transform output value type is %s, but pipeline produces %s", transform_into_output_value_description(sink.output), ty), span = form.items[1].span}, false
         }
-        emit_transform_into_output_write(&b, 2+close, sink.output, value, out)
+        if sink.kind == .Append {
+            append_indent(&b, 2+close)
+            emit_transform_array_append(&b, out, value, sink.output.value_ty)
+        } else {
+            emit_transform_into_output_write(&b, 2+close, sink.output, value, out)
+        }
     }
     emit_transform_closers(&b, 2+close, close)
     strings.write_string(&b, "    }\n")

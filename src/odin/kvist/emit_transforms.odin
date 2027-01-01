@@ -1766,7 +1766,7 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
     target, issue, valid := transform_collection_target(e, form, layout)
     if !valid { return "", issue, false }
     output_ty := target.ty
-    output_spec, err_output_spec, ok_output_spec := transform_into_output_spec(native_array_type(e, output_ty))
+    output_spec, err_output_spec, ok_output_spec := transform_into_output_spec(e, output_ty)
     if !ok_output_spec {
         err_output_spec.span = form.items[1].span
         return "", err_output_spec, false
@@ -1791,15 +1791,15 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_target_ty {
         return "", Compile_Error{message = "into! transform expects a target with an obvious dynamic array type; bind or annotate it first", span = target_form.span}, false
     }
-    _, ok_target_elem_ty := dynamic_array_element_type(target_ty)
-    if !ok_target_elem_ty {
+    spec, _, valid := transform_into_output_spec(e, target_ty)
+    if !valid || spec.kind != .Dynamic_Array {
         return "", Compile_Error{message = "into! transform currently expects a dynamic array target", span = target_form.span}, false
     }
     target_text, err_target, ok_target := emit_expr(e, target_form)
     if !ok_target {
         return "", err_target, false
     }
-    return emit_transform_traversal(e, form, layout, {kind = .Append, target = target_text, result_ty = target_ty})
+    return emit_transform_traversal(e, form, layout, {kind = .Append, output = spec, target = target_text, result_ty = target_ty})
 }
 
 scalar_transform_step :: proc(kind: Transform_Step_Kind) -> bool {
@@ -2289,12 +2289,16 @@ entry_type_parts :: proc(type_text: string) -> (key, value: string, ok: bool) {
     return parts[0], parts[1], true
 }
 
-transform_into_output_accepts_value :: proc(spec: Transform_Into_Output, value_ty: string) -> bool {
+// A collection and a Reducible can spell the same element type through
+// different packages. Check identity as for callback inputs, retaining
+// the declared destination types for code generation and diagnostics.
+transform_into_output_accepts_value :: proc(e: ^Emitter, spec: Transform_Into_Output, value_ty: string) -> bool {
     if spec.kind == .Map && spec.value_ty == "" {
-        key_ty, val_ty, ok_entry := entry_type_parts(value_ty)
-        return ok_entry && key_ty == spec.map_key_ty && val_ty == spec.map_val_ty
+        key_ty, val_ty, ok_entry := entry_type_parts(resolved_zero_type_text(e, value_ty, preserve_distinct = true))
+        return ok_entry && callback_type_texts_equivalent(e, key_ty, spec.map_key_ty) &&
+               callback_type_texts_equivalent(e, val_ty, spec.map_val_ty)
     }
-    return value_ty == spec.value_ty
+    return callback_type_texts_equivalent(e, value_ty, spec.value_ty)
 }
 
 transform_into_output_value_description :: proc(spec: Transform_Into_Output) -> string {
@@ -2304,7 +2308,8 @@ transform_into_output_value_description :: proc(spec: Transform_Into_Output) -> 
     return spec.value_ty
 }
 
-transform_into_output_spec :: proc(output_ty: string) -> (spec: Transform_Into_Output, err: Compile_Error, ok: bool) {
+transform_into_output_spec :: proc(e: ^Emitter, target_ty: string) -> (spec: Transform_Into_Output, err: Compile_Error, ok: bool) {
+    output_ty := native_array_type(e, target_ty)
     spec.output_ty = output_ty
     if output_ty == "Data" {
         spec.kind = .Data_Vector
@@ -2314,6 +2319,8 @@ transform_into_output_spec :: proc(output_ty: string) -> (spec: Transform_Into_O
     if elem_ty, ok_elem := dynamic_array_element_type(output_ty); ok_elem {
         spec.kind = .Dynamic_Array
         spec.value_ty = elem_ty
+        // A Data alias still needs a retained append.
+        if resolved_zero_type_text(e, elem_ty, preserve_distinct = true) == "Data" { spec.value_ty = "Data" }
         return spec, {}, true
     }
     if key_ty, value_ty, ok_map := map_type_parts(output_ty); ok_map && value_ty == "struct{}" {
