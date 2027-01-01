@@ -199,3 +199,32 @@ imported_transform_errors_point_to_the_consumer :: proc(t: ^testing.T) {
         testing.expect_value(t, issue.span.end, strings.index(source, sample[1])+len(sample[1]))
     }
 }
+
+@(test)
+callable_generated_receivers_are_distinct_across_packages :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    dir, err := os.make_directory_temp("", "kvist-reader-scope-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    for pkg, i in ([]string{"left", "right"}) {
+        if !testing.expect(t, os.make_directory(fmt.tprintf("%s/%s", dir, pkg)) == nil) { return }
+        source := fmt.tprintf(`(package %s)
+(import "kvist:protocols/readers" :refer [defreader])
+(defreader Amount amount read-amount)
+(defn- read-amount [field: Amount x: int] -> int (+ x %d))`, pkg, i+1)
+        if !testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/%s/main.kvist", dir, pkg), source) == nil) { return }
+    }
+    main := fmt.tprintf("%s/main.kvist", dir)
+    if !testing.expect(t, os.write_entire_file_from_string(main, `(package main)
+(import a "left")
+(import b "right")
+(defn main [] (println (a.amount 41) (b.amount 41)))`) == nil) { return }
+    result, issue, ok := kvist.compile_path_with_package_artifacts(main)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    defer kvist.package_emit_result_delete(&result)
+    for part in ([]string{"a__read_amount(", "a__amount, 41)", "b__read_amount(", "b__amount, 41)"}) {
+        testing.expectf(t, strings.contains(result.root.output, part), "%s missing from %s", part, result.root.output)
+    }
+}

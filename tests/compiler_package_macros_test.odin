@@ -1598,3 +1598,28 @@ compile_nested_source_package_qualified_macro :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(output, "42"), true)
     testing.expect_value(t, strings.contains(output, "forty_two"), false)
 }
+
+@(test)
+macro_name_preserves_source_spelling_while_update_uses_the_resolved_function :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-macro-spelling-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    if !testing.expect(t, os.make_directory(fmt.tprintf("%s/lib", dir)) == nil) { return }
+    path := fmt.tprintf("%s/lib/lib.kvist", dir)
+    if !testing.expect(t, os.write_entire_file_from_string(path, `(package lib)
+(defmacro- label [sym] (name sym))
+(defn inc [x: int] -> int (+ x 20))
+(defn total__due [] -> int (let [n 22] (update! n inc) n))
+(defn title [] -> string (label total__due))`) == nil) { return }
+    main := fmt.tprintf("%s/main.kvist", dir)
+    if !testing.expect(t, os.write_entire_file_from_string(main, `(package main)
+(import a "lib")
+(defn main [] (println (a.title) (a.total__due)))`) == nil) { return }
+    output, issue, ok := kvist.compile_path(main)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.contains(output, `return "total__due"`), output)
+    testing.expect(t, strings.contains(output, "n = a__inc(n)"), output)
+}

@@ -200,3 +200,55 @@ generated_binding_fields_follow_nested_constructors_and_cache_edits :: proc(t: ^
         }
     }
 }
+
+@(test)
+generated_package_names_use_the_callers_spelling_and_scope :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-generated-names-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    for name in ([]string{"gen", "lib"}) {
+        if !testing.expect(t, os.make_directory(fmt.tprintf("%s/%s", dir, name)) == nil) { return }
+    }
+    for file in ([][2]string{
+        {"gen/gen.kvist", `(package gen)
+(defmacro install [prefix type]
+  (let [bind (symbol (str "bind-" (name prefix)))
+        view (symbol (str (name type) "View"))]
+    (forms (quasiquote (defn (unquote bind) [] -> int 42))
+           (quasiquote (defstruct- Private [value: int]))
+           (quasiquote (defstruct (unquote view) [row: (unquote type)])))))`},
+        {"lib/schema.kvist", `(package lib)
+(import g "../gen")
+(defstruct Invoice [value: int])
+(g.install invoice Invoice)
+(defn invoice [] -> int (bind-invoice))`},
+        {"lib/client.kvist", `(package lib)
+(defstruct Page [item: InvoiceView])
+(defn- hidden [] -> Private (Private 0))
+(defn preview [] -> InvoiceView (InvoiceView (Invoice (invoice))))`},
+    }) {
+        if !testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/%s", dir, file[0]), file[1]) == nil) { return }
+    }
+    main := fmt.tprintf("%s/main.kvist", dir)
+    for name in ([]string{"InvoiceView", "Private"}) {
+        source := fmt.tprintf(`(package main)
+(import b "lib")
+(defn main [] (println (b.preview) (b.%s (b.Invoice 1))))`, name)
+        if !testing.expect(t, os.write_entire_file_from_string(main, source) == nil) { return }
+        output, issue, ok := kvist.compile_path(main)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if name == "Private" {
+            testing.expect(t, !ok && issue.message == "source package member is private or undefined: b.Private", issue.message)
+            continue
+        }
+        if !testing.expect(t, ok, issue.message) { return }
+        for part in ([]string{
+            "b__bind_invoice :: proc(", "return b__bind_invoice()",
+            "b__InvoiceView :: struct", "row: b__Invoice", "item: b__InvoiceView",
+            "-> b__Private", "-> b__InvoiceView", "return b__InvoiceView{b__Invoice{b__invoice()}}",
+            "b__InvoiceView{b__Invoice{1}}",
+        }) { testing.expectf(t, strings.contains(output, part), "%s missing from %s", part, output) }
+    }
+}

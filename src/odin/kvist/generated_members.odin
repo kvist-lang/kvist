@@ -3,7 +3,7 @@ package kvist
 import "core:fmt"
 import "core:strings"
 
-// A top-level source macro can emit constants and procedures after several expansions.
+// A top-level source macro can emit declarations after several expansions.
 // Keep the caller's original package and any unresolved member references
 // until the actual declarations are available. Never evaluate a generator
 // a second time merely to discover its output.
@@ -18,7 +18,8 @@ Generated_Members :: struct {
 }
 
 Generated_Package :: struct {
-    names, exports, bindings: [dynamic]string,
+    declarations: [dynamic]CST_Top_Form, // Borrow expanded forms until package resolution.
+    exports: [dynamic]string,
 }
 
 Pending_Member :: struct {
@@ -70,14 +71,12 @@ discover_expanded_members :: proc(top: CST_Top_Form, forms: []CST_Form) {
     pkg := state.packages[owner]
     for form in forms {
         head := decl_head_name(form)
-        if head != "defn" && head != "defn-" && head != "def" && head != "def-" { continue }
+        if !is_top_level_decl_head(head) || is_macro_decl_head(head) { continue }
         name, ok := decl_symbol_name(form)
         if !ok || member_already_qualified(owner, name) { continue }
-        append_unique_string_clone(&pkg.names, name)
-        if head == "def" || head == "def-" { append_unique_string_clone(&pkg.bindings, name) }
-        if is_public_decl_head(head) { append_unique_string_clone(&pkg.exports, name) }
+        append(&pkg.declarations, CST_Top_Form{form = form})
     }
-    if len(pkg.names) > 0 { state.packages[owner] = pkg }
+    if len(pkg.declarations) > 0 { state.packages[owner] = pkg }
 }
 
 member_already_qualified :: proc(owner, name: string) -> bool {
@@ -135,12 +134,16 @@ finish_generated_members :: proc(expanded: []CST_Top_Form, imports: ^Root_Import
     // Resolve newly introduced names in declarations in the originating
     // package, including forward references in sibling files. Reuse normal
     // lexical shadowing rules. Pre-existing package names stay canonical.
-    for owner, pkg in state.packages {
-        index := index_rewrite_locals(pkg.names[:])
+    for owner, &pkg in state.packages {
+        // Index the entire expansion before rewriting any declaration.
+        // Generated types, bindings and functions follow the same scope
+        // and visibility rules as their handwritten counterparts.
+        declarations := pkg.declarations[:]
+        names := collect_local_decl_names(declarations)
+        defer delete(names)
+        pkg.exports = collect_public_decl_names(declarations)
+        index := index_rewrite_locals(names[:], declarations)
         defer delete(index.declarations)
-        // Expanded declarations may be rewritten in any order. Remember
-        // their binding roots before adding any package prefixes.
-        for name in pkg.bindings { index.declarations[name] = .Binding }
         for &top in expanded {
             if state.owners[top.source_path] != owner { continue }
             head := decl_head_name(top.form)
@@ -155,8 +158,9 @@ finish_generated_members :: proc(expanded: []CST_Top_Form, imports: ^Root_Import
                 top.form = form
                 continue
             }
-            if head != "defn" && head != "defn-" && head != "def" && head != "def-" &&
-               head != "defvar" && head != "defvar-" && head != "deftransform" && head != "deftransform-" { continue }
+            // Reuse normal package resolution for all declarations that
+            // can refer to a generated member. Macros already expanded.
+            if !is_top_level_decl_head(head) || is_macro_decl_head(head) { continue }
             if _, ok := decl_symbol_name(top.form); !ok { continue }
             // Strip only the package prefix. The colon in a typed binding
             // such as rank: is syntax and must survive the second pass.

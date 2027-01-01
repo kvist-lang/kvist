@@ -113,12 +113,17 @@
   [body]
   body)
 
+;; Use the resolved import alias in generated type references. The
+;; source spelling returned by name may also name a caller binding.
+(defmacro- test-context-type []
+  (symbol (str "^" (text 'testing) ".T")))
+
 (defmacro- emit-fixture-chain-template-body
   [fixtures]
   (if (= (count fixtures) 0)
     '(unquote body)
     `(~(first fixtures) t
-      (fn [t: ~(symbol (str "^" (name 'testing) ".T"))]
+      (fn [t: ~(test-context-type)]
         ~(emit-fixture-chain-template-body (rest fixtures))))))
 
 (defmacro- emit-fixture-chain-template
@@ -158,13 +163,13 @@
   (if (list? expr)
     (let [head (first expr)]
       (if (symbol? head)
-        (if (= (name head) "=")
+        (if (= (text head) "=")
           (if (= (count expr) 3)
             (if (= msg nil)
               (emit-value-equality (nth expr 1) (nth expr 2))
               `(__kvist_test_expect t (= ~(nth expr 1) ~(nth expr 2)) ~msg))
             (error "t.is with = expects exactly two operands"))
-          (if (= (name head) "not")
+          (if (= (text head) "not")
             (if (= (count expr) 2)
               (if (= msg nil)
                 `(__kvist_test_expect t (not ~(nth expr 1)))
@@ -186,7 +191,7 @@
     (forms
       `(import testing "core:testing")
       `@test
-      `(defn ~name [t: ~(symbol (str "^" (name 'testing) ".T"))]
+      `(defn ~name [t: ~(test-context-type)]
          ~(__kvist_test_wrap_once
             (__kvist_test_wrap_each
               `(do ~@body)))))
@@ -195,7 +200,7 @@
       `@test
       `(defn ~name
          ~doc
-         [t: ~(symbol (str "^" (name 'testing) ".T"))]
+         [t: ~(test-context-type)]
          ~(__kvist_test_wrap_once
             (__kvist_test_wrap_each
               `(do ~@body)))))))

@@ -209,9 +209,18 @@ a different package, use `(let [r a.rank] r.id)` in the client. The
 package export check may reject `a.rank.id` for a record whose fields
 it cannot see, including a handwritten binding.
 
-The compiler checks pending references against the actual expansion.
-It runs no extra discovery expansion. This rule covers constants and
-functions. It does not establish discovery for generated types.
+A generated struct also belongs to the invoking package. For example,
+a macro can build `InvoiceView` with `(symbol (str (name type) "View"))`
+when the caller passes its own `Invoice` type. Sibling files can use
+`InvoiceView` in field types, return types and constructors. Clients can
+use `b.InvoiceView` when the macro emits a public `defstruct`.
+A `defstruct-` stays private. Two packages can each generate an `Amount`
+type and register a different [reader](protocols.md#calling-a-struct-value)
+for it.
+
+The compiler indexes the declarations after expansion using the same
+package rules as for handwritten declarations. It checks pending
+references against that index without running the generator again.
 
 ## Form Inspection
 
@@ -298,11 +307,13 @@ Constructors and text helpers:
 (gensym "tmp")
 ```
 
-Use `source` when the original token spelling is data, such as EDN-style
-keywords in DSLs. `name` and `text` normalize symbols and keywords. When a
-macro receives a source form whose package-qualified symbol was rewritten for
-emission, `name` reports the original member name rather than the generated
-implementation symbol, so package DSLs do not need generated-name checks.
+Use `source` for token spellings such as EDN-style keywords. Use `name`
+to derive a new identifier from a symbol. Both `invoice` in its own
+package and `b.invoice` in a client give `"invoice"`, even when the
+compiler has already resolved the declaration. An explicit `__` in a
+source name survives. Use `text` when the resolved symbol matters, for
+example to distinguish a package function called `inc` from a built-in
+operation. Splice the original symbol to keep its binding in a call.
 
 `nth` and `slice` accept an integer computed by a macro or a literal
 passed as syntax. For example, `(defmacro pick [xs i] (nth xs i))`
