@@ -373,10 +373,20 @@ projection_discards_misses :: proc(e: ^Emitter, contract: Collection_Contract) -
 // Two callbacks with the same signature can disagree about ownership.
 // Adapt the static callback at this use, never the shared reduction body.
 projection_callback_text :: proc(
-    e: ^Emitter, contract: Collection_Contract, arg: CST_Form, text: string, captures: []string = nil,
+    e: ^Emitter, paths: []Collection_Contract, idx: int, arg: CST_Form, text: string, captures: []string = nil,
 ) -> string {
-    if arg.local_call || contract.outputs != 2 ||
-       (contract.result != .Projection && contract.result != .Optional_Projection) { return text }
+    if arg.local_call { return text }
+    // Several receiver paths can end at the same formal callback. Its
+    // signature and guarded uses are shared, so adapt the argument once.
+    contract: Collection_Contract
+    for path in paths {
+        if path.callback == idx && path.outputs == 2 &&
+           (path.result == .Projection || path.result == .Optional_Projection) {
+            contract = path
+            break
+        }
+    }
+    if contract.decl == nil { return text }
     decl: ^Proc_Decl
     literal: Proc_Decl
     if arg.kind == .Symbol {
