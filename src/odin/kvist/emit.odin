@@ -773,7 +773,9 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                     if err_mapping.message != "" { return "", err_mapping, false }
                 }
             }
-            specialized_call, handled_specialized, err_specialized, ok_specialized := emit_specialized_proc_call_if_needed(e, call_name, proc_decl, origin, call_args, form.span, collection_call, emitted_name)
+            projection := Collection_Contract{callback = -1}
+            if forwarding_map { projection = collection_contract(e, origin) }
+            specialized_call, handled_specialized, err_specialized, ok_specialized := emit_specialized_proc_call_if_needed(e, call_name, proc_decl, projection, call_args, form.span, collection_call, emitted_name)
             if handled_specialized {
                 if !ok_specialized {
                     return "", err_specialized, false
@@ -809,8 +811,8 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                         arg_texts_with_defaults[0] = fmt.tprintf("(proc(%s) -> %s)(%s)", mapping.inputs, mapping.output, arg_texts_with_defaults[0])
                     }
                 }
-                if len(call_args) == 2 && len(arg_texts_with_defaults) == 2 {
-                    arg_texts_with_defaults[0] = projection_callback_text(e, origin, call_args[0], arg_texts_with_defaults[0])
+                if idx := projection.callback; idx >= 0 && idx < len(call_args) {
+                    arg_texts_with_defaults[idx] = projection_callback_text(e, projection, call_args[idx], arg_texts_with_defaults[idx])
                 }
             }
             if specialized, found := static_callback_forward(e, proc_decl, call_args, arg_texts_with_defaults[:], emitted_name); found {
