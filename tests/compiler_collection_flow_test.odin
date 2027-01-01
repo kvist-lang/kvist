@@ -1,7 +1,9 @@
 package tests
 
-import "core:testing"
 import "core:fmt"
+import "core:strings"
+import "core:testing"
+import kvist "../src/odin/kvist"
 
 FLOW_SOURCE :: `(package main)
 (import coll "kvist:coll")
@@ -67,4 +69,16 @@ protocol_fold_tracks_seed_and_items_separately :: proc(t: ^testing.T) {
         (finish right initial start)))`, "one.events")
     check_reduction_borrow(t, FLOW_SOURCE, `history (reductions newest "" right)]
         (defer (delete two.events)) history[1]))`, "two.events")
+}
+
+@(test)
+protocol_buffer_arguments_check_the_declared_item_slot :: proc(t: ^testing.T) {
+    source :: INTO_SIGNAL_PREFIX + `(defn combine [rows: (c.Reducible $R $V), n: int, suffix: [dynamic]V] -> [dynamic]V
+  (into suffix (take n) rows))
+(defn bad [rows: Signal, before: Data] -> [dynamic]int (combine rows 1 before))`
+    out, issue, ok := kvist.compile_source(source)
+    defer delete(out)
+    defer kvist.compile_error_delete(&issue)
+    testing.expect(t, !ok && strings.contains(issue.message, "argument 3 requires [dynamic]int, got Data"), issue.message)
+    testing.expect_value(t, issue.span.start, strings.index(source, "before))"))
 }

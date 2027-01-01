@@ -708,17 +708,6 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
                     err: Compile_Error
                     call, err = prepare_mapping_call(e, proc_decl, form)
                     if err.message != "" { return "", err, false }
-                    // The source selects the Reducible overload. Its array
-                    // destination cannot accept an existing Data snapshot.
-                    if len(form.items) == 3 && strings.has_suffix(origin.name, "__into_array") &&
-                       reduction_collection_operation(e, origin.name) == "into_array" {
-                        if ty, known := obvious_form_type(e, form.items[1]); known && type_text_is_managed_value(e, ty) {
-                            return "", Compile_Error{
-                                message = "into with a Data destination requires sequential Data as the source. Use (into Data (map f) source) to collect it first",
-                                span = form.items[2].span,
-                            }, false
-                        }
-                    }
                 }
             }
             if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:], emitted_head = &head); specialized {

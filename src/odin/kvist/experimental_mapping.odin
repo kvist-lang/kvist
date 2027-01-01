@@ -195,7 +195,21 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
                 }
             }
         }
+        // Dispatch on the receiver cannot convert a Data argument into
+        // native item storage. Check each slot before specialization loses T.
         if item.name != "" {
+            for p, i in callee.params {
+                elem, array := dynamic_array_element_type(p.ty)
+                if !array || elem != item.name { continue }
+                actual, known := obvious_form_type(e, args[i])
+                if !known || !type_text_is_managed_value(e, actual) { continue }
+                if installed_collection_decl(e, callee.name) && callee.returns.single_ty == p.ty {
+                    return {}, {message = "into with a Data destination requires sequential Data as the source. Use (into Data (map f) source) to collect it first",
+                                span = args[item.index].span}
+                }
+                return {}, {message = fmt.tprintf("argument %d requires [dynamic]%s, got Data", i+1, extension_display_name(element)),
+                            span = args[i].span}
+            }
             append(&item_names, item.name)
             append(&item_types, element)
         }
