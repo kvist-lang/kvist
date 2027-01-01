@@ -298,8 +298,10 @@ result_path_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, 
 result_forwarded_buffer :: proc(callee: ^Proc_Decl, form: CST_Form) -> (CST_Form, bool) {
     if len(callee.body) != 1 { return {}, false }
     value := reduction_forwarded_result(callee.body[0])
-    for param, i in callee.params {
-        if result_symbol_maps_to_name(value, param.name) { return form.items[i+1], true }
+    positions := direct_argument_slots(callee, form.items[1:])
+    defer delete(positions)
+    for pos, slot in positions {
+        if result_symbol_maps_to_name(value, callee.params[slot].name) { return form.items[pos], true }
     }
     return {}, false
 }
@@ -309,7 +311,7 @@ result_forwarded_buffer :: proc(callee: ^Proc_Decl, form: CST_Form) -> (CST_Form
 result_buffer_source :: proc(frame: Result_Path_Frame, form: CST_Form) -> CST_Form {
     value := form
     for {
-        callee, found := result_path_call(frame, value)
+        callee, found := result_path_callee(frame, value)
         if !found { break }
         record_view_dependency(frame.proof.e, callee.name)
         arg, forwarded := result_forwarded_buffer(callee, value)
@@ -372,7 +374,19 @@ result_buffer_call_stable :: proc(frame: Result_Path_Frame, call: CST_Form, name
         if arg.decl == nil { continue }
         record_view_dependency(frame.proof.e, fn.name)
         effect := argument_storage(frame.proof.e, arg)
-        if effect.kind == .Consume || effect.kind == .Delete || effect.kind == .Conditional_Delete { return false }
+        if effect.kind == .Read || effect.kind == .Write_Elements { continue }
+        if effect.kind != .Unknown { return false }
+        // A pure identity only introduces another alias, checked at its
+        // use. An unused parameter cannot affect storage. Other unresolved
+        // native buffer uses are insufficient evidence for a second owner.
+        param := fn.params[arg.slot]
+        ty := native_array_type(frame.proof.e, param.ty)
+        if !type_text_is_dynamic_array(ty) && !type_text_is_slice(ty) { continue }
+        if len(fn.body) == 0 || storage_has_opaque_code(fn.body[:]) { return false }
+        if len(fn.body) == 1 && result_symbol_maps_to_name(reduction_forwarded_result(fn.body[0]), param.name) { continue }
+        for stmt in fn.body {
+            if record_mentions(stmt, param.name) { return false }
+        }
     }
     return true
 }

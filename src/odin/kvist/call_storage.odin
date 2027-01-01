@@ -6,16 +6,29 @@ import "core:strings"
 // Facts about a selected parameter, not instructions to emit a delete.
 // In particular, consuming an argument need not destroy it. Unknown is
 // never evidence that the caller can discard storage or keep a view.
+Storage_Effect :: enum {Unknown, Read, Write_Elements, Consume, Delete, Conditional_Delete}
+
 Call_Storage :: struct {
     argument: Call_Argument,
     field: string,
-    kind: enum {Unknown, Read, Write_Elements, Consume, Delete, Conditional_Delete},
+    kind: Storage_Effect,
     returns_argument: bool, // The result is the very same pointer. Its use matters too.
     guard: Parameter_Cleanup_Guard,
     before_delete: []CST_Form, // Borrowed prefix for a direct array destructor.
 }
 
 argument_storage :: proc(e: ^Emitter, arg: Call_Argument, field := "") -> (fact: Call_Storage) {
+    fact = storage_direct_effect(e, arg, field)
+    if field == "" && (fact.kind == .Unknown || fact.kind == .Consume || fact.kind == .Conditional_Delete) {
+        forwarded := storage_forwarded_effect(e, arg)
+        if forwarded.kind == .Delete || (fact.kind == .Unknown && forwarded.kind != .Unknown) {
+            return forwarded
+        }
+    }
+    return
+}
+
+storage_direct_effect :: proc(e: ^Emitter, arg: Call_Argument, field := "") -> (fact: Call_Storage) {
     fact.argument, fact.field = arg, field
     decl := arg.decl
     if decl == nil { return }
@@ -46,13 +59,59 @@ argument_storage :: proc(e: ^Emitter, arg: Call_Argument, field := "") -> (fact:
         fact.kind = .Consume
     } else if record, known := find_struct_decl(e, param.ty); known || type_text_is_map(ty) {
         if observes_parameter_buffers(e, decl, arg.slot, record) { fact.kind = .Read }
-    } else if type_text_is_dynamic_array(ty) && observes_parameter_buffers(e, decl, arg.slot, nil) {
+    } else if (type_text_is_dynamic_array(ty) || type_text_is_slice(ty)) && observes_parameter_buffers(e, decl, arg.slot, nil) {
         fact.kind = .Read
     } else if writes, returns_argument := parameter_element_effect(e, decl, param); writes {
         fact.kind = .Write_Elements
         fact.returns_argument = returns_argument
     }
+    if (fact.kind == .Unknown || fact.kind == .Consume) &&
+       (type_text_is_dynamic_array(ty) || type_text_is_slice(ty)) {
+        visited: map[Buffer_Parameter]bool
+        defer delete(visited)
+        if storage_release_reachable(e, {decl, arg.slot}, &visited, &fact.guard) {
+            fact.kind = .Conditional_Delete
+        }
+    }
     return
+}
+
+// A visible release anywhere in the call graph defeats a second cleanup.
+// Only a definite delete can discharge the caller's obligation. Reuse the
+// field cleanup index and keep the original guard in the callee's scope.
+storage_release_reachable :: proc(
+    e: ^Emitter, key: Buffer_Parameter, visited: ^map[Buffer_Parameter]bool, guard: ^Parameter_Cleanup_Guard,
+) -> bool {
+    if visited^[key] { return false }
+    visited^[key] = true
+    decl := key.decl
+    record_view_dependency(e, decl.name)
+    param := decl.params[key.slot]
+    proof := Result_Path_Proof{e = e}
+    frame := Result_Path_Frame{proof = &proof, key = {decl = decl}}
+    for site in parameter_cleanup_sites(e, decl, key.slot) {
+        form := site.form
+        if form.items[0].local_call { continue }
+        released := false
+        if decl_head_name(form) == "delete" && len(form.items) == 2 &&
+           result_symbol_maps_to_name(form.items[1], param.name) && procedure_uses_builtin_delete(e, decl) {
+            released = true
+        } else if fn, found := result_path_callee(frame, form); found {
+            call := selected_arguments(fn, form.items[1:])
+            for value, i in call.actuals {
+                if !result_symbol_maps_to_name(value, param.name) { continue }
+                slot, valid := call_parameter_index(call, i)
+                if !valid || native_array_type(e, fn.params[slot].ty) != native_array_type(e, param.ty) { continue }
+                if storage_release_reachable(e, {fn, slot}, visited, guard) { released = true; break }
+            }
+        }
+        if released {
+            query := Parameter_Field_Cleanup_Query{witness = guard}
+            parameter_cleanup_witness(e, decl, site, &query)
+            return true
+        }
+    }
+    return false
 }
 
 // Raw Odin can name a descriptor inside the literal, bypassing every
@@ -120,23 +179,20 @@ storage_predicate :: proc(frame: Result_Path_Frame, test: CST_Form, name: string
     for arg, i in pred.items[1:] {
         if !record_mentions(arg, name) { continue }
         if !storage_descriptor(arg, name, indirect) || !type_text_is_map(fn.params[i].ty) ||
-           argument_storage(frame.proof.e, {decl = fn, slot = i}).kind != .Read { return false }
+           !observes_parameter_buffers(frame.proof.e, fn, i, nil) { return false }
     }
     return true
 }
 
 parameter_element_effect :: proc(e: ^Emitter, decl: ^Proc_Decl, param: Param) -> (writes, returns_argument: bool) {
     indirect := strings.has_prefix(param.ty, "^")
-    ty := strings.trim_prefix(param.ty, "^")
-    record: ^Struct_Decl
-    if !plain_storage_elements(ty) {
-        if !indirect { return }
-        record, _ = find_struct_decl(e, ty)
-        if record == nil { return }
-    }
+    ty := native_array_type(e, param.ty)
+    if indirect {
+        base := strings.trim_prefix(ty, "^")
+        if _, found := find_struct_decl(e, base); !found && !plain_storage_elements(base) { return }
+    } else if !type_text_is_dynamic_array(ty) && !plain_storage_elements(ty) { return }
     record_view_dependency(e, decl.name)
     body := decl.body[:]
-    if storage_has_opaque_code(body) { return false, false }
     if indirect && decl.returns.single_ty == param.ty {
         last := body[len(body)-1]
         if decl_head_name(last) == "return" && len(last.items) == 2 { last = last.items[1] }
@@ -146,22 +202,10 @@ parameter_element_effect :: proc(e: ^Emitter, decl: ^Proc_Decl, param: Param) ->
     }
     proof := Result_Path_Proof{e = e}
     frame := Result_Path_Frame{proof = &proof, key = {decl = decl}}
-    for stmt in body {
-        if returns_argument && result_form_contains_return(stmt) { return false, false }
-        if !record_mentions(stmt, param.name) { continue }
-        if decl_head_name(stmt) == "if" && len(stmt.items) == 4 {
-            if !storage_predicate(frame, stmt.items[1], param.name, indirect) { return false, false }
-            for branch in stmt.items[2:] {
-                if !record_mentions(branch, param.name) { continue }
-                if !storage_element_store(branch, param.name, indirect, record) { return false, false }
-                writes = true
-            }
-        } else {
-            if !storage_element_store(stmt, param.name, indirect, record) { return false, false }
-            writes = true
-        }
+    if returns_argument {
+        for stmt in body { if result_form_contains_return(stmt) { return false, false } }
     }
-    return
+    return storage_body_effect(frame, body, param.name, ty) == .Write_Elements, returns_argument
 }
 
 // Resolve names in the producer's lexical scope, not in the scope of

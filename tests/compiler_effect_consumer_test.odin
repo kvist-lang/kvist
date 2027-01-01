@@ -16,6 +16,7 @@ result_buffers_check_each_helper_argument_before_cleanup :: proc(t: ^testing.T) 
 (defn forward [x: [dynamic]int] (finish x))
 (defn maybe [flag: bool xs: [dynamic]int] (when flag (delete xs)))
 (defn guarded [flag: bool xs: [dynamic]int] (when flag (finish xs)))
+(defn indirect [xs: [dynamic]int] (let [copy xs] (when (> (len copy) 0) (delete copy))))
 (defn choose [keep: [dynamic]int remove: [dynamic]int] (delete remove))
 (defn other [xs: []string] (println (len xs)))
 (def clean (overload other finish))
@@ -32,10 +33,12 @@ result_buffers_check_each_helper_argument_before_cleanup :: proc(t: ^testing.T) 
         {"(maybe (> n 0) out)", false},
         {"(guarded (> n 0) out)", false},
         {"(finish alias)", false},
+        {"(indirect out)", false},
         {"(let [tmp (relay out)] (finish tmp))", false},
         {"(let [tmp out] (fill tmp))", true},
         {"(let [tmp out tmp2 tmp] (finish tmp2))", false},
         {"(finish (relay out))", false},
+        {"(finish (relay :xs out))", false},
         {"(clean out)", false},
         {"(probe out flag)", true},
         {"(for [_ flag out] (probe out flag))", false},
@@ -69,11 +72,13 @@ result_buffers_check_each_helper_argument_before_cleanup :: proc(t: ^testing.T) 
 result_buffers_preserve_slice_lifetimes_across_calls :: proc(t: ^testing.T) {
     for sample in ([]struct{use: string, valid: bool}{
         {"(fill out)", true},
+        {"(discard (size out))", true},
         {"(done out)", false},
         {"(maybe (> n 0) out)", false},
     }) {
         source := fmt.aprintf(`(package main)
 (defn fill [part: []int] (set! part[0] 42))
+(defn size [part: []int] -> int (len part))
 (defn done [part: []int] (delete part))
 (defn maybe [flag: bool part: []int] (when flag (delete part)))
 (defn make-row [n: int] -> []int
