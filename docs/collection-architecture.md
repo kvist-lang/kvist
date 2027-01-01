@@ -28,6 +28,12 @@ include generated code, ownership checks and a callback forwarding issue.
 | D. Common library | [31 core operations](packages.md#core-collections), including sampling and adjacent values. | [Owned grouping](../experiments/owned-groups/README.md) still relies on a private producer contract. |
 | E and F | Direct callbacks preserve identity across wrappers. Managed named results and generic collection returns have new lifetime regressions. | Escaping closures and shared compiler queries remain separate work. |
 
+The [indexed traversal](protocols.md#traversing-an-indexed-source) and
+[exactly-one query](packages.md#selecting-exactly-one-item) compose through
+`Reducible`. A type author opts in to index order once. A consumer can
+then distinguish a single reading from an ambiguous result after at most
+two offers. Both operations live in the installed Kvist library.
+
 ## Where a collection capability belongs
 
 A source that can stop after each item can implement
@@ -103,7 +109,7 @@ all possible sources when the signature does not distinguish them.
 
 | Declaration relationship | Possible source of returned storage |
 |---|---|
-| The receiver supplies `T` and the procedure returns `T` or `[T, bool]` | The item returned by the receiver. |
+| The receiver supplies `T` and the procedure returns `T` in a single or named result | Each slot declared as `T` can carry that receiver’s item. A separate status value has its own lifetime. |
 | A callback accepts `T` and returns `U` or `[U, bool]` | The first callback result. Reading the item only to compute a flag does not retain it. |
 | A step takes `A` and `T` and returns `A` | The original seed, even on empty input, and any item the callback keeps. A history may keep earlier accumulators. |
 | An array or map contains groups of `T` | Each copied descriptor can still point at the receiver's storage. |
