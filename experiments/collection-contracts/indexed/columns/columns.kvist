@@ -1,0 +1,23 @@
+(package columns)
+(import c "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+
+;; Rows are assembled on demand from equally sized sensor columns.
+(defstruct Sample [station: int level: int])
+(defstruct Meter [sizes: int reads: int])
+(defstruct Columns [stations: []int levels: []int meter: ^Meter])
+
+(defn- height [xs: Columns] -> int
+  (inc! xs.meter^.sizes)
+  (len xs.stations))
+(defn- row [xs: Columns i: int] -> Sample
+  (inc! xs.meter^.reads)
+  (Sample xs.stations[i] xs.levels[i]))
+
+(extend-type Columns c.Counted (count height))
+(extend-type Columns c.Indexed (nth row))
+
+(defn- reduce-rows [step: (fn [acc: $A x: Sample] -> [value: A done?: bool])
+                    init: A source: Columns] -> A
+  (c.reduce-by-index step init source))
+(extend-type Columns c.Reducible (reduce-step reduce-rows))

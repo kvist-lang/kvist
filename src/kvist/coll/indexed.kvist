@@ -1,0 +1,24 @@
+(package coll)
+
+(defmacro reduce-by-index
+  "Implement reduce-step for a Counted, Indexed source. Read the size once
+  and stop before fetching another item when step signals done."
+  [step init xs]
+  (let [f (if (symbol? step) step (gensym "step"))
+        source (gensym "source")
+        size (gensym "size")
+        index (gensym "index")
+        acc (gensym "acc")
+        value (gensym "value")
+        done (gensym "done")]
+    `(let [~@(if (symbol? step) (forms) (forms f step))
+           ~acc ~init
+           ~source ~xs
+           ~size (coll.count ~source)
+           ~index 0]
+       (while (< ~index ~size)
+         (let [[~value ~done] (~f ~acc (coll.nth ~source ~index))]
+           (set! ~acc ~value)
+           (when ~done (break)))
+         (inc! ~index))
+       ~acc)))
