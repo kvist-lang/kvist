@@ -15,6 +15,14 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "pattern_bindings_reject_odin_name_collisions",
+    "pattern_bindings_stay_in_their_own_scopes",
+    "macro_templates_resolve_runtime_members_separately_from_evaluator_helpers",
+    "storage_relocation_follows_imported_generic_calls_after_edits",
+    "storage_relocation_is_a_parameter_effect",
+    "keyword_values_share_parameter_slots_and_deferred_cleanup",
+    "ambiguous_keyword_call_has_no_parameter_contract",
+    "keyword_value_counts_as_a_borrow_argument",
     "immediate_blocks_address_the_callers_storage",
     "address_of_inner_shadow_leaves_outer_capture_by_value",
     "immediate_blocks_check_address_uses_for_aggregate_results",

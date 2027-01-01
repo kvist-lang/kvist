@@ -43,7 +43,7 @@ storage_relocation_reachable :: proc(
         }
         fn, known := result_path_callee(frame, form)
         if !known { continue }
-        call := selected_arguments(fn, form.items[1:])
+        call := selected_arguments(fn, form.items[1:], e)
         for value, i in call.actuals {
             if !result_symbol_maps_to_name(value, param.name) { continue }
             slot, valid := call_parameter_index(call, i)

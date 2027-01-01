@@ -69,10 +69,10 @@ storage_relocation_follows_imported_generic_calls_after_edits :: proc(t: ^testin
     (println view[0])))`
     testing.expect(t, os.write_entire_file_from_string(main, source) == nil)
     for grows, i in ([]bool{false, true, false}) {
-        body := "(reserve a n)" if grows else "(println n)"
+        body := "(reserve a 64)" if grows else "(println mode)"
         lib := fmt.tprintf(`(package lib)
-(defn- inner [n: int a: ^[dynamic]$T] %s)
-(defn relay [p: ^[dynamic]$T] (inner :a p :n 64))`, body)
+(defn- inner [mode: keyword a: ^[dynamic]$T] %s)
+(defn relay [p: ^[dynamic]$T] (inner :example p))`, body)
         testing.expect(t, os.write_entire_file_from_string(path, lib) == nil)
         inputs := [?]kvist.Import_Fingerprint{{path, u64(i+1)}}
         for root in ([]string{cache, ""}) {
