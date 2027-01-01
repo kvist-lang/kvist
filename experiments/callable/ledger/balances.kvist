@@ -1,0 +1,18 @@
+(package balances)
+(import v "../ledger")
+
+(defstruct Balance [invoices: int amount: int])
+
+(defn- unpaid? [invoice: v.Entity] -> bool
+  (if-let [[settled known] (v.paid invoice)] (not settled) false))
+
+(def due (comp (filter unpaid?) (keep v.amount)))
+
+(defn- add [prior: Balance amount: int] -> Balance
+  (Balance (+ prior.invoices 1) (+ prior.amount amount)))
+
+(defn outstanding [account: v.Entity] -> Balance
+  (transduce due add (Balance) (v.referrers account v.customer)))
+
+(defn preview [account: v.Entity limit: int] -> Balance
+  (transduce (comp due (take limit)) add (Balance) (v.referrers account v.customer)))
