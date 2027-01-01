@@ -118,6 +118,14 @@ once and borrowed arrays remain usable.
 ./kvist test experiments/collection-contracts/projections/main.kvist --track-memory --ownership-audit
 ```
 
+## Passing storage through helpers
+
+[Printing and counting badges](effects/README.md) uses a helper to number
+each copy and another to update a tally. The tests stop halfway through
+a batch, cancel a tally and publish an empty one. They check that the
+borrowed names survive cleanup and that the caller receives the map
+only on success.
+
 ## Reusing methods and keyed reductions
 
 The [method example](methods/main.kvist) defines eligibility and scoring

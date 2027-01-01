@@ -392,9 +392,10 @@ This inference requires explicit returns with a record and a boolean in
 either order. Every exit must produce the same owned fields through
 known factories. The record can contain plain scalars and owned slices
 or dynamic arrays of plain scalars. A visible fill procedure can update
-scalar metadata and indexed elements. Passing the pointer on, deleting
-a field, replacing its descriptor or returning a borrowed field prevents
-this proof. Keep cleanup explicit when a field needs a deeper destructor.
+scalar metadata and indexed elements. A second helper can perform the
+write if Kvist can inspect every use of the pointer. Saving the pointer,
+deleting a field, replacing its descriptor or returning a borrowed field
+prevents this proof. Keep cleanup explicit when a field needs a deeper destructor.
 
 ### Returning a map built through a pointer
 
@@ -421,8 +422,8 @@ just one delete.
 
 The [argument analysis](../src/odin/kvist/call_storage.odin) distinguishes
 writing an entry from replacing the descriptor. It checks the selected
-parameter of a direct helper, or both the driver and the step of a
-reduction. The [accumulator check](../src/odin/kvist/accumulator_flow.odin)
+parameter through visible helpers. For a reduction it also checks both
+the driver and the step. The [accumulator check](../src/odin/kvist/accumulator_flow.odin)
 follows the seed through local bindings, loop updates, early returns and
 the first result of the selected step. A user adapter can implement the
 loop itself or forward the step and seed, as in
@@ -604,12 +605,21 @@ In the [tracked example](../experiments/data-integer-ranges/generated/vev/mixed/
 `b`. In `kvist lifetimes file.kvist --locals`, look for `cleanup-needed`
 on the first buffer and `delete` on the second.
 
-For a visible helper whose name suggests cleanup, the compiler follows
-the actual argument to the matching parameter. If all uses of that
-parameter are direct element writes to a slice or dynamic array of
-plain scalars, those writes preserve the buffer. An ownership annotation,
-passing the descriptor on or deleting it still prevents this conclusion.
-Passing the same buffer to both parameters lets the second consume it.
+Kvist follows each argument to the matching parameter, including through
+a wrapper that reorders the arguments. A read or an indexed write of a
+plain scalar preserves the buffer. Passing the same buffer to both
+parameters lets the second consume it.
+
+A helper that might delete the buffer changes what the caller can prove.
+For example, `(when flag (delete items))` rules out a second automatic
+delete on a returned buffer. It cannot satisfy a requirement to release
+the buffer on every path. Both `try` and `mapcat` check the original
+buffer and its local aliases. See the [positive and negative cases](../tests/compiler_effect_consumer_test.odin).
+
+An unconditional delete can be followed through a chain of single-call
+wrappers when the descriptor is forwarded exactly once, arguments are
+simple values and all calls resolve. Cleanup of fields inside each
+element requires separate evidence from the procedure that runs the loop.
 
 ### Borrowed collection items
 
