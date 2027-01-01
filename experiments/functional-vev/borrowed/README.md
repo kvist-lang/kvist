@@ -115,13 +115,18 @@ replacing an entry, then deletes the displaced copy. If cloning fails,
 it stops with a nil result and leaves the caller's table available for
 cleanup.
 
-With standard Kvist `ce7cfd5b`, both builds measured three allocations
+With standard Kvist `e5d907ad`, both builds measured three allocations
 for the copies and two still live at the end of the fold. The test
 checks that both buffers remain tracked after closing Vev, verifies
 their contents, then deletes each string and the map. No live bytes
-remain. The measurement covers these in-memory updates with successful
-allocations. It does not establish a static lifetime for a database
-handle or intercept allocator failures.
+remain.
+
+A second pass uses a one-byte arena for the next clone. Copying the
+first address fails before any entry changes. The step stops the fold
+and both entries still point to their original buffers. The test reads
+both after close and checks final cleanup. This covers copy failure in
+an existing table, while map growth and the lifetime of the database
+handle remain separate concerns.
 
 The [application suite](../README.md#invoice-application-and-migration-reports)
 covers migration and publication.

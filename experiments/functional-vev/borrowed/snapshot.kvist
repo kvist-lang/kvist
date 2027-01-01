@@ -36,6 +36,22 @@
       (panic "could not issue invoices"))
     db))
 
+;; Try to replace an existing value using an arena too small for the
+;; first address. Both the old descriptor and the other entry must survive.
+(defn- failed-replacement? [table: (ptr (map int string)) bills: []b.Invoice] -> bool
+  (let [previous (get table^ 100)
+        other (get table^ 101)
+        saved context.allocator
+        arena (zero mem.Arena)
+        storage ([]u8 [0])]
+    (mem.arena-init (addr arena) storage)
+    (set! context.allocator (mem.arena-allocator (addr arena)))
+    (let [result (coll.keyed delivery retain-address! table bills)]
+      (set! context.allocator saved)
+      (and (= result nil) (= arena.offset 0)
+           (= (raw-data previous) (raw-data (get table^ 100)))
+           (= (raw-data other) (raw-data (get table^ 101)))))))
+
 (t.deftest latest-destination-per-account
   (let [allocator context.allocator track (zero mem.Tracking-Allocator)]
     (mem.tracking-allocator-init (addr track) allocator allocator)
@@ -54,6 +70,7 @@
           copied (coll.keyed delivery retain-address! (addr owned) bills)]
       (let [copies (- track.total-allocation-count after)
             retained (- (len track.allocation-map) live)
+            preserved (failed-replacement? (addr owned) bills)
             matched (and a-ok b-ok c-ok (not stopped) (= (len borrowed) 2)
                          (= first.recipient.email "bo@example.org")
                          (= (raw-data borrowed[100]) (raw-data last.recipient.email))
@@ -70,6 +87,7 @@
           (delete owned)
           (set! context.allocator allocator)
           (t.is matched)
+          (t.is preserved)
           (t.is valid)
           (t.is (= before after))
           (t.is (and (= copies 3) (= retained 2)))
