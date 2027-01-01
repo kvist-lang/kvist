@@ -171,13 +171,7 @@ type_name_is_plain_scalar :: proc(e: ^Emitter, name: string, depth: int) -> bool
     ensure_emitter_indexes(e)
     if name not_in e.enum_indices && name not_in e.const_indices { return false }
     // A generic type can hide an enum or alias of the same name.
-    for local in e.local_types {
-        if local.ty == "typeid" && strings.trim_prefix(local.name, "$") == name { return false }
-        if !strings.contains(local.ty, "$") { continue }
-        params := generic_type_params_in_text(local.ty)
-        defer delete(params)
-        if generic_param_in_slice(params[:], name) { return false }
-    }
+    if caller_type_variable(e, name) { return false }
     // A package alias of a scalar or enum has the same storage as its
     // target. Only follow whole declared names. A pointer or view carrying
     // an enum still depends on the storage that contains it.
