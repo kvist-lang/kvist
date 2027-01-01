@@ -148,7 +148,8 @@ projected_stores_follow_the_key_result_and_destination :: proc(t: ^testing.T) {
     if !testing.expect(t, valid, err.message) { return }
     testing.expect(t, strings.contains(calls, "keys in dst borrow argument 2 (xs)"), calls)
     testing.expect(t, strings.contains(calls, "result keys borrow argument 1 (input)"), calls)
-    testing.expect_value(t, strings.count(calls, "keys in dst borrow"), 2)
+    testing.expect(t, strings.contains(calls, "keys in dst borrow argument 4 (xs)"), calls)
+    testing.expect_value(t, strings.count(calls, "keys in dst borrow"), 3)
 }
 
 @(test)
@@ -197,6 +198,8 @@ projected_values_follow_updates_across_callbacks :: proc(t: ^testing.T) {
         "(let [m (make (map string string))] (discard (fill (rows) (addr m))) (return m))",
         "(let [xs (rows) m (make (map string string)) stopped (fill :dst (addr m) :xs xs)] m)",
         "(forward (rows))",
+        `(let [xs (rows) m (make (map string string))] (set! (get m "item") (data.string (get (get xs 0) :id))) m)`,
+        `(let [xs (rows) id (data.string (get (get xs 0) :id)) m (make (map string string))] (set! m["item"] id) m)`,
         "(let [xs (rows) m (index xs)] m)",
     }) {
         source := fmt.tprintf("%s(defn rejected [] -> (map string string) %s)", prefix, body)
@@ -206,6 +209,18 @@ projected_values_follow_updates_across_callbacks :: proc(t: ^testing.T) {
         defer kvist.compile_error_delete(&issue)
         testing.expectf(t, !ok && strings.contains(issue.message, "returned map values borrow text from local Data"),
                         "%s: %s", body, issue.message)
+    }
+    for write in ([]string{
+        "(discard (coll.by-key! pick latest out xs))",
+        `(set! (get (deref out) "item") (data.string (get (get xs 0) :id)))`,
+    }) {
+        source := fmt.tprintf("%s(defn bad [out: (ptr (map string string))] (let [xs (rows)] %s))", prefix, write)
+        if !testing.expect(t, os.write_entire_file_from_string(path, source) == nil) { return }
+        output, issue, ok := kvist.compile_path(path)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        testing.expectf(t, !ok && strings.contains(issue.message, "caller-owned map values borrow text from local Data"),
+                        "%s: %s", write, issue.message)
     }
     controls :: `(defn observe [prior: string seen: bool key: string id: string] -> [next: string stop: bool]
   (return (if (= id "") "missing" key) (= id "last")))

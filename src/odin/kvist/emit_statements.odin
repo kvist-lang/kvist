@@ -1982,6 +1982,7 @@ emit_stmt :: proc(
         if err_immutable, immutable := immutable_def_mutation_error(e, form.items[1]); immutable {
             return err_immutable, false
         }
+        if issue := record_indexed_store(e, form.items[1], form.items[2]); issue.message != "" { return issue, false }
         lhs, err_lhs, ok_lhs := emit_expr(e, form.items[1])
         if !ok_lhs {
             return err_lhs, false

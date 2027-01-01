@@ -138,15 +138,43 @@ forwarded_key_source :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, source
     return 0
 }
 
-record_projected_stores :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl) {
+// Writes through a caller's pointer escape immediately. For a local
+// table the store is safe until the table itself escapes. A subsequent
+// write may replace a different entry and cannot clear earlier borrows.
+record_map_text :: proc(e: ^Emitter, name: string, part: Map_Part, source: CST_Form) -> Compile_Error {
+    origin := projected_source_origin(e, source)
+    if origin == .None { return {} }
+    // Queries can grow e.local_types, so resolve the binding again.
+    local := lookup_local_binding(e, name)
+    if local == nil { return {} }
+    if local.value_parameter && type_text_is_pointer_to_map(local.ty) {
+        return map_borrow_error("caller-owned", part, origin, source.span)
+    }
+    local.map_borrows[part] = origin
+    return {}
+}
+
+record_projected_stores :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl) -> Compile_Error {
+    has_table := false
+    for p in fn.params {
+        if type_text_is_pointer_to_map(p.ty) { has_table = true; break }
+    }
+    if !has_table { return {} }
+    call := selected_arguments(fn, form.items[1:])
     for arg, i in form.items[1:] {
-        if decl_head_name(arg) != "addr" || len(arg.items) != 2 || arg.items[1].kind != .Symbol { continue }
-        name := map_name(arg.items[1].text)
+        by_address := decl_head_name(arg) == "addr" && len(arg.items) == 2
+        table := arg.items[1] if by_address else arg
+        if table.kind != .Symbol { continue }
+        dst := call_argument(call, i)
+        if dst.decl == nil || !type_text_is_pointer_to_map(fn.params[dst.slot].ty) { continue }
+        name := map_name(table.text)
         defer delete(name)
         ty, known := lookup_local_type(e, name)
-        if !known || !type_text_is_map(ty) { continue }
-        dst := call_argument(selected_arguments(fn, form.items[1:]), i)
-        if dst.decl == nil { continue }
+        if !known { continue }
+        if !by_address {
+            if !type_text_is_pointer_to_map(ty) { continue }
+            ty = ty[1:]
+        }
         for part in Map_Part {
             if !map_contains_text(ty, part) { continue }
             slot := projected_store_slot(e, form, fn, dst.slot, part)
@@ -154,14 +182,35 @@ record_projected_stores :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl) {
             source := form.items[slot]
             input, typed := obvious_form_type(e, projected_key_root(source))
             if !typed || !(projected_data_source(input) || input == "string") { continue }
-            if origin := projected_source_origin(e, source); origin != .None {
-                // Queries can grow e.local_types, so resolve the binding again.
-                if local := lookup_local_binding(e, name); local != nil { local.map_borrows[part] = origin }
-            }
+            if issue := record_map_text(e, name, part, source); issue.message != "" { return issue }
             if e.call_inspection != nil {
-                label := fmt.tprintf("%s in %s borrow", map_part_name(part), arg.items[1].text)
+                label := fmt.tprintf("%s in %s borrow", map_part_name(part), table.text)
                 inspect_result_borrow(e, form, fn, fn.name, label, slot)
             }
         }
     }
+    return {}
+}
+
+record_indexed_store :: proc(e: ^Emitter, place, value: CST_Form) -> Compile_Error {
+    head := decl_head_name(place)
+    if (head != "__kvist_index" && head != "odin-get") || len(place.items) != 3 { return {} }
+    table := place.items[1]
+    pointer := decl_head_name(table) == "deref" && len(table.items) == 2
+    if pointer { table = table.items[1] }
+    if table.kind != .Symbol { return {} }
+    name := map_name(table.text)
+    defer delete(name)
+    ty, known := lookup_local_type(e, name)
+    if !known { return {} }
+    if pointer {
+        if !type_text_is_pointer_to_map(ty) { return {} }
+        ty = ty[1:]
+    }
+    for part in Map_Part {
+        if !map_contains_text(ty, part) { continue }
+        source := place.items[2] if part == .Key else value
+        if issue := record_map_text(e, name, part, source); issue.message != "" { return issue }
+    }
+    return {}
 }

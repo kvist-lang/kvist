@@ -137,8 +137,13 @@ projected_map_return_error :: proc(e: ^Emitter, form: CST_Form) -> Compile_Error
     for part in Map_Part {
         span, origin := projected_map_origin(e, form, part)
         if origin == .None { continue }
-        source := "local Data" if origin == .Data else "storage released in this scope"
-        return {message = fmt.tprintf("returned map %s borrow text from %s. Keep the source alive in the caller or store an independent copy", map_part_name(part), source), span = span}
+        return map_borrow_error("returned", part, origin, span)
     }
     return {}
+}
+
+map_borrow_error :: proc(where_: string, part: Map_Part, origin: Expiring_Text, span: Span) -> Compile_Error {
+    source := "local Data" if origin == .Data else "storage released in this scope"
+    return {message = fmt.tprintf("%s map %s borrow text from %s. Keep the source alive in the caller or store an independent copy",
+                                 where_, map_part_name(part), source), span = span}
 }
