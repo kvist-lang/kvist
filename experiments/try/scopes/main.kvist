@@ -127,3 +127,41 @@
   (let [[n ok] (select-branch false)]
     (t.is ok)
     (t.is (= n 11))))
+
+(defn- fetch [calls: ^int id: int] -> int
+  (inc! calls^)
+  id)
+
+(defn- checked-read [calls: ^int id: int] -> [result: int err: reader.Input-Error]
+  (set! result 17)
+  (let [id (try (reader.double-read (fetch calls id)))]
+    (return id nil)))
+
+(t.deftest a-checked-block-keeps-the-callers-fallback
+  (let [calls 0
+        [ok error] (checked-read (addr calls) 5)
+        [prior missing] (checked-read (addr calls) 0)
+        [partial status] (reader.double-read (fetch (addr calls) 0))]
+    (t.is (= calls 3))
+    (t.is (and (= ok 10) (= error nil)))
+    (t.is (and (= prior 17) (= missing .Missing)))
+    (t.is (and (= partial -1) (= status .Missing)))))
+
+(defn- decode-pair [xs: []int] -> [first: int last: int ok: bool]
+  (return xs[0] xs[1] (> xs[0] 0)))
+
+(defn- mark-closed [closes: ^int] (inc! closes^))
+
+(defn- checked-pair [n: int closes: ^int] -> [sum: int ok: bool]
+  (let [[x y] (try (let [buffer ([dynamic]int [n 2]) :defer]
+                     (defer (mark-closed closes))
+                     (do (decode-pair buffer[:]))))]
+    (return (+ x y closes^) true)))
+
+(t.deftest the-buffer-dies-before-the-values-are-used
+  (let [closes 0
+        [sum valid] (checked-pair 4 (addr closes))
+        [zero failed] (checked-pair 0 (addr closes))]
+    (t.is (and valid (= sum 7)))
+    (t.is (and (not failed) (= zero 0)))
+    (t.is (= 2 closes))))

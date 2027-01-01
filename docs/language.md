@@ -2043,8 +2043,24 @@ A status-only call can be a `transduce` with a known error accumulator.
 A macro can wrap the call in a `let` or `do` block and still propagate
 the error to the surrounding function. The [record example](../experiments/try/imports/records.kvist)
 evaluates the destination once, stops with `reduced` at the first bad
-item and uses `try` to skip the rest of the caller. A multi-value result
-still needs a known call signature.
+item and uses `try` to skip the rest of the caller.
+
+A block can also end in a call with several known results. The
+[reader macro](../experiments/try/scopes/reader/reader.kvist) binds its
+input once and passes it to both arguments of a call. Either of these
+bindings accepts that expansion.
+
+```clojure
+(let [[n status] (reader.double-read id)] …)
+(let [n (try (reader.double-read id))] …)
+```
+
+The first keeps the partial result on failure. The second propagates
+the status after the block's cleanup runs. The values leaving the block
+must be safe to copy. These include plain records and records containing
+opaque handles declared with `(distinct rawptr)`. The caller keeps the
+underlying resources alive. Bind borrowed views, native owners and Data
+inside the block when their lifetimes need separate handling.
 
 Earlier arguments run before a checked argument. Later arguments and
 bindings run only on success. `if`, `and` and `or` preserve branch selection
