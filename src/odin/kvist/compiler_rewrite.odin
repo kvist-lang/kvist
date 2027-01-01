@@ -64,6 +64,7 @@ Rewrite_Locals :: struct {
     declarations: map[string]Rewrite_Declaration,
     forms: []CST_Top_Form, // Borrowed package signatures for ambiguous scalar names.
     shadowed: []string,
+    evaluator_helpers: []string,
     outer: ^Rewrite_Locals,
 }
 
@@ -83,7 +84,7 @@ index_rewrite_locals :: proc(names: []string, forms: []CST_Top_Form = nil) -> (l
     return
 }
 
-rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string) -> bool {
+rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string, template := false) -> bool {
     // In ptr^.field only ptr names the binding.
     // Match the same root against lexical shadows and package declarations.
     root := ""
@@ -95,6 +96,9 @@ rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string) -> bool {
             // Its concrete type may come from a different package.
             return root != "" && current.declarations[root] == .Binding
         }
+        // Evaluator primitives are visible in unquotes, never in the
+        // runtime code they generate. Lexical shadows apply to both.
+        if !template && contains_text(current.evaluator_helpers, name) { return false }
         if contains_text(current.shadowed, name) do return false
         if root != "" && contains_text(current.shadowed, root) { return false }
     }
@@ -129,7 +133,7 @@ rewrite_array_bound :: proc(
     return bound, {}, true
 }
 
-rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, span: Span = {}, allow_bare_import: bool = false, generated: ^Refer_Scope = nil, pending_member: ^bool = nil) -> (string, Compile_Error, bool) {
+rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, span: Span = {}, allow_bare_import: bool = false, generated: ^Refer_Scope = nil, pending_member: ^bool = nil, template := false) -> (string, Compile_Error, bool) {
     quote_prefix := ""
     body := text
     if len(body) > 0 && body[0] == '\'' {
@@ -220,17 +224,15 @@ rewrite_symbol_text :: proc(text: string, locals: ^Rewrite_Locals, aliases: []Al
             delete(package_name)
         }
     }
-    if prefix != "" && rewrite_has_local(locals, body) {
-        when EXPERIMENTAL_HYGIENE {
-            if scope_contains_name(generated, body) { return text, {}, true }
-        }
+    if prefix != "" && rewrite_has_local(locals, body, template) {
+        if template && scope_contains_name(generated, body) { return text, {}, true }
         return fmt.tprintf("%s%s%s__%s", quote_prefix, operator_prefix, prefix, body), Compile_Error{}, true
     }
     if allow_bare_import && quote_prefix == "" && operator_prefix == "" && !strings.contains_any(body, "./") {
         // Entry package declarations have no qualification prefix. Give
         // them the same precedence as declarations in a library package.
         when STATIC_PROTOCOLS {
-            if prefix == "" && rewrite_has_local(locals, body) { return text, {}, true }
+            if prefix == "" && rewrite_has_local(locals, body, template) { return text, {}, true }
         }
         bare_text, matched_bare, err_bare, ok_bare := bare_source_import_symbol_text(body, aliases, span)
         if !ok_bare {
@@ -745,7 +747,7 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals,
         when EXPERIMENTAL_HYGIENE {
             if evaluator.interpolated_scope { pending = &pending_member }
         }
-        text, err_text, ok_text := rewrite_symbol_text(form.text, locals, aliases, prefix, form.span, allow_bare_import, generated, pending)
+        text, err_text, ok_text := rewrite_symbol_text(form.text, locals, aliases, prefix, form.span, allow_bare_import, generated, pending, template = true)
         if !ok_text {
             return CST_Form{}, err_text, false
         }
@@ -1267,8 +1269,10 @@ rewrite_macro_top_form :: proc(top: CST_Top_Form, locals: ^Rewrite_Locals, priva
         filtered_aliases = aliases_without_shadowed_names(aliases, param_names[:])
         body_aliases = filtered_aliases[:]
         shadowed_names = param_names
+        parameter_count := len(shadowed_names)
         append_macro_time_helper_names(&shadowed_names, private_macros)
-        body_locals.shadowed = shadowed_names[:]
+        body_locals.shadowed = shadowed_names[:parameter_count]
+        body_locals.evaluator_helpers = shadowed_names[parameter_count:]
     }
 
     definition := Macro_Definition{locals = locals, aliases = aliases, private_macros = private_macros}
