@@ -305,83 +305,6 @@ symbols_append_local_package_records :: proc(builder: ^strings.Builder, seen: ^m
     }
 }
 
-editor_root_package_files :: proc(path, source: string) -> ([]Package_File, bool) {
-	forms, err_forms, ok_forms := read_kvist_top_forms(source, path)
-    if !ok_forms {
-        _ = err_forms
-        return nil, false
-    }
-    package_name := ""
-    for top in forms {
-        if decl_head_name(top.form) == "package" && len(top.form.items) == 2 && top.form.items[1].kind == .Symbol {
-            package_name = top.form.items[1].text
-            break
-        }
-    }
-    if package_name == "" {
-        delete_borrowed_cst_top_form_slice(&forms)
-        return nil, false
-    }
-
-    dir, file_name := os.split_path(path)
-    if dir == "" {
-        delete_borrowed_cst_top_form_slice(&forms)
-        return nil, false
-    }
-
-    entries, dir_err := os.read_directory_by_path(dir, -1, context.allocator)
-    if dir_err != nil {
-        delete_borrowed_cst_top_form_slice(&forms)
-        return nil, false
-    }
-    defer os.file_info_slice_delete(entries, context.allocator)
-
-    // The current buffer may be a new file that is not on disk yet.
-    // Include it exactly once, even when its imports live in a sibling.
-    has_anchor := is_package_anchor_filename(dir, file_name)
-    matched: [dynamic]Package_File
-    append(&matched, Package_File{path = path, source = source, package_name = package_name, forms = forms})
-    for entry in entries {
-        if entry.type != .Regular || !strings.has_suffix(entry.name, ".kvist") {
-            continue
-        }
-        if entry.name == file_name { continue }
-        file_path, join_err := os.join_path({dir, entry.name}, context.allocator)
-        if join_err != nil {
-            return nil, false
-        }
-        data, read_err := os.read_entire_file_from_path(file_path, context.allocator)
-        if read_err != nil {
-            continue
-        }
-        file_source := string(data)
-		file_forms, _, ok_file_forms := read_kvist_top_forms(file_source, file_path)
-        if !ok_file_forms {
-            delete(data)
-            continue
-        }
-        file_package_name := ""
-        for top in file_forms {
-            if decl_head_name(top.form) == "package" && len(top.form.items) == 2 && top.form.items[1].kind == .Symbol {
-                file_package_name = top.form.items[1].text
-                break
-            }
-        }
-        if file_package_name != package_name {
-            delete_borrowed_cst_top_form_slice(&file_forms)
-            delete(data)
-            continue
-        }
-        if is_package_anchor_filename(dir, entry.name) {
-            has_anchor = true
-        }
-        append(&matched, Package_File{path = file_path, path_owned = true, source = file_source, package_name = file_package_name, forms = file_forms})
-    }
-
-    if !has_anchor { return matched[:1], true }
-    return matched[:], true
-}
-
 source_package_symbols_source :: proc(importer_path, import_path: string) -> (package_file, output: string, err: Compile_Error, ok: bool) {
     result_allocator := context.allocator
     old_allocator := context.allocator
@@ -748,57 +671,33 @@ editor_symbols_source :: proc(path, source: string) -> (output: string, err: Com
         }
     }
 
-    package_files, ok_package_files := editor_root_package_files(path, source)
-    // Keep an in-memory buffer's forms alive through both import passes.
-    fallback_forms: [dynamic]CST_Top_Form
-    defer delete_borrowed_cst_top_form_slice(&fallback_forms)
-    files_for_imports: [dynamic]Package_File
-    defer delete(files_for_imports)
-    if ok_package_files {
-        analyzed_decls := symbols_analyzed_package_decls(package_files[:])
-        destinations := symbols_package_macro_destinations(package_files[:])
-        defer delete(destinations)
-        defer delete(analyzed_decls)
-        for file in package_files {
-            context.allocator = result_allocator
-            local_output, local_err, ok_local := symbols_source(
-                file.source,
-                file.path,
-                analyzed_decls[:],
-                &destinations,
-            )
-            context.allocator = context.temp_allocator
-            if !ok_local {
-                return "", local_err, false
-            }
-            symbols_append_local_package_records(&builder, &seen, file.path, local_output)
-            symbols_append_local_field_records(&builder, &seen, file.path, file.source, file.forms[:])
-            context.allocator = result_allocator
-            delete(local_output)
-            context.allocator = context.temp_allocator
-            append(&files_for_imports, file)
-        }
-    } else {
-		forms, err_forms, ok_forms := read_kvist_top_forms(source)
-        if !ok_forms {
-            return "", clone_compile_error(err_forms, result_allocator), false
-        }
-        fallback_forms = forms
+    buffer := Root_Source{text = source, skip_broken_siblings = true}
+    package_files, issue, loaded := read_root_package_files(path, root_source = &buffer)
+    if !loaded { return "", clone_compile_error(issue, result_allocator), false }
+    analyzed_decls := symbols_analyzed_package_decls(package_files[:])
+    destinations := symbols_package_macro_destinations(package_files[:])
+    defer delete(destinations)
+    defer delete(analyzed_decls)
+    for file in package_files {
         context.allocator = result_allocator
-        local_output, local_err, ok_local := symbols_source(source, path)
+        local_output, local_err, ok_local := symbols_source(
+            file.source,
+            file.path,
+            analyzed_decls[:],
+            &destinations,
+        )
         context.allocator = context.temp_allocator
         if !ok_local {
             return "", local_err, false
         }
-        symbols_append_local_package_records(&builder, &seen, path, local_output)
-        symbols_append_local_field_records(&builder, &seen, path, source, forms[:])
+        symbols_append_local_package_records(&builder, &seen, file.path, local_output)
+        symbols_append_local_field_records(&builder, &seen, file.path, file.source, file.forms[:])
         context.allocator = result_allocator
         delete(local_output)
         context.allocator = context.temp_allocator
-        append(&files_for_imports, Package_File{path = path, source = source, forms = forms})
     }
 
-    for import_file in files_for_imports {
+    for import_file in package_files {
         for top in import_file.forms {
             alias, import_path, ok_source_import := source_import_alias_and_path(top.form, import_file.path)
             if ok_source_import {
@@ -830,7 +729,7 @@ editor_symbols_source :: proc(path, source: string) -> (output: string, err: Com
         if !coll_ok { compile_error_delete(&coll_err, result_allocator) }
     }
 
-    for import_file in files_for_imports {
+    for import_file in package_files {
         context.allocator = result_allocator
         imported_output, imported_err, ok_imported := imported_symbols_source(import_file.path, import_file.source)
         context.allocator = context.temp_allocator
