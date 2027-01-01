@@ -59,12 +59,36 @@ try_rejects_uncertain_overload_shapes_and_owners :: proc(t: ^testing.T) {
     }) {
         source := fmt.tprintf(`(package main)
 (defn by-id [id: int] -> %s (return))
-(defn by-name [name: string] -> %s (return))
-(def lookup (overload by-id by-name))
-(defn fetch [id: int] -> bool (let [x (try (lookup id))] true))`, sample.first, sample.second)
+(defn by-wide-id [id: i64] -> %s (return))
+(def lookup (overload by-id by-wide-id))
+(defn fetch [] -> bool (let [x (try (lookup 1))] true))`, sample.first, sample.second)
         output, issue, ok := kvist.compile_source(source)
         defer delete(output)
         defer kvist.compile_error_delete(&issue)
         testing.expect(t, !ok && strings.contains(issue.message, "known result signature"), issue.message)
+    }
+}
+
+@(test)
+overload_argument_shapes_preserve_captures_and_try :: proc(t: ^testing.T) {
+    for members in ([]string{"pair-int pair-text", "pair-text pair-int"}) {
+        source := fmt.tprintf(`(package main)
+(defn read-first [xs: []int] -> int xs[0])
+(defn pair-int [x: int] -> [v: int ok: bool] (return x true))
+(defn pair-text [x: string] -> [v: string ok: bool] (return x true))
+(def pair (overload %s))
+(defn probe [id: int] -> [v: int ok: bool]
+  (let [selected (try (pair id))] (return selected true)))
+(defn main []
+  (let [[n _] (pair 41)
+        value (read-first (let [x (+ n 1)] ([dynamic]int [x])))]
+    (println value)))`, members)
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        if !testing.expect(t, ok, err.message) { continue }
+        testing.expect_value(t, strings.count(output, " := pair(41)"), 1)
+        testing.expect_value(t, strings.count(output, " := pair(id)"), 1)
+        testing.expect(t, strings.contains(output, "proc(n: int) -> [dynamic]int"), output)
     }
 }
