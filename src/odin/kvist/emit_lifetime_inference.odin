@@ -1933,13 +1933,22 @@ owned_result_usage_error :: proc(
        len(form.items) >= 1 &&
        form.items[0].kind == .Symbol {
         if form_is_struct_or_union_constructor(e, form) {
+            // Only known records use the scoped field emitter. Constructors
+            // inferred by capitalization may also be foreign or union types.
+            emits_fields := false
+            if e != nil {
+                name := map_name(form.items[0].text)
+                _, emits_fields = find_struct_decl(e, name)
+                delete(name)
+            }
             constructor_args := form.items[1:]
             named_constructor := keyword_arg_tail_is_syntax(constructor_args, 0)
             for arg, arg_index in constructor_args {
                 if named_constructor && arg_index%2 == 0 {
                     continue
                 }
-                err_item, bad_item := owned_result_usage_error(arg, true, e)
+                scoped := emits_fields && field_scopes_temporary_inputs(e, arg)
+                err_item, bad_item := owned_result_usage_error(arg, true, e, materialize_receivers = scoped)
                 if bad_item {
                     return err_item, true
                 }
@@ -2029,14 +2038,13 @@ owned_result_usage_error :: proc(
             counted_temp := form.kind == .List && absolute_index == 2 && len(form.items) == 3 &&
                              is_symbol(form.items[0], "odin-call") && form.items[1].kind == .String &&
                              form.items[1].text == `"len"` && form_supports_automatic_native_delete(item, e)
-            // The nested-temporary emitter keeps an eager collection alive
-            // through its consumer. Do not relax checks in contexts that
-            // emit arguments inline, or for callbacks and other arguments.
-            receiver_temp := materialize_receivers && !transfers_arg && !counted_temp &&
-                             mapping_receiver_temporary(e, form, absolute_index)
+            // Only an emitter that materializes temporary inputs can keep
+            // their storage alive through a proven independent consumer.
+            scoped_input := materialize_receivers && !transfers_arg && !counted_temp &&
+                            temporary_collection_input(e, form, absolute_index)
             nested := materialize_receivers && item.kind == .List && form_has_nested_owned_value(item, e)
             err_item, bad_item := owned_result_usage_error(
-                item, transfers_arg || counted_temp || receiver_temp || inline_prefix, e, nested, consuming_argument = transfers_arg,
+                item, transfers_arg || counted_temp || scoped_input || inline_prefix, e, nested, consuming_argument = transfers_arg,
             )
             if bad_item {
                 return err_item, true

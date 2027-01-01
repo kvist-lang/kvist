@@ -333,18 +333,17 @@ emit_struct_field_value_text :: proc(e: ^Emitter, field: Struct_Field, value: CS
             span = value.span,
         }, false
     }
-    // The record takes the result of into. Its temporary prefix belongs
-    // only to the field expression, even in a conditional constructor.
-    if type_text_is_dynamic_array(expected_type) && len(value.items) == 3 &&
-       value.items[1].kind == .List && form_produces_owned_value(value.items[1], e) {
-        name := map_name(decl_head_name(value))
-        defer delete(name)
-        if reduction_collection_operation(e, name) == "into_impl" {
-            text, _, issue, valid := emit_scoped_nested_expr(e, value, field.ty)
-            return text, issue, valid
-        }
+    // The field owns its result. Keep any temporary inputs inside the
+    // evaluation of this field, including constructors in a conditional.
+    value_text: string
+    err_value: Compile_Error
+    ok_value: bool
+    scoped := false
+    if field_scopes_temporary_inputs(e, value) {
+        value_text, scoped, err_value, ok_value = emit_scoped_nested_expr(e, value, field.ty)
+    } else {
+        value_text, err_value, ok_value = emit_expr_for_expected_type(e, value, field.ty)
     }
-    value_text, err_value, ok_value := emit_expr_for_expected_type(e, value, field.ty)
     if !ok_value {
         return "", err_value, false
     }
@@ -433,7 +432,7 @@ emit_struct_field_value_text :: proc(e: ^Emitter, field: Struct_Field, value: CS
         }
     } else if !field.owns_dynamic_array &&
        type_text_has_managed_lifecycle(e, field.ty) &&
-       !moved_local &&
+       !moved_local && !scoped &&
        !form_produces_owned_managed_type(e, value, field.ty) {
         value_text = managed_clone_value_text(e, field.ty, value_text)
     }

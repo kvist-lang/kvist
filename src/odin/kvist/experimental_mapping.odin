@@ -254,21 +254,24 @@ temporary_map_receiver :: proc(e: ^Emitter, form: CST_Form, ty: string, index: i
     return is_table && out_key == key && type_text_is_plain_value(e, out_value)
 }
 
-// A reduction can consume an owned native array before its deferred
-// delete. The result must stand alone, never a borrowed view of the input.
-// Match the protocol receiver by contract, independent of aliases and names.
-mapping_receiver_temporary :: proc(e: ^Emitter, form: CST_Form, index: int) -> bool {
+// A protocol receiver can lend its array during a reduction. An ordinary
+// parameter can also supply a read-only input to a fresh result. Both must
+// prove that the output survives cleanup of this particular argument.
+temporary_collection_input :: proc(e: ^Emitter, form: CST_Form, index: int) -> bool {
     if e == nil || index < 1 || form.kind != .List || form.items[0].kind != .Symbol ||
        form.items[index].kind != .List { return false }
     item := form.items[index]
-    if !form_is_owned_result(item, e) { return false }
+    if form.items[0].local_call || !form_produces_owned_value(item, e) { return false }
+    if index == len(form.items)-1 && native_result_is_measurement(e, form) {
+        return form_supports_automatic_native_delete(item, e)
+    }
     ty, known := obvious_form_type(e, item)
     if known && type_text_is_map(ty) { return temporary_map_receiver(e, form, ty, index) }
     elem, is_dynamic := dynamic_array_element_type(ty)
     if !known || !is_dynamic { return false }
 
     head := form.items[0].text
-    _, callee, found := resolve_call_with_args(e, head, form.items[1:])
+    selected, callee, found := resolve_call_with_args(e, head, form.items[1:])
     if !found || len(callee.params) != len(form.items)-1 { return false }
     receiver := false
     name := map_name(head)
@@ -289,16 +292,22 @@ mapping_receiver_temporary :: proc(e: ^Emitter, form: CST_Form, index: int) -> b
             break
         }
     }
-    if !receiver { return false }
     result, inferred := obvious_form_type(e, form)
     if !inferred { return false }
     // An owned outer buffer can still hold borrowed inner arrays. Require
     // the producer's cleanup contract before releasing either level.
     nested_source := EXPERIMENTAL_EXTENSIONS && type_text_is_dynamic_array(elem)
     if nested_source && nested_result_cleanup(e, item) == "" { return false }
-    if is_numeric_scalar_type(result) || result == "bool" { return true }
+    if is_numeric_scalar_type(result) || result == "bool" { return receiver }
     out, is_array := dynamic_array_element_type(result)
     if !is_array || !form_is_owned_result(form, e) { return false }
+    if !receiver {
+        // Overload candidates used only for inference cannot establish a
+        // storage contract. The selected parameter must only read its array.
+        if selected != callee.name || callee.owned_result_uncertain { return false }
+        arg := call_argument(selected_arguments(callee, form.items[1:]), index-1)
+        if argument_storage(e, arg).kind != .Read { return false }
+    }
     // Ownership of the output buffer alone does not prove independence
     // of its elements, e.g. strings borrowed from a temporary Data array.
     // An owned array of built-in Data carries one reference per item.

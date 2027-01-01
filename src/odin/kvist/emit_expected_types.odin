@@ -54,6 +54,26 @@ expression_captures :: proc(e: ^Emitter, form: CST_Form, allow_address: bool) ->
     return
 }
 
+// Evaluate only when every temporary passed to the call has an
+// independent result. A raw owner passed straight to a record is a
+// field transfer, and a borrowed result must retain its storage.
+field_scopes_temporary_inputs :: proc(e: ^Emitter, form: CST_Form) -> bool {
+    if e == nil || form.kind != .List || len(form.items) < 2 ||
+       form.items[0].kind != .Symbol || !form_has_nested_owned_value(form, e) { return false }
+    scoped := false
+    for item, i in form.items[1:] {
+        if form_produces_owned_value(item, e) {
+            if !temporary_collection_input(e, form, i+1) { return false }
+            scoped = true
+        }
+        if form_has_nested_owned_value(item, e) {
+            if !field_scopes_temporary_inputs(e, item) { return false }
+            scoped = true
+        }
+    }
+    return scoped
+}
+
 emit_scoped_nested_expr :: proc(e: ^Emitter, form: CST_Form, expected_type: string) -> (string, bool, Compile_Error, bool) {
     result_type := expected_type
     if result_type == "" {
@@ -179,14 +199,14 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
             }
         }
 
-        // Hoisting an owned receiver must not move it before an earlier
+        // Hoisting a temporary must not move it before an earlier
         // argument, e.g. the seed in (reduce + (seed) (map f xs)).
-        // A scalar between two owned receivers precedes the second one.
-        last_receiver := -1
+        // A scalar between two temporary inputs precedes the second one.
+        last_temporary := -1
         when CORE_COLLECTIONS {
             for i := len(rewritten.items)-1; i >= start; i -= 1 {
-                if mapping_receiver_temporary(e, form, i) {
-                    last_receiver = i
+                if temporary_collection_input(e, form, i) {
+                    last_temporary = i
                     break
                 }
             }
@@ -240,7 +260,7 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
                 }
             }
             earlier_scalar := false
-            if idx < last_receiver && (item.kind == .List || item.kind == .Symbol) {
+            if idx < last_temporary && (item.kind == .List || item.kind == .Symbol) {
                 ty, known := obvious_form_type(e, item)
                 earlier_scalar = known && (is_numeric_scalar_type(ty) || ty == "bool")
             }
