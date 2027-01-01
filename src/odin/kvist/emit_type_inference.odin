@@ -270,7 +270,9 @@ proc_decl_generic_candidates :: proc(proc_decl: ^Proc_Decl) -> (values: [dynamic
     return values
 }
 
-bind_generic_candidate :: proc(names, types: ^[dynamic]string, candidates: []string, expected, actual: string) -> bool {
+bind_generic_candidate :: proc(
+    names, types: ^[dynamic]string, candidates: []string, expected, actual: string, from_caller := false,
+) -> bool {
     name := expected
     if strings.has_prefix(name, "$") {
         name = name[1:]
@@ -278,7 +280,7 @@ bind_generic_candidate :: proc(names, types: ^[dynamic]string, candidates: []str
     if !generic_param_in_slice(candidates, name) {
         return true
     }
-    if actual == name || actual == fmt.tprintf("$%s", name) {
+    if !from_caller && (actual == name || actual == fmt.tprintf("$%s", name)) {
         return true
     }
     for existing, idx in names^ {
@@ -720,7 +722,36 @@ overload_obvious_call_return_type :: proc(e: ^Emitter, overload_name: string, ar
     return selected, selected != ""
 }
 
-proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: []CST_Form, callback_issue: ^Compile_Error = nil) -> (names: [dynamic]string, types: [dynamic]string, ok: bool) {
+// Caller-scoped type variables are values of an outer generic declaration.
+// They can have the same spelling as a type parameter of the selected callee.
+caller_type_variable :: proc(e: ^Emitter, ty: string) -> bool {
+    if e == nil || ty == "" || !type_identifier_start(ty[0]) { return false }
+    for local in e.local_types {
+        if local.ty == "typeid" && extension_type_name(local.name) == ty { return true }
+        if !strings.contains(local.ty, "$") { continue }
+        params := generic_type_params_in_text(local.ty)
+        defer delete(params)
+        if generic_param_in_slice(params[:], ty) { return true }
+    }
+    return false
+}
+
+// Protocol selection still needs its concrete receiver and associated item.
+// Only an independent parameter may keep its binder after specialization.
+independent_mapping_parameter :: proc(fn: ^Proc_Decl, name: string) -> bool {
+    for item in fn.protocol_items {
+        if item.name == name || extension_type_name(fn.params[item.index].ty) == name { return false }
+    }
+    for req in fn.mapping_requirements {
+        if req.receiver == name { return false }
+    }
+    return true
+}
+
+proc_decl_call_type_bindings :: proc(
+    e: ^Emitter, proc_decl: ^Proc_Decl, args: []CST_Form,
+    callback_issue: ^Compile_Error = nil, forwarded: ^[dynamic]string = nil,
+) -> (names: [dynamic]string, types: [dynamic]string, ok: bool) {
     candidates := proc_decl_generic_candidates(proc_decl)
     defer delete(candidates)
     if len(candidates) == 0 {
@@ -896,6 +927,17 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                     }
                 }
                 when CORE_COLLECTIONS {
+                    name := extension_type_name(param.ty)
+                    outer := extension_type_name(actual_ty)
+                    if pass == .Values && len(proc_decl.protocol_items) > 0 && generic_param_in_slice(candidates[:], name) &&
+                       independent_mapping_parameter(proc_decl, name) && caller_type_variable(e, outer) {
+                        delete(remaining)
+                        if !bind_generic_candidate(&names, &types, candidates[:], name, outer, from_caller = true) {
+                            return names, types, false
+                        }
+                        if forwarded != nil { append_unique_text(forwarded, name) }
+                        continue
+                    }
                     for &item in proc_decl.protocol_items {
                         if item.index != idx { continue }
                         element, known := protocol_item_type(e, &item, actual_ty)

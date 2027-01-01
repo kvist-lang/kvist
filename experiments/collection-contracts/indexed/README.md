@@ -3,16 +3,18 @@
 The [clock](main.kvist) computes timestamps from a start and a period.
 The [station reader](columns/columns.kvist) assembles a sample at a time
 from two equally sized columns. Each type registers its own count and
-index operations. A third, explicit registration uses the
-[shared traversal](../../../src/kvist/coll/indexed.kvist).
+index operations. Each explicitly registers its traversal. The clock calls an ordinary
+generic procedure shared with a native slice. The station reader uses
+the [library macro](../../../src/kvist/coll/indexed.kvist).
 
 ```sh
 ./kvist test experiments/collection-contracts/indexed/main.kvist --track-memory --ownership-audit
 ./kvist compile experiments/collection-contracts/indexed/main.kvist
 ```
 
-In the generated Odin, look for `reduce_clock` and `col__reduce_rows`.
-Each reads its size once and loops over a concrete reader. The first hot
+In the generated Odin, look for `scan__kvist_mapping_` and
+`col__reduce_rows`. Each source reads its size once. The clock loop
+calls `timestamp` directly. The first hot
 station is the second sample. Both `find` and a saved transformation read
 exactly two rows. A zero quota bypasses the reducer entirely. An empty
 source still gets one size check.
@@ -22,8 +24,8 @@ source still gets one size check.
 The two operations are available on the concrete receiver in each
 adapter. A separate `Access` registration would require extensions.
 A four-argument library function can instead take the size explicitly.
-On Kvist `39e3a0b0`, this smaller variant run from the clock adapter
-fails at the call with `cannot infer all type arguments for generic mapping`.
+The clock and slice adapters both call this procedure. The caller
+supplies a bound within the source's index range.
 
 ```clojure
 (defn scan [step: (fn [acc: $A x: T] -> [value: A done?: bool])
@@ -34,9 +36,16 @@ fails at the call with `cannot infer all type arguments for generic mapping`.
         (if done? value (recur value (+ i 1))))
       acc)))
 
-;; In reduce-clock, T should be int while A remains generic.
+;; In reduce-clock, T is int while A remains generic.
 (scan step init (count xs) xs)
 ```
+
+On Kvist `8d044e1f`, the clock call failed with
+`cannot infer all type arguments for generic mapping`. The compiler
+now selects the receiver and item in Kvist and keeps the independent
+accumulator parameter for Odin. A caller can name its own type variable
+differently. The slice test uses the same helper with an `int` sum and
+an `i64` sum that stops early.
 
 The three-argument macro keeps the bound and the reader on the same
 receiver. An effectful callback factory, seed and source each run once

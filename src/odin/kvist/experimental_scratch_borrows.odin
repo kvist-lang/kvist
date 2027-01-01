@@ -207,7 +207,7 @@ scratch_check_proc :: proc(
 
 scratch_callback :: proc(
     e: ^Emitter, arg: CST_Form, check_result := false, reduced := false, selected: ^Proc_Decl = nil,
-    input_index := -1,
+    input_index := -1, output_index := 0,
 ) -> Compile_Error {
     fn: Proc_Literal
     if selected != nil {
@@ -236,8 +236,8 @@ scratch_callback :: proc(
         defer delete(name)
         return scratch_diagnostic(e, name, issue)
     }
-    if check_result && reduction_callback_borrows(e, arg, len(fn.params), 2 if fn.returns.kind == .Named else 1,
-                                                  reduced, selected = selected, input_index = index) {
+    if check_result && reduction_callback_borrows(e, arg, len(fn.params), len(fn.returns.named) if fn.returns.kind == .Named else 1,
+                                                  reduced, selected = selected, input_index = index, output_index = output_index) {
         return scratch_escape(arg)
     }
     return {}
@@ -286,7 +286,8 @@ scratch_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) -> Comp
             if fact.callback >= 0 {
                 // A callback can store its input even if its result is discarded.
                 selected := collection_callback_member(e, fact, args)
-                err := scratch_callback(e, args[fact.callback], fact.result != .None, selected = selected, input_index = fact.input)
+                err := scratch_callback(e, args[fact.callback], fact.result != .None, selected = selected,
+                                        input_index = fact.input, output_index = fact.callback_result)
                 if err.message != "" { return err }
             } else if fact.result == .Item || fact.result == .Buffer {
                 return scratch_escape(form)

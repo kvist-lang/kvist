@@ -111,6 +111,10 @@ build must miss and the executable must print the new diagnostic.
 Restoring the file must recover the old cache entry, message and plans.
 The driver reports build times, including Odin, for local comparison.
 
+The [actor index comparison](keyed/README.md) tests a second part of
+the export. It compares repeated membership scans with a single
+`coll.by-key!` pass over the actors, including duplicates and missing IDs.
+
 ## What the exercise exposed
 
 * The [preview](preview/preview.kvist) fits in two functions. An immutable

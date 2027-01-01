@@ -282,12 +282,11 @@ reduction_contains_views :: proc(ty: string) -> bool {
     return reduction_view_type(item)
 }
 
-// Reducers and indexed callbacks default to the final input. Only the
-// first result of a keep callback carries storage. Its flag can freely
-// inspect the input, as can a reducer's early-termination condition.
+// Query one input and one result. A sibling result can inspect the
+// same input without passing its backing on to the next callback.
 reduction_callback_borrows :: proc(
     e: ^Emitter, callback: CST_Form, arity, outputs: int, reduced := false, flatten := false,
-    selected: ^Proc_Decl = nil, next_item: ^string = nil, input_index := -1,
+    selected: ^Proc_Decl = nil, next_item: ^string = nil, input_index := -1, output_index := 0,
 ) -> bool {
     fn: Proc_Literal
     if selected != nil {
@@ -307,10 +306,11 @@ reduction_callback_borrows :: proc(
     slot := arity-1 if input_index < 0 else input_index
     if len(fn.params) != arity || slot < 0 || slot >= arity { return false }
     ty := fn.returns.single_ty
-    if outputs == 2 {
-        if len(fn.returns.named) != 2 || fn.returns.named[1].ty != "bool" { return false }
-        ty = fn.returns.named[0].ty
-    }
+    if output_index < 0 || output_index >= outputs { return false }
+    if fn.returns.kind == .Named {
+        if len(fn.returns.named) != outputs { return false }
+        ty = fn.returns.named[output_index].ty
+    } else if outputs != 1 { return false }
     if flatten { ty = resolved_zero_type_text(e, ty, preserve_distinct = true) }
     projected_ty := ty
     if flatten {
@@ -351,7 +351,7 @@ reduction_callback_borrows :: proc(
     defer pop_local_type_scope(e)
     for p in fn.params { bind_local_type(e, p.name, p.ty) }
     dependent := result_dependency_body(e, fn.body[:], []string{fn.params[slot].name},
-                                        ty, 0, outputs, &query, 0)
+                                        ty, output_index, outputs, &query, 0)
     return dependent && !query.uncertain
 }
 
@@ -399,7 +399,7 @@ transform_borrow_chain :: proc(
 collection_callback_borrows :: proc(e: ^Emitter, fact: Collection_Contract, args: []CST_Form) -> bool {
     selected := collection_callback_member(e, fact, args)
     return reduction_callback_borrows(e, args[fact.callback], fact.arity, fact.outputs,
-                                      selected = selected, input_index = fact.input)
+                                      selected = selected, input_index = fact.input, output_index = fact.callback_result)
 }
 
 // A join can have several incoming edges. Follow an intermediate value
@@ -430,8 +430,10 @@ collection_borrow_inputs :: proc(e: ^Emitter, facts: []Collection_Contract, args
     return live
 }
 
-// Callback projections depend only on the first returned value. A
-// selector can inspect the item in its bool result without retaining it.
+collection_result_borrows_item :: proc(e: ^Emitter, fact: Collection_Contract, args: []CST_Form, live: bool) -> bool {
+    return live && (fact.callback < 0 || collection_callback_borrows(e, fact, args))
+}
+
 // An initial accumulator, separator or prefix can independently supply
 // backing even when every callback returns a fresh value.
 collection_result_receivers :: proc(
@@ -463,7 +465,7 @@ collection_result_receivers :: proc(
                 }
             }
         }
-        if !live[idx] || (fact.callback >= 0 && !collection_callback_borrows(e, fact, args)) { continue }
+        if !collection_result_borrows_item(e, fact, args, live[idx]) { continue }
         reduction_item_receivers(search, scope, args[fact.receiver], .Elements, fields, depth+1)
     }
     return matched

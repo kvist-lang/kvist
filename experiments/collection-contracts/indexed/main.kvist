@@ -11,9 +11,17 @@
 (extend-type Clock ops.Counted (count length))
 (extend-type Clock ops.Indexed (nth timestamp))
 
+(defn- scan [step: (fn [acc: $A x: T] -> [value: A done?: bool])
+             init: A n: int xs: (ops.Indexed $C $T)] -> A
+  (loop [acc init i 0]
+    (if (< i n)
+      (let [[value done?] (step acc (ops.nth xs i))]
+        (if done? value (recur value (+ i 1))))
+      acc)))
+
 (defn- reduce-clock [step: (fn [acc: $A x: int] -> [value: A done?: bool])
                      init: A xs: Clock] -> A
-  (ops.reduce-by-index step init xs))
+  (scan step init (count xs) xs))
 
 (extend-type Clock ops.Reducible (reduce-step reduce-clock))
 
@@ -83,3 +91,14 @@
     (t.is (= 15 (+ count nth)))
     (t.is (= 28 total))
     (t.is (= 123 events))))
+
+(defn- through-slice [step: (fn [sum: $State tick: int] -> [total: State stop: bool])
+                      seed: State xs: []int] -> State
+  (scan step seed (len xs) xs))
+
+(t.deftest a-generic-caller-can-use-an-independent-accumulator
+  (let [ticks ([]int [4 7 10])
+        bounded (fn [sum: i64 tick: int] -> [total: i64 stop: bool]
+                  (return (+ sum (i64 tick)) (= tick 7)))]
+    (t.is (= (i64 13) (through-slice bounded (i64 2) ticks)))
+    (t.is (= 21 (through-slice add 0 ticks)))))

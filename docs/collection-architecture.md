@@ -104,14 +104,15 @@ that dependency. A store into longer-lived state is checked at the step
 where it occurs, even if a later callback discards the value.
 
 A shared intermediate variable can have several producers and consumers.
-The analysis visits each input once per receiver. It conservatively keeps
+The analysis follows each callback input and result separately per receiver. It conservatively keeps
 all possible sources when the signature does not distinguish them.
 
 | Declaration relationship | Possible source of returned storage |
 |---|---|
 | The receiver supplies `T` and the procedure returns `T` in a single or named result | Each slot declared as `T` can carry that receiver’s item. A separate status value has its own lifetime. |
 | A callback accepts `T` and returns `U` or `[U, bool]` | The first callback result. Reading the item only to compute a flag does not retain it. |
-| A step takes `A` and `T` and returns `A` | The original seed, even on empty input, and any item the callback keeps. A history may keep earlier accumulators. |
+| A callback returns `[K, V]` and a later step accepts both | Either result can carry the input. Follow the selected argument even if both specialize to the same concrete type. |
+| A step takes `A` and one or more projected inputs and returns `A` | The original seed, even on empty input, and any item the callback keeps. A history may keep earlier accumulators. |
 | An array or map contains groups of `T` | Each copied descriptor can still point at the receiver's storage. |
 
 The same facts inform checks for scratch storage, deferred owners and

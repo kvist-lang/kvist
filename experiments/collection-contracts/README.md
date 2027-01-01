@@ -135,8 +135,8 @@ and `net`. Both uses specialize the same source expression.
 The [keyed reduction](keyed/README.md) takes the other approach. The
 caller supplies an ordinary procedure that returns a key and a value.
 It can keep the same pricing policy while changing how a reading
-supplies those values. This is a separate trial from `core.reduce-kv`,
-which iterates a native map in native order.
+supplies those values. Use `coll.keyed` to preserve the order and duplicates offered by the
+source. Use `core.reduce-kv` to visit the contents of a native map.
 
 ```sh
 ./kvist test experiments/collection-contracts/methods/main.kvist --track-memory --ownership-audit

@@ -121,7 +121,8 @@ passed both suites on `908c1a34`.
 
 The [query](queries/queries.kvist) needs two dependent IDs to explain
 a shared prerequisite. It uses the [same per-key fold](../../collection-contracts/keyed/README.md)
-as the toll example. For each requirement it records the dependent
+as the toll example. Both import `kvist:coll` directly. For each
+requirement the query records the dependent
 under the prerequisite ID. On a second distinct dependent it stores
 both IDs and stops. The remaining table is a prefix of the scan.
 

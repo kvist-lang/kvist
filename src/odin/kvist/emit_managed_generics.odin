@@ -15,19 +15,34 @@ managed_proc_specialization_for_args :: proc(
     for spec in e.captured_proc_specializations^ {
         if spec.managed_decl == original { return original, true }
     }
-    names, types, known := proc_decl_call_type_bindings(e, original, args)
+    forwarded: [dynamic]string
+    defer delete(forwarded)
+    names, types, known := proc_decl_call_type_bindings(e, original, args, forwarded = &forwarded)
     defer delete(names)
     defer delete(types)
     if !known || len(names) == 0 {
         return nil, false
     }
-    return managed_proc_specialization_for_bindings(e, original, names[:], types[:], emitted_head != nil, emitted_head)
+    // A caller type is in scope at the call, never in the separate helper.
+    // Leave the helper's own binder in place for Odin. Only concrete
+    // substitutions belong to the specialization key and emitted body.
+    count := len(names)
+    if len(forwarded) != 0 {
+        count = 0
+        for name, i in names {
+            if generic_param_in_slice(forwarded[:], name) { continue }
+            names[count], types[count] = name, types[i]
+            count += 1
+        }
+    }
+    return managed_proc_specialization_for_bindings(e, original, names[:count], types[:count], emitted_head != nil, emitted_head, forwarded[:])
 }
 
 // Transform stages already know the item type even when their input is
 // an emitted temporary rather than a source expression.
 managed_proc_specialization_for_bindings :: proc(
     e: ^Emitter, original: ^Proc_Decl, names, types: []string, for_emission: bool, emitted_head: ^CST_Form = nil,
+    forwarded: []string = nil,
 ) -> (^Proc_Decl, bool) {
     if e.captured_proc_specializations == nil { return nil, false }
     managed := false
@@ -49,7 +64,7 @@ managed_proc_specialization_for_bindings :: proc(
     candidates := proc_decl_generic_candidates(original)
     defer delete(candidates)
     for candidate in candidates {
-        if !generic_param_in_slice(names[:], candidate) {
+        if !generic_param_in_slice(names[:], candidate) && !generic_param_in_slice(forwarded, candidate) {
             return nil, false
         }
     }

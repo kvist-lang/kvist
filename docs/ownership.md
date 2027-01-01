@@ -566,6 +566,20 @@ so it can warn even when a particular index always selects independent
 storage. It does not track every subsequent write through an element
 alias or arbitrary pointer.
 
+### Borrowing through callback results
+
+A projection may return two strings, one from the item and one from
+static storage. When the next callback chooses one, the audit follows
+the chosen result through its corresponding argument. A stop flag can
+inspect the other string without borrowing it. The same check applies
+to [keyed reductions](packages.md#reducing-by-key) and user libraries
+that connect callbacks through declared type variables.
+
+A fold may also return its initial accumulator on empty input. Keep
+that storage alive independently of any projected item. The audit
+cannot prove every path through mutation or an opaque callback. A
+caller-owned map can retain a borrowed key even after the fold stops.
+
 ### Replacing an owned field through a pointer
 
 A procedure can replace an owned array without transferring its final

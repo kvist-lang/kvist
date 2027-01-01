@@ -1,0 +1,23 @@
+(package main)
+(import mem "core:mem")
+(import os "core:os")
+(import edn "kvist:edn")
+(import bundle "../src/target_config_bundle")
+
+(defn- project [source: Data]
+  (let [[document ok] (bundle.project-v1 source)]
+    (when (not ok) (println "rejected") (return))
+    (let [encoded (bundle.encode-v1 document) :defer]
+      (println encoded))))
+
+(defn main []
+  (let [source (edn.read-file os.args[1])
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (project source)
+    (set! context.allocator allocator)
+    (when (!= track.current-memory-allocated 0) (panic "projection leaked storage"))
+    (println track.total-allocation-count track.peak-memory-allocated)))

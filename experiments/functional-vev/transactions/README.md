@@ -101,3 +101,24 @@ its slice. Restore the original files in the private
 archive and run the same tests with the warm cache. Each pass checks
 both debug and optimized builds with memory tracking. The known
 `KVO008` at `durable/pages/read.kvist:53` remains visible to the check.
+
+## Reusing a transaction-local name
+
+In a private archive of Vev `55c0796b`, change the first transaction
+in `conditions-do-not-create-or-resolve-new-people` in
+`reports/publication.kvist` to use the same local as the second.
+
+```clojure
+subject (v.tx :locals [person] [person u.email "new"] (v.expect-absent person u.email))
+target (v.tx :locals [person] [person u.email "new"] (v.expect f.account a.owner person))
+```
+
+On Kvist `8d044e1f`, flattening the two initializers declared `person`
+twice in the same Odin block. With standard Kvist `0a2f2548`, the two
+fresh transaction arrays leave their own blocks and each has one outer
+owner. All 30 tests in `reports/main.kvist` passed in debug and optimized
+builds with memory tracking. The known page warning remained. The
+[standalone regression](../../../examples/coverage/packages/ownership-transfer-tests.kvist)
+also checks an early return and explicit cleanup. Results that might
+point into an inner local still need the backing storage in the outer
+scope. Use distinct local names for those cases.

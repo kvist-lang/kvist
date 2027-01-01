@@ -70,18 +70,29 @@ ownership_ir_selected_elements :: proc(
         ownership_ir_element_origins(lowering, call.items[1], origins)
         return
     }
-    if len(lowering.borrow_elements) == 0 {
-        literal := false
-        for arg in call.items[1:] {
-            if arg.kind == .List && len(arg.items) == 2 && arg.items[1].kind == .Vector { literal = true; break }
-        }
-        if !literal { return }
-    }
     name := map_name(head)
     defer delete(name)
-    for fact in collection_call_contracts(lowering.emitter, call, name) {
-        if fact.result == .Item && fact.result_slot == slot {
-            ownership_ir_element_origins(lowering, call.items[fact.receiver+1], origins)
+    e, args := lowering.emitter, call.items[1:]
+    facts := collection_call_contracts(e, call, name)
+    live: []bool
+    defer delete(live)
+    seed := -1
+    for fact, i in facts {
+        if fact.result_slot != slot { continue }
+        // An empty reduction returns its seed even if no step forwards
+        // the item. Several projected inputs can share the same seed.
+        if fact.result == .Fold && fact.seed >= 0 && fact.seed != seed {
+            seed = fact.seed
+            initial := args[seed]
+            if ty, known := obvious_form_type(e, initial); known && reduction_view_type(ty) {
+                ownership_ir_argument_sources(lowering, initial, origins, true)
+            }
         }
+        if fact.result != .Item {
+            if fact.result != .Fold && fact.result != .Value_Projection && fact.result != .Optional_Projection { continue }
+            if live == nil { live = collection_borrow_inputs(e, facts, args) }
+            if !collection_result_borrows_item(e, fact, args, live[i]) { continue }
+        }
+        ownership_ir_element_origins(lowering, args[fact.receiver], origins)
     }
 }

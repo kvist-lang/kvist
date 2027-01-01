@@ -3,7 +3,6 @@
 (import task "../../model")
 (import coll "kvist:coll")
 (import tally "kvist:coll/tally")
-(import fold "../fold")
 (import "kvist:protocols" :refer [extend-type])
 
 ;; A dependency's target can lie in a different project. Include all
@@ -78,8 +77,8 @@
 
 (defn shared? [db: v.DB seen: (ptr (map int Dependents))] -> bool
   (clear seen)
-  (fold.by-key! dependency remember seen (Requirements db)))
+  (coll.by-key! dependency remember seen (Requirements db)))
 
 ;; Preview one proposed link on a complete scan that found no conflict.
 (defn preview-link! [seen: (ptr (map int Dependents)) dependent: int prerequisite: int] -> bool
-  (fold.update-entry! remember seen prerequisite dependent))
+  (coll.update-entry! remember seen prerequisite dependent))

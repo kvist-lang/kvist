@@ -1,11 +1,12 @@
-(package fold)
-(import coll "kvist:coll")
+(package coll)
 
 (defn keyed
+  "Project each item into a key and a value in source order. Supply both
+  to step with the accumulator. Return the last accumulator on stop."
   [$entry: (fn [x: T] -> [key: $K value: $V])
    $step: (fn [a: $A k: K v: V] -> [next: A done?: bool])
-   init: A xs: (coll.Reducible $C $T)] -> A
-  (coll.reduce-step
+   init: A xs: (Reducible $C $T)] -> A
+  (reduce-step
     (fn [a: A x: T] -> [next: A done?: bool]
       (let [[k v] (entry x)] (step a k v)))
     init xs))
@@ -26,7 +27,7 @@
   Return true on that stop. The caller owns the map and its contents."
   [$entry: (fn [x: T] -> [key: $K value: $V])
    $step: (fn [prior: $A present?: bool k: K v: V] -> [next: A done?: bool])
-   dst: (ptr (map K A)) xs: (coll.Reducible $C $T)] -> bool
+   dst: (ptr (map K A)) xs: (Reducible $C $T)] -> bool
   (keyed entry
     (fn [_: bool k: K v: V] -> [stopped?: bool done?: bool]
       (let [stop? (update-entry! step dst k v)]

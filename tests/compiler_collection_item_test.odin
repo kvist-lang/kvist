@@ -77,3 +77,42 @@ collection_item_slots_reject_scratch_storage :: proc(t: ^testing.T) {
     check_scratch_contract(t, prefix, `(defn test [] -> []int (let [[x _] (coll.single (Scratch 1))] x))`, true)
     check_scratch_contract(t, prefix, `(defn test [src: [][]int] -> []int (let [[_ x] (locate src)] x))`, false)
 }
+
+@(test)
+callback_result_slots_follow_only_the_selected_view :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    prefix :: `(package main)
+(import coll "kvist:coll")
+(import data "kvist:data")
+(defn left [x: string] -> [k: string v: string] (return x "stable"))
+(defn right [x: string] -> [k: string v: string] (return "stable" x))
+(defn key [a: string k: string v: string] -> [next: string done?: bool] (return k (= v "")))
+(defn value [a: string k: string v: string] -> [next: string done?: bool] (return v (= k "")))
+(defn demo [] -> string
+  (let [owner (data.from-string "Ada")
+        labels ([]string [(data.string owner)])]
+    `
+    check_reduction_borrow(t, prefix, `(coll.keyed left key "" labels)))`, "owner")
+    check_reduction_borrow(t, prefix, `(coll.keyed left value "" labels)))`, "")
+    check_reduction_borrow(t, prefix, `(coll.keyed right key "" labels)))`, "")
+    check_reduction_borrow(t, prefix, `(coll.keyed right value "" labels)))`, "owner")
+    check_reduction_borrow(t, prefix, `(coll.keyed left value (data.string owner) (zero []string))))`, "owner")
+}
+
+@(test)
+callback_result_slots_reject_scratch_views_in_user_libraries :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    prefix :: scratch_adapter + `
+(defn route [$split: (fn [x: T] -> [a: $X b: $Y c: $Z])
+             $select: (fn [x: X y: Y z: Z] -> $U)
+             xs: (coll.Reducible $C $T)] -> [dynamic]U
+  (coll.collect (fn [x: T] -> U
+                  (let [[a b c] (split x)] (select a b c))) xs))
+(defn parts [x: []int] -> [n: int empty: []int item: []int]
+  (return (len x) (zero []int) x))
+(defn safe [n: int empty: []int item: []int] -> []int empty)
+(defn unsafe [n: int empty: []int item: []int] -> []int item)
+`
+    check_scratch_contract(t, prefix, `(defn test [] -> [dynamic][]int (route parts unsafe (Scratch 1)))`, true)
+    check_scratch_contract(t, prefix, `(defn test [] -> [dynamic][]int (route parts safe (Scratch 1)))`, false)
+}

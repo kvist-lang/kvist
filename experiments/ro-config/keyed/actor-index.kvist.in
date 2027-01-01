@@ -1,0 +1,8 @@
+(defn- actor-entry [actor: Data] -> [id: string eligible: bool]
+  (when (or (not (raw-row-exact? actor "actor")) (not (data.string? (get actor :id))))
+    (return "" false))
+  (return (data.string (get actor :id)) (active-agent? actor)))
+
+(defn- any-active [prior: bool present?: bool id: string eligible: bool]
+    -> [next: bool stop?: bool]
+  (return (or prior eligible) false))
