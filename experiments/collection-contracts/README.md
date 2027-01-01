@@ -106,6 +106,18 @@ for a `Charge` record or plain cents. Both runs turn 10 cents into 37.
 ./kvist test experiments/collection-contracts/selection/main.kvist --track-memory --ownership-audit
 ```
 
+## Releasing rejected rows
+
+The [projection examples](projections/main.kvist) combine two inputs in
+one callback, run separate callbacks on independent inputs and select
+after an intermediate conversion. A rejected row can own a new array or
+borrow an existing one. The tests check that fresh arrays are released
+once and borrowed arrays remain usable.
+
+```sh
+./kvist test experiments/collection-contracts/projections/main.kvist --track-memory --ownership-audit
+```
+
 ## Reusing methods and keyed reductions
 
 The [method example](methods/main.kvist) defines eligibility and scoring

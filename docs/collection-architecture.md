@@ -23,7 +23,7 @@ include generated code, ownership checks and a callback forwarding issue.
 | Area | Verified | Still open |
 |---|---|---|
 | A. Static foundation | Built-in operations select explicitly installed implementations. Removing an adapter on a warm build removes that capability. | [Named reduction, size and index adapters](protocols.md#collection-contracts) now work in standard Kvist. Check new capabilities separately. |
-| B. Reduction | All three consumers share source selection, transform parsing and direct loop generation. | Ordinary `for` still needs an iterator. Multiple receivers can make the origin of an item ambiguous. |
+| B. Reduction | All three consumers share source selection, transform parsing and direct loop generation. | Ordinary `for` still needs an iterator. Callbacks sharing an intermediate type can obscure which input supplied a value. |
 | C. Library steps | [Named library rules](../experiments/open-transforms/README.md) accept typed configuration and support checked completion on arrays, reduction-only sources and iterators. | The [second decoder](../experiments/framed-stream/README.md) works. Keep the implementation interface private while evaluating simpler library definitions. |
 | D. Common library | [31 core operations](packages.md#core-collections), including sampling and adjacent values. | [Owned grouping](../experiments/owned-groups/README.md) still relies on a private producer contract. |
 | E and F | Direct callbacks preserve identity across wrappers. Managed named results and generic collection returns have new lifetime regressions. | Escaping closures and shared compiler queries remain separate work. |
@@ -54,7 +54,7 @@ The compiler keeps three decisions separate.
    return a fresh array of strings. Releasing the temporary slots is safe
    only if the bytes those strings reference are still live.
 
-For a single protocol receiver with item type `T` and a `[dynamic]T`
+For each protocol receiver with item type `T` and a `[dynamic]T`
 result, the borrow check follows the receiver and any other `T` or
 `[dynamic]T` argument by parameter position. It uses the declaration even
 when the receiver comes first. The signature alone cannot authorize a
@@ -67,7 +67,19 @@ The [collection contract](../src/odin/kvist/collection_contracts.odin)
 reads the linked protocol, formal parameters and returns before generic
 specialization. Parameter names and type variable names can change.
 The [selection example](../experiments/collection-contracts/selection/main.kvist)
-puts the receiver first and a callback last.
+combines a tariff from one receiver with readings from another. The result
+of `price` selects the overload of `add-charge`, which updates the bill.
+
+The compiler connects callback inputs by declared type variable. Each
+receiver starts a separate search, even when both inputs specialize to
+`string`. The analysis follows an input through a callback only if the
+callback can return a view of it. A callback that copies its input breaks
+that dependency. A store into longer-lived state is checked at the step
+where it occurs, even if a later callback discards the value.
+
+A shared intermediate variable can have several producers and consumers.
+The analysis visits each input once per receiver. It conservatively keeps
+all possible sources when the signature does not distinguish them.
 
 | Declaration relationship | Possible source of returned storage |
 |---|---|
@@ -78,10 +90,11 @@ puts the receiver first and a callback last.
 
 The same facts inform checks for scratch storage, deferred owners and
 [rejected projections](ownership.md#rejected-native-results). The
-analysis requires a unique receiver and callback for the shared
-projection rule. A result type alone cannot show that the consumer ignores
-a rejected value or that a reducer returns the same pointer. Both
-decisions need evidence from the body. A change to an imported body
+compiler adapts each callback argument at most once, even if several
+receivers feed it. Cleanup requires proof that the callback owns the buffer
+and the consumer ignores rejected values. Transferring an accumulator
+still requires a unique direct step and proof that it returns the same
+pointer. A change to an imported body
 invalidates callers that used it as evidence.
 
 New source types belong in adapters. A new transformation should first

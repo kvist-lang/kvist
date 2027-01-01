@@ -37,6 +37,19 @@ The return value of `later` has type `T`, so a caller can read its fields
 directly. The method returns an `int`. Only its sign matters. On a tie
 `later` returns the first argument.
 
+A function can require implementations for several independent arguments.
+Give each receiver its own type variable. Here each comparison is internal
+to one pair. The two pairs can have different element types.
+
+```clojure
+(defn both-later? [a: (Comparable $A) b: A x: (Comparable $X) y: X] -> bool
+  (and (> (compare a b) 0) (> (compare x y) 0)))
+```
+
+Each call, including a call forwarded through another generic function,
+needs the matching operation on that receiver. A constraint on `$A`
+cannot discharge a requirement on `$X`.
+
 The [model](../experiments/core-foundations/model/model.kvist) contains a
 plain `Version` struct. A [separate adapter](../experiments/core-foundations/ordering/versions/versions.kvist)
 imports the model and the protocol. Its private `compare-versions` function
@@ -416,7 +429,7 @@ string in an associated result came from.
 |---|---|
 | One user method with a fixed scalar result on a plain struct or one containing borrowed text, a record projection or a plain associated value and flag | Arbitrary result tuples, multiple requirements, custom callback protocols and managed or borrowed results |
 | Independent named adapters for `Counted`, `Indexed` and `Reducible` on Kvist structs | Automatic iterator registration and qualified Odin receivers |
-| `defprotocol`, one explicit constraint and ordinary qualified or referred calls | Inferred public constraints and overloads of constrained procedures |
+| `defprotocol`, explicit constraints on several receivers and ordinary qualified or referred calls | Inferred public constraints and overloads of constrained procedures |
 | `extend-type` with a named, typed procedure, including a private one | Inline method bodies, grouped adoptions and `:source` iterators |
 | Unary scalar methods in typed pipelines and plain lookup methods as static readers | Runtime method values and arbitrary callback results |
 | [Callable struct values](#calling-a-struct-value) with one input and static callbacks for constants | Multiple arities, implicit capture of local receivers and discarding a status in a scalar pipeline |

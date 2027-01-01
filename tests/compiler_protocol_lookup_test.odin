@@ -156,3 +156,30 @@ protocol_lookup_try_uses_a_shared_item_across_methods :: proc(t: ^testing.T) {
     if !testing.expect(t, ok, issue.message) { return }
     testing.expect(t, strings.contains(output, " := fetch_other(xs)"), output)
 }
+
+@(test)
+protocol_lookup_try_tracks_each_forwarded_receiver :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    for ty in ([]string{"Right", "Left"}) {
+        source := fmt.aprintf(`(package main)
+(defstruct Table [n: int])
+(defstruct Flag [ok: bool])
+(defn fetch [x: Table] -> [val: int valid: bool] (return x.n true))
+(defn check [x: Flag] -> [val: bool valid: bool] (return x.ok true))
+(defprotocol Lookup (lookup [xs: $Self] -> [value: (result Self) ok: bool] (overload fetch check)))
+(defn pair [a: (Lookup $A $X) b: (Lookup $B $Y)] -> [y: Y ok: bool]
+  (let [_ (try (lookup a)) by (try (lookup b))] (return by true)))
+(defn relay [l: (Lookup $L $Left) r: (Lookup $R $Right)] -> [item: Right valid: bool]
+  (let [x: %s (try (pair l r))] (return x true)))
+(defn main [] (let [[v ok] (relay (zero Table) (zero Flag))] (println v ok)))`, ty)
+        defer delete(source)
+        out, issue, ok := kvist.compile_source(source)
+        defer delete(out)
+        defer kvist.compile_error_delete(&issue)
+        if ty == "Left" {
+            testing.expect(t, !ok && strings.contains(issue.message, "try yields Right, expected Left"), issue.message)
+        } else if testing.expect(t, ok, issue.message) {
+            testing.expect(t, strings.contains(out, "(item: bool, valid: bool)"), out)
+        }
+    }
+}

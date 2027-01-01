@@ -361,11 +361,12 @@ next_protocol_callback :: proc(
 }
 
 // Keep the original item names for protocol diagnostics. Later callbacks
-// may instead consume a type inferred from another callback or a data slot.
+// may instead consume a type inferred from another callback.
 protocol_item_callback :: proc(
     e: ^Emitter, callee: ^Proc_Decl, names, types: []string,
-    ty: string, arg: CST_Form, validate_result := false, unbound: []string = nil,
+    index: int, arg: CST_Form, validate_result := false, unbound: []string = nil,
 ) -> (Mapping_Callback, Compile_Error) {
+    ty := callee.params[index].ty
     params, valid := proc_type_param_types(ty)
     defer delete_string_slice(&params)
     if !valid || len(params) == 0 { return {}, {} }
@@ -392,7 +393,14 @@ protocol_item_callback :: proc(
         }
     }
     if !bound { return {}, {} }
-    if protocol == "" { protocol = callee.name }
+    if protocol == "" {
+        // A bound receiver or key is not an item callback. Keep ordinary
+        // operation parameters on their own dispatch and diagnostic path.
+        for fact in collection_contracts(e, callee, include_intermediate = true) {
+            if fact.callback == index { protocol = callee.name; break }
+        }
+        if protocol == "" { return {}, {} }
+    }
     // A bare U can occur before its $U declaration. Infer it from the
     // selected member, then check the complete signature during validation.
     result: string
