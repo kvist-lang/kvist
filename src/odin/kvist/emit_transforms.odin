@@ -492,7 +492,7 @@ transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_
                 name := map_name(head)
                 defer delete(name)
                 ensure_emitter_indexes(e)
-                if reduction_collection_operation(e, name) != "" { return transform_step_kind(short) }
+                if installed_collection_decl(e, name) { return transform_step_kind(short) }
             }
             if short == "map" || short == "filter" || short == "remove" || short == "keep" ||
                short == "keep-indexed" || short == "map-indexed" {

@@ -239,7 +239,10 @@ reduction_item_receivers :: proc(
             if transform_copies_argument(call, layout.target) {
                 reduction_item_receivers(search, scope, call.items[layout.target], .Elements, fields, depth+1)
             }
-            if layout.kind == .Fold && !reduction_callback_borrows(e, call.items[layout.reducer], 2, 1, true) { return }
+            if layout.kind == .Fold {
+                reduction_item_receivers(search, scope, call.items[layout.target], .Result, fields, depth+1)
+                if !reduction_callback_borrows(e, call.items[layout.reducer], 2, 1, true) { return }
+            }
             if transform_passes_borrow(e, call.items[layout.transform], source.item_ty) {
                 reduction_item_receivers(search, scope, call.items[layout.source], .Elements, fields, depth+1)
             }
@@ -250,36 +253,7 @@ reduction_item_receivers :: proc(
         reduction_item_receivers(search, scope, args[0], .Receiver, fields, depth+1)
         return
     }
-    if result_symbol_maps_to_name(call.items[0], source.protocol_operation) {
-        if projection == .Result && len(args) == 3 && reduction_callback_borrows(e, args[0], 2, 2) {
-            reduction_item_receivers(search, scope, args[2], .Elements, fields, depth+1)
-        }
-        return
-    }
-    if projection != .First_Result && !call.items[0].local_call {
-        mapped := map_name(head)
-        defer delete(mapped)
-        if fn := protocol_item_buffer(e, mapped); fn != nil {
-            positions, fallback := direct_call_arguments(e, fn, args)
-            defer delete(fallback)
-            if len(positions) > 0 {
-                item := fn.protocol_items[0]
-                for pos, i in positions {
-                    ty := fn.params[i].ty
-                    if i == item.index || ty == fn.returns.single_ty {
-                        reduction_item_receivers(search, scope, call.items[pos], .Elements, fields, depth+1)
-                    } else if ty == item.name {
-                        reduction_item_receivers(search, scope, call.items[pos], .Result, fields, depth+1)
-                    }
-                }
-                return
-            }
-        }
-    }
-    if collection := collection_borrow_input(e, source, call, projection); collection > 0 {
-        reduction_item_receivers(search, scope, call.items[collection], .Elements, fields, depth+1)
-        return
-    }
+    if collection_result_receivers(search, scope, call, projection, fields, depth) { return }
     if projection == .First_Result { return }
     name, decl, found := resolve_proc_call_decl(e, head)
     defer delete(name)
@@ -314,11 +288,13 @@ reduction_callback_borrows :: proc(
 ) -> bool {
     fn: Proc_Literal
     if selected != nil {
+        record_view_dependency(e, selected.name)
         fn = {params = selected.params, returns = selected.returns, body = selected.body}
     } else if callback.kind == .Symbol {
         name, decl, ok := resolve_proc_call_decl(e, callback.text)
         defer delete(name)
         if !ok || decl == nil { return false }
+        record_view_dependency(e, decl.name)
         fn = {params = decl.params, returns = decl.returns, body = decl.body}
     } else {
         ok: bool
@@ -416,77 +392,42 @@ transform_borrow_chain :: proc(
     return true, {}
 }
 
-// A protocol may use the same names as the installed library. Only
-// operations resolved inside that library have the shallow item contract.
-reduction_collection_operation :: proc(e: ^Emitter, name: string) -> string {
-    if !strings.contains(name, "__") { return "" }
-    if _, shadowed := lookup_local_type(e, name); shadowed { return "" }
-    idx, ok := e.decl_indices[name]
-    if !ok { return "" }
-    path := e.decls[idx].source_path
-    shipped, installed := resolve_kvist_source_package_from_installed(path, "coll")
-    defer delete(shipped)
-    dir, _, known := source_package_dir(path)
-    defer delete(dir)
-    if !installed || !known || !paths_refer_to_same_file(dir, shipped) { return "" }
-    return extension_display_name(name)
-}
-
-// Within the installed collection library a [T, bool] query projects one
-// shallow item from its sole protocol receiver. Only the item can carry a
-// borrow. Consult the declared item variable even when the receiver is
-// preceded by a predicate or an index.
-collection_item_query_input :: proc(e: ^Emitter, name: string, arity: int) -> int {
-    fn, known := find_proc_decl(e, name)
-    if !known || len(fn.params) != arity || len(fn.protocol_items) != 1 ||
-       len(fn.returns.named) != 2 || fn.returns.named[1].ty != "bool" { return 0 }
-    item := fn.protocol_items[0]
-    if item.name == "" || fn.returns.named[0].ty != item.name { return 0 }
-    return item.index + 1
-}
-
-// A receiver with associated item T can supply views to a [dynamic]T
-// result. So can any additional T or [dynamic]T argument. This describes
-// possible backing only. It cannot establish fresh storage or allow cleanup.
-protocol_item_buffer :: proc(e: ^Emitter, name: string) -> ^Proc_Decl {
-    if _, shadowed := lookup_local_type(e, name); shadowed { return nil }
-    target := name
-    if group, found := find_overload_decl(e, name); found {
-        if group.derived_overload == nil { return nil }
-        target = group.derived_overload.generic
-    }
-    fn, found := find_proc_decl(e, target)
-    if !found || len(fn.protocol_items) != 1 || fn.returns.kind != .Single { return nil }
-    elem, array := dynamic_array_element_type(fn.returns.single_ty)
-    if !array || elem == "" || elem != fn.protocol_items[0].name { return nil }
-    return fn
-}
-
-// Queries, callback projections and folds have distinct return contracts.
-collection_borrow_input :: proc(
-    e: ^Emitter, source: ^Source_Decl, call: CST_Form, projection: Reduction_Projection,
-) -> int {
+// Callback projections depend only on the first returned value. A
+// selector can inspect the item in its bool result without retaining it.
+// An initial accumulator, separator or prefix can independently supply
+// backing even when every callback returns a fresh value.
+collection_result_receivers :: proc(
+    search: ^Reduction_Search, scope: ^Reduction_Scope, call: CST_Form,
+    projection: Reduction_Projection, fields: []string, depth: int,
+) -> bool {
+    e := search.emitter
     name := map_name(decl_head_name(call))
     defer delete(name)
-    short := reduction_collection_operation(e, name)
-    if short == "" { return 0 }
-    n := len(call.items)-1
-    prefix := strings.trim_suffix(source.protocol_operation, "reduce_step")
-    if !strings.has_suffix(prefix, "__") || !strings.has_prefix(name, prefix) { return 0 }
-    if projection == .First_Result { return collection_item_query_input(e, name, n) }
-    switch short {
-    case "reduce_full":
-        if projection == .Result && n == 3 && reduction_callback_borrows(e, call.items[1], 2, 1) { return 3 }
-    case "nth":
-        if n == 2 && projection == .Result { return 1 }
-    case "first_item":
-        if n == 1 { return 1 }
-    case "map", "collect", "keep", "map_indexed", "keep_indexed":
-        indexed := short == "map_indexed" || short == "keep_indexed"
-        keep := short == "keep" || short == "keep_indexed"
-        if n == 2 && reduction_callback_borrows(e, call.items[1], 2 if indexed else 1, 2 if keep else 1) { return 2 }
+    fact := collection_call_contract(e, call, name)
+    if fact.result == .None { return false }
+    optional := fact.result == .Optional_Item || fact.result == .Optional_Projection
+    if optional != (projection == .First_Result) { return false }
+    args := call.items[1:]
+    if fact.seed >= 0 {
+        reduction_item_receivers(search, scope, args[fact.seed], .Result, fields, depth+1)
     }
-    return 0
+    if fact.decl != nil && fact.item != "" {
+        for p, i in fact.decl.params {
+            if i == fact.receiver || i == fact.seed { continue }
+            if p.ty == fact.item {
+                reduction_item_receivers(search, scope, args[i], .Result, fields, depth+1)
+            } else if elem, array := dynamic_array_element_type(p.ty); array && elem == fact.item {
+                reduction_item_receivers(search, scope, args[i], .Elements, fields, depth+1)
+            }
+        }
+    }
+    if fact.callback >= 0 {
+        cb := args[fact.callback]
+        selected := collection_callback_member(e, fact, args)
+        if !reduction_callback_borrows(e, cb, fact.arity, fact.outputs, selected = selected) { return true }
+    }
+    reduction_item_receivers(search, scope, args[fact.receiver], .Elements, fields, depth+1)
+    return true
 }
 
 // A source can use named helpers for opening or pulling its cursor.
@@ -571,7 +512,7 @@ deferred_buffer_only_yields_items :: proc(
         defer delete(head)
         // Only the installed library has a known shallow element contract.
         // Establish ownership separately from the protocol's item type.
-        if reduction_collection_operation(e, head) == "" || binding.value.items[0].local_call ||
+        if !installed_collection_decl(e, head) || binding.value.items[0].local_call ||
            !form_is_owned_result(binding.value, e) { return false }
     }
     bind_obvious_binding_types(e, binding)
@@ -616,20 +557,9 @@ buffer_only_yields_items :: proc(e: ^Emitter, form: CST_Form, name: string, dept
     }
     if selected == 0 { return false }
     if (head == "__kvist_index" || head == "odin-get") && len(form.items) == 3 { return selected == 1 }
-    operation := reduction_collection_operation(e, mapped)
-    if operation != "" && collection_item_query_input(e, mapped, len(form.items)-1) == selected { return true }
-    if operation != "" && !form.items[0].local_call {
-        if fn := protocol_item_buffer(e, mapped); fn != nil {
-            positions, fallback := direct_call_arguments(e, fn, form.items[1:])
-            defer delete(fallback)
-            return len(positions) > 0 && positions[fn.protocol_items[0].index] == selected
-        }
-    }
-    switch operation {
-    case "nth", "first_item": return selected == 1
-    case "map", "collect", "keep", "keep_indexed", "map_indexed":
-        return selected == 2
-    case "reduce_step", "reduce_full": return selected == 3
+    if installed_collection_decl(e, mapped) {
+        fact := collection_call_contract(e, form, mapped)
+        if fact.result != .None && fact.result != .Grouped && fact.receiver+1 == selected { return true }
     }
     // A unary helper may be a generic reduction over the input. Recheck
     // its entire body so a capture of the array cannot hide in the step.
