@@ -126,6 +126,7 @@ FOCUSED = (
     "array_reader_rechecks_transitive_imports", "constructor_fields_scope_temporary_collection_inputs",
     "constructor_fields_preserve_nested_borrow_boundaries",
     "mapcat_tracks_observed_inputs_across_helper_slots", "mapcat_observes_promoted_record_arguments",
+    "mapcat_checks_promoted_constructor_arguments", "compile_parenthesizes_native_slice_literal_used_as_loop_collection",
     "protocol_item_borrows_follow_the_declared_receiver_and_siblings",
     "thread_last_mapcat_uses_into_transform", "thread_last_mapcat_preserves_ordinary_calls",
     "deferred_into_seed_protects_slots_and_text_separately", "borrowed_reduction_tracks_into_seed_elements",

@@ -54,6 +54,10 @@ throughout and call `idx.destroy!` when finished. The source and the
 approval callback must leave the destination alone. This API provides
 no synchronization for concurrent readers.
 
+A regression test refreshes the table 500 times using the previous
+name as input. The callback sees the same address as the source on
+each pass. Replacing the table before approval would fail that check.
+
 Run the stream and [allocation failure](../text-index/main.kvist)
 checks from the repository root.
 
