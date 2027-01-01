@@ -1,0 +1,10 @@
+(package main)
+(import idx "kvist:coll/text-index")
+
+(defn entry [s: string] -> [key: string text: string]
+  (return s s))
+
+(defn main []
+  (let [[dst complete] (idx.build entry ([]string ["a" "b"]))]
+    (println complete)
+    (idx.destroy! (addr dst))))

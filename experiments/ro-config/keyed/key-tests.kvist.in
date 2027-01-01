@@ -1,4 +1,6 @@
 (package tests)
+(import idx "kvist:coll/text-index")
+(import mem "core:mem")
 (import t "kvist:test")
 (import os "core:os")
 (import edn "kvist:edn")
@@ -22,3 +24,42 @@
     (t.is (= ids[false] "agent-a"))
     (t.is (and (= (len statuses) 2)
                (= statuses[true] "present") (= statuses[false] "present")))))
+
+(t.deftest snapshot-keeps-both-final-ids-after-decoding-ends
+  (let [text (os.get-env "ACTOR_ROWS" context.temp-allocator)
+        actors (edn.read text)
+        borrowed (bundle.latest-actors actors) :defer
+        allocator context.allocator
+        track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [[ids complete] (bundle.actor-snapshot text)
+          [empty empty-ok] (bundle.actor-snapshot "[]")
+          valid (and complete empty-ok (= (len empty) 0) (= (len ids) 2)
+                     (contains? track.allocation-map (rawptr (raw-data ids[true])))
+                     (contains? track.allocation-map (rawptr (raw-data ids[false])))
+                     (= ids[true] borrowed[true]) (= ids[false] borrowed[false]))]
+      (idx.destroy! (addr empty))
+      (idx.destroy! (addr ids))
+      (set! context.allocator allocator)
+      (t.is valid)
+      (t.is (and (= (len track.allocation-map) 0) (= track.current-memory-allocated 0))))))
+
+(t.deftest failed-refresh-keeps-the-previous-snapshot
+  (let [text (os.get-env "ACTOR_ROWS" context.temp-allocator)
+        actors (edn.read text)
+        [ids complete] (bundle.actor-snapshot text)
+        previous (raw-data ids[true])
+        other (raw-data ids[false])
+        allocator context.allocator
+        storage ([]u8 [0])
+        arena (zero mem.Arena)]
+    (defer (idx.destroy! (addr ids)))
+    (mem.arena-init (addr arena) storage)
+    (set! context.allocator (mem.arena-allocator (addr arena)))
+    (let [refreshed (idx.copy-into! bundle.actor-id (addr ids) actors)]
+      (set! context.allocator allocator)
+      (t.is (and complete (not refreshed) (= arena.offset 0)))
+      (t.is (and (= previous (raw-data ids[true])) (= other (raw-data ids[false]))))
+      (t.is (and (= ids[true] "agent-b") (= ids[false] "agent-a"))))))

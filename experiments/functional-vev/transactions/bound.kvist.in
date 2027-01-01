@@ -1,0 +1,14 @@
+(package main)
+(import raw "experiments/functional/vev")
+(import v "experiments/functional/api-trials/named")
+(import u "experiments/functional/api-trials/attributes/users")
+(defstruct Member [ref: raw.Entity :using])
+(defn one [member: Member] -> v.Tx (v.tx [member u.active false]))
+(defn main []
+  (let [memory (raw.Memory)
+        base (raw.empty (addr memory))
+        xs ([]Member [(Member (raw.entity base 123))])
+        tx (->> xs (mapcat one) (into (v.Tx []))) :defer
+        item (get tx 0)]
+    (defer (raw.close (addr memory)))
+    (println (len tx) item.subject.id (= item.subject.source (raw.source base)) (= item.subject.kind .Bound))))

@@ -69,3 +69,48 @@ mapcat_tracks_observed_inputs_across_helper_slots :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+mapcat_observes_promoted_record_arguments :: proc(t: ^testing.T) {
+    // The descriptor in Packet is never evidence for a returned view.
+    // Implicit and explicit access to the same subrecord must agree.
+    for sample in ([]struct{arg, body, extra: string, accepts: bool}{
+        {"input", `(Row item.id "fixed")`, "", true},
+        {"input.packet", `(Row item.id "fixed")`, "", true},
+        {"input.id", `(Row 0 item.text)`, "", true},
+        {"input.packet.id", `(Row 0 item.text)`, "", true},
+        {"input", `(Row item.id item.text)`, "", false},
+        {"input.packet", `(Row 0 (string item.bytes))`, "", false},
+        {"input", `(do (delete item.bytes) (Row))`, "", false},
+        // The exact member wins even if the promoted member is safe.
+        {"input", `(Row)`, "from-envelope", false},
+        // Both promoted members compete. Neither body proves selection.
+        {"input", `(Row)`, "from-other", false},
+        // A generic member could take the wrapper as-is.
+        {"input", `(Row)`, "from-any", false},
+    }) {
+        source := fmt.tprintf(`(package main)
+(defstruct Packet [bytes: []byte id: int text: string])
+(defstruct Other [tag: int])
+(defstruct Envelope [packet: Packet :using other: Other :using])
+(defstruct Row [id: int text: string])
+(def Batch (dynamic Row))
+(defn from-int [id: int] -> Row (Row id "number"))
+(defn from-packet [item: Packet] -> Row %s)
+(defn from-envelope [x: Envelope] -> Row (Row 0 x.packet.text))
+(defn from-other [x: Other] -> Row (Row x.tag "other"))
+(defn from-any [x: $T] -> Row (Row 0 (str x)))
+(def project (overload from-int from-packet %s))
+(defn emit [input: Envelope] -> Batch (Batch [(project %s)]))
+(defn select [xs: []Envelope] -> Batch (into Batch (mapcat emit) xs))`, sample.body, sample.extra, sample.arg)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expectf(t, ok == sample.accepts, "%v: %s", sample, issue.message) { continue }
+        if ok {
+            testing.expect_value(t, strings.count(output, "defer delete(kvist_xform_"), 1)
+        } else {
+            testing.expect(t, strings.contains(issue.message, "mapcat"), issue.message)
+        }
+    }
+}

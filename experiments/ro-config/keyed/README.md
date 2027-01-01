@@ -52,6 +52,34 @@ the ID itself. Kvist `ce7cfd5b` accepted the resulting map even though
 the decoder released its rows on return. This second compile-only check
 requires the diagnostic to identify borrowed map **values**.
 
+### Keep the last IDs after releasing the rows
+
+[The snapshot builder](key-lifetimes.kvist.in) decodes the same rows
+inside the call and projects each actor into a boolean and an ID. The
+[shared library](../../../src/kvist/coll/text-index/text_index.kvist)
+copies the text while the rows are still alive.
+
+```clojure
+(import idx "kvist:coll/text-index")
+
+(defn actor-snapshot [text: string] -> [result: (map bool string) complete?: bool]
+  (let [actors (edn.read text)]
+    (idx.build actor-id actors)))
+```
+
+On allocation failure the builder frees any partial result and returns
+a zero map and `false`. The caller owns a successful result. After the decoder
+returns, both surviving IDs must point to live allocations and match the
+borrowed results. Empty input succeeds with an empty table. Calling
+`idx.destroy!` on both tables leaves zero tracked bytes, including after
+two replacements.
+
+A second test tries to refresh the existing snapshot with a one-byte
+arena. Copying the first actor ID fails. The test checks that both old
+buffers and their contents survive. The driver runs all four lifetime
+tests with memory tracking in debug and optimized builds, then checks
+the two invalid borrowing variants by compilation alone.
+
 ## Measurements on 1 January 2027
 
 Standard Kvist `0a2f2548`, Odin

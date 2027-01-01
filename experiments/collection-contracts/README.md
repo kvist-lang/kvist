@@ -144,6 +144,10 @@ source. Use `core.reduce-kv` to visit the contents of a native map.
 ./kvist test experiments/collection-contracts/keyed/main.kvist --track-memory --ownership-audit
 ```
 
+The [text index](text-index/README.md) uses the same reduction to
+keep the latest text for each scalar key after releasing the source.
+It supports both a complete build and updates to a caller-owned table.
+
 ## Selecting by a key
 
 The [selection example](extrema/README.md) compares `min-by` and `max-by` on

@@ -1,4 +1,5 @@
 (package target-config-bundle)
+(import idx "kvist:coll/text-index")
 
 (defn actor-flags [actors: Data] -> (map string bool)
   (let [active (make (map string bool))]
@@ -14,7 +15,7 @@
     (discard (coll.by-key! all-actors any-active (addr active) actors))
     active))
 
-(defn- actor-id [actor: Data] -> [eligible: bool id: string]
+(defn actor-id [actor: Data] -> [eligible: bool id: string]
   (return (active-agent? actor) (data.string (get actor :id))))
 
 (defn- latest [prior: string present?: bool eligible: bool id: string]
@@ -35,3 +36,7 @@
         ids (make (map bool string))]
     (discard (coll.by-key! actor-id observe-id (addr ids) actors))
     ids))
+
+(defn actor-snapshot [text: string] -> [result: (map bool string) complete?: bool]
+  (let [actors (edn.read text)]
+    (idx.build actor-id actors)))
