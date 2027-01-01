@@ -307,11 +307,37 @@ entries unchanged. The caller can still read and release them after
 closing the database. The policy stays in Kvist. The compiler never
 infers a release from a map assignment.
 
-Next, compare **building an independent snapshot** against reading
-through a borrowed view in a second application. Check empty input,
-duplicate IDs, allocation failure and cleanup after early stop. Use
-that evidence to decide which parts of a checked update belong in a
-library and which depend on the application's replacement policy.
+### Independent text indexes on 1 January 2027
+
+[Ro Next](../experiments/ro-config/keyed/README.md#keep-the-last-ids-after-releasing-the-rows)
+needs the last actor ID per eligibility group after releasing the decoded
+rows. Vev needs the last delivery address per account after closing the
+database. Both can supply a projection to the same
+[ordinary Kvist library](packages.md#independent-text-indexes).
+The projection chooses the key and the text. The library owns the
+copy, replacement and cleanup sequence. Applications decide whether
+to publish a result after a source error.
+
+Use `build` for a fresh result or `copy-into!` when earlier writes should
+stand after allocation failure. Both reduce the source once. The
+[contract tests](../experiments/collection-contracts/text-index/README.md)
+cover a reduction-only source, empty strings, replacement from the old
+value itself, failed insertion, failed growth and release of a partial
+build. Keep the import explicit and the key restriction visible.
+There is no evidence here for implicit cleanup on native map writes.
+
+A separate [Vev edit](../experiments/functional-vev/transactions/README.md#keep-the-originating-database-on-grouped-edits)
+at `5c0858bd` showed why passing a wrapper through a direct call matters.
+Selecting only its numeric ID loses the database binding. Storage
+analysis now follows a unique by-value `:using` projection. This leaves
+procedure value compatibility and runtime dispatch unchanged.
+
+**Next decision.** Exercise the existing contracts in an end-to-end
+refresh from a fallible source. Keep the previous result available
+until reading and building both succeed. Compare a streamed input
+with already decoded rows, including cancellation and cleanup. Use
+the application code to decide whether the protocol needs a way to
+communicate completion separately from early termination.
 
 ## Second milestone
 

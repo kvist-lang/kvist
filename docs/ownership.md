@@ -968,9 +968,14 @@ also tests returning a fixed status after inspecting the ID.
 bytes with the original owner. For a table of owned strings, make a
 copy before replacing an entry, handle a failed allocation, then release
 the displaced copy. Release each remaining copy before deleting the
-table. The [Vev snapshot](../experiments/functional-vev/borrowed/README.md#keep-the-latest-address-per-account)
-uses `coll.keyed` so the step controls that sequence. Deleting a native
-map alone does not release the strings it contains.
+table. Deleting a native map alone does not release its strings.
+
+The [text index](packages.md#independent-text-indexes) implements this
+sequence in Kvist. [Vev](../experiments/functional-vev/borrowed/README.md#keep-the-latest-address-per-account)
+updates a reserved table. [Ro](../experiments/ro-config/keyed/README.md#keep-the-last-ids-after-releasing-the-rows)
+builds a fresh one. Reads borrow each copy until replacement or
+destruction. Never mix borrowed entries into a table whose values
+will be released by `idx.destroy!`.
 
 The check records a possible borrow for the table as a whole. A later
 write might update a different entry, so it cannot cancel an earlier

@@ -63,13 +63,12 @@ copies the text while the rows are still alive.
 (import idx "kvist:coll/text-index")
 
 (defn actor-snapshot [text: string] -> [result: (map bool string) complete?: bool]
-  (let [actors (edn.read text)
-        ids (zero (map bool string))
-        complete (idx.copy-into! actor-id (addr ids) actors)]
-    (return ids complete)))
+  (let [actors (edn.read text)]
+    (idx.build actor-id actors)))
 ```
 
-The caller owns the table even on partial success. After the decoder
+On allocation failure the builder frees any partial result and returns
+a zero map and `false`. The caller owns a successful result. After the decoder
 returns, both surviving IDs must point to live allocations and match the
 borrowed results. Empty input succeeds with an empty table. Calling
 `idx.destroy!` on both tables leaves zero tracked bytes, including after

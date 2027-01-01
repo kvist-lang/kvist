@@ -122,3 +122,23 @@ builds with memory tracking. The known page warning remained. The
 also checks an early return and explicit cleanup. Results that might
 point into an inner local still need the backing storage in the outer
 scope. Use distinct local names for those cases.
+
+## Keep the originating database on grouped edits
+
+The [bound subject](bound.kvist.in) wraps an entity in a by-value
+`:using` field. The callback gives the wrapper itself to `v.tx`.
+It must produce an edit bound to the original database. Passing the
+numeric ID alone would lose that information.
+
+```sh
+work=$(mktemp -d)
+git -C ~/Projects/vev archive 5c0858bdb443d9fc5b13542323cf442cf59a166b experiments/functional | tar -xf - -C "$work"
+cp experiments/functional-vev/transactions/bound.kvist.in "$work/main.kvist"
+./kvist run "$work/main.kvist" --ownership-audit --generated "$work/edit.odin"
+```
+
+Expect `1 123 true true` for the count, subject ID, source equality
+and bound kind. The generated loop releases the temporary transaction
+once. The [compiler tests](../../../tests/compiler_mapcat_handles_test.odin)
+also exercise ambiguous promotions and callbacks that would retain
+borrowed text. Only a unique by-value path can justify the projection.

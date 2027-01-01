@@ -679,11 +679,28 @@ Check a fallible source separately. Earlier writes survive a read error.
 
 The caller owns the table. Keep borrowed keys and values alive through
 the last access. Neither update helper releases displaced storage.
-For owned strings use a step that handles [replacement and cleanup](ownership.md#storing-and-replacing-text-values)
-explicitly.
+To keep the last string for each scalar key after the source closes,
+see [independent text indexes](#independent-text-indexes).
 For immutable updates see [Data](data.md). For a single count per key
 use `coll.count-by`. The [worked examples](../experiments/collection-contracts/keyed/README.md)
 cover duplicate keys, early exit and reusing an existing table.
+
+### Independent text indexes
+
+Import `(import idx "kvist:coll/text-index")` and supply a projection
+that returns a key and a string. Keys may be integers, booleans, enums
+or runes. The package uses `coll.keyed` with any `Reducible` source.
+
+* `(idx.build entry xs)` returns a map of copies and a success flag.
+  It releases the partial index if allocation fails.
+* `(idx.copy-into! entry (addr dst) xs)` updates an empty or exclusively
+  managed table. On allocation failure it returns false and keeps all
+  earlier updates.
+* `(idx.destroy! (addr dst))` frees both the copies and the map.
+
+Use the same allocator for all value operations. Check source errors
+separately. See the [example and ownership rules](../experiments/collection-contracts/text-index/README.md)
+and [replacement semantics](ownership.md#storing-and-replacing-text-values).
 
 ### Selecting by a key
 
