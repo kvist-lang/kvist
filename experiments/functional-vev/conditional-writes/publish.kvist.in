@@ -1,0 +1,5 @@
+  (let [[after error] (if edit.clear
+                        (f.dissoc db (payment-days edit.id))
+                        (f.assoc db (payment-days edit.id) edit.days))]
+    (when (!= error .None) (return db .InvalidTerms))
+    (return after .None)))

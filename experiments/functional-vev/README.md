@@ -186,8 +186,10 @@ uses direct field reads in the consumer.
 
 ### Open question about conditional writes
 
-Vev also reported a case where both branches return a database handle
-and a status. This smaller example reproduces the same boundary.
+The [invoice write check](conditional-writes/README.md) compares separate
+bindings with a shared conditional binding before a write. The two
+validation helpers return the same incoming database handle and a
+decision. This is the smaller example from the original report.
 
 ```clojure
 (def DB (distinct rawptr))
@@ -198,13 +200,11 @@ and a status. This smaller example reproduces the same boundary.
   (let [[after error] (if remove (clear db) (write db 42))] error))
 ```
 
-The diagnostic is `conditional destructuring requires plain values,
-result 1 is DB. Bind the results inside each branch`. Vev uses the
-per-branch binding. Keep this restriction until the compiler can tell
-whether the two returned views share a live source. Identical handle
-types alone establish no lifetime. Preserve the existing
-[conditional tuple checks](../../tests/compiler_conditional_binding_test.odin)
-for incompatible branches.
+The actual Vev writes can publish new revisions. The same check covers
+the [two remaining restrictions](conditional-writes/README.md#publishing-a-new-revision)
+on combining these calls. Vev keeps the bindings inside each branch.
+The [compiler tests](../../tests/compiler_conditional_binding_test.odin)
+cover incompatible results.
 
 ## Invoice application and migration reports
 

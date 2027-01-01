@@ -1,0 +1,8 @@
+  (let [[_ present] (b.payment-days (v.entity db edit.id))]
+    (if edit.clear
+      (let [[checked allowed] (can-clear db present)]
+        (when (not allowed) (return checked .InvalidTerms))
+        (b.edit-days checked edit))
+      (let [[checked allowed] (can-write db edit.days)]
+        (when (not allowed) (return checked .InvalidTerms))
+        (b.edit-days checked edit)))))

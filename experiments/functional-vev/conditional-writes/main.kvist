@@ -1,0 +1,56 @@
+(package tests)
+(import t "kvist:test")
+(import v "../../../experiments/functional/vev")
+(import a "../accounts")
+(import b "../billing")
+
+(defn- current [owner: ^v.Memory] -> v.DB
+  (let [[base error] (a.edit (v.empty owner) 100 (a.Details "Syd" "100000002"))
+        [db report] (b.install base .Current)]
+    (when (or (!= error .None) (!= report.status .Ready)) (panic "invalid account fixture"))
+    db))
+
+;; This caller requires a value before clearing it and caps new terms at 60 days.
+(defn- can-clear [db: v.DB present: bool] -> [checked: v.DB allowed: bool]
+  (return db present))
+
+(defn- can-write [db: v.DB days: int] -> [checked: v.DB allowed: bool]
+  (return db (and (>= days 0) (<= days 60))))
+
+(defn- edit-terms [db: v.DB edit: b.Terms] -> [after: v.DB issue: b.Problem]
+  (let [[_ present] (b.payment-days (v.entity db edit.id))
+        [checked allowed] (if edit.clear (can-clear db present) (can-write db edit.days))]
+    (when (not allowed) (return checked .InvalidTerms))
+    (b.edit-days checked edit)))
+
+(t.deftest set-and-clear-an-explicit-zero
+  (let [owner (v.Memory) base (current (addr owner))
+        [written status] (edit-terms base (b.Terms :id 100 :days 0))
+        [cleared removed] (edit-terms written (b.Terms :id 100 :days 90 :clear true))
+        [again repeated] (edit-terms cleared (b.Terms :id 100 :clear true))
+        [same invalid] (edit-terms written (b.Terms :id 100 :days 61))
+        [_ before] (b.payment-days (v.entity base 100))
+        [days recorded] (b.payment-days (v.entity written 100))
+        [_ after] (b.payment-days (v.entity cleared 100))]
+    (defer (v.close (addr owner)))
+    (t.is (and (= status .None) (= removed .None) (= repeated .InvalidTerms)))
+    (t.is (and (not before) recorded (= days 0) (not after)))
+    (t.is (and (= same written) (= invalid .InvalidTerms) (= again cleared)))
+    (t.is (= (v.basis cleared) (+ (v.basis base) 2)))))
+
+(t.deftest retained-revisions-outlive-the-writing-owner
+  (let [owner (v.Memory) kept (v.Memory) base (current (addr owner))
+        [written status] (edit-terms base (b.Terms :id 100 :days 30))
+        [cleared removed] (edit-terms written (b.Terms :id 100 :clear true))
+        [copy ok] (v.retain-recent (addr kept) cleared 2)]
+    (defer (v.close (addr kept)))
+    (v.close (addr owner))
+    (t.is (and (= status .None) (= removed .None) ok))
+    (when ok
+      (let [[prior issue] (v.at copy (- (v.basis copy) 1))
+            [_ after] (b.payment-days (v.entity copy 100))]
+        (t.is (and (= issue .None) (not after)))
+        (when (= issue .None)
+          (let [[days recorded] (b.payment-days (v.entity prior 100))
+                [name found] (a.company (v.entity prior 100))]
+            (t.is (and recorded (= days 30) found (= name "Syd")))))))))

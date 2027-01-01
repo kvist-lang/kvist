@@ -1,0 +1,11 @@
+  (let [[after error] (if edit.clear
+                        (clear-days db edit.id)
+                        (set-days db edit.id edit.days))]
+    (when (!= error .None) (return db .InvalidTerms))
+    (return after .None)))
+
+(defn- clear-days [db: v.DB id: int] -> [after: v.DB issue: v.Error]
+  (f.dissoc db (payment-days id)))
+
+(defn- set-days [db: v.DB id: int days: int] -> [after: v.DB issue: v.Error]
+  (f.assoc db (payment-days id) days))
