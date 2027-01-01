@@ -257,25 +257,12 @@ scratch_group_receiver :: proc(callee: ^Proc_Decl, req: Mapping_Requirement, ite
     return -1
 }
 
-// Each prefix is also a contract. Check the last callback for stores
-// even when its result is discarded. Its input still borrows the item
-// only if every preceding callback passed that particular input on.
-scratch_callback_path :: proc(e: ^Emitter, fact: Collection_Contract, args: []CST_Form) -> Compile_Error {
-    for step, i in fact.path {
-        arg := args[step.callback]
-        selected := collection_callback_member(e, fact, args, step)
-        if i == len(fact.path)-1 {
-            return scratch_callback(e, arg, fact.result != .None, selected = selected, input_index = step.input)
-        }
-        if !reduction_callback_borrows(e, arg, step.arity, step.outputs, selected = selected, input_index = step.input) { break }
-    }
-    return {}
-}
-
 scratch_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) -> Compile_Error {
     if e.core_reducible == nil { return {} }
     args := form.items[1:]
     contracts: []Collection_Contract
+    live: []bool
+    defer delete(live)
     for req in callee.mapping_requirements {
         if req.operation != e.core_reducible.name { continue }
         ty, known := extension_actual_type(e, callee, args, req.receiver)
@@ -285,15 +272,22 @@ scratch_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) -> Comp
         scratch := scratch_reduction(e, member)
         _, cursor := e.protocol_source_indices[ty]
         if !scratch && !cursor { continue }
-        if contracts == nil { contracts = collection_contracts(e, callee, include_intermediate = true) }
-        for fact in contracts {
+        if live == nil {
+            contracts = collection_contracts(e, callee, include_intermediate = true)
+            live = collection_borrow_inputs(e, contracts, args)
+        }
+        for fact, i in contracts {
+            if !live[i] { continue }
             if fact.operation != req.operation || fact.receiver < 0 ||
                extension_type_name(callee.params[fact.receiver].ty) != req.receiver { continue }
             // Cursors can also overwrite the view on the next pull.
             if fact.result == .Grouped { return scratch_escape(args[fact.receiver]) }
             if !scratch { continue }
-            if len(fact.path) > 0 {
-                if err := scratch_callback_path(e, fact, args); err.message != "" { return err }
+            if fact.callback >= 0 {
+                // A callback can store its input even if its result is discarded.
+                selected := collection_callback_member(e, fact, args)
+                err := scratch_callback(e, args[fact.callback], fact.result != .None, selected = selected, input_index = fact.input)
+                if err.message != "" { return err }
             } else if fact.result == .Item || fact.result == .Optional_Item || fact.result == .Buffer {
                 return scratch_escape(form)
             }

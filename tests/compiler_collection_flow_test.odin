@@ -5,7 +5,7 @@ import "core:strings"
 import "core:testing"
 import kvist "../src/odin/kvist"
 
-FLOW_SOURCE :: `(package main)
+FLOW_DECLS :: `(package main)
 (import coll "kvist:coll")
 (defstruct Log [events: []byte])
 (defstruct Scan [text: string])
@@ -26,9 +26,12 @@ FLOW_SOURCE :: `(package main)
 (defn initial [old: string x: string] -> string old)
 (defn finish [rows: (coll.Reducible $R $V) $f: (fn [a: $A v: V] -> A) start: A] -> A
   (reduce f start rows))
-(defn demo [a: Log b: Log] -> string (let [one a two b
+`
+FLOW_DEMO :: `(defn demo [a: Log b: Log] -> string (let [one a two b
   left (into [dynamic]string (take 1) (entries one))
   right (into [dynamic]string (take 1) (entries two)) `
+
+FLOW_SOURCE :: FLOW_DECLS + FLOW_DEMO
 
 @(test)
 protocol_callback_borrows_follow_reordered_declarations :: proc(t: ^testing.T) {
