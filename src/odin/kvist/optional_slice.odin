@@ -314,6 +314,24 @@ optional_text_discards :: proc(e: ^Emitter, form: CST_Form, name: string, seen: 
     return false
 }
 
+// Use the same receiver, signature and body as emission. The stable
+// specialization also keys recursive calls in the dependency query.
+selected_text_wrapper :: proc(e: ^Emitter, fn: ^Proc_Decl, args: []CST_Form) -> ^Proc_Decl {
+    if fn == nil || len(fn.protocol_items) == 0 { return fn }
+    if fn.returns.kind != .Single && (len(fn.returns.named) != 2 || fn.returns.named[1].ty != "bool") { return fn }
+    ty := result_dependency_type(fn, 0)
+    candidate := ty == "string"
+    for item in fn.protocol_items {
+        if item.name != "" && item.name == ty { candidate = true; break }
+    }
+    if !candidate { return fn }
+    record_view_dependency(e, fn.name)
+    if selected, known := managed_proc_specialization_for_args(e, fn, args); known && result_dependency_type(selected, 0) == "string" {
+        return selected
+    }
+    return fn
+}
+
 // An ordinary function can return the selected string. Follow the same
 // result dependencies through its body, including aliases and forwarding
 // calls. Only add possible borrow edges. A dependency is never evidence
@@ -325,6 +343,7 @@ optional_text_call_sources :: proc(
     e := lowering.emitter
     _, fn, _ := resolve_direct_source_call(e, call.items[0].text, call.items[1:])
     if fn == nil || fn.returns.kind != .Single || len(fn.params) > 64 || len(fn.body) == 0 { return }
+    fn = selected_text_wrapper(e, fn, call.items[1:])
     if fn.returns.single_ty != "string" && optional_text_signature(e, fn, call.items[1:]) == nil { return }
     positions, scratch := direct_call_arguments(e, fn, call.items[1:])
     defer delete(scratch)

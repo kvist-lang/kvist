@@ -59,6 +59,7 @@ text_record_reader :: proc(e: ^Emitter, call: CST_Form, actual: int, record: ^St
     _, fn, _ := resolve_direct_source_call(e, call.items[0].text, args)
     if fn == nil { fn, _ = named_result_call_decl(e, call) }
     if fn == nil || len(fn.body) == 0 { return false }
+    fn = selected_text_wrapper(e, fn, args)
     if fn.returns.kind == .Named {
         if len(fn.returns.named) != 2 || fn.returns.named[0].ty != "string" ||
            fn.returns.named[1].ty != "bool" || fn.returns.named[0].ownership != .Default { return false }

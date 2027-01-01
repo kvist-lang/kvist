@@ -40,6 +40,26 @@ named_result_origin :: proc(e: ^Emitter, fn: ^Proc_Decl, index: int) -> Named_Re
     return named_result_paths(e, fn, index, &memo, 0)
 }
 
+// An associated value carries no destructor. A text reader must identify
+// existing storage on every exit, including a miss. The input mask can
+// describe alternatives only when one field projection applies to all.
+associated_text_origin_error :: proc(e: ^Emitter, fn: ^Proc_Decl) -> string {
+    origin := named_result_origin(e, fn, 0)
+    if origin.changed != "" || origin.allocated || (origin.inputs == 0 && !origin.literal && !origin.empty) {
+        return "associated text needs a proven borrow or literal on every path"
+    }
+    for p, i in fn.params {
+        if origin.inputs & (u64(1) << uint(i)) == 0 || p.ty == "string" { continue }
+        record, known := find_struct_decl(e, p.ty)
+        if !known || origin.field == "" { return "associated text needs a single projected field" }
+        field, found := find_struct_field(record, origin.field)
+        if !found || field.ty != "string" || field.owns_string {
+            return "associated text needs a borrowed string field"
+        }
+    }
+    return ""
+}
+
 named_result_paths :: proc(
     e: ^Emitter, fn: ^Proc_Decl, index: int,
     memo: ^map[Result_Dependency_Key]Named_Result_Origin, depth: int,
@@ -229,13 +249,12 @@ named_result_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string,
     if _, local := result_path_lookup(frame, name); local { return false }
     for param in frame.key.decl.params { if param.name == name { return false } }
     called, found := find_proc_decl(e, name)
-    when EXPERIMENTAL_EXTENSIONS {
-        // Only the specialized receiver selects a method. A bare generic
-        // declaration must not inherit one of its callers' adapters.
-        if type_text_is_slice(ty) && e.captured_proc_specializations != nil &&
-           ((!found && operation_contract(e, name) != nil) || (found && len(called.mapping_requirements) > 0)) {
-            called, found = storage_forwarded_callee(frame, form, called)
-        }
+    // Only a concrete receiver selects a method. A bare generic
+    // declaration must not inherit one of its callers' adapters.
+    reader := STATIC_PROTOCOLS && ty == "string" && index == 0 && count == 2
+    if (reader || (EXPERIMENTAL_EXTENSIONS && type_text_is_slice(ty))) && e.captured_proc_specializations != nil &&
+       ((!found && operation_contract(e, name) != nil) || (found && len(called.mapping_requirements) > 0)) {
+        called, found = storage_forwarded_callee(frame, form, called)
     }
     if !found || !direct_named_return(called) || len(called.returns.named) != count { return false }
     returned := called.returns.named[index].ty

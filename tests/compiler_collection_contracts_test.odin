@@ -46,8 +46,8 @@ standard_collection_boundaries :: proc(t: ^testing.T) {
         {"(defprotocol A (a [v: $Self] -> [item: (result Self) n: int]))", "ok: bool"},
         {"(defprotocol A (a [v: $Self] -> [item: (result Self) ok: bool n: int]))", "ok: bool"},
         {lookup + `(defstruct Table [name: string])
-(defn at [v: Table k: int] -> [s: string ok: bool] (return v.name true))
-(extend-type Table Lookup (lookup at))`, "concrete plain value"},
+(defn at [v: Table k: int] -> [s: string ok: bool] (set! v.name "") (return v.name true))
+(extend-type Table Lookup (lookup at))`, "associated text needs"},
         {lookup + `(defstruct Table [items: []int])
 (defn at [v: Table k: int] -> [s: []int ok: bool] (return v.items true))
 (extend-type Table Lookup (lookup at))`, "concrete plain value"},
