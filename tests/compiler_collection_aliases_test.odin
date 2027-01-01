@@ -143,3 +143,32 @@ collection_aliases_clean_up_fresh_let_initializers :: proc(t: ^testing.T) {
     }
     testing.expect_value(t, strings.count(result.output, "defer delete(manual)"), 1)
 }
+
+@(test)
+block_arrays_lend_slices_to_readers :: proc(t: ^testing.T) {
+    source := `(package main)
+(def Tx (dynamic int))
+(defn take-one [xs: []int] -> int xs[0])
+(defn demo [original: Tx]
+  (let [x (take-one (let [a 1] (Tx [a a])))
+        y (take-one (let [alias original] alias))]
+    (println x y)))`
+    code, issue, ok := kvist.compile_source(source)
+    defer delete(code)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.contains(code, "return Tx{a, a}"))
+    testing.expect(t, strings.contains(code, "take_one((kvist_thread_"))
+    testing.expect_value(t, strings.count(code, "defer delete("), 1)
+
+    for body in ([]string{"xs[:]", "(do (delete xs) ([]int []))"}) {
+        bad := fmt.tprintf(`(package main)
+(def Tx (dynamic int))
+(defn keep [xs: []int] -> []int %s)
+(defn escape [] -> []int (keep (let [a 1] (Tx [a]))))`, body)
+        output, err, compiled := kvist.compile_source(bad)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, !compiled && strings.contains(err.message, "Bind the array"), err.message)
+    }
+}

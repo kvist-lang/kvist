@@ -121,6 +121,7 @@ FOCUSED = (
     "thread_last_mapcat_uses_into_transform", "thread_last_mapcat_preserves_ordinary_calls",
     "deferred_into_seed_protects_slots_and_text_separately", "borrowed_reduction_tracks_into_seed_elements",
     "mapcat_record_slots_only_copy_scalars_from_handles", "collection_aliases_clean_up_fresh_let_initializers",
+    "block_arrays_lend_slices_to_readers",
     "collection_enums_follow_native_specializations",
     "native_selection_packages_follow_indirect_helpers",
     "collection_aliases_preserve_independent_owners_across_packages",

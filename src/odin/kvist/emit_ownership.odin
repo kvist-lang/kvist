@@ -228,6 +228,31 @@ form_is_literal_constructor_call :: proc(form: CST_Form, e: ^Emitter = nil) -> b
     return false
 }
 
+// A lexical block can forward an existing array even when its result type
+// is dynamic. Only a fresh allocation in the tail proves a new owner.
+block_tail_allocates :: proc(e: ^Emitter, form: CST_Form) -> bool {
+    tail := form
+    for tail.kind == .List && (decl_head_name(tail) == "let" || form_head_is_do(tail)) {
+        if len(tail.items) < (3 if decl_head_name(tail) == "let" else 2) { return false }
+        tail = tail.items[len(tail.items)-1]
+    }
+    return form_is_owned_constructor_result(tail, e) || form_is_owned_allocation_result(tail, e)
+}
+
+// Keep the array as the block's result. Its conversion to a borrowed slice
+// belongs to the selected call, after the caller has acquired the owner.
+block_slice_argument :: proc(e: ^Emitter, call: CST_Form, index: int) -> Call_Argument {
+    if e == nil || index < 1 || call.kind != .List { return {} }
+    item := call.items[index]
+    if item.kind != .List || (decl_head_name(item) != "let" && !form_head_is_do(item)) { return {} }
+    arg := call_argument(direct_arguments(e, call), index-1)
+    if arg.decl == nil || !type_text_is_slice(native_array_type(e, arg.decl.params[arg.slot].ty)) ||
+       !block_tail_allocates(e, item) { return {} }
+    ty, known := obvious_form_type(e, item)
+    if !known || !type_text_is_dynamic_array(ty) { return {} }
+    return arg
+}
+
 form_produces_owned_value :: proc(form: CST_Form, e: ^Emitter = nil) -> bool {
     // Known native text allocations can be materialized and deleted by the
     // nested-temporary emitter, like make/collection allocations. Conditional
@@ -273,15 +298,9 @@ form_supports_automatic_native_delete :: proc(form: CST_Form, e: ^Emitter = nil)
 
 binding_value_produces_owned_value :: proc(binding: Binding, e: ^Emitter = nil) -> bool {
     if binding.value.recur_slice { return true }
-    // A flattened let assigns its last expression to the outer binding.
-    // Only a direct allocation proves ownership. A local name can just
-    // forward an existing array, even when a type annotation is present.
-    if binding_value_is_let(binding) && len(binding.value.items) >= 3 {
-        tail := binding.value.items[len(binding.value.items)-1]
-        if form_is_owned_constructor_result(tail, e) || form_is_owned_allocation_result(tail, e) {
-            ty, known := obvious_binding_type(e, binding)
-            return known && type_text_is_dynamic_array(ty)
-        }
+    if binding_value_is_let(binding) && block_tail_allocates(e, binding.value) {
+        ty, known := obvious_binding_type(e, binding)
+        return known && type_text_is_dynamic_array(ty)
     }
     if binding.is_typed &&
        (binding.value.kind == .Vector || binding.value.kind == .Brace || binding.value.kind == .Set) {

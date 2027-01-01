@@ -187,7 +187,7 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
             } else if rewritten.items[0].kind == .Symbol {
                 start = 1
                 switch rewritten.items[0].text {
-                case "fn", "let", "if", "when", "cond", "case", "do", "for", "while", "type-case", "match",
+                case "fn", "let", "if", "when", "cond", "case", "do", "block", "for", "while", "type-case", "match",
                      "with-allocator", "with-temp-allocator":
                     start = len(rewritten.items)
                 }
@@ -212,12 +212,11 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
         // argument, e.g. the seed in (reduce + (seed) (map f xs)).
         // A scalar between two temporary inputs precedes the second one.
         last_temporary := -1
-        when CORE_COLLECTIONS {
-            for i := len(rewritten.items)-1; i >= start; i -= 1 {
-                if temporary_collection_input(e, form, i) || slice_literal_has_owned_items(e, form.items[i]) {
-                    last_temporary = i
-                    break
-                }
+        for i := len(rewritten.items)-1; i >= start; i -= 1 {
+            if block_slice_argument(e, form, i).decl != nil ||
+               (CORE_COLLECTIONS && (temporary_collection_input(e, form, i) || slice_literal_has_owned_items(e, form.items[i]))) {
+                last_temporary = i
+                break
             }
         }
         checked_nested := false
@@ -230,8 +229,15 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
                 }
                 continue
             }
+            slice_arg := block_slice_argument(e, form, idx)
+            if slice_arg.decl != nil && argument_storage(e, slice_arg).kind != .Read {
+                return "", {
+                    message = "call may keep a view of a temporary array. Bind the array and keep it alive",
+                    span = item.span,
+                }, false
+            }
             expected_type, has_expected_type := call_arg_expected_type(e, rewritten, idx)
-            item_is_owned_native := form_produces_owned_value(item, e)
+            item_is_owned_native := form_produces_owned_value(item, e) || slice_arg.decl != nil
             // A nested allocation in a split argument materializes the split
             // itself. Its name replaces the call before indexing, so that
             // temporary needs the same cleanup as the direct projection.
@@ -825,7 +831,7 @@ emit_expr_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expected_type :
     if !ok {
         return "", err, false
     }
-    if expected_type != "" && type_text_is_slice(expected_type) {
+    if slice_type := native_array_type(e, expected_type); type_text_is_slice(slice_type) {
         actual_type, ok_actual := obvious_form_type(e, form)
         if !ok_actual && form.kind == .List && len(form.items) >= 2 {
             parsed_type, _, ok_parsed_type := parse_type_text(form.items[0])
@@ -834,7 +840,7 @@ emit_expr_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expected_type :
                 ok_actual = true
             }
         }
-        expected_elem, ok_expected_elem := collection_element_type(expected_type)
+        expected_elem, ok_expected_elem := collection_element_type(slice_type)
         actual_elem, ok_actual_elem := dynamic_array_element_type(actual_type)
         if ok_actual && ok_expected_elem && ok_actual_elem && expected_elem == actual_elem {
             return slice_all_expr_text(text), {}, true
