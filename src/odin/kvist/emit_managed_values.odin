@@ -427,6 +427,44 @@ emit_binding_assignment :: proc(e: ^Emitter, binding: Binding, value: string) {
         assignment := "::" if binding.value.local_rule else ":="
         emit_prefixed_expr_mapped(e, fmt.tprintf("%s %s ", binding.name, assignment), value, binding.value.span)
     }
+    if binding.name != "" && !binding.is_destructure && !binding.is_result_binding {
+        emit_literal_item_cleanup(e, binding.value, binding.name, binding.ty)
+    }
+}
+
+// A literal slice borrows its backing array from this scope. Named items
+// keep their existing owners. Only fresh managed items require cleanup.
+managed_slice_literal :: proc(e: ^Emitter, form: CST_Form, expected := "") -> ([]CST_Form, string) {
+    if e == nil || !ownership_ir_nonempty_slice_literal(form, type_text_is_slice(expected)) { return nil, "" }
+    ty := expected
+    values := form
+    if form.kind == .List {
+        ty, _ = obvious_form_type(e, form)
+        values = form.items[1]
+    }
+    elem, ok := collection_element_type(ty)
+    if !ok || !type_text_has_data_lifecycle(e, elem) { return nil, "" }
+    return values.items[:], elem
+}
+
+slice_literal_has_owned_items :: proc(e: ^Emitter, form: CST_Form) -> bool {
+    items, elem := managed_slice_literal(e, form)
+    for item in items {
+        if form_produces_owned_managed_type(e, item, elem) { return true }
+    }
+    return false
+}
+
+emit_literal_item_cleanup :: proc(e: ^Emitter, form: CST_Form, name, expected: string) {
+    items, elem := managed_slice_literal(e, form, expected)
+    for item, i in items {
+        if !form_produces_owned_managed_type(e, item, elem) { continue }
+        // Preserve the original slot if the slice is rebound. A write to
+        // the slot itself already destroys its previous value.
+        place := thread_temp_name(e)
+        emit_line_mapped(e, fmt.tprintf("%s := &%s[%d]", place, name, i), item.span)
+        emit_line_mapped(e, fmt.tprintf("defer %s", managed_destroy_value_text(e, elem, deref_expr_text(place))), item.span)
+    }
 }
 
 binding_delete_target_name :: proc(binding: Binding) -> (string, bool) {

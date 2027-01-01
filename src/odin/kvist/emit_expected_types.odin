@@ -205,7 +205,7 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
         last_temporary := -1
         when CORE_COLLECTIONS {
             for i := len(rewritten.items)-1; i >= start; i -= 1 {
-                if temporary_collection_input(e, form, i) {
+                if temporary_collection_input(e, form, i) || slice_literal_has_owned_items(e, form.items[i]) {
                     last_temporary = i
                     break
                 }
@@ -302,6 +302,8 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
                 emit_line(e, fmt.tprintf("defer %s", managed_destroy_value_text(e, temp_type, temp)))
             } else if item_is_owned_native && !transfers_owned {
                 emit_native_temp_cleanup(e, item, temp_type, temp)
+            } else if type_text_is_slice(temp_type) {
+                emit_literal_item_cleanup(e, item, temp, temp_type)
             }
 
             // Rewriting an expression into a symbol must preserve its type:

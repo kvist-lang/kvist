@@ -21,6 +21,35 @@
 (def inferred-literal (fn [] -> Data (make-value)))
 (defvar mutable-literal (fn [] -> Data (make-value)))
 
+(t.deftest a-literal-slice-borrows-named-boxes-and-cleans-up-temporary-boxes
+ (let [item (make-value)
+       named (Box item)
+       boxes ([]Box [named (Box item) (Box item) named])
+       values ([]Data [item (make-value) item])]
+  (t.is (owned? boxes[1].value))
+  (t.is (owned? boxes[2].value))
+  (t.is (owned? named.value))
+  (t.is (owned? values[1]))))
+
+(t.deftest replacing-an-item-and-rebinding-a-slice-preserves-cleanup
+ (let [named (Box (make-value))
+       boxes: []Box [(Box (make-value))]
+       spare ([]Box [named])]
+  (set! boxes[0] (Box (data.from-string "new")))
+  (t.is (= "new" (data.string boxes[0].value)))
+  (set! boxes spare)
+  (t.is (owned? boxes[0].value))))
+
+(defn stamp [counter: ^int] -> int (inc! counter^) counter^)
+(defn stamp-data [counter: ^int] -> Data [(stamp counter)])
+(defn in-order? [a: int rows: []Data] -> bool
+  (and (= a 1) (= 2 (data.int (data.nth rows[0] 0)))))
+
+(t.deftest an-inline-slice-preserves-argument-order-and-cleans-up
+ (let [calls 0
+       ordered (in-order? (stamp (addr calls)) ([]Data [(stamp-data (addr calls))]))]
+  (t.is ordered)))
+
 (t.deftest data-slice-borrows-named-elements
  (let [a: Data [1]
        b: Data [2 3]
