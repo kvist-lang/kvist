@@ -1,0 +1,75 @@
+(package tests)
+(import t "kvist:test")
+(import col "columns")
+(import ops "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+
+(defstruct Clock [start: int period: int size: int])
+(defn- length [clock: Clock] -> int clock.size)
+(defn- timestamp [clock: Clock i: int] -> int
+  (+ clock.start (* clock.period i)))
+(extend-type Clock ops.Counted (count length))
+(extend-type Clock ops.Indexed (nth timestamp))
+
+(defn- reduce-clock [step: (fn [acc: $A x: int] -> [value: A done?: bool])
+                     init: A xs: Clock] -> A
+  (ops.reduce-by-index step init xs))
+
+(extend-type Clock ops.Reducible (reduce-step reduce-clock))
+
+(t.deftest timestamps-in-order
+  (let [clock (Clock 4 3 3)
+        ticks (into [dynamic]int (take 2) clock)]
+    (t.is (= 21 (reduce + 0 clock)))
+    (t.is (= 2 (count ticks)))
+    (t.is (and (= 4 ticks[0]) (= 7 ticks[1])))
+    (t.is (= 7 (reduce + 7 (Clock 4 3 0))))))
+
+(defn- hot? [sample: col.Sample] -> bool (> sample.level 10))
+(defn- station [sample: col.Sample] -> int sample.station)
+(def alert (comp (filter hot?) (map station) (take 1)))
+
+(t.deftest stop-at-the-first-hot-station
+  (let [meter (col.Meter)
+        xs (col.Columns ([]int [42 13 11]) ([]int [0 11 12]) (addr meter))
+        [x ok?] (find hot? xs)]
+    (t.is (and ok? (= 13 x.station)))
+    (t.is (= 1 meter.sizes))
+    (t.is (= 2 meter.reads))
+    (t.is (= 20 (transduce alert + 7 xs)))
+    (t.is (= 2 meter.sizes))
+    (t.is (= 4 meter.reads))))
+
+(t.deftest zero-demand-skips-size-and-rows
+  (let [meter (col.Meter)
+        xs (col.Columns ([]int [42]) ([]int [11]) (addr meter))]
+    (t.is (= 7 (transduce (comp (take 0) (map station)) + 7 xs)))
+    (t.is (= 0 meter.sizes))
+    (t.is (= 0 meter.reads))))
+
+(t.deftest empty-columns-still-check-size
+  (let [meter (col.Meter)
+        xs (col.Columns ([]int []) ([]int []) (addr meter))]
+    (t.is (= 7 (transduce alert + 7 xs)))
+    (t.is (= 1 meter.sizes))
+    (t.is (= 0 meter.reads))))
+
+(defn- add [a: int x: int] -> [value: int done?: bool] (return (+ a x) false))
+(defn- choose [events: ^int] -> (fn [a: int x: int] -> [value: int done?: bool])
+  (set! events^ (+ (* events^ 10) 1))
+  add)
+(defn- start [events: ^int] -> int
+  (set! events^ (+ (* events^ 10) 2))
+  7)
+(defn- source [events: ^int] -> Clock
+  (set! events^ (+ (* events^ 10) 3))
+  (Clock 4 3 3))
+
+(t.deftest arguments-run-once-in-order
+  ;; The adapter must use the protocol operations even with these locals.
+  (let [events 0 count 10 nth 5
+        total (ops.reduce-by-index (choose (addr events))
+                (start (addr events)) (source (addr events)))]
+    (t.is (= 15 (+ count nth)))
+    (t.is (= 28 total))
+    (t.is (= 123 events))))

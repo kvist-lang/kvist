@@ -173,6 +173,30 @@ a fresh quota each time. With `take 0` the source expression is evaluated
 and the reducer is never called. A `for` loop still needs an iterable
 source. See [transform sources](transforms.md#sources).
 
+### Traversing an indexed source
+
+When a type already supplies both `Counted` and `Indexed`, its author can
+choose to offer rows in index order. Use `coll.reduce-by-index` inside
+a named adapter and register that adapter explicitly.
+
+```clojure
+(defn- reduce-clock [step: (fn [acc: $A x: int] -> [value: A done?: bool])
+                     init: A xs: Clock] -> A
+  (coll.reduce-by-index step init xs))
+(extend-type Clock coll.Reducible (reduce-step reduce-clock))
+```
+
+The adapter reads the count once. It passes items from index zero to
+the step, keeps each new accumulator and stops immediately on `done?`.
+Indices must stay valid throughout the reduction. Use this when indexed
+reads are cheap and the count describes precisely the accessible range.
+For an expensive index or a different traversal order, supply your own
+loop. Count and indexing alone never install a reducer.
+
+The [clock and sensor columns](../experiments/collection-contracts/indexed/README.md)
+use the same traversal for computed timestamps and records assembled from
+two arrays. Both work with ordinary consumers such as `find` and `into`.
+
 ### Reading from a cursor
 
 When a reader already has a next operation, use `coll.reduce-cursor`
