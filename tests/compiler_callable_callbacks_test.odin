@@ -7,6 +7,7 @@ import "core:testing"
 import kvist "../src/odin/kvist"
 
 CALLABLE_CALLBACKS :: `(package attributes)
+(import coll "kvist:coll")
 (import "kvist:protocols" :refer [extend-type Callable])
 (defstruct User [amount: int active: bool])
 (defstruct Number [key: string])
@@ -206,7 +207,6 @@ callable_readers_bind_all_mapping_results :: proc(t: ^testing.T) {
     // A library's callback can bind independent result types. Preserve
     // the enum status just as a presence flag is preserved by coll.some.
     prefix :: CALLABLE_CALLBACKS + `
-(import coll "kvist:coll")
 (defn read-head [$f: (fn [x: T] -> [v: $V status: $S]) xs: (coll.Reducible $C $T)] -> [v: V status: S]
   (let [[row found] (coll.first xs)]
     (when (not found) (panic "empty report"))
