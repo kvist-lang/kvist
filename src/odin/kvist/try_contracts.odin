@@ -91,9 +91,25 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form, owner: ^Proc_Decl = n
         return
     }
     head, args := call.items[0].text, call.items[1:]
-    // transduce always returns the accumulator. Source macros can wrap
-    // a status-only call in a lexical block to evaluate arguments once.
-    // Keep multi-result inference on the declaration path below.
+    // A macro can bind its arguments once before the final call. Resolve
+    // that call with the same local types it will see during emission.
+    if head == "let" || form_head_is_do(call) {
+        push_local_type_scope(e)
+        defer pop_local_type_scope(e)
+        if head == "let" {
+            if len(call.items) < 3 { return }
+            bindings, _, ok := parse_let_bindings(call.items[1])
+            defer delete(bindings)
+            if !ok { return }
+            for b in bindings { bind_obvious_binding_types(e, b) }
+        }
+        if len(call.items) < 2 { return }
+        types = try_call_result_types(e, call.items[len(call.items)-1], owner)
+        if len(types) > 1 { return }
+        delete(types)
+        types = nil
+    }
+    // Preserve status-only block expressions, including transduce.
     if head == "transduce" || head == "let" || form_head_is_do(call) {
         if ty, known := obvious_form_type(e, call); known && try_error_type(e, ty) {
             append(&types, ty)

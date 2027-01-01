@@ -119,3 +119,56 @@ conditional_tuple_specializes_before_result_guard :: proc(t: ^testing.T) {
     testing.expect(t, assignment > 0 && assignment < strings.index(code, "if !ok {"))
     testing.expect(t, strings.contains(code, ": int\n"))
 }
+
+@(test)
+block_tuple_scopes_inputs_and_results :: proc(t: ^testing.T) {
+    source :: `(package main)
+(def Handle (distinct rawptr))
+(defstruct View [handle: Handle id: int])
+(defn read [v: $T] -> [value: T valid?: bool] (return v true))
+(defn run [view: View] -> [result: int valid?: bool]
+  (let [kvist-thread-1 2
+        view (try (let [view view] (read view)))
+        [n ok] (do (let [view view.id] (read view)))]
+    (return (+ kvist-thread-1 n) ok)))
+(defn show [xs: []int data: Data]
+  (let [[a b] (let [v xs] v)
+        [c d] (do data)]
+    (println a b c d)))`
+    code, issue, ok := kvist.compile_source(source)
+    defer delete(code)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect_value(t, strings.count(code, " := read(view)"), 2)
+    testing.expect(t, !strings.contains(code, "kvist_thread_1: View"), code)
+    testing.expect(t, strings.contains(code, "native sequence pattern requires at least 2 elements"), code)
+    testing.expect(t, strings.contains(code, "kvist_data_nth_or_nil("), code)
+}
+
+@(test)
+block_tuple_rejects_escaping_storage :: proc(t: ^testing.T) {
+    header :: `(package main)
+(import str "core:strings")
+(defn text [s: string] -> [x: string ok: bool] (return s true))
+(defn window [xs: []int] -> [x: []int ok: bool] (return xs true))
+(defn fresh [] -> [xs: [dynamic]int ok: bool] (return ([dynamic]int [7]) true))
+(defn snapshot [] -> [x: Data ok: bool] (return [1] true))
+(defn read [x: int] -> [value: int ok: bool] (return x true))
+`
+    for example in ([][2]string{
+        {`(defn f [] (let [[x ok] (let [s (str.clone "x") :defer] (text s))] (println x)))`, "result 1 is string"},
+        {`(defn f [] (let [[x ok] (let [a ([dynamic]int [1]) :defer] (window a[:]))] (println x)))`, "result 1 is []int"},
+        {`(defn f [] (let [[x ok] (do (fresh))] (println x)))`, "result 1 is [dynamic]int"},
+        {`(defn f [] (let [[x ok] (do (snapshot))] (println x)))`, "result 1 is Data"},
+        {`(defn f [] -> bool (let [x (try (do (snapshot)))] true))`, "result 1 is Data"},
+        {`(defn f [] -> bool (let [x (try (let [s (str.clone "x") :defer] (text s)))] true))`, "result 1 is string"},
+        {`(defn f [] -> rawptr (let [x (try (let [n 7] (read n)))] nil))`, "cannot propagate"},
+        {`(defn f [] (let [[x y z] (let [n 7] (read n))] (println x)))`, "expects 3 results, got 2"},
+    }) {
+        source := fmt.tprintf("%s%s", header, example[0])
+        code, issue, ok := kvist.compile_source(source)
+        defer delete(code)
+        defer kvist.compile_error_delete(&issue)
+        testing.expectf(t, !ok && strings.contains(issue.message, example[1]), "%s gave %s", example[0], issue.message)
+    }
+}
