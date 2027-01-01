@@ -72,17 +72,14 @@ standard_protocol_requirement_error :: proc(decls: []IR_Decl) -> Compile_Error {
     for &decl in decls {
         if decl.kind != .Proc { continue }
         fn := &decl.proc_decl
-        for req in fn.mapping_requirements {
+        requirements: for req in fn.mapping_requirements {
             op := operation_contract(&e, req.operation)
             if op == nil || !op.user_method { continue }
             err := Compile_Error{source_file = decl.source_file, source_path = decl.source_path, span = decl.span}
-            if len(fn.protocol_items) > 1 {
-                err.message = "standard Kvist supports one explicit protocol constraint per procedure"
-                return err
-            }
-            if len(fn.protocol_items) == 1 {
-                item := fn.protocol_items[0]
-                if item.operation == req.operation && extension_type_name(fn.params[item.index].ty) == req.receiver { continue }
+            for item in fn.protocol_items {
+                if item.operation == req.operation && extension_type_name(fn.params[item.index].ty) == req.receiver {
+                    continue requirements
+                }
             }
             if req.evidence != nil && req.evidence.span.end > req.evidence.span.start { err.span = req.evidence.span }
             err.message = fmt.tprintf("a generic call requires an explicit constraint for %s on $%s", op.source_name, req.receiver)

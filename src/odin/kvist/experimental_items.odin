@@ -337,59 +337,76 @@ protocol_item_type :: proc(e: ^Emitter, item: ^Protocol_Item, ty: string) -> (st
     return member.item, member.item != ""
 }
 
-// Call inference has all generic bindings. Argument emission only needs
-// the associated items. Match the same item variables in both paths.
-protocol_callback_type :: proc(items: []Protocol_Item, names, types: []string, ty: string) -> (string, string) {
-    for item in items {
-        if item.name == "" || item.name != ty { continue }
-        for name, i in names {
-            if name == ty { return types[i], item.protocol }
+// Resolve a producer before an overload that needs its result as an input.
+// Each slot is visited once. If none is ready, keep the ordinary inference
+// path for explicit signatures and diagnostics.
+next_protocol_callback :: proc(
+    params: []Param, provided: []bool, candidates, names: []string,
+) -> int {
+    first := -1
+    callbacks: for p, i in params {
+        if !provided[i] || !type_text_is_proc(p.ty) { continue }
+        if first < 0 { first = i }
+        if len(candidates) == len(names) { return i }
+        inputs, _ := proc_type_param_types(p.ty)
+        defer delete_string_slice(&inputs)
+        for input in inputs {
+            if generic_param_in_slice(candidates, input) && !generic_param_in_slice(names, input) {
+                continue callbacks
+            }
         }
-        return "", item.protocol
+        return i
     }
-    return ty, ""
+    return first
 }
 
-// An overload can depend on several items, in any argument order.
-// Resolve it only after the receiver arguments have bound all those types.
+// Keep the original item names for protocol diagnostics. Later callbacks
+// may instead consume a type inferred from another callback.
 protocol_item_callback :: proc(
     e: ^Emitter, callee: ^Proc_Decl, names, types: []string,
-    ty: string, arg: CST_Form, call_args: []CST_Form = nil,
+    index: int, arg: CST_Form, validate_result := false, unbound: []string = nil,
 ) -> (Mapping_Callback, Compile_Error) {
-    items := callee.protocol_items
+    ty := callee.params[index].ty
     params, valid := proc_type_param_types(ty)
-    defer delete(params)
+    defer delete_string_slice(&params)
     if !valid || len(params) == 0 { return {}, {} }
     output, single := proc_type_single_return_type(ty)
     if !single { return {}, {} }
     protocol := ""
-    for &param in params {
+    bound := false
+    inputs := make([]string, len(params))
+    defer delete(inputs)
+    for param, slot in params {
+        inputs[slot] = param
         if strings.contains(param, "$") { return {}, {} }
-        actual, source := protocol_callback_type(items, names, types, param)
-        if actual == "" { return {}, {} }
-        if protocol == "" { protocol = source }
-        param = actual
-    }
-    if protocol == "" { return {}, {} }
-    result, _ := protocol_callback_type(items, names, types, output)
-    if result == "" { return {}, {} }
-    // A result such as entry($K, $V) also depends on ordinary arguments
-    // (e.g. a destination map). Inference already has those bindings.
-    // During emission recover them only for a type application. Keep the
-    // original input names above to select the associated protocol item.
-    validating := call_args != nil
-    specialized: string
-    defer delete(specialized)
-    if strings.has_suffix(output, ")") && strings.index(output, "(") > 0 && !type_text_is_proc(output) {
-        if validating {
-            bound, actual, _ := proc_decl_call_type_bindings(e, callee, call_args)
-            defer delete(bound)
-            defer delete(actual)
-            specialized = substitute_type_names(output, bound[:], actual[:])
-        } else {
-            specialized = substitute_type_names(output, names, types)
+        for item in callee.protocol_items {
+            if item.name != param { continue }
+            if !generic_param_in_slice(names, param) { return {}, {} }
+            if protocol == "" { protocol = item.protocol }
         }
-        result = specialized
+        for name, i in names {
+            if param == name {
+                inputs[slot] = types[i]
+                bound = true
+                break
+            }
+        }
     }
-    return resolve_mapping_callback(e, arg, protocol, params[:], result, validating)
+    if !bound { return {}, {} }
+    if protocol == "" {
+        // A bound receiver or key is not an item callback. Keep ordinary
+        // operation parameters on their own dispatch and diagnostic path.
+        for fact in collection_contracts(e, callee, include_intermediate = true) {
+            if fact.callback == index { protocol = callee.name; break }
+        }
+        if protocol == "" { return {}, {} }
+    }
+    // A bare U can occur before its $U declaration. Infer it from the
+    // selected member, then check the complete signature during validation.
+    result: string
+    if !generic_param_in_slice(unbound, output) {
+        result = substitute_type_names(output, names, types)
+    }
+    defer delete(result)
+    return resolve_mapping_callback(e, arg, protocol, inputs, result, validate_result)
 }

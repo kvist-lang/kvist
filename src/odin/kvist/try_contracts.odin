@@ -138,16 +138,25 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form, owner: ^Proc_Decl = n
     defer delete(actual)
     if !known {
         when STATIC_PROTOCOLS {
-            if owner != nil && len(decl.protocol_items) == 1 && len(args) == len(decl.params) &&
+            if owner != nil && len(decl.protocol_items) > 0 && len(args) == len(decl.params) &&
                len(decl.returns.named) > 1 {
-                item := decl.protocol_items[0]
-                op := operation_contract(e, item.operation)
-                if op == nil || op.item_slot == 0 || item.name == "" { return }
-                host := try_symbolic_item(e, owner, op, args[item.index])
-                if host == "" { return }
+                // Each associated slot belongs to the receiver that introduced
+                // its variable. A different receiver may have the same protocol.
+                matched := false
                 for field in decl.returns.named {
-                    append(&types, host if field.ty == item.name else field.ty)
+                    ty := field.ty
+                    for item in decl.protocol_items {
+                        if item.name == "" || item.name != field.ty { continue }
+                        op := operation_contract(e, item.operation)
+                        if op == nil || op.item_slot == 0 { clear(&types); return }
+                        ty = try_symbolic_item(e, owner, op, args[item.index])
+                        if ty == "" { clear(&types); return }
+                        matched = true
+                        break
+                    }
+                    append(&types, ty)
                 }
+                if !matched { clear(&types) }
             }
         }
         return

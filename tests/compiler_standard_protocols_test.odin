@@ -52,7 +52,7 @@ standard_protocols_reject_wider_contracts :: proc(t: ^testing.T) {
         {"(p.extend-type Box Sized (measure get-x) Sized (measure get-x))", "one named procedure"},
         {"(defn inferred [v: $V] -> int (measure v))", "explicit constraint for measure on $V. Declare the receiver as (Sized $V)"},
         {"(defn size [v: (Sized $T)] -> int (measure v)) (defn inferred [v: $V] -> int (size v))", "explicit constraint"},
-        {"(defn two [a: (Sized $A) b: (Sized $B)] -> int (+ (measure a) (measure b)))", "one explicit protocol constraint"},
+        {"(defn two [a: (Sized $A) b: $B] -> int (+ (measure a) (measure b)))", "explicit constraint for measure on $B"},
         {"(defn size [v: (Sized $T)] -> int (measure v)) (def choose (overload get-x size))", "overloaded protocol constraints"},
         {"(defn via [f: (fn [v: Box] -> int) v: Box] -> int (f v)) (defn run [] -> int (via measure (Box 1)))", "static callback parameter"},
         {"(defn run [] (let [f measure] (println (f (Box 1)))))", "direct method call"},
@@ -101,5 +101,28 @@ scalar_protocol_accepts_borrowed_text_in_nested_rows :: proc(t: ^testing.T) {
         defer delete(result)
         defer kvist.compile_error_delete(&err)
         testing.expectf(t, !valid && strings.contains(err.message, "plain struct"), "%s %s", ty, err.message)
+    }
+}
+
+@(test)
+standard_protocols_match_each_explicit_receiver :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    source :: PROTOCOL_MODEL + PROTOCOL_REGISTRATION + `
+(defstruct Packet [bytes: int])
+(defprotocol Cost (cost [p: $Self] -> int))
+(defn bytes [p: Packet] -> int p.bytes)
+(defn fee [p: Packet] -> int (+ p.bytes 1))
+(p.extend-type Packet Sized (measure bytes))
+(p.extend-type Packet Cost (cost fee))
+(defn total [a: (Sized $A) b: (Sized $B)] -> int (+ (measure a) (measure b)))
+(defn combine-fees [a: (Sized $A) b: (Cost $B)] -> int (+ (measure a) (cost b)))
+(defn forward [p: (Cost $P) x: (Sized $X)] -> int (combine-fees x p))
+(defn main [] (println (total (Box 2) (Packet 3)) (total (Box 2) (Box 4)) (forward (Packet 4) (Box 1))))`
+    out, err, ok := kvist.compile_source(source)
+    defer delete(out)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    for call in ([]string{"get_x(a)", "bytes(b)", "get_x(b)", "fee(b)"}) {
+        testing.expect(t, strings.contains(out, call), out)
     }
 }

@@ -680,6 +680,14 @@ case, along with nested dynamic buffers and results with unclear ownership.
 A [transaction example](transforms.md#composing-arrays-of-changes)
 shows how to return several records from one input.
 
+The literal may be the last binding of a `let` that returns the array
+directly. For example, a helper can assign a sequence number to each row
+before the callback returns it. Kvist follows the selected helper and
+checks writes through pointers to individual records. An alias, an opaque
+call involving the buffer or a replacement of a borrowed text field
+prevents this proof. The [regression cases](../tests/compiler_mapcat_records_test.odin)
+show both accepted and rejected updates.
+
 A named transform callback must resolve to the procedure whose body
 was checked. If a parameter shadows a package procedure, call the
 parameter inside a typed `fn`. Its result cannot inherit the package

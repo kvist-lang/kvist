@@ -167,9 +167,6 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
     call := form
     call.items = nil
     append(&call.items, ..form.items[:])
-    item_names, item_types: [dynamic]string
-    defer delete(item_names)
-    defer delete(item_types)
     for &item in callee.protocol_items {
         ty, element, receiver_err := mapping_receiver_types(e, form, &item)
         if receiver_err.message != "" { return {}, receiver_err }
@@ -210,14 +207,18 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
                 return {}, {message = fmt.tprintf("argument %d requires [dynamic]%s, got Data", i+1, extension_display_name(element)),
                             span = args[i].span}
             }
-            append(&item_names, item.name)
-            append(&item_types, element)
         }
     }
-    if len(item_names) > 0 {
+    if len(callee.protocol_items) > 0 {
+        // Validate against the same bindings that specialize the call. A
+        // callback result can depend on another callback in either position.
+        names, types: [dynamic]string
+        defer delete(names)
+        defer delete(types)
         for p, idx in callee.params {
             if !type_text_is_proc(p.ty) { continue }
-            mapping, err := protocol_item_callback(e, callee, item_names[:], item_types[:], p.ty, args[idx], args)
+            if names == nil { names, types, _ = proc_decl_call_type_bindings(e, callee, args) }
+            mapping, err := protocol_item_callback(e, callee, names[:], types[:], idx, args[idx], true)
             if err.message != "" { return {}, err }
             if mapping.member != "" {
                 if _, local := lookup_local_type(e, mapping.member); !local { call.items[idx+1].text = mapping.member }

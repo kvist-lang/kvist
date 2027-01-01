@@ -765,10 +765,19 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
     // and callback signatures subject to the usual exact binding checks.
     Pass :: enum { Values, Literals, Callbacks }
     for pass in Pass {
-        parameters: for param, idx in proc_decl.params {
+        parameters: for slot in 0..<len(proc_decl.params) {
+            idx := slot
+            when CORE_COLLECTIONS {
+                if pass == .Callbacks && len(proc_decl.protocol_items) > 0 {
+                    idx = next_protocol_callback(proc_decl.params[:], provided, candidates[:], names[:])
+                    if idx < 0 { break }
+                }
+            }
             if !provided[idx] { continue }
+            param := proc_decl.params[idx]
             if type_text_is_proc(param.ty) {
                 if pass != .Callbacks { continue }
+                provided[idx] = false
             } else {
                 literal := actuals[idx].kind in bit_set[CST_Form_Kind]{.Number, .String, .Keyword, .Bool, .Nil, .Vector, .Brace, .Set}
                 if pass != (.Literals if literal else .Values) { continue }
@@ -813,7 +822,7 @@ proc_decl_call_type_bindings :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
                         resolved = true
                     }
                     if len(proc_decl.protocol_items) > 0 && !resolved {
-                        mapping, _ := protocol_item_callback(e, proc_decl, names[:], types[:], param.ty, actuals[idx])
+                        mapping, _ := protocol_item_callback(e, proc_decl, names[:], types[:], idx, actuals[idx], unbound = remaining[:])
                         if mapping.output != "" {
                             signature := fmt.tprintf("proc(%s) -> %s", mapping.inputs, mapping.output)
                             if !bind_generic_candidates_from_types(&names, &types, remaining[:], param.ty, signature) {

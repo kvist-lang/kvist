@@ -56,3 +56,56 @@
     (t.is (and (= (len captured) 1) (= captured[0][0] 4)))
     (for [row direct] (delete row))
     (for [row captured] (delete row))))
+
+;; Look up exactly one applicable policy before consuming the event stream.
+(defn fold-with-single
+  [policies: (coll.Reducible $P $Policy)
+   events: (coll.Reducible $E $Event)
+   $apply-policy: (fn [policy: Policy event: Event] -> $Line)
+   $post: (fn [acc: $A line: Line] -> A)
+   init: A] -> A
+  (let [[policy status] (c.single policies)]
+    (when (!= status .One) (return init))
+    (reduce (fn [acc: A event: Event] -> A
+              (post acc (apply-policy policy event)))
+      init events)))
+
+(defstruct Tariff [unit-price: int])
+(defstruct Reading [units: int])
+(defstruct Charge [cents: int])
+(defstruct Bill [entries: int cents: int])
+
+(defn price-units [tariff: Tariff units: int] -> Charge
+  (Charge (* tariff.unit-price units)))
+
+(defn price-reading [unit-price: int reading: Reading] -> int
+  (* unit-price reading.units))
+
+(def price (overload price-units price-reading))
+
+(defn add-cents [bill: Bill cents: int] -> Bill
+  (Bill (+ 1 bill.entries) (+ bill.cents cents)))
+
+(defn add-line [bill: Bill line: Charge] -> Bill
+  (add-cents bill line.cents))
+
+(def add-charge (overload add-line add-cents))
+
+(t.deftest bill-readings-under-exactly-one-tariff
+  (let [meter (s.Meter)
+        signal (s.Signal ([]s.Run [(s.Run 2 2) (s.Run 5 1)]) (addr meter))
+        initial (Bill 0 10)
+        tariffs ([]Tariff [(Tariff 3) (Tariff 7)])]
+    (t.is (= initial (fold-with-single (zero []Tariff) signal price add-charge initial)))
+    (t.is (= initial (fold-with-single tariffs signal price add-charge initial)))
+    (t.is (= 0 meter.starts))
+    (t.is (= (Bill 3 37)
+             (fold-with-single ([]Tariff [(Tariff 3)]) signal price add-charge initial)))
+    (t.is (and (= 1 meter.starts) (= 3 meter.offers)))))
+
+(t.deftest a-streamed-tariff-also-prices-itemized-readings
+  (let [meter (s.Meter)
+        tariffs (s.Signal ([]s.Run [(s.Run 3 1)]) (addr meter))
+        readings ([]Reading [(Reading 2) (Reading 2) (Reading 5)])]
+    (t.is (= (Bill 3 37) (fold-with-single tariffs readings price add-charge (Bill 0 10))))
+    (t.is (and (= 1 meter.starts) (= 1 meter.offers)))))

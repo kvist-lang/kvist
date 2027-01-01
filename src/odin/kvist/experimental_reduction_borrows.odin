@@ -279,12 +279,12 @@ reduction_contains_views :: proc(ty: string) -> bool {
     return reduction_view_type(item)
 }
 
-// The item is last for reducers as well as indexed callbacks. Only the
+// Reducers and indexed callbacks default to the final input. Only the
 // first result of a keep callback carries storage. Its flag can freely
 // inspect the input, as can a reducer's early-termination condition.
 reduction_callback_borrows :: proc(
     e: ^Emitter, callback: CST_Form, arity, outputs: int, reduced := false, flatten := false,
-    selected: ^Proc_Decl = nil, next_item: ^string = nil,
+    selected: ^Proc_Decl = nil, next_item: ^string = nil, input_index := -1,
 ) -> bool {
     fn: Proc_Literal
     if selected != nil {
@@ -301,7 +301,8 @@ reduction_callback_borrows :: proc(
         fn, _, ok = parse_proc_literal_form(callback)
         if !ok { return false }
     }
-    if len(fn.params) != arity { return false }
+    slot := arity-1 if input_index < 0 else input_index
+    if len(fn.params) != arity || slot < 0 || slot >= arity { return false }
     ty := fn.returns.single_ty
     if outputs == 2 {
         if len(fn.returns.named) != 2 || fn.returns.named[1].ty != "bool" { return false }
@@ -346,7 +347,7 @@ reduction_callback_borrows :: proc(
     push_local_type_scope(e)
     defer pop_local_type_scope(e)
     for p in fn.params { bind_local_type(e, p.name, p.ty) }
-    dependent := result_dependency_body(e, fn.body[:], []string{fn.params[arity-1].name},
+    dependent := result_dependency_body(e, fn.body[:], []string{fn.params[slot].name},
                                         ty, 0, outputs, &query, 0)
     return dependent && !query.uncertain
 }
@@ -392,6 +393,40 @@ transform_borrow_chain :: proc(
     return true, {}
 }
 
+collection_callback_borrows :: proc(e: ^Emitter, fact: Collection_Contract, args: []CST_Form) -> bool {
+    selected := collection_callback_member(e, fact, args)
+    return reduction_callback_borrows(e, args[fact.callback], fact.arity, fact.outputs,
+                                      selected = selected, input_index = fact.input)
+}
+
+// A join can have several incoming edges. Follow an intermediate value
+// if any predecessor retained its input. A copied value breaks that path.
+// Each edge becomes live at most once, including in cyclic signatures.
+collection_borrow_inputs :: proc(e: ^Emitter, facts: []Collection_Contract, args: []CST_Form) -> []bool {
+    live := make([]bool, len(facts))
+    queue: [dynamic]int
+    defer delete(queue)
+    for fact, i in facts {
+        if fact.callback < 0 || fact.input_type == fact.item {
+            live[i] = true
+            append(&queue, i)
+        }
+    }
+    for pos := 0; pos < len(queue); pos += 1 {
+        fact := facts[queue[pos]]
+        if fact.next_type == "" { continue }
+        checked := false
+        for other, i in facts {
+            if live[i] || other.receiver != fact.receiver || other.input_type != fact.next_type { continue }
+            if !checked && !collection_callback_borrows(e, fact, args) { break }
+            checked = true
+            live[i] = true
+            append(&queue, i)
+        }
+    }
+    return live
+}
+
 // Callback projections depend only on the first returned value. A
 // selector can inspect the item in its bool result without retaining it.
 // An initial accumulator, separator or prefix can independently supply
@@ -403,31 +438,34 @@ collection_result_receivers :: proc(
     e := search.emitter
     name := map_name(decl_head_name(call))
     defer delete(name)
-    fact := collection_call_contract(e, call, name)
-    if fact.result == .None { return false }
-    optional := fact.result == .Optional_Item || fact.result == .Optional_Projection
-    if optional != (projection == .First_Result) { return false }
+    matched := false
     args := call.items[1:]
-    if fact.seed >= 0 {
-        reduction_item_receivers(search, scope, args[fact.seed], .Result, fields, depth+1)
-    }
-    if fact.decl != nil && fact.item != "" {
-        for p, i in fact.decl.params {
-            if i == fact.receiver || i == fact.seed { continue }
-            if p.ty == fact.item {
-                reduction_item_receivers(search, scope, args[i], .Result, fields, depth+1)
-            } else if elem, array := dynamic_array_element_type(p.ty); array && elem == fact.item {
-                reduction_item_receivers(search, scope, args[i], .Elements, fields, depth+1)
+    facts := collection_call_contracts(e, call, name)
+    if len(facts) == 0 { return false }
+    live := collection_borrow_inputs(e, facts, args)
+    defer delete(live)
+    for fact, idx in facts {
+        if fact.result == .None { continue }
+        optional := fact.result == .Optional_Item || fact.result == .Optional_Projection
+        if optional != (projection == .First_Result) { continue }
+        matched = true
+        if fact.seed >= 0 {
+            reduction_item_receivers(search, scope, args[fact.seed], .Result, fields, depth+1)
+        }
+        if fact.decl != nil && fact.item != "" {
+            for p, i in fact.decl.params {
+                if i == fact.receiver || i == fact.seed { continue }
+                if p.ty == fact.item {
+                    reduction_item_receivers(search, scope, args[i], .Result, fields, depth+1)
+                } else if elem, array := dynamic_array_element_type(p.ty); array && elem == fact.item {
+                    reduction_item_receivers(search, scope, args[i], .Elements, fields, depth+1)
+                }
             }
         }
+        if !live[idx] || (fact.callback >= 0 && !collection_callback_borrows(e, fact, args)) { continue }
+        reduction_item_receivers(search, scope, args[fact.receiver], .Elements, fields, depth+1)
     }
-    if fact.callback >= 0 {
-        cb := args[fact.callback]
-        selected := collection_callback_member(e, fact, args)
-        if !reduction_callback_borrows(e, cb, fact.arity, fact.outputs, selected = selected) { return true }
-    }
-    reduction_item_receivers(search, scope, args[fact.receiver], .Elements, fields, depth+1)
-    return true
+    return matched
 }
 
 // A source can use named helpers for opening or pulling its cursor.
@@ -558,8 +596,9 @@ buffer_only_yields_items :: proc(e: ^Emitter, form: CST_Form, name: string, dept
     if selected == 0 { return false }
     if (head == "__kvist_index" || head == "odin-get") && len(form.items) == 3 { return selected == 1 }
     if installed_collection_decl(e, mapped) {
-        fact := collection_call_contract(e, form, mapped)
-        if fact.result != .None && fact.result != .Grouped && fact.receiver+1 == selected { return true }
+        for fact in collection_call_contracts(e, form, mapped) {
+            if fact.result != .None && fact.result != .Grouped && fact.receiver+1 == selected { return true }
+        }
     }
     // A unary helper may be a generic reduction over the input. Recheck
     // its entire body so a capture of the array cannot hide in the step.
