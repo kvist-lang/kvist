@@ -17,18 +17,15 @@ standard_protocol_adapter_macro :: proc(top: CST_Top_Form) -> bool {
 }
 
 standard_protocol_expansion_error :: proc(
-    top: CST_Top_Form, expanded: CST_Form, macros: []User_Macro,
+    top: CST_Top_Form, expanded: CST_Form, adapter: []CST_Form,
 ) -> Compile_Error {
     head := decl_head_name(expanded)
     if is_extension_registration(head) {
-        items := top.form.items
-        if head != "experimental-extend-protocol" || decl_head_name(top.form) == "" {
+        if head != "experimental-extend-protocol" || adapter == nil {
             return extension_required(top, head)
         }
-        macro, found := find_call_macro(macros, items[0])
-        if !found || !macro.protocol_adapter { return extension_required(top, head) }
-        if len(items) != 4 || items[3].kind != .List || len(items[3].items) != 2 ||
-           items[3].items[1].kind != .Symbol {
+        if len(adapter) != 4 || adapter[3].kind != .List || len(adapter[3].items) != 2 ||
+           adapter[3].items[1].kind != .Symbol {
             return extension_error(top, "standard Kvist expects (extend-type Type Protocol (method implementation)) with one named procedure")
         }
     }
