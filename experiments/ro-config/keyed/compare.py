@@ -62,7 +62,7 @@ def cases():
     yield "64 misses", fixture([actor(n, active="false") for n in names], names), 0
 
 
-def key_lifetimes(compiler, work, env, tracked):
+def index_lifetimes(compiler, work, env, tracked):
     # Use the real actor projection and policy in the archived bundle package.
     module = (work / BUNDLE).with_name("key-lifetimes.kvist")
     controls = (HERE / "key-lifetimes.kvist.in").read_text()
@@ -70,20 +70,25 @@ def key_lifetimes(compiler, work, env, tracked):
     suite = "key-tests/main.kvist"
     (work / suite).parent.mkdir()
     (work / suite).write_text((HERE / "key-tests.kvist.in").read_text())
-    rows = [actor("agent-a"), actor("person", "human"), actor("agent-a", active="false")]
+    rows = [actor("agent-a"), actor("person", "human"), actor("agent-b"),
+            actor("agent-a", active="false")]
     env["ACTOR_ROWS"] = "[" + " ".join(rows) + "]"
-    tracked(suite, 1, 1)
-    print("Caller-backed actor IDs and a static key passed with memory tracking.")
+    tracked(suite, 2, 1)
+    print("Caller-backed keys and values, static keys and observed IDs passed with memory tracking.")
 
-    # Change only the projection in the local decoder. Never run the invalid variant.
-    require(controls.count("coll.by-key! all-actors") == 1, controls)
-    module.write_text(controls.replace("coll.by-key! all-actors", "coll.by-key! actor-entry"))
-    result = subprocess.run([compiler, "compile", suite], cwd=work, env=env,
-                            text=True, capture_output=True, timeout=180)
-    require(result.returncode != 0 and "key-lifetimes.kvist:" in result.stderr and
-            "returned map keys borrow text from local Data" in result.stderr,
-            result.stderr[-2000:] or "compiler accepted an index borrowing local actor IDs")
-    print("The compiler rejected the index whose actor IDs would outlive their source.")
+    # Change one callback at a time in the local decoders. Never run the invalid variants.
+    for slot, before, after in (
+        ("keys", "coll.by-key! all-actors", "coll.by-key! actor-entry"),
+        ("values", "coll.by-key! actor-id observe-id", "coll.by-key! actor-id latest"),
+    ):
+        require(controls.count(before) == 1, before)
+        module.write_text(controls.replace(before, after))
+        result = subprocess.run([compiler, "compile", suite], cwd=work, env=env,
+                                text=True, capture_output=True, timeout=180)
+        require(result.returncode != 0 and "key-lifetimes.kvist:" in result.stderr and
+                f"returned map {slot} borrow text from local Data" in result.stderr,
+                result.stderr[-2000:] or f"compiler accepted local actor IDs as returned map {slot}")
+        print(f"The compiler rejected map {slot} that would outlive their source.")
 
 
 def compare(repo, compiler, work):
@@ -102,8 +107,7 @@ def compare(repo, compiler, work):
 
     def tracked(suite, count, known_warnings):
         log = "".join(run(compiler, "test", suite, "--track-memory", "--ownership-audit"))
-        success = "The test was successful" if count == 1 else "All tests were successful"
-        require(f"Finished {count} test" in log and success in log and
+        require(f"Finished {count} tests" in log and "All tests were successful" in log and
                 "Memory tracking is enabled" in log and not any(
                     mark in log for mark in ("+++ leak", "+++ bad free", "[WARN ")), log[-2000:])
         warnings = [line for line in log.splitlines() if "warning[" in line]
@@ -132,7 +136,7 @@ def compare(repo, compiler, work):
                 valid = report.startswith("{") and report.count(":actor-id ") == count
                 require(report == "rejected" if count is None else valid, (name, report))
                 print(label, binary, name, "allocations and peak bytes", metrics)
-    key_lifetimes(compiler, work, env, tracked)
+    index_lifetimes(compiler, work, env, tracked)
 
 
 if __name__ == "__main__":
