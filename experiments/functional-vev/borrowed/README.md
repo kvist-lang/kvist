@@ -104,29 +104,29 @@ so its entry changes and account 101 keeps its original destination.
 
 ```clojure
 (coll.by-key! delivery latest (addr borrowed) bills)
-(coll.keyed delivery retain-address! (addr owned) bills)
+(idx.copy-into! delivery (addr owned) bills)
 ```
 
 Both maps reserve two entries before measurement. The first fold stores
-the addresses already captured by Vev. It allocates nothing during the
-fold, and deleting that map before `v.close` leaves the strings to Vev.
-The second fold makes ownership explicit in its step. It clones before
-replacing an entry, then deletes the displaced copy. If cloning fails,
-it stops with a nil result and leaves the caller's table available for
-cleanup.
+the addresses captured by Vev. It allocates nothing during the fold.
+Delete that map before `v.close` and leave the strings to Vev.
 
-With standard Kvist `e5d907ad`, both builds measured three allocations
-for the copies and two still live at the end of the fold. The test
+The second call uses [`kvist:coll/text-index`](../../../src/kvist/coll/text-index)
+to keep the addresses after close. The caller checks the boolean result
+and calls `(idx.destroy! (addr owned))` to release the copies and map,
+even on failure. Earlier successful writes remain in the table. The
+borrowed addresses live in a separate map and still belong to Vev.
+
+The hand-written replacement step on standard Kvist `ac254704` and the
+shared library both allocate three copies and retain two. The test
 checks that both buffers remain tracked after closing Vev, verifies
-their contents, then deletes each string and the map. No live bytes
-remain.
+their contents, then destroys the index. No live bytes remain.
 
-A second pass uses a one-byte arena for the next clone. Copying the
-first address fails before any entry changes. The step stops the fold
-and both entries still point to their original buffers. The test reads
-both after close and checks final cleanup. This covers copy failure in
-an existing table, while map growth and the lifetime of the database
-handle remain separate concerns.
+A second pass gives the next clone a one-byte arena. Copying the first
+address fails. The call returns `false`, neither entry changes, and
+requesting a second invoice would fail the test. Both entries are still
+readable after close. This checks replacement in a reserved map. It
+does not exercise map growth or infer a lifetime for a database handle.
 
 The [application suite](../README.md#invoice-application-and-migration-reports)
 covers migration and publication.

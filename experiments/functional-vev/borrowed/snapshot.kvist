@@ -1,6 +1,6 @@
 (package borrowed)
 (import coll "kvist:coll")
-(import strings "core:strings")
+(import idx "kvist:coll/text-index")
 
 ;; Input order is issuance order. Later bills replace the destination
 ;; for that account, even when other accounts have the same address.
@@ -10,17 +10,6 @@
 (defn- latest [prior: string present?: bool account: int email: string]
     -> [next: string done?: bool]
   (return email false))
-
-;; This table exclusively owns its copies. Clone first, replace the
-;; entry, then release the previous copy. The input still belongs to Vev.
-(defn- retain-address! [table: (ptr (map int string)) account: int email: string]
-    -> [next: (ptr (map int string)) done?: bool]
-  (let [[prior found] (get table^ account)
-        [fresh error] (strings.clone email)]
-    (when (!= error nil) (return nil true))
-    (set! (get table^ account) fresh)
-    (when found (delete prior))
-    (return table false)))
 
 (defn- invoices [owner: ^v.Memory] -> v.DB
   (let [base (sample owner)
@@ -36,6 +25,11 @@
       (panic "could not issue invoices"))
     db))
 
+;; A failed copy must stop the source before the next delivery is read.
+(defn- first-attempt [bill: b.Invoice] -> [account: int email: string]
+  (when (!= bill.id 300) (panic "read past the failed replacement"))
+  (delivery bill))
+
 ;; Try to replace an existing value using an arena too small for the
 ;; first address. Both the old descriptor and the other entry must survive.
 (defn- failed-replacement? [table: (ptr (map int string)) bills: []b.Invoice] -> bool
@@ -46,9 +40,9 @@
         storage ([]u8 [0])]
     (mem.arena-init (addr arena) storage)
     (set! context.allocator (mem.arena-allocator (addr arena)))
-    (let [result (coll.keyed delivery retain-address! table bills)]
+    (let [result (idx.copy-into! first-attempt table bills)]
       (set! context.allocator saved)
-      (and (= result nil) (= arena.offset 0)
+      (and (not result) (= arena.offset 0)
            (= (raw-data previous) (raw-data (get table^ 100)))
            (= (raw-data other) (raw-data (get table^ 101)))))))
 
@@ -67,7 +61,7 @@
           stopped (coll.by-key! delivery latest (addr borrowed) bills)
           after track.total-allocation-count
           live (len track.allocation-map)
-          copied (coll.keyed delivery retain-address! (addr owned) bills)]
+          copied (idx.copy-into! delivery (addr owned) bills)]
       (let [copies (- track.total-allocation-count after)
             retained (- (len track.allocation-map) live)
             preserved (failed-replacement? (addr owned) bills)
@@ -79,12 +73,11 @@
                          (!= (raw-data owned[101]) (raw-data borrowed[101])))]
         (delete borrowed)
         (v.close (addr owner))
-        (let [valid (and (!= copied nil) (= (len owned) 2)
+        (let [valid (and copied (= (len owned) 2)
                           (contains? track.allocation-map (rawptr (raw-data owned[100])))
                           (contains? track.allocation-map (rawptr (raw-data owned[101])))
                           (= owned[100] "new@example.org") (= owned[101] "bo@example.org"))]
-          (for [_ text owned] (delete text))
-          (delete owned)
+          (idx.destroy! (addr owned))
           (set! context.allocator allocator)
           (t.is matched)
           (t.is preserved)
