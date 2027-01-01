@@ -16,6 +16,9 @@
     active))
 
 (defn actor-id [actor: Data] -> [eligible: bool id: string]
+  ;; A malformed row may reach the projection before the final validation.
+  (when (not (and (data.map? actor) (data.string? (get actor :id))))
+    (return false ""))
   (return (active-agent? actor) (data.string (get actor :id))))
 
 (defn- latest [prior: string present?: bool eligible: bool id: string]
@@ -40,3 +43,16 @@
 (defn actor-snapshot [text: string] -> [result: (map bool string) complete?: bool]
   (let [actors (edn.read text)]
     (idx.build actor-id actors)))
+
+(defn- acceptable-actor? [row: Data] -> bool
+  (and (raw-row-exact? row "actor")
+       (raw-control-fields-valid? row "actor")
+       (stable-id-field? row :id)))
+
+(defn- acceptable-actors? [actors: Data] -> bool
+  (coll.every? acceptable-actor? actors))
+
+(defn refresh-actors! [ids: (ptr (map bool string)) text: string] -> bool
+  (let [[actors _ parsed] (edn.try-read text)]
+    (and parsed (raw-family? actors)
+         (idx.refresh! actor-id acceptable-actors? ids actors))))

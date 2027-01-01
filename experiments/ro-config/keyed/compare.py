@@ -73,7 +73,10 @@ def index_lifetimes(compiler, work, env, tracked):
     rows = [actor("agent-a"), actor("person", "human"), actor("agent-b"),
             actor("agent-a", active="false")]
     env["ACTOR_ROWS"] = "[" + " ".join(rows) + "]"
-    tracked(suite, 4, 1, optimized=True)
+    updated = actor("agent-c")
+    env["ACTOR_UPDATE"] = f"[{updated}]"
+    env["ACTOR_INVALID"] = f"[{updated} " + actor("agent-d", active='"yes"') + "]"
+    tracked(suite, 5, 1, optimized=True)
     print("Borrowed and copied actor IDs passed in debug and optimized builds with memory tracking.")
 
     # Change one callback at a time in the local decoders. Never run the invalid variants.
