@@ -110,3 +110,23 @@ native_string_writer_respects_shadowed_overloads_and_members :: proc(t: ^testing
     testing.expect_value(t, strings.count(output, "native(dst, value)"), 1)
     testing.expect_value(t, strings.count(output, "write_items(dst, value)"), 2)
 }
+
+@(test)
+collection_enums_follow_native_specializations :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    for sample in ([]struct {source: string, needed: bool}{
+        {`(package main)
+(import c "kvist:coll")
+(defn main [] (let [[x status] (c.single ([]int [7]))] (println x status)))`, true},
+        {`(package main)
+(import c "kvist:coll")
+(defn main [] (let [[x ok] (c.first ([]int [7]))] (println x ok)))`, false},
+    }) {
+        output, issue, ok := kvist.compile_source(sample.source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, ok, issue.message) { continue }
+        testing.expect_value(t, strings.contains(output, "__Multiplicity :: enum"), sample.needed)
+        testing.expect(t, !strings.contains(output, "kvist_data_"))
+    }
+}
