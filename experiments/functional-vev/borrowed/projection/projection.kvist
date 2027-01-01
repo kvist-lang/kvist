@@ -1,0 +1,20 @@
+(package projection)
+(import b "../../billing")
+(import "kvist:protocols" :refer [extend-type])
+
+;; Use the presence bit from billing.invoice. Neither reader opens the DB.
+(defprotocol DeliveryField
+  (read-value [row: $Self present: bool] -> [value: (result Self) ok: bool]))
+
+(defn- destination [row: b.InvoiceRecipient present: bool] -> [email: string ok: bool]
+  (return row.email present))
+
+(defn- amount [row: b.Invoice present: bool] -> [ore: int ok: bool]
+  (return row.ore present))
+
+(def ordinary (overload destination amount))
+(extend-type b.InvoiceRecipient DeliveryField (read-value destination))
+(extend-type b.Invoice DeliveryField (read-value amount))
+
+(defn value-or [row: (DeliveryField $R $V) present: bool fallback: V] -> V
+  (or-else (read-value row present) fallback))
