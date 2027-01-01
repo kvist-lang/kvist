@@ -59,6 +59,7 @@ scratch_reduction :: proc(e: ^Emitter, member: ^Operation_Member) -> bool {
     if member == nil || !type_text_is_slice(member.item) { return false }
     impl, found := find_proc_decl(e, member.name)
     if !found || len(impl.params) != 3 { return false }
+    record_view_dependency(e, impl.name)
     push_local_type_scope(e)
     defer pop_local_type_scope(e)
     for p in impl.params { bind_local_type(e, extension_type_name(p.name), p.ty) }
@@ -209,12 +210,14 @@ scratch_callback :: proc(
 ) -> Compile_Error {
     fn: Proc_Literal
     if selected != nil {
+        if selected.name != "" { record_view_dependency(e, selected.name) }
         fn = {params = selected.params, body = selected.body, returns = selected.returns}
     } else if arg.kind == .Symbol {
         name := map_name(arg.text)
         defer delete(name)
         decl, ok := find_proc_decl(e, name)
         if !ok { return {} }
+        record_view_dependency(e, decl.name)
         fn = {params = decl.params, body = decl.body, returns = decl.returns}
     } else {
         valid: bool
@@ -237,27 +240,18 @@ scratch_callback :: proc(
     return {}
 }
 
-// Owning the arrays does not extend the life of a slice inside a group.
-// Check the associated item of each receiver before specialization erases
-// which argument supplied it. A cursor may reuse its storage on every pull.
-scratch_group_result :: proc(e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form) -> Compile_Error {
-    if callee.returns.kind != .Single { return {} }
-    group, nested := dynamic_array_element_type(callee.returns.single_ty)
-    if !nested { return {} }
-    element, array := dynamic_array_element_type(group)
-    if !array { return {} }
+// A group can retain a view even though it owns both containers. A
+// concrete leaf or a declaration with multiple receivers needs the item
+// bound by this particular requirement before specialization erases it.
+scratch_group_receiver :: proc(callee: ^Proc_Decl, req: Mapping_Requirement, item_ty: string) -> int {
+    if callee.returns.kind != .Single { return -1 }
+    element, grouped := collection_group_item(callee.returns.single_ty)
+    if !grouped { return -1 }
     for item in callee.protocol_items {
-        if item.operation != e.core_reducible.name || item.index >= len(args) { continue }
-        receiver := args[item.index]
-        ty, known := obvious_form_type(e, receiver)
-        if !known { continue }
-        member := transform_reduction_member(e, ty)
-        if member == nil || !type_text_is_slice(member.item) { continue }
-        if element != member.item && (item.name == "" || element != item.name) { continue }
-        _, cursor := e.protocol_source_indices[ty]
-        if cursor || scratch_reduction(e, member) { return scratch_escape(receiver) }
+        if item.operation == req.operation && extension_type_name(callee.params[item.index].ty) == req.receiver &&
+           (element == item_ty || (item.name != "" && element == item.name)) { return item.index }
     }
-    return {}
+    return -1
 }
 
 // A wrapper may pass an item to an argument such as the feed procedure
@@ -266,35 +260,46 @@ scratch_group_result :: proc(e: ^Emitter, callee: ^Proc_Decl, args: []CST_Form) 
 scratch_mapping :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) -> Compile_Error {
     if e.core_reducible == nil { return {} }
     args := form.items[1:]
-    if issue := scratch_group_result(e, callee, args); issue.message != "" { return issue }
+    contract: Collection_Contract
     for req in callee.mapping_requirements {
         if req.operation != e.core_reducible.name { continue }
         ty, known := extension_actual_type(e, callee, args, req.receiver)
         if !known { continue }
         member := transform_reduction_member(e, ty)
-        if !scratch_reduction(e, member) { continue }
-        op := reduction_collection_operation(e, callee.name)
-        if op != "" && collection_item_query_input(e, callee.name, len(args)) != 0 { return scratch_escape(form) }
-        stores_result := false
-        switch op {
-        case "native_filter", "native_remove", "native_take", "native_drop", "native_take_while", "native_drop_while",
-             "native_take_nth", "native_dedupe", "native_interpose", "into_array", "native_distinct", "native_group_by":
+        if member == nil || !type_text_is_slice(member.item) { continue }
+        scratch := scratch_reduction(e, member)
+        _, cursor := e.protocol_source_indices[ty]
+        if !scratch && !cursor { continue }
+        // The receiver can escape by contributing its own item, or by
+        // lending it to a callback whose first result outlives this call.
+        // The same procedure can have other mapping requirements.
+        if contract.decl == nil { contract = collection_contract(e, callee) }
+        matches := contract.operation == req.operation && contract.receiver >= 0 &&
+                   extension_type_name(callee.params[contract.receiver].ty) == req.receiver
+        // Cursors can also overwrite the view on the next pull.
+        if matches && contract.result == .Grouped { return scratch_escape(args[contract.receiver]) }
+        if slot := scratch_group_receiver(callee, req, member.item); slot >= 0 { return scratch_escape(args[slot]) }
+        if !scratch { continue }
+        if matches && (contract.result == .Item || contract.result == .Optional_Item || contract.result == .Buffer) {
             return scratch_escape(form)
-        case "reduce_full", "collect", "native_indexed", "native_keep", "native_keep_indexed":
-            stores_result = true
         }
         for p, i in callee.params {
             if !type_text_is_proc(p.ty) { continue }
-            inputs, ok := proc_type_param_types(p.ty)
-            defer delete(inputs)
-            if !ok || len(inputs) == 0 { continue }
-            last := extension_type_name(inputs[len(inputs)-1])
-            receives := last == member.item || req.callback_index == i || op == "reduce_full"
-            for item in callee.protocol_items {
-                if item.name == last && item.operation == req.operation &&
-                   extension_type_name(callee.params[item.index].ty) == req.receiver { receives = true }
+            stores_result := matches && contract.callback == i
+            if !stores_result && req.callback_index != i {
+                // Forwarding wrappers can have more than one receiver.
+                // Look for the item variable bound by this requirement.
+                inputs, ok := proc_type_param_types(p.ty)
+                defer delete_string_slice(&inputs)
+                if !ok || len(inputs) == 0 { continue }
+                last := extension_type_name(inputs[len(inputs)-1])
+                receives := last == member.item
+                for item in callee.protocol_items {
+                    if item.name == last && item.operation == req.operation &&
+                       extension_type_name(callee.params[item.index].ty) == req.receiver { receives = true }
+                }
+                if !receives { continue }
             }
-            if !receives { continue }
             if err := scratch_callback(e, args[i], stores_result); err.message != "" { return err }
         }
     }
