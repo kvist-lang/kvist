@@ -173,7 +173,7 @@ record_projected_stores :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl) -> 
         if type_text_is_pointer_to_map(p.ty) { has_table = true; break }
     }
     if !has_table { return {} }
-    call := selected_arguments(fn, form.items[1:])
+    call := selected_arguments(fn, form.items[1:], e)
     for arg, i in form.items[1:] {
         by_address := decl_head_name(arg) == "addr" && len(arg.items) == 2
         table := arg.items[1] if by_address else arg

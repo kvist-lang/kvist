@@ -92,6 +92,7 @@ proc_named_call_is_viable :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, positional
     }
     for i := 0; i < len(named_args); i += 2 {
         field_name, ok_key := brace_key_name(named_args[i])
+        defer delete(field_name)
         if !ok_key {
             return false
         }
@@ -121,16 +122,18 @@ keyword_args_call_resolution :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, args: [
     case 1: return {mode = .Positional, split = -1}
     case 2: return {mode = .Named, split = 0}
     }
+    first := first_keyword_arg_tail_start(args)
+    if first < 0 { return {mode = .Positional, split = -1} }
     positional_ok := proc_positional_call_is_viable(e, proc_decl, args)
     viable_split := -1
     viable_count := 0
     diagnostic_split := -1
 
-    for start in 0..<len(args) {
-        if !keyword_arg_tail_is_syntax(args, start) {
-            continue
-        }
+    // Every suffix obtained by removing whole label/value pairs is a
+    // syntactic candidate. Only the declaration can select a split.
+    for start := first; start < len(args); start += 2 {
         first_name, ok_first := brace_key_name(args[start])
+        defer delete(first_name)
         if ok_first {
             if _, ok_param := find_proc_param(proc_decl, first_name); ok_param && diagnostic_split < 0 {
                 diagnostic_split = start

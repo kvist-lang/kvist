@@ -355,7 +355,7 @@ temporary_collection_input :: proc(e: ^Emitter, form: CST_Form, index: int) -> b
         // Overload candidates used only for inference cannot establish a
         // storage contract. The selected parameter must only read its array.
         if selected != callee.name || callee.owned_result_uncertain { return false }
-        arg := call_argument(selected_arguments(callee, form.items[1:]), index-1)
+        arg := call_argument(selected_arguments(callee, form.items[1:], e), index-1)
         if argument_storage(e, arg).kind != .Read { return false }
     }
     // Ownership of the output buffer alone does not prove independence

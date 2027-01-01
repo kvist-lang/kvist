@@ -257,7 +257,7 @@ string_constructor_field :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, sl
     arg := form.items[slot]
     if arg.kind != .List || len(arg.items) == 0 || arg.items[0].kind != .Symbol || arg.items[0].local_call { return nil }
     args := form.items[1:]
-    param, matched := call_parameter_index(selected_arguments(fn, args), slot-1)
+    param, matched := call_parameter_index(selected_arguments(fn, args, e), slot-1)
     if !matched || fn.params[param].ty != "string" || fn.params[param].ownership == .Owned { return nil }
     ctor := fn.body[0]
     if decl_head_name(ctor) == "return" && len(ctor.items) == 2 { ctor = ctor.items[1] }

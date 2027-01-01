@@ -285,7 +285,7 @@ parameter_buffer_reads :: proc(reader: ^Parameter_Buffer_Reader, form: CST_Form)
             if !found || helper == nil || helper.returns.single_ty != "bool" ||
                contains_text(reader.locals[:], name) { return false }
             args := form.items[1:]
-            slot, mapped := call_parameter_index(selected_arguments(helper, args), i-1)
+            slot, mapped := call_parameter_index(selected_arguments(helper, args, reader.e), i-1)
             if !mapped || helper.params[slot].ty != param.ty ||
                !observes_parameter_buffers(reader.e, helper, slot, reader.record, false) { return false }
             reader.observed = true
@@ -1182,7 +1182,7 @@ borrowed_call_arguments :: proc(e: ^Emitter, decl: ^Proc_Decl, args: []CST_Form,
         known = type_text_is_slice(ty) || type_text_is_string(ty)
     }
     if !known || len(args) == 0 { return nil }
-    params := selected_arguments(decl, args)
+    params := selected_arguments(decl, args, e)
     first, multiple := -1, false
     for _, i in args {
         index, found := call_parameter_index(params, i)
@@ -1323,7 +1323,7 @@ native_result_carries_name :: proc(e: ^Emitter, form: CST_Form, name: string, de
     constructor := form_is_struct_or_union_constructor(e, form)
     _, called, resolved := resolve_proc_call_decl(e, head)
     args := form.items[1:]
-    params := selected_arguments(called, args)
+    params := selected_arguments(called, args, e)
     for arg, index in args {
         // Prove that this argument carries the source before traversing its
         // callee. Most arguments do not; exploring them grows exponentially
@@ -1408,7 +1408,7 @@ call_arg_targets_owned_param :: proc(e: ^Emitter, form: CST_Form, arg_index: int
     if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:]); specialized {
         proc_decl = concrete
     }
-    arg := call_argument(selected_arguments(proc_decl, form.items[1:]), arg_index-1)
+    arg := call_argument(selected_arguments(proc_decl, form.items[1:], e), arg_index-1)
     return arg.decl != nil && arg.decl.params[arg.slot].ownership == .Owned
 }
 
@@ -1448,7 +1448,7 @@ call_arg_transfers_owned_result :: proc(e: ^Emitter, form: CST_Form, arg_index: 
         if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, form.items[1:]); specialized {
             proc_decl = concrete
         }
-        arg := call_argument(selected_arguments(proc_decl, form.items[1:]), arg_index-1)
+        arg := call_argument(selected_arguments(proc_decl, form.items[1:], e), arg_index-1)
         if arg.decl != nil && arg.decl.params[arg.slot].ownership == .Owned {
             return true
         }

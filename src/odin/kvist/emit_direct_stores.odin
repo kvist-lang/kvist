@@ -21,7 +21,7 @@ Direct_Store :: struct {
 direct_map_source :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, dst: int, part: Map_Part) -> int {
     inputs := direct_map_inputs(e, form, fn, dst, part, nil)
     if inputs == 0 { return 0 }
-    args := selected_arguments(fn, form.items[1:])
+    args := selected_arguments(fn, form.items[1:], e)
     first := 0
     for arg, i in args.actuals {
         slot, found := call_parameter_index(args, i)
@@ -151,7 +151,7 @@ direct_store_body :: proc(e: ^Emitter, frame: Direct_Store, body: []CST_Form) ->
             parent := frame
             nested := direct_map_inputs(e, call, target.decl, target.slot, frame.part, &parent)
             if nested == 0 { continue }
-            args := selected_arguments(target.decl, form.items[1:])
+            args := selected_arguments(target.decl, form.items[1:], e)
             for actual, j in args.actuals {
                 slot, found := call_parameter_index(args, j)
                 if found && nested & (u64(1) << uint(slot)) != 0 {

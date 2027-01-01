@@ -189,3 +189,83 @@ storage_evidence_distinguishes_iteration_disposal_and_transfer :: proc(t: ^testi
     moved := kvist.argument_storage(&e, kvist.call_argument(pass, 0))
     testing.expect(t, moved.kind == .Consume && len(moved.before_delete) == 0)
 }
+
+@(test)
+keyword_values_share_parameter_slots_and_deferred_cleanup :: proc(t: ^testing.T) {
+    for sample in ([]struct{args, emitted: string}{
+        {":example a", "keyword(\":example\"), a, false"},
+        {"(keyword :example) a", "keyword(keyword(\":example\")), a, false"},
+        {":mode :example :rows a", "mode = keyword(\":example\"), rows = a, detail = false"},
+        {":example a :detail true", "keyword(\":example\"), a, detail = true"},
+    }) {
+        source := fmt.tprintf(`(package main)
+(defn finish [mode: keyword rows: [dynamic]int detail: bool :default false] (delete rows))
+(defn main []
+  (let [a (make [dynamic]int)]
+    (delete a)
+    (set! a (make [dynamic]int 2))
+    (defer (finish %s))))`, sample.args)
+        result, issue, ok := kvist.compile_source_with_map(source)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, ok, issue.message) { continue }
+        defer delete(result.output)
+        defer kvist.source_map_slice_delete(result.source_map)
+        defer kvist.compile_warning_slice_delete(result.warnings)
+        testing.expectf(t, len(result.warnings) == 0, "%s: %v", sample.args, result.warnings)
+        testing.expect(t, strings.contains(result.output, fmt.tprintf("defer finish(%s)", sample.emitted)), result.output)
+        locals, err, inspected := kvist.lifetimes_locals_source("main.kvist", source)
+        defer delete(locals)
+        defer kvist.compile_error_delete(&err)
+        if !testing.expect(t, inspected, err.message) { continue }
+        testing.expect_value(t, strings.count(locals, "\tmain\ta\t4\t9\tdefer\ta"), 1)
+    }
+}
+
+@(test)
+ambiguous_keyword_call_has_no_parameter_contract :: proc(t: ^testing.T) {
+    source :: `(package main)
+(defn pick [mode: keyword value: keyword :default :other] -> keyword mode)
+(defn example [] -> keyword (pick :mode :tag))`
+    output, failure, compiled := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&failure)
+    testing.expect(t, !compiled && strings.contains(failure.message, "keyword arguments are ambiguous"), failure.message)
+
+    original := context.allocator
+    defer { context.allocator = original }
+    scope := runtime.default_temp_allocator_temp_begin()
+    defer runtime.default_temp_allocator_temp_end(scope)
+    context.allocator = context.temp_allocator
+    forms, read_err, read := kvist.read_top_forms(source)
+    if !testing.expect(t, read, read_err.message) { return }
+    program, parse_err, parsed := kvist.parse_program(forms[:])
+    if !testing.expect(t, parsed, parse_err.message) { return }
+    ir, issue, lowered := kvist.lower_program(program)
+    if !testing.expect(t, lowered, issue.message) { return }
+    e := kvist.Emitter{decls = ir.decls[:], direct_returns = ir.direct_returns}
+    form := ir.decls[2].proc_decl.body[0]
+    call := kvist.direct_arguments(&e, form)
+    for _, i in call.actuals {
+        testing.expect_value(t, kvist.call_argument(call, i).slot, -1)
+        _, known := kvist.call_arg_expected_type(&e, form, i+1)
+        testing.expect(t, !known)
+    }
+}
+
+@(test)
+keyword_value_counts_as_a_borrow_argument :: proc(t: ^testing.T) {
+    for sample in ([]struct{args, report: string}{
+        {":example a", "argument 2 (a)"},
+        {":mode :example :rows a", "argument 2 (a)"},
+        {":rows a :mode :example", "argument 1 (a)"},
+    }) {
+        source := fmt.tprintf(`(package main)
+(defn pick [mode: keyword rows: []int] -> []int rows)
+(defn actual [a: []int] -> []int (pick %s))`, sample.args)
+        rows, issue, ok := kvist.lifetimes_calls_source("main.kvist", source)
+        defer delete(rows)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, ok, issue.message) { continue }
+        testing.expect(t, strings.contains(rows, fmt.tprintf("result may borrow %s", sample.report)), rows)
+    }
+}

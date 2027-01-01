@@ -163,7 +163,7 @@ record_forward_can_be_skipped :: proc(e: ^Emitter, body: []CST_Form, param: Para
     // Returning a new owner or storing the record in a collection is also
     // consumption. Only refine a destructor made of direct field deletes.
     args := call.items[1:]
-    params := selected_arguments(target, args)
+    params := selected_arguments(target, args, e)
     for arg, i in args {
         if !result_symbol_maps_to_name(arg, param.name) { continue }
         slot, found := call_parameter_index(params, i)

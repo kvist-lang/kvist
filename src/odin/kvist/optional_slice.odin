@@ -219,7 +219,7 @@ optional_text_readers :: proc(
     if len(args) == 0 { return nil }
     for &param, slot in decl.params {
         if !static_proc_param(param) { continue }
-        split := first_keyword_arg_tail_start(args)
+        split := selected_arguments(decl, args, e).named_start
         arg := static_transform_argument(args, split if split >= 0 else len(args), slot, &param)
         if arg.kind != .Symbol { continue }
         target := optional_text_selected(e, outer, arg)
@@ -301,7 +301,7 @@ optional_text_discards :: proc(e: ^Emitter, form: CST_Form, name: string, seen: 
         defer delete(callee_name)
         callee, known := find_proc_decl(e, callee_name)
         if !known { return false }
-        slot, found := call_parameter_index(selected_arguments(callee, form.items[1:]), i)
+        slot, found := call_parameter_index(selected_arguments(callee, form.items[1:], e), i)
         if !found { continue }
         param := &callee.params[slot]
         if !static_proc_param(param^) || seen^[param] { continue }
