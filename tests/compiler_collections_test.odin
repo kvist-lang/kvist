@@ -78,6 +78,8 @@ compile_parenthesizes_native_slice_literal_used_as_loop_collection :: proc(t: ^t
   (let [count 0]
     (for [name ([]string ["Ada"])]
       (set! count (+ count 1)))
+    (for [_ i (zero [3]int)]
+      (set! count (+ count i)))
     count))`
 
     output, err, ok := kvist.compile_source(source)
@@ -89,6 +91,7 @@ compile_parenthesizes_native_slice_literal_used_as_loop_collection :: proc(t: ^t
     defer delete(output)
 
     testing.expect_value(t, strings.contains(output, `for name in ([]string{"Ada"}) {`), true)
+    testing.expect(t, strings.contains(output, `for _, i in ([3]int{}) {`), output)
 }
 
 @(test)
