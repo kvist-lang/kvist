@@ -1082,6 +1082,7 @@ macroexpand_eval_in_context :: proc(
     macros: [dynamic]User_Macro
     declarations := forms[:]
     additional: []CST_Top_Form
+    eval_aliases: []Alias_Prefix
     needs_declarations := from_path || derivation_request(eval_form) || constructor_match(eval_form)
     when EXPERIMENTAL_TYPED_MACROS {
         for top in forms {
@@ -1111,19 +1112,18 @@ macroexpand_eval_in_context :: proc(
             return result, {}, true
         }
         declarations = expanded[:]
-        if len(loaded.eval_aliases) > 0 {
-            names := collect_local_decl_names(forms[:])
-            locals := index_rewrite_locals(names[:])
-            rewritten, issue, success := rewrite_form_symbols(eval_form, &locals, loaded.eval_aliases, "")
-            if !success { return result, clone_compile_error(issue, result_allocator), false }
-            eval_form = rewritten
-        }
+        eval_aliases = loaded.eval_aliases
         macros = resolved
     } else {
         expanded, local, failure, valid := macroexpand_top_forms(forms[:], true, anchor_path)
         additional = expanded[:]
         if !valid { return result, clone_compile_error(failure, result_allocator), false }
         macros = local
+    }
+    if CORE_COLLECTIONS || len(eval_aliases) > 0 {
+        rewritten, issue, success := rewrite_eval_symbols(eval_form, forms[:], eval_aliases)
+        if !success { return result, clone_compile_error(issue, result_allocator), false }
+        eval_form = rewritten
     }
     stage: Compile_Time_Scope
     begin_compile_time_scope(&stage, declarations, macros[:])

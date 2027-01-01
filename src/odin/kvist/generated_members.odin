@@ -140,7 +140,7 @@ finish_generated_members :: proc(expanded: []CST_Top_Form, imports: ^Root_Import
         defer delete(index.declarations)
         // Expanded declarations may be rewritten in any order. Remember
         // their binding roots before adding any package prefixes.
-        for name in pkg.bindings { index.declarations[name] = true }
+        for name in pkg.bindings { index.declarations[name] = .Binding }
         for &top in expanded {
             if state.owners[top.source_path] != owner { continue }
             head := decl_head_name(top.form)

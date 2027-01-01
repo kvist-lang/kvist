@@ -62,6 +62,8 @@ library_step_descriptors_are_private_to_xf :: proc(t: ^testing.T) {
     when !kvist.CORE_COLLECTIONS || kvist.EXPERIMENTAL_EXTENSIONS { return }
     for example in ([]struct{source, diagnostic: string}{
         {`(def hidden (experimental-step [start feed finish close 2]))`, "use xf.step"},
+        {`(defn sum [xs: []int] -> int
+           (->> xs (experimental-step [start feed finish close 2]) (transduce + 0)))`, "use xf.step"},
         {`(defmacro fake [n] ` + "`" + `(experimental-step [start feed finish close ~n]))
           (def hidden (fake 2))`, "use xf.step"},
         {`(defn sum [xs: []int] -> int

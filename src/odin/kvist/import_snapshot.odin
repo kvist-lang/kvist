@@ -132,8 +132,7 @@ prepare_import_edit :: proc(
         _, needed := core_collection_referrals(forms[:], locals[:], aliases)
         if bound != needed { return false }
     }
-    index := index_rewrite_locals(locals[:])
-    index.forms = forms[:]
+    index := index_rewrite_locals(locals[:], forms[:])
     when EXPERIMENTAL_TYPED_MACROS {
         // Replace the saved helpers too. Leaving both copies in the
         // declaration scope would depend on its shadowing order.

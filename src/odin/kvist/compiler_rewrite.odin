@@ -48,20 +48,36 @@ bare_source_import_symbol_text :: proc(body: string, aliases: []Alias_Prefix, sp
     return fmt.tprintf("%s__%s", matched_prefix, body), true, Compile_Error{}, true
 }
 
+Rewrite_Declaration :: enum {Ordinary, Binding, Transform}
+
+rewrite_declaration_kind :: proc(form: CST_Form) -> Rewrite_Declaration {
+    switch decl_head_name(form) {
+    case "def", "def-", "defvar", "defvar-": return .Binding
+    case "deftransform", "deftransform-": return .Transform
+    }
+    return .Ordinary
+}
+
 // Index declarations once for the whole package. Each procedure and
 // macro borrows the same index, masking its parameters and local bindings.
 Rewrite_Locals :: struct {
-    declarations: map[string]bool, // True for a known binding root without a source signature.
+    declarations: map[string]Rewrite_Declaration,
     forms: []CST_Top_Form, // Borrowed package signatures for ambiguous scalar names.
     shadowed: []string,
     outer: ^Rewrite_Locals,
 }
 
-index_rewrite_locals :: proc(names: []string) -> (locals: Rewrite_Locals) {
+index_rewrite_locals :: proc(names: []string, forms: []CST_Top_Form = nil) -> (locals: Rewrite_Locals) {
+    locals.forms = forms
     if len(names) > 0 {
-        locals.declarations = make(map[string]bool, len(names))
-        for name in names {
-            locals.declarations[name] = false
+        locals.declarations = make(map[string]Rewrite_Declaration, len(names))
+        for name in names { locals.declarations[name] = .Ordinary }
+        for top in forms {
+            kind := rewrite_declaration_kind(top.form)
+            if kind == .Ordinary { continue }
+            if name, ok := decl_symbol_name(top.form); ok && name in locals.declarations {
+                locals.declarations[name] = kind
+            }
         }
     }
     return
@@ -77,15 +93,7 @@ rewrite_has_local :: proc(locals: ^Rewrite_Locals, name: string) -> bool {
             if name in current.declarations { return true }
             // Qualify a package binding at the root of a local field path.
             // Its concrete type may come from a different package.
-            if root == "" || root not_in current.declarations { return false }
-            if current.declarations[root] { return true }
-            for top in current.forms {
-                switch decl_head_name(top.form) {
-                case "def", "def-", "defvar", "defvar-":
-                    if binding, ok := decl_symbol_name(top.form); ok && binding == root { return true }
-                }
-            }
-            return false
+            return root != "" && current.declarations[root] == .Binding
         }
         if contains_text(current.shadowed, name) do return false
         if root != "" && contains_text(current.shadowed, root) { return false }
@@ -531,6 +539,14 @@ core_function_call :: proc(head: string) -> bool {
     return explicit_core_function(extension_display_name(head))
 }
 
+rewrite_eval_symbols :: proc(form: CST_Form, forms: []CST_Top_Form, aliases: []Alias_Prefix) -> (CST_Form, Compile_Error, bool) {
+    names := collect_local_decl_names(forms)
+    defer delete(names)
+    locals := index_rewrite_locals(names[:], forms)
+    defer delete(locals.declarations)
+    return rewrite_form_symbols(form, &locals, aliases, "")
+}
+
 // A named transform is referenced as a symbol, never as a call head.
 // Resolve explicit :refer imports before expansion, including in templates.
 transform_reference_position :: proc(form: CST_Form, head: string, i: int, aliases: []Alias_Prefix) -> bool {
@@ -547,10 +563,9 @@ transform_reference_position :: proc(form: CST_Form, head: string, i: int, alias
     case "comp": return true
     case "def", "def-": return i >= 2 && i == len(form.items)-1 && referred_initializer(form.items[i], aliases)
     case "deftransform", "deftransform-": return i >= 2
-    case "transduce": return i == 1
-    case "into", "into!", "transform-into!": return i == 2 && len(form.items) == 4
     }
-    return i == 2 && len(form.items) == 4 && strings.has_suffix(head, ".into!")
+    consumer := "transform-into!" if head == "into!" || strings.has_suffix(head, ".into!") else head
+    return i == transform_consumer_layout(consumer, len(form.items)).transform
 }
 
 rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, allow_bare_import: bool = false, top_level := false, scope: ^Refer_Scope = nil) -> (CST_Form, Compile_Error, bool) {
@@ -715,7 +730,7 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
             rewritten.items[idx] = child
         }
         when CORE_COLLECTIONS {
-            if head == "->>" { rewrite_threaded_mapcat(&rewritten, locals, aliases, scope) }
+            if head == "->>" { rewrite_threaded_transforms(&rewritten, form, locals, aliases, scope) }
         }
     }
     return rewritten, Compile_Error{}, true
