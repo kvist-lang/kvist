@@ -65,3 +65,70 @@ full Vev archive because the edit suite imports the invoicing example.
   done
 )
 ```
+
+## Generate typed readers
+
+A library can generate the type, constant and public registration
+together. For example, put this in `readers/readers.kvist`.
+
+```clojure
+(package readers)
+(import "kvist:protocols" :refer [extend-type Callable])
+
+(defmacro defreader [type attr reader]
+  (forms
+    `(defstruct ~type [])
+    `(def ~attr (~type))
+    `(extend-type ~type Callable (invoke ~reader))))
+```
+
+Each use supplies one named implementation. The caller can keep its
+own result type, including the status returned by a lookup.
+
+```clojure
+(package main)
+(import "./readers" :refer [defreader])
+
+(defreader Amount amount read-amount)
+(defn- read-amount [field: Amount value: int] -> [n: int present: bool]
+  (return value (>= value 0)))
+
+(defn main []
+  (let [[n present] (amount 0)] (println n present)))
+```
+
+The program prints `0 true`. A generated adapter follows the same
+[standard rules](../../docs/protocols.md#limits-of-standard-protocols)
+as a handwritten one. An inline implementation or several protocols
+in one call still require the wider compiler.
+
+### Replay the checked Vev ledger
+
+From the Kvist root, export a private copy and run the baseline.
+
+```sh
+work=$(mktemp -d)
+git -C ~/Projects/vev archive 4c4371ea7e1c1471f96818cde9cd523369886266 \
+  experiments/functional examples/invoicing | tar -xf - -C "$work"
+checked="$work/experiments/functional/api-trials/checked"
+./kvist test "$checked/main.kvist" --track-memory --ownership-audit
+```
+
+In that copy add the generator under `checked/readers`. In
+`checked/ledger/view.kvist` import `"../readers"` with `:refer [defreader]`.
+Remove the four empty attribute structs and their four constants.
+Replace the four individual `Callable` registrations with these calls.
+
+```clojure
+(defreader Code code invoke-code)
+(defreader Amount amount invoke-amount)
+(defreader Paid paid invoke-paid)
+(defreader Customer customer invoke-customer)
+```
+
+Repeat the test command. The eight checks exercise text, integer,
+boolean and entity readers. At Kvist `83c31a9f` the first call required
+experimental extensions. With the public adapter resolved inside the
+template, all eight checks passed on the standard compiler in debug
+and optimized builds. The original reader bodies and consumers stayed
+unchanged.
