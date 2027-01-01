@@ -93,9 +93,11 @@ python3 -Bu experiments/functional-vev/transactions/verify_reports.py --vev ~/Pr
 ```
 
 First run the pinned source. Then take the counter's address directly
-inside the argument block. Finally move the entity binding outside the
-call in the macro expansion. This last version uses both `try` and an
-ordinary two-result binding. Restore the original files in the private
+inside the argument block. Move the entity binding outside the call and
+exercise both `try` and an ordinary two-result binding. Finally remove
+the `Edit` record and pass `(v.tx ...)` directly to a `[]v.Change`
+parameter. The caller owns the transaction while the reader borrows
+its slice. Restore the original files in the private
 archive and run the same tests with the warm cache. Each pass checks
 both debug and optimized builds with memory tracking. The known
 `KVO008` at `durable/pages/read.kvist:53` remains visible to the check.
