@@ -63,8 +63,19 @@ private procedure. The second, `~helper`, supplies the caller's argument.
 With the flag enabled, `(lib.invoke 1)` returns `11` even if the caller
 defines a `helper` that adds 100. The default compiler can resolve the
 call to the caller's `helper` and return `101`. The same distinction
-applies to aliases, explicitly referred operations and evaluator helpers
-such as `count`. The [forwarding macros](../experiments/macro-hygiene/facade/facade.kvist)
+applies to aliases and explicitly referred operations.
+
+Both compiler configurations keep evaluator primitives separate from
+runtime package declarations. In a library defining `text`, the template
+in the following macro calls the library procedure. An unquoted
+`~(text x)` still uses the macro evaluator's helper.
+
+```clojure
+(defn text [x: int] -> int x)
+(defmacro read-it [x] `(text ~x))
+```
+
+The [forwarding macros](../experiments/macro-hygiene/facade/facade.kvist)
 exercise both qualified and referred calls across a third package.
 
 Generated bindings still shadow the package's declarations within their

@@ -135,6 +135,20 @@ kvist package-symbols kvist:arr arr
 kvist builtin-symbols
 ```
 
+Use `--source PATH` with `editor-symbols`, `complete`, `lookup`, `doc` or
+`xref` to replace one file in memory for a single query. Pass the real
+file name as the input and the unsaved text as the replacement.
+
+```sh
+kvist complete widgets/main.kvist fre --source /tmp/buffer
+kvist xref widgets/main.kvist fresh --source /tmp/buffer
+```
+
+Both queries see the same siblings and report locations in
+`widgets/main.kvist`. A name deleted in the buffer disappears immediately.
+Omit `--source` to query the disk version again. The editor can skip a
+broken sibling while the compiler's package checks remain strict.
+
 Machine-oriented symbol commands print tab-separated rows with declaration
 kind, name, location, signature, documentation, and source file.
 For a `defprotocol` declaration, `protocol` identifies the group and `method`

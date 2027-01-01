@@ -304,8 +304,11 @@ code or calling Kvist declarations from Odin.
 
 UTF-8 letters retain their original bytes. Both `user-id` and `user_id` map
 to `user_id`. In a function, Kvist diagnoses distinct spellings that collide
-across visible parameters, simple `let` bindings and simple `for` bindings.
-Separate scopes may reuse the same Odin spelling.
+across visible parameters, named results, local bindings and pattern
+captures. This includes destructured `let` and `for` targets, nested Data
+patterns and captures in a `match` arm. The diagnostic points to the new
+binding and identifies the earlier spelling and position. Separate
+scopes and different match arms may reuse the same Odin spelling.
 
 ### Imports And Exports
 
@@ -1484,11 +1487,12 @@ names as parameters:
 (handle {:message "hello"}) ; one positional Data argument
 ```
 
-This is the same rule as for struct construction: braces always make a map;
-alternating `:name value` pairs make named arguments. If a procedure instead
-expects a keyword as an ordinary positional value in a position that could be
-read as a named argument, use `(keyword :name)` to make that value expression
-explicit.
+For a known procedure, a keyword can be a positional value or the start
+of a named argument. Kvist checks both interpretations against the
+declaration. If only the positional interpretation works, a call such as
+`(finish :example rows)` passes two values. Type inference, cleanup and
+`lifetimes` follow the same parameter mapping. If both interpretations
+work, use `(keyword :example)` for a value or name the parameters explicitly.
 
 ### Multiple Return Values
 
@@ -2038,6 +2042,15 @@ and Kvist unions or enums named `Error` or ending in `-Error` (Odin
 `_Error`). An enum must have a zero member named `None`, `OK`, `Ok`,
 `Success` or `No-Error`. The enclosing status type must match. Use an
 explicit branch to translate a failure into another error type.
+
+For an ordinary overload group, `try` can use a shared result signature
+even when Odin chooses the member. For example, `(try (v.lookup id))`
+works when both lookup procedures return an integer and the same error
+type. The remaining candidates must agree on result count and types,
+including the final status. This rule covers plain payloads. A result
+that may need cleanup requires a known ownership contract.
+The [overload tests](../tests/compiler_try_overload_test.odin) cover both
+declaration orders and failure propagation.
 
 A status-only call can be a `transduce` with a known error accumulator.
 A macro can wrap the call in a `let` or `do` block and still propagate

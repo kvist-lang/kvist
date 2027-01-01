@@ -188,6 +188,19 @@ every path clears the old relation. The warning is conservative because
 the allocation may have enough capacity. The analysis cannot prove
 stability across arbitrary pointer aliases or foreign calls.
 
+The same check follows the address of a tracked array through a known
+Kvist helper. For example, after `(defn grow [p: ^[dynamic]int] (reserve p 64))`,
+calling `(grow (mut xs))` can invalidate an earlier `xs[:]`. Take a fresh
+view after the call. `lifetimes --locals` records the possible move at the
+call site, and KVO005 points to the later use of the old view.
+
+The effect belongs to the parameter that reaches the growth operation.
+It follows unchanged pointer arguments through known calls, including
+[imported generic helpers](../tests/compiler_storage_relocation_test.odin).
+Writing an element in place does not move the backing array. Pointer
+aliases, fields and calls with an unresolved target remain outside
+this proof.
+
 ### Which input backs a view?
 
 ```clojure
