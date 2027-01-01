@@ -153,6 +153,7 @@ find_call_macro :: proc(macros: []User_Macro, head: CST_Form) -> (User_Macro, bo
 // on failure, so a nested error only needs one cleanup at the boundary.
 macroexpand_append_forms :: proc(
     out: ^[dynamic]CST_Form, form: CST_Form, macros: []User_Macro,
+    top: ^CST_Top_Form = nil, adapter: []CST_Form = nil,
 ) -> (Compile_Error, bool) {
     if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
         if user_macro, ok_user := find_form_macro(macros, form); ok_user {
@@ -166,8 +167,14 @@ macroexpand_append_forms :: proc(
                 }
                 delete(generated)
             }
+            // Only the installed adapter can emit a standard registration.
+            // Preserve its call shape for its immediate outputs alone.
+            args: []CST_Form
+            when STANDARD_PROTOCOLS {
+                if top != nil && user_macro.protocol_adapter { args = form.items[:] }
+            }
             for item in generated {
-                if err, ok := macroexpand_append_forms(out, item, macros); !ok {
+                if err, ok := macroexpand_append_forms(out, item, macros, top, args); !ok {
                     return err, false
                 }
             }
@@ -176,6 +183,14 @@ macroexpand_append_forms :: proc(
     }
     child, err, ok := macroexpand_cst_form_with_macros(form, macros, head_checked = true)
     if !ok { return err, false }
+    when STANDARD_PROTOCOLS {
+        if top != nil {
+            if issue := standard_protocol_expansion_error(top^, child, adapter); issue.message != "" {
+                delete_cst_form(&child)
+                return issue, false
+            }
+        }
+    }
     append(out, child)
     return {}, true
 }
@@ -918,7 +933,7 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
         }
         stage.package_path = top.source_path
         clear(&expanded_forms)
-        if err_expand, ok_expand := macroexpand_append_forms(&expanded_forms, top.form, macros[:]); !ok_expand {
+        if err_expand, ok_expand := macroexpand_append_forms(&expanded_forms, top.form, macros[:], &top); !ok_expand {
             delete_cst_form_slice(&expanded_forms)
             err_expand.source_path = top.source_path
             err_expand.source_file = top.source_file
@@ -927,12 +942,6 @@ macroexpand_top_forms :: proc(forms: []CST_Top_Form, include_core_macros: bool =
         discover_expanded_members(top, expanded_forms[:])
         for i in 0 ..< len(expanded_forms) {
             rewritten := &expanded_forms[i]
-            when STANDARD_PROTOCOLS {
-                if issue := standard_protocol_expansion_error(top, rewritten^, macros[:]); issue.message != "" {
-                    delete_cst_form_slice(&expanded_forms)
-                    return expanded, macros, issue, false
-                }
-            }
             if is_defmacro_form(rewritten^) {
                 macro_decl, err_macro, ok_macro := parse_user_macro_decl(CST_Top_Form{
                     form        = rewritten^,

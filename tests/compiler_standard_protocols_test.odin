@@ -126,3 +126,31 @@ standard_protocols_match_each_explicit_receiver :: proc(t: ^testing.T) {
         testing.expect(t, strings.contains(out, call), out)
     }
 }
+
+@(test)
+standard_protocols_compose_public_adapters :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    prefix :: PROTOCOL_MODEL + "(defmacro register [type] `(p.extend-type ~type Sized (measure get-x)))\n"
+    source :: prefix + "(defmacro adopt [type] `(register ~type)) (adopt Box)\n" +
+              "(defn width [x: Box] -> int (measure x))"
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.contains(output, "return get_x(x)"), output)
+
+    when !kvist.STANDARD_PROTOCOLS { return }
+    for sample in ([][2]string{
+        {"`(p.extend-type Box Sized (measure [v: Box] -> int v.x))", "one named procedure"},
+        {"`(p.extend-type Box Sized (measure get-x) Sized (measure get-x))", "one named procedure"},
+        // A genuine registration cannot authorize a sibling's internal form.
+        {"(forms `(register Box) `(experimental-extend-protocol Sized Box [measure get-x]))", "KVIST_EXPERIMENTAL_EXTENSIONS"},
+    }) {
+        invalid := fmt.tprintf("%s(defmacro wrapper [] %s)\n(wrapper)", prefix, sample[0])
+        out, err, accepted := kvist.compile_source(invalid)
+        defer delete(out)
+        defer kvist.compile_error_delete(&err)
+        testing.expectf(t, !accepted && strings.contains(err.message, sample[1]), "%s: %s", sample[0], err.message)
+        testing.expect(t, err.span.start == len(invalid)-len("(wrapper)"), sample[0])
+    }
+}

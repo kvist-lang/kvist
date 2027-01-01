@@ -351,6 +351,12 @@ referred_protocol :: proc(form: CST_Form, aliases: []Alias_Prefix) -> bool {
     return false
 }
 
+// A top-level call may register a referred protocol, including when a
+// macro template produces that call. Ordinary value arguments stay local.
+protocol_argument :: proc(top_level: bool, head: string, idx: int, item: CST_Form, aliases: []Alias_Prefix) -> bool {
+    return CORE_COLLECTIONS && top_level && idx > 0 && !eval_head_is_decl(head) && referred_protocol(item, aliases)
+}
+
 // A let, loop or callback parameter can shadow one referred name without
 // hiding the package's other exports. Scopes borrow the enclosing rewrite's
 // binding lists. Let and for bindings use the names mapped for Odin.
@@ -612,7 +618,7 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
                     }
                 }
                 for item in form.items[1:] {
-                    child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, template_locals, template_aliases, prefix, &evaluator)
+                    child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, template_locals, template_aliases, prefix, &evaluator, top_level = true)
                     if !ok_child {
                         return CST_Form{}, err_child, false
                     }
@@ -708,8 +714,7 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
             operation := CORE_COLLECTIONS && idx > 0 &&
                 (head == "experimental-protocol" ||
                  (idx == 1 && head == "experimental-result"))
-            protocol := CORE_COLLECTIONS && top_level && idx > 0 &&
-                !eval_head_is_decl(head) && referred_protocol(item, aliases)
+            protocol := protocol_argument(top_level, head, idx, item, aliases)
             generator := EXPERIMENTAL_DERIVATION && head == "derive" && (idx == 1 || idx == 2)
             active, thread_step := collection_child_context(form, idx, aliases)
             bare := (form.kind == .List && (idx == 0 || operation || protocol || thread_step || generator)) ||
@@ -749,7 +754,7 @@ rewrite_interpolation :: proc(item: CST_Form, locals: ^Rewrite_Locals, aliases: 
     }
 }
 
-rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, evaluator: ^Macro_Rewrite_Context, allow_bare_import: bool = false, generated: ^Refer_Scope = nil) -> (CST_Form, Compile_Error, bool) {
+rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, evaluator: ^Macro_Rewrite_Context, allow_bare_import: bool = false, generated: ^Refer_Scope = nil, top_level := false) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
@@ -808,7 +813,7 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals,
                     nested.scope = evaluator.scope
                 }
                 for item in form.items[1:] {
-                    child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, nested_aliases, prefix, &nested, generated = nested_scope)
+                    child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, nested_aliases, prefix, &nested, generated = nested_scope, top_level = true)
                     if !ok_child {
                         return CST_Form{}, err_child, false
                     }
@@ -946,7 +951,8 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals,
                 runtime_scope, runtime_aliases = &inner, body_aliases
             }
             active, thread_step := collection_child_context(form, idx, runtime_aliases)
-            bare := (form.kind == .List && (idx == 0 || thread_step)) || transform_reference_position(form, head, idx, active)
+            protocol := protocol_argument(top_level, head, idx, item, runtime_aliases)
+            bare := (form.kind == .List && (idx == 0 || protocol || thread_step)) || transform_reference_position(form, head, idx, active)
             child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, active, prefix, evaluator, bare, runtime_scope)
             if !ok_child {
                 return CST_Form{}, err_child, false
