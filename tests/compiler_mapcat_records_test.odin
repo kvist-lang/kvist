@@ -102,3 +102,52 @@ mapcat_record_slots_follow_the_selected_constructor :: proc(t: ^testing.T) {
         if !ok { testing.expectf(t, strings.contains(err.message, "mapcat"), "%s", err.message) }
     }
 }
+
+// A copied slot can borrow its input text while a helper fills in plain
+// metadata. Every helper between the literal and its return must preserve
+// the backing of that text and leave the descriptor with its caller.
+@(test)
+mapcat_record_locals_check_mutations_through_helpers :: proc(t: ^testing.T) {
+    Case :: struct { update, use: string, accepted: bool }
+    for c in ([]Case{
+        {"(set! part^.position pos)", "(edit rows 1)", true},
+        {"(set! part^.position pos)", "(edit rows false)", false},
+        {"(set! part^.text (allocate pos))", "(edit rows 1)", false},
+        {"(overwrite part pos)", "(edit rows 1)", false},
+        {`(odin "part^.position = pos")`, "(edit rows 1)", false},
+        {"(set! part^ (Part (allocate pos) pos))", "(edit rows 1)", false},
+        {"(set! part^.position pos)", "(let [alias rows] (edit alias false))", false},
+        {"(set! part^.position pos)", "(set! rows[0] (Row (Part (allocate 1) 0)))", false},
+        {"(set! part^.position pos)", "(delete rows)", false},
+    }) {
+        source := fmt.tprintf(`(package main)
+(import fmt "core:fmt")
+(defstruct Part [text: string position: int])
+(defstruct Row [part: Part])
+(def Rows (dynamic Row))
+(defn allocate [n: int] -> string (fmt.aprintf "%%d" n))
+(defn overwrite [part: ^Part pos: int] (set! part^.text (allocate pos)))
+(defn update-part [part: ^Part pos: int]
+  (when (= part^.position 0) %s))
+(defn update-rows [rows: Rows start: int]
+  (for [_ i rows] (update-part (addr rows[i].part) (+ start i))))
+(defn replace-rows [rows: Rows flag: bool]
+  (when flag (set! rows[0] (Row (Part (allocate 1) 0)))))
+(def edit (overload update-rows replace-rows))
+(defn make-rows [text: string] -> Rows
+  (let [rows (Rows [(Row (Part text 0))])]
+    %s
+    rows))
+(defn collect [names: []string] -> [dynamic]Row
+  (into [dynamic]Row (mapcat make-rows) names))`, c.update, c.use)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expectf(t, ok == c.accepted, "%s %s: %s", c.update, c.use, issue.message) { continue }
+        if ok {
+            testing.expect_value(t, strings.count(output, "defer delete(kvist_xform_"), 1)
+        } else {
+            testing.expectf(t, strings.contains(issue.message, "mapcat"), "%s %s: %s", c.update, c.use, issue.message)
+        }
+    }
+}

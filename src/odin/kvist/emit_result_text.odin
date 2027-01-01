@@ -12,6 +12,8 @@ Result_Path_Local :: struct {
     value: CST_Form,
     index, count, scope: int,
     cleanup: bool,
+    // A final binding has no later initializer that could alias it.
+    body: []CST_Form,
 }
 
 Result_Path_Proof :: struct {
@@ -106,10 +108,11 @@ result_path_returns :: proc(frame: Result_Path_Frame, form: CST_Form, tail: bool
             scope := len(locals)
             for name, i in names {
                 cleanup := binding.deferred_delete || binding.err_deferred_delete || binding.defer_with_cleanup
-                append(&locals, Result_Path_Local{name, binding.ty, binding.value, i, len(names), scope, cleanup})
+                append(&locals, Result_Path_Local{name, binding.ty, binding.value, i, len(names), scope, cleanup, nil})
             }
             next.locals = locals[:]
         }
+        if len(locals) > len(frame.locals) { locals[len(locals)-1].body = form.items[2:] }
         return result_path_body(next, form.items[2:], tail)
     case "do", "block":
         return result_path_body(next, form.items[1:], tail)
