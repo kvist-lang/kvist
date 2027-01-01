@@ -3373,6 +3373,16 @@ ownership_ir_lower_call :: proc(
         _ = ownership_ir_add_event(&lowering.result.graph, block, {
             kind = .May_Relocate, place = place, span = form.span,
         })
+    } else if call.decl != nil {
+        for actual, i in call.actuals {
+            name, addressed := native_cleanup_address(actual)
+            if !addressed { continue }
+            place, tracked := ownership_ir_dynamic_array_place(lowering, name)
+            if !tracked || !storage_may_relocate(lowering.emitter, call_argument(call, i)) { continue }
+            _ = ownership_ir_add_event(&lowering.result.graph, block, {
+                kind = .May_Relocate, place = place, span = form.span,
+            })
+        }
     }
     _ = ownership_ir_add_event(
         &lowering.result.graph,
@@ -3382,21 +3392,17 @@ ownership_ir_lower_call :: proc(
 }
 
 ownership_ir_growth_target :: proc(lowering: ^Ownership_IR_Lowering, form: CST_Form) -> (int, bool) {
-    if len(form.items) < 3 { return -1, false }
-    e := lowering.emitter
-    head := form.items[0]
-    if head.text == "reserve" || head.text == "resize" {
-        if !native_call_is_unshadowed(e, head) { return -1, false }
-    } else if !form_is_native_append(e, form) {
-        return -1, false
-    }
+    if !storage_native_growth(lowering.emitter, form) { return -1, false }
     target := form.items[1]
-    if target.kind == .List && len(target.items) == 2 &&
-       (is_symbol(target.items[0], "mut") || is_symbol(target.items[0], "addr")) {
-        target = target.items[1]
+    if name, addressed := native_cleanup_address(target); addressed {
+        return ownership_ir_dynamic_array_place(lowering, name)
     }
     if target.kind != .Symbol { return -1, false }
-    place, found := ownership_ir_lookup_name(lowering, strings.trim_prefix(target.text, "&"))
+    return ownership_ir_dynamic_array_place(lowering, target.text)
+}
+
+ownership_ir_dynamic_array_place :: proc(lowering: ^Ownership_IR_Lowering, name: string) -> (int, bool) {
+    place, found := ownership_ir_lookup_name(lowering, name)
     if !found || place < 0 || !type_text_is_dynamic_array(lowering.result.places[place].ty) {
         return -1, false
     }

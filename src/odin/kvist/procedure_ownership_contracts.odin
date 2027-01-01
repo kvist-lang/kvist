@@ -24,13 +24,17 @@ procedure_deletes_native_pointee :: proc(e: ^Emitter, decl: ^Proc_Decl, param: P
 }
 
 procedure_uses_builtin_delete :: proc(e: ^Emitter, decl: ^Proc_Decl) -> bool {
+    return procedure_uses_builtin(e, decl, "delete")
+}
+
+procedure_uses_builtin :: proc(e: ^Emitter, decl: ^Proc_Decl, name: string) -> bool {
     // Resolve the name in the helper. A caller's local bindings are irrelevant.
     for p in decl.params {
-        if p.name == "delete" { return false }
+        if extension_type_name(p.name) == name { return false }
     }
     if e != nil {
         ensure_emitter_indexes(e)
-        if "delete" in e.decl_indices { return false }
+        if name in e.decl_indices { return false }
     }
     return true
 }
