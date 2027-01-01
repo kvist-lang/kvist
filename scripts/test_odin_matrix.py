@@ -15,6 +15,9 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "overload_argument_shapes_preserve_captures_and_try",
+    "distinct_keys_select_plain_and_borrowed_results_before_try",
+    "distinct_keys_require_a_unique_member_and_proven_storage",
     "pattern_bindings_reject_odin_name_collisions",
     "pattern_bindings_stay_in_their_own_scopes",
     "macro_templates_resolve_runtime_members_separately_from_evaluator_helpers",

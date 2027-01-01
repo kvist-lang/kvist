@@ -652,16 +652,12 @@ binding_argument :: proc(e: ^Emitter, arg: CST_Form) -> Binding_Argument {
     if (arg.kind not_in bit_set[CST_Form_Kind]{.Symbol, .List, .Number, .String, .Bool}) { return {} }
     if arg.kind == .List && len(arg.items) > 0 && arg.items[0].local_call { return {} }
     ty, known := obvious_form_type(e, arg)
-    if !known { return {} }
-    if record, found := find_struct_decl(e, ty); found {
-        for field in record.fields {
-            if field.is_using { return {} }
-        }
-        return {record = record}
-    }
+    if !known || caller_type_variable(e, ty) { return {} }
     // An expression may itself rely on contextual overload selection.
-    if arg.kind == .List || caller_type_variable(e, ty) { return {} }
-    return {shape = overload_argument_shape(ty)}
+    if arg.kind != .List {
+        if shape := overload_argument_shape(ty); shape != .Unknown { return {shape = shape} }
+    }
+    return {record = nominal_argument(e, ty).record}
 }
 
 // Destructuring fixes the result count. For try, require agreement on
