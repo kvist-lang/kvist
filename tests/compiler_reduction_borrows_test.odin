@@ -633,3 +633,28 @@ deferred_into_seed_protects_slots_and_text_separately :: proc(t: ^testing.T) {
         if !ok { testing.expectf(t, strings.contains(err.message, c.owner), "%s", err.message) }
     }
 }
+
+@(test)
+protocol_item_borrows_follow_the_declared_receiver_and_siblings :: proc(t: ^testing.T) {
+    when !kvist.EXPERIMENTAL_EXTENSIONS { return }
+    prefix :: `(package main)
+(import coll "kvist:coll")
+(defstruct Log [events: []byte])
+(defstruct Scan [text: string])
+(defn read [it: ^Scan] -> [item: string, ok: bool] (return it.text true))
+(defiter entries [log: Log] -> Scan :yield string :next read (Scan (string log.events)))
+(coll.reducible-from entries)
+(defn combine [rows: (coll.Reducible $C $T), extra: T, suffix: [dynamic]T] -> [dynamic]T
+  (let [out (into suffix (take 1) rows)]
+    (append! out extra)
+    out))
+(defn pick [old: string, s: string] -> string s)
+(defn demo [a: Log b: Log] -> [dynamic]string
+  (let [left a right b `
+    check_reduction_borrow(t, prefix, `tail (into [dynamic]string (take 1) right)]
+    (defer (delete left.events)) (defer (delete right.events))
+    (combine left "fixed" tail)))`, "left.events", "right.events")
+    check_reduction_borrow(t, prefix, `word (transduce (take 1) pick "" right)]
+    (defer (delete right.events))
+    (combine left word ([dynamic]string []))))`, "right.events")
+}

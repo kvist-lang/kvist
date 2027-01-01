@@ -256,11 +256,28 @@ reduction_item_receivers :: proc(
         }
         return
     }
-    if collection, value := collection_borrow_inputs(e, source, call, projection); collection > 0 {
-        reduction_item_receivers(search, scope, call.items[collection], .Elements, fields, depth+1)
-        if value > 0 {
-            reduction_item_receivers(search, scope, call.items[value], .Result, fields, depth+1)
+    if projection != .First_Result && !call.items[0].local_call {
+        mapped := map_name(head)
+        defer delete(mapped)
+        if fn := protocol_item_buffer(e, mapped); fn != nil {
+            positions, fallback := direct_call_arguments(e, fn, args)
+            defer delete(fallback)
+            if len(positions) > 0 {
+                item := fn.protocol_items[0]
+                for pos, i in positions {
+                    ty := fn.params[i].ty
+                    if i == item.index || ty == fn.returns.single_ty {
+                        reduction_item_receivers(search, scope, call.items[pos], .Elements, fields, depth+1)
+                    } else if ty == item.name {
+                        reduction_item_receivers(search, scope, call.items[pos], .Result, fields, depth+1)
+                    }
+                }
+                return
+            }
         }
+    }
+    if collection := collection_borrow_input(e, source, call, projection); collection > 0 {
+        reduction_item_receivers(search, scope, call.items[collection], .Elements, fields, depth+1)
         return
     }
     if projection == .First_Result { return }
@@ -428,40 +445,48 @@ collection_item_query_input :: proc(e: ^Emitter, name: string, arity: int) -> in
     return item.index + 1
 }
 
-// Compare the resolved package of the adapter operation. A user function
-// named map or filter must never acquire collection semantics by spelling.
-// Interpose can also copy a separator borrowed from a different source.
-collection_borrow_inputs :: proc(
+// A receiver with associated item T can supply views to a [dynamic]T
+// result. So can any additional T or [dynamic]T argument. This describes
+// possible backing only. It cannot establish fresh storage or allow cleanup.
+protocol_item_buffer :: proc(e: ^Emitter, name: string) -> ^Proc_Decl {
+    if _, shadowed := lookup_local_type(e, name); shadowed { return nil }
+    target := name
+    if group, found := find_overload_decl(e, name); found {
+        if group.derived_overload == nil { return nil }
+        target = group.derived_overload.generic
+    }
+    fn, found := find_proc_decl(e, target)
+    if !found || len(fn.protocol_items) != 1 || fn.returns.kind != .Single { return nil }
+    elem, array := dynamic_array_element_type(fn.returns.single_ty)
+    if !array || elem == "" || elem != fn.protocol_items[0].name { return nil }
+    return fn
+}
+
+// Queries, callback projections and folds have distinct return contracts.
+collection_borrow_input :: proc(
     e: ^Emitter, source: ^Source_Decl, call: CST_Form, projection: Reduction_Projection,
-) -> (collection, value: int) {
+) -> int {
     name := map_name(decl_head_name(call))
     defer delete(name)
     short := reduction_collection_operation(e, name)
-    if short == "" { return 0, 0 }
+    if short == "" { return 0 }
     n := len(call.items)-1
-    // A native seed can contain views from an explicit iterator even
-    // when that iterator is not itself a registered Reducible receiver.
-    if short == "into_impl" && n == 2 && projection != .First_Result { return 2, 1 }
     prefix := strings.trim_suffix(source.protocol_operation, "reduce_step")
-    if !strings.has_suffix(prefix, "__") || !strings.has_prefix(name, prefix) { return 0, 0 }
-    if projection == .First_Result { return collection_item_query_input(e, name, n), 0 }
+    if !strings.has_suffix(prefix, "__") || !strings.has_prefix(name, prefix) { return 0 }
+    if projection == .First_Result { return collection_item_query_input(e, name, n) }
     switch short {
     case "reduce_full":
-        if projection == .Result && n == 3 && reduction_callback_borrows(e, call.items[1], 2, 1) { return 3, 0 }
-    case "interpose":
-        if n == 2 { return 2, 1 }
+        if projection == .Result && n == 3 && reduction_callback_borrows(e, call.items[1], 2, 1) { return 3 }
     case "nth":
-        if n == 2 && projection == .Result { return 1, 0 }
-    case "filter", "remove", "take", "drop", "take_while", "drop_while", "take_nth":
-        if n == 2 { return 2, 0 }
-    case "dedupe", "distinct_impl", "first_item":
-        if n == 1 { return 1, 0 }
+        if n == 2 && projection == .Result { return 1 }
+    case "first_item":
+        if n == 1 { return 1 }
     case "map", "collect", "keep", "map_indexed", "keep_indexed":
         indexed := short == "map_indexed" || short == "keep_indexed"
         keep := short == "keep" || short == "keep_indexed"
-        if n == 2 && reduction_callback_borrows(e, call.items[1], 2 if indexed else 1, 2 if keep else 1) { return 2, 0 }
+        if n == 2 && reduction_callback_borrows(e, call.items[1], 2 if indexed else 1, 2 if keep else 1) { return 2 }
     }
-    return 0, 0
+    return 0
 }
 
 // A source can use named helpers for opening or pulling its cursor.
@@ -541,10 +566,12 @@ deferred_buffer_only_yields_items :: proc(
     head := map_name(decl_head_name(binding.value))
     defer delete(head)
     if transform_call_layout(binding.value).kind != .Collect {
-        switch reduction_collection_operation(e, head) {
-        case "map", "collect", "filter", "keep", "keep_indexed", "map_indexed", "remove",
-             "take", "drop", "take_while", "drop_while", "take_nth", "interpose", "dedupe", "distinct_impl", "into_impl":
-        case: return false
+        operation := reduction_collection_operation(e, head)
+        if operation == "" || binding.value.items[0].local_call { return false }
+        switch operation {
+        case "map", "collect", "keep", "keep_indexed", "map_indexed":
+        case:
+            if protocol_item_buffer(e, head) == nil { return false }
         }
     }
     push_local_type_scope(e)
@@ -593,10 +620,16 @@ buffer_only_yields_items :: proc(e: ^Emitter, form: CST_Form, name: string, dept
     if (head == "__kvist_index" || head == "odin-get") && len(form.items) == 3 { return selected == 1 }
     operation := reduction_collection_operation(e, mapped)
     if operation != "" && collection_item_query_input(e, mapped, len(form.items)-1) == selected { return true }
+    if operation != "" && !form.items[0].local_call {
+        if fn := protocol_item_buffer(e, mapped); fn != nil {
+            positions, fallback := direct_call_arguments(e, fn, form.items[1:])
+            defer delete(fallback)
+            return len(positions) > 0 && positions[fn.protocol_items[0].index] == selected
+        }
+    }
     switch operation {
-    case "nth", "dedupe", "first_item": return selected == 1
-    case "map", "collect", "filter", "keep", "keep_indexed", "map_indexed", "remove",
-         "take", "drop", "take_while", "drop_while", "take_nth", "interpose":
+    case "nth", "first_item": return selected == 1
+    case "map", "collect", "keep", "keep_indexed", "map_indexed":
         return selected == 2
     case "reduce_step", "reduce_full": return selected == 3
     }
