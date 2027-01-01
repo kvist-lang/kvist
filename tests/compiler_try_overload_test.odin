@@ -92,3 +92,61 @@ overload_argument_shapes_preserve_captures_and_try :: proc(t: ^testing.T) {
         testing.expect(t, strings.contains(output, "proc(n: int) -> [dynamic]int"), output)
     }
 }
+
+@(test)
+overload_scalar_and_record_preserve_imported_collection_results :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    dir, err := os.make_directory_temp("", "kvist-overload-record-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    if !testing.expect(t, os.make_directory_all(fmt.tprintf("%s/lib", dir)) == nil) { return }
+    source :: `(package main)
+(import l "lib")
+(defn size [id: int] -> [n: int ok: bool]
+  (let [members (try (l.select id))]
+    (return (count members) true)))
+(defn main []
+  (let [[members ok] (l.select 3)
+        values (into (make [dynamic]int) members) :defer
+        [n valid] (size 4)]
+    (println ok (count members) (len values) valid n)))`
+    path := fmt.tprintf("%s/main.kvist", dir)
+    if !testing.expect(t, os.write_entire_file_from_string(path, source) == nil) { return }
+    for members in ([]string{"by-id by-rows", "by-rows by-id"}) {
+        lib := fmt.tprintf(`(package lib)
+(import "kvist:coll" :as coll)
+(import "kvist:protocols" :refer [extend-type])
+(defstruct Rows [n: int])
+(defstruct More [m: int])
+(defn- size [xs: Rows] -> int xs.n)
+(defn- visit [step: (fn [acc: $A item: int] -> [value: A done?: bool]) init: A xs: Rows] -> A
+  (let [acc init left xs.n]
+    (while (> left 0)
+      (let [[result done?] (step acc left)]
+        (when done? (return result))
+        (set! acc result)
+        (dec! left)))
+    acc))
+(extend-type Rows coll.Counted (count size))
+(extend-type Rows coll.Reducible (reduce-step visit))
+(defn by-id [x: int] -> [rows: Rows ok: bool] (return (Rows x) true))
+(defn by-rows [x: Rows] -> [rows: More ok: bool] (return (More x.n) true))
+(def select (overload %s))`, members)
+        if !testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/lib/lib.kvist", dir), lib) == nil) { return }
+        output, issue, ok := kvist.compile_path(path)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, ok, issue.message) { return }
+        testing.expect_value(t, strings.count(output, " := l__select("), 2)
+        if !testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/main.odin", dir), output) == nil) { return }
+        state, stdout, stderr, exec_err := os.process_exec(
+            {command = {"odin", "run", dir, "-warnings-as-errors", fmt.tprintf("-out:%s/app", dir)}},
+            context.allocator,
+        )
+        defer delete(stdout)
+        defer delete(stderr)
+        if !testing.expect(t, exec_err == nil && state.exited && state.exit_code == 0, string(stderr)) { return }
+        testing.expect_value(t, string(stdout), "true 3 3 true 4\n")
+    }
+}

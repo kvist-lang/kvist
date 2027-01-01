@@ -688,6 +688,9 @@ overload_binding_results :: proc(e: ^Emitter, name: string, call: CST_Form, coun
         for actual, i in actuals {
             expected := fn.params[i].ty
             if overload_shapes_disagree(actual.shape, expected) { continue candidates }
+            // A known argument shape excludes an ordinary record.
+            // Opaque types and records with promoted fields stay viable.
+            if actual.shape != .Unknown && nominal_argument(e, expected).record != nil { continue candidates }
             if actual.record == nil { continue }
             if other, concrete := find_struct_decl(e, expected); concrete {
                 if other != actual.record { continue candidates }

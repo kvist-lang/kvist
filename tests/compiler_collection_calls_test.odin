@@ -162,18 +162,19 @@ destructured_overloads_keep_concrete_reduction_sources :: proc(t: ^testing.T) {
 @(test)
 destructured_overloads_leave_ambiguous_sources_unknown :: proc(t: ^testing.T) {
     when !kvist.CORE_COLLECTIONS { return }
-    for sample in ([]struct{other, actual: string}{
-        {"Rich", "Rich"}, {"$T", "Key"}, {"any", "Key"},
+    for sample in ([]struct{first, other, actual: string}{
+        {"Key", "Rich", "Rich"}, {"Key", "$T", "Key"}, {"Key", "any", "Key"},
+        {"int", "Rich", "int"}, {"int", "i64", "int"}, {"int", "any", "int"},
     }) {
         source := fmt.tprintf(`(package main)
 (defstruct Key [n: int])
 (defstruct Rich [key: Key :using])
-(defn left [x: Key] -> [rows: []int ok: bool] (return nil true))
+(defn left [x: %s] -> [rows: []int ok: bool] (return nil true))
 (defn right [x: %s] -> [rows: []string ok: bool] (return nil true))
 (def lookup (overload left right))
 (defn probe [key: %s]
   (let [[rows ok] (lookup key) [value hit] (first rows)]
-    (println value hit ok)))`, sample.other, sample.actual)
+    (println value hit ok)))`, sample.first, sample.other, sample.actual)
         output, err, ok := kvist.compile_source(source)
         defer delete(output)
         defer kvist.compile_error_delete(&err)
