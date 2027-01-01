@@ -316,14 +316,67 @@ projection_fold_cleanup :: proc(
     return true, {}
 }
 
+// A [value, bool] signature does not promise to discard the rejected
+// value. Require every use of this parameter to bind the pair directly
+// and inspect its value only under the original success flag. Forwarding,
+// modifying the flag or handling a rejected value defeats this proof.
+projection_uses_guarded_value :: proc(pair: CST_Form, body: []CST_Form, callback: string) -> bool {
+    if pair.kind != .Vector || len(pair.items) != 2 || pair.items[0].kind != .Symbol ||
+       pair.items[1].kind != .Symbol || record_mentions(pair, callback) { return false }
+    value, flag := map_name(pair.items[0].text), map_name(pair.items[1].text)
+    defer delete(value)
+    defer delete(flag)
+    if value == flag || value == "_" || flag == "_" { return false }
+    guarded := false
+    for stmt in body {
+        if record_mentions(stmt, callback) { return false }
+        if decl_head_name(stmt) == "if" && len(stmt.items) == 4 && !stmt.items[0].local_call &&
+           result_symbol_maps_to_name(stmt.items[1], flag) {
+            hit, miss := stmt.items[2], stmt.items[3]
+            if record_mentions(miss, value) || record_mentions(miss, flag) || record_mentions(hit, flag) { return false }
+            guarded = guarded || record_mentions(hit, value)
+        } else if record_mentions(stmt, value) || record_mentions(stmt, flag) { return false }
+    }
+    return guarded
+}
+
+projection_checks_hits :: proc(form: CST_Form, callback: string, checked: ^bool) -> bool {
+    if form.kind == .Symbol { return !record_mentions(form, callback) }
+    if decl_head_name(form) == "let" && len(form.items) >= 3 && form.items[1].kind == .Vector &&
+       len(form.items[1].items) == 2 {
+        pair, call := form.items[1].items[0], form.items[1].items[1]
+        if call.kind == .List && len(call.items) > 0 && result_symbol_maps_to_name(call.items[0], callback) {
+            for arg in call.items[1:] { if record_mentions(arg, callback) { return false } }
+            if !projection_uses_guarded_value(pair, form.items[2:], callback) { return false }
+            checked^ = true
+            return true
+        }
+    }
+    for child in form.items {
+        if !projection_checks_hits(child, callback, checked) { return false }
+    }
+    return true
+}
+
+projection_discards_misses :: proc(e: ^Emitter, contract: Collection_Contract) -> bool {
+    consumer := contract.decl
+    record_view_dependency(e, consumer.name)
+    if storage_has_opaque_code(consumer.body[:]) { return false }
+    callback := extension_type_name(consumer.params[contract.callback].name)
+    checked := false
+    for stmt in consumer.body {
+        if !projection_checks_hits(stmt, callback, &checked) { return false }
+    }
+    return checked
+}
+
 // Two callbacks with the same signature can disagree about ownership.
 // Adapt the static callback at this use, never the shared reduction body.
 projection_callback_text :: proc(
-    e: ^Emitter, origin: ^Proc_Decl, arg: CST_Form, text: string, captures: []string = nil,
+    e: ^Emitter, contract: Collection_Contract, arg: CST_Form, text: string, captures: []string = nil,
 ) -> string {
-    if arg.local_call { return text }
-    short := extension_display_name(origin.name)
-    if short != "some" && short != "native_keep" && short != "native_keep_indexed" { return text }
+    if arg.local_call || contract.outputs != 2 ||
+       (contract.result != .Projection && contract.result != .Optional_Projection) { return text }
     decl: ^Proc_Decl
     literal: Proc_Decl
     if arg.kind == .Symbol {
@@ -335,8 +388,8 @@ projection_callback_text :: proc(
         literal = {params = fn.params, returns = fn.returns, body = fn.body}
         decl = &literal
     }
-    if decl == nil || len(decl.params) != 1 + int(short == "native_keep_indexed") ||
-       reduction_collection_operation(e, origin.name) != short || !projection_owns_buffer(e, decl) { return text }
+    if decl == nil || len(decl.params) != contract.arity || !projection_owns_buffer(e, decl) ||
+       !projection_discards_misses(e, contract) { return text }
     ty := decl.returns.named[0].ty
 
     // Captured values precede the ordinary callback parameters in Odin.
