@@ -658,7 +658,7 @@ def verify(source, lane, compiler, options):
                   "collection-contracts/projections",
                   "collection-contracts/construction", "collection-contracts/construction/checked",
                   "collection-contracts/construction/optional", "collection-contracts/construction/snapshots",
-                  "collection-contracts/keyed", "collection-contracts/text-index",
+                  "collection-contracts/keyed", "collection-contracts/text-index", "collection-contracts/refresh",
                   "collection-contracts/pipeline", "collection-contracts/methods", "collection-contracts/text",
                   "collection-contracts/cursor", "collection-contracts/rows", "collection-contracts/batches",
                   "collection-contracts/runs", "collection-contracts/runs/cursor", "collection-contracts/counts",

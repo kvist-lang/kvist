@@ -1,0 +1,103 @@
+(package tests)
+(import idx "kvist:coll/text-index")
+(import coll "kvist:coll")
+(import os "core:os")
+(import str "kvist:str")
+(import t "kvist:test")
+(import r "./roster")
+
+(defn contact [row: r.Row] -> [key: int text: string]
+  (return row.id row.name))
+
+;; These rows have already been decoded and validated.
+(defn ready? [rows: []r.Row] -> bool true)
+
+(defmacro- with-roster [path & body]
+  (let [dir (gensym "dir") err (gensym "err")]
+    `(let [[~dir ~err] (os.make-directory-temp "" "kvist-roster-*" context.allocator) :defer]
+       (t.is (= ~err nil))
+       (when (= ~err nil)
+         (defer (os.remove-all ~dir))
+         (let [~path (str.join ([]string [~dir "contacts"]) "/") :defer]
+           ~@body)))))
+
+(t.deftest decoded-and-buffered-inputs-publish-the-same-index
+  (with-roster path
+    (let [report (r.Report) file (r.File path (addr report))
+          rows ([]r.Row [(r.Row 1 "Ada") (r.Row 2 "Bo") (r.Row 1 "Liv")
+                         (r.Row 3 "This label crosses the end of the first reader buffer")
+                         (r.Row 4 "")])
+          decoded (zero (map int string)) streamed (zero (map int string))]
+      (defer (idx.destroy! (addr decoded)) (idx.destroy! (addr streamed)))
+      (t.is (= (os.write-entire-file-from-string path
+        "1,Ada\r\n2,Bo\n1,Liv\n3,This label crosses the end of the first reader buffer\n4,") nil))
+      (t.is (idx.refresh! contact ready? (addr decoded) rows))
+      (t.is (idx.refresh! contact r.complete? (addr streamed) file))
+      (t.is (= report (r.Report .End 1 1 5 5 0)))
+      (t.is (= (os.remove path) nil))
+      (t.is (and (= (len decoded) 4) (= (len streamed) 4) (= streamed[1] "Liv")))
+      (for [id label decoded]
+        (t.is (and (contains? streamed id) (= streamed[id] label)))))))
+
+(t.deftest reject-a-prefix-then-retry-and-remove-stale-entries
+  (with-roster path
+    (let [report (r.Report) file (r.File path (addr report))
+          live (zero (map int string))]
+      (defer (idx.destroy! (addr live)))
+      (t.is (idx.refresh! contact ready? (addr live) ([]r.Row [(r.Row 1 "old") (r.Row 9 "keep")])))
+      (let [old (raw-data live[1]) other (raw-data live[9])]
+        (t.is (= (os.write-entire-file-from-string path "1,new\n2,added\nbad") nil))
+        (set! report.cancel-after 2)
+        (t.is (not (idx.refresh! contact r.complete? (addr live) file)))
+        (t.is (= report (r.Report .Cancelled 1 1 2 2 2)))
+        (t.is (and (= (len live) 2) (= (raw-data live[1]) old) (= (raw-data live[9]) other)))
+        (set! report.cancel-after 0)
+        (t.is (not (idx.refresh! contact r.complete? (addr live) file)))
+        (t.is (= report (r.Report .Invalid 1 1 3 2 0)))
+        (t.is (and (= (len live) 2) (= (raw-data live[1]) old) (= (raw-data live[9]) other)))
+        (t.is (and (= live[1] "old") (= live[9] "keep"))))
+      (t.is (= (os.write-entire-file-from-string path "1,new\n2,added\n") nil))
+      (t.is (idx.refresh! contact r.complete? (addr live) file))
+      (t.is (= report (r.Report .End 1 1 3 2 0)))
+      (t.is (and (= (len live) 2) (= live[1] "new") (= live[2] "added")))
+      ;; A failed reopen must not reuse the preceding clean end.
+      (t.is (= (os.remove path) nil))
+      (t.is (not (idx.refresh! contact r.complete? (addr live) file)))
+      (t.is (= report.status .OpenError))
+      (t.is (and (= report.closes 0) (= live[1] "new") (= live[2] "added")))
+      (t.is (= (os.write-entire-file-from-string path "") nil))
+      (t.is (idx.refresh! contact r.complete? (addr live) file))
+      (t.is (and (= report.status .End) (= (len live) 0))))))
+
+(t.deftest stopping-at-the-final-row-is-not-a-clean-end
+  (with-roster path
+    (let [report (r.Report) file (r.File path (addr report))
+          live (zero (map int string))]
+      (defer (idx.destroy! (addr live)))
+      (t.is (= (os.write-entire-file-from-string path "1,first\n2,last") nil))
+      (let [[_ count] (coll.single file)]
+        (t.is (= count .Many))
+        (t.is (= report (r.Report .Stopped 1 1 2 2 0))))
+      (set! report.cancel-after 2)
+      (t.is (not (idx.refresh! contact r.complete? (addr live) file)))
+      (t.is (= report (r.Report .Cancelled 1 1 2 2 2)))
+      (t.is (= (len live) 0)))))
+
+(t.deftest an-overlong-record-or-unreadable-file-cannot-clear-the-index
+  (with-roster path
+    (let [report (r.Report) file (r.File path (addr report))
+          [live built] (idx.build contact ([]r.Row [(r.Row 1 "old")]))]
+      (defer (idx.destroy! (addr live)))
+      (t.is built)
+      (t.is (= (os.write-entire-file-from-string path
+        "1,new\n2,01234567890123456789012345678901234567890123456789012345678901234567\n") nil))
+      (t.is (not (idx.refresh! contact r.complete? (addr live) file)))
+      (t.is (= report (r.Report .TooLong 1 1 2 1 0)))
+      (t.is (= live[1] "old"))
+      ;; Some platforms reject opening a directory. Others fail on read.
+      (t.is (= (os.remove path) nil))
+      (t.is (= (os.make-directory path) nil))
+      (t.is (not (idx.refresh! contact r.complete? (addr live) file)))
+      (t.is (or (= report (r.Report .ReadError 1 1 1 0 0))
+                (= report (r.Report .OpenError 1 0 0 0 0))))
+      (t.is (= live[1] "old")))))
