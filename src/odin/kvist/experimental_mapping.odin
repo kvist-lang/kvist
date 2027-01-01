@@ -157,6 +157,29 @@ mapping_receiver_types :: proc(e: ^Emitter, form: CST_Form, item: ^Protocol_Item
     return "", "", mapping_call_error(e, failure, mapping_call_label(form.items[0]), form.items[0].span)
 }
 
+// A typed callback forwarded from the caller still carries its local type
+// binder. Check inputs and individual result slots in that scope before
+// the emitted helper regains its own, independently named binder.
+forwarded_callback_matches :: proc(e: ^Emitter, expected, actual: string) -> bool {
+    inputs, _ := proc_type_param_types(expected)
+    defer delete_string_slice(&inputs)
+    args, _ := proc_type_param_types(actual)
+    defer delete_string_slice(&args)
+    if len(inputs) != len(args) { return false }
+    for ty, i in inputs {
+        if !callback_type_texts_equivalent(e, ty, extension_type_name(args[i])) { return false }
+    }
+    results, _ := proc_type_return_types(expected)
+    defer delete(results)
+    outputs, _ := proc_type_return_types(actual)
+    defer delete(outputs)
+    if len(results) != len(outputs) { return false }
+    for ty, i in results {
+        if !callback_type_texts_equivalent(e, ty, extension_type_name(outputs[i])) { return false }
+    }
+    return true
+}
+
 // A qualified Odin overload is not a constant argument for $f. Supply
 // the selected procedure, retaining the group if a local hides its name.
 prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) -> (CST_Form, Compile_Error) {
@@ -212,12 +235,24 @@ prepare_mapping_call :: proc(e: ^Emitter, callee: ^Proc_Decl, form: CST_Form) ->
     if len(callee.protocol_items) > 0 {
         // Validate against the same bindings that specialize the call. A
         // callback result can depend on another callback in either position.
-        names, types: [dynamic]string
+        names, types, forwarded: [dynamic]string
         defer delete(names)
         defer delete(types)
+        defer delete(forwarded)
         for p, idx in callee.params {
             if !type_text_is_proc(p.ty) { continue }
-            if names == nil { names, types, _ = proc_decl_call_type_bindings(e, callee, args) }
+            if names == nil { names, types, _ = proc_decl_call_type_bindings(e, callee, args, forwarded = &forwarded) }
+            if len(forwarded) != 0 && args[idx].kind == .Symbol {
+                name := map_name(args[idx].text)
+                defer delete(name)
+                if ty, local := lookup_local_type(e, name); local && type_text_is_proc(ty) {
+                    expected := substitute_type_names(p.ty, names[:], types[:])
+                    defer delete(expected)
+                    if !strings.contains(expected, "$") && !forwarded_callback_matches(e, expected, ty) {
+                        return {}, {message = fmt.tprintf("expected %s callback, got %s", expected, ty), span = args[idx].span}
+                    }
+                }
+            }
             mapping, err := protocol_item_callback(e, callee, names[:], types[:], idx, args[idx], true)
             if err.message != "" { return {}, err }
             if mapping.member != "" {
