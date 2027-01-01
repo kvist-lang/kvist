@@ -143,13 +143,20 @@ storage_may_be_cleanup :: proc(effect: Call_Storage) -> bool {
     return effect.kind != .Read && effect.kind != .Write_Elements
 }
 
-// Prove that a by-value parameter only lends storage for reads. A record
-// can lend its array fields. A native map can lend its entries to a loop
-// binding copies of both the key and the value.
+// A read concerns the descriptor and its slots. An operation can copy
+// entries into a fresh result while their contents still borrow storage.
+// Keep the result's element dependencies separate from this proof.
+Buffer_Parameter :: struct {
+    decl: ^Proc_Decl,
+    slot: int,
+}
+
 Parameter_Buffer_Reader :: struct {
     e: ^Emitter,
     record: ^Struct_Decl,
     param: Param,
+    array: string,
+    reads: ^map[Buffer_Parameter]bool,
     locals: [dynamic]string,
     allow_predicate, observed: bool,
     scalar_reads: bool, // A returned record may lend only plain scalar values here.
@@ -157,15 +164,29 @@ Parameter_Buffer_Reader :: struct {
 
 observes_parameter_buffers :: proc(
     e: ^Emitter, decl: ^Proc_Decl, index: int, record: ^Struct_Decl, allow_predicate := true,
+    reads: ^map[Buffer_Parameter]bool = nil,
 ) -> bool {
-    if len(decl.body) == 0 || decl.params[index].ownership == .Owned { return false }
-    if record == nil && !type_text_is_map(decl.params[index].ty) { return false }
+    param := decl.params[index]
+    if len(decl.body) == 0 || param.ownership == .Owned { return false }
+    reader := Parameter_Buffer_Reader{e = e, record = record, param = param, allow_predicate = record != nil && allow_predicate}
+    key := Buffer_Parameter{decl, index}
+    local_reads: map[Buffer_Parameter]bool
+    defer delete(local_reads)
+    if record == nil && !type_text_is_map(param.ty) {
+        reader.array = native_array_type(e, param.ty)
+        if !type_text_is_dynamic_array(reader.array) { return false }
+        reader.reads = reads
+        if reader.reads == nil { reader.reads = &local_reads }
+        if known, visited := reader.reads^[key]; visited { return known }
+        // An in-progress edge cannot prove a recursive consumer safe.
+        reader.reads^[key] = false
+    }
     record_view_dependency(e, decl.name)
-    reader := Parameter_Buffer_Reader{e = e, record = record, param = decl.params[index], allow_predicate = record != nil && allow_predicate}
     defer delete(reader.locals)
     for param in decl.params { append(&reader.locals, param.name) }
     for result in decl.returns.named { append(&reader.locals, result.name) }
     for stmt in decl.body { if !parameter_buffer_reads(&reader, stmt) { return false } }
+    if reader.array != "" { reader.reads^[key] = reader.observed }
     return reader.observed
 }
 
@@ -194,7 +215,9 @@ parameter_buffer_reads :: proc(reader: ^Parameter_Buffer_Reader, form: CST_Form)
     scope := len(reader.locals)
     defer resize(&reader.locals, scope)
     switch head {
-    case "odin", "raw-odin", "fn", "type-case", "match": return false
+    case "odin", "raw-odin", "type-case", "match": return false
+    case "fn":
+        return reader.array != "" && !record_mentions(form, param.name) && !storage_has_opaque_code(form.items[:])
     case "let", "loop":
         if len(form.items) < 3 { return false }
         bindings, _, ok := parse_let_bindings(form.items[1])
@@ -209,20 +232,26 @@ parameter_buffer_reads :: proc(reader: ^Parameter_Buffer_Reader, form: CST_Form)
     }
     source, read := parameter_buffer_read_source(reader, form)
     if reader.record == nil {
-        // Membership and direct iteration read a descriptor. An indexed
-        // value, in contrast, can be the target of a write or address-taking.
-        if head == "odin-contains" && len(form.items) == 3 && result_symbol_maps_to_name(form.items[1], param.name) {
+        if reader.array == "" && head == "odin-contains" && len(form.items) == 3 &&
+           result_symbol_maps_to_name(form.items[1], param.name) {
             read = 1
-            reader.observed = true
-        } else if head == "for" && read == 1 && result_symbol_maps_to_name(source, param.name) {
-            header := form.items[1].items
-            if len(header) != 3 { return false }
-            for binding in header[:2] {
+        } else if read < 0 || !result_symbol_maps_to_name(source, param.name) {
+            read = -1
+        } else if head == "for" {
+            // A loop binding must copy the item, never its slot address.
+            header := form.items[1].items[:]
+            if reader.array == "" && len(header) != 3 { return false }
+            for binding in header[:len(header)-1] {
                 if binding.kind != .Symbol || strings.has_prefix(binding.text, "&") ||
                    record_mentions(binding, param.name) { return false }
             }
-            reader.observed = true
-        } else { read = -1 }
+        } else if reader.array == "" {
+            read = -1
+        } else if head == "__kvist_index" {
+            elem, _ := dynamic_array_element_type(reader.array)
+            if !type_text_is_plain_value_scalar(elem) { return false }
+        }
+        if read >= 0 { reader.observed = true }
     } else if read >= 0 {
         root, fields, _, direct := field_path_place_parts(source)
         defer delete(fields)
@@ -241,6 +270,11 @@ parameter_buffer_reads :: proc(reader: ^Parameter_Buffer_Reader, form: CST_Form)
     }
     for item, i in form.items {
         if i == read { continue }
+        if reader.array != "" && i > 0 && head != "" && result_symbol_maps_to_name(item, param.name) {
+            if !array_argument_read(reader, form, i) { return false }
+            reader.observed = true
+            continue
+        }
         // One level of validation through a visible predicate is common.
         // Check its actual parameter, including named arguments, and stop
         // before unknown calls or recursive forwarding.
@@ -260,6 +294,31 @@ parameter_buffer_reads :: proc(reader: ^Parameter_Buffer_Reader, form: CST_Form)
         if !parameter_buffer_reads(reader, item) { return false }
     }
     return true
+}
+
+// A native traversal lends the outer array to its driver. The callback
+// receives an element. Inspect all other operands independently, including
+// any use of the descriptor inside a callback or a reducer's initial value.
+array_argument_read :: proc(reader: ^Parameter_Buffer_Reader, form: CST_Form, index: int) -> bool {
+    if form.items[0].local_call { return false }
+    name := map_name(form.items[0].text)
+    defer delete(name)
+    if contains_text(reader.locals[:], name) { return false }
+    layout := transform_call_layout(form)
+    if layout.kind != .None {
+        return layout.source == index || transform_copies_argument(form, index)
+    }
+    helper, found := find_proc_decl(reader.e, name)
+    if !found { return false }
+    args := form.items[1:]
+    positions, fallback := direct_call_arguments(reader.e, helper, args)
+    defer delete(fallback)
+    for position, slot in positions {
+        if position != index { continue }
+        if native_array_type(reader.e, helper.params[slot].ty) != reader.array { return false }
+        return observes_parameter_buffers(reader.e, helper, slot, nil, reads = reader.reads)
+    }
+    return false
 }
 
 cleanup_arg_names_value :: proc(form: CST_Form, name: string) -> bool {

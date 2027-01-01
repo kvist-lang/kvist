@@ -34,7 +34,8 @@ argument_storage :: proc(e: ^Emitter, arg: Call_Argument, field := "") -> (fact:
         return
     }
     if len(decl.body) == 0 || e == nil { return }
-    if type_text_is_dynamic_array(param.ty) {
+    ty := native_array_type(e, param.ty)
+    if type_text_is_dynamic_array(ty) {
         if prefix, destroyed := array_cleanup_prefix(e, arg); destroyed {
             fact.kind = .Delete
             fact.before_delete = prefix
@@ -43,29 +44,15 @@ argument_storage :: proc(e: ^Emitter, arg: Call_Argument, field := "") -> (fact:
     }
     if param.ownership == .Owned {
         fact.kind = .Consume
-    } else if record, known := find_struct_decl(e, param.ty); known || type_text_is_map(param.ty) {
+    } else if record, known := find_struct_decl(e, param.ty); known || type_text_is_map(ty) {
         if observes_parameter_buffers(e, decl, arg.slot, record) { fact.kind = .Read }
-    } else if parameter_only_seeds_transform(e, decl, param) {
+    } else if type_text_is_dynamic_array(ty) && observes_parameter_buffers(e, decl, arg.slot, nil) {
         fact.kind = .Read
     } else if writes, returns_argument := parameter_element_effect(e, decl, param); writes {
         fact.kind = .Write_Elements
         fact.returns_argument = returns_argument
     }
     return
-}
-
-// A name such as close-selection need not consume its array. Only the
-// destination operand has copy semantics. A callback or a second use of
-// the parameter could still release it, so require a direct wrapper.
-parameter_only_seeds_transform :: proc(e: ^Emitter, decl: ^Proc_Decl, param: Param) -> bool {
-    if len(decl.body) != 1 || !type_text_is_dynamic_array(native_array_type(e, param.ty)) { return false }
-    record_view_dependency(e, decl.name)
-    call := decl.body[0]
-    if decl_head_name(call) == "return" && len(call.items) == 2 { call = call.items[1] }
-    return len(call.items) == 4 && decl_head_name(call) == "into" && !call.items[0].local_call &&
-           result_symbol_maps_to_name(call.items[1], param.name) &&
-           !record_mentions(call.items[2], param.name) && !record_mentions(call.items[3], param.name) &&
-           !storage_has_opaque_code(call.items[2:])
 }
 
 // Raw Odin can name a descriptor inside the literal, bypassing every
