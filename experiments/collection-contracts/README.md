@@ -95,6 +95,13 @@ uses the same package for database neighbors. The trial covers plain
 items. Managed values and borrowed items need separate lifetime evidence
 before adopting a general library API.
 
+The same suite bills three readings under a single tariff. Both inputs
+to `fold-with-single` are `coll.Reducible`. A missing or ambiguous tariff
+leaves the opening balance unchanged without starting the readings.
+Swapping which input comes from a compressed signal changes the types
+of both arguments to `price`. Its result selects the `add-charge` overload
+for a `Charge` record or plain cents. Both runs turn 10 cents into 37.
+
 ```sh
 ./kvist test experiments/collection-contracts/selection/main.kvist --track-memory --ownership-audit
 ```
