@@ -101,3 +101,26 @@
       (t.is (or (= report (r.Report .ReadError 1 1 1 0 0))
                 (= report (r.Report .OpenError 1 0 0 0 0))))
       (t.is (= live[1] "old")))))
+
+;; Each new import reads a view of the current index. The approval
+;; callback must still see that exact allocation, once per build.
+(defstruct Revision [text: string current: (ptr (map int string)) checks: ^int])
+
+(defn revision-name [row: Revision] -> [key: int text: string]
+  (return 1 row.text))
+
+(defn still-current? [rows: []Revision] -> bool
+  (let [row rows[0]]
+    (inc! row.checks^)
+    (= (raw-data (get row.current^ 1)) (raw-data row.text))))
+
+(t.deftest repeatedly-refresh-from-the-previous-view
+  (let [checks 0
+        [live built] (idx.build contact ([]r.Row [(r.Row 1 "retained")]))]
+    (defer (idx.destroy! (addr live)))
+    (t.is built)
+    (for [_ i (zero [500]int)]
+      (let [rows ([]Revision [(Revision live[1] (addr live) (addr checks))])]
+        (t.is (idx.refresh! revision-name still-current? (addr live) rows))
+        (t.is (= live[1] "retained"))
+        (t.is (= checks (+ i 1)))))))
