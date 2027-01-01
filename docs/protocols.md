@@ -311,10 +311,21 @@ function parameter with a matching signature. Kvist generates a
 procedure that supplies the constant. A local receiver needs an explicit
 `fn` to capture it in a callback.
 
-A library macro can emit the public `extend-type` call together with
-the type and its constant. The [reader generator](../experiments/callable/README.md#generate-typed-readers)
+For a stateless reader, [`kvist:protocols/readers`](../src/kvist/protocols/readers/readers.kvist)
+can generate the receiver type, constant and registration together.
+
+```clojure
+(import "kvist:protocols/readers" :refer [defreader])
+
+(defreader Amount amount read-amount)
+(defn- read-amount [field: Amount x: int] -> [n: int present: bool]
+  (return x (>= x 0)))
+```
+
+`(amount 0)` returns zero and true. The public `extend-type` expansion
 uses the same one-method, named-procedure contract as a direct call.
-The standard compiler checks every generated registration separately.
+A receiver such as `Scale` that stores a factor still needs its explicit
+struct and registration.
 
 The [attribute example](../experiments/callable/README.md) uses the same
 mechanism with a reader that returns a string and a status.
@@ -344,6 +355,36 @@ must be concrete and borrowed, without defaults. The reader may be
 private. The usual import rules apply to separate adapters. This
 built-in protocol gets its full result signature from the reader.
 It adds no runtime dispatch or implicit conversion of ordinary values.
+
+### Exporting a typed query
+
+The [users package](../experiments/callable/users/activity.kvist)
+converts its domain status to a presence flag. It exports a reader
+and a saved transformation. A [client](../experiments/callable/activity.kvist)
+can choose its own result shape.
+
+```clojure
+(import coll "kvist:coll")
+(import u "./users")
+
+(let [[n present] (coll.some u.recorded-attempts users)
+      page (into [dynamic]int (comp u.activity (take 1)) users) :defer
+      total (transduce u.activity + 0 users)]
+  (println n present page total))
+```
+
+`coll.some` takes the first successful read across all users.
+`u.activity` filters for active users first. Each consumer starts
+a fresh traversal. The page limit counts successful reads.
+Kvist binds generic callback results from the entire signature,
+including each named status slot. A reader that returns one value
+cannot supply a value and a presence flag.
+
+The [Vev ledger](../experiments/callable/ledger/README.md) uses this
+pattern with database entities. The [Ro planner](../experiments/ro-config/queries/README.md)
+uses it with decoded Data. Both keep validation and the meaning of
+absence in the library. Clients can request a summary or compose
+their own transformation with the exported rule.
 
 ## Using a method as a callback
 

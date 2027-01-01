@@ -357,12 +357,33 @@ resolves referred protocols in the template and checks each registration
 at the public adapter that emits it. Inline bodies and grouped adoptions
 retain the existing limits.
 
-**Next decision.** Test whether an application library can expose a
-small typed query API that clients use through ordinary calls and
-collection transformations. Compare the checked Vev readers with a
-second independent consumer. Check whether library authors can express
-the API and clients can diagnose invalid uses with the standard compiler
-before proposing any wider language feature.
+### Typed queries across package boundaries on 1 January 2027
+
+The [standard reader macro](protocols.md#exporting-a-typed-query) is
+enough to declare stateless callable attributes. Each application
+exports a saved `comp` and offers both a bounded preview and a full
+summary. The client can also choose its own terminal. The compiler
+infers all named results when a callback supplies a generic result
+type, including the value slot of `coll.some`. A mismatched source
+is reported at the client's imported query reference.
+
+| Consumer | What the query preserves |
+| --- | --- |
+| [Checked Vev ledger](../experiments/callable/ledger/README.md) at `4c4371ea` | A stored zero consumes one place in the preview. Two unpaid invoices total 70. The new snapshot gives 110 and the old one still gives 70. |
+| [Ro plan review](../experiments/ro-config/queries/README.md) at `f6ef5a3b` | The first unchanged action contributes zero fields. A blocked action consumes no place on the page. A direct scan agrees at limits 0, 1, 2 and 5. |
+
+Both measured reductions allocate zero bytes through the context
+allocator after the input has been prepared. These measurements exclude
+building the database and decoding the plan. The query packages retain
+their own policies for missing evidence, blocked changes and payment
+status. Keep the shared vocabulary to readers, saved transformations
+and existing reductions.
+
+**Next decision.** Compare whole application workflows on a standard
+installation. Start with the checked invoice report and configuration
+review. Measure the client code and adapters needed for each operation,
+preserve results and diagnostics across an edit, and identify which
+workarounds can be removed before widening the language.
 
 ## Second milestone
 

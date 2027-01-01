@@ -21,7 +21,9 @@ An absent vector has no width and consumes none.
 The [client](checks/main.kvist) calls `(q.width action)`, obtains a
 summary with `(q.first-page actions 1)`, or reuses the same query with
 its own terminal operation, `(transduce q.widths + 0 actions)`.
-The page limit applies after both selection steps. A direct loop checks
+On the raw actions, `(coll.some q.width actions)` skips a missing list
+and stops at the first present list, including an empty one. The page
+limit applies after both selection steps. A direct loop checks
 the result at limits 0, 1, 2 and 5 and over the full input.
 
 | Plan or synthetic input | First action on the page | All eligible actions | Total fields |

@@ -30,7 +30,9 @@ and 70 matches a separate reduction using explicit `v.read` calls.
 Zero demand and an empty account both give an empty balance.
 
 The client measures zero calls to `context.allocator` across the three
-preview limits, two full queries and the client sum. This excludes
+preview limits, two full queries, two `coll.some` lookups and the client
+sum. The lookup uses `v.amount` directly on unfiltered rows. The first
+stored amount gives `0 true` and an empty account gives `0 false`. This excludes
 constructing and validating the database. After changing the final
 invoice, the old and new accounts produce 70 and 110 respectively.
 Both numeric summaries survive closing the memory owner. Read entities
@@ -40,4 +42,6 @@ All ten tests run with memory tracking in debug and optimized builds.
 The [compile-only control](invalid.kvist.in) uses `map` with a reader
 returning both an amount and a presence flag. The diagnostic points
 at `v.amount`. Use `keep` to skip a missing value or a typed function
-to supply another policy.
+to supply another policy. The [wrong source](wrong-source.kvist.in)
+passes integers to the saved query. The diagnostic names `Entity`
+and points to `balance.due` in the client.

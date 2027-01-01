@@ -5,6 +5,9 @@ existing exhibit records. Build a small offline program, export a
 portable EDN document, edit it, and inspect the plan before making a
 decision. The program has no apply operation.
 
+The [typed review example](queries/README.md) uses the same planner
+to preview eligible actions and total the fields they change.
+
 ## Run the whole workflow
 
 From the Kvist repository, with Python 3, Git, tar, Odin on `PATH` and a
