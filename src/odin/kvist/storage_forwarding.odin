@@ -12,12 +12,6 @@ storage_forwarding_target :: proc(e: ^Emitter, arg: Call_Argument) -> (Call_Argu
     frame := Result_Path_Frame{proof = &proof, key = {decl = fn}}
     callee, known := result_path_callee(frame, call)
     if !known || call.try_operand { return {}, false }
-    for param in fn.params {
-        if extension_type_name(param.name) == callee.name { return {}, false }
-    }
-    for result in fn.returns.named {
-        if result.name == callee.name { return {}, false }
-    }
     args := call.items[1:]
     positions, fallback := direct_call_arguments(e, callee, args)
     defer delete(fallback)

@@ -183,7 +183,7 @@ observes_parameter_buffers :: proc(
     }
     record_view_dependency(e, decl.name)
     defer delete(reader.locals)
-    for param in decl.params { append(&reader.locals, param.name) }
+    for param in decl.params { append(&reader.locals, extension_type_name(param.name)) }
     for result in decl.returns.named { append(&reader.locals, result.name) }
     for stmt in decl.body { if !parameter_buffer_reads(&reader, stmt) { return false } }
     if reader.array != "" { reader.reads^[key] = reader.observed }

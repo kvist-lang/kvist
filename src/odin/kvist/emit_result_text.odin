@@ -164,13 +164,21 @@ result_text_literal :: proc(frame: Result_Path_Frame, form: CST_Form) -> bool {
     return false
 }
 
+// Static callback parameters keep their introducing $ in the declaration.
+// Neither direct lookup nor overload selection may bypass a local binding.
+result_path_shadowed :: proc(frame: Result_Path_Frame, name: string) -> bool {
+    if _, local := result_path_lookup(frame, name); local { return true }
+    for p in frame.key.decl.params { if extension_type_name(p.name) == name { return true } }
+    for result in frame.key.decl.returns.named { if result.name == name { return true } }
+    return false
+}
+
 result_path_callee :: proc(frame: Result_Path_Frame, form: CST_Form) -> (^Proc_Decl, bool) {
     if form.kind != .List || len(form.items) == 0 ||
        form.items[0].kind != .Symbol || form.items[0].local_call { return nil, false }
     name := map_name(form.items[0].text)
     defer delete(name)
-    if _, local := result_path_lookup(frame, name); local { return nil, false }
-    for param in frame.key.decl.params { if param.name == name { return nil, false } }
+    if result_path_shadowed(frame, name) { return nil, false }
     return find_proc_decl(frame.proof.e, name)
 }
 
@@ -355,6 +363,8 @@ result_buffer_stable :: proc(frame: Result_Path_Frame, local: Result_Path_Local,
 // Check the selected formal slot, including named arguments, before a
 // returned allocation can acquire another cleanup at its destination.
 result_buffer_call_stable :: proc(frame: Result_Path_Frame, call: CST_Form, name: string, nested: bool) -> bool {
+    // A local procedure value is checked against the borrowed callback
+    // contract when it is bound. It has no global declaration to inspect.
     if call.kind != .List || len(call.items) < 2 || call.items[0].kind != .Symbol || call.items[0].local_call { return true }
     args := call.items[1:]
     for value, i in args {
@@ -363,6 +373,8 @@ result_buffer_call_stable :: proc(frame: Result_Path_Frame, call: CST_Form, name
         if !found {
             head := map_name(call.items[0].text)
             defer delete(head)
+            // Local procedure values borrow their by-value inputs.
+            if result_path_shadowed(frame, head) { return true }
             if _, group := find_overload_decl(frame.proof.e, head); !group { return true }
             // Bindings outside the inspected return path can change the
             // selected overload. Never substitute an outer type for them.
@@ -399,19 +411,35 @@ result_buffer_let_stable :: proc(frame: Result_Path_Frame, form: CST_Form, name,
     if !parsed { return false }
     aliases: [dynamic]string
     defer delete(aliases)
+    append(&aliases, name)
+    inner := frame
+    locals: [dynamic]Result_Path_Local
+    defer delete(locals)
+    append(&locals, ..frame.locals)
     for b in bindings {
-        source := result_buffer_source(frame, b.value)
-        aliased := result_symbol_maps_to_name(source, name)
+        source := result_buffer_source(inner, b.value)
+        aliased := false
         for alias in aliases {
-            if !result_path_stable(frame, alias, ty, []CST_Form{b.value}, true) { return false }
+            if !result_path_stable(inner, alias, ty, []CST_Form{b.value}, true) { return false }
             if result_symbol_maps_to_name(source, alias) { aliased = true }
         }
-        if !aliased { continue }
-        if b.deferred_delete || b.err_deferred_delete || b.defer_with_cleanup { return false }
-        if b.name != "" && b.name != name && !contains_text(aliases[:], b.name) { append(&aliases, b.name) }
+        if aliased {
+            if b.deferred_delete || b.err_deferred_delete || b.defer_with_cleanup { return false }
+            if b.name != "" && !contains_text(aliases[:], b.name) { append(&aliases, b.name) }
+        }
+        // The initializer sees the old scope. Its binding shadows a
+        // package procedure in subsequent initializers and the body.
+        names := []string{b.name}
+        if b.is_destructure || b.is_result_binding { names = b.pattern[:] }
+        scope := len(locals)
+        for local, i in names {
+            append(&locals, Result_Path_Local{name = local, ty = b.ty, value = b.value,
+                                               index = i, count = len(names), scope = scope})
+        }
+        inner.locals = locals[:]
     }
     for alias in aliases {
-        if !result_path_stable(frame, alias, ty, form.items[2:], true) { return false }
+        if !result_path_stable(inner, alias, ty, form.items[2:], true) { return false }
     }
     return true
 }
@@ -422,7 +450,12 @@ result_buffer_let_stable :: proc(frame: Result_Path_Frame, form: CST_Form, name,
 result_path_stable :: proc(
     frame: Result_Path_Frame, name, ty: string, forms: []CST_Form, nested := false,
 ) -> bool {
-    buffer := frame.proof.buffer != nil || frame.proof.try_storage != nil || frame.proof.nested_cleanup != nil
+    // A protocol receiver can lend one slice field while the surrounding
+    // record follows its own result-path proof. Check by-value buffer
+    // calls only for the descriptor being tracked.
+    actual := native_array_type(frame.proof.e, ty)
+    buffer := (type_text_is_dynamic_array(actual) || type_text_is_slice(actual)) &&
+              (frame.proof.buffer != nil || frame.proof.try_storage != nil || frame.proof.nested_cleanup != nil)
     for form in forms {
         if form.kind == .Symbol && strings.has_prefix(form.text, "&") {
             root := map_name(proc_literal_capture_root(form.text[1:]))
@@ -486,8 +519,10 @@ result_path_stable :: proc(
                     break
                 }
             }
-            if buffer && inner && len(form.items) > 2 && record_mentions(form, name) &&
-               !result_buffer_let_stable(frame, form, name, ty) { return false }
+            if buffer && inner && len(form.items) > 2 && record_mentions(form, name) {
+                if !result_buffer_let_stable(frame, form, name, ty) { return false }
+                continue
+            }
         }
         if !result_path_stable(frame, name, ty, form.items[:], inner) { return false }
     }

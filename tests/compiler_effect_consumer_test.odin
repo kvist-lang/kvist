@@ -33,6 +33,7 @@ result_buffers_check_each_helper_argument_before_cleanup :: proc(t: ^testing.T) 
         {"(maybe (> n 0) out)", false},
         {"(guarded (> n 0) out)", false},
         {"(finish alias)", false},
+        {"(let [finish fill] (finish out))", true},
         {"(indirect out)", false},
         {"(let [tmp (relay out)] (finish tmp))", false},
         {"(let [tmp out] (fill tmp))", true},

@@ -21,21 +21,7 @@ storage_writes_follow_the_selected_pointer_through_helpers :: proc(t: ^testing.T
         {"(store n p) (let [alias p] (delete (deref alias)))", false},
         {"(store n p) (when (> n 0) (odin \"delete(p^)\"))", false},
     }) {
-        source := fmt.tprintf(`(package main)
-(defvar saved: (ptr (map int int)) nil)
-(defn store [key: int dst: (ptr (map int int))]
-  (set! (deref dst)[key] 1))
-(defn step [p: (ptr (map int int)) n: int] %s)
-(defn update! [dst: (ptr (map int int)) n: int] -> (ptr (map int int))
-  (step :n n :p dst)
-  dst)
-(defn build [rows: []int ok: bool] -> [table: (map int int) valid: bool]
-  (let [out (make (map int int))]
-    (discard (reduce update! (addr out) rows))
-    (when (not ok) (delete out) (return nil false))
-    (return out true)))
-(defn inspect [rows: []int]
-  (let [[table _] (build rows true)] (println (len table))))`, sample.body)
+        source := storage_pointer_program(sample.body)
         if sample.safe { expect_threaded_owner(t, source, sample.body) }
         else { expect_unproven_storage(t, source, sample.body) }
     }
@@ -71,4 +57,43 @@ storage_writes_check_every_alias_of_a_projected_record :: proc(t: ^testing.T) {
             testing.expect(t, !ok && strings.contains(issue.message, "mapcat"), issue.message)
         }
     }
+}
+
+@(test)
+storage_writes_respect_shadowed_static_callbacks :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    for declaration in ([]string{
+        `(defn apply-update [dst: (ptr (map int int)) n: int] (store n dst))`,
+        `(defn by-id [dst: (ptr (map int int)) n: int] (store n dst))
+(defn by-flag [dst: (ptr (map int int)) flag: bool] (store 0 dst))
+(def apply-update (overload by-id by-flag))`,
+    }) {
+        extra := fmt.tprintf(`%s
+(defn release [dst: (ptr (map int int)) n: int]
+  (store n dst)
+  (delete (deref dst)))
+(defn invoke [p: (ptr (map int int)) n: int $apply-update: (fn [dst: (ptr (map int int)) n: int])]
+  (apply-update p n))`, declaration)
+        source := storage_pointer_program("(invoke p n release)", extra)
+        expect_unproven_storage(t, source, declaration)
+    }
+}
+
+storage_pointer_program :: proc(body: string, extra := "") -> string {
+    return fmt.tprintf(`(package main)
+(defvar saved: (ptr (map int int)) nil)
+(defn store [key: int dst: (ptr (map int int))]
+  (set! (deref dst)[key] 1))
+%s
+(defn step [p: (ptr (map int int)) n: int] %s)
+(defn update! [dst: (ptr (map int int)) n: int] -> (ptr (map int int))
+  (step :n n :p dst)
+  dst)
+(defn build [rows: []int ok: bool] -> [table: (map int int) valid: bool]
+  (let [out (make (map int int))]
+    (discard (reduce update! (addr out) rows))
+    (when (not ok) (delete out) (return nil false))
+    (return out true)))
+(defn inspect [rows: []int]
+  (let [[table _] (build rows true)] (println (len table))))`, extra, body)
 }

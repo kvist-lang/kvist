@@ -6,11 +6,12 @@ import "core:strings"
 // using the lexical bindings at the consumer of the transform.
 result_path_overload :: proc(frame: Result_Path_Frame, name: string, args: []CST_Form) -> ^Proc_Decl {
     e := frame.proof.e
+    if result_path_shadowed(frame, name) { return nil }
     if _, found := find_overload_decl(e, name); !found { return nil }
     scope := proc_literal_emitter(e, {})
     defer strings.builder_destroy(&scope.builder)
     defer delete(scope.local_types)
-    for p in frame.key.decl.params { bind_local_type(&scope, p.name, p.ty) }
+    for p in frame.key.decl.params { bind_local_type(&scope, extension_type_name(p.name), p.ty) }
     for local in frame.locals {
         if local.count != 1 { return nil }
         ty := local.ty
@@ -154,7 +155,10 @@ storage_helper_effect :: proc(
     for arg, i in args {
         if !record_mentions(arg, name) { continue }
         if native_result_is_measurement(e, arg) &&
-           result_symbol_maps_to_name(arg.items[len(arg.items)-1], name) { continue }
+           result_symbol_maps_to_name(arg.items[len(arg.items)-1], name) {
+            if result_path_shadowed(frame, decl_head_name(arg)) { return .Unknown }
+            continue
+        }
         slot, known := call_parameter_index(selected, i)
         if !known { return .Unknown }
         p := fn.params[slot]

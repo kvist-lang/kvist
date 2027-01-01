@@ -90,6 +90,7 @@ FOCUSED = (
     "forwarded_array_inspection_does_not_reuse_a_foreign_prefix",
     "forwarded_array_deletes_require_an_exact_call",
     "storage_writes_follow_the_selected_pointer_through_helpers",
+    "storage_writes_respect_shadowed_static_callbacks",
     "storage_writes_check_every_alias_of_a_projected_record",
     "protocol_callback_borrows_follow_reordered_declarations",
     "protocol_fold_tracks_seed_and_items_separately",
