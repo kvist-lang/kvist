@@ -1762,7 +1762,7 @@ obvious_binding_type :: proc(e: ^Emitter, binding: Binding) -> (string, bool) {
     return "", false
 }
 
-bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding, track_map_keys := false) {
+bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding, track_map_text := false) {
     if _, element_ty, ok_native := binding_native_sequence_type(e, binding); ok_native {
         if _, ok_pattern := validate_native_sequence_binding_pattern(binding); ok_pattern {
             for item in binding.target.items {
@@ -1877,12 +1877,19 @@ bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding, track_map_keys
     }
     if ty, ok_ty := obvious_binding_type(e, binding); ok_ty {
         // Resolve the initializer while its inputs are still visible.
-        local_keys := false
-        if track_map_keys && type_text_is_map(ty) {
-            _, local_keys = projected_keys_expire(e, binding.value)
+        borrows: [Map_Part]Expiring_Text
+        text: Expiring_Text
+        if track_map_text && type_text_is_map(ty) {
+            for part in Map_Part {
+                if map_contains_text(ty, part) { _, borrows[part] = projected_map_origin(e, binding.value, part) }
+            }
+        } else if track_map_text && ty == "string" {
+            if binding.deferred_delete || binding.defer_with_cleanup { text = .Cleanup }
+            else { text = local_text_origin(e, binding.value) }
         }
         bind_local_type(e, binding.name, ty, runtime_capture = binding.target.runtime_capture)
-        if local_keys { e.local_types[len(e.local_types)-1].local_key_borrow = true }
+        local := &e.local_types[len(e.local_types)-1]
+        local.map_borrows, local.text_borrow = borrows, text
     } else if decl_head_name(binding.value) == "fn" {
         // A literal can shadow a package callback even when the binding
         // lacks an annotation. Keep the two procedures distinct at lookup.

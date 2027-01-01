@@ -106,7 +106,8 @@ Param :: struct {
     ownership:     Ownership_Mode,
     owner_flag:    string,
     caller_backed_data: bool,
-    local_key_borrow: bool, // Lexical map binding whose key storage expires on return.
+    map_borrows: [Map_Part]Expiring_Text, // Independent of ownership of the buckets.
+    text_borrow: Expiring_Text,
     static_callback: bool,
     runtime_capture: bool, // Only on lexical locals during emission.
     value_parameter: bool, // Lexical binding only. Inline array fields have no address.

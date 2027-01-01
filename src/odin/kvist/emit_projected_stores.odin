@@ -3,10 +3,10 @@ package kvist
 import "core:fmt"
 import "core:strings"
 
-// A shared key variable makes a store possible. Require an indexed
+// A shared type variable makes a store possible. Require an indexed
 // write as well, including writes performed by a helper on the same
 // pointer. Merely looking up a projected key does not retain it.
-map_pointer_writes_keys :: proc(e: ^Emitter, forms: []CST_Form, dst: string, depth := 0) -> bool {
+map_pointer_writes_entry :: proc(e: ^Emitter, forms: []CST_Form, dst: string, depth := 0) -> bool {
     if depth > 24 { return false }
     for form in forms {
         head := decl_head_name(form)
@@ -17,12 +17,12 @@ map_pointer_writes_keys :: proc(e: ^Emitter, forms: []CST_Form, dst: string, dep
             defer delete(bindings)
             shadow := false
             for b in bindings {
-                if map_pointer_writes_keys(e, []CST_Form{b.value}, dst, depth+1) { return true }
+                if map_pointer_writes_entry(e, []CST_Form{b.value}, dst, depth+1) { return true }
                 if binding_declares_mapped_name(b, dst) { shadow = true; break }
                 if result_symbol_maps_to_name(b.value, dst) &&
-                   map_pointer_writes_keys(e, form.items[2:], b.name, depth+1) { return true }
+                   map_pointer_writes_entry(e, form.items[2:], b.name, depth+1) { return true }
             }
-            if !shadow && map_pointer_writes_keys(e, form.items[2:], dst, depth+1) { return true }
+            if !shadow && map_pointer_writes_entry(e, form.items[2:], dst, depth+1) { return true }
             continue
         }
         if head == "fn" {
@@ -33,7 +33,7 @@ map_pointer_writes_keys :: proc(e: ^Emitter, forms: []CST_Form, dst: string, dep
             defer delete(literal.returns.named)
             shadow := false
             for p in literal.params { if p.name == dst { shadow = true } }
-            if !shadow && map_pointer_writes_keys(e, literal.body[:], dst, depth+1) { return true }
+            if !shadow && map_pointer_writes_entry(e, literal.body[:], dst, depth+1) { return true }
             continue
         }
         if (head == "set!" || head == "mut!") && len(form.items) >= 3 {
@@ -52,10 +52,10 @@ map_pointer_writes_keys :: proc(e: ^Emitter, forms: []CST_Form, dst: string, dep
                 param := target.decl.params[target.slot]
                 if !type_text_is_pointer_to_map(param.ty) { continue }
                 record_view_dependency(e, target.decl.name)
-                if map_pointer_writes_keys(e, target.decl.body[:], param.name, depth+1) { return true }
+                if map_pointer_writes_entry(e, target.decl.body[:], param.name, depth+1) { return true }
             }
         }
-        if len(form.items) > 0 && map_pointer_writes_keys(e, form.items[:], dst, depth+1) { return true }
+        if len(form.items) > 0 && map_pointer_writes_entry(e, form.items[:], dst, depth+1) { return true }
     }
     return false
 }
@@ -63,22 +63,23 @@ map_pointer_writes_keys :: proc(e: ^Emitter, forms: []CST_Form, dst: string, dep
 // Slot numbers refer to the original call, even across reordered
 // forwarding functions. Match the formal type variable before concrete
 // specialization can make two unrelated callback results look identical.
-projected_store_slot :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, dst: int, depth := 0) -> int {
+projected_store_slot :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, dst: int, part: Map_Part, depth := 0) -> int {
     if depth > 12 || fn == nil || dst < 0 || dst >= len(fn.params) || form.items[0].local_call { return 0 }
     param := fn.params[dst]
     if !type_text_is_pointer_to_map(param.ty) { return 0 }
     record_view_dependency(e, fn.name)
     args := form.items[1:]
-    key, _, _ := map_type_parts(param.ty[1:])
+    key, value, _ := map_type_parts(param.ty[1:])
+    target := key if part == .Key else value
     if len(fn.params) == len(args) && first_keyword_arg_tail_start(args) < 0 {
-        for edge in collection_contracts(e, fn, include_intermediate = true) {
-            if edge.callback < 0 || edge.input_type != edge.item || edge.next_type != key { continue }
-            cb := args[edge.callback]
-            if cb.local_call { continue }
-            if reduction_callback_borrows(e, cb, edge.arity, edge.outputs,
-                                         selected = collection_callback_member(e, edge, args),
-                                         input_index = edge.input, output_index = edge.callback_result, data_views = true) &&
-               map_pointer_writes_keys(e, fn.body[:], param.name) { return edge.receiver+1 }
+        facts := collection_contracts(e, fn, include_intermediate = true, store_type = target)
+        live: []bool
+        defer delete(live)
+        for fact, i in facts {
+            if fact.callback < 0 || fact.next_type != target { continue }
+            if live == nil { live = collection_borrow_inputs(e, facts, args, data_views = true) }
+            if live[i] && collection_callback_borrows(e, fact, args, data_views = true) &&
+               map_pointer_writes_entry(e, fn.body[:], param.name) { return fact.receiver+1 }
         }
     }
     if len(fn.body) != 1 { return 0 }
@@ -86,7 +87,7 @@ projected_store_slot :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, dst: i
     if (decl_head_name(body) == "return" || decl_head_name(body) == "discard") && len(body.items) == 2 {
         body = body.items[1]
     }
-    return forwarded_store_slot(e, form, fn, body, param.name, false, depth)
+    return forwarded_store_slot(e, form, fn, body, param.name, false, part, depth)
 }
 
 // Substitute only the callback arguments. Preserve the local source
@@ -110,7 +111,7 @@ forwarded_callbacks :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, body: C
     return call
 }
 
-forwarded_store_slot :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, expr: CST_Form, dst: string, addressed: bool, depth: int) -> int {
+forwarded_store_slot :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, expr: CST_Form, dst: string, addressed: bool, part: Map_Part, depth: int) -> int {
     body := forwarded_callbacks(e, form, fn, expr)
     for actual, i in body.items {
         arg := actual
@@ -121,7 +122,7 @@ forwarded_store_slot :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, expr: 
         if i == 0 || !result_symbol_maps_to_name(arg, dst) { continue }
         target := call_argument(direct_arguments(e, body), i-1)
         if target.decl == nil { return 0 }
-        inner := projected_store_slot(e, body, target.decl, target.slot, depth+1)
+        inner := projected_store_slot(e, body, target.decl, target.slot, part, depth+1)
         if inner == 0 { return 0 }
         return forwarded_key_source(e, form, fn, body.items[inner])
     }
@@ -143,21 +144,24 @@ record_projected_stores :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl) {
         name := map_name(arg.items[1].text)
         defer delete(name)
         ty, known := lookup_local_type(e, name)
-        if !known || !strings.has_prefix(ty, "map[string]") { continue }
+        if !known || !type_text_is_map(ty) { continue }
         dst := call_argument(selected_arguments(fn, form.items[1:]), i)
         if dst.decl == nil { continue }
-        slot := projected_store_slot(e, form, fn, dst.slot)
-        if slot == 0 { continue }
-        source := form.items[slot]
-        input, typed := obvious_form_type(e, projected_key_root(source))
-        if !typed || !projected_data_source(input) { continue }
-        if _, expires := projected_source_expires(e, source); expires {
-            // Queries can grow e.local_types, so resolve the binding again.
-            if local := lookup_local_binding(e, name); local != nil { local.local_key_borrow = true }
-        }
-        if e.call_inspection != nil {
-            label := fmt.tprintf("keys in %s borrow", arg.items[1].text)
-            inspect_result_borrow(e, form, fn, fn.name, label, slot)
+        for part in Map_Part {
+            if !map_contains_text(ty, part) { continue }
+            slot := projected_store_slot(e, form, fn, dst.slot, part)
+            if slot == 0 { continue }
+            source := form.items[slot]
+            input, typed := obvious_form_type(e, projected_key_root(source))
+            if !typed || !(projected_data_source(input) || input == "string") { continue }
+            if origin := projected_source_origin(e, source); origin != .None {
+                // Queries can grow e.local_types, so resolve the binding again.
+                if local := lookup_local_binding(e, name); local != nil { local.map_borrows[part] = origin }
+            }
+            if e.call_inspection != nil {
+                label := fmt.tprintf("%s in %s borrow", map_part_name(part), arg.items[1].text)
+                inspect_result_borrow(e, form, fn, fn.name, label, slot)
+            }
         }
     }
 }

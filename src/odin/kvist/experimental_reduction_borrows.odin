@@ -398,16 +398,18 @@ transform_borrow_chain :: proc(
     return true, {}
 }
 
-collection_callback_borrows :: proc(e: ^Emitter, fact: Collection_Contract, args: []CST_Form) -> bool {
+collection_callback_borrows :: proc(e: ^Emitter, fact: Collection_Contract, args: []CST_Form, data_views := false) -> bool {
+    if args[fact.callback].local_call && data_views { return false }
     selected := collection_callback_member(e, fact, args)
     return reduction_callback_borrows(e, args[fact.callback], fact.arity, fact.outputs,
-                                      selected = selected, input_index = fact.input, output_index = fact.callback_result)
+                                      selected = selected, input_index = fact.input, output_index = fact.callback_result,
+                                      data_views = data_views && fact.input_type == fact.item)
 }
 
 // A join can have several incoming edges. Follow an intermediate value
 // if any predecessor retained its input. A copied value breaks that path.
 // Each edge becomes live at most once, including in cyclic signatures.
-collection_borrow_inputs :: proc(e: ^Emitter, facts: []Collection_Contract, args: []CST_Form) -> []bool {
+collection_borrow_inputs :: proc(e: ^Emitter, facts: []Collection_Contract, args: []CST_Form, data_views := false) -> []bool {
     live := make([]bool, len(facts))
     queue: [dynamic]int
     defer delete(queue)
@@ -423,7 +425,7 @@ collection_borrow_inputs :: proc(e: ^Emitter, facts: []Collection_Contract, args
         checked := false
         for other, i in facts {
             if live[i] || other.receiver != fact.receiver || other.input_type != fact.next_type { continue }
-            if !checked && !collection_callback_borrows(e, fact, args) { break }
+            if !checked && !collection_callback_borrows(e, fact, args, data_views) { break }
             checked = true
             live[i] = true
             append(&queue, i)

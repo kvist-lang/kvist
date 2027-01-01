@@ -30,6 +30,7 @@ FOCUSED = (
     "storage_effects_recheck_selected_adapter_and_callback_after_edits",
     "projected_count_keys_require_live_text",
     "projected_stores_follow_the_key_result_and_destination",
+    "projected_values_follow_updates_across_callbacks",
     "associated_text_checks_every_reader_exit",
     "associated_text_preserves_selected_borrows",
     "overload_defaults_select_before_emitting_and_tracking_arguments",

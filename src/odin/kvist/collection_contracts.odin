@@ -76,7 +76,7 @@ collection_fold_seed :: proc(edge: Collection_Contract, cb: Collection_Callback,
     return seed
 }
 
-collection_contracts :: proc(e: ^Emitter, fn: ^Proc_Decl, include_intermediate := false) -> []Collection_Contract {
+collection_contracts :: proc(e: ^Emitter, fn: ^Proc_Decl, include_intermediate := false, store_type := "") -> []Collection_Contract {
     if fn == nil || e == nil || (len(fn.protocol_items) == 0 && len(fn.mapping_requirements) == 0) { return nil }
     optional := fn.returns.kind == .Named && len(fn.returns.named) == 2 && fn.returns.named[1].ty == "bool"
     output := fn.returns.single_ty
@@ -100,6 +100,16 @@ collection_contracts :: proc(e: ^Emitter, fn: ^Proc_Decl, include_intermediate :
         if !parsed { continue }
         inputs, valid := proc_type_param_types(param.ty)
         if !valid { delete_string_slice(&inputs); delete(returns); continue }
+        // A stored accumulator can introduce its type on the prior
+        // input and return it as the next value. Keep this edge even
+        // when the enclosing function only returns a stop flag.
+        if store_type != "" {
+            for ty in inputs {
+                if strings.has_prefix(ty, "$") && extension_type_name(ty) == store_type {
+                    append(&variables, store_type)
+                }
+            }
+        }
         for ty in returns {
             if strings.has_prefix(ty, "$") { append(&variables, extension_type_name(ty)) }
         }
