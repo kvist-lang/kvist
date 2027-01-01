@@ -15,6 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "imported_for_bindings_shadow_package_declarations_only_in_the_body",
     "borrowed_result_cleanup_checks_the_selected_slot",
     "projection_calls_follow_forwarded_record_fields",
     "projection_calls_recheck_imported_record_fields",

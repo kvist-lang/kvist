@@ -235,6 +235,43 @@ complete calls with named results, up to 64 parameters and no defaults.
 It follows unchanged bindings, early returns and a tuple immediately
 returned in the same order. Recursion can leave an origin unknown.
 
+### Reading a string from a returned record
+
+```clojure
+(defstruct Row [text: string])
+
+(defn pick [rows: []Row] -> [row: Row ok: bool]
+  (when (= (len rows) 0) (return (Row) false))
+  (return rows[0] true))
+
+(defn first-label [rows: []Row] -> [label: string ok: bool]
+  (let [[row ok] (pick rows)] (return row.text ok)))
+
+(defn width [rows: []Row] -> [n: int ok: bool]
+  (let [s (try (first-label rows))] (return (len s) true)))
+```
+
+On a hit the bytes still belong to the source of the row's text. On a
+miss the zero record contributes an empty string. Neither exit gives
+`try` a string to delete. Keep the backing text alive through the last
+read. `kvist lifetimes FILE --calls` reports a possible borrow from
+`rows`. For a record passed through unchanged it can also name the field.
+
+The [same analysis](../tests/compiler_projection_storage_test.odin)
+follows a typed cursor when every step descends through its own fields
+and preserves its type. It checks the bodies of called helpers as well
+as early returns. A cursor reassigned to a different root, an unknown
+call, a write through a pointer or a freshly allocated alternative can
+prevent this proof. Handle the pair explicitly in those cases.
+
+The [Vev check](../experiments/functional-vev/try-lookup/README.md)
+illustrates a limit. Kvist can trace the result to the caller's database
+handle. Only the application knows when it closes the memory behind
+that handle. Consume the text before closing the owner or copy it while
+the owner is live.
+
+### Generic slices
+
 A slice keeps its backing storage when a generic wrapper changes the
 name of its element type. The same rule works through a function with
 a [static protocol constraint](protocols.md).

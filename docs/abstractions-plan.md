@@ -1,6 +1,6 @@
 # Programming against abstractions
 
-**1 January 2027** · The [consolidated review](review-2027-01-01.md)
+**2 January 2027** · The [consolidated review](review-2027-01-01.md)
 covers local `main` at `a5c3c432` and the earlier review branches.
 The review is available on `origin/review/kvist-consolidated`.
 [Design principles](design-principles.md) and the [experiment inventory](experiment-status.md)
@@ -10,9 +10,13 @@ describe the intended language and the current boundaries.
 
 The [first integration](review-2027-01-01.md#first-integration) covers
 the silent rename, forwarded growth, positional keyword and unsaved
-rename cases. Keep the current protocol surface. Extend the same
-per-result storage evidence to projections through calls and conditional
-handles, and keep the evidence visible in diagnostics and inspection.
+rename cases. The [projected text check](ownership.md#reading-a-string-from-a-returned-record)
+now follows a borrow through a returned record, indexed storage and a
+read-only tree traversal. Keep the current protocol surface. Next, check
+the [conditional handle](review-2027-01-01.md#a-wrapper-changes-conditional-binding)
+against equivalent bindings inside each branch. Require the same evidence
+through `if`, `let`, `do` and `try`, including rejection when an owner
+expires before the last use.
 The remaining editor work includes shared diagnostics and type queries.
 
 ### Continuing application and library checks
