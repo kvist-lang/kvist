@@ -40,10 +40,11 @@ have different names.
 ## What the compiler checks
 
 - Standard Kvist accepts an associated item followed by a boolean presence flag. The adapter supplies
-  a concrete plain value on a concrete receiver. In the extensions build, other fields retain the
+  a concrete plain value or [proven borrowed or static text](text/README.md) on a concrete receiver.
+  In the extensions build, other fields retain the
   [ordinary named result checks](../results/README.md).
 - In the extensions build, sibling methods must agree on the associated item. An
-  adapter that supplies a view, `Data` or a managed record in this slot
+  adapter that supplies a slice, `Data` or a managed record in this slot
   fails when linked. The separate ownership contracts for those types
   still require explicit result types.
 - A fallback of the wrong type reports the argument and the value type
@@ -76,11 +77,9 @@ with caching disabled in both modes. The successful programs all print
 
 ## Borrowed text in an associated slot
 
-30 December 2026 · Vev API trial, experimental extensions
-
-A typed attribute can select the result type of a lookup on an
-`EntityView`. The immediate obstacle already appears with one concrete
-receiver and a literal. This is a rejected example.
+A typed attribute can select a string result in standard Kvist. The
+implementation can return a literal, a string argument or a known
+borrowed string field. For example, a literal needs no cleanup.
 
 ```clojure
 (package main)
@@ -100,12 +99,9 @@ receiver and a literal. This is a rejected example.
     (println title)))
 ```
 
-Both `01def979` and the ninth candidate reject the adapter at
-`read-title` with `associated result 1 (value) must be a concrete plain value, got string`.
 The [adapter check](../../../src/odin/kvist/experimental_operations.odin)
-runs before the caller can use any evidence about the text.
-
-The Vev trial subsequently reported a working cross-package form.
+checks every return path of the selected implementation. A concrete
+overload remains useful for reads through opaque database handles.
 A small `get` macro expands to `(read-field (entity item) a)`. The
 `entity` protocol method resolves the view to a concrete `v.Entity`.
 Ordinary overloads of `read-field` accept `v.Text` or `v.Number` and
@@ -135,29 +131,14 @@ relays. A fallback on a miss can borrow from another argument. See
 An attribute can select the result type while a different argument
 supplies the bytes. The [ordinary overload comparison](../../collection-contracts/text/README.md#change-only-the-reader)
 now follows the source through a concrete struct key, including a cached
-implementation edit. The standard compiler still rejects associated
-text. A concrete trace of a database read cannot by itself express
-the lifetime of an opaque handle.
+implementation edit. A concrete trace of a database read cannot by
+itself express the lifetime of an opaque handle.
 
-The [private comparison](text/README.md) follows direct inputs and
-a single projected string field through a constrained wrapper. It
-reorders the fields of a new key, uses a second field as the fallback
-and changes the imported implementation without changing its signature.
-Standard Kvist still requires a plain associated result. Keep these
-checks for any future extension.
-
-1. Prove each exit of the selected implementation. Start with literals
-   and unchanged input text. Then add a direct field projected from
-   live storage. Reject a changed descriptor, an unknown origin or
-   a path mixing borrowed bytes and a fresh allocation.
-2. Keep the source at each use through named arguments, constrained
-   wrappers, `try` and a fallback. A fallback can borrow from another
-   argument. Reading a value after its actual backing storage is
-   released must still be diagnosed.
-3. Compare direct and protocol calls, including local lifetime reports,
-   emitted cleanup and a cache hit after changing only the adapter body.
-   A borrowed result must never generate a delete of its bytes.
-
-Keep the [existing rejection tests](../../../tests/compiler_protocol_lookup_test.odin)
-until the evidence survives dispatch. Overloading two generic receivers
-and extending a distinct integer type are separate design questions.
+The [associated text comparison](text/README.md) follows direct inputs
+and a projected field through a constrained wrapper. It reorders fields
+in a new key, uses another field as the fallback and changes the
+imported implementation without changing its signature. It compares
+direct and protocol calls, local lifetime reports, emitted cleanup
+and cache decisions. The [regression tests](../../../tests/compiler_associated_text_test.odin)
+also check generic pair forwarding, recursion and the independent
+lifetime of a presence flag.

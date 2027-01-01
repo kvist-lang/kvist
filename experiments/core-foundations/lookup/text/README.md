@@ -1,19 +1,18 @@
 # Does a selected reader preserve the text owner?
 
-**Private comparison, 30 December 2026.** Standard Kvist still requires
-a plain associated value. Use an ordinary overload for a string result.
-Run this experiment from the repository root with Python 3, Git and
-Odin on the path.
+Standard Kvist accepts a borrowed or static string in the first
+associated slot of a pair ending in `bool`. The selected procedure
+must prove the origin on every path. Keep any owner alive while the
+result is in use. Run the comparison from the repository root.
 
 ```sh
 python3 -Bu experiments/core-foundations/lookup/text/verify.py
 ```
 
-The [driver](verify.py) verifies the normal rejection, applies a
-[patch](reader.patch) to a temporary copy of the compiler and builds
-that copy with experimental extensions. Pass `--compiler ./kvist` to use
-an existing standard executable for the rejection control. No compiler
-switch in the checkout enables the patch.
+The [driver](verify.py) builds the standard compiler in a temporary
+directory. Pass `--compiler ./kvist` to check an existing executable.
+It compiles the unsafe examples for diagnostics and runs only the
+safe tests.
 
 ## The receiver determines the type
 
@@ -31,10 +30,11 @@ and implement the same protocol.
   (or-else (read-field key a b hit) fallback))
 ```
 
-Allowing the declaration alone loses the borrow at `relay`. The trial
-specializes the wrapper signature before the dependency walk so the
-receiver can select the actual adapter. The normal analysis then follows
-its first result and the fallback. The protocol and constrained call
+The dependency walk uses the same specialization as code generation.
+That gives each receiver its concrete adapter and keeps a stable identity
+for recursive calls. The analysis tracks the first result, including the
+fallback on a miss. A caller retaining only the boolean has no dependency
+on the text. The protocol and constrained call
 remain positional. A concrete forwarding function exposes named
 arguments in both versions.
 
@@ -78,8 +78,8 @@ A mask of input positions can identify `key` but loses the choice of
 field. Previously a named key could implicate both fields and an inline
 constructor neither. The standard dependency walk now carries a
 projection through a copied record and translates it back to the
-initializer when a wrapper constructs another record. The private patch
-adds the concrete receiver type before the same walk.
+initializer when a wrapper constructs another record. The selected
+receiver supplies the concrete record type before this walk.
 
 For each adapter edit the driver compiles 48 unsafe probes in each
 mode. The first 40 cover two APIs, five ways to call them, bound and
@@ -111,15 +111,14 @@ for the same rule with a direct reader and a conditional return.
 
 ## Where the proof stops
 
-The trial accepts literals, direct string inputs and a single known
+The contract accepts literals, direct string inputs and a single known
 borrowed string field. It rejects a changed descriptor, a fresh
 allocation, unknown storage and a choice between two different fields
 inside the adapter. That last restriction is narrower than the
 analysis of a wrapper's fallback, which is an explicit second input.
 It only examines the first result of a pair ending in `bool`.
 
-The trial has no contract for invalidation through an opaque handle,
-an escaping callback or arbitrary mutation through another alias.
-Keep standard associated results restricted to plain values. Use an
-ordinary function or overload for borrowed text and keep its owner
-alive.
+This check does not prove the lifetime of text read through an opaque
+handle, an escaping callback or arbitrary mutation through another alias.
+Keep a concrete reader with an explicit lifetime contract for those
+cases. Use an owned copy when the caller must outlive the original.

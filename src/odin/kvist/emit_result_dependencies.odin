@@ -258,6 +258,29 @@ dependency_stops_at_value :: proc(e: ^Emitter, ty: string, query: ^Result_Depend
     return type_text_is_managed_value(e, ty) || type_text_is_plain_value(e, ty)
 }
 
+// Destructuring and or-else select the same string slot. Substitute a
+// projected field at its actual argument before walking the wrapper.
+text_reader_dependency :: proc(
+    e: ^Emitter, selected: ^Proc_Decl, call: CST_Form, names: []string,
+    query: ^Result_Dependency_Query, depth: int,
+) -> (bool, bool) {
+    origin := named_result_origin(e, selected, 0)
+    if origin.inputs == 0 && !origin.literal && !origin.empty { return false, false }
+    query.optional_view^ = true
+    positions, scratch := direct_call_arguments(e, selected, call.items[1:])
+    defer delete(scratch)
+    for slot, i in positions {
+        if slot == 0 || origin.inputs & (u64(1) << uint(i)) == 0 { continue }
+        arg := call.items[slot]
+        if origin.field != "" {
+            if origin.field != query.optional_field && projected_record_alias(arg, names, query.optional_field) { continue }
+            if member, ok := projected_constructor_arg(e, arg, origin.field); ok { arg = member }
+        }
+        if result_dependency_expr(e, arg, names, "", 0, 1, query, depth+1) { return true, true }
+    }
+    return false, true
+}
+
 result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty: string, index, count: int, query: ^Result_Dependency_Query, depth: int, value := true) -> bool {
     if depth > 96 { query.uncertain = true; return true }
     if value && dependency_stops_at_value(e, ty, query) { return false }
@@ -388,6 +411,13 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
         }
         return false
     }
+    if query.optional_view != nil && count == 2 {
+        if reader, known := named_result_call_decl(e, form); known && len(reader.returns.named) == 2 &&
+           reader.returns.named[0].ty == "string" && reader.returns.named[1].ty == "bool" {
+            if index != 0 { return false }
+            if dependent, proven := text_reader_dependency(e, reader, form, names, query, depth); proven { return dependent }
+        }
+    }
     if query.optional_view != nil && head == "odin-infix" {
         if call := optional_value_call(form); call != nil {
             // Only the first result supplies storage. A static parameter
@@ -400,18 +430,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
             }
             query.optional_view^ = true
             if selected != nil {
-                origin := named_result_origin(e, selected, 0)
-                positions, scratch := direct_call_arguments(e, selected, call.items[1:])
-                defer delete(scratch)
-                for slot, i in positions {
-                    if slot == 0 || origin.inputs & (u64(1) << uint(i)) == 0 { continue }
-                    arg := call.items[slot]
-                    if origin.field != "" {
-                        if origin.field != query.optional_field && projected_record_alias(arg, names, query.optional_field) { continue }
-                        if member, ok := projected_constructor_arg(e, arg, origin.field); ok { arg = member }
-                    }
-                    if result_dependency_expr(e, arg, names, "", 0, 1, query, depth+1) { return true }
-                }
+                if depends, _ := text_reader_dependency(e, selected, call^, names, query, depth); depends { return true }
             } else if result_dependency_expr(e, call^, names, ty, 0, 2, query, depth+1) { return true }
             return result_dependency_expr(e, form.items[3], names, ty, 0, 1, query, depth+1)
         }
@@ -474,6 +493,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
         mask, projections: u64
         if len(called.params) > 64 { return true }
         args := form.items[1:]
+        if query.optional_view != nil { called = selected_text_wrapper(e, called, args) }
         params := selected_arguments(called, args)
         for arg, arg_index in args {
             parameter_index, found := call_parameter_index(params, arg_index)

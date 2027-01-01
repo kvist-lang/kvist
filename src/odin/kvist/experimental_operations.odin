@@ -118,7 +118,10 @@ operation_member_error :: proc(e: ^Emitter, contract: ^Operation_Contract, impl:
             if i+1 == contract.item_slot {
                 ty := impl.returns.named[i].ty
                 item := resolve_callback_type_aliases(e, ty)
-                if strings.contains(item, "$") || !type_text_is_plain_value(e, item) {
+                if ty == "string" && i == 0 && len(contract.named_results) == 2 &&
+                   contract.named_results[1].ty == "bool" && impl.returns.named[1].ty == "bool" {
+                    if issue := associated_text_origin_error(e, impl); issue != "" { return issue }
+                } else if strings.contains(item, "$") || !type_text_is_plain_value(e, item) {
                     return fmt.tprintf("associated result %d (%s) must be a concrete plain value, got %s",
                                        i+1, field.name, extension_display_name(ty))
                 }

@@ -1,4 +1,4 @@
-"""Try a restricted associated string result in a temporary build. Never run the unsafe clients."""
+"""Verify associated string readers in a standard installation. Never run the unsafe clients."""
 
 import argparse
 import csv
@@ -6,7 +6,6 @@ from dataclasses import dataclass
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import tempfile
 
@@ -206,31 +205,25 @@ def tracked_tests(cli, work, env):
         (app / "main.kvist").write_text(source.replace("raw-data left", f"raw-data {field}"))
         tracked = run(app, env, cli, "test", "main.kvist", "--track-memory", "--ownership-audit")
         if ("Finished 4 tests in " not in tracked or "Memory tracking is enabled" not in tracked
-                or "warning[" in tracked):
+                or "All tests were successful" not in tracked or "warning[" in tracked):
             raise AssertionError(tracked)
         print(f"Four tracked tests passed for key.{field} with no warnings. Reads allocate nothing.")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--compiler", type=Path, help="unmodified Kvist for the rejection control")
+    parser.add_argument("--compiler", type=Path, help="existing Kvist compiler to test")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="assoc-text-") as tmp:
         work = Path(tmp).resolve()
-        shutil.copytree(ROOT / "src", work / "src")
-        env = dict(os.environ, KVIST_ROOT=str(work / "src/kvist"), KVIST_CACHE_DIR=str(work / "cache"),
+        env = dict(os.environ, KVIST_ROOT=str(ROOT / "src/kvist"), KVIST_CACHE_DIR=str(work / "cache"),
                    TMPDIR=str(work))
         for key in ("KVIST_NO_COMPILE_CACHE", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
             env.pop(key, None)
-        original = args.compiler.resolve() if args.compiler else work / "standard"
-        build = ["odin", "build", "src/cli/kvist", "-warnings-as-errors", "-thread-count:3"]
+        cli = args.compiler.resolve() if args.compiler else work / "kvist"
         if not args.compiler:
-            run(work, env, *build, f"-out:{original}")
-        run(work, env, original, "compile", HERE / "model/model.kvist", "-o", "standard.odin",
-            reject="must be a concrete plain value, got string")
-        run(work, env, "git", "apply", HERE / "reader.patch")
-        cli = work / "trial"
-        run(work, env, *build, "-define:KVIST_EXPERIMENTAL_EXTENSIONS=true", f"-out:{cli}")
+            run(ROOT, env, "odin", "build", "src/cli/kvist", "-warnings-as-errors",
+                "-thread-count:3", f"-out:{cli}")
         invalid(cli, work, env)
         audit(cli, work, env, fields=False)
         audit(cli, work, env, fields=True)
