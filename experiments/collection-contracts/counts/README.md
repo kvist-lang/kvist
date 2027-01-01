@@ -48,10 +48,10 @@ The [regression tests](../../../tests/compiler_projected_keys_test.odin)
 also cover local Data, native arrays of Data, a forwarded reader and a
 map bound before return. A caller can pass a live collection to
 `native-counts` and keep it through the last lookup. The same source
-appears in `lifetimes --calls`. These checks do not follow arbitrary
-reducers or writes into an existing table. When counts must outlive a
-Data source, use
-structural Data keys and the managed result instead.
+appears in `lifetimes --calls`. The check also follows visible writes
+to a local table through `coll.count-into!` and [keyed updates](../keyed/README.md).
+Writes through arbitrary aliases still need manual review. When counts
+must outlive a Data source, use structural Data keys and the managed result.
 
 ```clojure
 (defn labels [] -> Data

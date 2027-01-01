@@ -266,18 +266,31 @@ read failure in the application.
   `keep` pipeline there. It expresses skipping directly and the two
   implementations allocate the same amount on this fixture.
 
-Include stored keys when investigating borrowed text. A key can borrow
-from an input descriptor while the step returns only a boolean. The
-[Ro comparison](../experiments/ro-config/keyed/README.md) keeps the input
-alive until the index is destroyed.
+### Borrowed text on 1 January 2027
 
-Borrowed text remains the next significant compiler boundary. Keep the
-concrete reader in Vev until the compiler can distinguish a borrow,
-static text and a fresh allocation on each exit. Wider callback
-protocols, automatic iterator registration, arbitrary associated tuples
-and inline adapters stay experimental. Revisit the other tracks at the
-next application milestone. No Vev rollout, Odin pin or release follows
-automatically from these tests.
+Standard Kvist at `57b38f6e` accepts a [text result with a presence flag](protocols.md#returning-text-from-a-lookup)
+when each exit identifies static or borrowed storage. The [reader comparison](../experiments/core-foundations/lookup/text/README.md)
+changes the selected field without changing the signature. Cached callers
+follow the field through generic wrappers. The status alone borrows no text.
+
+* [Vev](../experiments/functional-vev/borrowed/README.md) at `d4464453`
+  reads an invoice email and an amount with one generic function. The
+  three tracked tests passed in debug and optimized builds.
+  Only the rendered message needs to survive closing the database.
+  A lookup through the database handle still uses a concrete overload.
+* [Ro Next](../experiments/ro-config/keyed/README.md) at `f6ef5a3b`
+  keeps actor IDs alive until the index is destroyed. A variant that
+  returned the index after releasing its source compiled at `189f0acd`.
+  Kvist now rejects that return while accepting a static key and a
+  caller-owned input. Both export implementations passed 17 tracked
+  tests each and agreed on all nine cases in two builds.
+
+Next, follow the lifetime of **stored values** across updates to
+caller-owned tables. Check a reader that keeps a value, one that copies
+it and one that only observes it. Use the existing callback and storage
+analysis and require an application example before adding library API.
+Keep input lifetimes explicit for opaque handles and arbitrary pointer
+aliases. No change to the Vev pin follows from these comparisons.
 
 ## Second milestone
 
@@ -352,8 +365,8 @@ automatic core names can wait for evidence from those programs.
 **30 December 2026.** The candidate after `5398c314` lets scalar
 protocol methods read records containing borrowed text. An application
 can process whole rows while the snapshot lives and copy just the text
-that must survive it. Generic associated results still require plain
-values.
+that must survive it. At this milestone, generic associated results still required
+plain values.
 
 ### Application evidence
 
@@ -484,9 +497,9 @@ run with flat and packaged output. File size and timestamp stay fixed.
    a wrapper and a separate fallback. Matching result types by
    themselves cannot establish an owner.
 3. This still leaves runtime callbacks, opaque database handles and
-   arbitrary associated results outside the guarantee. The
-   [associated string rejection](../experiments/core-foundations/lookup/README.md#borrowed-text-in-an-associated-slot)
-   stays in place. Keep snapshots alive through the last read and
+   arbitrary associated results outside the guarantee. The later
+   [associated string check](../experiments/core-foundations/lookup/README.md#borrowed-text-in-an-associated-slot)
+   permits proven views. Keep snapshots alive through the last read and
    clone only what needs to survive them.
 
 ### Constructor patterns in a private compiler
@@ -592,7 +605,7 @@ label can occupy different positions in different members. The audit
 follows the selected argument and `lifetimes --calls` reports both the
 Odin group and the borrow source.
 
-The [private comparison](../experiments/core-foundations/lookup/text/README.md)
+The original [reader comparison](../experiments/core-foundations/lookup/text/README.md)
 uses the same input values in an ordinary overload and a constrained
 protocol call. With direct string inputs the two paths agree through
 a wrapper, a named wrapper call, `try`, a fallback and five builds
@@ -600,11 +613,11 @@ with a changing adapter body. Flat and packaged compilation each give
 `12 12 2 2 12` KVO005 warnings. The two persistent warnings are reads
 after deleting the fallback's owner. The safe reads allocate nothing.
 
-A projection still breaks the proof. With a reader returning `key.text`
-from `(Caption s)`, the constrained wrapper can lose the warning at a
-later read after `(delete s)`. The direct reader preserves it. Keep the
-associated string restriction in standard Kvist. The private experiment
-also rejects projections until the field path survives specialization.
+In the private trial, a reader returning `key.text` from `(Caption s)`
+lost a warning at a later read after `(delete s)`. The direct reader
+preserved it. The [standard implementation](#borrowed-text-on-1-january-2027)
+now carries the selected field through specialization. The regression
+also checks that releasing a sibling field leaves this read valid.
 
 ### What Vev removed
 
@@ -678,7 +691,7 @@ leak in `(pick (Caption left right))`. Constructing a fresh string inside
 that temporary now gives a diagnostic at the allocation. Bind the
 record before the call.
 
-The [private comparison](../experiments/core-foundations/lookup/text/README.md)
+The original [reader comparison](../experiments/core-foundations/lookup/text/README.md)
 adds the concrete associated type before the same walk. Across five
 edits and cache lookups, 48 field probes per mode give
 `25 25 24 24 25` KVO005 diagnostics at the expected reads. The other
@@ -686,8 +699,8 @@ edits and cache lookups, 48 field probes per mode give
 initializers are deliberately deleted after transfer. Safe programs
 run separately with tracking. The adapter still needs a common field
 on every projected path. The experiment cannot prove the lifetime of
-an arbitrary external handle. Keep plain associated results in standard
-Kvist and use concrete functions or overloads for borrowed text.
+an arbitrary external handle. Keep a concrete function or overload
+at that boundary. The projected field check now runs in standard Kvist.
 
 ### Does match help a real decision?
 
@@ -983,11 +996,12 @@ capture a local from the enclosing function. A returned Data literal
 such as `[v]` retains its members, so the original binding still needs
 cleanup. The latter also affects named return slots and sets.
 
-**Open lifetime gap.** A native map owns its buckets. A borrowed
-string key still needs its original bytes. The ownership audit accepts
-a [map returned from a temporary](../experiments/collection-contracts/counts/README.md#who-owns-the-keys)
-whose keys would dangle. The issue also affects the older array API.
-Keep the owner visible through the last use or choose managed keys.
+**Lifetime gap at this milestone.** A native map owns its buckets.
+A borrowed string key still needs its original bytes. At this point
+the ownership audit accepted a [map returned from a temporary](../experiments/collection-contracts/counts/README.md#who-owns-the-keys)
+whose keys would dangle. The [return check](ownership.md#returning-a-count-map)
+now covers the count and array examples. Keep the owner visible through
+the last use or choose managed keys.
 
 ### Verification of the ninth milestone
 

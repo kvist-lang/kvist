@@ -129,7 +129,8 @@ reported that same KVO008 at one source location.
 
 The entity experiment uses a macro to recover the concrete entity before
 calling an ordinary text or number overload. A passing entity suite
-does not establish support for [borrowed text in an associated result](../core-foundations/lookup/README.md#borrowed-text-in-an-associated-slot).
+covers the concrete overload. The separate [invoice comparison](borrowed/README.md)
+exercises an associated string field and the limit at the database handle.
 
 ## Trying the same query in Vev
 

@@ -1262,7 +1262,7 @@ store or return the result. Clearing all 19 warnings is not an
 acceptance criterion for a single reader.
 
 The [associated text experiment](../experiments/core-foundations/lookup/README.md#borrowed-text-in-an-associated-slot)
-raises a related question about fields. A type selected by a protocol
-can borrow bytes from a different argument. Preserve the distinction
-between static text, a borrowed field and an unknown source before
-allowing such results in the experimental protocol contract.
+checks how a type selected by a protocol can borrow bytes from a
+different argument. Standard Kvist checks for static or borrowed text
+on every exit of a string and boolean pair. Keep the negative controls
+for opaque sources and fresh allocations in release qualification.

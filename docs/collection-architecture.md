@@ -115,6 +115,16 @@ all possible sources when the signature does not distinguish them.
 | A step takes `A` and one or more projected inputs and returns `A` | The original seed, even on empty input, and any item the callback keeps. A history may keep earlier accumulators. |
 | An array or map contains groups of `T` | Each copied descriptor can still point at the receiver's storage. |
 
+A [map update](../src/odin/kvist/emit_projected_stores.odin) can keep
+a key even if its own result is just a stop flag. Match the declared
+key variable to the callback slot before specialization, then check
+for an indexed write through the destination and a view of the input.
+The [regression](../tests/compiler_projected_keys_test.odin) includes
+a user reducer that stores the second of two string results. The
+compiler checks the same dependency when a wrapper returns a new
+map and when it fills an existing local map. This gives evidence
+of a borrow and never authorizes cleanup.
+
 The same facts inform checks for scratch storage, deferred owners and
 [rejected projections](ownership.md#rejected-native-results). The
 compiler adapts each callback argument at most once, even if several
