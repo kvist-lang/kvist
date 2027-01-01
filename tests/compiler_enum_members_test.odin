@@ -56,7 +56,8 @@ qualified_enum_paths_respect_package_exports_and_shadowing :: proc(t: ^testing.T
         defer delete(result)
         defer kvist.compile_error_delete(&issue)
         if !testing.expect(t, valid, issue.message) { return }
-        testing.expect(t, strings.contains(result, "code := (c__Code.OK if"))
+        testing.expect(t, strings.contains(result, ": c__Code = (c__Code.OK if"))
+        testing.expect(t, strings.contains(result, "code := kvist_thread_"))
         testing.expect(t, strings.contains(result, "invalid enum value in exhaustive case"))
     }
 

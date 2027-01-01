@@ -1282,7 +1282,8 @@ compile_if_let_expression_with_expected_type :: proc(t: ^testing.T) {
     defer delete(output)
 
     testing.expect_value(t, strings.contains(output, "x, found := query()"), true)
-    testing.expect_value(t, strings.contains(output, "value: int = (x if found else 0)"), true)
+    testing.expect_value(t, strings.contains(output, ": int = (x if found else 0)"), true)
+    testing.expect_value(t, strings.contains(output, "value: int = kvist_thread_"), true)
 }
 
 @(test)
@@ -1334,7 +1335,8 @@ compile_if_ok_expression_with_expected_type :: proc(t: ^testing.T) {
     defer delete(output)
 
     testing.expect_value(t, strings.contains(output, "x, err := read_count()"), true)
-    testing.expect_value(t, strings.contains(output, "value: int = (x if (err) == (type_of(err){}) else 0)"), true)
+    testing.expect_value(t, strings.contains(output, ": int = (x if (err) == (type_of(err){}) else 0)"), true)
+    testing.expect_value(t, strings.contains(output, "value: int = kvist_thread_"), true)
 }
 
 @(test)

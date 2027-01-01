@@ -462,7 +462,14 @@ compile_tap_thread_steps :: proc(t: ^testing.T) {
     testing.expect_value(t, strings.contains(output, "fmt.print(\"answer\")"), true)
     testing.expect_value(t, strings.contains(output, "fmt.print(\"mapped\")"), true)
     testing.expect_value(t, strings.contains(output, "arr__map_impl(inc, (xs)[0:])"), true)
-    testing.expect_value(t, strings.contains(output, "defer delete(kvist_thread_1)"), true)
+    // The tap initializer has its own temporaries. Check the owner
+    // of the filtered array independently of the generated number.
+    marker := strings.index(output, " := arr__filter_impl(")
+    if !testing.expect(t, marker > 0) { return }
+    start := strings.last_index(output[:marker], "\n")
+    temp := strings.trim_space(output[start+1:marker])
+    testing.expect(t, strings.has_prefix(temp, "kvist_thread_"))
+    testing.expect_value(t, strings.count(output, fmt.tprintf("defer delete(%s)", temp)), 1)
     testing.expect_value(t, strings.contains(output, "fmt.println(kvist_tap"), true)
     testing.expect_value(t, strings.contains(output, "proc(xs: []int) -> [dynamic]int"), true)
     testing.expect_value(t, strings.contains(output, "tap_labeled_impl"), false)
