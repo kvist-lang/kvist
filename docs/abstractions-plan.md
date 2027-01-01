@@ -58,6 +58,13 @@ Vev `36bc6f14` passed 95 API tests in each build. The 18 report tests
 also passed with both workarounds removed, in debug and optimized
 builds with memory tracking. The existing `KVO008` warnings remain.
 
+At `0a2f2548`, the standard compiler passed the
+[keyed comparisons](#next-decision) and the
+[transaction-local name check](../experiments/functional-vev/transactions/README.md#reusing-a-transaction-local-name).
+The isolated installation passed ten keyed and seven indexed tests with
+memory tracking. The same installed compiler ran the documented gate
+example and the sibling initializer regression.
+
 ### Review evidence
 
 At `1a52d1cd`, the [library verifier](../experiments/open-transforms/verify.py)

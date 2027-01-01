@@ -26,7 +26,7 @@ unknown actors, humans, duplicate observations and malformed rows.
 
 ## Measurements on 1 January 2027
 
-Standard Kvist based on `8d044e1f` with the keyed library, Odin
+Standard Kvist `0a2f2548`, Odin
 `dev-2026-09:a2fb372b7`, macOS arm64. The [probe](measure.kvist.in)
 counts allocations through `context.allocator` for projection, validation,
 encoding and printing after the input has been read. Debug and optimized
@@ -43,3 +43,10 @@ the shape of each visited actor and allocate a key list on every check.
 Indexing saves those checks at the cost of retaining a table for the
 duration of profile selection. The counts are observations, with no
 timing or allocator thresholds in the driver.
+
+The index starts with `(zero (map string bool))` and grows on insertion.
+On this compiler a deferred zero map followed by
+`(set! active (make (map string bool) n))` still reports `KVO004`
+even before the first write. The comparison avoids replacing the empty
+map. A future diagnostic test should distinguish an untouched zero map
+from a populated or reserved one.

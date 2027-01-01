@@ -22,7 +22,7 @@ keeps two currencies and counts two incomplete lines. An invalid
 payment flag on invoice 302 stops at the sixth offer. The report then
 contains neither the preceding totals nor the previous missing count.
 
-On macOS arm64 with standard Kvist `8d044e1f` plus the keyed library
+On macOS arm64 with standard Kvist `0a2f2548`
 and Odin `dev-2026-09:a2fb372b7`, both versions passed in debug and
 optimized builds with memory tracking. Both inputs took one allocation
 and 448 peak bytes through the context allocator, with zero live bytes
