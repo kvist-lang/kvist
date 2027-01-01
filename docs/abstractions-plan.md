@@ -1,15 +1,22 @@
 # Programming against abstractions
 
-**1 January 2027** · Local `main` now includes both review points,
-`review/kvist-native-main` at `bba8a185` and `review/kvist-next` at
-`6d01e970`. Publication remains a separate decision. The
-[design principles](design-principles.md) and [experiment inventory](experiment-status.md)
+**1 January 2027** · The [consolidated review](review-2027-01-01.md)
+covers local `main` at `a5c3c432` and the earlier review branches.
+The review is available on `origin/review/kvist-consolidated`.
+[Design principles](design-principles.md) and the [experiment inventory](experiment-status.md)
 describe the intended language and the current boundaries.
 
 ## Current priorities
 
-Judge progress by the programs a library author and an application developer
-can write and ship. Keep these four efforts parallel.
+Start with [binding and call resolution](review-2027-01-01.md#work-in-priority-order).
+A rename can change a result, a wrapper can hide storage relocation
+and a keyword argument can change a cleanup explanation. Use the same
+resolved facts for ownership and editor queries. Keep the current
+protocol surface while these cases drive the next compiler work.
+
+### Continuing application and library checks
+
+Keep the following checks running alongside those changes.
 
 | Work | Acceptance check |
 | --- | --- |
@@ -18,9 +25,8 @@ can write and ship. Keep these four efforts parallel.
 | Application use | Reproduce a [configuration change](../experiments/ro-config/README.md) from a pinned application outside the compiler tree. Verify valid, unchanged and rejected edits, navigation, incremental builds and memory. |
 | Integration | Qualify the [Odin distributions](odin-compatibility.md) separately. Record execution, cross-compilation and LLVM availability independently. |
 
-At review, decide whether another author can implement and consume a
-transformation using the documented contract. Require an independent
-application before widening that contract. Keep typed macros, broader
+Keep the documented single-output transformation contract provisional.
+Require an independent application before widening it. Keep typed macros, broader
 protocol syntax and general compile-time evaluation opt-in. Revisit them
 when a concrete program shows what the simpler contract cannot express.
 A failing program, an incorrect ownership decision or a release blocker

@@ -15,8 +15,11 @@ record the experiments. The original planning baseline was `0142e82e`.
 
 ## Current priorities
 
-[Programming against abstractions](abstractions-plan.md) sets current
-priorities and describes parallel development with Vev. The
+The [1 January review](review-2027-01-01.md#work-in-priority-order)
+prioritizes shared binding and call resolution, storage effects across
+helpers, consistent editor queries and macro name lookup.
+[Programming against abstractions](abstractions-plan.md) tracks the
+library and application checks with Vev and Ro. The
 [release candidate plan](release-candidate-plan.md) records the nine
 preceding rounds, application evidence and integration baseline.
 
