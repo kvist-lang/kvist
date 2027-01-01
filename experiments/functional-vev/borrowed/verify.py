@@ -23,7 +23,8 @@ def stage(work, repo):
     subprocess.run(["tar", "-xf", "-"], cwd=work, input=archive, check=True)
     app = work / "examples/invoicing"
     (app / "borrowed").mkdir()
-    shutil.copy(HERE / "main.kvist", app / "borrowed")
+    for source in ("main.kvist", "snapshot.kvist"):
+        shutil.copy(HERE / source, app / "borrowed")
     shutil.copytree(HERE / "projection", app / "borrowed/projection")
     return app
 
@@ -92,18 +93,18 @@ def main():
             known = "durable/pages/read.kvist:52:43: warning[KVO008/automatic-cleanup-not-proven, conservative]"
             if warnings and (mode != "debug" or len(warnings) != 1 or known not in warnings[0]):
                 raise RuntimeError(f"Unexpected ownership warnings in {mode}\n{warnings}")
-            if (result.returncode or "Finished 3 tests in " not in log or "All tests were successful" not in log
+            if (result.returncode or "Finished 4 tests in " not in log or "All tests were successful" not in log
                     or "Memory tracking is enabled" not in log
                     or any(mark in log for mark in ("+++ leak", "+++ bad free", "[WARN "))):
-                raise RuntimeError(f"Expected three tracked tests in {mode}\n{log[:4000]}")
+                raise RuntimeError(f"Expected four tracked tests in {mode}\n{log[:4000]}")
             if mode == "debug":
                 code = generated.read_text()
                 for call in ("if ready_p(kvist_item)", "row_days(kvist_item)", "(ready_p, rows)",
                              "p__destination(row, present)", "p__amount(row, present)"):
                     if call not in code:
                         raise RuntimeError(f"Missing concrete row adapter in generated Odin: {call}")
-            print(f"{mode}: 3 tracked tests passed, {len(warnings)} known page warning(s), "
-                  "0 allocations for reads and summary, 1 live message after close")
+            print(f"{mode}: 4 tracked tests passed, {len(warnings)} known page warning(s), "
+                  "0 allocations for borrowed updates, 3 copies with 2 retained, 0 leaked bytes")
         check_borrows(app, compiler, env)
 
 

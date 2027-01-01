@@ -1,0 +1,76 @@
+(package borrowed)
+(import coll "kvist:coll")
+(import strings "core:strings")
+
+;; Input order is issuance order. Later bills replace the destination
+;; for that account, even when other accounts have the same address.
+(defn- delivery [bill: b.Invoice] -> [account: int email: string]
+  (return bill.account bill.recipient.email))
+
+(defn- latest [prior: string present?: bool account: int email: string]
+    -> [next: string done?: bool]
+  (return email false))
+
+;; This table exclusively owns its copies. Clone first, replace the
+;; entry, then release the previous copy. The input still belongs to Vev.
+(defn- retain-address! [table: (ptr (map int string)) account: int email: string]
+    -> [next: (ptr (map int string)) done?: bool]
+  (let [[prior found] (get table^ account)
+        [fresh error] (strings.clone email)]
+    (when (!= error nil) (return nil true))
+    (set! (get table^ account) fresh)
+    (when found (delete prior))
+    (return table false)))
+
+(defn- invoices [owner: ^v.Memory] -> v.DB
+  (let [base (sample owner)
+        [accounts created] (v.with base ([]v.Change [
+          (f.assertion 101 a.company "Nord") (f.assertion 101 a.org-number "100000001")
+          (f.assertion 101 a.owner 200)]))
+        [first first-issue] (b.issue accounts 100 300 12500)
+        [second second-issue] (b.issue first 101 301 6000)
+        [changed edit] (v.with second ([]v.Change [(f.assertion 200 u.email "new@example.org")]))
+        [db last-issue] (b.issue changed 100 302 7000)]
+    (when (or (!= created .None) (!= first-issue .None) (!= second-issue .None)
+              (!= edit .None) (!= last-issue .None))
+      (panic "could not issue invoices"))
+    db))
+
+(t.deftest latest-destination-per-account
+  (let [allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [owner (v.Memory) db (invoices (addr owner))
+          [first a-ok] (b.invoice db 300) [other b-ok] (b.invoice db 301)
+          [last c-ok] (b.invoice db 302)
+          bills ([]b.Invoice [first other last])
+          borrowed (make (map int string) 2)
+          owned (make (map int string) 2)
+          before track.total-allocation-count
+          stopped (coll.by-key! delivery latest (addr borrowed) bills)
+          after track.total-allocation-count
+          live (len track.allocation-map)
+          copied (coll.keyed delivery retain-address! (addr owned) bills)]
+      (let [copies (- track.total-allocation-count after)
+            retained (- (len track.allocation-map) live)
+            matched (and a-ok b-ok c-ok (not stopped) (= (len borrowed) 2)
+                         (= first.recipient.email "bo@example.org")
+                         (= (raw-data borrowed[100]) (raw-data last.recipient.email))
+                         (= (raw-data borrowed[101]) (raw-data other.recipient.email))
+                         (!= (raw-data owned[100]) (raw-data borrowed[100]))
+                         (!= (raw-data owned[101]) (raw-data borrowed[101])))]
+        (delete borrowed)
+        (v.close (addr owner))
+        (let [valid (and (!= copied nil) (= (len owned) 2)
+                          (contains? track.allocation-map (rawptr (raw-data owned[100])))
+                          (contains? track.allocation-map (rawptr (raw-data owned[101])))
+                          (= owned[100] "new@example.org") (= owned[101] "bo@example.org"))]
+          (for [_ text owned] (delete text))
+          (delete owned)
+          (set! context.allocator allocator)
+          (t.is matched)
+          (t.is valid)
+          (t.is (= before after))
+          (t.is (and (= copies 3) (= retained 2)))
+          (t.is (and (= (len track.allocation-map) 0) (= track.current-memory-allocated 0))))))))
