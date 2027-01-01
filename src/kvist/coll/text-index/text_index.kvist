@@ -22,7 +22,9 @@
       (return table false))))
 
 (defn copy-into!
-  "Copy each projected string into a caller-owned table with stable keys.
+  "Copy text by integer, boolean, enum or rune key into an empty table
+  or one populated exclusively by this package. Use the same allocator
+  for copying, replacing and destroying values. Reads borrow the copies.
   Replace previous copies in source order. Return false on allocation
   failure, leaving earlier writes in place. Use destroy! after the last read."
   [$entry: (fn [row: T] -> [key: $K text: string])
@@ -39,3 +41,14 @@
   (for [_ value dst^] (delete value))
   (delete dst^)
   (set! dst^ (zero (map K string))))
+
+(defn build
+  "Build a new index. On allocation failure, release the partial index
+  and return a zero map and false. Call destroy! on a successful result."
+  [$entry: (fn [row: T] -> [key: $K text: string])
+   xs: (coll.Reducible $C $T)] -> [result: (map K string) complete?: bool]
+  (let [dst (zero (map K string))]
+    (when (not (copy-into! entry (addr dst) xs))
+      (destroy! (addr dst))
+      (return (zero (map K string)) false))
+    (return dst true)))

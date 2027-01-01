@@ -37,9 +37,6 @@
     (discard (coll.by-key! actor-id observe-id (addr ids) actors))
     ids))
 
-;; The caller owns the copies even when only a prefix was accepted.
 (defn actor-snapshot [text: string] -> [result: (map bool string) complete?: bool]
-  (let [actors (edn.read text)
-        ids (zero (map bool string))
-        complete (idx.copy-into! actor-id (addr ids) actors)]
-    (return ids complete)))
+  (let [actors (edn.read text)]
+    (idx.build actor-id actors)))

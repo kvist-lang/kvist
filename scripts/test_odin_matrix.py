@@ -125,7 +125,7 @@ FOCUSED = (
     "array_reader_uses_selected_parameter_effects", "array_reader_preserves_unknown_and_destructive_calls",
     "array_reader_rechecks_transitive_imports", "constructor_fields_scope_temporary_collection_inputs",
     "constructor_fields_preserve_nested_borrow_boundaries",
-    "mapcat_tracks_observed_inputs_across_helper_slots",
+    "mapcat_tracks_observed_inputs_across_helper_slots", "mapcat_observes_promoted_record_arguments",
     "protocol_item_borrows_follow_the_declared_receiver_and_siblings",
     "thread_last_mapcat_uses_into_transform", "thread_last_mapcat_preserves_ordinary_calls",
     "deferred_into_seed_protects_slots_and_text_separately", "borrowed_reduction_tracks_into_seed_elements",
@@ -657,7 +657,8 @@ def verify(source, lane, compiler, options):
                   "collection-contracts/effects", "collection-contracts/indexed",
                   "collection-contracts/projections",
                   "collection-contracts/construction", "collection-contracts/construction/checked",
-                  "collection-contracts/construction/optional", "collection-contracts/construction/snapshots", "collection-contracts/keyed",
+                  "collection-contracts/construction/optional", "collection-contracts/construction/snapshots",
+                  "collection-contracts/keyed", "collection-contracts/text-index",
                   "collection-contracts/pipeline", "collection-contracts/methods", "collection-contracts/text",
                   "collection-contracts/cursor", "collection-contracts/rows", "collection-contracts/batches",
                   "collection-contracts/runs", "collection-contracts/runs/cursor", "collection-contracts/counts",
@@ -671,6 +672,14 @@ def verify(source, lane, compiler, options):
         print(f"  tracked suite {suite}", flush=True)
         run("./kvist", "test", f"experiments/{suite}/main.kvist",
             "--track-memory", "--ownership-audit")
+    # Cloning only the values cannot make a borrowed key independent.
+    invalid = lane / "borrowed-key" / "main.kvist"
+    invalid.parent.mkdir()
+    invalid.write_bytes((source / "experiments/collection-contracts/text-index/borrowed-key.kvist.in").read_bytes())
+    rejected = subprocess.run(["./kvist", "check", invalid], cwd=source, env=env,
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    if not rejected.returncode or "type_is_integer" not in rejected.stdout or "K :: string" not in rejected.stdout:
+        raise ValueError(f"expected text index key constraint, got {rejected.stdout}")
     # Exercise both explicit and automatic cleanup on both lookup exits.
     # The driver also checks the local report and compile-only controls.
     print(run(sys.executable, "-B", "experiments/returned-aliases/verify.py", "--compiler", "./kvist"), flush=True)
