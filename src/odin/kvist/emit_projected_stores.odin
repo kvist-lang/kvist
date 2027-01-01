@@ -92,6 +92,9 @@ projected_store_slot :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, dst: i
                map_pointer_writes_entry(e, fn.body[:], param.name) { return fact.receiver+1 }
         }
     }
+    if len(fn.mapping_requirements) == 0 {
+        if slot := direct_map_source(e, form, fn, dst, part); slot != 0 { return slot }
+    }
     if len(fn.body) != 1 { return 0 }
     body := fn.body[0]
     if (decl_head_name(body) == "return" || decl_head_name(body) == "discard") && len(body.items) == 2 {
