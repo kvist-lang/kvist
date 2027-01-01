@@ -8,15 +8,18 @@
 (import u "../users")
 (import b "../billing")
 (import books "../books")
+(import p "./projection")
 (import "kvist:protocols" :refer [extend-type])
 
 ;; The caller owns the returned text on success. A miss owns nothing.
 (defn- message [db: v.DB id: int] -> [text: string found: bool]
   (let [[invoice ok] (b.invoice db id)]
     (when (not ok) (return "" false))
-    (let [r invoice.recipient]
+    (let [r invoice.recipient
+          email (p.value-or r ok "")
+          amount (p.value-or invoice ok 0)]
       (return (fmt.aprintf "Invoice %d | %s (%s) | %s | %d ore | %d days"
-                           invoice.id r.company r.org r.email invoice.ore r.days) true))))
+                           invoice.id r.company r.org email amount r.days) true))))
 
 (defn- sample [owner: ^v.Memory] -> v.DB
   (let [[base report] (b.install (v.empty owner) .Current)
@@ -40,9 +43,23 @@
     (defer (mem.tracking-allocator-destroy (addr track)))
     (set! context.allocator (mem.tracking-allocator (addr track)))
     (let [owner (v.Memory) base (sample (addr owner))
-          [db issue] (b.issue base 100 300 12500)
+          [issued issue] (b.issue base 100 300 12500)
+          [db edit] (v.with issued ([]v.Change [(f.assertion 200 u.email "new@example.org")]))
           before track.total-allocation-count
           [invoice found] (b.invoice db 300) r invoice.recipient
+          [direct known] (f.get (v.entity issued 200) u.email)
+          [current edited] (f.get (v.entity db 200) u.email)
+          [ordinary valid] (p.ordinary r found)
+          projected (p.value-or r found "")
+          [absent exists] (b.invoice db 301)
+          fallback (p.value-or absent.recipient exists r.company)
+          same (and known valid edited (= current "new@example.org") (= projected direct)
+                    (!= projected current)
+                    (= (raw-data projected) (raw-data ordinary))
+                    (= (raw-data projected) (raw-data r.email))
+                    (= (raw-data fallback) (raw-data r.company))
+                    (= (p.value-or invoice found -1) 12500)
+                    (= (p.value-or absent exists -1) -1))
           [missing present] (message db 301)
           after track.total-allocation-count
           miss (and (not present) (= missing ""))
@@ -59,8 +76,8 @@
                            (= text "Invoice 300 | Vest (100000003) | bo@example.org | 12500 ore | 14 days"))]
         (when ready (delete text))
         (set! context.allocator allocator)
-        (t.is (and (= issue .None) found))
-        (t.is borrowed)
+        (t.is (and (= issue .None) (= edit .None) found))
+        (t.is (and borrowed same))
         (t.is (= before after))
         (t.is miss)
         (t.is (and ready (= extra 1) delivered))

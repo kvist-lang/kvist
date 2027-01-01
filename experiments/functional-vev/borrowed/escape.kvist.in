@@ -1,0 +1,30 @@
+(package main)
+(import s "core:strings")
+(import b "../billing")
+(import p "../borrowed/projection")
+
+(defn via-protocol [] -> int
+  (let [email (s.clone "owner")
+        view (p.value-or (b.InvoiceRecipient "A" "1" email 14) true "")]
+    (delete email)
+    (len view))) ;; expired
+
+(defn via-overload [] -> int
+  (let [email (s.clone "owner")
+        [view ok] (p.ordinary (b.InvoiceRecipient "A" "1" email 14) true)]
+    (delete email)
+    (len view))) ;; expired
+
+(defn via-fallback [] -> int
+  (let [missing (s.clone "no address")
+        view (p.value-or (b.InvoiceRecipient) false missing)]
+    (delete missing)
+    (len view))) ;; expired
+
+(defn unrelated [] -> int
+  (let [name (s.clone "name")
+        view (p.value-or (b.InvoiceRecipient name "1" "owner" 14) true "")]
+    (delete name)
+    (len view)))
+
+(defn main [] (println 0))

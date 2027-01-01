@@ -3,6 +3,7 @@
 import argparse
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -23,7 +24,42 @@ def stage(work, repo):
     app = work / "examples/invoicing"
     (app / "borrowed").mkdir()
     shutil.copy(HERE / "main.kvist", app / "borrowed")
+    shutil.copytree(HERE / "projection", app / "borrowed/projection")
     return app
+
+
+def check_borrows(app, compiler, env):
+    # Keep the invalid uses outside the test package. No binary runs them.
+    source = Path("invalid/main.kvist")
+    (app / source.parent).mkdir()
+    code = (HERE / "escape.kvist.in").read_text()
+    (app / source).write_text(code)
+    expected = {str(n) for n, line in enumerate(code.splitlines(), 1) if ";; expired" in line}
+    output = app / "invalid.odin"
+    for mode, flag in (("compile", "-o"), ("check", "--generated")):
+        result = subprocess.run([compiler, mode, source, "--ownership-audit", flag, output],
+                                cwd=app, env=env, capture_output=True, text=True, timeout=180)
+        log = result.stdout + result.stderr
+        warnings = re.findall(r"invalid/main\.kvist:(\d+):\d+: warning\[KVO005/", log)
+        if (result.returncode or set(warnings) != expected or log.count("warning[") != len(expected)
+                or "delete(view)" in output.read_text()):
+            raise RuntimeError(f"Unexpected borrow diagnostics in {mode}\n{log[:4000]}")
+        print(f"{mode} caught the expired email through both readers and the expired fallback")
+
+    # Try the real database overload under Vev's existing Scalar contract.
+    # Database lifetime cannot be proved from an unchanged string field.
+    fields = app / "fields/fields.kvist"
+    with fields.open("a") as file:
+        file.write("""
+(defn- read-text [a: Text e: v.Entity] -> [value: string present: bool]
+  (get e a))
+(extend-type Text Scalar (read-at read-text))
+""")
+    result = subprocess.run([compiler, "compile", source, "-o", output], cwd=app,
+                            env=env, capture_output=True, text=True, timeout=180)
+    if result.returncode <= 0 or "invalid implementation read_text of read-at: associated text" not in result.stderr:
+        raise RuntimeError(f"Expected an unproven text origin for the DB reader\n{result.stderr[:2000]}")
+    print("The direct database reader still needs its concrete overload")
 
 
 def main():
@@ -62,11 +98,13 @@ def main():
                 raise RuntimeError(f"Expected three tracked tests in {mode}\n{log[:4000]}")
             if mode == "debug":
                 code = generated.read_text()
-                for call in ("if ready_p(kvist_item)", "row_days(kvist_item)", "(ready_p, rows)"):
+                for call in ("if ready_p(kvist_item)", "row_days(kvist_item)", "(ready_p, rows)",
+                             "p__destination(row, present)", "p__amount(row, present)"):
                     if call not in code:
                         raise RuntimeError(f"Missing concrete row adapter in generated Odin: {call}")
             print(f"{mode}: 3 tracked tests passed, {len(warnings)} known page warning(s), "
                   "0 allocations for reads and summary, 1 live message after close")
+        check_borrows(app, compiler, env)
 
 
 if __name__ == "__main__":
