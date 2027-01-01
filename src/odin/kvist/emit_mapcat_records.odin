@@ -104,10 +104,14 @@ mapcat_record_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
     if head == "if" && len(form.items) == 4 {
         return result_path_value(next, form.items[2], ty) && result_path_value(next, form.items[3], ty)
     }
-    if head == ty {
-        if record, known := find_struct_decl(e, ty); known {
-            return result_text_constructor(next, form, record)
+    if record, known := find_struct_decl(e, head); known {
+        // A constructor may supply a nested by-value argument. Prove
+        // its actual fields, including the text in the promoted record.
+        if head != ty {
+            if !shallow_copy_record_type(e, head) { return false }
+            if _, match := result_projection(e, head, "", ty); match != .Unique { return false }
         }
+        return result_text_constructor(next, form, record)
     }
     fn, found := result_path_call(frame, form)
     if !found { fn = result_path_overload(frame, head, form.items[1:]) }

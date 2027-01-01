@@ -146,7 +146,9 @@ source. Use `core.reduce-kv` to visit the contents of a native map.
 
 The [text index](text-index/README.md) uses the same reduction to
 keep the latest text for each scalar key after releasing the source.
-It supports both a complete build and updates to a caller-owned table.
+It supports a complete build and updates to a caller-owned table.
+The [refresh example](refresh/README.md) keeps the last good contact
+list through failed reads and cancellation.
 
 ## Selecting by a key
 

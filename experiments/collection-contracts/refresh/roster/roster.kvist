@@ -1,0 +1,64 @@
+(package roster)
+(import bufio "core:bufio")
+(import os "core:os")
+(import strings "core:strings")
+(import coll "kvist:coll")
+(import "kvist:protocols" :refer [extend-type])
+
+;; A row borrows the reader's buffer for one step. The report describes
+;; the latest traversal. A positive cancel-after caps the rows offered.
+(defstruct Row [id: int name: string])
+(defenum Status [Idle Stopped End Cancelled OpenError ReadError TooLong Invalid])
+(defstruct Report [status: Status opens: int closes: int pulls: int rows: int cancel-after: int])
+(defstruct File [path: string report: ^Report])
+(defstruct- Cursor [reader: ^bufio.Reader report: ^Report eof?: bool])
+
+(defn complete? [xs: File] -> bool (= xs.report^.status .End))
+
+;; A positive ID of at most nine digits, then one comma and the label.
+(defn- parse [line: string] -> [row: Row valid?: bool]
+  (let [text (strings.trim-suffix (strings.trim-suffix line "\n") "\r")
+        [digits separator label] (strings.partition text ",")
+        id 0]
+    (when (or (= separator "") (> (len digits) 9) (strings.contains label ","))
+      (return (Row) false))
+    (for [ch digits]
+      (when (or (< ch 48) (> ch 57)) (return (Row) false))
+      (set! id (+ (* id 10) (- (int ch) 48))))
+    (return (Row id label) (> id 0))))
+
+(defn- next! [cursor: ^Cursor] -> [item: Row ok?: bool]
+  (let [report cursor^.report]
+    (when (and (> report^.cancel-after 0) (= report^.rows report^.cancel-after))
+      (set! report^.status .Cancelled)
+      (return (Row) false))
+    ;; A step can still stop on the unterminated final row. Declare
+    ;; success only when the consumer actually asks for the next row.
+    (when cursor^.eof? (set! report^.status .End) (return (Row) false))
+    (inc! report^.pulls)
+    (let [[line err] (bufio.reader-read-slice cursor^.reader 10)]
+      (when (= err .Buffer-Full) (set! report^.status .TooLong) (return (Row) false))
+      (when (and (!= err nil) (!= err .EOF)) (set! report^.status .ReadError) (return (Row) false))
+      (when (= err .EOF)
+        (set! cursor^.eof? true)
+        (when (= (len line) 0) (set! report^.status .End) (return (Row) false)))
+      (let [[row valid?] (parse (string line))]
+        (when (not valid?) (set! report^.status .Invalid) (return (Row) false))
+        (inc! report^.rows)
+        (return row true)))))
+
+(defn- reduce-file
+  [step: (fn [acc: $A row: Row] -> [value: A done?: bool])
+   init: A xs: File] -> A
+  (let [report xs.report]
+    (set! report^ (Report .Stopped 1 0 0 0 report^.cancel-after))
+    (let [[file err] (os.open xs.path)]
+      (when (!= err nil) (set! report^.status .OpenError) (return init))
+      (defer (os.close file) (inc! report^.closes))
+      (let [reader (bufio.Reader)
+            buffer (zero [64]byte)
+            cursor (Cursor (addr reader) report false)]
+        (bufio.reader-init-with-buf (addr reader) (os.to-reader file) (slice buffer 0))
+        (coll.reduce-cursor step init next! (addr cursor))))))
+
+(extend-type File coll.Reducible (reduce-step reduce-file))

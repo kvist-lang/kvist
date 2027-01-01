@@ -128,3 +128,32 @@ callable_repl_uses_the_same_reader :: proc(t: ^testing.T) {
     defer kvist.compile_warning_slice_delete(result.warnings)
     testing.expect(t, strings.contains(result.output, "address, status := u__read_text(u__email,"))
 }
+
+@(test)
+callable_registration_from_imported_macro :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    dir, err := os.make_directory_temp("", "kvist-callable-generator-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    main := fmt.tprintf("%s/main.kvist", dir)
+    testing.expect(t, os.make_directory(fmt.tprintf("%s/generator", dir)) == nil)
+    generator := fmt.tprintf("%s/generator/reader.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(generator,
+        "(package generator)\n" +
+        "(import \"kvist:protocols\" :refer [Callable extend-type])\n" +
+        "(defmacro defreader [type field reader]\n" +
+        "  (forms `(defstruct ~type [])\n" +
+        "         `(def ~field (~type))\n" +
+        "         `(defn ~reader [f: ~type n: int] -> int (+ n 1))\n" +
+        "         `(extend-type ~type Callable (invoke ~reader))))") == nil)
+    testing.expect(t, os.write_entire_file_from_string(main, `(package main)
+(import gen "./generator")
+(gen.defreader Field f read-value)
+(defn main [] (println (f 41)))`) == nil)
+    result, issue, ok := kvist.compile_path_with_package_artifacts(main)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    defer kvist.package_emit_result_delete(&result)
+    testing.expect(t, strings.contains(result.root.output, "read_value(f, 41)"), result.root.output)
+}

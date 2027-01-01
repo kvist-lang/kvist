@@ -3,12 +3,20 @@
 (import v "experiments/functional/api-trials/named")
 (import u "experiments/functional/api-trials/attributes/users")
 (defstruct Member [ref: raw.Entity :using])
+(defstruct Active [field: v.Flag :using])
+(def active (Active u.active))
+
 (defn one [member: Member] -> v.Tx (v.tx [member u.active false]))
+(defn wrapped [member: Member] -> v.Tx (v.tx [member active false]))
+
 (defn main []
   (let [memory (raw.Memory)
         base (raw.empty (addr memory))
         xs ([]Member [(Member (raw.entity base 123))])
         tx (->> xs (mapcat one) (into (v.Tx []))) :defer
+        other (->> xs (mapcat wrapped) (into (v.Tx []))) :defer
         item (get tx 0)]
     (defer (raw.close (addr memory)))
+    (when (or (!= (len other) 1) (!= (get other 0) item))
+      (panic "wrapped attribute changed the transaction"))
     (println (len tx) item.subject.id (= item.subject.source (raw.source base)) (= item.subject.kind .Bound))))

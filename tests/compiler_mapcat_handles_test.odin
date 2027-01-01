@@ -114,3 +114,45 @@ mapcat_observes_promoted_record_arguments :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+mapcat_checks_promoted_constructor_arguments :: proc(t: ^testing.T) {
+    // Both arguments are wrappers. The first can only be observed, the
+    // second supplies the text copied into the returned record.
+    for sample in ([]struct{field, extra: string, accepts: bool}{
+        {"title", "unrelated", true},
+        {`(Title (Label "literal"))`, "other-first", true},
+        {"title", "competing", false},
+        {`(Title (Label (string input.ref.bytes)))`, "unrelated", false},
+        {`(Title (Label input.ref.text))`, "unrelated", false},
+        {`(Ambiguous label label)`, "unrelated", false},
+    }) {
+        source := fmt.tprintf(`(package main)
+(defstruct Entity [id: int text: string bytes: []byte])
+(defstruct Member [ref: Entity :using])
+(defstruct Label [text: string])
+(defstruct Title [field: Label :using])
+(defstruct Ambiguous [a: Label :using b: Label :using])
+(defstruct Other [tag: int])
+(def label (Label "static"))
+(def title (Title label))
+(defstruct Row [id: int text: string])
+(def Batch (dynamic Row))
+(defn render [item: Entity field: Label enabled: bool] -> Row (Row item.id field.text))
+(defn unrelated [item: Entity field: Other enabled: $T] -> Row (Row))
+(defn other-first [item: $T field: Other enabled: bool] -> Row (Row))
+(defn competing [item: Entity field: Label enabled: $T] -> Row (Row))
+(def project (overload render %s))
+(defn emit [input: Member] -> Batch (Batch [(project input %s true)]))
+(defn select [xs: []Member] -> Batch (into Batch (mapcat emit) xs))`, sample.extra, sample.field)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expectf(t, ok == sample.accepts, "%v: %s", sample, issue.message) { continue }
+        if ok {
+            testing.expect_value(t, strings.count(output, "defer delete(kvist_xform_"), 1)
+        } else {
+            testing.expect(t, strings.contains(issue.message, "mapcat"), issue.message)
+        }
+    }
+}

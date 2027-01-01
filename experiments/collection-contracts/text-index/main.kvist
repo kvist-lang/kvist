@@ -84,3 +84,30 @@
       (t.is (> track.total-allocation-count 2))
       (t.is (= track.current-memory-allocated 0))
       (t.is (and (not complete) (= (len dst) 0) (= (cap dst) 0))))))
+
+(defn must-not-publish? [rows: []Note] -> bool
+  (panic "checked a source after an allocation failure"))
+
+(t.deftest failed-build-never-asks-for-approval
+  (let [space (zero [8192]byte) pool (zero tlsf.Allocator)
+        saved context.allocator track (zero mem.Tracking-Allocator)
+        large (zero [16384]byte)
+        rows ([]Note [(Note .North "first") (Note .South (string (slice large 0)))])]
+    (t.is (= (tlsf.init-from-buffer (addr pool) (slice space 0)) .None))
+    (defer (tlsf.destroy (addr pool)))
+    (mem.tracking-allocator-init (addr track) (tlsf.allocator (addr pool)) saved)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [[live built] (idx.build delivery ([]Note [(Note .North "old")]))
+          old (raw-data live[Channel.North])
+          before track.current-memory-allocated
+          calls track.total-allocation-count
+          changed (idx.refresh! delivery must-not-publish? (addr live) rows)
+          intact (and built (not changed) (= old (raw-data live[Channel.North]))
+                      (= live[Channel.North] "old") (= (len live) 1)
+                      (> track.total-allocation-count calls)
+                      (= track.current-memory-allocated before))]
+      (idx.destroy! (addr live))
+      (set! context.allocator saved)
+      (t.is intact)
+      (t.is (= track.current-memory-allocated 0)))))

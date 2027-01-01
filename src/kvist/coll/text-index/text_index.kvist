@@ -52,3 +52,20 @@
       (destroy! (addr dst))
       (return (zero (map K string)) false))
     (return dst true)))
+
+(defn refresh!
+  "Build a replacement, then ask the source owner whether to publish it.
+  Return false on allocation failure or rejection, preserving the old
+  table. A successful refresh invalidates all previous reads of dst."
+  [$entry: (fn [row: T] -> [key: $K text: string])
+   $accept?: (fn [source: C] -> bool)
+   dst: (ptr (map K string)) xs: (coll.Reducible $C $T)] -> bool
+  (let [[candidate built] (build entry xs)]
+    (when (not built) (return false))
+    (when (not (accept? xs))
+      (destroy! (addr candidate))
+      (return false))
+    (let [previous dst^]
+      (set! dst^ candidate)
+      (destroy! (addr previous)))
+    true))

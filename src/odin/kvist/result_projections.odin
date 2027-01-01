@@ -50,9 +50,13 @@ result_projected_overload :: proc(e: ^Emitter, group: ^Const_Decl, inputs: []str
         if !found { return nil }
         if !proc_accepts_positional_arg_count(fn, len(inputs)) { continue }
         if len(fn.params) != len(inputs) || len(fn.where_constraints) != 0 { return nil }
-        for p in fn.params { if strings.contains(p.ty, "$") { return nil } }
+        // A generic argument cannot prove selection, but a disjoint
+        // concrete parameter still rules out the whole candidate.
+        generics := proc_decl_generic_candidates(fn)
+        defer delete(generics)
         for input, i in inputs {
             target := fn.params[i].ty
+            if strings.contains(target, "$") || generic_param_in_slice(generics[:], target) { continue }
             _, match := result_projection(e, input, "", target)
             if match == .Missing {
                 // A missing subrecord excludes a concrete record or scalar.
@@ -64,7 +68,7 @@ result_projected_overload :: proc(e: ^Emitter, group: ^Const_Decl, inputs: []str
             }
             if match != .Unique { return nil }
         }
-        if selected != nil { return nil }
+        if len(generics) != 0 || selected != nil { return nil }
         selected = fn
     }
     return selected

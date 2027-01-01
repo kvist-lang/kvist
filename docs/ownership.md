@@ -977,6 +977,12 @@ builds a fresh one. Reads borrow each copy until replacement or
 destruction. Never mix borrowed entries into a table whose values
 will be released by `idx.destroy!`.
 
+For a [complete refresh](../experiments/collection-contracts/refresh/README.md),
+`idx.refresh!` keeps the previous allocation alive through the last
+projection and the approval callback. A successful refresh invalidates
+every old view. Failure releases only the candidate. Both tables can be
+live at once and the caller needs exclusive access during the operation.
+
 The check records a possible borrow for the table as a whole. A later
 write might update a different entry, so it cannot cancel an earlier
 borrow. Arbitrary pointer aliases, opaque owners, and mutations hidden

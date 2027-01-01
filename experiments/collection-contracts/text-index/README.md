@@ -23,11 +23,14 @@ text for that key, including when the new string is empty.
 | --- | --- |
 | `(idx.build delivery rows)` | Frees all partial results and returns a zero map and `false`. Empty input succeeds. |
 | `(idx.copy-into! delivery (addr messages) rows)` | Stops at the failed row and returns `false`. Earlier writes stand and a failed replacement preserves the previous value for that key. |
+| `(idx.refresh! delivery accept? (addr messages) rows)` | Frees the candidate and preserves the previous table. A rejected source has the same effect. |
 
-Both use [keyed reduction](../../../docs/packages.md#reducing-by-key).
-A source only needs `coll.Reducible`. Check any read error reported by
-the source separately before publishing the result. The boolean covers
-the index's own allocations.
+All three use [keyed reduction](../../../docs/packages.md#reducing-by-key).
+A source only needs `coll.Reducible`. With `build` and `copy-into!`,
+the boolean covers the index's own allocations. Check the source
+separately. With [refresh!](../refresh/README.md), supply a predicate
+that checks the source after the build. The old table is released only
+when that check succeeds. An accepted empty input clears the table.
 
 ## Ownership
 

@@ -128,7 +128,9 @@ scope. Use distinct local names for those cases.
 The [bound subject](bound.kvist.in) wraps an entity in a by-value
 `:using` field. The callback gives the wrapper itself to `v.tx`.
 It must produce an edit bound to the original database. Passing the
-numeric ID alone would lose that information.
+numeric ID alone would lose that information. A second callback wraps
+the attribute in another `:using` record. The two resulting changes
+must compare equal, including the field declaration and assigned value.
 
 ```sh
 work=$(mktemp -d)
@@ -138,7 +140,7 @@ cp experiments/functional-vev/transactions/bound.kvist.in "$work/main.kvist"
 ```
 
 Expect `1 123 true true` for the count, subject ID, source equality
-and bound kind. The generated loop releases the temporary transaction
+and bound kind. Each generated loop releases its temporary transaction
 once. The [compiler tests](../../../tests/compiler_mapcat_handles_test.odin)
 also exercise ambiguous promotions and callbacks that would retain
 borrowed text. Only a unique by-value path can justify the projection.

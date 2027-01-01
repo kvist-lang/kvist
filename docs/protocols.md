@@ -173,6 +173,13 @@ a fresh quota each time. With `take 0` the source expression is evaluated
 and the reducer is never called. A `for` loop still needs an iterable
 source. See [transform sources](transforms.md#sources).
 
+A reducer returns its accumulator even when reading fails. When an
+application needs every row, the source can record the outcome in a
+caller-owned report. The [contact reader](../experiments/collection-contracts/refresh/README.md)
+records exhaustion, cancellation, consumer stop and read errors
+separately. After the file closes, `idx.refresh!` checks the report
+through a predicate supplied by the caller.
+
 ### Traversing an indexed source
 
 When a type already supplies both `Counted` and `Indexed`, its author can
@@ -303,6 +310,11 @@ can serve as a unary callback in `map`, `filter`, a saved `comp`, or a
 function parameter with a matching signature. Kvist generates a
 procedure that supplies the constant. A local receiver needs an explicit
 `fn` to capture it in a callback.
+
+A library macro can emit the public `extend-type` call together with
+the type and its constant. The [reader generator](../experiments/callable/README.md#generate-typed-readers)
+uses the same one-method, named-procedure contract as a direct call.
+The standard compiler checks every generated registration separately.
 
 The [attribute example](../experiments/callable/README.md) uses the same
 mechanism with a reader that returns a string and a status.

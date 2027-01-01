@@ -696,10 +696,15 @@ or runes. The package uses `coll.keyed` with any `Reducible` source.
 * `(idx.copy-into! entry (addr dst) xs)` updates an empty or exclusively
   managed table. On allocation failure it returns false and keeps all
   earlier updates.
+* `(idx.refresh! entry accept? (addr dst) xs)` builds a replacement.
+  After a successful build it calls `(accept? xs)` once. A true result
+  replaces the whole table and releases the previous copies. Allocation
+  failure or rejection returns false and preserves the old table.
 * `(idx.destroy! (addr dst))` frees both the copies and the map.
 
-Use the same allocator for all value operations. Check source errors
-separately. See the [example and ownership rules](../experiments/collection-contracts/text-index/README.md)
+Use the same allocator for all value operations. A fallible source
+can expose a report to the [approval callback](../experiments/collection-contracts/refresh/README.md).
+With `build` and `copy-into!`, check that report separately. See the [example and ownership rules](../experiments/collection-contracts/text-index/README.md)
 and [replacement semantics](ownership.md#storing-and-replacing-text-values).
 
 ### Selecting by a key
