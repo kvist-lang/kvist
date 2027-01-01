@@ -15,6 +15,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "borrowed_result_cleanup_checks_the_selected_slot",
     "projection_calls_follow_forwarded_record_fields",
     "projection_calls_recheck_imported_record_fields",
     "projection_storage_joins_conditional_inputs",
