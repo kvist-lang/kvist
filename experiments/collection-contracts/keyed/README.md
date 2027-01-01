@@ -6,11 +6,13 @@ stores repeated gate IDs and uses a fixed tariff for this trip. Both
 can run the same policy in standard Kvist.
 
 ```clojure
-(f.keyed ticket until-limit (Trip) bill)
-(f.keyed tariff until-limit (Trip) gates)
+(import coll "kvist:coll")
+
+(coll.keyed ticket until-limit (Trip) bill)
+(coll.keyed tariff until-limit (Trip) gates)
 ```
 
-The [library trial](fold/fold.kvist) needs only `coll.Reducible`.
+The [library implementation](../../../src/kvist/coll/keyed.kvist) needs only `coll.Reducible`.
 `ticket` and `tariff` each return a gate ID and an amount in cents.
 The step receives those two values with the current accumulator. It
 returns the next accumulator and a stop flag. Forwarding both results
@@ -29,20 +31,19 @@ the reference and both folds together allocate zero times through
 Use [core.reduce-kv](../../../src/kvist/core/maps.kvist) for a native
 map. Here keys can repeat and source order matters. Constructing a map
 first would discard information. A keyed consumer of an existing
-reducible needs no extra source protocol. This explicit trial covers
-plain values and leaves the core API unchanged.
+reducible needs no extra source protocol. Import `kvist:coll` explicitly for these operations.
 
 ## One accumulator per gate
 
 A separate limit for each gate changes what the caller must remember.
-[`by-key!`](fold/fold.kvist) uses the same `keyed` fold with a
+[`by-key!`](../../../src/kvist/coll/keyed.kvist) uses the same `keyed` fold with a
 caller-owned native map. The caller can carry the account balances from
 an itemized bill into a compressed stream.
 
 ```clojure
 (let [accounts (make (map int Account)) :defer]
-  (or (f.by-key! ticket spend (addr accounts) bill)
-      (f.by-key! tariff spend (addr accounts) gates)))
+  (or (coll.by-key! ticket spend (addr accounts) bill)
+      (coll.by-key! tariff spend (addr accounts) gates)))
 ```
 
 Each step receives the previous account, a presence flag, the gate
@@ -64,8 +65,8 @@ allocations through `context.allocator` for the bill and 30,000 streamed
 visits in debug and optimized builds. The test measures after reserving
 the map and checks for zero live bytes after deletion. Generated code
 does one map read and one assignment per item. Keep `coll.count-into!`
-for simple counts. This trial uses plain keys and accumulators and
-provides no cleanup for replaced resources or storage behind borrowed
+for simple counts. This example uses plain keys and accumulators.
+The library provides no cleanup for replaced resources or storage behind borrowed
 keys.
 
 ## Apply one change or consume a stream
@@ -74,8 +75,8 @@ A single adjustment can use the same policy as a whole trip. If the
 first call reaches the limit, short circuiting skips the stream.
 
 ```clojure
-(or (f.update-entry! spend (addr accounts) 7 (i64 15))
-    (f.by-key! tariff spend (addr accounts) gates))
+(or (coll.update-entry! spend (addr accounts) 7 (i64 15))
+    (coll.by-key! tariff spend (addr accounts) gates))
 ```
 
 The [task example](../../functional-vev/summaries/README.md#preview-a-shared-prerequisite)
@@ -94,6 +95,14 @@ and `data.assoc` to keep each price list. It calls the very same
 increase from zero to five and preserve the existing quote. The first
 Data snapshot still contains only gate 4. Storing a numeric price is
 an application choice. Only the policy needs to be shared here.
+
+### Application comparisons
+
+The [Ro Next export](../../ro-config/keyed/README.md) builds a table
+of eligible actors once and reuses it across profiles. The [Vev invoice
+comparison](../../functional-vev/invoices/README.md) keeps the original
+transducer as a control. Filtering paid invoices is simpler with `keep`.
+Both examples borrow strings from a source that outlives the table.
 
 ### Callback boundary
 

@@ -12,6 +12,10 @@ on the same snapshot. A [link preview](summaries/README.md#preview-a-shared-prer
 uses one rule to scan existing links and check a proposed link. It
 identifies both tasks that would share a prerequisite.
 
+The [invoice comparison](invoices/README.md) measures a keyed fold
+and the existing transducer on the same join, including a failure
+after two currencies have contributed to the totals.
+
 The [journal reader](journal/README.md) uses the same Kvist cursor loop as
 a [weather file](../collection-contracts/rows/README.md). A consumer can
 stop after two edits while a writer still validates every frame.

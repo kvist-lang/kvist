@@ -636,6 +636,52 @@ more keys to an existing table.
 For counts that must outlive a Data source, use `(data.count-by data.retain xs)`
 on Data keys. See [examples and storage measurements](../experiments/collection-contracts/counts/README.md).
 
+### Reducing by key
+
+A source can offer the same key many times. Use `coll.keyed` for one
+running result, or `coll.by-key!` to keep one result per key in a native
+map. Both take a projection returning two values and visit items in the
+order supplied by the source. An empty source leaves the seed or table
+unchanged.
+
+```clojure
+(import coll "kvist:coll")
+
+(defstruct Charge [gate: int cents: int])
+(defn entry [x: Charge] -> [key: int value: int]
+  (return x.gate x.cents))
+
+(defn spend [prior: int present?: bool gate: int cents: int]
+    -> [next: int stop?: bool]
+  (let [total (+ prior cents)]
+    (return total (>= total 30))))
+
+(let [bill ([]Charge [(Charge 7 15) (Charge 3 20) (Charge 7 15) (Charge 4 5)])
+      totals (make (map int int)) :defer]
+  (println (coll.by-key! entry spend (addr totals) bill))
+  (println totals[7] totals[3] (len totals)))
+```
+
+This prints `true` and `30 20 2`. Gate 7 reaches the limit on its second
+visit. The table includes that charge and the source stops before gate 4.
+
+| Call | Step arguments | Result |
+| --- | --- | --- |
+| `(coll.keyed entry step init xs)` | accumulator, key, value | Final accumulator |
+| `(coll.by-key! entry step dst xs)` | prior, present?, key, value | Whether the step stopped the source |
+| `(coll.update-entry! step dst key value)` | prior, present?, key, value | Stop flag for this one update |
+
+Each step returns the next value and a boolean. On a miss, the map
+operations supply the zero value and `false`. A stored zero has
+`present?` set to `true`. Both operations write before reporting a stop.
+Check a fallible source separately. Earlier writes survive a read error.
+
+The caller owns the table. Keep borrowed keys and values alive through
+the last access. Use plain entries that need no cleanup on replacement.
+For immutable updates see [Data](data.md). For a single count per key
+use `coll.count-by`. The [worked examples](../experiments/collection-contracts/keyed/README.md)
+cover duplicate keys, early exit and reusing an existing table.
+
 ### Selecting by a key
 
 `coll.min-by` and `coll.max-by` work with any `Reducible`. They evaluate
