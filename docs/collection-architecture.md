@@ -23,7 +23,7 @@ include generated code, ownership checks and a callback forwarding issue.
 | Area | Verified | Still open |
 |---|---|---|
 | A. Static foundation | Built-in operations select explicitly installed implementations. Removing an adapter on a warm build removes that capability. | [Named reduction, size and index adapters](protocols.md#collection-contracts) now work in standard Kvist. Check new capabilities separately. |
-| B. Reduction | All three consumers share source selection, transform parsing and direct loop generation. | Ordinary `for` still needs an iterator. Callback projections and folds have separate borrow rules. |
+| B. Reduction | All three consumers share source selection, transform parsing and direct loop generation. | Ordinary `for` still needs an iterator. Multiple receivers can make the origin of an item ambiguous. |
 | C. Library steps | [Named library rules](../experiments/open-transforms/README.md) accept typed configuration and support checked completion on arrays, reduction-only sources and iterators. | The [second decoder](../experiments/framed-stream/README.md) works. Keep the implementation interface private while evaluating simpler library definitions. |
 | D. Common library | [31 core operations](packages.md#core-collections), including sampling and adjacent values. | [Owned grouping](../experiments/owned-groups/README.md) still relies on a private producer contract. |
 | E and F | Direct callbacks preserve identity across wrappers. Managed named results and generic collection returns have new lifetime regressions. | Escaping closures and shared compiler queries remain separate work. |
@@ -60,6 +60,29 @@ result, the borrow check follows the receiver and any other `T` or
 when the receiver comes first. The signature alone cannot authorize a
 delete. For example, a seed contributes its existing entries even when
 `(take 0)` prevents every pull from the new source.
+
+### From a declaration to a borrow check
+
+The [collection contract](../src/odin/kvist/collection_contracts.odin)
+reads the linked protocol, formal parameters and returns before generic
+specialization. Parameter names and type variable names can change.
+The [selection example](../experiments/collection-contracts/selection/main.kvist)
+puts the receiver first and a callback last.
+
+| Declaration relationship | Possible source of returned storage |
+|---|---|
+| The receiver supplies `T` and the procedure returns `T` or `[T, bool]` | The item returned by the receiver. |
+| A callback accepts `T` and returns `U` or `[U, bool]` | The first callback result. Reading the item only to compute a flag does not retain it. |
+| A step takes `A` and `T` and returns `A` | The original seed, even on empty input, and any item the callback keeps. A history may keep earlier accumulators. |
+| An array or map contains groups of `T` | Each copied descriptor can still point at the receiver's storage. |
+
+The same facts inform checks for scratch storage, deferred owners and
+[rejected projections](ownership.md#rejected-native-results). The
+analysis requires a unique receiver and callback for the shared
+projection rule. A result type alone cannot show that the consumer ignores
+a rejected value or that a reducer returns the same pointer. Both
+decisions need evidence from the body. A change to an imported body
+invalidates callers that used it as evidence.
 
 New source types belong in adapters. A new transformation should first
 use a [library rule](../experiments/open-transforms/README.md). Changes to
