@@ -1,0 +1,35 @@
+(package text-index)
+(import coll "kvist:coll")
+(import strings "core:strings")
+
+(defn- copy-entry! [table: (ptr (map $K string)) k: K text: string]
+    -> [next: (ptr (map K string)) done?: bool]
+  (let [[fresh error] (strings.clone text)]
+    (when (!= error nil) (return nil true))
+    (let [[_ slot inserted? issue] (map-entry table k)]
+      (when (!= issue nil)
+        (delete fresh)
+        (return nil true))
+      (let [previous slot^]
+        (set! slot^ fresh)
+        (when (not inserted?) (delete previous)))
+      (return table false))))
+
+(defn copy-into!
+  "Copy each projected string into a caller-owned table with stable keys.
+  Replace previous copies in source order. Return false on allocation
+  failure, leaving earlier writes in place. Use destroy! after the last read."
+  [$entry: (fn [row: T] -> [key: $K text: string])
+   dst: (ptr (map K string)) xs: (coll.Reducible $C $T)] -> bool
+  (!= (coll.keyed entry
+        (fn [table: (ptr (map K string)) key: K value: string]
+            -> [next: (ptr (map K string)) done?: bool]
+          (copy-entry! table key value))
+        dst xs) nil))
+
+(defn destroy!
+  "Release the stored copies and the table, then reset the caller's map."
+  [dst: (ptr (map $K string))]
+  (for [_ value dst^] (delete value))
+  (delete dst^)
+  (set! dst^ (zero (map K string))))
