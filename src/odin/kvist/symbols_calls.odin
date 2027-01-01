@@ -129,11 +129,11 @@ inspection_output :: proc(header: string, rows: []Inspection_Row, allocator: run
     return strings.clone(strings.to_string(out), allocator)
 }
 
-// Odin still calls the group. A unique struct key can separately prove
+// Odin still calls the group. A unique nominal key can separately prove
 // whose text the result borrows. Keep the emitted symbol on both rows.
 inspect_overload_group :: proc(e: ^Emitter, form: CST_Form, source: string) {
     inspect_call_use(e, form.items[0].span, "group", source, "resolved by Odin")
-    if reader := struct_text_reader(e, source, form.items[1:]); reader != nil {
+    if reader := nominal_result_member(e, source, form.items[1:]); reader != nil {
         inspect_named_results(e, form, reader, source)
     }
 }

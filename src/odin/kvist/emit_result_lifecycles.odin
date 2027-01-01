@@ -105,10 +105,35 @@ result_symbol_maps_to_name :: proc(form: CST_Form, name: string) -> bool {
     return mapped == name
 }
 
-// A concrete struct key can select a reader while another argument owns
-// the bytes. One position alone must exclude every other member. Preserve
-// Odin's call spelling and skip implicit promotion, defaults and generics.
-struct_text_reader :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc_Decl {
+// Preserve declaration identity through aliases. Two distinct keys can
+// have identical storage and still select different overloads.
+Nominal_Argument :: struct {
+    record: ^Struct_Decl,
+    scalar: ^Const_Decl,
+}
+
+nominal_argument :: proc(e: ^Emitter, ty: string) -> Nominal_Argument {
+    if caller_type_variable(e, ty) { return {} }
+    if record, known := find_struct_decl(e, ty); known {
+        for field in record.fields {
+            if field.is_using { return {} }
+        }
+        return {record = record}
+    }
+    name := resolved_zero_type_text(e, ty, preserve_distinct = true)
+    if idx, found := e.const_indices[name]; found {
+        literal := &e.decls[idx].const_decl
+        if literal.is_type_alias && strings.has_prefix(literal.type_alias, "distinct ") &&
+           type_name_is_plain_scalar(e, name, 0) {
+            return {scalar = literal}
+        }
+    }
+    return {}
+}
+
+// One argument alone must exclude every other member. Only inspect the
+// results after identifying that member. Odin still calls the group.
+nominal_result_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc_Decl {
     group, found := find_overload_decl(e, name)
     if !found || group.operation != nil || group.derived_overload != nil ||
        len(group.extension_members) != 0 { return nil }
@@ -125,27 +150,31 @@ struct_text_reader :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc
             ty, _ = lookup_local_type(e, symbol)
             if ty == "" { continue }
         } else if _, shadowed := lookup_local_type(e, symbol); shadowed { continue }
-        actual, known := find_struct_decl(e, ty)
-        if !known { continue }
-        for field in actual.fields {
-            if field.is_using { continue positions }
-        }
+        actual := nominal_argument(e, ty)
+        if actual == {} { continue }
         selected: ^Proc_Decl
         for member in group.overload_members {
             fn, visible := find_proc_decl(e, member)
             if !visible || len(fn.params) != arity { return nil }
             // The same label may occupy different slots in each member.
             // Prove selection on the actual argument, never the label.
-            slot, known_slot := call_parameter_index({fn, args, named}, i)
+            call := selected_arguments(fn, args, e)
+            if call.named_start != named { continue positions }
+            slot, known_slot := call_parameter_index(call, i)
             if !known_slot { continue positions }
-            kind, concrete := find_struct_decl(e, fn.params[slot].ty)
-            if !concrete { continue positions }
+            kind := nominal_argument(e, fn.params[slot].ty)
+            if kind == {} { continue positions }
             if kind != actual { continue }
             if selected != nil { continue positions }
             selected = fn
         }
-        if selected == nil || len(selected.returns.named) != 2 ||
-           selected.returns.named[0].ty != "string" || selected.returns.named[1].ty != "bool" { continue }
+        if selected == nil || len(selected.returns.named) < 2 { continue }
+        results := selected.returns.named[:]
+        if len(results) != 2 || results[0].ty != "string" || results[1].ty != "bool" {
+            for result in results[:len(results)-1] {
+                if !type_text_is_plain_value(e, result.ty) { continue positions }
+            }
+        }
         if named >= 0 {
             slots := direct_argument_slots(selected, args)
             defer delete(slots)
@@ -163,7 +192,7 @@ struct_text_reader :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc
 named_result_call_decl :: proc(e: ^Emitter, form: CST_Form) -> (^Proc_Decl, bool) {
     if form.items[0].local_call { return nil, false }
     name, decl, _ := resolve_direct_source_call(e, form.items[0].text, form.items[1:])
-    if decl == nil { decl = struct_text_reader(e, name, form.items[1:]) }
+    if decl == nil { decl = nominal_result_member(e, name, form.items[1:]) }
     when STATIC_PROTOCOLS {
         if decl == nil {
             contract := operation_contract(e, name)

@@ -125,7 +125,7 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form, owner: ^Proc_Decl = n
     if !direct {
         member, selected := resolve_overload_member(e, name, args)
         if !selected && !call.items[0].local_call {
-            member = struct_text_reader(e, name, args)
+            member = nominal_result_member(e, name, args)
             selected = member != nil
         }
         if !selected || member == nil {
@@ -241,7 +241,7 @@ validate_try_cleanup :: proc(e: ^Emitter, call: CST_Form) -> (Compile_Error, boo
     types := try_call_result_types(e, call)
     defer delete(types)
     if len(types) < 2 { return {}, true }
-    _, decl, _ := resolve_proc_call_decl(e, call.items[0].text)
+    decl, _ := named_result_call_decl(e, call)
     for ty, i in types[:len(types)-1] {
         if !type_text_is_dynamic_array(ty) && !type_text_is_map(ty) &&
            ty != "string" && !type_text_is_slice(ty) {
