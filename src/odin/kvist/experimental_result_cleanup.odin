@@ -96,7 +96,7 @@ nested_cleanup_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: strin
         name := map_name(form.text)
         defer delete(name)
         local, found := result_path_lookup(frame, name)
-        if !found || local.cleanup || !mapcat_buffer_stable(frame, local, ty) { return false }
+        if !found || !result_buffer_stable(frame, local, ty) { return false }
         outer := frame
         outer.locals = frame.locals[:local.scope]
         outer.depth += 1
