@@ -55,6 +55,7 @@ projected_map_slot :: proc(e: ^Emitter, form: CST_Form, part: Map_Part, selected
         if inner > 0 { slot = forwarded_key_source(e, form, fn, body.items[inner]) }
     }
     if slot > 0 && depth == 0 {
+        if form.items[slot].kind == .String { return 0 }
         ty, known := obvious_form_type(e, projected_key_root(form.items[slot]))
         if !known || !(projected_data_source(ty) || ty == "string") { return 0 }
     }

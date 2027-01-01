@@ -3,6 +3,20 @@ package kvist
 import "core:fmt"
 import "core:strings"
 
+// Both surface spellings of a pointer dereference name the same
+// destination. Keep the original source span for diagnosis.
+indexed_map_target :: proc(place: CST_Form) -> (CST_Form, bool) {
+    head := decl_head_name(place)
+    if (head != "__kvist_index" && head != "odin-get") || len(place.items) != 3 { return {}, false }
+    table := place.items[1]
+    if decl_head_name(table) == "deref" && len(table.items) == 2 { return table.items[1], true }
+    if table.kind == .Symbol && strings.has_suffix(table.text, "^") {
+        table.text = strings.trim_suffix(table.text, "^")
+        return table, true
+    }
+    return table, false
+}
+
 // A shared type variable makes a store possible. Require an indexed
 // write as well, including writes performed by a helper on the same
 // pointer. Merely looking up a projected key does not retain it.
@@ -37,12 +51,8 @@ map_pointer_writes_entry :: proc(e: ^Emitter, forms: []CST_Form, dst: string, de
             continue
         }
         if (head == "set!" || head == "mut!") && len(form.items) >= 3 {
-            place := form.items[1]
-            if (decl_head_name(place) == "odin-get" || decl_head_name(place) == "__kvist_index") && len(place.items) == 3 {
-                table := place.items[1]
-                if decl_head_name(table) == "deref" && len(table.items) == 2 &&
-                   result_symbol_maps_to_name(table.items[1], dst) { return true }
-            }
+            table, pointer := indexed_map_target(form.items[1])
+            if pointer && result_symbol_maps_to_name(table, dst) { return true }
         }
         if head != "" {
             for arg, i in form.items[1:] {
@@ -180,6 +190,7 @@ record_projected_stores :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl) -> 
             slot := projected_store_slot(e, form, fn, dst.slot, part)
             if slot == 0 { continue }
             source := form.items[slot]
+            if source.kind == .String { continue }
             input, typed := obvious_form_type(e, projected_key_root(source))
             if !typed || !(projected_data_source(input) || input == "string") { continue }
             if issue := record_map_text(e, name, part, source); issue.message != "" { return issue }
@@ -193,11 +204,7 @@ record_projected_stores :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl) -> 
 }
 
 record_indexed_store :: proc(e: ^Emitter, place, value: CST_Form) -> Compile_Error {
-    head := decl_head_name(place)
-    if (head != "__kvist_index" && head != "odin-get") || len(place.items) != 3 { return {} }
-    table := place.items[1]
-    pointer := decl_head_name(table) == "deref" && len(table.items) == 2
-    if pointer { table = table.items[1] }
+    table, pointer := indexed_map_target(place)
     if table.kind != .Symbol { return {} }
     name := map_name(table.text)
     defer delete(name)

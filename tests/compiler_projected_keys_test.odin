@@ -213,6 +213,7 @@ projected_values_follow_updates_across_callbacks :: proc(t: ^testing.T) {
     for write in ([]string{
         "(discard (coll.by-key! pick latest out xs))",
         `(set! (get (deref out) "item") (data.string (get (get xs 0) :id)))`,
+        `(set! (get out^ "item") (data.string (get (get xs 0) :id)))`,
     }) {
         source := fmt.tprintf("%s(defn bad [out: (ptr (map string string))] (let [xs (rows)] %s))", prefix, write)
         if !testing.expect(t, os.write_entire_file_from_string(path, source) == nil) { return }
