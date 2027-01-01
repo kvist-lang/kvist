@@ -82,6 +82,7 @@ FOCUSED = (
     "generated_package_names_use_the_callers_spelling_and_scope",
     "macro_name_preserves_source_spelling_while_update_uses_the_resolved_function",
     "callable_generated_receivers_are_distinct_across_packages",
+    "local_callable_callbacks_respect_signatures_and_borrowing",
     "generated_package_procedures_follow_the_invocation_scope",
     "generated_package_procedures_validate_visibility_after_expansion",
     "mapping_preserves_caller_generics",

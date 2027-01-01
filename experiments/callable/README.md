@@ -116,6 +116,16 @@ before passing the closed procedure to a collection operation. A scalar
 `map` cannot drop a status. A query applied to the wrong input type
 reports the error at the imported query name in the client.
 
+### Bind a reader to local data
+
+`(u.lookup users)` returns a reader over the supplied slice and a flag.
+The [client](activity.kvist) tries indices `[-1 1 0]`. With two users,
+`(coll.some reader ids)` skips the invalid index and finds the second
+user. A saved `(comp (keep reader) u.activity)` sums three attempts.
+Inside a nested scope a new reader sees only the first row and sums zero.
+Running the saved query there still gives three. The caller owns the
+rows throughout.
+
 ### Compare the applications
 
 The [Vev ledger](ledger/README.md) uses checked database entities.

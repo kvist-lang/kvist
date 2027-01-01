@@ -308,8 +308,27 @@ passed to `scale-one` is still a `Scale`. A direct call can also use a
 local whose concrete struct type Kvist can infer. A package constant
 can serve as a unary callback in `map`, `filter`, a saved `comp`, or a
 function parameter with a matching signature. Kvist generates a
-procedure that supplies the constant. A local receiver needs an explicit
-`fn` to capture it in a callback.
+procedure that supplies the constant.
+
+A local receiver can carry data chosen at runtime. In a unary transform
+or a positional call to a named function with a static callback parameter
+(`$f`), Kvist captures the receiver as it would in a typed `fn`.
+The [lookup example](../experiments/callable/activity.kvist) reads users
+from a slice by index.
+
+```clojure
+(let [[reader ready] (u.lookup users)
+      [row found] (coll.some reader ids)
+      selected (comp (keep reader) u.activity)]
+  (when (and ready found) (println row.attempts))
+  (transduce selected + 0 ids))
+```
+
+A saved transformation keeps the receiver value from the binding site,
+even if a nested scope reuses its name. The caller must keep the
+underlying rows alive. A parameter declared as `u.Lookup` still gets
+the struct itself. Use a typed `fn` to adapt a signature or decide what
+to do with an additional status.
 
 For a stateless reader, [`kvist:protocols/readers`](../src/kvist/protocols/readers/readers.kvist)
 can generate the receiver type, constant and registration together.
@@ -543,7 +562,7 @@ database handle alone cannot prove how long that email stays valid.
 | `defprotocol`, explicit constraints on several receivers and ordinary qualified or referred calls | Inferred public constraints and overloads of constrained procedures |
 | `extend-type` with a named, typed procedure, including a private one | Inline method bodies, grouped adoptions and `:source` iterators |
 | Unary scalar methods in typed pipelines and plain lookup methods as static readers | Runtime method values and arbitrary callback results |
-| [Callable struct values](#calling-a-struct-value) with one input and static callbacks for constants | Multiple arities, implicit capture of local receivers and discarding a status in a scalar pipeline |
+| [Callable struct values](#calling-a-struct-value) with one input, including local readers in unary transforms and static callback positions | Multiple arities, escaping closures and discarding a status in a scalar pipeline |
 | One application-wide choice per pair, made at compile time | Runtime dispatch and per-call adapter selection |
 
 Use an ordinary function argument when the caller already knows which

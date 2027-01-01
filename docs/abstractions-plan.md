@@ -379,6 +379,20 @@ their own policies for missing evidence, blocked changes and payment
 status. Keep the shared vocabulary to readers, saved transformations
 and existing reductions.
 
+### Readers bound to a database value
+
+In an archive of Vev `a859f430`, the invoice report could use
+`(comp (keep bills) (map b.due))` directly after binding `bills`
+to the current database. The same reader worked with `coll.some`
+for both a missing invoice and a later hit. All 54 invoice tests
+passed in debug and optimized builds with memory tracking. The known
+file handle warning in `durable/pages/read.kvist` remains.
+
+The [standalone lookup](../experiments/callable/activity.kvist)
+exercises the same capture with a slice. The compiler uses the
+existing typed function path and its lifetime checks. Saving a
+transform preserves the receiver chosen at the binding site.
+
 **Next decision.** Compare whole application workflows on a standard
 installation. Start with the checked invoice report and configuration
 review. Measure the client code and adapters needed for each operation,

@@ -148,6 +148,59 @@ callable_bind_names :: proc(e: ^Emitter, binding: Binding, start: int) {
     }
 }
 
+// Materialize the same typed fn as an explicit call through the local.
+// Do this before transform snapshots and flow analysis so both see the
+// ordinary capture, including any borrows in the receiver and result.
+local_callable_literal :: proc(e: ^Emitter, receiver: CST_Form, reader: ^Proc_Decl) -> CST_Form {
+    site := receiver.span
+    input := transform_item_name(e, stem = "invoke_input")
+    params := CST_Form{kind = .Vector, span = site}
+    append(&params.items, make_symbol_form(fmt.tprintf("%s:", input), site), make_symbol_form(reader.params[1].ty, site))
+    result := make_symbol_form(reader.returns.single_ty, site)
+    if reader.returns.kind == .Named {
+        result = CST_Form{kind = .Vector, span = site}
+        for slot, i in reader.returns.named {
+            name := transform_item_name(e, stem = fmt.tprintf("invoke_result_%d", i))
+            append(&result.items, make_symbol_form(fmt.tprintf("%s:", name), site), make_symbol_form(slot.ty, site))
+        }
+    }
+    call := flow_form(reader.name, site, receiver, make_symbol_form(input, site))
+    literal := flow_form("fn", site, params, make_symbol_form("->", site), result, call)
+    literal.source_text = mapping_call_label(receiver)
+    return literal
+}
+
+// Only callback positions may close over a receiver. A parameter expecting
+// the struct itself must still get the original value.
+lower_local_callable_arguments :: proc(e: ^Emitter, form: CST_Form, name: string) -> Compile_Error {
+    if len(form.items) < 2 || lookup_local_binding(e, name) != nil { return {} }
+    callee, _ := find_proc_decl(e, name)
+    step := false
+    if len(form.items) == 2 && form.items[1].kind == .Symbol {
+        if kind, ok := transform_step_kind(form.items[0].text, e); ok && (unary_transform_callback(kind) || kind == .Keep) {
+            step = transform_binding_head(e, form)
+        }
+    }
+    if !step && (callee == nil || len(callee.params) != len(form.items)-1) { return {} }
+    for &arg, i in form.items[1:] {
+        if arg.kind != .Symbol || (!step && !static_proc_param(callee.params[i])) { continue }
+        local_name := map_name(arg.text)
+        defer delete(local_name)
+        local := lookup_local_binding(e, local_name)
+        if local == nil { continue }
+        record, ok := find_struct_decl(e, local.ty)
+        if !ok || record.invoke == "" { continue }
+        reader, found := find_proc_decl(e, record.invoke)
+        if !found { continue }
+        if lookup_local_binding(e, reader.name) != nil {
+            return {message = fmt.tprintf("local %s shadows the Callable implementation. Rename the local", reader.name), span = arg.span}
+        }
+        if issue, valid := validate_callback_decl(e, reader, arg.span); !valid { return issue }
+        arg = local_callable_literal(e, arg, reader)
+    }
+    return {}
+}
+
 lower_callable_forms :: proc(e: ^Emitter, forms: []CST_Form) -> Compile_Error {
     for &form in forms {
         if len(form.items) == 0 { continue }
@@ -228,6 +281,7 @@ lower_callable_forms :: proc(e: ^Emitter, forms: []CST_Form) -> Compile_Error {
         if head.kind != .Symbol { continue }
         name := map_name(head.text)
         defer delete(name)
+        if err := lower_local_callable_arguments(e, form, name); err.message != "" { return err }
         method := ""
         wrapper: ^Proc_Decl
         if local := lookup_local_binding(e, name); local != nil {

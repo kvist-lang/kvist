@@ -829,6 +829,9 @@ proc_callback_call :: proc(
         if !ok_literal {
             return "", "", err_literal, false
         }
+        if returns.kind == .Named && callback.source_text != "" {
+            return "", "", callback_needs_one_result(callback), false
+        }
         if returns.kind != .Single {
             return "", "", Compile_Error{message = "transform fn callback requires an explicit single return type", span = callback.span}, false
         }
