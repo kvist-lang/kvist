@@ -334,6 +334,35 @@ class ReferencesTest(unittest.TestCase):
             return p.stderr
         return [row.split('\t') for row in p.stdout.splitlines()]
 
+    def test_editor_queries_replace_the_logical_input_without_saving(self):
+        path = self.write('widgets/main.kvist', '(package widgets)\n(defn stale [] -> int 1)\n')
+        other = self.write('widgets/other.kvist', '(package widgets)\n(defn sibling [] -> int 2)\n')
+        overlay = self.write('edits/buffer.tmp', path.read_text().replace('stale', 'fresh'))
+        args = ('--source', overlay)
+        for command in ('editor-symbols', 'complete'):
+            rows = self.inspect(command, path, *args)
+            local = [(row[1], row[-1]) for row in rows if row[0] == 'proc']
+            self.assertEqual(local, [('fresh', str(path)), ('sibling', str(other))])
+            self.assertEqual(len(self.inspect(command, path, 'stale', *args)), 1)
+            self.assertEqual(self.inspect(command, path, 'stale')[1][-1], str(path))
+            self.assertEqual(len(self.inspect(command, path, 'fresh')), 1)
+        self.assertEqual(self.inspect('complete', path, 'fre', *args)[1][1], 'fresh')
+        self.assertEqual(self.inspect('lookup', path, 'fresh', *args)[1][-1], str(path))
+        self.assertIn([f'{path}:2'], self.inspect('doc', path, 'fresh', *args))
+        self.assertEqual(self.inspect('xref', path, 'fresh', *args),
+                         [[f'{path}:2:7', 'proc', 'fresh']])
+        self.assertIn('stale', path.read_text())
+
+    def test_editor_overlay_errors_keep_the_logical_path_and_byte_column(self):
+        overlay = self.write('invalid.tmp', '(package main)\n(defn økt [] -> int (+ 1 2])\n')
+        for command in ('editor-symbols', 'complete'):
+            error = self.inspect(command, self.main, '--source', overlay, status=1)
+            self.assertIn(f'{self.main}:2:28:', error)
+            self.assertIn('økt', error)
+            self.assertNotIn('invalid.tmp', error)
+            self.inspect(command, self.main, '--source', status=2)
+            self.inspect(command, self.main, '--source', overlay, '--source', overlay, status=2)
+
     def test_package_context_matches_directory_consumer(self):
         core = self.write('widgets/core.kvist', '(package widgets)\n(import arr "kvist:arr")\n')
         rows = self.write('widgets/rows.kvist', '''(package widgets)

@@ -100,19 +100,62 @@ explain_warning_command :: proc(query: string) {
     )
 }
 
-editor_symbols_command :: proc(input: string, identifier := "") {
-    data := read_source_or_exit(input)
-    defer delete(transmute([]byte)data)
+// All file-context queries read the same snapshot. An overlay replaces the
+// bytes of the logical file, so sibling discovery, imports and locations
+// continue to use the requested path, including for a new unsaved file.
+editor_query_command :: proc() {
+    if len(os.args) < 3 {
+        print_usage()
+        exit_with_timing(2)
+    }
+    command, input := os.args[1], os.args[2]
+    read_path, identifier := input, ""
+    has_identifier, overlay := false, false
+    for i := 3; i < len(os.args); i += 1 {
+        if os.args[i] == "--source" && !overlay && i+1 < len(os.args) {
+            overlay = true
+            i += 1
+            read_path = os.args[i]
+        } else if !has_identifier && os.args[i] != "--source" {
+            has_identifier = true
+            identifier = os.args[i]
+        } else {
+            print_usage()
+            exit_with_timing(2)
+        }
+    }
+    if !has_identifier && command != "editor-symbols" && command != "complete" {
+        print_usage()
+        exit_with_timing(2)
+    }
 
+    data := read_source_or_exit(read_path)
+    defer delete(transmute([]byte)data)
     output, err, ok := kvist.editor_symbols_source(input, data)
     if !ok {
-        fmt.eprintln(err.message)
+        formatted := kvist.format_compile_error(input, data, err)
+        fmt.eprint(formatted)
+        delete(formatted)
         exit_with_timing(1)
     }
     defer delete(output)
-    filtered := filter_symbol_output(output, identifier)
+    filtered := filter_symbol_output_by_prefix(output, identifier) if command == "complete" else
+                filter_symbol_output(output, identifier, prefer_exact = command == "lookup")
     defer delete(filtered)
-    fmt.print(filtered)
+    if command != "doc" && command != "xref" {
+        fmt.print(filtered)
+        return
+    }
+    rows := parse_cli_symbol_rows(filtered, input)
+    defer {
+        for row in rows { delete_cli_symbol_row(row) }
+        delete(rows)
+    }
+    if command == "doc" {
+        doc_command(rows[:], identifier)
+    } else {
+        xref_command(rows[:], identifier)
+    }
 }
 
 builtin_symbols_command :: proc() {
@@ -313,20 +356,9 @@ delete_cli_symbol_row :: proc(row: Cli_Symbol_Row) {
     delete(row.file)
 }
 
-lookup_symbol_rows_or_exit :: proc(input, identifier: string) -> [dynamic]Cli_Symbol_Row {
-    data := read_source_or_exit(input)
-    defer delete(transmute([]byte)data)
-
-    output, err, ok := kvist.editor_symbols_source(input, data)
-    if !ok {
-        fmt.eprintln(err.message)
-        exit_with_timing(1)
-    }
-    defer delete(output)
-    filtered := filter_symbol_output(output, identifier)
-    defer delete(filtered)
-
+parse_cli_symbol_rows :: proc(filtered, input: string) -> [dynamic]Cli_Symbol_Row {
     lines := strings.split_lines(filtered, context.allocator)
+    defer delete(lines)
     rows: [dynamic]Cli_Symbol_Row
     for line, idx in lines {
         if idx == 0 || line == "" {
@@ -414,14 +446,7 @@ symbol_match_rank :: proc(row: Cli_Symbol_Row, identifier: string) -> int {
     return 2
 }
 
-doc_command :: proc(input, identifier: string) {
-    rows := lookup_symbol_rows_or_exit(input, identifier)
-    defer {
-        for row in rows {
-            delete_cli_symbol_row(row)
-        }
-        delete(rows)
-    }
+doc_command :: proc(rows: []Cli_Symbol_Row, identifier: string) {
     if len(rows) == 0 {
         fmt.eprintln("no docs found for: ", identifier)
         exit_with_timing(1)
@@ -470,14 +495,7 @@ doc_command :: proc(input, identifier: string) {
     }
 }
 
-xref_command :: proc(input, identifier: string) {
-    rows := lookup_symbol_rows_or_exit(input, identifier)
-    defer {
-        for row in rows {
-            delete_cli_symbol_row(row)
-        }
-        delete(rows)
-    }
+xref_command :: proc(rows: []Cli_Symbol_Row, identifier: string) {
     if len(rows) == 0 {
         fmt.eprintln("no definitions found for: ", identifier)
         exit_with_timing(1)
@@ -519,36 +537,6 @@ xref_command :: proc(input, identifier: string) {
         fmt.eprintln("no definitions found for: ", identifier)
         exit_with_timing(1)
     }
-}
-
-complete_command :: proc(input: string, prefix := "") {
-    data := read_source_or_exit(input)
-    defer delete(transmute([]byte)data)
-
-    output, err, ok := kvist.editor_symbols_source(input, data)
-    if !ok {
-        fmt.eprintln(err.message)
-        exit_with_timing(1)
-    }
-    defer delete(output)
-    filtered := filter_symbol_output_by_prefix(output, prefix)
-    defer delete(filtered)
-    fmt.print(filtered)
-}
-
-lookup_command :: proc(input, identifier: string) {
-    data := read_source_or_exit(input)
-    defer delete(transmute([]byte)data)
-
-    output, err, ok := kvist.editor_symbols_source(input, data)
-    if !ok {
-        fmt.eprintln(err.message)
-        exit_with_timing(1)
-    }
-    defer delete(output)
-    filtered := filter_symbol_output(output, identifier, prefer_exact = true)
-    defer delete(filtered)
-    fmt.print(filtered)
 }
 
 package_symbols_command :: proc(import_path, alias: string) {

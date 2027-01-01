@@ -236,16 +236,6 @@ Use a command name on `exec-path' or an explicit executable path."
   (let ((default-directory (file-name-as-directory (kvist--project-root source-file))))
     (kvist--call-string program args)))
 
-(defun kvist--remap-tooling-input-file (file input source-file)
-  "Map temporary tooling FILE locations back to SOURCE-FILE.
-INPUT is the source path passed to the CLI.  Imported definitions keep their
-reported files; only a definition attributed to the temporary buffer copy is
-remapped."
-  (if (and file input source-file
-           (equal (expand-file-name file) (expand-file-name input)))
-      source-file
-    file))
-
 (defun kvist--reload-buffer-name (source-file)
   "Return a readable reload buffer name for SOURCE-FILE."
   (format "%s<%s>" kvist-reload-buffer-name (kvist--file-label source-file)))
@@ -428,33 +418,42 @@ When WATCH is non-nil, include `--watch'."
       (when temp
         (ignore-errors (delete-file temp))))))
 
+(defun kvist--editor-query (command &optional identifier file)
+  "Run COMMAND for IDENTIFIER in FILE or the full current buffer.
+Only the source text comes from the temporary copy.  The CLI resolves
+sibling files and reports locations using the original file name."
+  (let* ((source-file (or file buffer-file-name))
+         (program (kvist--executable source-file))
+         (temp (unless file
+                 (save-restriction
+                   (widen)
+                   (kvist--source-temp-file)))))
+    (unwind-protect
+        (pcase-let* ((args (append (list command source-file)
+                                   (when identifier (list identifier))
+                                   (when temp (list "--source" temp))))
+                     (`(,exit-code . ,output) (kvist--call-string program args)))
+          (unless (zerop exit-code)
+            (user-error "%s" (string-trim output)))
+          output)
+      (when temp
+        (ignore-errors (delete-file temp))))))
+
 (defun kvist--editor-symbols (&optional file)
   "Return full file-context symbols from `kvist editor-symbols'."
-  (let* ((source-file (or file buffer-file-name))
-         (tick (and (null file) (buffer-chars-modified-tick))))
-    (if (and (null file)
-             kvist--editor-symbol-cache
-             (equal (plist-get kvist--editor-symbol-cache :file) source-file)
-             (equal (plist-get kvist--editor-symbol-cache :tick) tick))
-        (plist-get kvist--editor-symbol-cache :symbols)
-      (let* ((temp (if file nil (kvist--source-temp-file)))
-             (input (or temp source-file))
-             (program (kvist--executable source-file))
-             (symbols
-              (unwind-protect
-                  (pcase-let ((`(,exit-code . ,output)
-                                (kvist--call-string program (list "editor-symbols" input))))
-                    (unless (zerop exit-code)
-                      (user-error "%s" (string-trim output)))
-                    (kvist--parse-symbol-output output source-file))
-                (when temp
-                  (ignore-errors (delete-file temp))))))
-        (when (null file)
+  (or (and (null file) (kvist--cached-editor-symbols t))
+      (let* ((source-file (or file buffer-file-name))
+             (tick (and (null file) (buffer-chars-modified-tick)))
+             (symbols (kvist--parse-symbol-output
+                       (kvist--editor-query "editor-symbols" nil file)
+                       source-file)))
+        (unless file
           (kvist--store-editor-symbols source-file tick symbols))
-        symbols))))
+        symbols)))
 
-(defun kvist--cached-editor-symbols ()
-  "Return cached editor symbols without invoking the Kvist CLI."
+(defun kvist--cached-editor-symbols (&optional current-only)
+  "Return cached editor symbols without invoking the Kvist CLI.
+When CURRENT-ONLY is set, exclude results from before the last edit."
   (let ((source-file buffer-file-name)
         (tick (buffer-chars-modified-tick)))
     (cond
@@ -462,7 +461,7 @@ When WATCH is non-nil, include `--watch'."
            (equal (plist-get kvist--editor-symbol-cache :file) source-file)
            (equal (plist-get kvist--editor-symbol-cache :tick) tick))
       (plist-get kvist--editor-symbol-cache :symbols))
-     ((and kvist--editor-symbol-stale-cache
+     ((and (not current-only) kvist--editor-symbol-stale-cache
            (equal (plist-get kvist--editor-symbol-stale-cache :file) source-file))
       (plist-get kvist--editor-symbol-stale-cache :symbols)))))
 
@@ -482,22 +481,9 @@ When WATCH is non-nil, include `--watch'."
       (let ((live (kvist--live-tooling-symbols "lookup" identifier)))
         (when live
           (throw 'kvist-live-tooling live))))
-    (let* ((source-file (or file buffer-file-name))
-         (temp (if file nil (kvist--source-temp-file)))
-         (input (or temp source-file))
-         (program (kvist--executable source-file)))
-    (unwind-protect
-        (pcase-let ((`(,exit-code . ,output)
-                      (kvist--call-string program (list "lookup" input identifier))))
-          (unless (zerop exit-code)
-            (user-error "%s" (string-trim output)))
-          (let ((lines (cdr (split-string output "\n" t))))
-            (delq nil
-                  (mapcar (lambda (line)
-                            (kvist--parse-symbol-line line source-file))
-                          lines))))
-      (when temp
-        (ignore-errors (delete-file temp)))))))
+    (kvist--parse-symbol-output
+     (kvist--editor-query "lookup" identifier file)
+     (or file buffer-file-name))))
 
 (defun kvist--doc-text (identifier &optional file)
   "Return rendered documentation text for IDENTIFIER via the CLI."
@@ -510,18 +496,7 @@ When WATCH is non-nil, include `--watch'."
         (when symbols
           (throw 'kvist-live-tooling
                  (mapconcat #'kvist--render-symbol-doc symbols "\n")))))
-    (let* ((source-file (or file buffer-file-name))
-         (temp (if file nil (kvist--source-temp-file)))
-         (input (or temp source-file))
-         (program (kvist--executable source-file)))
-    (unwind-protect
-        (pcase-let ((`(,exit-code . ,output)
-                      (kvist--call-string program (list "doc" input identifier))))
-          (unless (zerop exit-code)
-            (user-error "%s" (string-trim output)))
-          output)
-      (when temp
-        (ignore-errors (delete-file temp)))))))
+    (kvist--editor-query "doc" identifier file)))
 
 (defun kvist--xref-symbols (identifier &optional file)
   "Return xref symbols for IDENTIFIER via the CLI."
@@ -532,29 +507,18 @@ When WATCH is non-nil, include `--watch'."
       (let ((live (kvist--live-tooling-symbols "xref" identifier)))
         (when live
           (throw 'kvist-live-tooling live))))
-    (let* ((source-file (or file buffer-file-name))
-         (temp (if file nil (kvist--source-temp-file)))
-         (input (or temp source-file))
-         (program (kvist--executable source-file)))
-    (unwind-protect
-        (pcase-let ((`(,exit-code . ,output)
-                      (kvist--call-string program (list "xref" input identifier))))
-          (unless (zerop exit-code)
-            (user-error "%s" (string-trim output)))
-          (let (symbols)
-            (dolist (line (split-string output "\n" t))
-              (when (string-match
-                     "\\`\\(.*\\):\\([0-9]+\\):\\([0-9]+\\)\t\\([^\t]+\\)\t\\(.+\\)\\'" line)
-                (push (list :file (kvist--remap-tooling-input-file
-                                   (match-string 1 line) input source-file)
-                            :line (string-to-number (match-string 2 line))
-                            :column (string-to-number (match-string 3 line))
-                            :kind (match-string 4 line)
-                            :name (match-string 5 line))
-                      symbols)))
-            (nreverse symbols)))
-      (when temp
-        (ignore-errors (delete-file temp)))))))
+    (let ((output (kvist--editor-query "xref" identifier file))
+          symbols)
+      (dolist (line (split-string output "\n" t))
+        (when (string-match
+               "\\`\\(.*\\):\\([0-9]+\\):\\([0-9]+\\)\t\\([^\t]+\\)\t\\(.+\\)\\'" line)
+          (push (list :file (match-string 1 line)
+                      :line (string-to-number (match-string 2 line))
+                      :column (string-to-number (match-string 3 line))
+                      :kind (match-string 4 line)
+                      :name (match-string 5 line))
+                symbols)))
+      (nreverse symbols))))
 
 (defun kvist--complete-symbols (&optional prefix file)
   "Return completion symbols for PREFIX via the CLI."
@@ -565,25 +529,9 @@ When WATCH is non-nil, include `--watch'."
       (let ((live (kvist--live-tooling-symbols "complete" (or prefix ""))))
         (when live
           (throw 'kvist-live-tooling live))))
-    (let* ((source-file (or file buffer-file-name))
-         (temp (if file nil (kvist--source-temp-file)))
-         (input (or temp source-file))
-         (program (kvist--executable source-file)))
-    (unwind-protect
-        (pcase-let ((`(,exit-code . ,output)
-                      (kvist--call-string
-                       program
-                       (append (list "complete" input)
-                               (when prefix (list prefix))))))
-          (unless (zerop exit-code)
-            (user-error "%s" (string-trim output)))
-          (let ((lines (cdr (split-string output "\n" t))))
-            (delq nil
-                  (mapcar (lambda (line)
-                            (kvist--parse-symbol-line line source-file))
-                          lines))))
-      (when temp
-        (ignore-errors (delete-file temp)))))))
+    (kvist--parse-symbol-output
+     (kvist--editor-query "complete" prefix file)
+     (or file buffer-file-name))))
 
 (defun kvist--protocol-symbol (symbol)
   "Convert protocol SYMBOL alist to the plist used by editing features."
@@ -1086,7 +1034,7 @@ Select a result to visit the event.  Refresh with `g' after editing."
         ;; keystroke into synchronous compiler work.  TAB populates the cache;
         ;; subsequent filtering happens entirely in Emacs.
         (unless qualified-key
-          (or (kvist--cached-editor-symbols)
+          (or (kvist--cached-editor-symbols t)
               (when (not identifier)
                 (ignore-errors (kvist--symbols))))))))
 
