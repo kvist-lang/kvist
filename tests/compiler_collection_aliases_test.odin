@@ -172,3 +172,32 @@ block_arrays_lend_slices_to_readers :: proc(t: ^testing.T) {
         testing.expect(t, !compiled && strings.contains(err.message, "Bind the array"), err.message)
     }
 }
+
+@(test)
+let_initializers_isolate_sibling_scopes :: proc(t: ^testing.T) {
+    source := `(package main)
+(def Tx (dynamic int))
+(defn main []
+  (let [a (let [person 1] (Tx [person]))
+        b (let [person 2] (Tx [person]))
+        person (let [person 3] person)]
+    (println a[0] b[0] person)))`
+    code, issue, ok := kvist.compile_source(source)
+    defer delete(code)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    for name in ([]string{"a", "b", "person"}) {
+        testing.expect(t, strings.contains(code, fmt.tprintf("}\n    %s := kvist_thread_", name)))
+    }
+    testing.expect_value(t, strings.count(code, "{\n        person := "), 3)
+    testing.expect_value(t, strings.count(code, "delete(kvist_place^)"), 2)
+
+    // A new outer buffer does not extend the life of local backing storage.
+    for expr in ([]string{"(addr x)", "([dynamic]^int [(addr x)])"}) {
+        view, err, compiled := kvist.compile_source(fmt.tprintf(`(package main)
+(defn demo [] (let [p (let [x 1] %s)] (println p)))`, expr))
+        defer delete(view)
+        defer kvist.compile_error_delete(&err)
+        testing.expect(t, compiled && strings.contains(view, "x := 1\n    p := "), err.message)
+    }
+}

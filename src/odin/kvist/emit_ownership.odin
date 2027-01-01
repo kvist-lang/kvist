@@ -25,40 +25,50 @@ emit_scoped_let_initializer :: proc(e: ^Emitter, binding: Binding, returns: Retu
     }
     if ty == "Data" { mark_data_type(e) }
     dest := thread_temp_name(e)
-    temp := thread_temp_name(e)
     emit_line_mapped(e, fmt.tprintf("%s: %s", dest, ty), form.span)
     push_local_type_scope(e)
     defer pop_local_type_scope(e)
     bind_local_type(e, dest, ty, mutable = true)
     tail := form.items[len(form.items)-1]
     span := tail.span
-    local := make_vector_form({make_symbol_form(fmt.tprintf("%s:", temp), span), make_symbol_form(ty, span), tail}, span)
-    transfer := make_list_form({make_symbol_form("set!", span), make_symbol_form(dest, span), make_symbol_form(temp, span)}, span)
     block := make_list_form(form.items[:], form.span)
-    block.items[len(block.items)-1] = make_list_form({make_symbol_form("let", span), local, transfer}, span)
+    if type_text_is_dynamic_array(ty) && (form_is_owned_constructor_result(tail, e) || form_is_owned_allocation_result(tail, e)) {
+        // Store the new array directly. Only the outer binding owns it.
+        block.items[len(block.items)-1] = make_list_form({make_symbol_form("set!", span), make_symbol_form(dest, span), tail}, span)
+    } else {
+        temp := thread_temp_name(e)
+        local := make_vector_form({make_symbol_form(fmt.tprintf("%s:", temp), span), make_symbol_form(ty, span), tail}, span)
+        transfer := make_list_form({make_symbol_form("set!", span), make_symbol_form(dest, span), make_symbol_form(temp, span)}, span)
+        block.items[len(block.items)-1] = make_list_form({make_symbol_form("let", span), local, transfer}, span)
+    }
     if err, ok := emit_stmt(e, block, false, returns); !ok { return err, false }
     emit_binding_assignment(e, binding, dest)
     return {}, true
 }
 
-// A simple scalar initializer can still be flattened. Inspect locals in
-// binding order so aliases, destructuring and shadowing see the right type.
-let_initializer_needs_scope :: proc(e: ^Emitter, bindings: []Binding) -> bool {
+// A sibling cannot see this initializer's locals. Use a real block when
+// its result can cross the boundary. A fresh array owns its buffer, but
+// its elements may still point into a local or borrow an inner owner.
+let_initializer_can_scope :: proc(e: ^Emitter, form: CST_Form, bindings: []Binding, ty: string) -> bool {
+    if type_text_is_plain_value(e, ty) { return true }
+    elem, array := dynamic_array_element_type(ty)
+    if !array || !block_tail_allocates(e, form) { return false }
+    if type_text_is_plain_value(e, elem) { return true }
+    if elem != "string" && !standard_protocol_record(e, elem, .Scalar_Input) { return false }
+    // Text fields may be forwarded from the caller. Keep the existing
+    // lifetime for fixed storage, unknown locals, and allocated text.
+    if expression_has_address(form) || storage_has_opaque_code(form.items[:]) { return false }
     push_local_type_scope(e)
     defer pop_local_type_scope(e)
     for inner in bindings {
         if inner.deferred_delete || inner.defer_with_cleanup || inner.err_deferred_delete ||
-           binding_value_is_let(inner) || inline_managed_union_variant(e, inner.value) != nil { return true }
-        before := len(e.local_types)
+           binding_value_is_let(inner) || binding_value_produces_owned_value(inner, e) { return false }
+        local, known := obvious_binding_type(e, inner)
+        if !known || !(type_text_is_plain_value_scalar(local) || standard_protocol_record(e, local, .Scalar_Input) ||
+                       inner.value.kind == .String) { return false }
         bind_obvious_binding_types(e, inner)
-        for param in e.local_types[before:] {
-            if ownership_type_has_destructor(e, param.ty) { return true }
-            for outer in e.local_types[:before] {
-                if param.name == outer.name { return true }
-            }
-        }
     }
-    return false
+    return true
 }
 
 emit_let_value_binding_assignment :: proc(e: ^Emitter, binding: Binding, returns: Return_Spec = {}) -> (Compile_Error, bool) {
@@ -71,8 +81,8 @@ emit_let_value_binding_assignment :: proc(e: ^Emitter, binding: Binding, returns
         return err_bind, false
     }
     defer delete(inner_bindings)
-    if ty, known := obvious_binding_type(e, binding); known && type_text_is_plain_value(e, ty) &&
-       let_initializer_needs_scope(e, inner_bindings[:]) {
+    if ty, known := obvious_binding_type(e, binding); known &&
+       let_initializer_can_scope(e, let_form, inner_bindings[:], ty) {
         return emit_scoped_let_initializer(e, binding, returns, ty)
     }
     err_tail, bad_tail := let_errdefer_tail_error(inner_bindings[:], false)
