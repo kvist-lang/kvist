@@ -210,7 +210,8 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
 
         // Hoisting a temporary must not move it before an earlier
         // argument, e.g. the seed in (reduce + (seed) (map f xs)).
-        // A scalar between two temporary inputs precedes the second one.
+        // An earlier value can itself be a call with side effects, even
+        // when its result is a record. Keep type arguments at compile time.
         last_temporary := -1
         for i := len(rewritten.items)-1; i >= start; i -= 1 {
             if block_slice_argument(e, form, i).decl != nil ||
@@ -274,12 +275,12 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
                     return "", issue, false
                 }
             }
-            earlier_scalar := false
+            earlier_value := false
             if idx < last_temporary && (item.kind == .List || item.kind == .Symbol) {
                 ty, known := obvious_form_type(e, item)
-                earlier_scalar = known && (is_numeric_scalar_type(ty) || ty == "bool")
+                earlier_value = known && ty != "typeid" && type_text_is_plain_value(e, ty)
             }
-            if !(earlier_scalar ||
+            if !(earlier_value ||
                  item_is_owned_native ||
                  item_is_owned_managed ||
                  form_has_nested_owned_value(item, e)) {
