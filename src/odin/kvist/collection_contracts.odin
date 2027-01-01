@@ -10,6 +10,7 @@ Collection_Contract :: struct {
     operation, item: string,
     receiver, callback, seed: int,
     input, arity, outputs: int,
+    callback_result: int, // Zero-based within this callback, independent of result_slot.
     input_type, next_type: string,
     // Zero denotes a single result. Named results use one-based slots, like Operation_Contract.
     result_slot: int,
@@ -59,8 +60,20 @@ collection_group_item :: proc(ty: string) -> (string, bool) {
 Collection_Callback :: struct {
     index: int,
     inputs: [dynamic]string,
-    output: string,
-    outputs: int,
+    outputs: [dynamic]string,
+}
+
+// A fold can pass several projected values to its step. The seed is
+// the unique non-receiver argument with the accumulator type.
+collection_fold_seed :: proc(edge: Collection_Contract, cb: Collection_Callback, result: string) -> int {
+    if len(cb.inputs) < 2 || extension_type_name(cb.inputs[0]) != result { return -1 }
+    seed := -1
+    for p, i in edge.decl.params {
+        if i == cb.index || i == edge.receiver || extension_type_name(p.ty) != result { continue }
+        if seed >= 0 { return -1 }
+        seed = i
+    }
+    return seed
 }
 
 collection_contracts :: proc(e: ^Emitter, fn: ^Proc_Decl, include_intermediate := false) -> []Collection_Contract {
@@ -73,7 +86,10 @@ collection_contracts :: proc(e: ^Emitter, fn: ^Proc_Decl, include_intermediate :
     result := output if !array || optional else elem
     callbacks: [dynamic]Collection_Callback
     defer {
-        for &cb in callbacks { delete_string_slice(&cb.inputs) }
+        for &cb in callbacks {
+            delete_string_slice(&cb.inputs)
+            delete(cb.outputs)
+        }
         delete(callbacks)
     }
     variables: [dynamic]string
@@ -81,16 +97,13 @@ collection_contracts :: proc(e: ^Emitter, fn: ^Proc_Decl, include_intermediate :
     for param, i in fn.params {
         if !type_text_is_proc(param.ty) { continue }
         returns, parsed := proc_type_return_types(param.ty)
-        defer delete(returns)
         if !parsed { continue }
         inputs, valid := proc_type_param_types(param.ty)
-        if !valid { delete_string_slice(&inputs); continue }
-        cb := Collection_Callback{index = i, inputs = inputs, outputs = len(returns)}
-        if len(returns) == 1 || (len(returns) == 2 && returns[1] == "bool") {
-            cb.output = extension_type_name(returns[0])
-            if strings.has_prefix(returns[0], "$") { append(&variables, cb.output) }
+        if !valid { delete_string_slice(&inputs); delete(returns); continue }
+        for ty in returns {
+            if strings.has_prefix(ty, "$") { append(&variables, extension_type_name(ty)) }
         }
-        append(&callbacks, cb)
+        append(&callbacks, Collection_Callback{index = i, inputs = inputs, outputs = returns})
     }
     facts := make([dynamic]Collection_Contract, context.temp_allocator)
     roots: [dynamic]Collection_Contract
@@ -138,27 +151,31 @@ collection_contracts :: proc(e: ^Emitter, fn: ^Proc_Decl, include_intermediate :
                     if ty == "" {
                         if slot != len(cb.inputs)-1 || !strings.has_prefix(input, "$") { continue }
                     } else if extension_type_name(input) != ty { continue }
-                    fact := source
-                    fact.callback, fact.input, fact.arity, fact.outputs = cb.index, slot, len(cb.inputs), cb.outputs
-                    fact.input_type = ty
-                    if generic_param_in_slice(variables[:], cb.output) {
-                        fact.next_type = cb.output
-                        if !generic_param_in_slice(pending[:], cb.output) { append(&pending, cb.output) }
-                    }
-                    if cb.output != "" && cb.output == result {
-                        if len(cb.inputs) == 2 && extension_type_name(cb.inputs[0]) == result {
-                            for other, j in fn.params {
-                                if j == cb.index || j == fact.receiver || extension_type_name(other.ty) != result { continue }
-                                if fact.seed >= 0 { fact.seed = -1; break }
-                                fact.seed = j
-                            }
+                    edge := source
+                    edge.callback, edge.input, edge.arity, edge.outputs = cb.index, slot, len(cb.inputs), len(cb.outputs)
+                    edge.input_type = ty
+                    start := len(facts)
+                    for raw, output_slot in cb.outputs {
+                        target := extension_type_name(raw)
+                        fact := edge
+                        fact.callback_result = output_slot
+                        if generic_param_in_slice(variables[:], target) {
+                            fact.next_type = target
+                            if !generic_param_in_slice(pending[:], target) { append(&pending, target) }
                         }
-                        if optional { fact.result, fact.result_slot = .Optional_Projection, 1 }
-                        else if array { fact.result = .Projection }
-                        else if fact.seed >= 0 { fact.result = .Fold }
-                        else if fact.next_type != "" { fact.result = .Value_Projection }
+                        if target != "" && target == result {
+                            fact.seed = collection_fold_seed(edge, cb, result)
+                            if optional { fact.result, fact.result_slot = .Optional_Projection, 1 }
+                            else if array { fact.result = .Projection }
+                            else if fact.seed >= 0 { fact.result = .Fold }
+                            else if fact.next_type != "" { fact.result = .Value_Projection }
+                        }
+                        if fact.result != .None || (include_intermediate && fact.next_type != "") {
+                            append(&facts, fact)
+                        }
                     }
-                    if include_intermediate || fact.result != .None { append(&facts, fact) }
+                    // A sink can store its input even without returning it.
+                    if include_intermediate && start == len(facts) { append(&facts, edge) }
                 }
             }
         }

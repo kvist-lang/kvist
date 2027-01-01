@@ -83,6 +83,8 @@ FOCUSED = (
     "projection_cleanup_proves_each_callback_independently",
     "projection_cleanup_ignores_unrelated_receiver",
     "collection_item_borrows_follow_named_results",
+    "callback_result_slots_follow_only_the_selected_view",
+    "callback_result_slots_reject_scratch_views_in_user_libraries",
     "collection_item_slots_reject_scratch_storage",
     "scratch_checks_each_combining_input",
     "scratch_stops_at_independent_callback_results",
