@@ -28,3 +28,14 @@
 (extend-type Text Callable (invoke read-text))
 (extend-type Number Callable (invoke read-number))
 (extend-type Predicate Callable (invoke test-flag))
+
+;; A lookup value carries the caller's rows and borrows them for the query.
+(defstruct Lookup [rows: []User])
+(defn lookup [rows: []User] -> [reader: Lookup ready: bool]
+  (return (Lookup rows) (> (len rows) 0)))
+
+(defn- by-index [reader: Lookup i: int] -> [user: User found: bool]
+  (when (or (< i 0) (>= i (len reader.rows))) (return (User) false))
+  (return reader.rows[i] true))
+
+(extend-type Lookup Callable (invoke by-index))

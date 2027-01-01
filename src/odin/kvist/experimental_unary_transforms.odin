@@ -95,6 +95,11 @@ callable_callback_input_error :: proc(e: ^Emitter, fn: ^Proc_Decl, callback: CST
     return {}
 }
 
+callback_needs_one_result :: proc(callback: CST_Form) -> Compile_Error {
+    return {message = fmt.tprintf("%s returns multiple values. This callback needs one result. Use a typed fn to handle the status", mapping_call_label(callback)),
+            span = callback.span}
+}
+
 // A callable constant remains a value outside a callback position. Its
 // generated procedure has all of the original results. A scalar consumer
 // cannot decide what to do with a separate status.
@@ -106,8 +111,7 @@ check_callable_callback :: proc(
     if fn.returns.kind == .Named {
         matches, named := named_callback_returns_match_expected(e, result, fn.returns.named[:])
         if !named {
-            return {message = fmt.tprintf("%s returns multiple values. This callback needs one result. Use a typed fn to handle the status", label),
-                    span = callback.span}
+            return callback_needs_one_result(callback)
         }
         if !matches || strings.contains(result, "$") {
             return {message = fmt.tprintf("callback %s needs matching concrete result types for all returned values", label), span = callback.span}

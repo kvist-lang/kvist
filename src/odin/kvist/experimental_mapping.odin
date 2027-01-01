@@ -516,6 +516,16 @@ resolve_mapping_callback :: proc(
             return {inputs = inputs[0], output = actual}, {}
         }
     }
+    // A closed-over callback still has the declared input and results of
+    // its unary signature. Check them before capture parameters are added.
+    if validate_result && len(inputs) == 1 && callback.source_text != "" && decl_head_name(callback) == "fn" {
+        fn, issue, ok := parse_callback_literal(e, callback, inputs[0])
+        if !ok { return {}, issue }
+        if len(fn.params) == 1 {
+            signature := Proc_Decl{params = fn.params, returns = fn.returns}
+            if err := check_callable_callback(e, &signature, callback, inputs[0], output); err.message != "" { return {}, err }
+        }
+    }
     unary := callback.kind == .Symbol && !bound && !field && !overloaded && len(inputs) == 1
     if unary {
         if fn := callable_constant_proc(e, callback); fn != nil {

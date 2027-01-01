@@ -236,3 +236,49 @@ callable_readers_bind_all_mapping_results :: proc(t: ^testing.T) {
         testing.expect_value(t, source[err.span.start:err.span.end], sample[1])
     }
 }
+
+@(test)
+local_callable_callbacks_respect_signatures_and_borrowing :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    prefix :: `(package main)
+(import "kvist:protocols" :refer [extend-type Callable])
+(import coll "kvist:coll")
+(defstruct Lookup [limit: int])
+(defn fetch [db: Lookup id: int] -> [value: int found: bool]
+  (return id (< id db.limit)))
+(extend-type Lookup Callable (invoke fetch))
+`
+    for sample in ([][2]string{
+        {`(transduce (keep bills) + 0 ([]string ["x"]))`, "callback bills parameter 1 must be string, got int"},
+        {`(coll.some bills ([]string ["x"]))`, "callback bills expects int, got string"},
+        {`(transduce (map bills) + 0 ([]int [1]))`, "bills returns multiple values"},
+        {`(let [fetch 1] (transduce (keep bills) + 0 ([]int [1])))`, "shadows the Callable implementation"},
+    }) {
+        source := fmt.tprintf("%s(defn main [] (let [bills (Lookup 3)] (println %s)))", prefix, sample[0])
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, !ok && strings.contains(issue.message, sample[1]), issue.message) { continue }
+        testing.expect_value(t, source[issue.span.start:issue.span.end], "bills")
+    }
+
+    // A function taking the receiver by value owns its own call syntax.
+    code, issue, ok := kvist.compile_source(prefix + `
+(defn keep [db: Lookup] -> int db.limit)
+(defn main [] (let [bills (Lookup 3)] (println (keep bills))))`)
+    defer delete(code)
+    defer kvist.compile_error_delete(&issue)
+    testing.expect(t, ok && strings.contains(code, "keep(bills)"), issue.message)
+
+    invalid, failure, valid := kvist.compile_source(`(package main)
+(import "kvist:protocols" :refer [extend-type Callable])
+(defstruct Reader [])
+(defn consume [r: Reader row: [dynamic]int] -> [v: int ok: bool]
+  (delete row) (return 1 true))
+(extend-type Reader Callable (invoke consume))
+(defn run [rows: [][dynamic]int] -> int
+  (let [reader (Reader)] (transduce (keep reader) + 0 rows)))`)
+    defer delete(invalid)
+    defer kvist.compile_error_delete(&failure)
+    testing.expect(t, !valid && strings.contains(failure.message, "callback inputs are borrowed"), failure.message)
+}

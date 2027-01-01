@@ -13,3 +13,17 @@
     (t.is (and present (= first-known 0) (not absent) (= none 0)))
     (t.is (and (= (len first-page) 1) (= first-page[0] 0)))
     (t.is (= total 3))))
+
+(t.deftest a-saved-query-keeps-its-local-reader
+  (let [users ([]u.User [(u.User "" false 0 true true)
+                        (u.User "" false 3 true true)])
+        ids ([]int [-1 1 0])
+        [reader ready] (u.lookup users)
+        [first-user found] (coll.some reader ids)
+        saved (comp (keep reader) u.activity)]
+    (t.is (and ready found (= first-user.attempts 3)))
+    (let [reader (u.Lookup (slice users 0 1))
+          [zero present] (coll.some reader ids)]
+      (t.is (and present (= zero.attempts 0)))
+      (t.is (= (transduce saved + 0 ids) 3))
+      (t.is (= (transduce (comp (keep reader) u.activity) + 0 ids) 0)))))
