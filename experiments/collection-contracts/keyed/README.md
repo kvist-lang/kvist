@@ -107,6 +107,10 @@ The [Ro controls](../../ro-config/keyed/key-lifetimes.kvist.in) also
 return a table with keys borrowed from the caller and one with a static
 key. The compiler rejects a variant that would return keys borrowed
 from local Data, even though the update itself returns only a boolean.
+The [value controls](../../ro-config/keyed/README.md#ids-as-map-values)
+reverse those roles and keep the latest actor ID for each boolean key.
+The [Vev snapshot](../../functional-vev/borrowed/README.md#keep-the-latest-address-per-account)
+compares borrowed values and explicit replacement of owned copies.
 
 ### Callback boundary
 
