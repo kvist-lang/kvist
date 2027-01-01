@@ -8,11 +8,12 @@ describe the intended language and the current boundaries.
 
 ## Current priorities
 
-Start with [binding and call resolution](review-2027-01-01.md#work-in-priority-order).
-A rename can change a result, a wrapper can hide storage relocation
-and a keyword argument can change a cleanup explanation. Use the same
-resolved facts for ownership and editor queries. Keep the current
-protocol surface while these cases drive the next compiler work.
+The [first integration](review-2027-01-01.md#first-integration) covers
+the silent rename, forwarded growth, positional keyword and unsaved
+rename cases. Keep the current protocol surface. Extend the same
+per-result storage evidence to projections through calls and conditional
+handles, and keep the evidence visible in diagnostics and inspection.
+The remaining editor work includes shared diagnostics and type queries.
 
 ### Continuing application and library checks
 

@@ -2047,8 +2047,15 @@ For an ordinary overload group, `try` can use a shared result signature
 even when Odin chooses the member. For example, `(try (v.lookup id))`
 works when both lookup procedures return an integer and the same error
 type. The remaining candidates must agree on result count and types,
-including the final status. This rule covers plain payloads. A result
-that may need cleanup requires a known ownership contract.
+including the final status. A numeric argument can exclude a string
+parameter, but Kvist leaves numeric conversions to Odin. The same
+distinction lets a nested block capture a destructured result.
+
+A declared record or distinct scalar key can identify a single member
+when its type excludes every other candidate. Two distinct integer
+types retain separate identities even through aliases. Knowing the
+result type suffices for plain payloads. A result that may need cleanup
+requires a separate ownership proof.
 The [overload tests](../tests/compiler_try_overload_test.odin) cover both
 declaration orders and failure propagation.
 

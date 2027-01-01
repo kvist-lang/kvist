@@ -17,7 +17,9 @@ record the experiments. The original planning baseline was `0142e82e`.
 
 The [1 January review](review-2027-01-01.md#work-in-priority-order)
 prioritizes shared binding and call resolution, storage effects across
-helpers, consistent editor queries and macro name lookup.
+helpers, consistent editor queries and macro name lookup. The
+[first integration](review-2027-01-01.md#first-integration) records the
+implemented subset and remaining limits.
 [Programming against abstractions](abstractions-plan.md) tracks the
 library and application checks with Vev and Ro. The
 [release candidate plan](release-candidate-plan.md) records the nine
