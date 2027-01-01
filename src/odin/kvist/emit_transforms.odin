@@ -652,7 +652,7 @@ transform_proc_literal_call :: proc(
 		return "", {}, Compile_Error{message = fmt.tprintf("%s expects %d parameters", label, len(expected_params)), span = callback.span}, false
 	}
 	for expected, idx in expected_params {
-		if parsed.params[idx].ty != expected.ty {
+		if !callback_type_texts_equivalent(e, parsed.params[idx].ty, expected.ty) {
             // A generated wrapper carries the original callback spelling.
             if callback.source_text != "" {
                 return "", {}, {message = fmt.tprintf("callback %s parameter %d must be %s, got %s", callback.source_text, idx+1, expected.ty, parsed.params[idx].ty), span = callback.span}, false
@@ -792,7 +792,7 @@ static_transform_call :: proc(
     if !parsed || len(inputs) != 1 {
         return "", "", {message = "transform callback currently expects a one-argument function", span = callback.span}, false
     }
-    if !generic_type_text_matches(inputs[0], input_ty) {
+    if !generic_type_text_matches(inputs[0], input_ty) && !callback_type_texts_equivalent(e, inputs[0], input_ty) {
         want, got := callback_input_names(inputs[0], input_ty)
         return "", "", {message = fmt.tprintf("transform callback expects %s but pipeline has %s", want, got), span = callback.span}, false
     }
@@ -864,7 +864,7 @@ proc_callback_call :: proc(
         if err.message != "" { return "", "", err, false }
         return generic_unary_transform_call(e, callee, proc_decl, sig, input_text)
     }
-    if proc_decl.params[0].ty != input_ty {
+    if !callback_type_texts_equivalent(e, proc_decl.params[0].ty, input_ty) {
         want, got := callback_input_names(proc_decl.params[0].ty, input_ty)
         return "", "", Compile_Error{message = fmt.tprintf("transform callback expects %s but pipeline has %s", want, got), span = callback.span}, false
     }
@@ -900,7 +900,8 @@ indexed_callback_call :: proc(e: ^Emitter, callback: CST_Form, index_text, input
     if !ok_proc {
         return "", "", Compile_Error{message = fmt.tprintf("map-indexed transform must name a known two-argument function: %s", callback.text), span = callback.span}, false
     }
-    if len(proc_decl.params) != 2 || proc_decl.params[0].ty != "int" || proc_decl.params[1].ty != input_ty {
+    if len(proc_decl.params) != 2 || !callback_type_texts_equivalent(e, proc_decl.params[0].ty, "int") ||
+       !callback_type_texts_equivalent(e, proc_decl.params[1].ty, input_ty) {
         return "", "", Compile_Error{message = fmt.tprintf("map-indexed transform callback must be (fn [int %s] -> T)", input_ty), span = callback.span}, false
     }
     if proc_decl.returns.kind != .Single {
@@ -959,7 +960,7 @@ keep_callback_call :: proc(
             return "", "", Compile_Error{message = fmt.tprintf("%s transform expects a known function with %d parameters: %s", op, len(params)-start, callback.text), span = callback.span}, false
         }
         for param, i in decl.params {
-            if decl.name == name && param.ty != params[start+i].ty {
+            if decl.name == name && !callback_type_texts_equivalent(e, param.ty, params[start+i].ty) {
                 want, got := callback_input_names(param.ty, params[start+i].ty)
                 return "", "", Compile_Error{message = fmt.tprintf("%s transform callback expects %s but pipeline has %s", op, want, got), span = callback.span}, false
             }

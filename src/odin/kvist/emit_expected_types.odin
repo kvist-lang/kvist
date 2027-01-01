@@ -544,7 +544,10 @@ resolve_callback_type_aliases :: proc(e: ^Emitter, type_text: string, depth := 0
         token := text[start:i]
         if idx, found := e.const_indices[token];
            found && e.decls[idx].const_decl.is_type_alias &&
-           e.decls[idx].const_decl.type_alias != token {
+           e.decls[idx].const_decl.type_alias != token &&
+           !strings.has_prefix(e.decls[idx].const_decl.type_alias, "distinct ") {
+            // An alias may point to a distinct declaration. Keep that
+            // declaration's identity even inside a compound type.
             resolved := resolve_callback_type_aliases(
                 e,
                 e.decls[idx].const_decl.type_alias,

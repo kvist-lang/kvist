@@ -15,6 +15,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "transform_callbacks_accept_reexported_item_types",
+    "transform_callbacks_keep_distinct_item_identity",
     "imported_for_bindings_shadow_package_declarations_only_in_the_body",
     "borrowed_result_cleanup_checks_the_selected_slot",
     "projection_calls_follow_forwarded_record_fields",
