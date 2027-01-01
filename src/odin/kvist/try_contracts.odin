@@ -145,6 +145,16 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form, owner: ^Proc_Decl = n
                     return
                 }
             }
+            // A shared tuple signature is sufficient for plain payloads.
+            // Storage-bearing values still need a selected member to
+            // establish cleanup on the implicit failure path.
+            if results := overload_binding_results(e, name, call); len(results) > 1 {
+                for result in results[:len(results)-1] {
+                    if !type_text_is_plain_value(e, result.ty) { return }
+                }
+                for result in results { append(&types, result.ty) }
+                return
+            }
             return try_foreign_results(e, call)
         }
         decl = member

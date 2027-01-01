@@ -650,11 +650,11 @@ binding_argument_struct :: proc(e: ^Emitter, arg: CST_Form) -> ^Struct_Decl {
     return record
 }
 
-// Destructuring fixes the result count. Bind the types only when the
-// remaining declarations agree. Leave dispatch to Odin and never infer
-// a result owner from this agreement.
-overload_binding_results :: proc(e: ^Emitter, name: string, call: CST_Form, count: int) -> []Named_Return {
-    if count < 2 || call.items[0].local_call { return nil }
+// Destructuring fixes the result count. For try, require agreement on
+// arity as well as types. Odin still selects the member. Matching result
+// types alone say nothing about which arguments it borrows or consumes.
+overload_binding_results :: proc(e: ^Emitter, name: string, call: CST_Form, count := 0) -> []Named_Return {
+    if count == 1 || call.items[0].local_call { return nil }
     group, found := find_overload_decl(e, name)
     if !found || group.operation != nil || group.derived_overload != nil || len(group.extension_members) != 0 { return nil }
     if _, local := lookup_local_type(e, name); local { return nil }
@@ -666,7 +666,8 @@ overload_binding_results :: proc(e: ^Emitter, name: string, call: CST_Form, coun
     candidates: for member in group.overload_members {
         fn, known := find_proc_decl(e, member)
         if !known { return nil }
-        if !proc_accepts_positional_arg_count(fn, len(args)) || len(fn.returns.named) != count { continue }
+        if !proc_accepts_positional_arg_count(fn, len(args)) { continue }
+        if count != 0 && len(fn.returns.named) != count { continue }
         vars := proc_decl_generic_candidates(fn)
         defer delete(vars)
         if len(vars) != 0 { return nil }
@@ -683,10 +684,12 @@ overload_binding_results :: proc(e: ^Emitter, name: string, call: CST_Form, coun
                 continue candidates
             }
         }
+        if len(fn.returns.named) < 2 { return nil }
         if common == nil {
             common = fn.returns.named[:]
             continue
         }
+        if len(fn.returns.named) != len(common) { return nil }
         for result, i in common {
             if result.ty != fn.returns.named[i].ty { return nil }
         }

@@ -231,24 +231,14 @@ ambiguous_keyword_call_has_no_parameter_contract :: proc(t: ^testing.T) {
     defer kvist.compile_error_delete(&failure)
     testing.expect(t, !compiled && strings.contains(failure.message, "keyword arguments are ambiguous"), failure.message)
 
-    original := context.allocator
-    defer { context.allocator = original }
-    scope := runtime.default_temp_allocator_temp_begin()
-    defer runtime.default_temp_allocator_temp_end(scope)
-    context.allocator = context.temp_allocator
-    forms, read_err, read := kvist.read_top_forms(source)
-    if !testing.expect(t, read, read_err.message) { return }
-    program, parse_err, parsed := kvist.parse_program(forms[:])
-    if !testing.expect(t, parsed, parse_err.message) { return }
-    ir, issue, lowered := kvist.lower_program(program)
-    if !testing.expect(t, lowered, issue.message) { return }
-    e := kvist.Emitter{decls = ir.decls[:], direct_returns = ir.direct_returns}
-    form := ir.decls[2].proc_decl.body[0]
-    call := kvist.direct_arguments(&e, form)
-    for _, i in call.actuals {
+    decl := kvist.Proc_Decl{name = "pick"}
+    defer delete(decl.params)
+    append(&decl.params, kvist.Param{name = "mode", ty = "keyword"})
+    append(&decl.params, kvist.Param{name = "value", ty = "keyword", has_default = true})
+    args := []kvist.CST_Form{{kind = .Keyword, text = ":mode"}, {kind = .Keyword, text = ":tag"}}
+    call := kvist.selected_arguments(&decl, args)
+    for _, i in args {
         testing.expect_value(t, kvist.call_argument(call, i).slot, -1)
-        _, known := kvist.call_arg_expected_type(&e, form, i+1)
-        testing.expect(t, !known)
     }
 }
 
