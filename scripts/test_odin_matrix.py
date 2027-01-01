@@ -18,6 +18,7 @@ FOCUSED = (
     "borrowed_result_cleanup_checks_the_selected_slot",
     "projection_calls_follow_forwarded_record_fields",
     "projection_calls_recheck_imported_record_fields",
+    "projection_calls_report_a_stale_field_after_try",
     "projection_storage_joins_conditional_inputs",
     "projection_storage_rejects_owned_argument_temporaries",
     "projection_storage_rejects_unproven_cursor_updates",

@@ -80,3 +80,23 @@ projection_calls_recheck_imported_record_fields :: proc(t: ^testing.T) {
         }
     }
 }
+
+// Compile only. The owner is deliberately released before the use.
+@(test)
+projection_calls_report_a_stale_field_after_try :: proc(t: ^testing.T) {
+    source := fmt.tprintf(PROJECTION_CALLS + `
+(defn consume [present: bool] -> [n: int ok: bool]
+  (let [owner (strings.clone "abc")
+        view (try (read present (Row owner[0:])))]
+    (delete owner)
+    (return (len view) true)))`, "main", "(if present (return item true) (return (Row) false))")
+    result, issue, ok := kvist.compile_source_with_map(source)
+    defer kvist.compile_error_delete(&issue)
+    defer delete(result.output)
+    defer kvist.source_map_slice_delete(result.source_map)
+    defer kvist.compile_warning_slice_delete(result.warnings)
+    if !testing.expect(t, ok, issue.message) || !testing.expect_value(t, len(result.warnings), 1) { return }
+    warning := result.warnings[0]
+    testing.expect_value(t, warning.code, kvist.Compile_Warning_Code.Ownership_Borrowed_Escape)
+    testing.expect_value(t, source[warning.span.start:warning.span.end], "view")
+}
