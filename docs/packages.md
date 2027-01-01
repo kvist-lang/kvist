@@ -582,6 +582,30 @@ iterator with `coll.reducible-from`. In the experimental
 the entry package imports only `plan`. The planner imports `belt`, which
 defines `Belt` and registers its reduction, size and indexing operations.
 
+### Selecting exactly one item
+
+Use `coll.single` when an extra item is an error. A report might need
+exactly one matching tariff before it can bill any readings.
+
+```clojure
+(import coll "kvist:coll")
+
+(let [[rate status] (coll.single ([]int [0]))]
+  (when (= status .One) (println rate)))  ; 0
+```
+
+The second result has type `coll.Multiplicity`. On `.One` the first result
+is the item, including zero or Data `nil`. On `.Empty` and `.Many` it is
+the item type's zero value. Two equal items still count as `.Many`.
+Any `Reducible` works. The query stops on the second item, so a cursor
+can have unread input. Use `first` if later items do not matter.
+
+A selected Data value retains its own reference. Native strings and
+slices still borrow their backing storage, including inside records.
+Keep that storage alive through the last use of the result. For a reader
+that reuses its buffer on the next read, make a stable copy before
+offering the item. See the [selection tests](../experiments/collection-contracts/selection/main.kvist).
+
 ### Counting by a key
 
 Use `coll.count-by` for a native map of counts. It computes one key per

@@ -1,31 +1,81 @@
 (package tests)
 (import t "kvist:test")
 (import coll "kvist:coll")
+(import data "kvist:data")
 (import s "../signal")
-(import c "../cardinality")
 
 (defstruct Job [id: int])
 
 (t.deftest a-single-zero-is-present
-  (let [[a empty] (c.single ([]int []))
-        [b one] (c.single ([]int [0]))
-        [d many] (c.single ([]int [9 9]))]
+  (let [[a empty] (coll.single ([]int []))
+        [b one] (coll.single ([]int [0]))
+        [d many] (coll.single ([]int [9 9]))]
     (t.is (and (= a 0) (= empty .Empty)))
     (t.is (and (= b 0) (= one .One)))
     (t.is (and (= d 0) (= many .Many)))))
 
 (t.deftest a-single-record-keeps-its-type
-  (let [[job result] (c.single ([]Job [(Job 42)]))]
+  (let [[job result] (coll.single ([]Job [(Job 42)]))]
     (t.is (and (= result .One) (= job.id 42)))))
 
 (t.deftest ambiguous-stops-at-the-second-offer
   (let [meter (s.Meter)
         runs ([]s.Run [(s.Run 8 1000000)])
         xs (s.Signal runs (addr meter))
-        [value status] (c.single xs)]
+        [value status] (coll.single xs)]
     (t.is (and (= status .Many) (= value 0)))
     (t.is (= 1 meter.starts))
     (t.is (= 2 meter.offers))))
+
+(defn only-name [] -> [name: Data status: coll.Multiplicity]
+  (let [name (data.from-string "Ada")
+        values: Data [name]]
+    (coll.single values)))
+
+(t.deftest selected-data-outlives-the-source
+  (let [[name status] (only-name)]
+    (t.is (and (= status .One) (= "Ada" (data.string name))))))
+
+(t.deftest nil-is-an-item-and-ambiguous-data-releases-the-candidate
+  (let [nothing: Data []
+        values: Data [nil]
+        rows: Data [[1] [2]]
+        [a empty] (coll.single nothing)
+        [b one] (coll.single values)
+        [c many] (coll.single rows)]
+    (t.is (and (= empty .Empty) (data.nil? a)))
+    (t.is (and (= one .One) (data.nil? b)))
+    (t.is (and (= many .Many) (data.nil? c)))
+    (t.is (= rows '[[1] [2]]))))
+
+(defn reading [x: int] -> Data [x])
+
+(t.deftest temporary-native-arrays-of-data-release-their-items
+  (let [[one a] (coll.single (map reading ([]int [3])))
+        [many b] (coll.single (map reading ([]int [1 2 3])))]
+    (t.is (and (= a .One) (= one '[3])))
+    (t.is (and (= b .Many) (data.nil? many)))))
+
+(defstruct Account [name: Data])
+
+(defn only-account [] -> [account: Account status: coll.Multiplicity]
+  (let [name (data.from-string "Ada")
+        rows ([dynamic]Account [(Account name)])]
+    (coll.single rows)))
+
+(t.deftest a-selected-record-retains-its-managed-fields
+  (let [[account status] (only-account)]
+    (t.is (and (= status .One) (= "Ada" (data.string account.name))))))
+
+(defstruct Window [samples: []int])
+
+(t.deftest a-native-item-keeps-borrowing-the-original-storage
+  (let [samples ([dynamic]int [1 2 3]) :defer
+        rows ([]Window [(Window samples[:])])
+        [window status] (coll.single rows)]
+    (t.is (= status .One))
+    (set! samples[1] 42)
+    (t.is (= 42 window.samples[1]))))
 
 ;; A consumer can put the callback after its receiver and configuration.
 ;; A failed projection must release its own buffer without touching a hit.
@@ -64,7 +114,7 @@
    $apply-policy: (fn [policy: Policy event: Event] -> $Line)
    $post: (fn [acc: $A line: Line] -> A)
    init: A] -> A
-  (let [[policy status] (c.single policies)]
+  (let [[policy status] (coll.single policies)]
     (when (!= status .One) (return init))
     (reduce (fn [acc: A event: Event] -> A
               (post acc (apply-policy policy event)))
