@@ -61,6 +61,26 @@ when the receiver comes first. The signature alone cannot authorize a
 delete. For example, a seed contributes its existing entries even when
 `(take 0)` prevents every pull from the new source.
 
+### How a call affects storage
+
+The [badge example](../experiments/collection-contracts/effects/README.md)
+uses the same [analysis of writes](../src/odin/kvist/storage_effects.odin)
+twice. A helper numbers badges without replacing the text they borrow.
+A reducer passes a map pointer to another helper and returns the original
+pointer. The first proof allows `mapcat` to release temporary batches.
+The second lets the caller own a completed tally.
+
+The compiler selects a parameter using the actual argument position or
+keyword. It checks every use of that parameter, including writes through
+a pointer to a record inside an array. Each recursive query tracks the
+procedure and parameter together. A cycle cannot prove a write safe.
+Overloads use the types in scope at the call, including loop indices.
+
+[Forwarding](../src/odin/kvist/storage_forwarding.odin) preserves the
+caller's argument position. A possible release prevents a second cleanup.
+Only a proven release discharges the obligation. The [result path visitor](../src/odin/kvist/emit_result_text.odin)
+also checks aliases before it authorizes cleanup at a new destination.
+
 ### From a declaration to a borrow check
 
 The [collection contract](../src/odin/kvist/collection_contracts.odin)

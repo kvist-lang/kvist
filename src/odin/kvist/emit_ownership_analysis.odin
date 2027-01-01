@@ -174,7 +174,7 @@ observes_parameter_buffers :: proc(
     defer delete(local_reads)
     if record == nil && !type_text_is_map(param.ty) {
         reader.array = native_array_type(e, param.ty)
-        if !type_text_is_dynamic_array(reader.array) { return false }
+        if !type_text_is_dynamic_array(reader.array) && !type_text_is_slice(reader.array) { return false }
         reader.reads = reads
         if reader.reads == nil { reader.reads = &local_reads }
         if known, visited := reader.reads^[key]; visited { return known }
@@ -183,7 +183,7 @@ observes_parameter_buffers :: proc(
     }
     record_view_dependency(e, decl.name)
     defer delete(reader.locals)
-    for param in decl.params { append(&reader.locals, param.name) }
+    for param in decl.params { append(&reader.locals, extension_type_name(param.name)) }
     for result in decl.returns.named { append(&reader.locals, result.name) }
     for stmt in decl.body { if !parameter_buffer_reads(&reader, stmt) { return false } }
     if reader.array != "" { reader.reads^[key] = reader.observed }
@@ -248,7 +248,7 @@ parameter_buffer_reads :: proc(reader: ^Parameter_Buffer_Reader, form: CST_Form)
         } else if reader.array == "" {
             read = -1
         } else if head == "__kvist_index" {
-            elem, _ := dynamic_array_element_type(reader.array)
+            elem, _ := collection_element_type(reader.array)
             if !type_text_is_plain_value_scalar(elem) { return false }
         }
         if read >= 0 { reader.observed = true }

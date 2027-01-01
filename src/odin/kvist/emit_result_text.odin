@@ -164,13 +164,21 @@ result_text_literal :: proc(frame: Result_Path_Frame, form: CST_Form) -> bool {
     return false
 }
 
+// Static callback parameters keep their introducing $ in the declaration.
+// Neither direct lookup nor overload selection may bypass a local binding.
+result_path_shadowed :: proc(frame: Result_Path_Frame, name: string) -> bool {
+    if _, local := result_path_lookup(frame, name); local { return true }
+    for p in frame.key.decl.params { if extension_type_name(p.name) == name { return true } }
+    for result in frame.key.decl.returns.named { if result.name == name { return true } }
+    return false
+}
+
 result_path_callee :: proc(frame: Result_Path_Frame, form: CST_Form) -> (^Proc_Decl, bool) {
     if form.kind != .List || len(form.items) == 0 ||
        form.items[0].kind != .Symbol || form.items[0].local_call { return nil, false }
     name := map_name(form.items[0].text)
     defer delete(name)
-    if _, local := result_path_lookup(frame, name); local { return nil, false }
-    for param in frame.key.decl.params { if param.name == name { return nil, false } }
+    if result_path_shadowed(frame, name) { return nil, false }
     return find_proc_decl(frame.proof.e, name)
 }
 
@@ -293,10 +301,161 @@ result_path_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, 
     return result_path_proc(frame.proof, key, frame.depth+1)
 }
 
+// A helper that returns one of its arguments forwards the ownership
+// of that actual argument. Different calls need not have the same owner.
+result_forwarded_buffer :: proc(callee: ^Proc_Decl, form: CST_Form) -> (CST_Form, bool) {
+    if len(callee.body) != 1 { return {}, false }
+    value := reduction_forwarded_result(callee.body[0])
+    positions := direct_argument_slots(callee, form.items[1:])
+    defer delete(positions)
+    for pos, slot in positions {
+        if result_symbol_maps_to_name(value, callee.params[slot].name) { return form.items[pos], true }
+    }
+    return {}, false
+}
+
+// Peel identity calls before comparing a returned buffer with other
+// names for the same storage. Each step visits a strict subexpression.
+result_buffer_source :: proc(frame: Result_Path_Frame, form: CST_Form) -> CST_Form {
+    value := form
+    for {
+        callee, found := result_path_callee(frame, value)
+        if !found { break }
+        record_view_dependency(frame.proof.e, callee.name)
+        arg, forwarded := result_forwarded_buffer(callee, value)
+        if !forwarded { break }
+        value = arg
+    }
+    return value
+}
+
+// The result may have a second name with a scheduled delete. Check each
+// alias before following the initializer into its narrower lexical scope.
+result_buffer_stable :: proc(frame: Result_Path_Frame, local: Result_Path_Local, ty: string) -> bool {
+    if local.count != 1 {
+        return !local.cleanup && result_path_stable(frame, local.name, ty, frame.key.decl.body[:])
+    }
+    roots := make([]int, len(frame.locals))
+    defer delete(roots)
+    for candidate, i in frame.locals {
+        roots[i] = i
+        if candidate.count != 1 { continue }
+        outer := frame
+        outer.locals = frame.locals[:candidate.scope]
+        value := result_buffer_source(outer, candidate.value)
+        if value.kind != .Symbol { continue }
+        name := map_name(value.text)
+        defer delete(name)
+        if base, found := result_path_lookup(outer, name); found && base.count == 1 {
+            roots[i] = roots[base.scope]
+        }
+    }
+    for candidate, i in frame.locals {
+        if roots[i] != roots[local.scope] { continue }
+        if candidate.cleanup || !result_path_stable(frame, candidate.name, ty, frame.key.decl.body[:]) {
+            return false
+        }
+    }
+    return true
+}
+
+// A descriptor passed by value still refers to the caller's storage.
+// Check the selected formal slot, including named arguments, before a
+// returned allocation can acquire another cleanup at its destination.
+result_buffer_call_stable :: proc(frame: Result_Path_Frame, call: CST_Form, name: string, nested: bool) -> bool {
+    // A local procedure value is checked against the borrowed callback
+    // contract when it is bound. It has no global declaration to inspect.
+    if call.kind != .List || len(call.items) < 2 || call.items[0].kind != .Symbol || call.items[0].local_call { return true }
+    args := call.items[1:]
+    for value, i in args {
+        if !result_symbol_maps_to_name(result_buffer_source(frame, value), name) { continue }
+        fn, found := result_path_callee(frame, call)
+        if !found {
+            head := map_name(call.items[0].text)
+            defer delete(head)
+            // Local procedure values borrow their by-value inputs.
+            if result_path_shadowed(frame, head) { return true }
+            if _, group := find_overload_decl(frame.proof.e, head); !group { return true }
+            // Bindings outside the inspected return path can change the
+            // selected overload. Never substitute an outer type for them.
+            if nested { return false }
+            fn = result_path_overload(frame, head, args)
+            if fn == nil { return false }
+        }
+        arg := call_argument(selected_arguments(fn, args), i)
+        if arg.decl == nil { continue }
+        record_view_dependency(frame.proof.e, fn.name)
+        effect := argument_storage(frame.proof.e, arg)
+        if effect.kind == .Read || effect.kind == .Write_Elements { continue }
+        if effect.kind != .Unknown { return false }
+        // A pure identity only introduces another alias, checked at its
+        // use. An unused parameter cannot affect storage. Other unresolved
+        // native buffer uses are insufficient evidence for a second owner.
+        param := fn.params[arg.slot]
+        ty := native_array_type(frame.proof.e, param.ty)
+        if !type_text_is_dynamic_array(ty) && !type_text_is_slice(ty) { continue }
+        if len(fn.body) == 0 || storage_has_opaque_code(fn.body[:]) { return false }
+        if len(fn.body) == 1 && result_symbol_maps_to_name(reduction_forwarded_result(fn.body[0]), param.name) { continue }
+        for stmt in fn.body {
+            if record_mentions(stmt, param.name) { return false }
+        }
+    }
+    return true
+}
+
+// Aliases in a side expression are out of scope at the return. Check
+// each alias from its introduction through later initializers and uses.
+result_buffer_let_stable :: proc(frame: Result_Path_Frame, form: CST_Form, name, ty: string) -> bool {
+    bindings, _, parsed := parse_let_bindings(form.items[1])
+    defer delete(bindings)
+    if !parsed { return false }
+    aliases: [dynamic]string
+    defer delete(aliases)
+    append(&aliases, name)
+    inner := frame
+    locals: [dynamic]Result_Path_Local
+    defer delete(locals)
+    append(&locals, ..frame.locals)
+    for b in bindings {
+        source := result_buffer_source(inner, b.value)
+        aliased := false
+        for alias in aliases {
+            if !result_path_stable(inner, alias, ty, []CST_Form{b.value}, true) { return false }
+            if result_symbol_maps_to_name(source, alias) { aliased = true }
+        }
+        if aliased {
+            if b.deferred_delete || b.err_deferred_delete || b.defer_with_cleanup { return false }
+            if b.name != "" && !contains_text(aliases[:], b.name) { append(&aliases, b.name) }
+        }
+        // The initializer sees the old scope. Its binding shadows a
+        // package procedure in subsequent initializers and the body.
+        names := []string{b.name}
+        if b.is_destructure || b.is_result_binding { names = b.pattern[:] }
+        scope := len(locals)
+        for local, i in names {
+            append(&locals, Result_Path_Local{name = local, ty = b.ty, value = b.value,
+                                               index = i, count = len(names), scope = scope})
+        }
+        inner.locals = locals[:]
+    }
+    for alias in aliases {
+        if !result_path_stable(inner, alias, ty, form.items[2:], true) { return false }
+    }
+    return true
+}
+
 // A write to the result, its text or its backing storage invalidates the
 // original proof. Replacing an independent nested record is safe only when
 // its own constructor or factory satisfies the same obligation.
-result_path_stable :: proc(frame: Result_Path_Frame, name, ty: string, forms: []CST_Form) -> bool {
+result_path_stable :: proc(
+    frame: Result_Path_Frame, name, ty: string, forms: []CST_Form, nested := false,
+) -> bool {
+    // A protocol receiver can lend one slice field while the surrounding
+    // record follows its own result-path proof. Check by-value buffer
+    // calls only for the descriptor being tracked.
+    actual := native_array_type(frame.proof.e, ty)
+    buffer := (type_text_is_dynamic_array(actual) || type_text_is_slice(actual)) &&
+              (frame.proof.buffer != nil || frame.proof.try_storage != nil || frame.proof.nested_cleanup != nil)
     for form in forms {
         if form.kind == .Symbol && strings.has_prefix(form.text, "&") {
             root := map_name(proc_literal_capture_root(form.text[1:]))
@@ -306,12 +465,13 @@ result_path_stable :: proc(frame: Result_Path_Frame, name, ty: string, forms: []
         if len(form.items) == 0 { continue }
         head, _ := form_head_symbol_text(form)
         if head == "quote" || head == "quasiquote" { continue }
+        if buffer && !result_buffer_call_stable(frame, form, name, nested) { return false }
         // A native append may reallocate the buffer, but the same local
         // still owns it. Check the arguments for other address escapes.
         if frame.proof.try_storage != nil && head == "append" &&
            !form.items[0].local_call && len(form.items) >= 3 &&
            form.items[1].kind == .Symbol && strings.has_prefix(form.items[1].text, "&") {
-            if !result_path_stable(frame, name, ty, form.items[2:]) { return false }
+            if !result_path_stable(frame, name, ty, form.items[2:], nested) { return false }
             continue
         }
         if (head == "set!" || head == "mut!" || head == "addr" || head == "mut" || head == "delete") && len(form.items) >= 2 {
@@ -346,7 +506,25 @@ result_path_stable :: proc(frame: Result_Path_Frame, name, ty: string, forms: []
                    !result_symbol_maps_to_name(target.items[1], name) { return false }
             }
         }
-        if !result_path_stable(frame, name, ty, form.items[:]) { return false }
+        inner := nested
+        switch head {
+        case "fn", "for", "loop", "match", "type-case": inner = true
+        case "let":
+            // The bindings of the enclosing let are already in the
+            // return frame. Other lets introduce new lexical scopes.
+            inner = true
+            for local in frame.locals {
+                if len(local.body) > 0 && len(form.items) > 2 && &local.body[0] == &form.items[2] {
+                    inner = nested
+                    break
+                }
+            }
+            if buffer && inner && len(form.items) > 2 && record_mentions(form, name) {
+                if !result_buffer_let_stable(frame, form, name, ty) { return false }
+                continue
+            }
+        }
+        if !result_path_stable(frame, name, ty, form.items[:], inner) { return false }
     }
     return true
 }

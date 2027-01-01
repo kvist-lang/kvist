@@ -32,32 +32,6 @@ mapcat_record_literal :: proc(frame: Result_Path_Frame, form: CST_Form, elem: st
     return true
 }
 
-// Determine a concrete overload from the producer's arguments, without
-// using the lexical bindings at the consumer of the transform.
-mapcat_record_overload :: proc(frame: Result_Path_Frame, name: string, args: []CST_Form) -> ^Proc_Decl {
-    e := frame.proof.e
-    if _, found := find_overload_decl(e, name); !found { return nil }
-    scope := proc_literal_emitter(e, {})
-    defer strings.builder_destroy(&scope.builder)
-    defer delete(scope.local_types)
-    for p in frame.key.decl.params { bind_local_type(&scope, p.name, p.ty) }
-    for local in frame.locals {
-        if local.count != 1 { return nil }
-        ty := local.ty
-        if ty == "" { ty, _ = obvious_form_type(&scope, local.value) }
-        if ty == "" { return nil }
-        bind_local_type(&scope, local.name, ty)
-    }
-    inputs := make([]string, len(args))
-    defer delete(inputs)
-    for arg, i in args {
-        ty, ok := obvious_form_type(&scope, arg)
-        if !ok { return nil }
-        inputs[i] = ty
-    }
-    return callback_member_for_inputs(&scope, name, inputs)
-}
-
 // Passing a borrowed parameter to another helper does not establish
 // backing for the helper's return. Carry that distinction through every
 // forwarding call, including recursive calls and non-leading arguments.
@@ -130,7 +104,7 @@ mapcat_record_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
         }
     }
     fn, found := result_path_call(frame, form)
-    if !found { fn = mapcat_record_overload(frame, head, form.items[1:]) }
+    if !found { fn = result_path_overload(frame, head, form.items[1:]) }
     if fn == nil || fn.returns.kind != .Single || fn.returns.single_ty != ty ||
        fn.returns.single_ownership == .Owned || len(fn.params) != len(form.items)-1 || len(fn.params) > 64 { return false }
     record_view_dependency(e, fn.name)
@@ -157,104 +131,6 @@ mapcat_record_local_stable :: proc(frame: Result_Path_Frame, local: Result_Path_
     last := local.body[len(local.body)-1]
     if decl_head_name(last) == "return" && len(last.items) == 2 { last = last.items[1] }
     if !result_symbol_maps_to_name(last, local.name) { return false }
-    return record_buffer_preserved(frame, local.body[:len(local.body)-1], local.name, ty)
-}
-
-// Follow a borrowed descriptor or a pointer to a particular slot's
-// record. Scalar writes cannot change a text descriptor or its lifetime.
-record_buffer_preserved :: proc(frame: Result_Path_Frame, forms: []CST_Form, name, ty: string) -> bool {
-    if frame.depth > 32 { return false }
-    e := frame.proof.e
-    _, array := dynamic_array_element_type(ty)
-    record, _ := find_struct_decl(e, strings.trim_prefix(ty, "^"))
-    next := frame
-    next.depth += 1
-    for form in forms {
-        if !record_mentions(form, name) { continue }
-        head, call := form_head_symbol_text(form)
-        if !call || form.items[0].local_call { return false }
-        args := form.items[1:]
-        switch head {
-        case "set!":
-            if record == nil || !storage_element_store(form, name, true, record) { return false }
-        case "if", "do", "and", "or", "not":
-            if !record_buffer_preserved(next, args, name, ty) { return false }
-        case "=", "!=", "<", ">", "<=", ">=":
-            for arg in args {
-                if !record_mentions(arg, name) { continue }
-                if record == nil || arg.kind != .Symbol || strings.has_prefix(arg.text, "&") ||
-                   !strings.contains(arg.text, ".") { return false }
-            }
-        case "for":
-            if len(args) < 2 || args[0].kind != .Vector { return false }
-            header := args[0].items[:]
-            loop := next
-            if array {
-                // Resolve helper overloads in the loop's scope. The index
-                // can shadow a parameter of an unrelated type.
-                if len(header) != 3 || !is_symbol(header[0], "_") || header[1].kind != .Symbol ||
-                   record_mentions(header[1], name) || !result_symbol_maps_to_name(header[2], name) { return false }
-                index := map_name(header[1].text)
-                defer delete(index)
-                locals := make([]Result_Path_Local, len(frame.locals)+1)
-                defer delete(locals)
-                copy(locals, frame.locals)
-                locals[len(frame.locals)] = {name = index, ty = "int", count = 1, scope = len(frame.locals)}
-                loop.locals = locals
-                if !record_buffer_preserved(loop, args[1:], name, ty) { return false }
-            } else {
-                // Pointer uses below this point are direct field reads
-                // and stores only. They cannot dispatch another helper.
-                if record_mentions(args[0], name) || !record_buffer_preserved(next, args[1:], name, ty) { return false }
-            }
-        case:
-            if !array || !record_buffer_call_preserves(next, form, name, ty) { return false }
-        }
-    }
-    return true
-}
-
-// Resolve the exact helper and inspect each alias independently. A call
-// returning a value could export the address even without a slot write.
-record_buffer_call_preserves :: proc(frame: Result_Path_Frame, form: CST_Form, name, ty: string) -> bool {
-    if record_mentions(form.items[0], name) { return false }
-    e := frame.proof.e
-    args := form.items[1:]
-    fn, found := result_path_call(frame, form)
-    if !found {
-        mapped := map_name(form.items[0].text)
-        defer delete(mapped)
-        fn = mapcat_record_overload(frame, mapped, args)
-    }
-    if fn == nil || len(fn.params) != len(args) || fn.returns.kind != .None || len(fn.body) == 0 ||
-       storage_has_opaque_code(fn.body[:]) { return false }
-    record_view_dependency(e, fn.name)
-    callee := Result_Path_Frame{proof = frame.proof, key = {decl = fn}, depth = frame.depth}
-    for arg, i in args {
-        if !record_mentions(arg, name) { continue }
-        if native_result_is_measurement(e, arg) &&
-           result_symbol_maps_to_name(arg.items[len(arg.items)-1], name) { continue }
-        p := fn.params[i]
-        if p.mutable || p.ownership == .Owned { return false }
-        target := native_array_type(e, p.ty)
-        if result_symbol_maps_to_name(arg, name) {
-            if target != ty { return false }
-        } else if !record_buffer_slot_address(e, arg, name, ty, target) { return false }
-        if !record_buffer_preserved(callee, fn.body[:], p.name, target) { return false }
-    }
-    return true
-}
-
-record_buffer_slot_address :: proc(e: ^Emitter, arg: CST_Form, name, ty, target: string) -> bool {
-    if decl_head_name(arg) != "addr" || len(arg.items) != 2 || arg.items[0].local_call ||
-       !strings.has_prefix(target, "^") { return false }
-    place := arg.items[1]
-    slot, fields, span, projected := field_path_place_parts(place)
-    defer delete(fields)
-    if !projected { slot = place }
-    if decl_head_name(slot) != "__kvist_index" || len(slot.items) != 3 || slot.items[0].local_call ||
-       !result_symbol_maps_to_name(slot.items[1], name) || record_mentions(slot.items[2], name) { return false }
-    elem, _ := dynamic_array_element_type(ty)
-    field_ty, _, known := struct_field_type_for_update_path(e, elem, fields[:], "addr", span)
-    return known && strings.trim_prefix(target, "^") == field_ty
+    effect := storage_body_effect(frame, local.body[:len(local.body)-1], local.name, ty)
+    return effect == .Read || effect == .Write_Elements
 }

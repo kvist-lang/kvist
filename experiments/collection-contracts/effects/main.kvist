@@ -1,0 +1,67 @@
+(package tests)
+(import t "kvist:test")
+(import strings "core:strings")
+
+;; Print two copies per attendee. Each label borrows the attendee's name.
+(defstruct Attendee [id: int name: string])
+(defstruct Label [name: string copy: int])
+(defstruct Badge [id: int label: Label])
+
+(defn assign! [label: ^Label number: int]
+  (set! label^.copy number))
+
+(defn number-copy! [index: int label: ^Label]
+  (assign! label (+ index 1)))
+
+(defn number-batch! [badges: [dynamic]Badge]
+  (for [_ i badges]
+    (number-copy! i (addr badges[i].label))))
+
+(defn print-pair [guest: Attendee] -> [dynamic]Badge
+  (let [batch ([dynamic]Badge [(Badge guest.id (Label guest.name 0))
+                               (Badge guest.id (Label guest.name 0))])]
+    (number-batch! batch)
+    batch))
+
+;; Track the last copy printed for each attendee.
+(defn save! [copy: int out: (ptr (map int int)) id: int]
+  (set! (deref out)[id] copy))
+
+(defn remember! [out: (ptr (map int int)) badge: Badge] -> (ptr (map int int))
+  (save! badge.label.copy out badge.id)
+  out)
+
+(defn tally [badges: []Badge publish: bool] -> [result: (map int int) valid: bool]
+  (let [out (make (map int int))]
+    (discard (reduce remember! (addr out) badges))
+    (when (not publish) (delete out) (return nil false))
+    (return out true)))
+
+(t.deftest stop-between-copies
+  (let [name (strings.clone "Ada") :defer
+        guests ([]Attendee [(Attendee 7 name) (Attendee 9 "Bo") (Attendee 5 "Cai")])
+        badges (into [dynamic]Badge (comp (mapcat print-pair) (take 3)) guests) :defer
+        [printed ready] (tally badges[:] true)]
+    (t.is (= 3 (len badges)))
+    (t.is (= (Label "Ada" 1) badges[0].label))
+    (t.is (= (Label "Ada" 2) badges[1].label))
+    (t.is (= (Label "Bo" 1) badges[2].label))
+    (t.is (and ready (= 2 (len printed))))
+    (t.is (= 2 printed[7]))
+    (t.is (= 1 printed[9]))))
+
+(t.deftest only-published-tallies-transfer-storage
+  (let [guests ([]Attendee [(Attendee 4 "Dee")])
+        badges (into [dynamic]Badge (mapcat print-pair) guests) :defer
+        [cancelled visible] (tally badges[:] false)
+        [published ready] (tally badges[:] true)]
+    (t.is (and (not visible) (= 0 (len cancelled))))
+    (t.is (and ready (= 1 (len published)) (= 2 published[4])))
+    (t.is (= (Label "Dee" 2) badges[1].label))))
+
+(t.deftest zero-quota-still-publishes-an-empty-tally
+  (let [guests ([]Attendee [(Attendee 1 "Ira")])
+        badges (into [dynamic]Badge (comp (mapcat print-pair) (take 0)) guests) :defer
+        [printed ready] (tally badges[:] true)]
+    (t.is (= 0 (len badges)))
+    (t.is (and ready (= 0 (len printed))))))
