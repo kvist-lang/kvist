@@ -37,11 +37,17 @@ mapcat_record_literal :: proc(frame: Result_Path_Frame, form: CST_Form, elem: st
 // forwarding call, including recursive calls and non-leading arguments.
 result_path_observes_argument :: proc(frame: Result_Path_Frame, arg: CST_Form, fn: ^Proc_Decl, slot: int) -> bool {
     param := fn.params[slot]
-    if arg.kind != .Symbol || param.ownership == .Owned || param.mutable { return false }
+    if param.ownership == .Owned || param.mutable { return false }
+    root, fields, _, projected := field_path_place_parts(arg)
+    defer delete_string_slice(&fields)
+    if !projected { root = arg }
+    if root.kind != .Symbol { return false }
     for input, i in frame.key.decl.params {
         if i >= 64 || (frame.key.parameters | frame.key.observed_parameters) & (u64(1) << uint(i)) == 0 { continue }
-        if input.ty != param.ty || input.ownership == .Owned || input.mutable ||
-           !result_symbol_maps_to_name(arg, input.name) { continue }
+        if input.ownership == .Owned || input.mutable || !result_symbol_maps_to_name(root, input.name) { continue }
+        actual, known := result_projected_type(frame.proof.e, input.ty, fields[:])
+        if !known { return false }
+        if _, match := result_projection(frame.proof.e, actual, "", param.ty); match != .Unique { return false }
         if _, local := result_path_lookup(frame, input.name); local { return false }
         if storage_has_opaque_code(fn.body[:]) { return false }
         if record, known := find_struct_decl(frame.proof.e, param.ty); known {

@@ -7,7 +7,8 @@ import "core:strings"
 result_path_overload :: proc(frame: Result_Path_Frame, name: string, args: []CST_Form) -> ^Proc_Decl {
     e := frame.proof.e
     if result_path_shadowed(frame, name) { return nil }
-    if _, found := find_overload_decl(e, name); !found { return nil }
+    group, known := find_overload_decl(e, name)
+    if !known { return nil }
     scope := proc_literal_emitter(e, {})
     defer strings.builder_destroy(&scope.builder)
     defer delete(scope.local_types)
@@ -23,10 +24,19 @@ result_path_overload :: proc(frame: Result_Path_Frame, name: string, args: []CST
     defer delete(inputs)
     for arg, i in args {
         ty, ok := obvious_form_type(&scope, arg)
-        if !ok { return nil }
+        if !ok {
+            root, fields, _, field := field_path_place_parts(arg)
+            defer delete_string_slice(&fields)
+            if !field { return nil }
+            base, typed := obvious_form_type(&scope, root)
+            if !typed { return nil }
+            ty, ok = result_projected_type(&scope, base, fields[:])
+            if !ok { return nil }
+        }
         inputs[i] = ty
     }
-    return callback_member_for_inputs(&scope, name, inputs)
+    if exact := callback_member_for_inputs(&scope, name, inputs); exact != nil { return exact }
+    return result_projected_overload(&scope, group, inputs)
 }
 
 storage_slot_address :: proc(e: ^Emitter, arg: CST_Form, name, ty, target: string) -> bool {
