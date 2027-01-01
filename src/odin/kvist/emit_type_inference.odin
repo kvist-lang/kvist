@@ -1311,14 +1311,12 @@ obvious_form_type_unresolved :: proc(e: ^Emitter, form: CST_Form) -> (string, bo
                 return collection_element_type(source_ty)
             }
         }
-        if form.items[0].text == "into" && len(form.items) >= 4 {
-            if ty, seeded := transform_into_seed_type(e, form); seeded { return ty, true }
-            ty, _, _, ok_ty := parse_type_text_from_forms(form.items[:], 1)
-            return ty, ok_ty
+        layout := transform_call_layout(form)
+        if layout.kind == .Collect {
+            output, _, known := transform_collection_target(e, form, layout)
+            return output.ty, known
         }
-        if form.items[0].text == "transduce" && len(form.items) == 5 {
-            return obvious_form_type(e, form.items[3])
-        }
+        if layout.kind == .Fold { return obvious_form_type(e, form.items[layout.target]) }
         if source, ok_source_call := source_call_decl(e, form); ok_source_call {
             if item_ty, _, ok_item_ty := source_call_item_type(e, source, form); ok_item_ty {
                 return fmt.tprintf("[dynamic]%s", item_ty), true
@@ -1694,13 +1692,6 @@ obvious_binding_type :: proc(e: ^Emitter, binding: Binding) -> (string, bool) {
         }
         if form_head_is_as_thread(binding.value) {
             return obvious_as_thread_type(e, binding.value)
-        }
-        if head == "into" && len(binding.value.items) >= 4 {
-            ty, _, _, ok_ty := parse_type_text_from_forms(binding.value.items[:], 1)
-            return ty, ok_ty
-        }
-        if head == "transduce" && len(binding.value.items) == 5 {
-            return obvious_form_type(e, binding.value.items[3])
         }
         if head == "thread-start" {
             spec, _, ok_spec := thread_start_signature(e, binding.value)

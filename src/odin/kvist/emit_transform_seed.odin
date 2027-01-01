@@ -3,17 +3,6 @@ package kvist
 import "core:fmt"
 import "core:strings"
 
-// The first operand of a transformed into can be a type or a value.
-// A type alias still denotes an empty destination. A local array or
-// an array-producing expression supplies the prefix of a fresh result.
-transform_into_seed_type :: proc(e: ^Emitter, form: CST_Form) -> (string, bool) {
-    if e == nil || len(form.items) != 4 || !is_symbol(form.items[0], "into") { return "", false }
-    seed := form.items[1]
-    if seed.kind != .List && seed.kind != .Symbol { return "", false }
-    ty, known := obvious_form_type(e, seed)
-    return ty, known && type_text_is_dynamic_array(ty)
-}
-
 // Put the seed before source arguments, so it runs once, even for
 // empty input, take 0, or a cursor that stops on its first pull.
 transform_seed_parameter :: proc(

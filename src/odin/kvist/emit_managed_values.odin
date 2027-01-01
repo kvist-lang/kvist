@@ -1047,13 +1047,11 @@ form_produces_owned_managed_value :: proc(e: ^Emitter, form: CST_Form, depth: in
         }
         return true
     }
-    if form.items[0].text == "into" {
-        output_ty, _, _, ok_output_ty := parse_type_text_from_forms(form.items[:], 1)
-        if ok_output_ty {
-            defer delete(output_ty)
-            if type_text_is_managed_value(e, output_ty) {
-                return true
-            }
+    if layout := transform_call_layout(form); layout.kind == .Collect {
+        output, _, ok := transform_collection_target(e, form, layout)
+        if ok {
+            defer delete(output.ty)
+            return type_text_is_managed_value(e, output.ty)
         }
     }
     if head_is_core_assoc(form.items[0].text) ||

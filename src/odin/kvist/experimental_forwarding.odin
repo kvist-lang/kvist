@@ -66,8 +66,8 @@ TRANSFORM_REQUIREMENT :: ":transform-source"
 DERIVED_REQUIREMENT :: ":overload"
 
 iteration_receiver :: proc(head: string, args: []CST_Form) -> CST_Form {
-    if (head == "into" || head == "transform-into!" || head == "transduce") && len(args) >= 3 {
-        return args[len(args)-1]
+    if layout := transform_consumer_layout(head, len(args)+1); layout.source > 0 {
+        return args[layout.source-1]
     }
     if head == "for" && len(args) >= 2 && args[0].kind == .Vector {
         binding := args[0].items

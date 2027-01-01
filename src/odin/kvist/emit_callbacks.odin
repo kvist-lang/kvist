@@ -1457,9 +1457,7 @@ thread_launch_callback_arg_is_non_escaping :: proc(e: ^Emitter, form: CST_Form, 
 }
 
 transform_argument_index :: proc(form: CST_Form) -> int {
-    head := decl_head_name(form)
-    if head == "transduce" && len(form.items) == 5 { return 1 }
-    if (head == "into" || head == "transform-into!") && len(form.items) >= 4 { return len(form.items)-2 }
+    if form.kind == .List { return transform_call_layout(form).transform }
     if form.kind == .Vector && len(form.items) >= 4 && form.items[len(form.items)-2].text == ":transform" {
         return len(form.items)-1
     }

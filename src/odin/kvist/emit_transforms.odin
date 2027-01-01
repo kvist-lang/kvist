@@ -1749,29 +1749,22 @@ transform_reduce_update_text :: proc(e: ^Emitter, reducer: CST_Form, acc_text, a
 }
 
 emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
-    if len(form.items) < 4 {
+    layout := transform_call_layout(form)
+    if layout.kind != .Collect {
         return "", Compile_Error{message = "into transform expects output type, transform, and source", span = form.span}, false
     }
-    output_ty, seeded := transform_into_seed_type(e, form)
-    next_i := 2
-    if !seeded {
-        issue: Compile_Error
-        valid: bool
-        output_ty, next_i, issue, valid = parse_type_text_from_forms(form.items[:], 1)
-        if !valid { return "", issue, false }
-    }
-    if next_i+2 != len(form.items) {
-        return "", Compile_Error{message = "into transform expects output type, transform, and source", span = form.span}, false
-    }
-    transform_form := form.items[next_i]
-    source_form := form.items[next_i+1]
+    target, issue, valid := transform_collection_target(e, form, layout)
+    if !valid { return "", issue, false }
+    output_ty := target.ty
+    transform_form := form.items[layout.transform]
+    source_form := form.items[layout.source]
     output_spec, err_output_spec, ok_output_spec := transform_into_output_spec(native_array_type(e, output_ty))
     if !ok_output_spec {
         err_output_spec.span = form.items[1].span
         return "", err_output_spec, false
     }
-    if seeded {
-        seed := form.items[1]
+    if target.seeded {
+        seed := form.items[layout.target]
         text, issue, valid := emit_expr(e, seed)
         if !valid { return "", issue, false }
         output_spec.seed = text
@@ -1876,12 +1869,13 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
 }
 
 emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
-    if len(form.items) != 4 {
+    layout := transform_call_layout(form)
+    if layout.kind != .Append {
         return "", Compile_Error{message = "into! transform expects target, transform, and source", span = form.span}, false
     }
-    target_form := form.items[1]
-    transform_form := form.items[2]
-    source_form := form.items[3]
+    target_form := form.items[layout.target]
+    transform_form := form.items[layout.transform]
+    source_form := form.items[layout.source]
     target_ty, ok_target_ty := obvious_form_type(e, target_form)
     if !ok_target_ty {
         return "", Compile_Error{message = "into! transform expects a target with an obvious dynamic array type; bind or annotate it first", span = target_form.span}, false
@@ -2025,18 +2019,19 @@ local_scalar_callback :: proc(e: ^Emitter, callback: CST_Form, ty: string, acc :
 }
 
 emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
-    if len(form.items) != 5 {
+    layout := transform_call_layout(form)
+    if layout.kind != .Fold {
         return "", Compile_Error{message = "transduce expects transform, reducer, init, and source", span = form.span}, false
     }
-    acc_ty, ok_acc_ty := obvious_form_type(e, form.items[3])
+    acc_ty, ok_acc_ty := obvious_form_type(e, form.items[layout.target])
     if !ok_acc_ty {
-        return "", Compile_Error{message = "transduce expects an init value with an obvious accumulator type; bind or annotate it first", span = form.items[3].span}, false
+        return "", Compile_Error{message = "transduce expects an init value with an obvious accumulator type; bind or annotate it first", span = form.items[layout.target].span}, false
     }
-    init_text, err_init, ok_init := emit_expr_for_expected_type(e, form.items[3], acc_ty)
+    init_text, err_init, ok_init := emit_expr_for_expected_type(e, form.items[layout.target], acc_ty)
     if !ok_init {
         return "", err_init, false
     }
-    sink, issue := checked_reduction_consumer(e, form.items[2], acc_ty, init_text)
+    sink, issue := checked_reduction_consumer(e, form.items[layout.reducer], acc_ty, init_text)
     if issue.message != "" { return "", issue, false }
     // Resolve lexical bindings before a same-named package procedure.
     if sink.reducer.kind == .Symbol {
@@ -2055,16 +2050,16 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         }
     }
     reducer := sink.reducer
-    if source_form, source, ok_source_call := iteration_source(e, form.items[4]); ok_source_call {
-        return emit_transform_source_expr(e, form, form.items[1], source_form, source, sink)
+    if source_form, source, ok_source_call := iteration_source(e, form.items[layout.source]); ok_source_call {
+        return emit_transform_source_expr(e, form, form.items[layout.transform], source_form, source, sink)
     }
     source_ty := ""
     source_elem_ty := ""
     source_text := ""
     loop_source_spec: Transform_Loop_Source
-    source_is_loop_source := form_is_transform_loop_call(form.items[4])
+    source_is_loop_source := form_is_transform_loop_call(form.items[layout.source])
     if source_is_loop_source {
-        spec, err_loop, ok_loop := transform_loop_source(e, form.items[4])
+        spec, err_loop, ok_loop := transform_loop_source(e, form.items[layout.source])
         if !ok_loop {
             return "", err_loop, false
         }
@@ -2074,34 +2069,34 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         source_text = spec.source_text
     } else {
         ok_source_ty := false
-        source_ty, ok_source_ty = obvious_form_type(e, form.items[4])
+        source_ty, ok_source_ty = obvious_form_type(e, form.items[layout.source])
         if !ok_source_ty {
-            return "", Compile_Error{message = "transduce expects a source with an obvious collection type; bind or annotate it first", span = form.items[4].span}, false
+            return "", Compile_Error{message = "transduce expects a source with an obvious collection type; bind or annotate it first", span = form.items[layout.source].span}, false
         }
         ok_source_elem_ty := false
         source_elem_ty, ok_source_elem_ty = transform_source_value_type(source_ty)
         if !ok_source_elem_ty {
             if member := transform_reduction_member(e, source_ty); member != nil {
                 if e.call_inspection != nil { inspect_call_use(e, form.span, "implementation", member.name, "Reducible") }
-                return emit_reduction_transform(e, member, form.items[4], form.items[1], sink)
+                return emit_reduction_transform(e, member, form.items[layout.source], form.items[layout.transform], sink)
             }
-            return "", Compile_Error{message = fmt.tprintf("transduce expects slice, array, or map source, got %s", source_ty), span = form.items[4].span}, false
+            return "", Compile_Error{message = fmt.tprintf("transduce expects slice, array, or map source, got %s", source_ty), span = form.items[layout.source].span}, false
         }
         err_source: Compile_Error
         ok_source := false
-        source_text, err_source, ok_source = emit_expr(e, form.items[4])
+        source_text, err_source, ok_source = emit_expr(e, form.items[layout.source])
         if !ok_source {
             return "", err_source, false
         }
     }
-    steps, err_steps, ok_steps := parse_transform_steps(e, form.items[1])
+    steps, err_steps, ok_steps := parse_transform_steps(e, form.items[layout.transform])
     if !ok_steps {
         return "", err_steps, false
     }
     if has_library_stage(steps[:]) || has_reducible_mapcat(e, steps[:], source_elem_ty) {
         defer delete(steps)
         return emit_native_push_reduction(e, source_ty, source_elem_ty, source_text, loop_source_spec,
-                                             form.items[1], sink, steps[:])
+                                             form.items[layout.transform], sink, steps[:])
     }
     captures, err_captures, captured := transform_consumer_captures(e, steps[:], sink)
     defer delete(captures)

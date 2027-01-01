@@ -584,20 +584,12 @@ form_is_borrowed_interop_view_result :: proc(e: ^Emitter, form: CST_Form) -> boo
 }
 
 form_has_owned_output_type_operand :: proc(e: ^Emitter, form: CST_Form) -> bool {
-    if form.kind != .List || len(form.items) < 4 || form.items[0].kind != .Symbol {
-        return false
-    }
-    raw_head := form.items[0].text
-    if raw_head != "into" {
-        return false
-    }
-    if _, seeded := transform_into_seed_type(e, form); seeded { return true }
-    output_ty, _, _, ok_output_ty := parse_type_text_from_forms(form.items[:], 1)
-    if !ok_output_ty {
-        return false
-    }
-    defer delete(output_ty)
-    return type_text_is_owned_result(native_array_type(e, output_ty))
+    layout := transform_call_layout(form)
+    if layout.kind != .Collect { return false }
+    output, _, ok := transform_collection_target(e, form, layout)
+    if !ok { return false }
+    defer delete(output.ty)
+    return type_text_is_owned_result(native_array_type(e, output.ty))
 }
 
 Owned_Alloc_Result_Kind :: enum {
@@ -1830,13 +1822,10 @@ owned_direct_source_allowed_in_transform_source_slot :: proc(parent: CST_Form, i
     if parent.kind != .List || len(parent.items) == 0 || parent.items[0].kind != .Symbol {
         return false
     }
+    if layout := transform_call_layout(parent); layout.source > 0 {
+        return item_index == layout.source && form_is_transform_source_call(e, parent.items[item_index])
+    }
     raw_head := parent.items[0].text
-    if raw_head == "transduce" {
-        return len(parent.items) == 5 && item_index == 4 && form_is_transform_source_call(e, parent.items[item_index])
-    }
-    if raw_head == "into" || raw_head == "transform-into!" {
-        return item_index == len(parent.items)-1 && form_is_transform_source_call(e, parent.items[item_index])
-    }
     if raw_head == "for" && len(parent.items) >= 3 && parent.items[1].kind == .Vector {
         binding := parent.items[1]
         return (len(binding.items) == 4 &&
@@ -1851,25 +1840,6 @@ owned_direct_source_allowed_in_transform_source_slot :: proc(parent: CST_Form, i
                 form_is_transform_source_call(e, binding.items[2]))
     }
     return false
-}
-
-transform_direct_source_item_index :: proc(form: CST_Form, e: ^Emitter = nil) -> (int, bool) {
-    if form.kind != .List || len(form.items) == 0 || form.items[0].kind != .Symbol {
-        return -1, false
-    }
-    raw_head := form.items[0].text
-    if raw_head == "transduce" {
-        if len(form.items) == 5 && form_is_transform_source_call(e, form.items[4]) {
-            return 4, true
-        }
-    }
-    if raw_head == "into" || raw_head == "transform-into!" {
-        idx := len(form.items) - 1
-        if idx >= 0 && form_is_transform_source_call(e, form.items[idx]) {
-            return idx, true
-        }
-    }
-    return -1, false
 }
 
 owned_let_result_usage_error :: proc(
@@ -1953,23 +1923,6 @@ owned_result_usage_error :: proc(
     if form.kind == .List && len(form.items) > 0 &&
        is_symbol(form.items[0], "let") {
         return owned_let_result_usage_error(form, allow_root_owned, e)
-    }
-
-    if skip_index, ok_skip := transform_direct_source_item_index(form, e); ok_skip {
-        for item, idx in form.items {
-            if idx == skip_index {
-                err_source, bad_source := owned_transform_source_args_usage_error(item, e)
-                if bad_source {
-                    return err_source, true
-                }
-                continue
-            }
-            err_item, bad_item := owned_result_usage_error(item, false, e)
-            if bad_item {
-                return err_item, true
-            }
-        }
-        return {}, false
     }
 
     // A composite literal owns values assigned directly to its fields. This is
@@ -2058,9 +2011,10 @@ owned_result_usage_error :: proc(
                               ((form_is_native_append(e, form) && absolute_index >= 2) ||
                                call_arg_transfers_owned_result(e, form, absolute_index)))
             // An inline seed is copied and released by the transform.
-            if absolute_index == 1 && form.kind == .List {
-                if _, seeded := transform_into_seed_type(e, form); seeded { transfers_arg = true }
-            }
+            // Treat a seed as an expression boundary, not an ownership
+            // transfer from a named caller. The ordinary source check above
+            // still validates iterator arguments in the same call.
+            inline_prefix := transform_copies_argument(form, absolute_index)
             // A constructor passed on to an owner can store either arm
             // of a conditional. This does not prove unconditional ownership
             // of a local field, which still requires a fresh allocation.
@@ -2082,7 +2036,7 @@ owned_result_usage_error :: proc(
                              mapping_receiver_temporary(e, form, absolute_index)
             nested := materialize_receivers && item.kind == .List && form_has_nested_owned_value(item, e)
             err_item, bad_item := owned_result_usage_error(
-                item, transfers_arg || counted_temp || receiver_temp, e, nested, consuming_argument = transfers_arg,
+                item, transfers_arg || counted_temp || receiver_temp || inline_prefix, e, nested, consuming_argument = transfers_arg,
             )
             if bad_item {
                 return err_item, true

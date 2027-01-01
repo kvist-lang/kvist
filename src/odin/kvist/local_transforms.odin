@@ -387,10 +387,8 @@ lower_transform_expr :: proc(s: ^Transform_Scope, form: CST_Form, captures: ^Tra
         }
     }
     result := transform_copy_form(form)
-    start, xf := 0, -1
+    start, xf := 0, transform_call_layout(form).transform
     switch head {
-    case "transduce": if len(form.items) == 5 { xf = 1 }
-    case "into", "transform-into!": if len(form.items) >= 4 { xf = len(form.items)-2 }
     case "fn":
         fn, _, valid := parse_proc_literal_form(form)
         if !valid { return form }
