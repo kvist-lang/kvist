@@ -198,7 +198,7 @@ inspect_resolved_call :: proc(e: ^Emitter, form: CST_Form, source: string, origi
 inspect_borrow_arguments :: proc(e: ^Emitter, form: CST_Form, origin: ^Proc_Decl) {
     args := form.items[1:]
     owners := borrowed_call_arguments(e, origin, args)
-    named := first_keyword_arg_tail_start(args)
+    named := selected_arguments(origin, args, e).named_start
     position := 0
     for arg, i in args {
         if named >= 0 && i >= named && (i-named)%2 == 0 { continue }
@@ -239,7 +239,7 @@ inspect_map_key_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symb
 // order. Only a source symbol can supply a user-visible name.
 inspect_result_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbol, label: string, slot: int, field := "") {
     position := slot
-    named := first_keyword_arg_tail_start(form.items[1:])
+    named := selected_arguments(fn, form.items[1:], e).named_start
     if named >= 0 && position > named { position = named + (position-named)/2 }
     detail := fmt.tprintf("%s argument %d", label, position)
     root := projected_key_root(form.items[slot])

@@ -45,7 +45,7 @@ native_factory_mutates :: proc(e: ^Emitter, forms: []CST_Form, root, field: stri
         if head == "addr" && len(form.items) == 2 && native_factory_names_place(form.items[1], root, field) { return true }
         _, called, resolved := resolve_proc_call_decl(e, head)
         args := form.items[1:]
-        params := selected_arguments(called, args)
+        params := selected_arguments(called, args, e)
         for arg, index in args {
             addressed := false
             target := arg
@@ -110,7 +110,7 @@ native_factory_call_destroys :: proc(e: ^Emitter, form: CST_Form, alias, field: 
     _, called, resolved := resolve_proc_call_decl(e, head)
     if !resolved || called == nil { return false }
     args := form.items[1:]
-    params := selected_arguments(called, args)
+    params := selected_arguments(called, args, e)
     for arg, index in args {
         if !cleanup_arg_names_value(arg, alias) { continue }
         parameter, found := call_parameter_index(params, index)

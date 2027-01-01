@@ -64,7 +64,7 @@ text_record_reader :: proc(e: ^Emitter, call: CST_Form, actual: int, record: ^St
         if len(fn.returns.named) != 2 || fn.returns.named[0].ty != "string" ||
            fn.returns.named[1].ty != "bool" || fn.returns.named[0].ownership != .Default { return false }
     } else if fn.returns.kind != .Single || fn.returns.single_ty != "string" || fn.owns_result { return false }
-    slot, known := call_parameter_index(selected_arguments(fn, args), actual)
+    slot, known := call_parameter_index(selected_arguments(fn, args, e), actual)
     if !known || fn.params[slot].ownership == .Owned { return false }
     param := fn.params[slot]
     declared, ok := find_struct_decl(e, param.ty)

@@ -382,7 +382,7 @@ result_buffer_call_stable :: proc(frame: Result_Path_Frame, call: CST_Form, name
             fn = result_path_overload(frame, head, args)
             if fn == nil { return false }
         }
-        arg := call_argument(selected_arguments(fn, args), i)
+        arg := call_argument(selected_arguments(fn, args, frame.proof.e), i)
         if arg.decl == nil { continue }
         record_view_dependency(frame.proof.e, fn.name)
         effect := argument_storage(frame.proof.e, arg)

@@ -11,8 +11,15 @@ Resolved_Arguments :: struct {
     named_start: int,
 }
 
-selected_arguments :: proc(decl: ^Proc_Decl, actuals: []CST_Form) -> Resolved_Arguments {
-    return {decl, actuals, first_keyword_arg_tail_start(actuals)}
+// A keyword can be a positional value even at the start of a valid
+// keyword tail. Share the emitter's viability decision with every consumer
+// of a selected declaration. Without a declaration only syntax is known.
+// An ambiguous call has no parameter contract until the caller clarifies it.
+selected_arguments :: proc(decl: ^Proc_Decl, actuals: []CST_Form, e: ^Emitter = nil) -> Resolved_Arguments {
+    if decl == nil { return {nil, actuals, first_keyword_arg_tail_start(actuals)} }
+    resolution := keyword_args_call_resolution(e, decl, actuals)
+    if resolution.mode == .Ambiguous { return {nil, actuals, -1} }
+    return {decl, actuals, resolution.split}
 }
 
 // A local callback or an overload still awaiting Odin's selection has
@@ -31,7 +38,7 @@ direct_arguments :: proc(e: ^Emitter, form: CST_Form) -> Resolved_Arguments {
         }
         delete(name)
     }
-    return selected_arguments(decl, form.items[1:])
+    return selected_arguments(decl, form.items[1:], e)
 }
 
 // Both indices are zero based. Actual indices include the keyword tokens

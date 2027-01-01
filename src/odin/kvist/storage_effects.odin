@@ -171,7 +171,7 @@ storage_helper_effect :: proc(
     positions, fallback := direct_call_arguments(e, fn, args)
     defer delete(fallback)
     if len(positions) != len(fn.params) { return .Unknown }
-    selected := selected_arguments(fn, args)
+    selected := selected_arguments(fn, args, e)
     effect := Storage_Effect.Read
     for arg, i in args {
         if !record_mentions(arg, name) { continue }

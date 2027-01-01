@@ -494,7 +494,7 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
         if len(called.params) > 64 { return true }
         args := form.items[1:]
         if query.optional_view != nil { called = selected_text_wrapper(e, called, args) }
-        params := selected_arguments(called, args)
+        params := selected_arguments(called, args, e)
         for arg, arg_index in args {
             parameter_index, found := call_parameter_index(params, arg_index)
             if !found { continue }
@@ -539,7 +539,7 @@ call_results_dependency :: proc(e: ^Emitter, form: CST_Form, decl: ^Proc_Decl, n
     defer delete(query.states)
     mask: u64
     args := form.items[1:]
-    params := selected_arguments(decl, args)
+    params := selected_arguments(decl, args, e)
     for arg, argument_index in args {
         index, found := call_parameter_index(params, argument_index)
         if found && result_dependency_name(arg, names) { mask |= u64(1) << uint(index) }
@@ -574,7 +574,7 @@ borrowed_call_inputs :: proc(
     _, fn, found := resolve_proc_call_decl(e, form.items[0].text)
     if !found || fn == nil || len(fn.params) > 64 { return nil, 0 }
     args := form.items[1:]
-    params := selected_arguments(fn, args)
+    params := selected_arguments(fn, args, e)
     mask: u64
     for arg, i in args {
         slot, known := call_parameter_index(params, i)

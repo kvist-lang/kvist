@@ -940,29 +940,11 @@ call_arg_expected_type :: proc(e: ^Emitter, call: CST_Form, item_index: int) -> 
             if item_index == result_slot { return strings.clone(proc_decl.params[0].ty), true }
             return "", false
         }
-        args := call.items[1:]
-        resolution := keyword_args_call_resolution(e, proc_decl, args)
-        if resolution.mode == .Named {
-            if arg_index < resolution.split && arg_index < len(proc_decl.params) {
-                return strings.clone(proc_decl.params[arg_index].ty), true
-            }
-            relative := arg_index-resolution.split
-            if relative >= 0 && relative%2 == 1 {
-                field_name, ok_key := brace_key_name(args[arg_index-1])
-                if ok_key {
-                    if param, ok_param := find_proc_param(proc_decl, field_name); ok_param {
-                        return strings.clone(param.ty), true
-                    }
-                }
-            }
-            return "", false
+        args := selected_arguments(proc_decl, call.items[1:], e)
+        if slot, known := call_parameter_index(args, arg_index); known {
+            return strings.clone(proc_decl.params[slot].ty), true
         }
-        if resolution.mode == .Ambiguous {
-            return "", false
-        }
-        if arg_index < len(proc_decl.params) {
-            return strings.clone(proc_decl.params[arg_index].ty), true
-        }
+        return "", false
     }
     if expected_type, ok_expected := overload_literal_arg_expected_type(e, head_name, call.items[1:], arg_index); ok_expected {
         return expected_type, true

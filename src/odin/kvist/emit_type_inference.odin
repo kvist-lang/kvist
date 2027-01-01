@@ -768,24 +768,12 @@ proc_decl_call_type_bindings :: proc(
     provided := make([]bool, len(proc_decl.params))
     defer delete(actuals)
     defer delete(provided)
-    resolution := keyword_args_call_resolution(e, proc_decl, args)
-    positional_count := len(args)
-    if resolution.mode == .Named { positional_count = resolution.split }
-    for idx in 0..<min(positional_count, len(actuals)) {
-        actuals[idx] = args[idx]
-        provided[idx] = true
-    }
-    if resolution.mode == .Named {
-        for idx := resolution.split; idx+1 < len(args); idx += 2 {
-            name, known := brace_key_name(args[idx])
-            if !known { continue }
-            for param, param_idx in proc_decl.params {
-                if param.name == name {
-                    actuals[param_idx] = args[idx+1]
-                    provided[param_idx] = true
-                    break
-                }
-            }
+    call := selected_arguments(proc_decl, args, e)
+    if call.decl == nil { return names, types, false }
+    for arg, index in args {
+        if slot, known := call_parameter_index(call, index); known {
+            actuals[slot] = arg
+            provided[slot] = true
         }
     }
     // Infer callback input types from the data arguments first. A mismatched
@@ -879,7 +867,7 @@ proc_decl_call_type_bindings :: proc(
                         continue
                     }
                 }
-                if pass == .Callbacks && idx == 0 && resolution.mode != .Named {
+                if pass == .Callbacks && idx == 0 && call.named_start < 0 {
                     mapping, _ := mapping_callback(e, proc_decl, args)
                     if mapping.output != "" {
                         result, _ := proc_type_single_return_type(param.ty)

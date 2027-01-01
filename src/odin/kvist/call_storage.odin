@@ -102,7 +102,7 @@ storage_release_reachable :: proc(
            result_symbol_maps_to_name(form.items[1], param.name) && procedure_uses_builtin_delete(e, decl) {
             released = true
         } else if fn, found := result_path_callee(frame, form); found {
-            call := selected_arguments(fn, form.items[1:])
+            call := selected_arguments(fn, form.items[1:], e)
             for value, i in call.actuals {
                 if !result_symbol_maps_to_name(value, param.name) { continue }
                 slot, valid := call_parameter_index(call, i)
@@ -254,7 +254,7 @@ storage_call_effect :: proc(frame: Result_Path_Frame, call: CST_Form, name, ty: 
     positions, fallback := direct_call_arguments(frame.proof.e, helper, args)
     defer delete(fallback)
     if len(positions) != len(helper.params) { return {} }
-    selected := selected_arguments(helper, args)
+    selected := selected_arguments(helper, args, frame.proof.e)
     actual := -1
     for arg, i in args {
         if !record_mentions(arg, name) { continue }
