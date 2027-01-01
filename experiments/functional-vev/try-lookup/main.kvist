@@ -1,0 +1,55 @@
+(package tests)
+(import mem "core:mem")
+(import testing "core:testing")
+(import test "kvist:test")
+(import v "../vev")
+
+(defn- read-label [db: v.DB id: int key: v.Text] -> [value: string found: bool]
+  (let [item (try (v.get db id key))]
+    (return item true)))
+
+(defn- read-quantity [db: v.DB id: int key: v.Number] -> [value: int found: bool]
+  (let [item (try (v.get db id key))]
+    (return item true)))
+
+(defn- check-reads [t: ^testing.T base: v.DB meter: ^mem.Tracking-Allocator]
+  (let [label (v.Text 7) quantity (v.Number 7)
+        [db issue] (v.with base ([]v.Change [
+          (v.assert-fact (v.label 1 label "Oslo"))
+          (v.assert-fact (v.quantity 1 quantity 37))
+          (v.assert-fact (v.label 2 label ""))
+          (v.assert-fact (v.quantity 2 quantity 0))]))
+        [stored present] (v.get db 1 label)
+        before meter^.total-allocation-count
+        [name named] (read-label db 1 label)
+        [age counted] (read-quantity db 1 quantity)
+        [empty blank] (read-label db 2 label)
+        [zero-value recorded] (read-quantity db 2 quantity)
+        [_ has-name] (read-label db 3 label)
+        [_ has-age] (read-quantity db 3 quantity)
+        after meter^.total-allocation-count]
+    (test.is (= issue .None))
+    (test.is (and present named
+                  (= (raw-data name) (raw-data stored))
+                  (contains? meter^.allocation-map (rawptr (raw-data name)))
+                  (= name "Oslo")))
+    (test.is (and counted (= age 37)))
+    (test.is (and blank (= empty "") recorded (= zero-value 0)))
+    (test.is (and (not has-name) (not has-age)))
+    (test.is (= before after))))
+
+(defn- exercise [t: ^testing.T flat: bool]
+  (let [allocator context.allocator track (zero mem.Tracking-Allocator) owner (v.Memory)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (if flat
+      (check-reads t (v.empty-flat (addr owner)) (addr track))
+      (check-reads t (v.empty (addr owner)) (addr track)))
+    (v.close (addr owner))
+    (set! context.allocator allocator)
+    (test.is (= 0 (len track.allocation-map)))
+    (test.is (= 0 track.current-memory-allocated))))
+
+(test.deftest persistent-lookup (exercise t false))
+(test.deftest flat-lookup (exercise t true))

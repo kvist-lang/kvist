@@ -6,6 +6,10 @@ still covers Data conversion, diagnostics and resource ownership.
 Here the question is whether application-defined types can participate
 in the same operations as built-in collections.
 
+The [typed lookup check](try-lookup/README.md) compares explicit result
+pairs with `try` on Vev's text and number keys. It checks that borrowed
+text still refers to the live database allocation after the reader returns.
+
 The [task comparison](summaries/README.md) resumes two ordered indexes
 and measures when counting incoming links once pays off across queries
 on the same snapshot. A [link preview](summaries/README.md#preview-a-shared-prerequisite)
