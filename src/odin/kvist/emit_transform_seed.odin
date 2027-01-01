@@ -27,6 +27,10 @@ emit_transform_output_init :: proc(
                    fmt.tprintf("len(%s) + (%s)", seed, capacity)
     }
     fmt.sbprintf(b, "    %s := %s\n", out, transform_into_make_text(output, capacity))
+    if output.kind == .Data_Vector {
+        mark_data_type(e)
+        fmt.sbprintf(b, "    defer {{ for kvist_value in %s {{ kvist_data_release(kvist_value) }}; delete(%s) }}\n", out, out)
+    }
     if seed == "" { return }
     if output.value_ty == "Data" {
         mark_data_type(e)

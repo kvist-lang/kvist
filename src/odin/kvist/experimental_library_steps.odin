@@ -25,16 +25,6 @@ unsupported_library_source :: proc(span: Span) -> Compile_Error {
     return {message = "library steps require transduce, into or arr.into! over an array, slice, iterator or Reducible source", span = span}
 }
 
-emit_native_push_reduction :: proc(
-    e: ^Emitter, source_ty, item_ty, source_text: string, loop_source: Transform_Loop_Source,
-    transform: CST_Form, sink: Reduction_Consumer, steps: []Transform_Step,
-) -> (string, Compile_Error, bool) {
-    if has_library_stage(steps) && (loop_source.item_text != "" || !(type_text_is_slice_or_fixed_array(source_ty) || type_text_is_dynamic_array(source_ty))) {
-        return "", unsupported_library_source(transform.span), false
-    }
-    return emit_prepared_reduction(e, {item = item_ty, ty = source_ty, text = source_text, loop = loop_source}, transform, sink, steps)
-}
-
 // Only the installed xf templates can select these private heads in a
 // standard build. Resolve the literal before interpolation so a caller's
 // operands and forwarding macros never acquire that privilege.

@@ -18,6 +18,21 @@
     (t.is (= 320 (transduce first-three + 10 (r.Groups groups))))
     (t.is (= stats (r.Stats 3 6 6)))))
 
+(t.deftest all-consumers-reuse-the-same-protocol-source-and-transform
+  (let [stats (r.Stats) p (addr stats)
+        rows (r.Groups ([]r.Group [(r.Group 1 3 p) (r.Group 7 1000000 p)]))
+        seed ([dynamic]int [42]) :defer
+        copied (into seed first-three rows) :defer]
+    (t.is (= stats (r.Stats 2 2 3)))
+    (t.is (= 1 (len seed)))
+    (arr.into! seed first-three rows)
+    (t.is (= stats (r.Stats 4 4 6)))
+    (t.is (and (= 4 (len copied)) (= 4 (len seed))))
+    (t.is (and (= 42 copied[0]) (= 1 copied[1]) (= 102 copied[2]) (= 207 copied[3])))
+    (t.is (and (= 42 seed[0]) (= 1 seed[1]) (= 102 seed[2]) (= 207 seed[3])))
+    (t.is (= 352 (transduce first-three + 42 rows)))
+    (t.is (= stats (r.Stats 6 6 9)))))
+
 (t.deftest upstream-take-admits-whole-groups
   (let [stats (r.Stats) p (addr stats)
         groups (r.Groups ([]r.Group [(r.Group 0 0 p) (r.Group 2 5 p) (r.Group 9 12 p)]))

@@ -1756,8 +1756,6 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
     target, issue, valid := transform_collection_target(e, form, layout)
     if !valid { return "", issue, false }
     output_ty := target.ty
-    transform_form := form.items[layout.transform]
-    source_form := form.items[layout.source]
     output_spec, err_output_spec, ok_output_spec := transform_into_output_spec(native_array_type(e, output_ty))
     if !ok_output_spec {
         err_output_spec.span = form.items[1].span
@@ -1770,102 +1768,7 @@ emit_transform_into_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
         output_spec.seed = text
         output_spec.seed_owned = form_produces_owned_value(seed, e)
     }
-    if source_form, source, ok_source_call := iteration_source(e, source_form); ok_source_call {
-        return emit_transform_source_expr(e, form, transform_form, source_form, source, {kind = .Collect, output = output_spec})
-    }
-    source_ty := ""
-    source_elem_ty := ""
-    source_text := ""
-    loop_source_spec: Transform_Loop_Source
-    source_is_loop_source := form_is_transform_loop_call(source_form)
-    if source_is_loop_source {
-        spec, err_loop, ok_loop := transform_loop_source(e, source_form)
-        if !ok_loop {
-            return "", err_loop, false
-        }
-        loop_source_spec = spec
-        source_ty = spec.source_ty
-        source_elem_ty = spec.item_ty
-        source_text = spec.source_text
-    } else {
-        ok_source_ty := false
-        source_ty, ok_source_ty = obvious_form_type(e, source_form)
-        if !ok_source_ty {
-            return "", Compile_Error{message = "into transform expects a source with an obvious collection type; bind or annotate it first", span = source_form.span}, false
-        }
-        ok_source_elem_ty := false
-        source_elem_ty, ok_source_elem_ty = transform_source_value_type(source_ty)
-        if !ok_source_elem_ty {
-            if member := transform_reduction_member(e, source_ty); member != nil {
-                if e.call_inspection != nil { inspect_call_use(e, form.span, "implementation", member.name, "Reducible") }
-                return emit_reduction_transform(e, member, source_form, transform_form, {kind = .Collect, output = output_spec})
-            }
-            return "", Compile_Error{message = fmt.tprintf("into transform expects slice, array, or map source, got %s", source_ty), span = source_form.span}, false
-        }
-        err_source: Compile_Error
-        ok_source := false
-        source_text, err_source, ok_source = emit_expr(e, source_form)
-        if !ok_source {
-            return "", err_source, false
-        }
-    }
-    steps, err_steps, ok_steps := parse_transform_steps(e, transform_form)
-    if !ok_steps {
-        return "", err_steps, false
-    }
-    if has_library_stage(steps[:]) || has_reducible_mapcat(e, steps[:], source_elem_ty) {
-        defer delete(steps)
-        return emit_native_push_reduction(e, source_ty, source_elem_ty, source_text, loop_source_spec,
-                                             transform_form, {kind = .Collect, output = output_spec}, steps[:])
-    }
-    captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
-    defer delete(captures)
-    if !ok_captures { return "", err_captures, false }
-    source := transform_item_name(e, stem = "source")
-    out := transform_item_name(e, stem = "out")
-
-    builder := strings.builder_make()
-    defer strings.builder_destroy(&builder)
-    param_texts: [dynamic]string
-    call_texts: [dynamic]string
-    defer delete(param_texts)
-    defer delete(call_texts)
-    seed_name := transform_seed_parameter(e, output_spec, &param_texts, &call_texts)
-    for capture in captures {
-        append(&param_texts, fmt.tprintf("%s: %s", capture.name, capture.ty))
-        append(&call_texts, capture.name)
-    }
-    append(&param_texts, fmt.tprintf("%s: %s", source, source_ty))
-    append(&call_texts, source_text)
-    param_list := strings.join(param_texts[:], ", ", context.allocator)
-    defer delete(param_list)
-    call_args := strings.join(call_texts[:], ", ", context.allocator)
-    defer delete(call_args)
-    fmt.sbprintf(&builder, "(proc(%s) -> %s %s\n", param_list, output_ty, "{")
-    err_prelude, ok_prelude := emit_transform_state_prelude(e, &builder, steps[:], 1, source_elem_ty)
-    if !ok_prelude {
-        return "", err_prelude, false
-    }
-    capacity_text := transform_output_capacity_text(source, source_ty, steps[:])
-    emit_transform_output_init(e, &builder, output_spec, out, seed_name, capacity_text)
-    if output_spec.kind == .Data_Vector {
-        mark_data_type(e)
-        fmt.sbprintf(&builder, "    defer {{ for kvist_value in %s {{ kvist_data_release(kvist_value) }}; delete(%s) }}\n", out, out)
-    }
-    item_name := emit_transform_collection_open(e, &builder, source_ty, source_is_loop_source, loop_source_spec, steps[:], source)
-    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2, fmt.tprintf("return %s", transform_into_finalize_text(output_spec, out)))
-    if !ok_body {
-        return "", err_body, false
-    }
-    if !transform_into_output_accepts_value(output_spec, value_ty) {
-        return "", Compile_Error{message = fmt.tprintf("into transform output value type is %s, but pipeline produces %s", transform_into_output_value_description(output_spec), value_ty), span = form.items[1].span}, false
-    }
-    emit_transform_into_output_write(&builder, 2+close_count, output_spec, value_text, out)
-    emit_transform_closers(&builder, 2+close_count, close_count)
-    strings.write_string(&builder, "    }\n")
-    fmt.sbprintf(&builder, "    return %s\n", transform_into_finalize_text(output_spec, out))
-    strings.write_string(&builder, "})")
-    return fmt.tprintf("%s(%s)", strings.to_string(builder), call_args), {}, true
+    return emit_transform_traversal(e, form, layout, {kind = .Collect, output = output_spec, result_ty = output_ty})
 }
 
 emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, bool) {
@@ -1874,13 +1777,11 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
         return "", Compile_Error{message = "into! transform expects target, transform, and source", span = form.span}, false
     }
     target_form := form.items[layout.target]
-    transform_form := form.items[layout.transform]
-    source_form := form.items[layout.source]
     target_ty, ok_target_ty := obvious_form_type(e, target_form)
     if !ok_target_ty {
         return "", Compile_Error{message = "into! transform expects a target with an obvious dynamic array type; bind or annotate it first", span = target_form.span}, false
     }
-    target_elem_ty, ok_target_elem_ty := dynamic_array_element_type(target_ty)
+    _, ok_target_elem_ty := dynamic_array_element_type(target_ty)
     if !ok_target_elem_ty {
         return "", Compile_Error{message = "into! transform currently expects a dynamic array target", span = target_form.span}, false
     }
@@ -1888,98 +1789,7 @@ emit_transform_into_bang_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
     if !ok_target {
         return "", err_target, false
     }
-    if source_form, source, ok_source_call := iteration_source(e, source_form); ok_source_call {
-        return emit_transform_source_expr(e, form, transform_form, source_form, source,
-                                          {kind = .Append, target = target_text, result_ty = target_ty})
-    }
-    source_ty := ""
-    source_elem_ty := ""
-    source_text := ""
-    loop_source_spec: Transform_Loop_Source
-    source_is_loop_source := form_is_transform_loop_call(source_form)
-    if source_is_loop_source {
-        spec, err_loop, ok_loop := transform_loop_source(e, source_form)
-        if !ok_loop {
-            return "", err_loop, false
-        }
-        loop_source_spec = spec
-        source_ty = spec.source_ty
-        source_elem_ty = spec.item_ty
-        source_text = spec.source_text
-    } else {
-        ok_source_ty := false
-        source_ty, ok_source_ty = obvious_form_type(e, source_form)
-        if !ok_source_ty {
-            return "", Compile_Error{message = "into! transform expects a source with an obvious collection type; bind or annotate it first", span = source_form.span}, false
-        }
-        ok_source_elem_ty := false
-        source_elem_ty, ok_source_elem_ty = transform_source_value_type(source_ty)
-        if !ok_source_elem_ty {
-            if member := transform_reduction_member(e, source_ty); member != nil {
-                if e.call_inspection != nil { inspect_call_use(e, form.span, "implementation", member.name, "Reducible") }
-                return emit_reduction_transform(e, member, source_form, transform_form, {kind = .Append, target = target_text, result_ty = target_ty})
-            }
-            return "", Compile_Error{message = fmt.tprintf("into! transform expects slice, array, or map source, got %s", source_ty), span = source_form.span}, false
-        }
-        err_source: Compile_Error
-        ok_source := false
-        source_text, err_source, ok_source = emit_expr(e, source_form)
-        if !ok_source {
-            return "", err_source, false
-        }
-    }
-    steps, err_steps, ok_steps := parse_transform_steps(e, transform_form)
-    if !ok_steps {
-        return "", err_steps, false
-    }
-    if has_library_stage(steps[:]) || has_reducible_mapcat(e, steps[:], source_elem_ty) {
-        defer delete(steps)
-        return emit_native_push_reduction(e, source_ty, source_elem_ty, source_text, loop_source_spec,
-                                             transform_form, {kind = .Append, target = target_text, result_ty = target_ty}, steps[:])
-    }
-    captures, err_captures, ok_captures := transform_step_capture_params(e, steps[:])
-    defer delete(captures)
-    if !ok_captures { return "", err_captures, false }
-    source := transform_item_name(e, stem = "source")
-    out := transform_item_name(e, stem = "out")
-
-    builder := strings.builder_make()
-    defer strings.builder_destroy(&builder)
-    param_texts: [dynamic]string
-    call_texts: [dynamic]string
-    defer delete(param_texts)
-    defer delete(call_texts)
-    append(&param_texts, fmt.tprintf("%s: ^%s", out, target_ty))
-    append(&call_texts, address_of_expr_text(target_text))
-    for capture in captures {
-        append(&param_texts, fmt.tprintf("%s: %s", capture.name, capture.ty))
-        append(&call_texts, capture.name)
-    }
-    append(&param_texts, fmt.tprintf("%s: %s", source, source_ty))
-    append(&call_texts, source_text)
-    param_list := strings.join(param_texts[:], ", ", context.allocator)
-    defer delete(param_list)
-    call_args := strings.join(call_texts[:], ", ", context.allocator)
-    defer delete(call_args)
-    fmt.sbprintf(&builder, "(proc(%s) %s\n", param_list, "{")
-    err_prelude, ok_prelude := emit_transform_state_prelude(e, &builder, steps[:], 1, source_elem_ty)
-    if !ok_prelude {
-        return "", err_prelude, false
-    }
-    item_name := emit_transform_collection_open(e, &builder, source_ty, source_is_loop_source, loop_source_spec, steps[:], source)
-    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2, "return")
-    if !ok_body {
-        return "", err_body, false
-    }
-    if value_ty != target_elem_ty {
-        return "", Compile_Error{message = fmt.tprintf("into! transform target element type is %s, but pipeline produces %s", target_elem_ty, value_ty), span = target_form.span}, false
-    }
-    append_indent(&builder, 2+close_count)
-    emit_transform_array_append(&builder, out, value_text, value_ty)
-    emit_transform_closers(&builder, 2+close_count, close_count)
-    strings.write_string(&builder, "    }\n")
-    strings.write_string(&builder, "})")
-    return fmt.tprintf("%s(%s)", strings.to_string(builder), call_args), {}, true
+    return emit_transform_traversal(e, form, layout, {kind = .Append, target = target_text, result_ty = target_ty})
 }
 
 scalar_transform_step :: proc(kind: Transform_Step_Kind) -> bool {
@@ -2049,100 +1859,7 @@ emit_transform_transduce_expr :: proc(e: ^Emitter, form: CST_Form) -> (string, C
             sink.reducer = wrapped
         }
     }
-    reducer := sink.reducer
-    if source_form, source, ok_source_call := iteration_source(e, form.items[layout.source]); ok_source_call {
-        return emit_transform_source_expr(e, form, form.items[layout.transform], source_form, source, sink)
-    }
-    source_ty := ""
-    source_elem_ty := ""
-    source_text := ""
-    loop_source_spec: Transform_Loop_Source
-    source_is_loop_source := form_is_transform_loop_call(form.items[layout.source])
-    if source_is_loop_source {
-        spec, err_loop, ok_loop := transform_loop_source(e, form.items[layout.source])
-        if !ok_loop {
-            return "", err_loop, false
-        }
-        loop_source_spec = spec
-        source_ty = spec.source_ty
-        source_elem_ty = spec.item_ty
-        source_text = spec.source_text
-    } else {
-        ok_source_ty := false
-        source_ty, ok_source_ty = obvious_form_type(e, form.items[layout.source])
-        if !ok_source_ty {
-            return "", Compile_Error{message = "transduce expects a source with an obvious collection type; bind or annotate it first", span = form.items[layout.source].span}, false
-        }
-        ok_source_elem_ty := false
-        source_elem_ty, ok_source_elem_ty = transform_source_value_type(source_ty)
-        if !ok_source_elem_ty {
-            if member := transform_reduction_member(e, source_ty); member != nil {
-                if e.call_inspection != nil { inspect_call_use(e, form.span, "implementation", member.name, "Reducible") }
-                return emit_reduction_transform(e, member, form.items[layout.source], form.items[layout.transform], sink)
-            }
-            return "", Compile_Error{message = fmt.tprintf("transduce expects slice, array, or map source, got %s", source_ty), span = form.items[layout.source].span}, false
-        }
-        err_source: Compile_Error
-        ok_source := false
-        source_text, err_source, ok_source = emit_expr(e, form.items[layout.source])
-        if !ok_source {
-            return "", err_source, false
-        }
-    }
-    steps, err_steps, ok_steps := parse_transform_steps(e, form.items[layout.transform])
-    if !ok_steps {
-        return "", err_steps, false
-    }
-    if has_library_stage(steps[:]) || has_reducible_mapcat(e, steps[:], source_elem_ty) {
-        defer delete(steps)
-        return emit_native_push_reduction(e, source_ty, source_elem_ty, source_text, loop_source_spec,
-                                             form.items[layout.transform], sink, steps[:])
-    }
-    captures, err_captures, captured := transform_consumer_captures(e, steps[:], sink)
-    defer delete(captures)
-    if !captured { return "", err_captures, false }
-    source := transform_item_name(e, stem = "source")
-    init := transform_item_name(e, stem = "init")
-    state := transform_item_name(e, stem = "acc")
-    builder := strings.builder_make()
-    defer strings.builder_destroy(&builder)
-    param_texts: [dynamic]string
-    call_texts: [dynamic]string
-    defer delete(param_texts)
-    defer delete(call_texts)
-    for capture in captures {
-        append(&param_texts, fmt.tprintf("%s: %s", capture.name, capture.ty))
-        append(&call_texts, capture.name)
-    }
-    append(&param_texts, fmt.tprintf("%s: %s", source, source_ty))
-    append(&param_texts, fmt.tprintf("%s: %s", init, acc_ty))
-    append(&call_texts, source_text)
-    append(&call_texts, init_text)
-    param_list := strings.join(param_texts[:], ", ", context.allocator)
-    defer delete(param_list)
-    call_args := strings.join(call_texts[:], ", ", context.allocator)
-    defer delete(call_args)
-    fmt.sbprintf(&builder, "(proc(%s) -> %s %s\n", param_list, acc_ty, "{")
-    fmt.sbprintf(&builder, "    %s := %s\n", state, init)
-    err_prelude, ok_prelude := emit_transform_state_prelude(e, &builder, steps[:], 1, source_elem_ty)
-    if !ok_prelude {
-        return "", err_prelude, false
-    }
-    item_name := emit_transform_collection_open(e, &builder, source_ty, source_is_loop_source, loop_source_spec, steps[:], source)
-    value_text, value_ty, close_count, err_body, ok_body := emit_transform_pipeline_body(e, &builder, steps[:], item_name, source_elem_ty, 2, fmt.tprintf("return %s", state), fold = sink)
-    if !ok_body {
-        return "", err_body, false
-    }
-    reduce_text, err_reduce, ok_reduce := transform_reduce_update_text(e, reducer, state, acc_ty, value_text, value_ty)
-    if !ok_reduce {
-        return "", err_reduce, false
-    }
-    write_transform_reduce_text(&builder, 2+close_count, reduce_text)
-    emit_transform_closers(&builder, 2+close_count, close_count)
-    strings.write_string(&builder, "    }\n")
-    fmt.sbprintf(&builder, "    return %s\n", state)
-    strings.write_string(&builder, "})")
-    return fmt.tprintf("%s(%s)", strings.to_string(builder), call_args), {}, true
+    return emit_transform_traversal(e, form, layout, sink)
 }
 
 captured_thread_callback_params :: proc(e: ^Emitter, ctx: ^Callback_Context) -> (params: [dynamic]Param, err: Compile_Error, ok: bool) {

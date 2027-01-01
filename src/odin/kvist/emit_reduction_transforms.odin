@@ -61,19 +61,6 @@ reduction_state_type :: proc(e: ^Emitter, step: Transform_Step) -> string {
 // The same step emitter drives iterator loops and reduction callbacks.
 // Only the terminal actions differ. A quota reached before a downstream
 // rejection still has to signal done to the caller on that very item.
-emit_reduction_transform :: proc(
-    e: ^Emitter, member: ^Operation_Member, source, transform: CST_Form, sink: Reduction_Consumer,
-) -> (string, Compile_Error, bool) {
-    source_text, source_err, ok := emit_expr(e, source)
-    if !ok { return "", source_err, false }
-    steps, steps_err, valid := parse_transform_steps(e, transform)
-    if !valid { return "", steps_err, false }
-    defer delete(steps)
-    if err := scratch_transform_error(e, member, steps[:], sink, transform); err.message != "" { return "", err, false }
-    input := Reduction_Source{item = member.item, ty = member.receiver, text = source_text, adapter = member.name}
-    return emit_prepared_reduction(e, input, transform, sink, steps[:])
-}
-
 emit_prepared_reduction :: proc(
     e: ^Emitter, src: Reduction_Source, transform: CST_Form, consumer: Reduction_Consumer, steps: []Transform_Step,
 ) -> (string, Compile_Error, bool) {
@@ -147,10 +134,6 @@ emit_prepared_reduction :: proc(
         fmt.sbprintf(&b, "    %s := %s\n", out, init_name)
     } else if sink.kind == .Collect {
         emit_transform_output_init(e, &b, sink.output, out, seed_name, "0")
-        if sink.output.kind == .Data_Vector {
-            mark_data_type(e)
-            fmt.sbprintf(&b, "    defer {{ for kvist_value in %s {{ kvist_data_release(kvist_value) }}; delete(%s) }}\n", out, out)
-        }
     }
     append(&fields, fmt.tprintf("result: ^%s", storage_ty))
     append(&values, out if sink.kind == .Append else fmt.tprintf("&%s", out))
