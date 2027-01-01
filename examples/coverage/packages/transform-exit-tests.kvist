@@ -100,6 +100,24 @@
   (set! pulls 0)
   (set! disposals 0))
 
+(defn configure-limit [prefix: [dynamic]int] -> int
+  (inc! prefix[0])
+  1)
+
+(t.deftest inline-configuration-precedes-the-prefix-copy
+  (reset-traces!)
+  ;; Make the copy point observable. Both drivers must run the inline
+  ;; configuration once, then copy the prefix before taking the first item.
+  (let [left ([dynamic]int [5]) :defer
+        right ([dynamic]int [5]) :defer
+        native (into left (take (configure-limit left)) ([]int [1 2])) :defer
+        cursor (into right (take (configure-limit right)) (numbers)) :defer]
+    (t.is (and (= left[0] 6) (= right[0] 6)))
+    (t.is (and (= (count native) 2) (= (count cursor) 2)))
+    (t.is (and (= native[0] 6) (= cursor[0] 6)))
+    (t.is (and (= native[1] 1) (= cursor[1] 1)))
+    (t.is (and (= opens 1) (= pulls 1) (= disposals 1)))))
+
 (t.deftest iterator-exits
   (reset-traces!)
   (let [out (into [dynamic]int (take 0) (numbers)) :defer]

@@ -520,6 +520,12 @@ The prefix can be a named array or an expression such as
 and three new changes give four entries. An empty source or a limit of
 zero still returns an independent copy of the prefix.
 
+Evaluating the prefix expression and copying its entries are separate
+operations. Kvist evaluates the prefix before the source. It initializes
+inline step state, then copies the entries before pulling the first item.
+For example, if an inline `take` limit changes an entry in the prefix,
+the copy sees the updated value on both native arrays and iterators.
+
 The copies share the string bytes. Keep their backing storage alive
 through the last read. See [ownership of the temporary arrays](ownership.md#mapcat-records).
 

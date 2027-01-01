@@ -14,7 +14,7 @@ code should get direct native calls, predictable cleanup and a single pass
 when requested. Keep ordinary eager calls eager. No implicit lazy sequences,
 runtime protocol registry or mandatory boxing.
 
-## Progress through 29 December
+## Progress through 1 January 2027
 
 The first implementation meets the [Interval test](#the-test-that-drives-this-work).
 The [results and regressions](implementation-results-2026-12-25.md#collection-abstractions)
@@ -23,10 +23,49 @@ include generated code, ownership checks and a callback forwarding issue.
 | Area | Verified | Still open |
 |---|---|---|
 | A. Static foundation | Built-in operations select explicitly installed implementations. Removing an adapter on a warm build removes that capability. | [Named reduction, size and index adapters](protocols.md#collection-contracts) now work in standard Kvist. Check new capabilities separately. |
-| B. Reduction | A single reduction can feed all three terminal consumers. Quotas work before, between and after nested expansions. | Share more validation and cleanup facts with direct loops. Ordinary `for` still needs an iterator. |
+| B. Reduction | All three consumers share source selection, transform parsing and direct loop generation. | Ordinary `for` still needs an iterator. Callback projections and folds have separate borrow rules. |
 | C. Library steps | [Named library rules](../experiments/open-transforms/README.md) accept typed configuration and support checked completion on arrays, reduction-only sources and iterators. | The [second decoder](../experiments/framed-stream/README.md) works. Keep the implementation interface private while evaluating simpler library definitions. |
 | D. Common library | [31 core operations](packages.md#core-collections), including sampling and adjacent values. | [Owned grouping](../experiments/owned-groups/README.md) still relies on a private producer contract. |
 | E and F | Direct callbacks preserve identity across wrappers. Managed named results and generic collection returns have new lifetime regressions. | Escaping closures and shared compiler queries remain separate work. |
+
+## Where a collection capability belongs
+
+A source that can stop after each item can implement
+[`coll.Reducible`](protocols.md#collection-contracts) once. The
+[Groups and Children example](../experiments/mapcat-reducible/rows)
+provides only `reduce-step`. The [same saved transform](../experiments/mapcat-reducible/main.kvist)
+runs over those sources with `into`, `arr.into!` and `transduce`.
+The test checks the offered items as well as the result. An extra pull
+after the quota would fail even if the returned values looked right.
+
+The compiler keeps three decisions separate.
+
+1. [Call syntax](../src/odin/kvist/transform_consumers.odin) identifies
+   the source, transform, destination or initial accumulator, and reducer.
+   Threading, type inference and lifetime analysis use these same positions.
+   A parameter with a local binding keeps its ordinary call semantics.
+2. [Traversal](../src/odin/kvist/emit_transform_iterators.odin) selects
+   an iterator, a native collection or the installed reduction member.
+   A direct loop and a reduction callback can implement the same pipeline.
+   A library step can require the callback even for native input.
+3. [Argument use](../src/odin/kvist/call_storage.odin) and
+   [result dependencies](../src/odin/kvist/experimental_reduction_borrows.odin)
+   answer different questions. A function may read a temporary array and
+   return a fresh array of strings. Releasing the temporary slots is safe
+   only if the bytes those strings reference are still live.
+
+For a single protocol receiver with item type `T` and a `[dynamic]T`
+result, the borrow check follows the receiver and any other `T` or
+`[dynamic]T` argument by parameter position. It uses the declaration even
+when the receiver comes first. The signature alone cannot authorize a
+delete. For example, a seed contributes its existing entries even when
+`(take 0)` prevents every pull from the new source.
+
+New source types belong in adapters. A new transformation should first
+use a [library rule](../experiments/open-transforms/README.md). Changes to
+the compiler still need evidence for new control flow, such as a checked
+early exit, or for a new way to transfer storage. Test those changes with
+an unrelated user function, a shadowed name and a rejected borrow.
 
 ## Reusable transforms
 
