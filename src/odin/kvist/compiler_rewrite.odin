@@ -574,7 +574,7 @@ transform_reference_position :: proc(form: CST_Form, head: string, i: int, alias
     return i == transform_consumer_layout(consumer, len(form.items)).transform
 }
 
-rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, allow_bare_import: bool = false, top_level := false, scope: ^Refer_Scope = nil) -> (CST_Form, Compile_Error, bool) {
+rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, allow_bare_import: bool = false, top_level := false, scope: ^Refer_Scope = nil, threaded := false) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
@@ -716,10 +716,10 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
                  (idx == 1 && head == "experimental-result"))
             protocol := protocol_argument(top_level, head, idx, item, aliases)
             generator := EXPERIMENTAL_DERIVATION && head == "derive" && (idx == 1 || idx == 2)
-            active, thread_step := collection_child_context(form, idx, aliases)
+            active, thread_step := collection_child_context(form, idx, aliases, threaded)
             bare := (form.kind == .List && (idx == 0 || operation || protocol || thread_step || generator)) ||
                 transform_reference_position(form, head, idx, active)
-            child, err_child, ok_child := rewrite_form_symbols(item, locals, active, prefix, bare, scope = scope)
+            child, err_child, ok_child := rewrite_form_symbols(item, locals, active, prefix, bare, scope = scope, threaded = thread_step)
             if !ok_child {
                 return CST_Form{}, err_child, false
             }
@@ -754,7 +754,7 @@ rewrite_interpolation :: proc(item: CST_Form, locals: ^Rewrite_Locals, aliases: 
     }
 }
 
-rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, evaluator: ^Macro_Rewrite_Context, allow_bare_import: bool = false, generated: ^Refer_Scope = nil, top_level := false) -> (CST_Form, Compile_Error, bool) {
+rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, prefix: string, evaluator: ^Macro_Rewrite_Context, allow_bare_import: bool = false, generated: ^Refer_Scope = nil, top_level := false, threaded := false) -> (CST_Form, Compile_Error, bool) {
     rewritten := form
     #partial switch form.kind {
     case .Symbol:
@@ -950,10 +950,10 @@ rewrite_quasiquote_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals,
             if (idx > bindings_at || (generated_macro && idx == bindings_at)) && len(names) > 0 {
                 runtime_scope, runtime_aliases = &inner, body_aliases
             }
-            active, thread_step := collection_child_context(form, idx, runtime_aliases)
+            active, thread_step := collection_child_context(form, idx, runtime_aliases, threaded)
             protocol := protocol_argument(top_level, head, idx, item, runtime_aliases)
             bare := (form.kind == .List && (idx == 0 || protocol || thread_step)) || transform_reference_position(form, head, idx, active)
-            child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, active, prefix, evaluator, bare, runtime_scope)
+            child, err_child, ok_child := rewrite_quasiquote_form_symbols(item, locals, active, prefix, evaluator, bare, runtime_scope, threaded = thread_step)
             if !ok_child {
                 return CST_Form{}, err_child, false
             }

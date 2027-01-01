@@ -23,7 +23,7 @@ core_callback_name :: proc(name: string) -> bool {
 
 // A map type, a distinct type and a transform can all look like a call.
 // Check the surrounding syntax before giving a call head a core binding.
-core_collection_syntax :: proc(form: CST_Form, i: int) -> bool {
+core_collection_syntax :: proc(form: CST_Form, i: int, threaded: bool) -> bool {
     head := decl_head_name(form)
     if i == 0 { return form.kind == .List }
     switch head {
@@ -34,7 +34,15 @@ core_collection_syntax :: proc(form: CST_Form, i: int) -> bool {
         // whose callback can itself be an automatic core referral.
         if decl_head_name(form.items[i]) == "map" && len(form.items[i].items) == 2 { return false }
         if i == len(form.items)-1 && type_alias_candidate_from_forms(form.items[:], i) { return true }
-    case "make", "alloc", "zero", "transmute", "into":
+    case "into":
+        // Eager into takes two values. Only the transform form can take
+        // a type instead of a seed expression. Count a pending thread
+        // argument before deciding whether a map here can be a type.
+        if i == 1 {
+            layout := transform_consumer_layout(head, len(form.items) + int(threaded))
+            return layout.kind == .Collect && type_alias_candidate_form(form.items[i])
+        }
+    case "make", "alloc", "zero", "transmute":
         if i == 1 { return true }
     case "type-assert":
         if i == 2 { return true }
@@ -61,7 +69,7 @@ qualified_collection_name :: proc(head: string, aliases: []string, eval: bool, c
 
 // Both ordinary code and quasiquoted templates have the same type slots
 // and threading shorthand. Keep the implicit alias out of type contexts.
-collection_child_context :: proc(form: CST_Form, i: int, aliases: []Alias_Prefix) -> ([]Alias_Prefix, bool) {
+collection_child_context :: proc(form: CST_Form, i: int, aliases: []Alias_Prefix, threaded: bool) -> ([]Alias_Prefix, bool) {
     when CORE_COLLECTIONS {
         if len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS {
             child := form.items[i]
@@ -83,9 +91,9 @@ collection_child_context :: proc(form: CST_Form, i: int, aliases: []Alias_Prefix
                     core.allow_unqualified_exports = len(names) > 0
                     return scoped, false
                 }
-                if core_collection_syntax(form, i) { return aliases[:len(aliases)-1], false }
+                if core_collection_syntax(form, i, threaded) { return aliases[:len(aliases)-1], false }
             }
-            if child.kind == .Symbol && collection_thread_step(decl_head_name(form), i) {
+            if collection_thread_step(decl_head_name(form), i) {
                 return aliases, true
             }
         }
@@ -137,7 +145,7 @@ core_collection_call :: proc(
         step := collection_thread_step(head, i)
         if step && item.kind == .Symbol &&
            (contains_text(available, item.text) || qualified_collection_name(item.text, core_aliases, eval)) { return true }
-        if len(item.items) > 0 && !core_collection_syntax(form, i) && core_collection_call(item, step, available, core_aliases, eval, operands = operands) {
+        if len(item.items) > 0 && !core_collection_syntax(form, i, threaded) && core_collection_call(item, step, available, core_aliases, eval, operands = operands) {
             return true
         }
     }

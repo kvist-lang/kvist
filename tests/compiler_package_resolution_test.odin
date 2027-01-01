@@ -1287,3 +1287,27 @@ interactive_declarations_shadow_weak_collection_referrals :: proc(t: ^testing.T)
     defer kvist.compile_warning_slice_delete(result.warnings)
     testing.expect(t, strings.contains(result.output, "kvist_repl_result_value := first(41)"))
 }
+
+@(test)
+into_destinations_distinguish_values_from_threaded_types :: proc(t: ^testing.T) {
+    when !kvist.CORE_COLLECTIONS { return }
+    // Generate the eager calls after the initial import scan. The same
+    // package also uses map as a type before ->> supplies the last input.
+    source :: `(package main)
+(defmacro append-mapped [a b c]
+  (let [join (symbol (str "in" "to")) project (symbol (str "ma" "p"))]
+    (quasiquote ((unquote join) ((unquote project) identity
+                                 ((unquote join) (unquote a) (unquote b)))
+                               (unquote c)))))
+(defn grouped [a: [dynamic]int b: [dynamic]int c: [dynamic]int] -> [dynamic]int
+  (append-mapped a b c))
+(defn even? [x: int] -> bool (= (% x 2) 0))
+(defn selected [xs: []int] -> (map int (struct []))
+  (->> xs (into (map int (struct [])) (filter even?))))`
+    code, issue, ok := kvist.compile_source(source)
+    defer delete(code)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.contains(code, "kvist_out := make(map[int]struct{}"))
+    testing.expect(t, strings.contains(code, "grouped :: proc("))
+}

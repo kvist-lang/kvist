@@ -153,6 +153,7 @@ FOCUSED = (
     "compile_borrow_growth_respects_declarations_and_escaping_views",
     "compile_borrow_growth_follows_unchanged_generic_arguments",
     "core_traversals_discovered_without_other_collection_calls",
+    "into_destinations_distinguish_values_from_threaded_types",
     "core_traversals_leave_application_names_alone",
     "core_identity_is_one_ordinary_function", "core_identity_discovered_in_saved_steps_alone",
     "core_identity_is_weak_and_does_not_load_for_shadowed_values",

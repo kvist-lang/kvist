@@ -447,3 +447,20 @@
     (t.is (= seed repeats[0]))
     (t.is (= seed repeats[3]))
     (t.is (= expected nested[2]))))
+
+(defn- join-four [a: [dynamic]int b: [dynamic]int c: [dynamic]int d: [dynamic]int] -> [dynamic]int
+  (into (into (into a b) c) d))
+
+(t.deftest nested-into-copies-each-input-in-order
+  (let [a ([dynamic]int [1 2]) :defer
+        b ([dynamic]int [3]) :defer
+        c ([dynamic]int [4 5]) :defer
+        d ([dynamic]int [6]) :defer
+        result (join-four a b c d) :defer]
+    (t.is (= (len result) 6))
+    (for [value i result] (t.is (= value (+ i 1))))
+    (set! result[0] 99)
+    (t.is (and (= (len a) 2) (= a[0] 1) (= a[1] 2)))
+    (t.is (and (= (len b) 1) (= b[0] 3)))
+    (t.is (and (= (len c) 2) (= c[0] 4) (= c[1] 5)))
+    (t.is (and (= (len d) 1) (= d[0] 6)))))
