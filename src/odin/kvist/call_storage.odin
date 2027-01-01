@@ -164,52 +164,34 @@ parameter_element_effect :: proc(e: ^Emitter, decl: ^Proc_Decl, param: Param) ->
     return
 }
 
-// Traversal and callback are separate obligations. The installed slice
-// and cursor drivers only thread the accumulator through the supplied
-// step. A user adapter may forward both parameters to a driver, but an
-// arbitrary Reducible implementation can retain or replace its seed.
-storage_threads_accumulator :: proc(e: ^Emitter, adapter: ^Proc_Decl, depth := 0) -> bool {
-    if adapter == nil || len(adapter.params) < 3 || depth > 8 { return false }
-    record_view_dependency(e, adapter.name)
-    switch reduction_collection_operation(e, adapter.name) {
-    case "reduce_slice", "reduce_cursor": return true
-    }
-    if len(adapter.body) != 1 || storage_has_opaque_code(adapter.body[:]) { return false }
-    call := adapter.body[0]
-    proof := Result_Path_Proof{e = e}
-    frame := Result_Path_Frame{proof = &proof, key = {decl = adapter}}
-    target, ok := result_path_call(frame, call)
-    if !ok || len(target.params) < 3 { return false }
-    step, seed := adapter.params[0].name, adapter.params[1].name
-    if !result_symbol_maps_to_name(call.items[1], step) || !result_symbol_maps_to_name(call.items[2], seed) { return false }
-    for arg in call.items[3:] {
-        if record_mentions(arg, step) || record_mentions(arg, seed) { return false }
-    }
-    return storage_threads_accumulator(e, target, depth+1)
-}
-
 // Resolve names in the producer's lexical scope, not in the scope of
 // the caller asking about its result. Do not speculate about overloads.
-storage_reduction_step :: proc(frame: Result_Path_Frame, fn: ^Proc_Decl, args: []CST_Form) -> ^Proc_Decl {
+storage_reduction_step :: proc(
+    frame: Result_Path_Frame, fn: ^Proc_Decl, call: CST_Form, positions: []int, seed: int,
+) -> ^Proc_Decl {
     e := frame.proof.e
-    if len(args) != 3 || len(fn.mapping_requirements) != 1 || args[0].kind != .Symbol || args[2].kind != .Symbol ||
-       reduction_collection_operation(e, fn.name) != "reduce_full" { return nil }
+    contract := collection_contract(e, fn)
+    if contract.result != .Fold || contract.seed != seed ||
+       !collection_reduction_operation(operation_contract(e, contract.operation)) { return nil }
     record_view_dependency(e, fn.name)
-    callback := map_name(args[0].text)
+    if !storage_forwards_fold(contract) { return nil }
+    cb, xs := call.items[positions[contract.callback]], call.items[positions[contract.receiver]]
+    if cb.kind != .Symbol || xs.kind != .Symbol { return nil }
+    callback := map_name(cb.text)
     defer delete(callback)
-    source := map_name(args[2].text)
+    source := map_name(xs.text)
     defer delete(source)
     if _, local := result_path_lookup(frame, callback); local { return nil }
     if _, local := result_path_lookup(frame, source); local { return nil }
     ty := ""
     for p in frame.key.decl.params {
-        if p.name == callback { return nil }
+        if extension_type_name(p.name) == callback { return nil }
         if p.name == source { ty = p.ty }
     }
     if ty == "" { return nil }
     step, found := find_proc_decl(e, callback)
     if !found || len(step.params) != 2 { return nil }
-    adapter, _ := mapping_implementation(e, fn.mapping_requirements[0].operation, ty, args[2].span)
+    adapter, _ := mapping_implementation(e, contract.operation, ty, xs.span)
     if !storage_threads_accumulator(e, adapter) { return nil }
     return step
 }
@@ -235,8 +217,8 @@ storage_call_effect :: proc(frame: Result_Path_Frame, call: CST_Form, name, ty: 
     arg := call_argument(selected, actual)
     if arg.decl == nil { return {} }
     e := frame.proof.e
-    if arg.slot == 1 && !strings.has_prefix(helper.params[arg.slot].ty, "^") {
-        step := storage_reduction_step(frame, helper, args)
+    if !strings.has_prefix(helper.params[arg.slot].ty, "^") {
+        step := storage_reduction_step(frame, helper, call, positions, arg.slot)
         if step == nil || step.params[0].ty != fmt.tprintf("^%s", ty) { return {} }
         effect := argument_storage(e, {decl = step, slot = 0})
         if !effect.returns_argument { return {} }
