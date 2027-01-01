@@ -962,8 +962,9 @@ ownership_ir_lower_borrow_delete :: proc(
     lowering: ^Ownership_IR_Lowering,
     value: CST_Form,
     block: int,
+    borrowed_slot := false,
 ) {
-    if form_is_borrowed_view_result(value, lowering.emitter) {
+    if borrowed_slot || form_is_borrowed_view_result(value, lowering.emitter) {
         subject := owned_warning_subject(value)
         place := ownership_ir_add_borrow_place(
             lowering,
@@ -975,7 +976,8 @@ ownership_ir_lower_borrow_delete :: proc(
         // Do not fork the caller's control flow for a transient diagnostic.
         origins: [dynamic]Borrow_Origin
         defer delete(origins)
-        ownership_ir_view_sources(lowering, value, &origins)
+        // A whole-call lookup could select the owner of a different result.
+        if !borrowed_slot { ownership_ir_view_sources(lowering, value, &origins) }
         if len(origins) == 1 {
             _ = ownership_ir_assign_origins(lowering, place, value, block, origins[:])
         } else {
@@ -1316,6 +1318,12 @@ ownership_ir_lower_binding :: proc(
                     continue
                 }
                 if !result_lifecycle_is_owned(lifecycle) {
+                    // The marker deletes the first slot even if no slot has
+                    // an owned place on which to schedule destruction.
+                    if result_index == 0 && lifecycle.kind == .Borrowed &&
+                       (binding.deferred_delete || binding.err_deferred_delete) {
+                        ownership_ir_lower_borrow_delete(lowering, binding.value, current_block, borrowed_slot = true)
+                    }
                     result_lifecycle_delete(&lifecycle)
                     continue
                 }
