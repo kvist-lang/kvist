@@ -723,8 +723,8 @@ try_storage_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, 
                 }
             }
             local, found := result_path_lookup(frame, name)
-            if !result_path_stable(frame, name, ty, frame.key.decl.body[:]) { return false }
             if !found {
+                if !result_path_stable(frame, name, ty, frame.key.decl.body[:]) { return false }
                 // A view into a direct input stays with its caller. Do not
                 // extend that proof to a helper borrowing from a temporary.
                 if paths.root != frame.key.decl || !(ty == "string" || type_text_is_slice(ty)) { return false }
@@ -737,7 +737,7 @@ try_storage_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, 
                 }
                 return false
             }
-            if local.cleanup { return false }
+            if !result_buffer_stable(frame, local, ty) { return false }
             outer := frame
             outer.depth += 1
             outer.locals = frame.locals[:local.scope]

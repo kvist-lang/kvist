@@ -62,47 +62,6 @@ Mapcat_Buffer_Paths :: struct {
     unknown: bool,
 }
 
-// A helper that returns one of its arguments forwards the ownership
-// of that actual argument. Different calls need not have the same owner.
-mapcat_forwarded_buffer :: proc(callee: ^Proc_Decl, form: CST_Form) -> (CST_Form, bool) {
-    if len(callee.body) != 1 { return {}, false }
-    value := reduction_forwarded_result(callee.body[0])
-    for param, i in callee.params {
-        if result_symbol_maps_to_name(value, param.name) { return form.items[i+1], true }
-    }
-    return {}, false
-}
-
-// The result may have a second name with a scheduled delete. Check each
-// alias before following the initializer into its narrower lexical scope.
-mapcat_buffer_stable :: proc(frame: Result_Path_Frame, local: Result_Path_Local, ty: string) -> bool {
-    roots := make([]int, len(frame.locals))
-    defer delete(roots)
-    for candidate, i in frame.locals {
-        roots[i] = i
-        if candidate.count != 1 { continue }
-        value := candidate.value
-        outer := frame
-        outer.locals = frame.locals[:candidate.scope]
-        if callee, found := result_path_call(outer, value); found {
-            if arg, forwarded := mapcat_forwarded_buffer(callee, value); forwarded { value = arg }
-        }
-        if value.kind != .Symbol { continue }
-        name := map_name(value.text)
-        defer delete(name)
-        if base, found := result_path_lookup(outer, name); found && base.count == 1 {
-            roots[i] = roots[base.scope]
-        }
-    }
-    for candidate, i in frame.locals {
-        if roots[i] != roots[local.scope] { continue }
-        if candidate.cleanup || !result_path_stable(frame, candidate.name, ty, frame.key.decl.body[:]) {
-            return false
-        }
-    }
-    return true
-}
-
 mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string) -> bool {
     paths := frame.proof.buffer
     e := frame.proof.e
@@ -119,7 +78,7 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
                 paths.unknown = true
                 return true
             }
-            if !mapcat_buffer_stable(frame, local, ty) {
+            if !result_buffer_stable(frame, local, ty) {
                 paths.unknown = true
             }
             outer := frame
@@ -166,7 +125,7 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
     }
     if callee, found := result_path_call(frame, form); found && callee.returns.kind == .Single {
         record_view_dependency(e, callee.name)
-        if arg, forwarded := mapcat_forwarded_buffer(callee, form); forwarded {
+        if arg, forwarded := result_forwarded_buffer(callee, form); forwarded {
             return result_path_returns(frame, arg, true)
         }
         if resolved_zero_type_text(e, callee.returns.single_ty, preserve_distinct = true) == ty {
