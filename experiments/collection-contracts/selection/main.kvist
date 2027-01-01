@@ -59,9 +59,8 @@
 (defstruct Account [name: Data])
 
 (defn only-account [] -> [account: Account status: coll.Multiplicity]
-  (let [name (data.from-string "Ada")
-        rows ([dynamic]Account [(Account name)])]
-    (coll.single rows)))
+  (let [name (data.from-string "Ada")]
+    (coll.single ([]Account [(Account name)]))))
 
 (t.deftest a-selected-record-retains-its-managed-fields
   (let [[account status] (only-account)]

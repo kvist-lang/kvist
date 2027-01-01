@@ -2055,6 +2055,7 @@ owned_result_usage_error :: proc(
 }
 
 form_has_nested_owned_value :: proc(form: CST_Form, e: ^Emitter = nil) -> bool {
+    if slice_literal_has_owned_items(e, form) { return true }
     if form_is_owned_constructor_result(form, e) || form_is_literal_constructor_call(form, e) ||
        form_is_transform_loop_call(form) {
         return false

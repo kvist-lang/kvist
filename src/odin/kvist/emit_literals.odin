@@ -361,6 +361,17 @@ emit_struct_field_value_text :: proc(e: ^Emitter, field: Struct_Field, value: CS
                 }
             }
         }
+        // Two constructors may read the same managed binding. A borrow
+        // needs its own reference even when the binding has an owner flag.
+        if type_text_has_data_lifecycle(e, field.ty) {
+            _, read := ownership_ir_active_event_place(e, name, value.span, .Borrow)
+            _, stored := ownership_ir_active_event_place(e, name, value.span, .Store)
+            _, returned := ownership_ir_active_event_place(e, name, value.span, .Return)
+            if read && !stored && !returned {
+                delete(name)
+                return managed_clone_value_text(e, field.ty, value_text), {}, true
+            }
+        }
         owner_flag, ok_owner := lookup_managed_local_owner(e, name)
         if !ok_owner {
             owner_flag, ok_owner = ownership_ir_active_event_owner_flag(

@@ -1576,11 +1576,11 @@ ownership_ir_lower_binding_value :: proc(
        value.items[1].kind == .Vector {
         if type_text, _, ok_type := parse_type_text(value.items[0]); ok_type {
             defer delete(type_text)
-            // Neither a local slice nor a fixed array runs element
-            // destructors. The original Data or string bindings retain
-            // ownership, as in a contextually typed vector initializer.
+            // A local view borrows named managed values, including
+            // records containing Data. Only dynamic arrays take them.
             elem, sequence := collection_element_type(type_text)
-            if sequence && (elem == "Data" || elem == "string") && !type_text_is_dynamic_array(type_text) {
+            if sequence && !type_text_is_dynamic_array(type_text) &&
+               (elem == "string" || type_text_has_data_lifecycle(lowering.emitter, elem)) {
                 ownership_ir_lower_value_uses(lowering, value.items[1], block)
                 return block
             }
