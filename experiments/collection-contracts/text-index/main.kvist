@@ -1,0 +1,65 @@
+(package tests)
+(import idx "kvist:coll/text-index")
+(import t "kvist:test")
+(import mem "core:mem")
+(import s "../signal")
+
+(defenum Channel [North South])
+(defstruct Note [channel: Channel text: string])
+(defn delivery [n: Note] -> [key: Channel value: string]
+  (return n.channel n.text))
+
+(t.deftest latest-copy-survives-the-input-and-empty-updates
+  (let [dst (make (map Channel string))
+        rows ([]Note [(Note .North "early") (Note .South "") (Note .North "late")])]
+    (t.is (idx.copy-into! delivery (addr dst) rows))
+    (t.is (idx.copy-into! delivery (addr dst) (zero []Note)))
+    (t.is (= (len dst) 2))
+    (t.is (contains? dst Channel.South))
+    (t.is (= dst[Channel.South] ""))
+    (t.is (= dst[Channel.North] "late"))
+    (t.is (!= (raw-data dst[Channel.North]) (raw-data rows[2].text)))
+    ;; The current value can itself be the input to a replacement.
+    (let [same ([]Note [(Note .North dst[Channel.North])])]
+      (t.is (idx.copy-into! delivery (addr dst) same)))
+    (t.is (= dst[Channel.North] "late"))
+    (idx.destroy! (addr dst))))
+
+(defn reading [n: int] -> [key: int text: string]
+  (return n "measured"))
+
+(t.deftest consume-a-reduction-only-source-once
+  (let [meter (s.Meter)
+        stream (s.Signal ([]s.Run [(s.Run 7 2) (s.Run 8 1)]) (addr meter))
+        dst (zero (map int string))]
+    (t.is (idx.copy-into! reading (addr dst) stream))
+    (t.is (= meter.starts 1))
+    (t.is (= meter.offers 3))
+    (t.is (= (len dst) 2))
+    (t.is (= dst[7] "measured"))
+    (idx.destroy! (addr dst))))
+
+;; Only the buckets use the small arena. The clone succeeds using the
+;; tracked allocator and must be released when the insertion fails.
+(t.deftest first-insertion-fails-and-stops-the-source
+  (let [tiny ([]u8 [0]) arena (zero mem.Arena)
+        meter (s.Meter)
+        stream (s.Signal ([]s.Run [(s.Run 7 1000000)]) (addr meter))]
+    (mem.arena-init (addr arena) tiny)
+    (let [dst (make (map int string) (mem.arena-allocator (addr arena)))]
+      (t.is (not (idx.copy-into! reading (addr dst) stream)))
+      (t.is (= (len dst) 0))
+      (t.is (= meter.offers 1))
+      (idx.destroy! (addr dst)))))
+
+(t.deftest failed-growth-keeps-the-successful-prefix
+  (let [space (zero [4096]byte) arena (zero mem.Arena)
+        keys (zero [1024]int)]
+    (mem.arena-init (addr arena) (slice space 0))
+    (for [_ i keys] (set! keys[i] i))
+    (let [dst (make (map int string) (mem.arena-allocator (addr arena)))]
+      (t.is (not (idx.copy-into! reading (addr dst) (slice keys 0))))
+      (t.is (and (> (len dst) 0) (< (len dst) (len keys))))
+      (for [i text dst] (t.is (and (< i (len dst)) (= text "measured"))))
+      (t.is (not (contains? dst (len dst))))
+      (idx.destroy! (addr dst)))))
