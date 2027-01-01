@@ -285,12 +285,33 @@ follow the field through generic wrappers. The status alone borrows no text.
   caller-owned input. Both export implementations passed 17 tracked
   tests each and agreed on all nine cases in two builds.
 
-Next, follow the lifetime of **stored values** across updates to
-caller-owned tables. Check a reader that keeps a value, one that copies
-it and one that only observes it. Use the existing callback and storage
-analysis and require an application example before adding library API.
-Keep input lifetimes explicit for opaque handles and arbitrary pointer
-aliases. No change to the Vev pin follows from these comparisons.
+### Storing and replacing values on 1 January 2027
+
+Standard Kvist at `e5d907ad` follows borrowed text into
+[stored values](ownership.md#storing-and-replacing-text-values).
+The [Ro controls](../experiments/ro-config/keyed/README.md#ids-as-map-values)
+at `f6ef5a3b` use the same projection for two policies. One keeps the
+latest ID and depends on its owner. The other reads the ID and stores a
+literal. Switching only the update body changes the diagnostic even
+when a package has been cached.
+
+The [Vev comparison](../experiments/functional-vev/borrowed/README.md#keep-the-latest-address-per-account)
+at `d4464453` applies three invoice updates to two accounts. The borrowed
+table needs no allocations after reservation. A second table makes three
+copies, releases the displaced one and keeps two addresses after close.
+Both debug and optimized runs finish with zero live bytes. Vev's pin
+and the concrete database lookup remain unchanged.
+
+Forcing the next clone to fail with a one-byte arena leaves both
+entries unchanged. The caller can still read and release them after
+closing the database. The policy stays in Kvist. The compiler never
+infers a release from a map assignment.
+
+Next, compare **building an independent snapshot** against reading
+through a borrowed view in a second application. Check empty input,
+duplicate IDs, allocation failure and cleanup after early stop. Use
+that evidence to decide which parts of a checked update belong in a
+library and which depend on the application's replacement policy.
 
 ## Second milestone
 

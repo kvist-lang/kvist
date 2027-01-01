@@ -678,7 +678,9 @@ operations supply the zero value and `false`. A stored zero has
 Check a fallible source separately. Earlier writes survive a read error.
 
 The caller owns the table. Keep borrowed keys and values alive through
-the last access. Use plain entries that need no cleanup on replacement.
+the last access. Neither update helper releases displaced storage.
+For owned strings use a step that handles [replacement and cleanup](ownership.md#storing-and-replacing-text-values)
+explicitly.
 For immutable updates see [Data](data.md). For a single count per key
 use `coll.count-by`. The [worked examples](../experiments/collection-contracts/keyed/README.md)
 cover duplicate keys, early exit and reusing an existing table.

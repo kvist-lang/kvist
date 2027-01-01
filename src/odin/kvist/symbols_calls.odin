@@ -219,7 +219,10 @@ inspect_borrow_arguments :: proc(e: ^Emitter, form: CST_Form, origin: ^Proc_Decl
 
 inspect_map_key_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbol: string) {
     if !direct_map_return(fn) { return }
-    if slot := projected_key_slot(e, form, fn); slot > 0 {
+    if slot := projected_map_slot(e, form, .Value, fn); slot > 0 {
+        inspect_result_borrow(e, form, fn, symbol, "result values borrow", slot)
+    }
+    if slot := projected_map_slot(e, form, .Key, fn); slot > 0 {
         inspect_result_borrow(e, form, fn, symbol, "result keys borrow", slot)
         return
     }

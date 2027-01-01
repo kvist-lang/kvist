@@ -71,6 +71,11 @@ Changing the body to `(data.string x)` preserves the signature, file size
 and modification time. Both flat and package builds reject the unchanged
 caller twice. Restoring the original reader permits the return again.
 
+The same check edits the update policy for a map of text values.
+It changes `(return prior (= id ""))` to `(return id (= id ""))`.
+Both policies inspect the ID to decide whether to stop. Only the second
+stores its bytes. The diagnostic switches on and off with that edit.
+
 ## Storage comparison
 
 Run from the repository root with the standard compiler.

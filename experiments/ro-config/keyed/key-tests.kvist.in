@@ -9,5 +9,16 @@
         actors (edn.read text)
         flags (bundle.actor-flags actors) :defer
         all (bundle.overall text) :defer]
-    (t.is (and (= (len flags) 2) flags["agent-a"] (not flags["person"])))
+    (t.is (and (= (len flags) 3) flags["agent-a"] (not flags["person"])))
     (t.is (and (= (len all) 1) all["all"]))))
+
+(t.deftest each-eligibility-group-keeps-its-last-actor
+  (let [text (os.get-env "ACTOR_ROWS" context.temp-allocator)
+        actors (edn.read text)
+        ids (bundle.latest-actors actors) :defer
+        statuses (bundle.summaries text) :defer]
+    (t.is (= (len ids) 2))
+    (t.is (= ids[true] "agent-b"))
+    (t.is (= ids[false] "agent-a"))
+    (t.is (and (= (len statuses) 2)
+               (= statuses[true] "present") (= statuses[false] "present")))))

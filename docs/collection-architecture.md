@@ -116,14 +116,21 @@ all possible sources when the signature does not distinguish them.
 | An array or map contains groups of `T` | Each copied descriptor can still point at the receiver's storage. |
 
 A [map update](../src/odin/kvist/emit_projected_stores.odin) can keep
-a key even if its own result is just a stop flag. Match the declared
-key variable to the callback slot before specialization, then check
-for an indexed write through the destination and a view of the input.
-The [regression](../tests/compiler_projected_keys_test.odin) includes
-a user reducer that stores the second of two string results. The
-compiler checks the same dependency when a wrapper returns a new
-map and when it fills an existing local map. This gives evidence
-of a borrow and never authorizes cleanup.
+a key or a value even if its own result is just a stop flag. Match
+each formal map component to the callback result before specialization.
+An accumulator can introduce its type on the input for the previous
+value. Follow the flow from the projected item through the selected
+update result. Observing an item in the stop predicate alone introduces
+no dependency on its bytes.
+
+[Direct writes](../src/odin/kvist/emit_direct_stores.odin) use the same
+indexed destination and result analysis. A direct helper can forward
+several possible inputs through a selected callback. Its parameter mask
+covers up to 64 formal slots. The report names one source per map
+component, preferring a source with scheduled cleanup. The
+[regressions](../tests/compiler_projected_keys_test.odin) cover local
+tables, returns through wrappers and writes through caller pointers.
+A possible borrow never authorizes cleanup.
 
 The same facts inform checks for scratch storage, deferred owners and
 [rejected projections](ownership.md#rejected-native-results). The

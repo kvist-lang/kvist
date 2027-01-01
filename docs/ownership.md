@@ -926,8 +926,57 @@ the keys. The check follows visible writes through simple forwarding
 functions and matches the callback result used as a key. A fixed key
 can be safe even when the callback's second result reads the input.
 The [Ro comparison](../experiments/ro-config/keyed/README.md) exercises
-both cases. Check writes through other pointer aliases, stored values,
-later assignments and arbitrary mutation separately.
+both cases.
+
+### Storing and replacing text values
+
+A native map owns its buckets. The key and value can each point to
+bytes owned elsewhere. In this example, the integer key is independent.
+The value borrows text from the caller's Data.
+
+```clojure
+(import coll "kvist:coll")
+(import data "kvist:data")
+
+(defn entry [row: Data] -> [group: int id: string]
+  (return 0 (data.string row)))
+
+(defn latest [prior: string present: bool group: int id: string]
+    -> [value: string stop: bool]
+  (return id false))
+
+(defn index [rows: Data] -> (map int string)
+  (let [out (make (map int string))]
+    (discard (coll.by-key! entry latest (addr out) rows))
+    out))
+```
+
+Keep `rows` alive while using `(index rows)`. The output of
+`kvist lifetimes FILE --calls` includes `values in out borrow argument 4 (rows)`
+at the update and `result values borrow argument 1 (rows)` at the
+call to `index`. If the function builds
+the rows locally, returning the table would outlive those strings.
+Kvist rejects the return. For a write through a caller's map pointer,
+it can reject the write itself. The same rule applies to visible
+indexed assignments and [direct helpers](../tests/compiler_direct_stores_test.odin)
+such as `coll.update-entry!`. Using the ID only to decide when to stop
+does not introduce a borrow into the stored value. The
+[Ro export](../experiments/ro-config/keyed/README.md#ids-as-map-values)
+also tests returning a fixed status after inspecting the ID.
+
+**Replacement is explicit.** Replacing a borrowed value leaves its
+bytes with the original owner. For a table of owned strings, make a
+copy before replacing an entry, handle a failed allocation, then release
+the displaced copy. Release each remaining copy before deleting the
+table. The [Vev snapshot](../experiments/functional-vev/borrowed/README.md#keep-the-latest-address-per-account)
+uses `coll.keyed` so the step controls that sequence. Deleting a native
+map alone does not release the strings it contains.
+
+The check records a possible borrow for the table as a whole. A later
+write might update a different entry, so it cannot cancel an earlier
+borrow. Arbitrary pointer aliases, opaque owners, and mutations hidden
+inside other callbacks still require manual lifetime checks. The
+analysis never inserts a delete for a replaced string.
 
 ### Returning a decoded record
 

@@ -697,7 +697,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
         if issue != "" { return "", Compile_Error{message = issue, span = head.span}, false }
         if proc_decl != nil {
             origin := proc_decl
-            record_projected_stores(e, form, origin)
+            if err := record_projected_stores(e, form, origin); err.message != "" { return "", err, false }
             emitted_name := &call_name if e.call_inspection != nil else nil
             defer if emitted_name != nil {
                 inspect_resolved_call(e, form, head_name, origin, call_name, result_slot)

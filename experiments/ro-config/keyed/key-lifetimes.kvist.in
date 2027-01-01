@@ -13,3 +13,25 @@
         active (make (map string bool))]
     (discard (coll.by-key! all-actors any-active (addr active) actors))
     active))
+
+(defn- actor-id [actor: Data] -> [eligible: bool id: string]
+  (return (active-agent? actor) (data.string (get actor :id))))
+
+(defn- latest [prior: string present?: bool eligible: bool id: string]
+    -> [next: string stop?: bool]
+  (return id false))
+
+(defn latest-actors [actors: Data] -> (map bool string)
+  (let [ids (make (map bool string))]
+    (discard (coll.by-key! actor-id latest (addr ids) actors))
+    ids))
+
+(defn- observe-id [prior: string present?: bool eligible: bool id: string]
+    -> [next: string stop?: bool]
+  (return (if (= id "") "missing" "present") false))
+
+(defn summaries [text: string] -> (map bool string)
+  (let [actors (edn.read text)
+        ids (make (map bool string))]
+    (discard (coll.by-key! actor-id observe-id (addr ids) actors))
+    ids))

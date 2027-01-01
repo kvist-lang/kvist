@@ -38,6 +38,20 @@ IDs borrowed from the locally decoded rows. Kvist `189f0acd` emitted a
 deferred release of those rows just before the caller received the map.
 The check requires a diagnostic about keys borrowing text from local Data.
 
+### IDs as map values
+
+The same rows also supply a preview of the last actor in each eligibility
+group. Here `active-agent?` supplies a boolean key and the actor ID is
+the value. The two active agents arrive in order, so the second ID
+replaces the first. For the other group an inactive agent replaces a
+human. The test checks both final IDs while the caller owns the rows.
+
+A local decoder can safely inspect each ID and store a static label such
+as `"present"`. The driver changes just this update policy to store
+the ID itself. Kvist `ce7cfd5b` accepted the resulting map even though
+the decoder released its rows on return. This second compile-only check
+requires the diagnostic to identify borrowed map **values**.
+
 ## Measurements on 1 January 2027
 
 Standard Kvist `0a2f2548`, Odin
