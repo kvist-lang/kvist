@@ -1410,3 +1410,35 @@
     (for [item items]
       (t.is (= item.value "owned"))
       (delete item.value))))
+
+(def Numbers (dynamic int))
+(def Number-View []int)
+(defstruct Prefix [digit: int])
+
+(defn- next-number [counter: ^int] -> int
+  (inc! counter^)
+  counter^)
+
+(defn- read-number [prefix: int xs: Number-View] -> int
+  (+ (* 10 prefix) xs[0]))
+
+(defn- read-prefixed [prefix: Prefix xs: []int] -> int
+  (read-number prefix.digit xs))
+
+(t.deftest a-block-lends-its-array-for-the-call
+  (let [counter 0
+        result (read-number (next-number (addr counter))
+                            (let [a (next-number (addr counter))] (Numbers [a a])))
+        prefixed (read-prefixed (Prefix (next-number (addr counter)))
+                                (let [b (next-number (addr counter))] (Numbers [b])))
+        existing (Numbers [7])
+        borrowed (read-number 0 (let [alias existing] alias))
+        blank (read-number :xs (let [size 1] (make Numbers size)) :prefix 2)
+        nested (read-number 0 (do (let [n 3] ([dynamic]int [n]))))]
+    (t.is (= result 12))
+    (t.is (= prefixed 34))
+    (t.is (= counter 4))
+    (t.is (= borrowed 7))
+    (t.is (= existing[0] 7))
+    (t.is (= blank 20))
+    (t.is (= nested 3))))

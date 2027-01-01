@@ -2077,7 +2077,7 @@ form_has_nested_owned_value :: proc(form: CST_Form, e: ^Emitter = nil) -> bool {
             } else if form.items[0].kind == .Symbol {
                 start = 1
                 switch form.items[0].text {
-                case "fn", "let", "if", "when", "cond", "case", "do", "for", "while", "type-case", "match",
+                case "fn", "let", "if", "when", "cond", "case", "do", "block", "for", "while", "type-case", "match",
                      "with-allocator", "with-temp-allocator":
                     start = len(form.items)
                 }
@@ -2102,6 +2102,7 @@ form_has_nested_owned_value :: proc(form: CST_Form, e: ^Emitter = nil) -> bool {
                 delete(expected_type)
             }
             if (form_produces_owned_value(item, e) ||
+                block_slice_argument(e, form, absolute_index).decl != nil ||
                 item_is_owned_managed ||
                 form_has_nested_owned_value(item, e)) {
                 return true

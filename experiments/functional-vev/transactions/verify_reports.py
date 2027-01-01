@@ -27,11 +27,25 @@ def main():
              (Edit ~subject (v.tx [~subject ~field ~value ~@more]))))""",
                      """`(let [~subject ~item]
        (edit (Edit ~subject (v.tx [~subject ~field ~value ~@more]))))""")
+        # Exercise the same caller without transferring an Edit record.
+        # The macro produces a fresh array inside the second argument.
+        start = outer.index("(defstruct Edit ")
+        end = outer.index("(defmacro assoc ", start)
+        reader = """(defn edit [subject: raw.Entity tx: []v.Change] -> [after: raw.Entity issue: v.Write-Error]
+  (let [[db error] (with subject.db tx)]
+    (when (!= error nil) (return subject error))
+    (return (raw.entity db subject.id) nil)))
+
+"""
+        borrowed = once(outer[:start] + reader + outer[end:],
+                        "(edit (Edit ~subject (v.tx [~subject ~field ~value ~@more])))",
+                        "(edit ~subject (v.tx [~subject ~field ~value ~@more]))")
         generated = work / "reports.odin"
         for label, definition, consumer in (
             ("Baseline", original, cases),
             ("Address in the argument block", original, inline),
             ("Outer binding with try and destructuring", outer, inline),
+            ("Borrow the transaction directly as a slice", borrowed, inline),
             ("Restored baseline", original, cases),
         ):
             macro.write_text(definition)
