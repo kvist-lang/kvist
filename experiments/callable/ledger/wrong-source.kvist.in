@@ -1,0 +1,5 @@
+(package main)
+(import balance "../balances")
+
+(defn main []
+  (println (transduce balance.due + 0 ([]int [1 2]))))

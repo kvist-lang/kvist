@@ -772,6 +772,15 @@ transform_callee :: proc(e: ^Emitter, callback: CST_Form, name: string, decl: ^P
     return fmt.aprintf("(%s {{ return %s(%s) }})", signature, name, args)
 }
 
+// Drop generated package prefixes only when the short names still
+// distinguish the two types. Keep compound shapes such as []Row intact.
+callback_input_names :: proc(expected, actual: string) -> (string, string) {
+    want := extension_display_name(expected) if valid_odin_decl_name(expected) else expected
+    got := extension_display_name(actual) if valid_odin_decl_name(actual) else actual
+    if want == got { return expected, actual }
+    return want, got
+}
+
 // Check the source signature even when a selector or a captured
 // environment changes the physical signature of the specialization.
 static_transform_call :: proc(
@@ -784,7 +793,8 @@ static_transform_call :: proc(
         return "", "", {message = "transform callback currently expects a one-argument function", span = callback.span}, false
     }
     if !generic_type_text_matches(inputs[0], input_ty) {
-        return "", "", {message = fmt.tprintf("transform callback expects %s but pipeline has %s", inputs[0], input_ty), span = callback.span}, false
+        want, got := callback_input_names(inputs[0], input_ty)
+        return "", "", {message = fmt.tprintf("transform callback expects %s but pipeline has %s", want, got), span = callback.span}, false
     }
     outputs, valid := proc_type_return_types(ty)
     defer delete(outputs)
@@ -852,7 +862,8 @@ proc_callback_call :: proc(
         return generic_unary_transform_call(e, callee, proc_decl, sig, input_text)
     }
     if proc_decl.params[0].ty != input_ty {
-        return "", "", Compile_Error{message = fmt.tprintf("transform callback expects %s but pipeline has %s", proc_decl.params[0].ty, input_ty), span = callback.span}, false
+        want, got := callback_input_names(proc_decl.params[0].ty, input_ty)
+        return "", "", Compile_Error{message = fmt.tprintf("transform callback expects %s but pipeline has %s", want, got), span = callback.span}, false
     }
     if proc_decl.returns.kind != .Single {
         return "", "", Compile_Error{message = "transform callback currently expects a single return value", span = callback.span}, false
@@ -946,7 +957,8 @@ keep_callback_call :: proc(
         }
         for param, i in decl.params {
             if decl.name == name && param.ty != params[start+i].ty {
-                return "", "", Compile_Error{message = fmt.tprintf("%s transform callback expects %s but pipeline has %s", op, param.ty, params[start+i].ty), span = callback.span}, false
+                want, got := callback_input_names(param.ty, params[start+i].ty)
+                return "", "", Compile_Error{message = fmt.tprintf("%s transform callback expects %s but pipeline has %s", op, want, got), span = callback.span}, false
             }
         }
         // The unary wrapper forwards both results. Inspect the reader's

@@ -175,13 +175,16 @@ imported_transform_errors_point_to_the_consumer :: proc(t: ^testing.T) {
 (def active? (Active))
 (defn- read-active [field: Active row: Row] -> bool (> row.n 0))
 (extend-type Active Callable (invoke read-active))
+(defn- eligible? [row: Row] -> bool (active? row))
+(def ordinary (filter eligible?))
 (def selected (filter active?))
 (def limited (comp selected (take 1)))
 (def preview limited)`) == nil)
-    for sample in ([][2]string{
-        {"f.selected", "f.selected"},
-        {"(comp (drop 1) f.preview)", "f.preview"},
-        {"(comp (filter f.active?) f.preview)", "f.active?"},
+    for sample in ([][3]string{
+        {"f.selected", "f.selected", "expects Row, got int"},
+        {"(comp (drop 1) f.preview)", "f.preview", "expects Row, got int"},
+        {"(comp (filter f.active?) f.preview)", "f.active?", "expects Row, got int"},
+        {"f.ordinary", "f.ordinary", "expects Row but pipeline has int"},
     }) {
         source := fmt.tprintf(`(package main)
 (import f "fields")
@@ -190,7 +193,7 @@ imported_transform_errors_point_to_the_consumer :: proc(t: ^testing.T) {
         result, issue, ok := kvist.compile_path_with_package_artifacts(main)
         defer kvist.compile_error_delete(&issue)
         if ok { kvist.package_emit_result_delete(&result) }
-        if !testing.expect(t, !ok && strings.contains(issue.message, "expects Row, got int"), issue.message) { continue }
+        if !testing.expect(t, !ok && strings.contains(issue.message, sample[2]), issue.message) { continue }
         testing.expect_value(t, issue.source_path, main)
         testing.expect_value(t, issue.span.start, strings.index(source, sample[1]))
         testing.expect_value(t, issue.span.end, strings.index(source, sample[1])+len(sample[1]))

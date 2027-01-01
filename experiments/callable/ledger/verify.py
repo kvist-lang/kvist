@@ -33,19 +33,19 @@ def stage(work, repo, env):
     (suite / "balances").mkdir()
     shutil.copyfile(HERE / "balances.kvist", suite / "balances/balances.kvist")
     shutil.copyfile(HERE / "client.kvist.in", suite / "client.kvist")
-    (suite / "invalid").mkdir()
-    shutil.copyfile(HERE / "invalid.kvist.in", suite / "invalid/main.kvist")
+    for case in ("invalid", "wrong-source"):
+        (suite / case).mkdir()
+        shutil.copyfile(HERE / f"{case}.kvist.in", suite / case / "main.kvist")
 
 
 def verify(work, cli, env):
-    def run(*cmd, invalid=False):
+    def run(*cmd, diagnostic=None):
         proc = subprocess.run(cmd, cwd=work, env=env, capture_output=True, text=True, timeout=180)
         log = proc.stdout + proc.stderr
-        if invalid:
-            diagnostic = "invalid/main.kvist:5:19: v.amount returns multiple values. This callback needs one result"
+        if diagnostic:
             if proc.returncode == 0 or diagnostic not in log:
-                raise RuntimeError(f"Expected an error on the amount reader\n{log}")
-            print("Rejected scalar map of the amount and presence pair at v.amount")
+                raise RuntimeError(f"Expected {diagnostic!r}\n{log}")
+            print(f"Rejected {diagnostic}")
         elif (proc.returncode or "Finished 10 tests in " not in log
               or "All tests were successful" not in log or "Memory tracking is enabled" not in log
               or any(s in log for s in ("warning[", "+++ leak", "+++ bad free", "[WARN "))):
@@ -57,7 +57,10 @@ def verify(work, cli, env):
         "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_TRACK_MEMORY=true",
         "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:checked-tests")
     print("10 tracked tests passed in both builds, zero allocations for the balance queries")
-    run(cli, "check", CHECKED / "invalid/main.kvist", invalid=True)
+    run(cli, "check", CHECKED / "invalid/main.kvist",
+        diagnostic="invalid/main.kvist:5:19: v.amount returns multiple values. This callback needs one result")
+    run(cli, "check", CHECKED / "wrong-source/main.kvist",
+        diagnostic="wrong-source/main.kvist:5:23: transform callback expects Entity but pipeline has int")
 
 
 def main():
