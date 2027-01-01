@@ -213,3 +213,19 @@ macro_hygiene_derived_binding_uses_the_callers_field_name :: proc(t: ^testing.T)
     testing.expect(t, strings.contains(code, "extra := (amount) + (1)"))
     testing.expect(t, strings.contains(code, "return (amount) + (extra)"))
 }
+
+@(test)
+macro_templates_resolve_runtime_members_separately_from_evaluator_helpers :: proc(t: ^testing.T) {
+    scope := runtime.default_temp_allocator_temp_begin()
+    defer runtime.default_temp_allocator_temp_end(scope)
+    context.allocator = context.temp_allocator
+    forms, _, parsed := kvist.read_top_forms(`(defmacro invoke [x]
+        (quasiquote [(text (unquote x)) (count (unquote (count x)))
+                     (quote text) (unquote (text x))]))`)
+    if !testing.expect(t, parsed) { return }
+    index := kvist.index_rewrite_locals({"text", "count", "invoke"})
+    rewritten, err, ok := kvist.rewrite_package_top_form(forms[0], &index, nil, nil, "pkg")
+    if !testing.expect(t, ok, err.message) { return }
+    actual := kvist.macro_form_text(rewritten.form.items[3].items[1])
+    testing.expect_value(t, actual, "[(pkg__text (unquote x)) (pkg__count (unquote (count x))) (quote text) (unquote (text x))]")
+}
