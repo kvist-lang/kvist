@@ -112,9 +112,10 @@ mapcat_buffer_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
         name := map_name(form.text)
         defer delete(name)
         if local, found := result_path_lookup(frame, name); found && local.count == 1 {
-            // A later slot write could replace a borrowed string with a
-            // fresh allocation. Restrict record proofs to direct literals.
-            if elem, array := dynamic_array_element_type(ty); array && !type_text_is_plain_value(e, elem) {
+            // A slot write can change the backing of a copied field even
+            // when the local still owns its original array.
+            if elem, array := dynamic_array_element_type(ty); array && !type_text_is_plain_value(e, elem) &&
+               !mapcat_record_local_stable(frame, local, ty) {
                 paths.unknown = true
                 return true
             }
