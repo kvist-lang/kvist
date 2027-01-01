@@ -487,6 +487,11 @@ scalar_method_callback :: proc(group: ^Const_Decl) -> bool {
            type_text_is_plain_value_scalar(op.result)
 }
 
+mapping_output :: proc(fn: ^Proc_Decl) -> string {
+    if fn.returns.kind == .Named { return strings.trim_prefix(return_spec_text(fn.returns), " -> ") }
+    return fn.returns.single_ty
+}
+
 resolve_mapping_callback :: proc(
     e: ^Emitter, callback: CST_Form, collection: string, inputs: []string, output: string, validate_result: bool,
 ) -> (Mapping_Callback, Compile_Error) {
@@ -511,11 +516,21 @@ resolve_mapping_callback :: proc(
             return {inputs = inputs[0], output = actual}, {}
         }
     }
-    if callback.kind == .Symbol && !bound && !field && !overloaded && len(inputs) == 1 && !named {
+    unary := callback.kind == .Symbol && !bound && !field && !overloaded && len(inputs) == 1
+    if unary {
         if fn := callable_constant_proc(e, callback); fn != nil {
-            if issue := check_callable_callback(e, fn, callback, inputs[0], output); issue.message != "" { return {}, issue }
-            return {inputs = inputs[0], output = fn.returns.single_ty, member = fn.name}, {}
+            // Bind the complete result before checking the specialized
+            // signature. A separate status must never be discarded.
+            if named && fn.returns.kind != .Named {
+                return {}, {message = fmt.tprintf("callback %s returns one value, expected multiple results", mapping_call_label(callback)), span = callback.span}
+            }
+            if !named || validate_result {
+                if issue := check_callable_callback(e, fn, callback, inputs[0], output); issue.message != "" { return {}, issue }
+            }
+            return {inputs = inputs[0], output = mapping_output(fn), member = fn.name}, {}
         }
+    }
+    if unary && !named {
         if fn, found := find_proc_decl(e, name); found {
             if sig, err, generic := generic_unary_signature(e, fn, inputs[0], callback.span); generic {
                 if err.message != "" { return {}, err }
@@ -581,8 +596,7 @@ resolve_mapping_callback :: proc(
 
     selected, issue := match_callback_overload(e, callback, group, inputs, .Named if named else .Single, output)
     if issue.message != "" { return {}, issue }
-    actual := selected.returns.single_ty
-    if named { actual = strings.trim_prefix(return_spec_text(selected.returns), " -> ") }
+    actual := mapping_output(selected)
     if fixed && !mapping_result_matches(e, output, actual) {
         return {}, Compile_Error{message = fmt.tprintf("callback %s must return %s, got %s", callback.text, output, actual), span = callback.span}
     }

@@ -1,6 +1,7 @@
 (package tests)
 (import balance "./balances")
 (import mem "core:mem")
+(import coll "kvist:coll")
 
 ;; Compare the saved transformation with two explicit reads per invoice.
 (defn- include-invoice [prior: balance.Balance invoice: v.Entity] -> balance.Balance
@@ -28,9 +29,12 @@
           both (balance.preview account 2)
           result (balance.outstanding account)
           empty (balance.outstanding other)
+          [amount present] (coll.some v.amount rows)
+          [_ absent] (coll.some v.amount (v.referrers other v.customer))
           total (transduce balance.due + 0 rows)]
       (set! context.allocator allocator)
       (t.is (= track.total-allocation-count 0))
+      (t.is (and present (= amount 0) (not absent)))
       (t.is (= none (balance.Balance)))
       (t.is (= first-only (balance.Balance 1 0)))
       (t.is (= both result))

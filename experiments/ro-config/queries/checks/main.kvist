@@ -6,6 +6,7 @@
 (import data "kvist:data")
 (import preview "../preview")
 (import q "../review")
+(import coll "kvist:coll")
 
 (defn- snapshot [] -> Data
   (edn.read-file (os.get-env "RO_QUERY_SNAPSHOT" context.temp-allocator)))
@@ -37,9 +38,10 @@
         desired (data.assoc-in renamed [:statuses 0 :order] 3)
         [plan issue] (preview.compare source desired)
         actions (get plan :actions)
-        [n present] (q.width (data.item-at actions 0))]
+        [n present] (q.width (data.item-at actions 0))
+        [first-width found] (coll.some q.width actions)]
     (t.is (and ok (= issue "") (not (data.bool (get plan :blocked)))))
-    (t.is (and present (= n 0)))
+    (t.is (and present (= n 0) found (= first-width 0)))
     (t.is (= (q.first-page actions 1) (q.Summary 1 0)))
     (t.is (= (q.totals actions) (q.Summary 2 2)))
     (t.is (agrees? actions))))
@@ -60,8 +62,10 @@
 (t.deftest missing-fields-do-not-become-a-zero
   (let [actions: Data [{:code "ok"} {:code "ok" :fields []}
                        {:code "ok" :fields [":order"]}]
-        [n present] (q.width (data.item-at actions 0))]
+        [n present] (q.width (data.item-at actions 0))
+        [first-width found] (coll.some q.width actions)]
     (t.is (and (not present) (= n 0)))
+    (t.is (and found (= first-width 0)))
     (t.is (= (q.totals actions) (q.Summary 2 1)))
     (t.is (= (q.first-page actions 1) (q.Summary 1 0)))
     (t.is (agrees? actions))))

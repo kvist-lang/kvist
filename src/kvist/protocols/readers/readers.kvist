@@ -1,0 +1,11 @@
+(package readers)
+(import "kvist:protocols" :refer [extend-type Callable])
+
+(defmacro defreader
+  "Declare a stateless callable type and a constant for a named reader.
+  The procedure takes the receiver and one input. Its results are preserved."
+  [type attr reader]
+  (forms
+    `(defstruct ~type [])
+    `(def ~attr (~type))
+    `(extend-type ~type Callable (invoke ~reader))))
