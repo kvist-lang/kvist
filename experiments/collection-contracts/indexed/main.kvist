@@ -40,6 +40,16 @@
     (t.is (= 2 meter.sizes))
     (t.is (= 4 meter.reads))))
 
+(t.deftest cardinality-uses-the-same-adapter
+  (let [meter (col.Meter)
+        xs (col.Columns ([]int [42 13 11]) ([]int [0 11 12]) (addr meter))
+        [sample status] (ops.single xs)
+        [tick only] (ops.single (Clock 0 5 1))]
+    (t.is (and (= .Many status) (= 0 sample.station)))
+    (t.is (and (= .One only) (= 0 tick)))
+    (t.is (= 1 meter.sizes))
+    (t.is (= 2 meter.reads))))
+
 (t.deftest zero-demand-skips-size-and-rows
   (let [meter (col.Meter)
         xs (col.Columns ([]int [42]) ([]int [11]) (addr meter))]
