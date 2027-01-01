@@ -20,7 +20,7 @@ python3 -Bu experiments/functional-vev/borrowed/verify.py --vev ~/Projects/vev
 The [verifier](verify.py) builds standard Kvist by default. To reuse a
 build, append `--compiler /path/to/kvist --library /path/to/src/kvist`.
 It uses `git archive` to stage the functional engine and invoice example.
-All three tests run with memory tracking under `kvist test --ownership-audit` and again with Odin
+All four tests run with memory tracking under `kvist test --ownership-audit` and again with Odin
 `-o:speed` on the same generated code. The checkout and pins stay intact.
 
 Importing `books.Row` also compiles the page reader. The runtime suite permits
@@ -95,9 +95,34 @@ nothing through `context.allocator`. The verifier checks the concrete
 predicate and mapper calls in generated Odin. Only the scalar results
 are needed after close.
 
-These checks cover in-memory reads, explicit rendering and a summary.
-They do not measure file I/O, send mail, establish a static lifetime
-guarantee for Vev's opaque DB handle or extend generic protocol results.
+## Keep the latest address per account
+
+The [snapshot comparison](snapshot.kvist) reads three issued invoices
+in order. Accounts 100 and 101 originally shared a delivery address.
+The owner then changed it. Only account 100 received another invoice,
+so its entry changes and account 101 keeps its original destination.
+
+```clojure
+(coll.by-key! delivery latest (addr borrowed) bills)
+(coll.keyed delivery retain-address! (addr owned) bills)
+```
+
+Both maps reserve two entries before measurement. The first fold stores
+the addresses already captured by Vev. It allocates nothing during the
+fold, and deleting that map before `v.close` leaves the strings to Vev.
+The second fold makes ownership explicit in its step. It clones before
+replacing an entry, then deletes the displaced copy. If cloning fails,
+it stops with a nil result and leaves the caller's table available for
+cleanup.
+
+With standard Kvist `ce7cfd5b`, both builds measured three allocations
+for the copies and two still live at the end of the fold. The test
+checks that both buffers remain tracked after closing Vev, verifies
+their contents, then deletes each string and the map. No live bytes
+remain. The measurement covers these in-memory updates with successful
+allocations. It does not establish a static lifetime for a database
+handle or intercept allocator failures.
+
 The [application suite](../README.md#invoice-application-and-migration-reports)
 covers migration and publication.
 
