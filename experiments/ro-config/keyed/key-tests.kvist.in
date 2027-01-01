@@ -1,0 +1,13 @@
+(package tests)
+(import t "kvist:test")
+(import os "core:os")
+(import edn "kvist:edn")
+(import bundle "../src/target_config_bundle")
+
+(t.deftest keys-survive-through-the-last-lookup
+  (let [text (os.get-env "ACTOR_ROWS" context.temp-allocator)
+        actors (edn.read text)
+        flags (bundle.actor-flags actors) :defer
+        all (bundle.overall text) :defer]
+    (t.is (and (= (len flags) 2) flags["agent-a"] (not flags["person"])))
+    (t.is (and (= (len all) 1) all["all"]))))

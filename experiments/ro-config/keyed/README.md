@@ -24,6 +24,20 @@ must pass the 17 upstream tests with memory tracking and the two known
 nine generated snapshots in debug and optimized builds, including
 unknown actors, humans, duplicate observations and malformed rows.
 
+## Who owns the actor IDs?
+
+The [lifetime controls](key-lifetimes.kvist.in) use the same projection
+and update policy as the indexed export. The [tracked test](key-tests.kvist.in)
+returns an index to the caller that owns the actor rows. A second function
+decodes its own rows and returns a map with the static key `"all"`.
+Both maps remain readable until the caller deletes them.
+
+The driver then changes only the second function's projection to
+`actor-entry` and compiles it without running it. The map would contain
+IDs borrowed from the locally decoded rows. Kvist `189f0acd` emitted a
+deferred release of those rows just before the caller received the map.
+The check requires a diagnostic about keys borrowing text from local Data.
+
 ## Measurements on 1 January 2027
 
 Standard Kvist `0a2f2548`, Odin
