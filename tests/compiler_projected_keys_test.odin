@@ -91,12 +91,25 @@ projected_stores_follow_the_key_result_and_destination :: proc(t: ^testing.T) {
   (let [active (make (map string bool))]
     (discard (fill input (addr active))) active))
 (defn relay [input: Data] -> (map string bool) (return (index input)))
+;; An unrelated consumer uses the second slot. Both results specialize
+;; to string, so type equality after specialization cannot select one.
+(defn both [row: Data] -> [id: string text: string] (return "fixed" (label row)))
+(defn mark!
+  [dest: (ptr (map Code bool)) $parse: (fn [sample: Item] -> [description: $Description code: $Code])
+   source: (coll.Reducible $R $Item)] -> int
+  (coll.reduce-step
+    (fn [n: int sample: Item] -> [total: int stop?: bool]
+      (let [[_ code] (parse sample)]
+        (set! (get (deref dest) code) true)
+        (return (+ n 1) false)))
+    0 source))
 `
     for body in ([]string{
         "(let [xs (rows) m (make (map string bool))] (discard (coll.by-key! project accept (addr m) xs)) m)",
         "(let [m (make (map string bool))] (discard (fill (rows) (addr m))) (return m))",
         "(let [xs (rows) m (make (map string bool)) stopped? (fill :dst (addr m) :xs xs)] m)",
         "(relay (rows))",
+        "(let [xs (rows) m (make (map string bool))] (discard (mark! (addr m) both xs)) m)",
         "(let [xs (rows) output (index xs)] output)",
         "(let [xs (rows) counts (make (map string int))] (coll.count-into! label (addr counts) xs) counts)",
     }) {
@@ -109,7 +122,10 @@ projected_stores_follow_the_key_result_and_destination :: proc(t: ^testing.T) {
         testing.expectf(t, !ok && strings.contains(issue.message, "returned map keys borrow text"),
                         "%s: %s", body, issue.message)
     }
-    controls :: `(defn both [row: Data] -> [id: string text: string] (return "fixed" (label row)))
+    controls :: `(defn swapped [row: Data] -> [text: string id: string] (return (label row) "fixed"))
+(defn stable [] -> (map string bool)
+  (let [xs (rows) codes (make (map string bool))]
+    (discard (mark! (addr codes) swapped xs)) codes))
 (defn seen [prior: bool found?: bool k: string text: string] -> [value: bool stop?: bool]
   (return (> (len text) 0) false))
 (defn fixed [] -> (map string bool)
