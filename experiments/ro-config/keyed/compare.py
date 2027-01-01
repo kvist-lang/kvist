@@ -73,8 +73,8 @@ def index_lifetimes(compiler, work, env, tracked):
     rows = [actor("agent-a"), actor("person", "human"), actor("agent-b"),
             actor("agent-a", active="false")]
     env["ACTOR_ROWS"] = "[" + " ".join(rows) + "]"
-    tracked(suite, 2, 1)
-    print("Caller-backed keys and values, static keys and observed IDs passed with memory tracking.")
+    tracked(suite, 4, 1, optimized=True)
+    print("Borrowed and copied actor IDs passed in debug and optimized builds with memory tracking.")
 
     # Change one callback at a time in the local decoders. Never run the invalid variants.
     for slot, before, after in (
@@ -105,14 +105,24 @@ def compare(repo, compiler, work):
         require(result.returncode == 0, result.stderr + result.stdout)
         return result.stdout, result.stderr
 
-    def tracked(suite, count, known_warnings):
-        log = "".join(run(compiler, "test", suite, "--track-memory", "--ownership-audit"))
+    def check_tests(log, count, known_warnings):
         require(f"Finished {count} tests" in log and "All tests were successful" in log and
                 "Memory tracking is enabled" in log and not any(
                     mark in log for mark in ("+++ leak", "+++ bad free", "[WARN ")), log[-2000:])
         warnings = [line for line in log.splitlines() if "warning[" in line]
         require(len(warnings) == known_warnings and all("warning[KVO008/" in line and
                 "with-extracted-dependencies-v1" in line for line in warnings), warnings)
+
+    def tracked(suite, count, known_warnings, optimized=False):
+        generated = work / "lifetimes.odin"
+        flags = ["--generated", generated] if optimized else []
+        log = "".join(run(compiler, "test", suite, "--track-memory", "--ownership-audit", *flags))
+        check_tests(log, count, known_warnings)
+        if optimized:
+            log = "".join(run("odin", "test", generated, "-file", "-o:speed", "-warnings-as-errors",
+                              "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_TRACK_MEMORY=true",
+                              "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", "-out:lifetimes"))
+            check_tests(log, count, 0)
 
     print("Ro Next", RO, "Kvist", run("git", "-C", ROOT, "rev-parse", "HEAD")[0].strip())
     print(run("odin", "version")[0].strip())
