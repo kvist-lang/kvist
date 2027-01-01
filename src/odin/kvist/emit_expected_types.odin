@@ -25,16 +25,25 @@ expression_has_address :: proc(form: CST_Form) -> bool {
 // An immediately invoked procedure must address the caller's storage.
 // Rewrite all free uses of an addressed binding, including later reads,
 // on a private copy. Local shadows and quoted names remain untouched.
-expression_captures :: proc(e: ^Emitter, form: CST_Form, allow_address: bool) -> (scoped: CST_Form, captures: [dynamic]Param, args: [dynamic]string) {
+expression_captures :: proc(e: ^Emitter, form: CST_Form, plain_result: bool) -> (scoped: CST_Form, captures: [dynamic]Param, args: [dynamic]string) {
     uses: [dynamic]Expression_Capture_Use
     defer delete(uses)
-    by_address := allow_address && expression_has_address(form)
+    by_address := expression_has_address(form)
     scoped = clone_cst_form(form) if by_address else form
     captures = collect_proc_literal_captures(e, {scoped}, nil, &uses if by_address else nil)
     for &capture in captures {
         addressed := false
         for use in uses {
-            if use.address && use.root == capture.name { addressed = true; break }
+            if !use.address || use.root != capture.name { continue }
+            addressed = true
+            if plain_result { break }
+            // The result can contain pointers. Every address of this free
+            // binding must be confined to a known, non-retaining argument.
+            effect := argument_storage(e, use.argument)
+            if effect.returns_argument || (effect.kind != .Read && effect.kind != .Write_Elements) {
+                addressed = false
+                break
+            }
         }
         if !addressed {
             append(&args, capture.name)
@@ -994,8 +1003,6 @@ emit_block_expr :: proc(e: ^Emitter, form: CST_Form, expected_type := "") -> (st
             return "", Compile_Error{message = fmt.tprintf("%s expression needs an expected type; add a let binding type or use it where the type is known", label), span = form.span}, false
         }
     }
-    // Only permit a new by-address capture for a result that cannot
-    // carry the pointer back out of the immediate call.
     scoped, captures, args := expression_captures(e, form, type_text_is_plain_value(e, ty))
     defer delete(captures)
     defer delete(args)

@@ -1056,6 +1056,7 @@ Expression_Capture_Use :: struct {
     root: string,
     site: ^CST_Form,
     address: bool,
+    argument: Call_Argument, // Direct consumer of the address, if there is one.
 }
 
 collect_proc_literal_captures :: proc(e: ^Emitter, body: []CST_Form, param_names: []string, uses: ^[dynamic]Expression_Capture_Use = nil) -> (captures: [dynamic]Param) {
@@ -1099,7 +1100,7 @@ collect_proc_literal_captures_from_form :: proc(
             if ctx, known := lookup_callback_context(e, name); known && ctx.field_selector != "" { return }
         }
         if ty, ok := lookup_local_type(e, name); ok {
-            if uses != nil { append(uses, Expression_Capture_Use{name, form, address}) }
+            if uses != nil { append(uses, Expression_Capture_Use{name, form, address, {}}) }
             append_capture_param_unique(
                 captures,
                 proc_literal_capture_param(name, ty),
@@ -1113,7 +1114,7 @@ collect_proc_literal_captures_from_form :: proc(
         root := proc_literal_capture_root(name)
         if root != name && !name_in_list(bound_names, root) {
             if ty, ok := lookup_local_type(e, root); ok {
-                if uses != nil { append(uses, Expression_Capture_Use{root, form, address}) }
+                if uses != nil { append(uses, Expression_Capture_Use{root, form, address, {}}) }
                 append_capture_param_unique(
                     captures,
                     proc_literal_capture_param(root, ty),
@@ -1130,8 +1131,7 @@ collect_proc_literal_captures_from_form :: proc(
         if len(form.items) > 0 && is_symbol(form.items[0], "fn") {
             // A callback inside another callback can use an outer local.
             // Forward that local through the enclosing procedure too.
-            // Expression capture rewrites stop at the nested procedure.
-            if uses != nil || form.bound_transform { return }
+            if form.bound_transform { return }
             nested, _, ok := parse_proc_literal_form(form^)
             if !ok { return }
             defer delete(nested.body)
@@ -1142,8 +1142,16 @@ collect_proc_literal_captures_from_form :: proc(
             append(&names, ..bound_names)
             for param in nested.params { append(&names, param.name) }
             for result in nested.returns.named { append(&names, result.name) }
-            for &item in nested.body {
-                collect_proc_literal_captures_from_form(e, &item, names[:], captures)
+            // Keep sites in the original tree. The parsed body's shallow
+            // copy goes away here, before addressed roots are rewritten.
+            start := len(uses^) if uses != nil else 0
+            for &item in form.items[len(form.items)-len(nested.body):] {
+                collect_proc_literal_captures_from_form(e, &item, names[:], captures, uses)
+            }
+            // A nested procedure owns its address-taking operations.
+            // Its arguments cannot prove a pointer local to the outer call.
+            if uses != nil {
+                for &use in uses^[start:] { use.argument = {} }
             }
             return
         }
@@ -1255,8 +1263,18 @@ collect_proc_literal_captures_from_form :: proc(
             delete(names)
             return
         }
-        for &item in form.items {
+        for &item, i in form.items {
+            start := len(uses^) if uses != nil else 0
             collect_proc_literal_captures_from_form(e, &item, bound_names, captures, uses)
+            if uses == nil || i == 0 || len(uses^) != start+1 || !uses^[start].address { continue }
+            if _, direct := native_cleanup_address(item); !direct { continue }
+            head, call := form_head_symbol_text(form^)
+            if !call { continue }
+            mapped := map_name(head)
+            defer delete(mapped)
+            if !name_in_list(bound_names, mapped) {
+                uses^[start].argument = call_argument(direct_arguments(e, form^), i-1)
+            }
         }
     case .Vector, .Brace, .Set:
         for &item in form.items {
