@@ -580,7 +580,10 @@ macro_eval_text_builtin :: proc(form: CST_Form, macros: []User_Macro, bindings: 
         }
         #partial switch single.kind {
         case .Symbol:
-            result := macro_owned_string_value(strings.clone(macro_unqualified_symbol_name(macro_source_symbol_text(single))))
+            // Package resolution can qualify even a bare symbol. Derive
+            // names from its spelling while preserving the resolved form.
+            spelling := single.source_text if single.source_text != "" else single.text
+            result := macro_owned_string_value(strings.clone(macro_unqualified_symbol_name(spelling)))
             macro_value_delete_backing(&value)
             return result, Compile_Error{}, true
         case .Keyword:

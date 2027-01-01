@@ -139,7 +139,8 @@
   [place updater & rest]
   (cond
     (symbol? updater)
-    (let [op (name updater)
+    ;; A resolved application function called inc still needs a call.
+    (let [op (text updater)
           argc (count rest)]
       (cond
         (and (= op "inc") (= argc 0)) `(mut! ~place += 1)
