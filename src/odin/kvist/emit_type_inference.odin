@@ -513,11 +513,11 @@ default_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form, iss
         }
     }
     if !defaults { return nil }
-    actuals: []Default_Argument_Shape
+    actuals: []Overload_Argument_Shape
     if count > 1 {
-        actuals = make([]Default_Argument_Shape, n)
+        actuals = make([]Overload_Argument_Shape, n)
         for arg, i in args {
-            if ty, known := obvious_form_type(e, arg); known { actuals[i] = default_argument_shape(ty) }
+            if ty, known := obvious_form_type(e, arg); known { actuals[i] = overload_argument_shape(ty) }
         }
     }
     defer delete(actuals)
@@ -528,9 +528,7 @@ default_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form, iss
         decl, _ := find_proc_decl(e, member)
         if !proc_accepts_positional_arg_count(decl, n) { continue }
         for shape, i in actuals {
-            if shape == .Unknown { continue }
-            expected := default_argument_shape(decl.params[i].ty)
-            if expected != .Unknown && shape != expected { continue members }
+            if overload_shapes_disagree(shape, decl.params[i].ty) { continue members }
         }
         if len(decl.params) == n { complete = true }
         if candidate != nil { ambiguous = true }
@@ -554,14 +552,22 @@ default_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form, iss
     return candidate
 }
 
-Default_Argument_Shape :: enum { Unknown, Number, String, Boolean, Procedure }
+Overload_Argument_Shape :: enum { Unknown, Number, String, Boolean, Procedure }
 
-default_argument_shape :: proc(ty: string) -> Default_Argument_Shape {
+overload_argument_shape :: proc(ty: string) -> Overload_Argument_Shape {
     if is_numeric_scalar_type(ty) { return .Number }
     if ty == "string" { return .String }
     if ty == "bool" { return .Boolean }
     if type_text_is_proc(ty) { return .Procedure }
     return .Unknown
+}
+
+// Only exclude disjoint families. Two numeric candidates can both
+// accept a literal, and an opaque parameter may accept any shape.
+overload_shapes_disagree :: proc(actual: Overload_Argument_Shape, parameter: string) -> bool {
+    if actual == .Unknown { return false }
+    expected := overload_argument_shape(parameter)
+    return expected != .Unknown && actual != expected
 }
 
 // A string can carry a borrow, so keep the overload for ownership
@@ -637,17 +643,25 @@ collection_overload_member :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_
 // A concrete struct without promoted fields cannot be a different
 // struct or a scalar. Opaque types and generic parameters may still
 // match. This filter never ranks implicit conversions.
-binding_argument_struct :: proc(e: ^Emitter, arg: CST_Form) -> ^Struct_Decl {
-    if arg.kind != .Symbol && arg.kind != .List { return nil }
-    if arg.kind == .List && len(arg.items) > 0 && arg.items[0].local_call { return nil }
+Binding_Argument :: struct {
+    record: ^Struct_Decl,
+    shape: Overload_Argument_Shape,
+}
+
+binding_argument :: proc(e: ^Emitter, arg: CST_Form) -> Binding_Argument {
+    if (arg.kind not_in bit_set[CST_Form_Kind]{.Symbol, .List, .Number, .String, .Bool}) { return {} }
+    if arg.kind == .List && len(arg.items) > 0 && arg.items[0].local_call { return {} }
     ty, known := obvious_form_type(e, arg)
-    if !known { return nil }
-    record, found := find_struct_decl(e, ty)
-    if !found { return nil }
-    for field in record.fields {
-        if field.is_using { return nil }
+    if !known { return {} }
+    if record, found := find_struct_decl(e, ty); found {
+        for field in record.fields {
+            if field.is_using { return {} }
+        }
+        return {record = record}
     }
-    return record
+    // An expression may itself rely on contextual overload selection.
+    if arg.kind == .List || caller_type_variable(e, ty) { return {} }
+    return {shape = overload_argument_shape(ty)}
 }
 
 // Destructuring fixes the result count. For try, require agreement on
@@ -660,7 +674,7 @@ overload_binding_results :: proc(e: ^Emitter, name: string, call: CST_Form, coun
     if _, local := lookup_local_type(e, name); local { return nil }
     args := call.items[1:]
     if first_keyword_arg_tail_start(args) >= 0 { return nil }
-    actuals: []^Struct_Decl
+    actuals: []Binding_Argument
     defer delete(actuals)
     common: []Named_Return
     candidates: for member in group.overload_members {
@@ -672,14 +686,15 @@ overload_binding_results :: proc(e: ^Emitter, name: string, call: CST_Form, coun
         defer delete(vars)
         if len(vars) != 0 { return nil }
         if actuals == nil {
-            actuals = make([]^Struct_Decl, len(args))
-            for arg, i in args { actuals[i] = binding_argument_struct(e, arg) }
+            actuals = make([]Binding_Argument, len(args))
+            for arg, i in args { actuals[i] = binding_argument(e, arg) }
         }
         for actual, i in actuals {
-            if actual == nil { continue }
             expected := fn.params[i].ty
+            if overload_shapes_disagree(actual.shape, expected) { continue candidates }
+            if actual.record == nil { continue }
             if other, concrete := find_struct_decl(e, expected); concrete {
-                if other != actual { continue candidates }
+                if other != actual.record { continue candidates }
             } else if type_text_is_plain_value_scalar(expected) || expected == "string" {
                 continue candidates
             }
