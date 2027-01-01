@@ -620,6 +620,9 @@ source_package_name_hint :: proc(source: string) -> (name: string, ok: bool) {
 Root_Source :: struct {
     text: string,
     directory: bool,
+    // Symbol discovery can still offer names from a valid buffer while a
+    // sibling is incomplete. Builds and semantic inspections stay strict.
+    skip_broken_siblings: bool,
     // Selection facts for package-context, borrowed from the inspection arena.
     anchored: bool,
     excluded: []Package_File,
@@ -664,7 +667,8 @@ read_root_package_files :: proc(
         }
         break
     }
-    if !has_package {
+    skip_broken := root_source != nil && root_source.skip_broken_siblings
+    if !has_package || (skip_broken && path == "") {
         files: [dynamic]Package_File
         append(&files, Package_File{path = path, source = source, package_name = package_name, forms = forms})
         return files[:], Compile_Error{}, true
@@ -675,7 +679,7 @@ read_root_package_files :: proc(
         dir = "."
     }
     entries, dir_err := os.read_directory_by_path(dir, -1, context.allocator)
-    if dir_err != nil {
+    if dir_err != nil && !skip_broken {
         return nil, Compile_Error{message = fmt.tprintf("could not read package directory: %s", dir)}, false
     }
     defer os.file_info_slice_delete(entries, context.allocator)
@@ -689,13 +693,14 @@ read_root_package_files :: proc(
         has_anchor = is_package_anchor_filename(dir, input_name)
         append(&matched, Package_File{path = path, source = source, package_name = package_name, forms = forms})
     }
-    for entry in entries {
+    siblings: for entry in entries {
         if root_source != nil && entry.name == input_name { continue }
         if entry.type != .Regular || !strings.has_suffix(entry.name, ".kvist") {
             continue
         }
         file_path, join_err := os.join_path({dir, entry.name}, context.allocator)
         if join_err != nil {
+            if skip_broken { continue }
             return nil, Compile_Error{message = fmt.tprintf("could not read package directory: %s", dir)}, false
         }
         if cache != nil {
@@ -706,6 +711,7 @@ read_root_package_files :: proc(
         }
         data, read_entry_err := os.read_entire_file_from_path(file_path, context.allocator)
         if read_entry_err != nil {
+            if skip_broken { continue }
             return nil, Compile_Error{message = fmt.tprintf("could not read file: %s", file_path)}, false
         }
         file_source := string(data)
@@ -721,6 +727,7 @@ read_root_package_files :: proc(
         }
         file_forms, err_file_forms, ok_file_forms := read_kvist_top_forms(file_source, file_path)
         if !ok_file_forms {
+            if skip_broken { continue }
             return nil, err_file_forms, false
         }
         file_package_name := ""
@@ -731,6 +738,7 @@ read_root_package_files :: proc(
             }
             package_count += 1
             if len(top.form.items) != 2 || top.form.items[1].kind != .Symbol {
+                if skip_broken { continue siblings }
                 return nil, Compile_Error{message = "package expects one symbol name", span = top.form.span}, false
             }
             file_package_name = top.form.items[1].text
@@ -739,6 +747,7 @@ read_root_package_files :: proc(
             continue
         }
         if package_count > 1 {
+            if skip_broken { continue }
             return nil, Compile_Error{message = fmt.tprintf("source package file has duplicate package declarations: %s", file_path)}, false
         }
         if file_package_name == package_name {

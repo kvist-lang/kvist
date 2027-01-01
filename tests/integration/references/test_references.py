@@ -342,6 +342,29 @@ class ReferencesTest(unittest.TestCase):
                          [[f'{path}:2:7', 'proc', 'fresh']])
         self.assertIn('stale', path.read_text())
 
+    def test_editor_and_strict_inspection_share_anchor_and_overlay_selection(self):
+        # A bare file name identifies the current directory. The edited
+        # anchor can be new, and its overlay can be outside that directory.
+        self.main.unlink()
+        self.write('other.kvist', '(package main)\n(defn sibling [] -> int 2)\n')
+        overlay = self.write('edits/buffer.tmp', '(package main)\n(defn fresh [] -> int 1)\n')
+        args = ('main.kvist', '--source', overlay)
+
+        def local_names():
+            rows = self.inspect('editor-symbols', *args)
+            return {r[1]: Path(r[-1]).name for r in rows if r[0] == 'proc'}
+
+        expected = {'fresh': 'main.kvist', 'sibling': 'other.kvist'}
+        # Broken siblings do not suppress completion. A strict inspector
+        # must still diagnose the very same broken package.
+        self.assertEqual(local_names(), expected)
+        self.assertIn('broken.kvist', self.inspect('package-context', *args, status=1))
+        (self.root / 'broken.kvist').unlink()
+        rows = self.inspect('package-context', *args)
+        self.assertEqual({Path(r[0]).name for r in rows[1:]}, set(expected.values()))
+        self.assertEqual(local_names(), expected)
+        self.assertFalse(self.main.exists())
+
     def test_editor_overlay_errors_keep_the_logical_path_and_byte_column(self):
         overlay = self.write('invalid.tmp', '(package main)\n(defn økt [] -> int (+ 1 2])\n')
         for command in ('editor-symbols', 'complete'):
