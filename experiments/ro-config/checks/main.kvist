@@ -61,3 +61,17 @@
         [result failure] (preview.compare snapshot desired)]
     (t.is (= failure "invalid-internal-reference"))
     (t.is (data.nil? result))))
+
+(t.deftest only-an-isolated-order-change-counts-as-a-reorder
+  (let [snapshot (fixture "snapshot.edn")
+        [moved moved-error] (preview.compare snapshot (fixture "reorder.edn"))
+        [both both-error] (preview.compare snapshot (fixture "both.edn"))
+        reorder (data.item-at (get moved :actions) 1)
+        update (data.item-at (get both :actions) 1)
+        only-order: Data [":order"]
+        two-fields: Data [":label" ":order"]]
+    (t.is (and (= moved-error "") (= both-error "")))
+    (t.is (= (data.string (get reorder :action)) "reorder"))
+    (t.is (data.equal? only-order (get reorder :fields)))
+    (t.is (= (data.string (get update :action)) "update"))
+    (t.is (data.equal? two-fields (get update :fields)))))
