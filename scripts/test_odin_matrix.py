@@ -23,6 +23,8 @@ FOCUSED = (
     "keyword_values_share_parameter_slots_and_deferred_cleanup",
     "ambiguous_keyword_call_has_no_parameter_contract",
     "keyword_value_counts_as_a_borrow_argument",
+    "try_preserves_group_dispatch_for_agreed_imported_results",
+    "try_rejects_uncertain_overload_shapes_and_owners",
     "immediate_blocks_address_the_callers_storage",
     "address_of_inner_shadow_leaves_outer_capture_by_value",
     "immediate_blocks_check_address_uses_for_aggregate_results",
