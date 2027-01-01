@@ -188,11 +188,25 @@ record_buffer_preserved :: proc(frame: Result_Path_Frame, forms: []CST_Form, nam
         case "for":
             if len(args) < 2 || args[0].kind != .Vector { return false }
             header := args[0].items[:]
-            if record_mentions(args[0], name) {
-                if !array || len(header) != 3 || !is_symbol(header[0], "_") || header[1].kind != .Symbol ||
+            loop := next
+            if array {
+                // Resolve helper overloads in the loop's scope. The index
+                // can shadow a parameter of an unrelated type.
+                if len(header) != 3 || !is_symbol(header[0], "_") || header[1].kind != .Symbol ||
                    record_mentions(header[1], name) || !result_symbol_maps_to_name(header[2], name) { return false }
+                index := map_name(header[1].text)
+                defer delete(index)
+                locals := make([]Result_Path_Local, len(frame.locals)+1)
+                defer delete(locals)
+                copy(locals, frame.locals)
+                locals[len(frame.locals)] = {name = index, ty = "int", count = 1, scope = len(frame.locals)}
+                loop.locals = locals
+                if !record_buffer_preserved(loop, args[1:], name, ty) { return false }
+            } else {
+                // Pointer uses below this point are direct field reads
+                // and stores only. They cannot dispatch another helper.
+                if record_mentions(args[0], name) || !record_buffer_preserved(next, args[1:], name, ty) { return false }
             }
-            if !record_buffer_preserved(next, args[1:], name, ty) { return false }
         case:
             if !array || !record_buffer_call_preserves(next, form, name, ty) { return false }
         }

@@ -151,3 +151,35 @@ mapcat_record_locals_check_mutations_through_helpers :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+mapcat_record_overloads_see_the_loop_index :: proc(t: ^testing.T) {
+    for safe in ([]bool{false, true}) {
+        scalar :: "(set! part^.position 1)"
+        text :: `(set! part^.text (fmt.aprintf "fresh"))`
+        source := fmt.tprintf(`(package main)
+(import fmt "core:fmt")
+(defstruct Part [text: string position: int])
+(defstruct Row [part: Part])
+(def Rows (dynamic Row))
+(defn by-index [part: ^Part n: int] %s)
+(defn by-flag [part: ^Part flag: bool] %s)
+(def edit (overload by-flag by-index))
+(defn update-rows [rows: Rows i: bool]
+  (for [_ i rows] (edit (addr rows[i].part) i)))
+(defn make-rows [text: string] -> Rows
+  (let [rows (Rows [(Row (Part text 0))])]
+    (update-rows rows true)
+    rows))
+(defn collect [names: []string] -> [dynamic]Row
+  (into [dynamic]Row (mapcat make-rows) names))`, scalar if safe else text, text if safe else scalar)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if safe {
+            testing.expect(t, ok && strings.count(output, "defer delete(kvist_xform_") == 1, issue.message)
+        } else {
+            testing.expect(t, !ok && strings.contains(issue.message, "mapcat"), issue.message)
+        }
+    }
+}
