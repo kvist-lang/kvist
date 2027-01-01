@@ -1,0 +1,28 @@
+(package review)
+(import data "kvist:data")
+(import "kvist:protocols/readers" :refer [defreader])
+
+(defreader Allowed allowed? read-allowed)
+(defreader Width width read-width)
+
+(defn- read-allowed [field: Allowed action: Data] -> bool
+  (and (data.map? action) (data.string? (get action :code))
+       (= (data.string (get action :code)) "ok")))
+
+(defn- read-width [field: Width action: Data] -> [count: int present: bool]
+  (when (not (data.map? action)) (return 0 false))
+  (let [fields (get action :fields)]
+    (when (not (data.vector? fields)) (return 0 false))
+    (return (data.count fields) true)))
+
+(def widths (comp (filter allowed?) (keep width)))
+(defstruct Summary [actions: int fields: int])
+
+(defn- add [s: Summary n: int] -> Summary
+  (Summary (+ s.actions 1) (+ s.fields n)))
+
+(defn totals [actions: Data] -> Summary
+  (transduce widths add (Summary) actions))
+
+(defn first-page [actions: Data limit: int] -> Summary
+  (transduce (comp widths (take limit)) add (Summary) actions))
