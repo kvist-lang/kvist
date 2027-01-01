@@ -104,7 +104,8 @@ def main():
                     if call not in code:
                         raise RuntimeError(f"Missing concrete row adapter in generated Odin: {call}")
             print(f"{mode}: 4 tracked tests passed, {len(warnings)} known page warning(s), "
-                  "0 allocations for borrowed updates, 3 copies with 2 retained, 0 leaked bytes")
+                  "0 allocations for borrowed updates, 3 copies with 2 retained, "
+                  "failed replacement preserved both entries, 0 leaked bytes")
         check_borrows(app, compiler, env)
 
 
