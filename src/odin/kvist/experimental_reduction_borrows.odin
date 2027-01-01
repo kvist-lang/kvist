@@ -563,20 +563,18 @@ deferred_buffer_only_yields_items :: proc(
     binding := bindings[index]
     if !binding.deferred_delete || binding.defer_with_cleanup || binding.is_destructure ||
        binding.name == "" || binding.value.kind != .List { return false }
-    head := map_name(decl_head_name(binding.value))
-    defer delete(head)
-    if transform_call_layout(binding.value).kind != .Collect {
-        operation := reduction_collection_operation(e, head)
-        if operation == "" || binding.value.items[0].local_call { return false }
-        switch operation {
-        case "map", "collect", "keep", "keep_indexed", "map_indexed":
-        case:
-            if protocol_item_buffer(e, head) == nil { return false }
-        }
-    }
     push_local_type_scope(e)
     defer pop_local_type_scope(e)
-    for b in bindings[:index+1] { bind_obvious_binding_types(e, b) }
+    for b in bindings[:index] { bind_obvious_binding_types(e, b) }
+    if transform_call_layout(binding.value).kind != .Collect {
+        head := map_name(decl_head_name(binding.value))
+        defer delete(head)
+        // Only the installed library has a known shallow element contract.
+        // Establish ownership separately from the protocol's item type.
+        if reduction_collection_operation(e, head) == "" || binding.value.items[0].local_call ||
+           !form_is_owned_result(binding.value, e) { return false }
+    }
+    bind_obvious_binding_types(e, binding)
     ty, known := lookup_local_type(e, binding.name)
     item, array := dynamic_array_element_type(ty)
     if !known || !array || !reduction_view_type(item) { return false }
