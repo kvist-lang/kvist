@@ -25,7 +25,7 @@ direct_map_source :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, dst: int,
     first := 0
     for arg, i in args.actuals {
         slot, found := call_parameter_index(args, i)
-        if !found || inputs & (u64(1) << uint(slot)) == 0 { continue }
+        if !found || arg.kind == .String || inputs & (u64(1) << uint(slot)) == 0 { continue }
         if projected_source_origin(e, arg) != .None { return i+1 }
         if first == 0 { first = i+1 }
     }
@@ -92,9 +92,8 @@ direct_store_origin :: proc(e: ^Emitter, frame: Direct_Store, value: CST_Form, i
         return inputs
     }
     // Reading an existing destination entry does not retain the lookup key.
-    table := value.items[1]
-    if (decl_head_name(value) == "__kvist_index" || decl_head_name(value) == "odin-get") &&
-       decl_head_name(table) == "deref" && len(table.items) == 2 && direct_store_symbol(frame, table.items[1]) == frame.dst { return 0 }
+    table, pointer := indexed_map_target(value)
+    if pointer && direct_store_symbol(frame, table) == frame.dst { return 0 }
     for name in frame.names {
         if name.inputs == 0 || name.inputs == frame.dst || direct_store_name(frame, name.name) != name.inputs ||
            !result_dependency_name(value, []string{name.name}) { continue }
@@ -137,14 +136,10 @@ direct_store_body :: proc(e: ^Emitter, frame: Direct_Store, body: []CST_Form) ->
             continue
         case "set!", "mut!":
             place := form.items[1]
-            indexed := decl_head_name(place) == "__kvist_index" || decl_head_name(place) == "odin-get"
-            if indexed && len(place.items) == 3 && len(form.items) == 3 {
-                table := place.items[1]
-                if decl_head_name(table) == "deref" && len(table.items) == 2 &&
-                   direct_store_symbol(frame, table.items[1]) == frame.dst {
-                    stored := place.items[2] if frame.part == .Key else form.items[2]
-                    inputs |= direct_store_origin(e, frame, stored, 0, 1)
-                }
+            table, pointer := indexed_map_target(place)
+            if pointer && len(form.items) == 3 && direct_store_symbol(frame, table) == frame.dst {
+                stored := place.items[2] if frame.part == .Key else form.items[2]
+                inputs |= direct_store_origin(e, frame, stored, 0, 1)
             }
             continue
         }
