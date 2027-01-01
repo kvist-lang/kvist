@@ -1,0 +1,45 @@
+# Which profiles belong in the export?
+
+Ro Next `f6ef5a3b` checks each configuration profile against the original
+actor rows. A match requires an active agent with that ID. The original
+scan stops at the first match. The [alternative](actor-index.kvist.in)
+folds the actors once with `coll.by-key!` and combines repeated IDs with
+logical OR. An inactive row can precede or follow the active one.
+
+The map holds booleans and borrows the ID strings from the input Data.
+The input stays alive throughout projection. A deferred deletion releases
+the map even if a malformed profile aborts the export. With no profiles,
+the fold never runs.
+
+Run the comparison from the Kvist checkout with a standard compiler built from this tree.
+
+```sh
+python3 -Bu experiments/ro-config/keyed/compare.py --ro ~/Projects/ro/ro-next --compiler ./kvist
+```
+
+The [driver](compare.py) archives the four files from the
+[offline comparison](../verify.py) in a private directory. Both versions
+must pass the 17 upstream tests with memory tracking and the two known
+`KVO008` warnings. It compares complete exports and rejections across
+nine generated snapshots in debug and optimized builds, including
+unknown actors, humans, duplicate observations and malformed rows.
+
+## Measurements on 1 January 2027
+
+Standard Kvist based on `8d044e1f` with the keyed library, Odin
+`dev-2026-09:a2fb372b7`, macOS arm64. The [probe](measure.kvist.in)
+counts allocations through `context.allocator` for projection, validation,
+encoding and printing after the input has been read. Debug and optimized
+builds gave identical measurements. All calls left zero tracked bytes.
+
+| Input | Scan allocations | Index allocations | Scan peak bytes | Index peak bytes |
+| --- | ---: | ---: | ---: | ---: |
+| One profile matching the first of 65 actors | 121 | 190 | 3,610 | 6,056 |
+| 64 profiles matching 64 active agents | 3,904 | 1,893 | 58,661 | 58,661 |
+| 64 profiles for 64 inactive agents | 4,251 | 224 | 2,582 | 5,776 |
+
+For a single early hit the scan does less work. Repeated scans recheck
+the shape of each visited actor and allocate a key list on every check.
+Indexing saves those checks at the cost of retaining a table for the
+duration of profile selection. The counts are observations, with no
+timing or allocator thresholds in the driver.
