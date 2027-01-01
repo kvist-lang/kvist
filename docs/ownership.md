@@ -422,11 +422,14 @@ just one delete.
 The [argument analysis](../src/odin/kvist/call_storage.odin) distinguishes
 writing an entry from replacing the descriptor. It checks the selected
 parameter of a direct helper, or both the driver and the step of a
-reduction. The installed slice and cursor drivers thread the accumulator
-through a step. A user adapter can forward its step and seed unchanged
-to one of those drivers, as in [Vev's project scan](../experiments/functional-vev/summaries/pages.kvist).
+reduction. The [accumulator check](../src/odin/kvist/accumulator_flow.odin)
+follows the seed through local bindings, loop updates, early returns and
+the first result of the selected step. A user adapter can implement the
+loop itself or forward the step and seed, as in
+[Vev's project scan](../experiments/functional-vev/summaries/pages.kvist).
 The callback must return the same pointer and the producer must discard
-the resulting alias.
+the resulting alias. The [driver tests](../tests/compiler_accumulator_contract_test.odin)
+also cover a reordered helper, a replacement value and an escaping alias.
 
 This proof covers plain scalar keys, values and sibling results. Keeping
 the pointer, replacing the map or returning a borrowed table on one exit
@@ -715,6 +718,13 @@ proves a fresh array of plain elements or nil. The proof applies to
 the specific callback at that call site. A callback of the same type
 can return storage borrowed from its input.
 
+A [user-defined consumer](../experiments/collection-contracts/selection/main.kvist)
+can receive the same cleanup. Its declaration must connect the protocol
+item to the callback and the callback value to the result. The compiler
+checks that each call binds the pair directly and only uses the value
+under its original success flag. Forwarding the callback, changing the
+flag or using the value on a miss prevents this automatic delete.
+
 For a successful owned result, the caller still releases the array.
 For `keep` and `keep-indexed`, release each owned element before the
 outer collection. See the [tracked examples](../examples/coverage/packages/core-collection-tests.kvist).
@@ -723,7 +733,7 @@ allocation inside the callback and return nil on a miss.
 
 ### Scratch storage in a reduction
 
-An experimental `coll.Reducible` adapter may lend its callback a slice
+A `coll.Reducible` adapter may lend its callback a slice
 of a local buffer. The next call can overwrite the same storage. Saving
 the slice header in a field would leave that field pointing into the
 adapter. Read the elements immediately or take an independent copy.
@@ -745,7 +755,12 @@ The [scratch checks](../tests/compiler_scratch_borrows_test.odin) cover
 recognized slices from adapter-local fixed arrays and dynamic arrays
 with deferred deletion. They follow simple aliases and forwarded callbacks
 and reject escapes through fields, appends, direct results and collection
-operations. A slice supplied by the caller can have a longer lifetime.
+operations. The [protocol tests](../tests/compiler_scratch_contract_test.odin)
+include optional projections, accumulator histories and grouped results.
+For example, a callback that returns `(return x true)` from `some` would
+keep the borrowed slice. A callback that only reads `(len x)` to choose
+an independently backed result can safely finish before the next pull.
+A slice supplied by the caller can have a longer lifetime.
 Arbitrary aliasing and opaque helper calls remain the author's responsibility.
 
 ### Nested group results in the extension trial
