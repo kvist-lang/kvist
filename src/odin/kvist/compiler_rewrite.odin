@@ -294,12 +294,14 @@ rewrite_symbol_form_text :: proc(form: CST_Form, text: string) -> CST_Form {
     return rewritten
 }
 
-append_pattern_shadow_names :: proc(form: CST_Form, names: ^[dynamic]string) {
+append_pattern_shadow_names :: proc(form: CST_Form, names: ^[dynamic]string, spellings: ^[dynamic]string = nil) {
     sites: [dynamic]CST_Form
     defer delete(sites)
     append_binding_sites(&sites, form)
     for site in sites {
-        binding_names_append_unique(names, map_name(strings.trim_suffix(site.text, ":")))
+        name := strings.trim_suffix(site.text, ":")
+        binding_names_append_unique(names, map_name(name))
+        if spellings != nil { append(spellings, name) }
     }
 }
 
@@ -311,12 +313,12 @@ for_source_index :: proc(binding: CST_Form) -> int {
     return max(0, n-1)
 }
 
-append_for_shadow_names :: proc(binding: CST_Form, names: ^[dynamic]string) {
+append_for_shadow_names :: proc(binding: CST_Form, names: ^[dynamic]string, spellings: ^[dynamic]string = nil) {
     if binding.kind != .Vector {
         return
     }
     for target in binding.items[:for_source_index(binding)] {
-        append_pattern_shadow_names(target, names)
+        append_pattern_shadow_names(target, names, spellings)
     }
 }
 
@@ -620,19 +622,32 @@ rewrite_form_symbols :: proc(form: CST_Form, locals: ^Rewrite_Locals, aliases: [
             if head == "for" && len(form.items) >= 3 && form.items[1].kind == .Vector {
                 rewritten.items = nil
                 append(&rewritten.items, form.items[0])
-                shadowed: [dynamic]string
-                append_for_shadow_names(form.items[1], &shadowed)
-                inner := Refer_Scope{parent = scope, names = shadowed[:], mapped = true}
+                shadowed, spellings: [dynamic]string
                 defer delete(shadowed)
+                defer delete(spellings)
+                vector := form.items[1]
+                append_for_shadow_names(vector, &shadowed, &spellings)
+                inner := Refer_Scope{parent = scope, names = shadowed[:], mapped = true}
+                body_locals := Rewrite_Locals{outer = locals, shadowed = spellings[:]}
                 body_aliases := aliases_without_shadowed_names(aliases, shadowed[:], mapped = true)
                 defer delete(body_aliases)
-                binding_form, err_binding, ok_binding := rewrite_form_symbols(form.items[1], locals, aliases, prefix, scope = scope)
-                if !ok_binding {
-                    return CST_Form{}, err_binding, false
+                // Targets are declarations. The source and optional transform
+                // still resolve against the surrounding package and scope.
+                binding_form := vector
+                binding_form.items = nil
+                for part, i in vector.items {
+                    if i < for_source_index(vector) {
+                        append(&binding_form.items, clone_cst_form(part))
+                        continue
+                    }
+                    bare := transform_reference_position(vector, "", i, aliases)
+                    child, err, ok := rewrite_form_symbols(part, locals, aliases, prefix, bare, scope = scope)
+                    if !ok { return {}, err, false }
+                    append(&binding_form.items, child)
                 }
                 append(&rewritten.items, binding_form)
                 for item in form.items[2:] {
-                    child, err_child, ok_child := rewrite_form_symbols(item, locals, body_aliases[:], prefix, scope = &inner)
+                    child, err_child, ok_child := rewrite_form_symbols(item, &body_locals, body_aliases[:], prefix, scope = &inner)
                     if !ok_child {
                         return CST_Form{}, err_child, false
                     }

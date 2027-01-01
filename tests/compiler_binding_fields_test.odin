@@ -194,3 +194,31 @@ imported_record_fields_resolve_after_initializer_expansion :: proc(t: ^testing.T
         testing.expect_value(t, issue.message, fmt.tprintf("source package member is private or undefined: b.%s", member))
     }
 }
+
+@(test)
+imported_for_bindings_shadow_package_declarations_only_in_the_body :: proc(t: ^testing.T) {
+    dir, err := os.make_directory_temp("", "kvist-for-shadow-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    if !testing.expect(t, os.make_directory(fmt.tprintf("%s/p", dir)) == nil) { return }
+    entry := fmt.tprintf("%s/main.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/p/p.kvist", dir), `(package p)
+(defmacro change [x] x)
+(def row-index 17)
+(defstruct Row [id: int])
+(defn show []
+  (let [out ([]Row [(Row 42)])]
+    (for [change row-index (change out)] (println change.id row-index))
+    (println (change row-index))))`) == nil)
+    testing.expect(t, os.write_entire_file_from_string(entry, `(package main)
+(import p "p")
+(defn main [] (p.show))`) == nil)
+    output, issue, ok := kvist.compile_path(entry)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect(t, strings.contains(output, "for change, row_index in out {"), output)
+    testing.expect(t, strings.contains(output, "fmt.println(change.id, row_index)"), output)
+    testing.expect(t, strings.contains(output, "fmt.println(p__row_index)"), output)
+}
