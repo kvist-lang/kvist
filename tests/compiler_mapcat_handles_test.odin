@@ -41,3 +41,31 @@ mapcat_record_slots_only_copy_scalars_from_handles :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+mapcat_tracks_observed_inputs_across_helper_slots :: proc(t: ^testing.T) {
+    for sample in ([]struct{body: string, accepts: bool}{
+        {`(Row packet.meta.id "static")`, true},
+        {`(Row offset packet.text)`, false},
+        {`(if (= offset 0) (Row) (Row offset (string packet.bytes)))`, false},
+        {`(do (delete packet.bytes) (Row))`, false},
+    }) {
+        source := fmt.tprintf(`(package main)
+(defstruct Meta [id: int])
+(defstruct Packet [meta: Meta bytes: []byte text: string])
+(defstruct Row [id: int text: string])
+(defn project [packet: Packet offset: int] -> Row %s)
+(defn forward [key: int input: Packet] -> Row (project input key))
+(defn emit [value: Packet] -> [dynamic]Row ([dynamic]Row [(forward 3 value)]))
+(defn select [xs: []Packet] -> [dynamic]Row (into [dynamic]Row (mapcat emit) xs))`, sample.body)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expectf(t, ok == sample.accepts, "%s: %s", sample.body, issue.message) { continue }
+        if ok {
+            testing.expect_value(t, strings.count(output, "defer delete(kvist_xform_"), 1)
+        } else {
+            testing.expect(t, strings.contains(issue.message, "mapcat"), issue.message)
+        }
+    }
+}

@@ -20,6 +20,8 @@ Result_Dependency_Key :: struct {
     result_index: int,
     parameters: u64,
     projected_parameters: u64,
+    // A helper may inspect these arguments but may not return their storage.
+    observed_parameters: u64,
     field: string,
     readers: ^Optional_Text_Reader,
 }
@@ -155,7 +157,8 @@ result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: 
     outer := query.readers
     if query.optional_view != nil { query.readers = optional_text_readers(e, decl, args, outer) }
     defer { query.readers = outer }
-    key := Result_Dependency_Key{decl, index, mask, projections, query.optional_field, query.readers}
+    key := Result_Dependency_Key{decl = decl, result_index = index, parameters = mask, projected_parameters = projections,
+                                 field = query.optional_field, readers = query.readers}
     if query.readers != nil {
         for prior in query.states {
             if prior.decl == decl && prior.result_index == index && prior.parameters == mask &&

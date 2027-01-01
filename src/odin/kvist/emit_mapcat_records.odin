@@ -4,21 +4,21 @@ import "core:strings"
 
 // A literal dynamic array owns its slots. A copied record may only contain
 // plain data and text whose bytes are backed independently of those slots.
-mapcat_record_type :: proc(e: ^Emitter, ty: string, depth := 0) -> bool {
+shallow_copy_record_type :: proc(e: ^Emitter, ty: string, depth := 0) -> bool {
     if depth > 16 { return false }
     record, known := find_struct_decl(e, ty)
     if !known { return false }
     for field in record.fields {
         if field.owns_string || field.owns_dynamic_array { return false }
         if field.ty == "string" || type_text_is_plain_value(e, field.ty) { continue }
-        if !mapcat_record_type(e, field.ty, depth+1) { return false }
+        if !shallow_copy_record_type(e, field.ty, depth+1) { return false }
     }
     return true
 }
 
 mapcat_record_literal :: proc(frame: Result_Path_Frame, form: CST_Form, elem: string) -> bool {
     e := frame.proof.e
-    if !mapcat_record_type(e, elem) { return false }
+    if !shallow_copy_record_type(e, elem) { return false }
     slots := form
     if form.kind == .List { slots = form.items[1] }
     if slots.kind != .Vector { return false }
@@ -58,23 +58,29 @@ mapcat_record_overload :: proc(frame: Result_Path_Frame, name: string, args: []C
     return callback_member_for_inputs(&scope, name, inputs)
 }
 
-// A producer may pass its borrowed input to a helper that reads an
-// opaque handle. Only the helper's by-value result may leave the call.
-// Leave the parameter bit clear so no text or handle can depend on it.
-mapcat_handle_input :: proc(frame: Result_Path_Frame, arg: CST_Form, param: Param) -> bool {
-    if param.ownership == .Owned || param.mutable || arg.kind != .Symbol ||
-       len(frame.key.decl.params) != 1 || frame.key.parameters & 1 == 0 { return false }
-    input := frame.key.decl.params[0]
-    if input.ty != param.ty || input.ownership == .Owned || !result_symbol_maps_to_name(arg, input.name) { return false }
-    if _, local := result_path_lookup(frame, input.name); local { return false }
-    e := frame.proof.e
-    record, known := find_struct_decl(e, input.ty)
-    if !known { return false }
-    for field in record.fields {
-        if field.owns_string || field.owns_dynamic_array { return false }
-        if !type_text_is_plain_value(e, field.ty) && resolved_zero_type_text(e, field.ty) != "rawptr" { return false }
+// Passing a borrowed parameter to another helper does not establish
+// backing for the helper's return. Carry that distinction through every
+// forwarding call, including recursive calls and non-leading arguments.
+result_path_observes_argument :: proc(frame: Result_Path_Frame, arg: CST_Form, fn: ^Proc_Decl, slot: int) -> bool {
+    param := fn.params[slot]
+    if arg.kind != .Symbol || param.ownership == .Owned || param.mutable { return false }
+    for input, i in frame.key.decl.params {
+        if i >= 64 || (frame.key.parameters | frame.key.observed_parameters) & (u64(1) << uint(i)) == 0 { continue }
+        if input.ty != param.ty || input.ownership == .Owned || input.mutable ||
+           !result_symbol_maps_to_name(arg, input.name) { continue }
+        if _, local := result_path_lookup(frame, input.name); local { return false }
+        if storage_has_opaque_code(fn.body[:]) { return false }
+        if record, known := find_struct_decl(frame.proof.e, param.ty); known {
+            for field in record.fields {
+                if !type_text_is_plain_value(frame.proof.e, field.ty) &&
+                   procedure_may_clean_parameter_field(fn, slot, field.name, frame.proof.e) { return false }
+            }
+        }
+        callee := Result_Path_Frame{proof = frame.proof, key = {decl = fn}, depth = frame.depth+1}
+        return result_path_stable(frame, input.name, input.ty, frame.key.decl.body[:]) &&
+               result_path_stable(callee, param.name, param.ty, fn.body[:])
     }
-    return result_path_stable(frame, input.name, input.ty, frame.key.decl.body[:])
+    return false
 }
 
 // Follow literal text, borrowed inputs and the actual arguments of a
@@ -98,14 +104,14 @@ mapcat_record_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
         for p, i in frame.key.decl.params {
             if p.name != root { continue }
             return i < 64 && frame.key.parameters & (u64(1) << uint(i)) != 0 &&
-                   mapcat_record_type(e, p.ty) && result_path_stable(frame, root, p.ty, frame.key.decl.body[:])
+                   shallow_copy_record_type(e, p.ty) && result_path_stable(frame, root, p.ty, frame.key.decl.body[:])
         }
         ensure_emitter_indexes(e)
         if idx, found := e.const_indices[name]; found {
             value := e.decls[idx].const_decl.value
             if value.kind == .String { return true }
             if value.kind == .List && form_is_literal_constructor_call(value, e) {
-                next.key.parameters = 0
+                next.key.parameters, next.key.observed_parameters = 0, 0
                 next.locals = nil
                 return result_path_value(next, value, ty)
             }
@@ -131,8 +137,9 @@ mapcat_record_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string
     key := Result_Dependency_Key{decl = fn}
     for p, i in fn.params {
         if type_text_is_plain_value(e, p.ty) { continue }
-        if p.ty != "string" && !mapcat_record_type(e, p.ty) {
-            if !mapcat_handle_input(frame, form.items[i+1], p) { return false }
+        if p.ty != "string" && !shallow_copy_record_type(e, p.ty) {
+            if !result_path_observes_argument(frame, form.items[i+1], fn, i) { return false }
+            key.observed_parameters |= u64(1) << uint(i)
             continue
         }
         if !result_path_value(next, form.items[i+1], p.ty) { return false }

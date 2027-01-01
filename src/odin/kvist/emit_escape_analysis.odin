@@ -1206,20 +1206,24 @@ form_may_escape_owned_temp_result :: proc(e: ^Emitter, form: CST_Form, returns: 
 // ordinary array cleanup releases the slots, not the backing of borrowed
 // text. Keep checking that backing separately, and never exempt aliases,
 // captured seed references or a user-provided destructor.
-deferred_array_only_seeds_into :: proc(e: ^Emitter, bindings: []Binding, index: int, body: []CST_Form) -> bool {
+deferred_array_only_copies_entries :: proc(e: ^Emitter, bindings: []Binding, index: int, body: []CST_Form) -> bool {
     seed := bindings[index]
     if !seed.deferred_delete || seed.defer_with_cleanup || seed.is_destructure || seed.name == "" { return false }
     ty, known := lookup_local_type(e, seed.name)
     elem, array := dynamic_array_element_type(native_array_type(e, ty))
     if !known || !array || (elem != "string" && elem != "Data" &&
-       !type_text_is_plain_value(e, elem) && !mapcat_record_type(e, elem)) { return false }
+       !type_text_is_plain_value(e, elem) && !shallow_copy_record_type(e, elem)) { return false }
     only_seed := proc(form: CST_Form, name: string) -> bool {
         if !result_dependency_name(form, {name}) { return true }
         call := form
         if decl_head_name(call) == "return" && len(call.items) == 2 { call = call.items[1] }
-        if decl_head_name(call) != "into" || len(call.items) != 4 || call.items[0].local_call ||
-           !result_symbol_maps_to_name(call.items[1], name) { return false }
-        return !result_dependency_name(call.items[2], {name}) && !result_dependency_name(call.items[3], {name})
+        layout := transform_call_layout(call)
+        if !transform_copies_argument(call, layout.target) ||
+           !result_symbol_maps_to_name(call.items[layout.target], name) { return false }
+        for part, slot in call.items {
+            if slot != layout.target && result_dependency_name(part, {name}) { return false }
+        }
+        return true
     }
     for later in bindings[index+1:] {
         if binding_declares_mapped_name(later, seed.name) || !only_seed(later.value, seed.name) { return false }
@@ -1269,7 +1273,7 @@ let_defer_return_error :: proc(
         }
         if err_span, ok := body_escape_deferred_binding_span_names(e, body, names[:], returns); ok {
             if deferred_record_inputs_independent(e, bindings, binding_index, body) { continue }
-            if deferred_array_only_seeds_into(e, bindings, binding_index, body) { continue }
+            if deferred_array_only_copies_entries(e, bindings, binding_index, body) { continue }
             when CORE_COLLECTIONS {
                 if deferred_buffer_only_yields_items(e, bindings, binding_index, body) { continue }
             }

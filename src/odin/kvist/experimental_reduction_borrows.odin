@@ -232,19 +232,16 @@ reduction_item_receivers :: proc(
         case "__kvist_index", "odin-get":
             if len(args) == 2 { reduction_item_receivers(search, scope, args[0], .Elements, fields, depth+1) }
             return
-        case "transduce":
-            if len(args) == 4 && reduction_callback_borrows(e, args[1], 2, 1, true) &&
-               transform_passes_borrow(e, args[0], source.item_ty) {
-                reduction_item_receivers(search, scope, args[3], .Elements, fields, depth+1)
+        }
+        layout := transform_call_layout(call)
+        if layout.kind == .Collect || layout.kind == .Fold {
+            // Existing entries bypass the pipeline even with (take 0).
+            if transform_copies_argument(call, layout.target) {
+                reduction_item_receivers(search, scope, call.items[layout.target], .Elements, fields, depth+1)
             }
-            return
-        case "into":
-            // Only the source passes through the transform. Existing entries
-            // in the seed keep their own backing, even with (take 0).
-            if len(args) != 3 { return }
-            reduction_item_receivers(search, scope, args[0], .Elements, fields, depth+1)
-            if transform_passes_borrow(e, args[1], source.item_ty) {
-                reduction_item_receivers(search, scope, args[2], .Elements, fields, depth+1)
+            if layout.kind == .Fold && !reduction_callback_borrows(e, call.items[layout.reducer], 2, 1, true) { return }
+            if transform_passes_borrow(e, call.items[layout.transform], source.item_ty) {
+                reduction_item_receivers(search, scope, call.items[layout.source], .Elements, fields, depth+1)
             }
             return
         }
@@ -330,7 +327,7 @@ reduction_callback_borrows :: proc(
         if array {
             if type_text_is_dynamic_array(ty) {
                 // Owning the slots does not own a record's string fields.
-                if type_text_is_plain_value(e, item) || !mapcat_record_type(e, item) { return false }
+                if type_text_is_plain_value(e, item) || !shallow_copy_record_type(e, item) { return false }
             } else if !reduction_contains_views(item) { return false }
             projected_ty = item
         } else {
@@ -543,7 +540,7 @@ deferred_buffer_only_yields_items :: proc(
        binding.name == "" || binding.value.kind != .List { return false }
     head := map_name(decl_head_name(binding.value))
     defer delete(head)
-    if head != "into" || len(binding.value.items) != 4 {
+    if transform_call_layout(binding.value).kind != .Collect {
         switch reduction_collection_operation(e, head) {
         case "map", "collect", "filter", "keep", "keep_indexed", "map_indexed", "remove",
              "take", "drop", "take_while", "drop_while", "take_nth", "interpose", "dedupe", "distinct_impl", "into_impl":
