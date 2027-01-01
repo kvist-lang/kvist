@@ -64,18 +64,29 @@ storage_uses :: proc(
     base := strings.trim_prefix(ty, "^")
     record, _ := find_struct_decl(e, base)
     array := type_text_is_dynamic_array(ty)
+    scalar := indirect && type_text_is_plain_value_scalar(base)
     next := frame
     next.depth += 1
     effect := Storage_Effect.Read
     for form in forms {
         if !record_mentions(form, name) { continue }
+        if scalar && storage_descriptor(form, name, true) { continue }
         head, call := form_head_symbol_text(form)
         if !call || form.items[0].local_call { return .Unknown }
         args := form.items[1:]
         part := Storage_Effect.Read
         switch head {
-        case "set!":
-            if record == nil && !plain_storage_elements(base) { return .Unknown }
+        case "inc!", "dec!", "toggle!", "negate!":
+            if !scalar || len(args) != 1 || !storage_descriptor(args[0], name, true) { return .Unknown }
+            part = .Write_Elements
+        case "set!", "mut!":
+            if scalar {
+                if len(args) < 2 || !storage_descriptor(args[0], name, true) { return .Unknown }
+                for arg in args[1:] { if record_mentions(arg, name) { return .Unknown } }
+                part = .Write_Elements
+                break
+            }
+            if head != "set!" || (record == nil && !plain_storage_elements(base)) { return .Unknown }
             if !storage_element_store(form, name, indirect, record) { return .Unknown }
             part = .Write_Elements
         case "if":

@@ -57,6 +57,11 @@ storage_direct_effect :: proc(e: ^Emitter, arg: Call_Argument, field := "") -> (
     }
     if param.ownership == .Owned {
         fact.kind = .Consume
+    } else if strings.has_prefix(ty, "^") && type_text_is_plain_value_scalar(ty[1:]) {
+        record_view_dependency(e, decl.name)
+        proof := Result_Path_Proof{e = e}
+        frame := Result_Path_Frame{proof = &proof, key = {decl = decl}}
+        fact.kind = storage_body_effect(frame, decl.body[:], param.name, ty)
     } else if record, known := find_struct_decl(e, param.ty); known || type_text_is_map(ty) {
         if observes_parameter_buffers(e, decl, arg.slot, record) { fact.kind = .Read }
     } else if (type_text_is_dynamic_array(ty) || type_text_is_slice(ty)) && observes_parameter_buffers(e, decl, arg.slot, nil) {
