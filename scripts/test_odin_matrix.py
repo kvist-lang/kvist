@@ -15,6 +15,12 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 FOCUSED = (
+    "immediate_blocks_address_the_callers_storage",
+    "address_of_inner_shadow_leaves_outer_capture_by_value",
+    "immediate_blocks_check_address_uses_for_aggregate_results",
+    "immediate_blocks_preserve_unproven_address_boundaries",
+    "block_tuple_scopes_inputs_and_results",
+    "block_tuple_rejects_escaping_storage",
     "inline_reduce_returns_continue_the_source",
     "reduction_state_types_distinguish_different_layouts",
     "library_steps_are_resolved_statically",
