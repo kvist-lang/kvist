@@ -1442,3 +1442,24 @@
     (t.is (= existing[0] 7))
     (t.is (= blank 20))
     (t.is (= nested 3))))
+
+(defstruct Local-Label [text: string])
+
+(defn- read-initializers [quit?: bool] -> int
+  (let [i 0
+        first (let [item (Numbers [1]) :defer]
+                (inc! i)
+                (Numbers [item[0]]))
+        second (let [item (+ i 1)]
+                 (when quit? (return first[0]))
+                 (Numbers [item])) :defer
+        item (let [item 3] item)]
+    (+ (* 100 first[0]) (* 10 second[0]) item)))
+
+(t.deftest sibling-initializers-only-export-their-result
+  (let [left (let [tag (Local-Label "A")] ([dynamic]Local-Label [tag]))
+        right (let [tag (Local-Label "B")] ([dynamic]Local-Label [tag]))]
+    (t.is (= left[0].text "A"))
+    (t.is (= right[0].text "B"))
+    (t.is (= (read-initializers false) 123))
+    (t.is (= (read-initializers true) 1))))
