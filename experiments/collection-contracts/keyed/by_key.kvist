@@ -9,7 +9,7 @@
 (t.deftest cap-is-per-gate
   (let [bill ([]Charge [(Charge 7 15) (Charge 3 20) (Charge 7 15) (Charge 4 0)])
         accounts (make (map int Account)) :defer]
-    (t.is (f.by-key! ticket spend (addr accounts) bill))
+    (t.is (coll.by-key! ticket spend (addr accounts) bill))
     (t.is (= 2 (len accounts)))
     (t.is (= (Account 2 30) accounts[7]))
     (t.is (= (Account 1 20) accounts[3]))))
@@ -19,9 +19,9 @@
         meter (s.Meter)
         gates (s.Signal ([]s.Run [(s.Run 4 2) (s.Run 7 1000000)]) (addr meter))
         accounts (make (map int Account)) :defer]
-    (t.is (not (f.by-key! ticket spend (addr accounts) bill)))
-    (t.is (not (f.by-key! ticket spend (addr accounts) (zero []Charge))))
-    (t.is (f.by-key! tariff spend (addr accounts) gates))
+    (t.is (not (coll.by-key! ticket spend (addr accounts) bill)))
+    (t.is (not (coll.by-key! ticket spend (addr accounts) (zero []Charge))))
+    (t.is (coll.by-key! tariff spend (addr accounts) gates))
     (t.is (= (Account 2 0) accounts[4]))
     (t.is (= (Account 2 30) accounts[7]))
     (t.is (= (Account 1 20) accounts[3]))
@@ -38,8 +38,8 @@
   (let [prices (make (map int i64)) :defer
         bill ([]Charge [(Charge 4 0) (Charge 3 20) (Charge 4 0)])
         changed ([]Charge [(Charge 4 5) (Charge 7 15)])]
-    (t.is (not (f.by-key! ticket check-price (addr prices) bill)))
-    (t.is (f.by-key! ticket check-price (addr prices) changed))
+    (t.is (not (coll.by-key! ticket check-price (addr prices) bill)))
+    (t.is (coll.by-key! ticket check-price (addr prices) changed))
     (t.is (= 2 (len prices)))
     (t.is (= 0 prices[4]))
     (t.is (= 20 prices[3]))))
@@ -55,8 +55,8 @@
     (set! context.allocator (mem.tracking-allocator (addr track)))
     (let [prices (make (map int i64) 3)
           setup track.total-allocation-count
-          changed? (f.by-key! ticket check-price (addr prices) bill)
-          conflict? (f.by-key! tariff check-price (addr prices) gates)
+          changed? (coll.by-key! ticket check-price (addr prices) bill)
+          conflict? (coll.by-key! tariff check-price (addr prices) gates)
           allocations (- track.total-allocation-count setup)
           entries (len prices)]
       (delete prices)
@@ -72,10 +72,10 @@
   (let [accounts (make (map int Account)) :defer
         meter (s.Meter)
         gates (s.Signal ([]s.Run [(s.Run 7 1000)]) (addr meter))]
-    (t.is (not (f.update-entry! spend (addr accounts) 7 (i64 10))))
-    (t.is (not (f.update-entry! spend (addr accounts) 7 (i64 5))))
-    (t.is (f.by-key! tariff spend (addr accounts) gates))
+    (t.is (not (coll.update-entry! spend (addr accounts) 7 (i64 10))))
+    (t.is (not (coll.update-entry! spend (addr accounts) 7 (i64 5))))
+    (t.is (coll.by-key! tariff spend (addr accounts) gates))
     (t.is (= 1 meter.offers))
     (t.is (= (Account 3 30) accounts[7]))
-    (t.is (f.update-entry! spend (addr accounts) 3 (i64 30)))
+    (t.is (coll.update-entry! spend (addr accounts) 3 (i64 30)))
     (t.is (= (Account 1 30) accounts[3]))))
