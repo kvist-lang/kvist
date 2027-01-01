@@ -1203,10 +1203,10 @@ classify_def_initializers :: proc(e: ^Emitter) -> (Compile_Error, bool) {
     return {}, true
 }
 
-find_transform_decl :: proc(e: ^Emitter, name: string) -> (^Transform_Decl, bool) {
+find_transform_decl :: proc(e: ^Emitter, name: string) -> (^IR_Decl, bool) {
     ensure_emitter_indexes(e)
     if idx, found := e.transform_indices[name]; found {
-        return &e.decls[idx].transform_decl, true
+        return &e.decls[idx], true
     }
     return nil, false
 }
