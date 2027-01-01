@@ -735,8 +735,8 @@ compile_eval_source_with_map :: proc(source, eval_source: string, no_print: bool
     stage: Compile_Time_Scope
     begin_compile_time_scope(&stage, normalized[:], macros[:])
     defer end_compile_time_scope(&stage)
-    when EXPERIMENTAL_TYPED_MACROS {
-        rewritten, issue, valid := rewrite_form_symbols(eval_form, nil, loaded.eval_aliases, "")
+    when CORE_COLLECTIONS || EXPERIMENTAL_TYPED_MACROS {
+        rewritten, issue, valid := rewrite_eval_symbols(eval_form, forms[:], loaded.eval_aliases)
         if !valid { return result, clone_compile_error(issue, result_allocator), false }
         eval_form = rewritten
     }
@@ -1245,15 +1245,16 @@ compile_eval_path_with_map :: proc(
     when CORE_COLLECTIONS {
         names := collect_local_decl_names(expanded_forms[:])
         defer delete(names)
-        prior_locals = index_rewrite_locals(names[:])
-        if prior_locals.declarations == nil { prior_locals.declarations = make(map[string]bool) }
+        prior_locals = index_rewrite_locals(names[:], expanded_forms[:])
+        if prior_locals.declarations == nil { prior_locals.declarations = make(map[string]Rewrite_Declaration) }
+        session_locals = index_rewrite_locals(names[:], expanded_forms[:])
+        if session_locals.declarations == nil { session_locals.declarations = make(map[string]Rewrite_Declaration) }
         for top in repl_retained_forms {
-            if name, known := decl_symbol_name(top.form); known { append(&names, name) }
+            if name, known := decl_symbol_name(top.form); known { session_locals.declarations[name] = rewrite_declaration_kind(top.form) }
         }
         for definition in repl_batch.definitions {
-            if name, known := decl_symbol_name(definition); known { append(&names, name) }
+            if name, known := decl_symbol_name(definition); known { session_locals.declarations[name] = rewrite_declaration_kind(definition) }
         }
-        session_locals = index_rewrite_locals(names[:])
     }
     defer delete(session_locals.declarations)
     defer delete(prior_locals.declarations)
@@ -1369,7 +1370,7 @@ compile_eval_path_with_map :: proc(
             // Replaying an older definition must not retroactively capture
             // a helper declared later under the name of a referred macro.
             when CORE_COLLECTIONS {
-                if declared, known := decl_symbol_name(top.form); known { prior_locals.declarations[declared] = false }
+                if declared, known := decl_symbol_name(top.form); known { prior_locals.declarations[declared] = rewrite_declaration_kind(top.form) }
             }
             prior_aliases := repl_collection_aliases(context_aliases, &prior_locals)
             rewritten, err_rewritten, ok_rewritten := rewrite_form_symbols(top.form, &prior_locals, prior_aliases, "")

@@ -808,8 +808,7 @@ load_source_forms :: proc(dir, prefix: string, loaded_packages: ^[dynamic]Loaded
     if core_exports_cache != nil && len(files) == 1 {
         record_import_scope(core_exports_cache.imports, files[0], canonical_prefix, aliases[:])
     }
-    index := index_rewrite_locals(locals[:])
-    index.forms = all_forms[:]
+    index := index_rewrite_locals(locals[:], all_forms[:])
     defer delete(index.declarations)
     for file in files {
         for top in file.forms {
@@ -1052,7 +1051,7 @@ load_root_file_forms :: proc(
         imports.explicit = aliases[first_source_alias:explicit_end]
         imports.core_exports = aliases[0].exports
     }
-    root := index_rewrite_locals(locals[:])
+    root := index_rewrite_locals(locals[:], all_forms[:])
     defer delete(root.declarations)
     for file in files {
         for top in file.forms {
@@ -1172,7 +1171,7 @@ load_root_source_forms :: proc(forms: []CST_Top_Form, generated: ^Generated_Coll
         if eval != nil { result.eval_aliases = aliases[:] }
         if discovering_members != nil { discovering_members.aliases = aliases[:] }
     }
-    root := index_rewrite_locals(locals[:])
+    root := index_rewrite_locals(locals[:], forms)
     defer delete(root.declarations)
     for top in forms {
         form := top.form

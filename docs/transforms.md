@@ -70,6 +70,29 @@ Transform names are available in `comp` and the consumers below.
 They can be aliased, imported and combined. They cannot be returned
 from a function or stored in a runtime collection.
 
+### Thread a source through transforms
+
+In a `->>` thread, a consumer can take its transform from the steps
+immediately before it. The steps run in source order in one traversal.
+
+```clojure
+(deftransform paid-amounts (filter paid?) (map order-total))
+
+(->> orders paid-amounts (take 2) (transduce + 0))
+;; Equivalent to
+(transduce (comp paid-amounts (take 2)) + 0 orders)
+```
+
+Use a bare name for a `deftransform` declared in the same package.
+The declaration can wrap a library step. An ordinary call breaks the
+sequence, and a consumer with an explicit transform keeps it.
+
+`(->> orders (map order-total) (into totals))` still runs the eager
+`map`. With `into`, a step that requires a transform, such as `mapcat`,
+`distinct-by` or the declared `paid-amounts`, selects the single traversal.
+`(transduce + 0)` always needs a transform, so it also accepts a run of
+steps that have eager forms.
+
 ### Forward a function into a step
 
 A statically known callback parameter can be used directly in a unary
@@ -482,9 +505,8 @@ array can also seed a new one. `(into a a)` copies both sets of entries
 into independent storage and leaves `a` unchanged.
 
 When the destination is a dynamic array value, `into` copies its
-entries first. The following forms produce the same result. A thread
-that ends a sequence of core steps containing `mapcat` with `into`
-runs those steps as a single transform.
+entries first. The following forms produce the same result using the
+[threading rule](#thread-a-source-through-transforms).
 
 ```clojure
 (into prefix (mapcat edits) ids)

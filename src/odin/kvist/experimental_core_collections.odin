@@ -289,42 +289,88 @@ append_core_collections :: proc(
     return {}, true
 }
 
-// Core mapcat only has a transform arity. Pass a run of steps containing
-// it straight to into, which gives the pipeline its destination and item
-// type. Other threads keep their ordinary eager calls and evaluation order.
-rewrite_threaded_mapcat :: proc(
-    form: ^CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, scope: ^Refer_Scope,
+// A bare step can name a declared transform. Use its source spelling for
+// lookup and keep the resolved (possibly package-qualified) reference.
+thread_transform_declared :: proc(locals: ^Rewrite_Locals, name: string) -> bool {
+    if !rewrite_has_local(locals, name) { return false }
+    root := locals
+    for root.outer != nil { root = root.outer }
+    return root.declarations[name] == .Transform
+}
+
+// Resolve only the actual core alias. A qualified call with a familiar
+// last component can be an unrelated user function.
+thread_operation :: proc(step: CST_Form, prefix: string, locals: ^Rewrite_Locals, scope: ^Refer_Scope) -> string {
+    symbol := step
+    if step.kind == .List && len(step.items) > 0 { symbol = step.items[0] }
+    if symbol.kind != .Symbol || symbol.local_call { return "" }
+    name := symbol.text
+    if prefix != "" && strings.has_prefix(name, prefix) { return name[len(prefix):] }
+    if scope_contains_name(scope, name) || rewrite_has_local(locals, name) { return "" }
+    return name
+}
+
+// Keep the original form for an unqualified step. In particular, a
+// library descriptor keeps the provenance established by its own macro.
+// Only normalize a resolved core name in the candidate transform spec.
+thread_step_spec :: proc(step: CST_Form, name: string) -> (CST_Form, bool) {
+    if _, recognized := transform_step_kind(name); !recognized { return {}, false }
+    spec := step
+    if step.kind == .Symbol || step.items[0].text != name {
+        symbol := step if step.kind == .Symbol else step.items[0]
+        symbol.text = name
+        symbol.resolved_transform_head = true
+        spec = CST_Form{kind = .List, span = step.span}
+        append(&spec.items, symbol)
+        if step.kind == .List { append(&spec.items, ..step.items[1:]) }
+    }
+    _, valid := validate_transform_spec_shape(spec)
+    return spec, valid
+}
+
+// A consumer with an empty transform slot can accept the immediately
+// preceding run of steps. Keep ordinary eager threads intact when every
+// operation (including the consumer) already has a collection arity.
+rewrite_threaded_transforms :: proc(
+    form: ^CST_Form, source: CST_Form, locals: ^Rewrite_Locals, aliases: []Alias_Prefix, scope: ^Refer_Scope,
 ) {
-    if len(form.items) < 4 || len(aliases) == 0 || aliases[len(aliases)-1].alias != CORE_COLLECTION_ALIAS ||
-       form.items[0].local_call || scope_contains_name(scope, "mapcat") || rewrite_has_local(locals, "mapcat") { return }
-    prefix := fmt.tprintf("%s__", aliases[len(aliases)-1].prefix)
-    begin, out := 2, 2
-    flatten := false
+    if len(form.items) < 4 || form.items[0].local_call || scope_contains_name(scope, "->>") || rewrite_has_local(locals, "->>") { return }
+    prefix := ""
+    if len(aliases) > 0 && aliases[len(aliases)-1].alias == CORE_COLLECTION_ALIAS {
+        prefix = fmt.tprintf("%s__", aliases[len(aliases)-1].prefix)
+    }
+    steps := make([dynamic]CST_Form, context.temp_allocator)
+    required := false
+    out := 2
     for i in 2 ..< len(form.items) {
         step := form.items[i]
-        head := decl_head_name(step)
-        op := ""
-        if len(step.items) == 2 && head != "" && !step.items[0].local_call {
-            if head == "mapcat" {
-                op = head
-                flatten = true
-            } else if strings.has_prefix(head, prefix) {
-                op = head[len(prefix):]
+        name := thread_operation(step, prefix, locals, scope)
+        original := source.items[i]
+        if step.kind == .Symbol && !step.local_call && !scope_contains_name(scope, original.text) &&
+           thread_transform_declared(locals, original.text) {
+            append(&steps, step)
+            required = true
+        } else if spec, valid := thread_step_spec(step, name); valid {
+            append(&steps, spec)
+            required = required || !contains_text(core_collection_names, name)
+        } else {
+            // ->> supplies the source last. If that alone fills a valid
+            // transform call, the caller already provided a spec.
+            count := len(step.items)+1
+            layout := transform_consumer_layout(name, count+1)
+            if len(steps) > 0 && step.kind == .List && layout.source == count &&
+               transform_consumer_layout(name, count).kind == .None &&
+               (required || !contains_text(core_collection_names, name)) {
+                spec := steps[0]
+                if len(steps) > 1 {
+                    spec = transform_comp_spec_from_forms(steps[:], spec.span)
+                    spec.items[0].resolved_transform_head = true
+                }
+                inject_at(&step.items, layout.transform, spec)
+                out -= len(steps)
             }
-        }
-        if op == "into" && flatten {
-            steps := form.items[begin:out]
-            spec := steps[0]
-            if len(steps) > 1 {
-                spec = transform_comp_spec_from_forms(steps, spec.span)
-                spec.items[0].resolved_transform_head = true
-            }
-            append(&step.items, spec)
-            out = begin
-        }
-        if _, recognized := transform_step_kind(op); !recognized || op == "distinct" {
-            begin = out+1
-            flatten = false
+            clear(&steps)
+            required = false
         }
         form.items[out] = step
         out += 1
