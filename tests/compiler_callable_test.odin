@@ -157,3 +157,45 @@ callable_registration_from_imported_macro :: proc(t: ^testing.T) {
     defer kvist.package_emit_result_delete(&result)
     testing.expect(t, strings.contains(result.root.output, "read_value(f, 41)"), result.root.output)
 }
+
+@(test)
+imported_transform_errors_point_to_the_consumer :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    dir, err := os.make_directory_temp("", "kvist-query-location-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    main := fmt.tprintf("%s/main.kvist", dir)
+    testing.expect(t, os.make_directory(fmt.tprintf("%s/fields", dir)) == nil)
+    fields := fmt.tprintf("%s/fields/fields.kvist", dir)
+    testing.expect(t, os.write_entire_file_from_string(fields, `(package fields)
+(import "kvist:protocols" :refer [Callable extend-type])
+(defstruct Row [n: int])
+(defstruct Active [])
+(def active? (Active))
+(defn- read-active [field: Active row: Row] -> bool (> row.n 0))
+(extend-type Active Callable (invoke read-active))
+(defn- eligible? [row: Row] -> bool (active? row))
+(def ordinary (filter eligible?))
+(def selected (filter active?))
+(def limited (comp selected (take 1)))
+(def preview limited)`) == nil)
+    for sample in ([][3]string{
+        {"f.selected", "f.selected", "expects Row, got int"},
+        {"(comp (drop 1) f.preview)", "f.preview", "expects Row, got int"},
+        {"(comp (filter f.active?) f.preview)", "f.active?", "expects Row, got int"},
+        {"f.ordinary", "f.ordinary", "expects Row but pipeline has int"},
+    }) {
+        source := fmt.tprintf(`(package main)
+(import f "fields")
+(defn run [xs: []int] -> int (transduce %s + 0 xs))`, sample[0])
+        testing.expect(t, os.write_entire_file_from_string(main, source) == nil)
+        result, issue, ok := kvist.compile_path_with_package_artifacts(main)
+        defer kvist.compile_error_delete(&issue)
+        if ok { kvist.package_emit_result_delete(&result) }
+        if !testing.expect(t, !ok && strings.contains(issue.message, sample[2]), issue.message) { continue }
+        testing.expect_value(t, issue.source_path, main)
+        testing.expect_value(t, issue.span.start, strings.index(source, sample[1]))
+        testing.expect_value(t, issue.span.end, strings.index(source, sample[1])+len(sample[1]))
+    }
+}

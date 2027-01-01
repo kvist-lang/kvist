@@ -68,26 +68,13 @@ full Vev archive because the edit suite imports the invoicing example.
 
 ## Generate typed readers
 
-A library can generate the type, constant and public registration
-together. For example, put this in `readers/readers.kvist`.
-
-```clojure
-(package readers)
-(import "kvist:protocols" :refer [extend-type Callable])
-
-(defmacro defreader [type attr reader]
-  (forms
-    `(defstruct ~type [])
-    `(def ~attr (~type))
-    `(extend-type ~type Callable (invoke ~reader))))
-```
-
-Each use supplies one named implementation. The caller can keep its
-own result type, including the status returned by a lookup.
+Use [`kvist:protocols/readers`](../../src/kvist/protocols/readers/readers.kvist)
+for a stateless attribute. A single declaration generates an empty
+receiver type, a constant and a public `Callable` registration.
 
 ```clojure
 (package main)
-(import "./readers" :refer [defreader])
+(import "kvist:protocols/readers" :refer [defreader])
 
 (defreader Amount amount read-amount)
 (defn- read-amount [field: Amount value: int] -> [n: int present: bool]
@@ -97,38 +84,47 @@ own result type, including the status returned by a lookup.
   (let [[n present] (amount 0)] (println n present)))
 ```
 
-The program prints `0 true`. A generated adapter follows the same
-[standard rules](../../docs/protocols.md#limits-of-standard-protocols)
-as a handwritten one. An inline implementation or several protocols
-in one call still require the wider compiler.
+The result is `0 true`. Each invocation supplies one named procedure.
+Keep an explicit struct and `extend-type` for receivers with their own
+state, such as the user attributes carrying a schema key.
 
-### Replay the checked Vev ledger
+## Export a typed query
 
-From the Kvist root, export a private copy and run the baseline.
-
-```sh
-work=$(mktemp -d)
-git -C ~/Projects/vev archive 4c4371ea7e1c1471f96818cde9cd523369886266 \
-  experiments/functional examples/invoicing | tar -xf - -C "$work"
-checked="$work/experiments/functional/api-trials/checked"
-./kvist test "$checked/main.kvist" --track-memory --ownership-audit
-```
-
-In that copy add the generator under `checked/readers`. In
-`checked/ledger/view.kvist` import `"../readers"` with `:refer [defreader]`.
-Remove the four empty attribute structs and their four constants.
-Replace the four individual `Callable` registrations with these calls.
+The [activity library](users/activity.kvist) decides which statuses
+mean absence. The existing `attempts` reader has three outcomes. A
+schema error fails the query, missing data contributes nothing and a
+stored zero counts as present. The library exports the resulting
+optional reader and a saved transformation over active users.
 
 ```clojure
-(defreader Code code invoke-code)
-(defreader Amount amount invoke-amount)
-(defreader Paid paid invoke-paid)
-(defreader Customer customer invoke-customer)
+(def activity (comp (filter active?) (keep recorded-attempts)))
 ```
 
-Repeat the test command. The eight checks exercise text, integer,
-boolean and entity readers. At Kvist `83c31a9f` the first call required
-experimental extensions. With the public adapter resolved inside the
-template, all eight checks passed on the standard compiler in debug
-and optimized builds. The original reader bodies and consumers stayed
-unchanged.
+The [client](activity.kvist) imports the users package as `u`. Each
+operation can use the same input without sharing traversal state.
+
+| Expression | Meaning |
+| --- | --- |
+| `(u.recorded-attempts user)` | Read one count with a presence flag. |
+| `(coll.some u.recorded-attempts users)` | Stop at the first known count among all users, including zero. |
+| `(into [dynamic]int (comp u.activity (take 1)) users)` | Collect the first known count for an active user. The caller owns the result. |
+| `(transduce u.activity + 0 users)` | Sum all known counts for active users. |
+
+A named result can bind more than one generic type. The compiler
+[checks the full signature](../../tests/compiler_callable_callbacks_test.odin)
+before passing the closed procedure to a collection operation. A scalar
+`map` cannot drop a status. A query applied to the wrong input type
+reports the error at the imported query name in the client.
+
+### Compare the applications
+
+The [Vev ledger](ledger/README.md) uses checked database entities.
+The [Ro planner](../ro-config/queries/README.md) uses decoded Data.
+Both clients call the library's summary procedures and also compose
+their own terminals with the exported transformation. Each replay
+works from a temporary Git archive.
+
+```sh
+python3 -Bu experiments/callable/ledger/verify.py --vev ~/Projects/vev --compiler ./kvist
+python3 -Bu experiments/ro-config/queries/verify.py --ro ~/Projects/ro/ro-next --compiler ./kvist
+```

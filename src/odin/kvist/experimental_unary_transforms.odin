@@ -89,8 +89,8 @@ unary_callback_types :: proc(ty: string, allow_named := false) -> (input, output
 callable_callback_input_error :: proc(e: ^Emitter, fn: ^Proc_Decl, callback: CST_Form, input: string) -> Compile_Error {
     label := mapping_call_label(callback)
     if input != "" && !strings.contains(input, "$") && !callback_type_texts_equivalent(e, input, fn.params[0].ty) {
-        return {message = fmt.tprintf("callback %s expects %s, got %s", label,
-                  extension_display_name(fn.params[0].ty), extension_display_name(input)), span = callback.span}
+        want, got := callback_input_names(fn.params[0].ty, input)
+        return {message = fmt.tprintf("callback %s expects %s, got %s", label, want, got), span = callback.span}
     }
     return {}
 }

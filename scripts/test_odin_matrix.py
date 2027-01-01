@@ -275,6 +275,7 @@ FOCUSED = (
     "compile_source_package_rewrites_compact_types_and_keeps_enum_variants", "callable_repl_uses_the_same_reader",
     "callable_values_preserve_results_and_scope", "callable_checks_registration_and_arity",
     "callable_adapters_keep_dependencies_acyclic_and_invalidate_callers", "callable_registration_from_imported_macro",
+    "callable_readers_bind_all_mapping_results", "imported_transform_errors_point_to_the_consumer",
     "callable_package_constants_as_unary_callbacks", "callable_callbacks_require_matching_input_and_result",
     "callable_callback_shadowing_respects_saved_rule", "callable_keep_preserves_reader_ownership",
     "saved_callable_keep_rechecks_reader_after_import_edit",

@@ -7,6 +7,7 @@ import "core:testing"
 import kvist "../src/odin/kvist"
 
 CALLABLE_CALLBACKS :: `(package attributes)
+(import coll "kvist:coll")
 (import "kvist:protocols" :refer [extend-type Callable])
 (defstruct User [amount: int active: bool])
 (defstruct Number [key: string])
@@ -198,4 +199,40 @@ callable_keep_cannot_retain_scratch_storage :: proc(t: ^testing.T) {
     defer delete(code)
     defer kvist.compile_error_delete(&issue)
     testing.expect(t, !ok && strings.contains(issue.message, "borrowed reduction item"), issue.message)
+}
+
+@(test)
+callable_readers_bind_all_mapping_results :: proc(t: ^testing.T) {
+    when !kvist.STATIC_PROTOCOLS { return }
+    // A library's callback can bind independent result types. Preserve
+    // the enum status just as a presence flag is preserved by coll.some.
+    prefix :: CALLABLE_CALLBACKS + `
+(defn read-head [$f: (fn [x: T] -> [v: $V status: $S]) xs: (coll.Reducible $C $T)] -> [v: V status: S]
+  (let [[row found] (coll.first xs)]
+    (when (not found) (panic "empty report"))
+    (f row)))
+`
+    code, issue, ok := kvist.compile_source(prefix + `
+(defn inspect [users: []User]
+  (let [[text status] (read-head email users)
+        [amount known] (coll.some present users)]
+    (println text status amount known)))`)
+    defer delete(code)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    for expected in ([]string{"(v: string, status: Status)", "(email__kvist_invoke, users)", "(present__kvist_invoke, users)"}) {
+        testing.expect(t, strings.contains(code, expected), code)
+    }
+    for sample in ([][3]string{
+        {"amount users", "amount", "returns one value"},
+        {"email users", "email", "matching concrete result types"},
+        {"present ([]int [1])", "present", "expects User, got int"},
+    }) {
+        source := fmt.tprintf("%s(defn invalid [users: []User] (let [[v ok] (coll.some %s)] (println v ok)))", prefix, sample[0])
+        out, err, accepted := kvist.compile_source(source)
+        defer delete(out)
+        defer kvist.compile_error_delete(&err)
+        if !testing.expect(t, !accepted && strings.contains(err.message, sample[2]), err.message) { continue }
+        testing.expect_value(t, source[err.span.start:err.span.end], sample[1])
+    }
 }

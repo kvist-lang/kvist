@@ -1,0 +1,59 @@
+(package tests)
+(import balance "./balances")
+(import mem "core:mem")
+(import coll "kvist:coll")
+
+;; Compare the saved transformation with two explicit reads per invoice.
+(defn- include-invoice [prior: balance.Balance invoice: v.Entity] -> balance.Balance
+  (let [[settled recorded] (v.read invoice v.paid)
+        [amount found] (v.read invoice v.amount)]
+    (if (and recorded (not settled) found)
+      (balance.Balance (+ prior.invoices 1) (+ prior.amount amount))
+      prior)))
+
+(t.deftest keep-zero-and-skip-missing
+  (let [memory (raw.Memory)
+        [db status] (v.check (fixture (addr memory)))
+        [account found] (get db [v.code "A"])
+        [other known] (get db 101)
+        rows (v.referrers account v.customer)
+        direct (reduce include-invoice (balance.Balance) rows)
+        allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (defer (raw.close (addr memory)))
+    (t.is (and (= status .Ok) found known))
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [none (balance.preview account 0)
+          first-only (balance.preview account 1)
+          both (balance.preview account 2)
+          result (balance.outstanding account)
+          empty (balance.outstanding other)
+          [amount present] (coll.some v.amount rows)
+          [_ absent] (coll.some v.amount (v.referrers other v.customer))
+          total (transduce balance.due + 0 rows)]
+      (set! context.allocator allocator)
+      (t.is (= track.total-allocation-count 0))
+      (t.is (and present (= amount 0) (not absent)))
+      (t.is (= none (balance.Balance)))
+      (t.is (= first-only (balance.Balance 1 0)))
+      (t.is (= both result))
+      (t.is (= result direct))
+      (t.is (= result (balance.Balance 2 70)))
+      (t.is (= empty (balance.Balance)))
+      (t.is (= total result.amount)))))
+
+(t.deftest balance-uses-the-account-snapshot
+  (let [memory (raw.Memory)
+        base (fixture (addr memory))
+        [old ok] (v.check base)
+        [changed saved] (n.update base 204 assoc i.amount 110)
+        [now valid] (v.check changed)
+        [prior found] (get old [v.code "A"])
+        [current hit] (get now [v.code "A"])
+        after (balance.outstanding current)
+        before (balance.outstanding prior)]
+    (raw.close (addr memory))
+    (t.is (and (= ok .Ok) (= saved .Ok) (= valid .Ok) found hit))
+    (t.is (= before (balance.Balance 2 70)))
+    (t.is (= after (balance.Balance 2 110)))))

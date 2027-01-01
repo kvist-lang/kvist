@@ -1,0 +1,13 @@
+(package users)
+(import "kvist:protocols/readers" :refer [defreader])
+
+;; A known attribute can be absent. A schema mismatch is a programming
+;; error and must not silently remove a user from the report.
+(defreader RecordedAttempts recorded-attempts read-recorded)
+
+(defn- read-recorded [field: RecordedAttempts user: User] -> [n: int present: bool]
+  (let [[n status] (attempts user)]
+    (when (= status .Schema) (panic "unknown attempts attribute"))
+    (return n (= status .Ok))))
+
+(def activity (comp (filter active?) (keep recorded-attempts)))

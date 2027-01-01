@@ -541,41 +541,35 @@ transform_step_kind :: proc(head: string, e: ^Emitter = nil) -> (Transform_Step_
     return {}, false
 }
 
-transform_spec_form :: proc(e: ^Emitter, form: CST_Form) -> (CST_Form, Compile_Error, bool) {
-    if form.kind == .Symbol {
-        decl, ok_decl := find_transform_decl(e, map_name(form.text))
-        if !ok_decl {
-            return {}, Compile_Error{message = fmt.tprintf("unknown transform: %s", form.text), span = form.span}, false
-        }
-        return decl.spec, {}, true
-    }
-    if form.kind == .List && len(form.items) > 0 && form.items[0].kind == .Symbol {
-        if form.items[0].text == "comp" {
-            return form, {}, true
-        }
-        if _, ok_kind := transform_step_kind(form.items[0].text, e); ok_kind {
-            return form, {}, true
-        }
-        return {}, Compile_Error{message = "transform steps currently support map, map-indexed, mapcat, filter, remove, keep, keep-indexed, take, take-nth, take-while, drop, drop-while, distinct, and distinct-by", span = form.items[0].span}, false
-    }
-    return {}, Compile_Error{message = "transform expects a named transform, (comp ...), or a transform step", span = form.span}, false
-}
-
-parse_transform_steps_into :: proc(e: ^Emitter, form: CST_Form, steps: ^[dynamic]Transform_Step, named := false) -> (Compile_Error, bool) {
-    spec, err_spec, ok_spec := transform_spec_form(e, form)
-    if !ok_spec {
-        return err_spec, false
-    }
+parse_transform_steps_into :: proc(e: ^Emitter, spec: CST_Form, steps: ^[dynamic]Transform_Step, named := false) -> (Compile_Error, bool) {
     if spec.kind == .Symbol {
+        name := map_name(spec.text)
+        defer delete(name)
+        decl, found := find_transform_decl(e, name)
+        if !found {
+            return {message = fmt.tprintf("unknown transform: %s", spec.text), span = spec.span}, false
+        }
         // Named aliases have already been checked for cycles at lowering.
-        return parse_transform_steps_into(e, spec, steps, true)
+        first := len(steps^)
+        body := decl.transform_decl.spec
+        err, ok := parse_transform_steps_into(e, body, steps, true)
+        // Imported byte offsets have no meaning in this consumer. Rebase
+        // only the expanded steps so each use keeps its own location.
+        if decl.source_path != e.current_source_path || body.span.source != spec.span.source {
+            for &step in steps^[first:] {
+                step.span = spec.span
+                step.callback.span = spec.span
+            }
+            if !ok { err.span = spec.span }
+        }
+        return err, ok
     }
     if spec.kind != .List || len(spec.items) == 0 || spec.items[0].kind != .Symbol {
-        return Compile_Error{message = "transform spec expects (comp ...) or a transform step", span = spec.span}, false
+        return {message = "transform expects a named transform, (comp ...) or a transform step", span = spec.span}, false
     }
     if spec.items[0].text == "comp" {
         for step_form in spec.items[1:] {
-            err_step, ok_step := parse_transform_steps_into(e, step_form, steps, named || form.kind == .Symbol)
+            err_step, ok_step := parse_transform_steps_into(e, step_form, steps, named)
             if !ok_step {
                 return err_step, false
             }
@@ -600,7 +594,7 @@ parse_transform_steps_into :: proc(e: ^Emitter, form: CST_Form, steps: ^[dynamic
     callback := CST_Form{}
     if len(spec.items) == 2 {
         callback = spec.items[1]
-        if (named || form.kind == .Symbol) && !transform_count_step(kind) && kind != .Library {
+        if named && !transform_count_step(kind) && kind != .Library {
             callback.bound_transform = true
         } else if callback.kind == .Symbol && !callback.bound_transform && scalar_transform_step(kind) {
             name := map_name(callback.text)
@@ -778,6 +772,15 @@ transform_callee :: proc(e: ^Emitter, callback: CST_Form, name: string, decl: ^P
     return fmt.aprintf("(%s {{ return %s(%s) }})", signature, name, args)
 }
 
+// Drop generated package prefixes only when the short names still
+// distinguish the two types. Keep compound shapes such as []Row intact.
+callback_input_names :: proc(expected, actual: string) -> (string, string) {
+    want := extension_display_name(expected) if valid_odin_decl_name(expected) else expected
+    got := extension_display_name(actual) if valid_odin_decl_name(actual) else actual
+    if want == got { return expected, actual }
+    return want, got
+}
+
 // Check the source signature even when a selector or a captured
 // environment changes the physical signature of the specialization.
 static_transform_call :: proc(
@@ -790,7 +793,8 @@ static_transform_call :: proc(
         return "", "", {message = "transform callback currently expects a one-argument function", span = callback.span}, false
     }
     if !generic_type_text_matches(inputs[0], input_ty) {
-        return "", "", {message = fmt.tprintf("transform callback expects %s but pipeline has %s", inputs[0], input_ty), span = callback.span}, false
+        want, got := callback_input_names(inputs[0], input_ty)
+        return "", "", {message = fmt.tprintf("transform callback expects %s but pipeline has %s", want, got), span = callback.span}, false
     }
     outputs, valid := proc_type_return_types(ty)
     defer delete(outputs)
@@ -858,7 +862,8 @@ proc_callback_call :: proc(
         return generic_unary_transform_call(e, callee, proc_decl, sig, input_text)
     }
     if proc_decl.params[0].ty != input_ty {
-        return "", "", Compile_Error{message = fmt.tprintf("transform callback expects %s but pipeline has %s", proc_decl.params[0].ty, input_ty), span = callback.span}, false
+        want, got := callback_input_names(proc_decl.params[0].ty, input_ty)
+        return "", "", Compile_Error{message = fmt.tprintf("transform callback expects %s but pipeline has %s", want, got), span = callback.span}, false
     }
     if proc_decl.returns.kind != .Single {
         return "", "", Compile_Error{message = "transform callback currently expects a single return value", span = callback.span}, false
@@ -952,7 +957,8 @@ keep_callback_call :: proc(
         }
         for param, i in decl.params {
             if decl.name == name && param.ty != params[start+i].ty {
-                return "", "", Compile_Error{message = fmt.tprintf("%s transform callback expects %s but pipeline has %s", op, param.ty, params[start+i].ty), span = callback.span}, false
+                want, got := callback_input_names(param.ty, params[start+i].ty)
+                return "", "", Compile_Error{message = fmt.tprintf("%s transform callback expects %s but pipeline has %s", op, want, got), span = callback.span}, false
             }
         }
         // The unary wrapper forwards both results. Inspect the reader's

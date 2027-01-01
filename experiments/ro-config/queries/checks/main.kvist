@@ -1,0 +1,90 @@
+(package checks)
+(import t "kvist:test")
+(import os "core:os")
+(import mem "core:mem")
+(import edn "kvist:edn")
+(import data "kvist:data")
+(import preview "../preview")
+(import q "../review")
+(import coll "kvist:coll")
+
+(defn- snapshot [] -> Data
+  (edn.read-file (os.get-env "RO_QUERY_SNAPSHOT" context.temp-allocator)))
+
+;; Walk the planner's rows directly to check the library's selection
+;; and the placement of the client-supplied page limit.
+(defn- scan [actions: Data limit: int] -> q.Summary
+  (let [result (q.Summary)]
+    (for [row actions]
+      (when (>= result.actions limit) (return result))
+      (when (= (data.string (get row :code)) "ok")
+        (let [fields (get row :fields)]
+          (when (data.vector? fields)
+            (inc! result.actions)
+            (set! result.fields (+ result.fields (data.count fields)))))))
+    result))
+
+(defn- agrees? [actions: Data] -> bool
+  (let [expected (scan actions (data.count actions))]
+    (for [n ([]int [0 1 2 5])]
+      (when (!= (q.first-page actions n) (scan actions n)) (return false)))
+    (and (= (q.totals actions) expected)
+         (= (transduce q.widths + 0 actions) expected.fields))))
+
+(t.deftest unchanged-kind-and-two-edits-on-one-status
+  (let [source (snapshot)
+        [doc ok] (preview.project source)
+        renamed (data.assoc-in doc [:statuses 0 :label] "Visiting")
+        desired (data.assoc-in renamed [:statuses 0 :order] 3)
+        [plan issue] (preview.compare source desired)
+        actions (get plan :actions)
+        [n present] (q.width (data.item-at actions 0))
+        [first-width found] (coll.some q.width actions)]
+    (t.is (and ok (= issue "") (not (data.bool (get plan :blocked)))))
+    (t.is (and present (= n 0) found (= first-width 0)))
+    (t.is (= (q.first-page actions 1) (q.Summary 1 0)))
+    (t.is (= (q.totals actions) (q.Summary 2 2)))
+    (t.is (agrees? actions))))
+
+(t.deftest blocked-kind-does-not-consume-the-page
+  (let [source (snapshot)
+        [doc ok] (preview.project source)
+        disabled (data.assoc-in doc [:custom-kinds 0 :status-enabled] false)
+        desired (data.assoc-in disabled [:statuses 0 :label] "Visiting")
+        [plan issue] (preview.compare source desired)
+        actions (get plan :actions)]
+    (t.is (and ok (= issue "") (data.bool (get plan :blocked))))
+    (t.is (not (q.allowed? (data.item-at actions 0))))
+    (t.is (= (q.first-page actions 1) (q.Summary 1 1)))
+    (t.is (= (q.totals actions) (q.Summary 1 1)))
+    (t.is (agrees? actions))))
+
+(t.deftest missing-fields-do-not-become-a-zero
+  (let [actions: Data [{:code "ok"} {:code "ok" :fields []}
+                       {:code "ok" :fields [":order"]}]
+        [n present] (q.width (data.item-at actions 0))
+        [first-width found] (coll.some q.width actions)]
+    (t.is (and (not present) (= n 0)))
+    (t.is (and found (= first-width 0)))
+    (t.is (= (q.totals actions) (q.Summary 2 1)))
+    (t.is (= (q.first-page actions 1) (q.Summary 1 0)))
+    (t.is (agrees? actions))))
+
+(defn- summarize-local-plan [] -> [summary: q.Summary allocations: i64]
+  (let [source (snapshot)
+        [doc ok] (preview.project source)
+        [plan issue] (preview.compare source doc)
+        actions (get plan :actions)
+        saved context.allocator track (zero mem.Tracking-Allocator)]
+    (when (or (not ok) (!= issue "")) (panic "invalid plan"))
+    (mem.tracking-allocator-init (addr track) saved saved)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [result (q.totals actions)]
+      (set! context.allocator saved)
+      (return result track.total-allocation-count))))
+
+(t.deftest the-summary-survives-its-plan
+  (let [[summary allocations] (summarize-local-plan)]
+    (t.is (= summary (q.Summary 2 0)))
+    (t.is (= allocations 0))))
