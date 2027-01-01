@@ -260,21 +260,12 @@ reference_bind :: proc(index: ^Reference_Index, form: CST_Form) {
         key := fmt.tprintf("%s\t%d\t%s", index.file.path, form.span.start, name)
         append(&index.bindings, Reference_Binding{name, key})
         reference_add(index, form, key, "local")
-    } else if form.kind == .Vector {
-        for item in form.items { reference_bind(index, item) }
-    } else if form.kind == .Brace {
-        // EDN destructuring: :keys/:syms/:strs, :as and explicit local/key pairs.
-        i := 0
-        for i+1 < len(form.items) {
-            key, value := form.items[i], form.items[i+1]
-            if key.kind == .Keyword {
-                if key.text == ":keys" || key.text == ":syms" || key.text == ":strs" || key.text == ":as" {
-                    reference_bind(index, value)
-                }
-            } else { reference_bind(index, key) }
-            i += 2
-        }
+        return
     }
+    sites: [dynamic]CST_Form
+    defer delete(sites)
+    append_binding_sites(&sites, form)
+    for site in sites { reference_bind(index, site) }
 }
 
 reference_walk_params :: proc(index: ^Reference_Index, form: CST_Form, macro_params: bool) {
@@ -488,11 +479,10 @@ reference_walk :: proc(index: ^Reference_Index, form: CST_Form) {
     } else if head == "for" && len(form.items) > 1 && form.items[1].kind == .Vector {
         reference_walk(index, form.items[0])
         vector := form.items[1]
-        count := len(vector.items)
-        for item, i in vector.items { if item.kind == .Keyword { count = i; break } }
-        if count >= 2 {
-            for item in vector.items[count-1:] { reference_walk(index, item) }
-            for item in vector.items[:count-1] { reference_bind(index, item) }
+        source := for_source_index(vector)
+        if source > 0 {
+            for item in vector.items[source:] { reference_walk(index, item) }
+            for item in vector.items[:source] { reference_bind(index, item) }
         }
         start = 2
     } else if head == "defstruct" || head == "defstruct-" || head == "defenum" || head == "defenum-" || head == "defunion" || head == "defunion-" {

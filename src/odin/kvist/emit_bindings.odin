@@ -292,8 +292,7 @@ validate_data_pattern_names :: proc(form: CST_Form, names: ^[dynamic]string, let
                     i += 2
                     continue
                 }
-                shorthand := key.text == ":keys" || key.text == ":strs" || key.text == ":syms" || strings.has_suffix(key.text, "/keys")
-                if shorthand {
+                if data_pattern_shorthand(key.text) {
                     if value.kind != .Vector {
                         return Compile_Error{message = fmt.tprintf("%s destructuring expects a vector of symbols", key.text), span = value.span}, false
                     }
@@ -443,7 +442,7 @@ emit_data_pattern_bindings :: proc(e: ^Emitter, pattern: CST_Form, source: strin
                 continue
             }
             if key_form.kind == .Keyword &&
-               (key_form.text == ":keys" || key_form.text == ":strs" || key_form.text == ":syms" || strings.has_suffix(key_form.text, "/keys")) {
+               data_pattern_shorthand(key_form.text) {
                 for local_form in target.items {
                     lookup_key := data_shorthand_key(key_form.text, local_form.text, key_form.span)
                     key_temp, err_key, ok_key := emit_data_pattern_literal_temp(e, lookup_key)

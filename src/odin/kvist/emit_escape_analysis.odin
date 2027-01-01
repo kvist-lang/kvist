@@ -953,16 +953,8 @@ form_is_inferred_borrowed_view_of_tracked_name :: proc(
 
 binding_declared_names_append :: proc(binding: Binding, names: ^[dynamic]string) {
     if binding.target.kind == .Vector || binding.target.kind == .Brace {
-        pattern_names: [dynamic]string
-        if _, ok_pattern := validate_data_pattern_names(binding.target, &pattern_names, true); ok_pattern {
-            for name in pattern_names {
-                binding_names_append_unique(names, name)
-            }
-        }
-        delete(pattern_names)
-        if binding.is_data_destructure || binding.target.kind == .Brace {
-            return
-        }
+        append_pattern_shadow_names(binding.target, names)
+        return
     }
     if binding.is_destructure || binding.is_result_binding {
         for name in binding.pattern {

@@ -50,49 +50,24 @@ reference_walk_members :: proc(index: ^Reference_Index, form: CST_Form) {
     }
 }
 
-reference_walk_pattern :: proc(index: ^Reference_Index, pattern: CST_Form, native: bool, captures: ^[dynamic]CST_Form) {
-    if match_pattern_is_catchall(pattern) || match_pattern_is_literal(pattern) { return }
-    if pattern.kind == .Symbol {
-        if !native || !strings.contains(pattern.text, ".") {
-            append(captures, pattern)
-        }
-        return
-    }
-    if native {
-        if pattern.kind != .List || len(pattern.items) == 0 { return }
-        reference_walk(index, pattern.items[0])
-        reference_walk_members(index, pattern)
-        for i := 2; i < len(pattern.items); i += 2 {
-            reference_walk_pattern(index, pattern.items[i], true, captures)
-        }
-    } else {
-        // Data patterns bind values, never literal keys or quoted symbols.
-        #partial switch pattern.kind {
-        case .Brace:
-            for i := 1; i < len(pattern.items); i += 2 {
-                reference_walk_pattern(index, pattern.items[i], false, captures)
-            }
-        case .Vector:
-            for item in pattern.items { reference_walk_pattern(index, item, false, captures) }
-        case .List:
-            if len(pattern.items) != 3 { return }
-            if is_symbol(pattern.items[0], "as") { append(captures, pattern.items[1]) }
-            reference_walk_pattern(index, pattern.items[2], false, captures)
-        }
-    }
-}
-
 reference_walk_match :: proc(index: ^Reference_Index, form: CST_Form) {
     reference_walk(index, form.items[0])
     reference_walk(index, form.items[1])
     start := len(index.bindings)
-    native := constructor_match(form)
-    captures: [dynamic]CST_Form
+    mode := match_pattern_context(form)
+    captures, constructors: [dynamic]CST_Form
+    defer delete(captures)
+    defer delete(constructors)
     for i := 2; i < len(form.items); i += 2 {
         // Names are introduced together, after all the type names in
         // this pattern have been resolved in the surrounding scope.
         clear(&captures)
-        reference_walk_pattern(index, form.items[i], native, &captures)
+        clear(&constructors)
+        append_binding_sites(&captures, form.items[i], mode, &constructors)
+        for constructor in constructors {
+            reference_walk(index, constructor.items[0])
+            reference_walk_members(index, constructor)
+        }
         for capture in captures { reference_bind(index, capture) }
         if i+1 < len(form.items) { reference_walk(index, form.items[i+1]) }
         resize(&index.bindings, start)

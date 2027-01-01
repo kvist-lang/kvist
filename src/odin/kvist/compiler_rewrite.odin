@@ -293,23 +293,11 @@ rewrite_symbol_form_text :: proc(form: CST_Form, text: string) -> CST_Form {
 }
 
 append_pattern_shadow_names :: proc(form: CST_Form, names: ^[dynamic]string) {
-    #partial switch form.kind {
-    case .Symbol:
-        text := form.text
-        if text == "_" || text == "&" || text == "" {
-            return
-        }
-        if text[len(text)-1] == ':' {
-            text = text[:len(text)-1]
-        }
-        name := map_name(text)
-        if !contains_text(names[:], name) {
-            append(names, name)
-        }
-    case .Vector, .Brace:
-        for item in form.items {
-            append_pattern_shadow_names(item, names)
-        }
+    sites: [dynamic]CST_Form
+    defer delete(sites)
+    append_binding_sites(&sites, form)
+    for site in sites {
+        binding_names_append_unique(names, map_name(strings.trim_suffix(site.text, ":")))
     }
 }
 
@@ -325,19 +313,8 @@ append_for_shadow_names :: proc(binding: CST_Form, names: ^[dynamic]string) {
     if binding.kind != .Vector {
         return
     }
-    switch len(binding.items) {
-    case 2:
-        append_pattern_shadow_names(binding.items[0], names)
-    case 3:
-        append_pattern_shadow_names(binding.items[0], names)
-        if binding.items[1].kind == .Symbol || binding.items[1].kind == .Vector || binding.items[1].kind == .Brace {
-            append_pattern_shadow_names(binding.items[1], names)
-        }
-    case 4:
-        append_pattern_shadow_names(binding.items[0], names)
-    case 5:
-        append_pattern_shadow_names(binding.items[0], names)
-        append_pattern_shadow_names(binding.items[1], names)
+    for target in binding.items[:for_source_index(binding)] {
+        append_pattern_shadow_names(target, names)
     }
 }
 

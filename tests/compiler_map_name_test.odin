@@ -79,3 +79,56 @@ allow_separate_local_scopes_and_quoted_bindings :: proc(t: ^testing.T) {
     if !ok { testing.expect_value(t, err.message, ""); return }
     delete(output)
 }
+
+@(test)
+pattern_bindings_reject_odin_name_collisions :: proc(t: ^testing.T) {
+    for source in ([]string{
+        `(package main)
+(defn f [user-id: int]
+  (when true
+    (let [[user_id] ([]int [2])]
+      (println user-id user_id))))
+(defn main [] (f 1))`,
+        `(package main)
+(defn f [user-id: int] (let [[_ user_id] (values)] (println user-id user_id)))`,
+        `(package main)
+(defn f [user-id: int] (let [[user_id ok] (values) :or-return] (println user-id user_id)))`,
+        `(package main)
+(defn f [user-id: Data] (let [{:person/keys [user_id]} user-id] (println user_id)))`,
+        `(package main)
+(defn f [user-id: Data] (let [{[x & user_id] :items} user-id] (println x user_id)))`,
+        `(package main)
+(defn f [user-id: Data] (for [{:keys [x] :as user_id} user-id] (println x user_id)))`,
+        `(package main)
+(defn f [user-id: Data] (match user-id {:k (as user_id _)} user_id :else nil))`,
+        `(package main)
+(defn f [user-id: int] -> [user_id: int] (return user-id))`,
+        `(package main)
+(defn f [] (let [[user-id user_id] ([]int [1 2])] (println user-id user_id)))`,
+    }) {
+        output, err, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&err)
+        if !testing.expect(t, !ok, source) { continue }
+        testing.expect(t, strings.contains(err.message, "'user_id' conflicts with 'user-id' at 2:"), err.message)
+        testing.expect_value(t, err.span.start, strings.index(source, "user_id"))
+    }
+}
+
+@(test)
+pattern_bindings_stay_in_their_own_scopes :: proc(t: ^testing.T) {
+    source := `(package main)
+(defn f [user-id: int]
+  (when true (let [[local] ([]int [2])] (println user-id local))))
+(defn g [items: Data] -> Data
+  (let [{:keys [user-id] :or {user-id 1}} items] (println user-id))
+  (let [[user_id] items] (println user_id))
+  (match items {:a user-id} user-id {:b user_id} user_id :else nil))
+(defn h [user-id: Data] -> Data
+  (let [{x :user_id} user-id] x))`
+    output, err, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&err)
+    if !testing.expect(t, ok, err.message) { return }
+    testing.expect(t, strings.contains(output, "println(user_id, local)"))
+}

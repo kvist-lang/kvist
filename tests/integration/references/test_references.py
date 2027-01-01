@@ -298,6 +298,17 @@ class ReferencesTest(unittest.TestCase):
 ''')
         self.assertEqual(self.locations(self.query('positives')), ['main.kvist:3:27'])
 
+    def test_namespaced_pattern_keys_bind_only_the_local_name(self):
+        self.main.write_text("""(package main)
+(def email 0)
+(defn read [row: Data]
+  (let [{:person/keys [email]} row] (println email))
+  (println email))
+""")
+        self.assertEqual(self.locations(self.query('email')), ['main.kvist:5:12'])
+        self.assertEqual(self.locations(self.query('email', '--line', '4', '--column', '24')),
+                         ['main.kvist:4:46'])
+
     def test_map_destructuring_defaults_are_uses(self):
         self.main.write_text('''(package main)
 (def fallback 10)

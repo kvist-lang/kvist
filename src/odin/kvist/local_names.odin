@@ -34,6 +34,16 @@ check_local_name :: proc(scope: ^Local_Name_Scope, spelling, mapped: string, spa
     return {}, false
 }
 
+check_pattern_names :: proc(scope: ^Local_Name_Scope, pattern: CST_Form, mode: Pattern_Context = .Binding) -> (Compile_Error, bool) {
+    sites: [dynamic]CST_Form
+    defer delete(sites)
+    append_binding_sites(&sites, pattern, mode)
+    for site in sites {
+        if err, bad := check_local_name(scope, site.text, map_name(site.text), site.span); bad { return err, true }
+    }
+    return {}, false
+}
+
 check_local_names :: proc(scope: ^Local_Name_Scope, form: CST_Form) -> (Compile_Error, bool) {
     if len(form.items) == 0 { return {}, false }
     mark := len(scope.names)
@@ -48,18 +58,26 @@ check_local_names :: proc(scope: ^Local_Name_Scope, form: CST_Form) -> (Compile_
             defer delete(params)
             if !ok { return err, true }
             start = 2
+        case "match":
+            if form.items[0].local_call || form.items[0].resolved_transform_head { break }
+            if err, bad := check_local_names(scope, form.items[1]); bad { return err, true }
+            mode := match_pattern_context(form)
+            for i := 2; i+1 < len(form.items); i += 2 {
+                if err, bad := check_pattern_names(scope, form.items[i], mode); bad { return err, true }
+                if err, bad := check_local_names(scope, form.items[i+1]); bad { return err, true }
+                resize(&scope.names, mark)
+            }
+            return {}, false
         case "for":
             vector := form.items[1]
             if vector.kind != .Vector { return {}, false }
-            source := len(vector.items)-1
-            if source >= 3 && vector.items[source-1].text == ":transform" { source -= 2 }
+            source := for_source_index(vector)
             if source < 1 || source > 2 { return {}, false }
             for input in vector.items[source:] {
                 if err, bad := check_local_names(scope, input); bad { return err, true }
             }
             for target in vector.items[:source] {
-                if target.kind != .Symbol { continue }
-                if err, bad := check_local_name(scope, target.text, map_name(target.text), target.span); bad { return err, true }
+                if err, bad := check_pattern_names(scope, target); bad { return err, true }
             }
             start = 2
         case "let", "loop":
@@ -69,7 +87,9 @@ check_local_names :: proc(scope: ^Local_Name_Scope, form: CST_Form) -> (Compile_
             if !ok { return {}, false } // Preserve the normal syntax diagnostic.
             for binding in bindings {
                 if err, bad := check_local_names(scope, binding.value); bad { return err, true }
-                if binding.name != "" && binding.target.kind == .Symbol {
+                if binding.target.kind != .Symbol {
+                    if err, bad := check_pattern_names(scope, binding.target); bad { return err, true }
+                } else if binding.name != "" {
                     spelling := strings.trim_suffix(binding.target.text, ":")
                     if err, bad := check_local_name(scope, spelling, binding.name, binding.target_span); bad { return err, true }
                 }

@@ -849,14 +849,14 @@ parse_param_vector :: proc(form: CST_Form, scope: ^Local_Name_Scope = nil) -> (p
     return params, {}, true
 }
 
-parse_named_returns :: proc(form: CST_Form) -> (fields: [dynamic]Named_Return, err: Compile_Error, ok: bool) {
+parse_named_returns :: proc(form: CST_Form, scope: ^Local_Name_Scope = nil) -> (fields: [dynamic]Named_Return, err: Compile_Error, ok: bool) {
     if form.kind != .Vector {
         return fields, Compile_Error{message = "expected return vector", span = form.span}, false
     }
     i := 0
     for i < len(form.items) {
         name_form := form.items[i]
-        return_name, _, type_start, ok_typed := typed_name_parts(form.items[:], i)
+        return_name, spelling, type_start, ok_typed := typed_name_parts(form.items[:], i)
         if !ok_typed {
             return fields, Compile_Error{message = "expected typed named return such as value: Type", span = name_form.span}, false
         }
@@ -877,6 +877,11 @@ parse_named_returns :: proc(form: CST_Form) -> (fields: [dynamic]Named_Return, e
             parse_type_text_from_forms(form.items[:], type_start)
         if !ok_type {
             return fields, err_type, false
+        }
+        if scope != nil {
+            if collision, bad := check_local_name(scope, spelling, return_name, name_form.span); bad {
+                return fields, collision, false
+            }
         }
         append(&fields, Named_Return{
             name      = return_name,
@@ -1202,7 +1207,7 @@ parse_proc_decl :: proc(form: CST_Form, source: string = "") -> (decl: Proc_Decl
             body_index = next_index
         case .Vector:
             if vector_is_named_returns(return_form) {
-                named, err_named, ok_named := parse_named_returns(return_form)
+                named, err_named, ok_named := parse_named_returns(return_form, &scope)
                 if !ok_named {
                     return decl, err_named, false
                 }
