@@ -63,3 +63,20 @@
       (t.is (and complete (not refreshed) (= arena.offset 0)))
       (t.is (and (= previous (raw-data ids[true])) (= other (raw-data ids[false]))))
       (t.is (and (= ids[true] "agent-b") (= ids[false] "agent-a"))))))
+
+(t.deftest publish-only-a-complete-actor-preview
+  (let [text (os.get-env "ACTOR_ROWS" context.temp-allocator)
+        invalid (os.get-env "ACTOR_INVALID" context.temp-allocator)
+        update (os.get-env "ACTOR_UPDATE" context.temp-allocator)
+        [ids complete] (bundle.actor-snapshot text)
+        active (raw-data ids[true]) other (raw-data ids[false])]
+    (defer (idx.destroy! (addr ids)))
+    (t.is complete)
+    (for [bad ([]string ["[" "[{:id 17}]" invalid])]
+      (t.is (not (bundle.refresh-actors! (addr ids) bad)))
+      (t.is (and (= active (raw-data ids[true])) (= other (raw-data ids[false]))))
+      (t.is (and (= ids[true] "agent-b") (= ids[false] "agent-a"))))
+    (t.is (bundle.refresh-actors! (addr ids) update))
+    (t.is (and (= (len ids) 1) (= ids[true] "agent-c") (not (contains? ids false))))
+    (t.is (bundle.refresh-actors! (addr ids) "[]"))
+    (t.is (= (len ids) 0))))

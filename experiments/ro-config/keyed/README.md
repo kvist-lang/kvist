@@ -76,9 +76,31 @@ two replacements.
 
 A second test tries to refresh the existing snapshot with a one-byte
 arena. Copying the first actor ID fails. The test checks that both old
-buffers and their contents survive. The driver runs all four lifetime
-tests with memory tracking in debug and optimized builds, then checks
-the two invalid borrowing variants by compilation alone.
+buffers and their contents survive.
+
+### Publish a complete actor preview
+
+The [refresh test](key-tests.kvist.in) starts with two groups.
+`refresh-actors!` parses the replacement with `edn.try-read` and checks
+that the result is a bounded vector. A truncated document fails here.
+
+```clojure
+(idx.refresh! actor-id acceptable-actors? ids actors)
+```
+
+Here `ids` points to the current table. The candidate gets its own copies
+before `acceptable-actors?` checks row shapes, control fields and stable
+IDs with `coll.every?`. This second pass is possible because the decoder
+keeps every row alive through the call. The projection guards the string
+conversion even though a non-string ID will fail validation.
+
+One replacement has a valid first actor and a second with `:active "yes"`.
+Rejecting it preserves both original buffers. Sending the first actor
+alone replaces both groups with one entry that survives decoder cleanup.
+An empty vector clears the preview.
+
+The driver runs all five lifetime tests with memory tracking in debug and
+optimized builds, then compiles the two invalid borrowing variants.
 
 ## Measurements on 1 January 2027
 
