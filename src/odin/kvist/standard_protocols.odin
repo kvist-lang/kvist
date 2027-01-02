@@ -98,6 +98,18 @@ standard_protocol_requirement_error :: proc(decls: []IR_Decl) -> Compile_Error {
 // no bytes from a string field. Keep raw handles on the projection path.
 Protocol_Record_Use :: enum {Projection, Scalar_Input}
 
+opaque_handle_value :: proc(e: ^Emitter, ty: string) -> bool {
+    if e == nil { return false }
+    return opaque_handle_type(e, ty) || (standard_protocol_record(e, ty) && !type_text_is_plain_value(e, ty))
+}
+
+opaque_handle_type :: proc(e: ^Emitter, ty: string) -> bool {
+    name := resolved_zero_type_text(e, ty, preserve_distinct = true)
+    if caller_type_variable(e, name) { return false }
+    index, known := e.const_indices[name]
+    return known && e.decls[index].const_decl.is_type_alias && e.decls[index].const_decl.type_alias == "distinct rawptr"
+}
+
 standard_protocol_record :: proc(e: ^Emitter, ty: string, use := Protocol_Record_Use.Projection, depth := 0) -> bool {
     if depth > 16 { return false }
     record, known := find_struct_decl(e, ty)
@@ -107,10 +119,7 @@ standard_protocol_record :: proc(e: ^Emitter, ty: string, use := Protocol_Record
         if type_text_is_plain_value(e, field.ty) { continue }
         if use == .Scalar_Input {
             if field.ty == "string" { continue }
-        } else if index, found := e.const_indices[field.ty]; found {
-            alias := e.decls[index].const_decl
-            if alias.is_type_alias && alias.type_alias == "distinct rawptr" { continue }
-        }
+        } else if opaque_handle_type(e, field.ty) { continue }
         if !standard_protocol_record(e, field.ty, use, depth+1) { return false }
     }
     return true

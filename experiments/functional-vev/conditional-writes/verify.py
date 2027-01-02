@@ -23,7 +23,7 @@ def check_publication(work, env, compiler):
     start = original.index("  (when edit.clear\n", original.index("(defn edit-days "))
     for name, expected in (
         ("publish", "destructuring requires calls with known result signatures"),
-        ("typed", "result 1 is v__DB"),
+        ("typed", "cannot prove a common live input for result 1 of type v__DB"),
     ):
         billing.write_text(original[:start] + (HERE / f"{name}.kvist.in").read_text())
         result = subprocess.run([compiler, "compile", SUITE, "-o", work / f"{name}.odin"],

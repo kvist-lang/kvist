@@ -1,6 +1,7 @@
 package tests
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import kvist "../src/odin/kvist"
@@ -109,4 +110,66 @@ conditional_handles_reject_unproven_storage :: proc(t: ^testing.T) {
         at_binding := issue.span.start >= len(prefix) && issue.span.start < len(prefix)+len(binding)
         testing.expectf(t, !ok && at_binding && issue.message != "", "%s: %s", binding, issue.message)
     }
+}
+
+@(test)
+conditional_handles_require_one_live_origin :: proc(t: ^testing.T) {
+    prefix :: CONDITIONAL_HANDLES + `
+(defstruct Box [handle: Key id: int])
+(defn boxed [b: Box] -> [n: int copy: Box] (return b.id b))
+(defn forward [unused: Token item: Token] -> [value: Token ok: bool] (read item))
+(defn run [h: Token other: Token first: Box second: Box choose: bool]
+  (let [[a b] `
+    for sample in ([]struct{expr: string, bad_slot: int}{
+        {"(if choose (forward other h) (let [alias h] (read alias)))", 0},
+        {"(if choose (boxed first) (do (boxed first)))", 0},
+        {"(if choose (read h) (read other))", 1},
+        {"(if choose (forward h other) (read h))", 1},
+        {"(if choose (let [h other] (read h)) (read h))", 1},
+        {"(if choose (boxed first) (boxed second))", 2},
+        {"(do (set! h other) (read h))", 1},
+    }) {
+        source := fmt.tprintf("%s%s] (println a b)))", prefix, sample.expr)
+        code, issue, ok := kvist.compile_source(source)
+        defer delete(code)
+        defer kvist.compile_error_delete(&issue)
+        if sample.bad_slot == 0 {
+            testing.expectf(t, ok, "%s: %s", sample.expr, issue.message)
+        } else {
+            expected := fmt.tprintf("cannot prove a common live input for result %d", sample.bad_slot)
+            testing.expectf(t, !ok && strings.contains(issue.message, expected), "%s: %s", sample.expr, issue.message)
+        }
+    }
+}
+
+@(test)
+conditional_handles_try_runs_only_selected_branch :: proc(t: ^testing.T) {
+    source :: `(package main)
+(def Token (distinct rawptr))
+(def Key Token)
+(defn inspect [h: Token] -> [copy: Token n: int ok: bool] (return h 5 true))
+(defn skip [h: Key] -> [copy: Key n: int ok: bool] (return h 9 false))
+(defn run [h: Key choose: bool] -> [out: Token n: int hit: bool]
+  (let [[copy n] (try (let [alias h] (if choose (inspect alias) (do (skip alias)))))]
+    (return copy n true)))
+(defn main []
+  (let [n 2 h (Token (rawptr (addr n))) [a count ok] (run h true) [x zero hit] (run h false)]
+    (println (= a h) count ok (= x (Token nil)) zero hit)))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    dir, err := os.make_directory_temp("", "kvist-handle-status-*", context.allocator)
+    if !testing.expect(t, err == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    if !testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/main.odin", dir), output) == nil) { return }
+    state, stdout, stderr, exec_err := os.process_exec(
+        {command = {"odin", "run", dir, "-warnings-as-errors", fmt.tprintf("-out:%s/app", dir)}},
+        context.allocator,
+    )
+    defer delete(stdout)
+    defer delete(stderr)
+    if !testing.expect(t, exec_err == nil && state.exited && state.exit_code == 0, string(stderr)) { return }
+    testing.expect_value(t, string(stdout), "true 5 true true 0 false\n")
 }

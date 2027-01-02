@@ -91,6 +91,14 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form, owner: ^Proc_Decl = n
         return
     }
     head, args := call.items[0].text, call.items[1:]
+    if head == "if" {
+        // Infer the arity once from the first branch. Both try and
+        // destructuring use the same nominal slot compatibility check.
+        results, issue := binding_tuple_types(e, call, -1, owner)
+        if issue.message == "" && len(results) > 1 { return results }
+        delete(results)
+        return
+    }
     // A macro can bind its arguments once before the final call. Resolve
     // that call with the same local types it will see during emission.
     if head == "let" || form_head_is_do(call) {

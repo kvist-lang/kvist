@@ -192,7 +192,9 @@ procedure_body_consumes_parameter :: proc(
     // Copying a string or slice descriptor into a result does not establish
     // ownership of its backing storage. Keep looking for actual consumption
     // (delete, append or a consuming call), including through local aliases.
-    view := parameter_returns_view(param)
+    // Copying an opaque handle also leaves its external owner in place.
+    // Still recognize an actual delete or transfer to a consuming call.
+    view := parameter_returns_view(param) || opaque_handle_value(e, param.ty)
     transfer_final := owned_result && !view && !type_text_has_managed_lifecycle(e, param.ty)
     return body_deletes_or_returns_name(e, body, param.name, transfer_final, can_transfer_return = !view) &&
            !record_forward_can_be_skipped(e, body, param)
