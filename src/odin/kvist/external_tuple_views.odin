@@ -11,7 +11,7 @@ external_forwarding_body :: proc(e: ^Emitter, forms: []CST_Form) -> bool {
             switch decl_head_name(form) {
             case "set!", "addr", "mut", "delete", "defer", "errdefer", "odin", "raw-odin", "free": return false
             case:
-                if _, ends := external_end_argument(e, form); ends { return false }
+                if external_call_ends_owner(e, form) { return false }
             }
         }
         if !external_forwarding_body(e, form.items[:]) { return false }
@@ -24,10 +24,10 @@ external_forwarding_body :: proc(e: ^Emitter, forms: []CST_Form) -> bool {
 external_projection_call :: proc(
     e: ^Emitter, form: CST_Form, index, count: int, query: ^Projection_Query, depth: int,
 ) -> Projection_Source {
-    if depth > 64 { return {} }
+    if depth > 64 || len(form.items) > 65 { return {} }
     // IR lowering and emission must agree before local type inference.
     // Keep every arity-compatible overload for this proof.
-    candidates := external_view_candidates(e, form, false)
+    candidates := external_call_candidates(e, form, false)
     defer delete(candidates)
     if len(candidates) == 0 { return {} }
     args := form.items[1:]

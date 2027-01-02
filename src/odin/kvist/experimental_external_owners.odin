@@ -1,14 +1,23 @@
 package kvist
 
-import "core:strings"
-
 // The caller owns the list and borrows its declarations. A helper body
 // can use the same spelling as an unrelated local at the call site.
-external_view_candidates :: proc(e: ^Emitter, form: CST_Form, infer_arguments: bool) -> (members: [dynamic]^Proc_Decl) {
-    if form.kind != .List || len(form.items) < 2 || len(form.items) > 65 ||
+external_call_candidates :: proc(
+    e: ^Emitter, form: CST_Form, infer_arguments: bool, frame: ^Result_Path_Frame = nil,
+) -> (members: [dynamic]^Proc_Decl) {
+    if form.kind != .List || len(form.items) < 2 ||
        form.items[0].kind != .Symbol || form.items[0].local_call { return }
-    name, fn, _ := resolve_proc_call_decl(e, form.items[0].text)
+    name: string
+    fn: ^Proc_Decl
     defer delete(name)
+    if frame != nil {
+        name = map_name(form.items[0].text)
+        if result_path_shadowed(frame^, name) { return }
+        fn, _ = find_proc_decl(e, name)
+    } else {
+        name, fn, _ = resolve_proc_call_decl(e, form.items[0].text)
+        if fn == nil && infer_arguments { fn = default_overload_member(e, name, form.items[1:]) }
+    }
     if fn != nil { append(&members, fn); return }
     group, found := find_overload_decl(e, name)
     if !found || group.operation != nil || group.derived_overload != nil ||
@@ -22,8 +31,8 @@ external_view_candidates :: proc(e: ^Emitter, form: CST_Form, infer_arguments: b
 external_view_inputs :: proc(
     e: ^Emitter, form: CST_Form, index: int, query: ^Result_Dependency_Query, depth: int,
 ) -> u64 {
-    if depth > 48 { return 0 }
-    candidates := external_view_candidates(e, form, true)
+    if depth > 48 || len(form.items) > 65 { return 0 }
+    candidates := external_call_candidates(e, form, true)
     defer delete(candidates)
     common: u64
     for member, i in candidates {
@@ -100,51 +109,5 @@ external_input_origins :: proc(
             continue
         }
         append(origins, Borrow_Origin{-1, false, true})
-    }
-}
-
-// Resolve an unconditional forwarding call against its own parameter
-// list. A conditional close inside a helper is not a definite close.
-external_end_argument :: proc(e: ^Emitter, call: CST_Form, depth := 0) -> (CST_Form, bool) {
-    if depth > 24 || call.kind != .List || len(call.items) < 2 || call.items[0].local_call { return {}, false }
-    args := direct_arguments(e, call)
-    fn := args.decl
-    if fn == nil { return {}, false }
-    effect := fn.external_lifetime
-    if effect.result != 0 { return {}, false }
-    record_view_dependency(e, fn.name)
-    slot := effect.source-1
-    if slot < 0 {
-        if len(fn.body) != 1 || fn.returns.kind != .None { return {}, false }
-        target, ends := external_end_argument(e, fn.body[0], depth+1)
-        if !ends || target.kind != .Symbol { return {}, false }
-        for param, i in fn.params {
-            if strings.has_prefix(param.ty, "^") && result_symbol_maps_to_name(target, param.name) {
-                slot = i
-                break
-            }
-        }
-        if slot < 0 { return {}, false }
-    }
-    for arg, i in args.actuals {
-        if formal, ok := call_parameter_index(args, i); ok && formal == slot { return arg, true }
-    }
-    return {}, false
-}
-
-external_lower_end :: proc(lowering: ^Ownership_IR_Lowering, form: CST_Form, block: int) {
-    e := lowering.emitter
-    if e == nil { return }
-    ensure_emitter_indexes(e)
-    if !e.external_ends { return }
-    arg, ends := external_end_argument(e, form)
-    if !ends { return }
-    owner, addressed := native_cleanup_address(arg)
-    if !addressed { return }
-    if place, found := ownership_ir_lookup_borrow_name(lowering, owner); found {
-        lowering.result.places[place].external_owner = true
-        _ = ownership_ir_add_event(&lowering.result.graph, block, {
-            kind = .Refresh, place = place, span = arg.span,
-        })
     }
 }

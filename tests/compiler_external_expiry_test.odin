@@ -151,3 +151,36 @@ external_expiry_rechecks_private_import_edits :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+external_expiry_requires_agreement_for_definite_overload_effects :: proc(t: ^testing.T) {
+    when !kvist.EXTERNAL_OWNERS { return }
+    for member in ([]string{"(println n)", "(flush target)"}) {
+        source := fmt.tprintf(`(defn narrow [p: ^Pool n: int] (release-all p))
+(defn wide [target: ^Pool n: i64] %s)
+(def reset (overload narrow wide))
+(defn relay [p: ^Pool] (reset p 1))
+(defn check []
+  (let [pool (Pool) other (Pool) a (acquire (addr pool)) b (acquire (addr other))]
+    (reset (addr pool) 1)
+    (relay (addr other))
+    (println (inspect a) (inspect b))))`, member)
+        check_external_expiry(t, source, {"a", "b"}, .Conservative if member == "(println n)" else .Definite)
+    }
+}
+
+@(test)
+external_expiry_requires_evidence_in_recursive_helpers :: proc(t: ^testing.T) {
+    when !kvist.EXTERNAL_OWNERS { return }
+    for terminal in ([]string{"(println n)", "(flush p)"}) {
+        source := fmt.tprintf(`(defn visit [p: ^Pool n: int] (if (> n 0) (step p (- n 1)) %s))
+(defn step [p: ^Pool n: int] (visit p n))
+(defn check [n: int]
+  (let [pool (Pool) ticket (acquire (addr pool))]
+    (step (addr pool) n)
+    (println (inspect ticket))))`, terminal)
+        reads: []string
+        if terminal == "(flush p)" { reads = {"ticket"} }
+        check_external_expiry(t, source, reads, .Conservative)
+    }
+}
