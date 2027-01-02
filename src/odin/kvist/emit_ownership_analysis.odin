@@ -488,8 +488,40 @@ collect_parameter_cleanup_sites :: proc(
     replacements: []CST_Form = nil,
     let_items: []CST_Form = nil, binding_index := 0,
 ) {
+    if depth > 32 || len(form.items) == 0 { return }
     head, ok := form_head_symbol_text(form)
-    if !ok || depth > 32 || head == "fn" || head == "quote" || head == "quasiquote" { return }
+    if !ok {
+        // Literal elements are expressions, including the first one.
+        for item in form.items { collect_parameter_cleanup_sites(sites, item, name, depth+1, guard) }
+        return
+    }
+    if head == "fn" || head == "quote" || head == "quasiquote" { return }
+    if head == "for" && len(form.items) >= 3 && form.items[1].kind == .Vector {
+        binding := form.items[1]
+        for input in binding.items[for_source_index(binding):] {
+            collect_parameter_cleanup_sites(sites, input, name, depth+1, guard)
+        }
+        hidden: [dynamic]string
+        defer delete(hidden)
+        append_for_shadow_names(binding, &hidden)
+        if !contains_text(hidden[:], name) {
+            collect_parameter_cleanup_body(sites, form.items[2:], name, depth+1, guard)
+        }
+        return
+    }
+    if head == "match" && !form.items[0].local_call && !form.items[0].resolved_transform_head && len(form.items) >= 4 {
+        collect_parameter_cleanup_sites(sites, form.items[1], name, depth+1, guard)
+        captures: [dynamic]CST_Form
+        defer delete(captures)
+        mode := match_pattern_context(form)
+        arms: for i := 2; i+1 < len(form.items); i += 2 {
+            clear(&captures)
+            append_binding_sites(&captures, form.items[i], mode)
+            for capture in captures { if result_symbol_maps_to_name(capture, name) { continue arms } }
+            collect_parameter_cleanup_sites(sites, form.items[i+1], name, depth+1, guard)
+        }
+        return
+    }
     for item in form.items[1:] {
         arg := item
         for arg.kind == .List && len(arg.items) >= 2 &&

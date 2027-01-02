@@ -308,6 +308,8 @@ FOCUSED = (
     "external_expiry_rechecks_private_import_edits",
     "external_expiry_requires_agreement_for_definite_overload_effects",
     "external_expiry_requires_evidence_in_recursive_helpers",
+    "external_expiry_distinguishes_loop_sources_from_inner_bindings",
+    "external_expiry_respects_match_bindings",
     "external_views_follow_the_selected_result_and_owner",
     "external_views_distinguish_lexical_owners_and_branch_paths",
     "external_views_require_overload_agreement",

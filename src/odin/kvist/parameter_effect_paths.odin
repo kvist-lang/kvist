@@ -26,6 +26,10 @@ parameter_effect_paths :: proc(
 ) -> Parameter_Effect_Paths {
     if len(form.items) == 0 { return {.Fallthrough} }
     if depth > 32 { return {.Fallthrough, .Returned, .Applied} }
+    if form.kind != .List { return parameter_effect_sequence(form.items[:], sites, depth) }
+    if ownership_ir_nonempty_slice_literal(form, false) {
+        return parameter_effect_sequence(form.items[1].items[:], sites, depth)
+    }
     head := decl_head_name(form)
     switch head {
     case "quote", "quasiquote", "fn": return {.Fallthrough}
@@ -46,6 +50,13 @@ parameter_effect_paths :: proc(
         paths += parameter_effect_paths(form.items[2], sites, depth+1)
         if len(form.items) == 4 { paths += parameter_effect_paths(form.items[3], sites, depth+1) }
         else { paths += {.Fallthrough} }
+        return paths
+    case "for":
+        if len(form.items) < 3 || form.items[1].kind != .Vector { return {.Fallthrough} }
+        header := form.items[1]
+        paths := parameter_effect_sequence(header.items[for_source_index(header):], sites, depth)
+        // The input runs once even if there are no iterations.
+        if .Fallthrough in paths { paths += parameter_effect_sequence(form.items[2:], sites, depth) }
         return paths
     case "let":
         if len(form.items) < 3 { return {.Fallthrough} }

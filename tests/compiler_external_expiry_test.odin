@@ -184,3 +184,43 @@ external_expiry_requires_evidence_in_recursive_helpers :: proc(t: ^testing.T) {
         check_external_expiry(t, source, reads, .Conservative)
     }
 }
+
+@(test)
+external_expiry_distinguishes_loop_sources_from_inner_bindings :: proc(t: ^testing.T) {
+    when !kvist.EXTERNAL_OWNERS { return }
+    for sample in ([]struct{body: string, reads: []string, confidence: kvist.Compile_Warning_Confidence}{
+        {"(for [p xs] (flush p))", nil, .Conservative},
+        {"(for [q xs] (flush p))", {"ticket"}, .Conservative},
+        {"(for [p (end-then-read p)] (println p))", {"ticket"}, .Definite},
+        {"(let [values ([]int [(end-then-count p)])] (println values))", {"ticket"}, .Definite},
+    }) {
+        source := fmt.tprintf(`(defn end-then-read [p: ^Pool] -> []int (flush p) nil)
+(defn end-then-count [p: ^Pool] -> int (flush p) 1)
+(defn walk [p: ^Pool xs: []^Pool] %s)
+(defn check [xs: []^Pool]
+  (let [pool (Pool) ticket (acquire (addr pool))]
+    (walk (addr pool) xs)
+    (println (inspect ticket))))`, sample.body)
+        check_external_expiry(t, source, sample.reads, sample.confidence)
+    }
+}
+
+@(test)
+external_expiry_respects_match_bindings :: proc(t: ^testing.T) {
+    when !kvist.EXTERNAL_OWNERS { return }
+    for sample in ([]struct{arm: string, reads: []string}{
+        {"(Choice :index p) (consume p)", nil},
+        {"(Choice :index _) (end-then-count p)", {"ticket"}},
+    }) {
+        source := fmt.tprintf(`(defn end-then-count [p: ^Pool] -> int (flush p) 1)
+(defn identity-index [n: int] -> int n)
+(def consume (overload end-then-count identity-index))
+(defunion Choice [index: int other: bool])
+(defn choose [p: ^Pool c: Choice] -> int (match c %s _ 0))
+(defn check [c: Choice]
+  (let [pool (Pool) ticket (acquire (addr pool))]
+    (println (choose (addr pool) c))
+    (println (inspect ticket))))`, sample.arm)
+        check_external_expiry(t, source, sample.reads, .Conservative)
+    }
+}
