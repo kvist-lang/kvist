@@ -1,0 +1,21 @@
+;; Appended to the pinned collections suite to reuse the actual fixture.
+(defn- user-by-number [base: v.DB id: int] -> [item: v.Entity status: v.Read-Error]
+  (return (try (v.get base id)) .Ok))
+
+(defn- account-count [base: v.DB id: int] -> [n: int status: v.Read-Error]
+  (let [user (try (user-by-number base id))
+        accounts (try (v.referrers user a.owner))]
+    (return (count accounts) .Ok)))
+
+(t.deftest overloaded-record-readers
+  (let [memory (raw.Memory)
+        base (fixture (addr memory))
+        [n hit] (account-count base 100)
+        [none empty-status] (account-count base 102)
+        [_ missing] (account-count base 9999)
+        [_ invalid] (account-count base 0)]
+    (defer (raw.close (addr memory)))
+    (t.is (and (= hit .Ok) (= n 3)))
+    (t.is (and (= empty-status .Ok) (= none 0)))
+    (t.is (= missing .Missing))
+    (t.is (= invalid .Invalid))))

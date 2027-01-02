@@ -23,3 +23,22 @@ The reads allocate nothing through the context allocator. After both hits
 and misses, the returned name must still point to the same live
 allocation as a direct lookup. The test reads it before `v.close`.
 Closing the owner must leave zero live allocations and zero bytes.
+
+## Overloaded record readers
+
+The [record example](records.kvist) reads an entity by ID, follows its
+incoming links, and counts them. The first reader returns the entity
+directly from `try`. The second binds a view containing a database
+handle and uses it while the database is live.
+
+```sh
+python3 -Bu experiments/functional-vev/try-lookup/records.py \
+  --vev ~/Projects/vev --compiler ./kvist
+```
+
+The [driver](records.py) appends the test to a temporary copy of Vev
+`43e9cd1d254adc19fb5f2f8908b4cb35314d68b6`. It uses the library's real
+overloads and collection fixture. The two users have three and zero
+accounts. An absent user returns `.Missing` and an ID below the user
+range returns `.Invalid`. Both builds run the 12 existing tests and the
+new test with memory tracking. No change to Vev's library is required.

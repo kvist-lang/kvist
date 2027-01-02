@@ -14,6 +14,8 @@ signature at the caller's file, line and column.
 The [typed lookup check](try-lookup/README.md) compares explicit result
 pairs with `try` on Vev's text and number keys. It checks that borrowed
 text still refers to the live database allocation after the reader returns.
+The [record check](try-lookup/README.md#overloaded-record-readers) exercises
+`try` on an entity and the incoming links selected by an overloaded reader.
 
 The [external owner check](external-owners/README.md) compares live
 and expired invoice revisions across a write, a clear and retention

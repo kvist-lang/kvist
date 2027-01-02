@@ -27,7 +27,7 @@ def check(work, compiler, env, variant, count=8, suite=SUITE):
 
 
 @contextmanager
-def snapshot(revision, description):
+def snapshot(revision, description, *additional_paths):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("--vev", type=Path, required=True)
     parser.add_argument("--compiler", type=Path, required=True)
@@ -40,7 +40,7 @@ def snapshot(revision, description):
         for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
             env.pop(key, None)
         archive = subprocess.check_output(
-            ["git", "-C", args.vev.resolve(), "archive", revision, "experiments/functional"], env=env)
+            ["git", "-C", args.vev.resolve(), "archive", revision, "experiments/functional", *additional_paths], env=env)
         subprocess.run(["tar", "-xf", "-"], cwd=work, input=archive, check=True)
         print(f"Vev {revision}")
         yield work, args.compiler.resolve(), env
