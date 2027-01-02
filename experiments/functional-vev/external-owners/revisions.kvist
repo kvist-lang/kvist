@@ -1,0 +1,23 @@
+(package revisions)
+(import v "../../../experiments/functional/vev")
+(import a "../accounts")
+(import b "../billing")
+
+(defn alias [db: v.DB] -> v.DB db)
+
+(defn setup [base: v.DB] -> v.DB
+  (let [[account error] (a.edit base 100 (a.Details "Syd" "100000002"))
+        [db report] (b.install account .Current)]
+    (when (or (!= error .None) (!= report.status .Ready)) (panic "invalid invoice fixture"))
+    db))
+
+;; Both branches publish into the same timeline. Keep each binding at
+;; its write site, as the caller cannot infer the new handle's lifetime.
+(defn edit [db: v.DB clear: bool] -> v.DB
+  (if clear
+    (let [[after issue] (b.edit-days db (b.Terms :id 100 :clear true))]
+      (when (!= issue .None) (panic "could not clear invoice terms"))
+      after)
+    (let [[after issue] (b.edit-days db (b.Terms :id 100 :days 30))]
+      (when (!= issue .None) (panic "could not set invoice terms"))
+      after)))

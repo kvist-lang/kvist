@@ -1,0 +1,33 @@
+(package tests)
+(import t "kvist:test")
+(import v "../../../experiments/functional/vev")
+(import b "../billing")
+(import r "../revisions")
+
+(t.deftest aliases-share-one-owner
+  (let [owner (v.Memory)
+        initial (v.empty (addr owner))
+        forwarded (r.alias initial)]
+    (t.is (= (v.basis initial) 0))
+    (t.is (= (v.basis forwarded) 0))
+    (v.close (addr owner))))
+
+(t.deftest copied-history-has-its-own-owner
+  (let [writer (v.Memory) keeper (v.Memory)
+        db (r.setup (v.empty (addr writer)))
+        written (r.edit db false)
+        cleared (r.edit written true)
+        [copy ok] (v.retain-recent (addr keeper) cleared 2)]
+    (when (not ok) (panic "retention failed"))
+    (let [[prior issue] (v.at copy (- (v.basis copy) 1))
+          revision (v.basis cleared)]
+      (when (!= issue .None) (panic "retained parent missing"))
+      (t.is (= (v.basis written) (+ (v.basis db) 1)))
+      (t.is (= revision (+ (v.basis written) 1)))
+      (v.close (addr writer))
+      (t.is (= (v.basis copy) revision))
+      (t.is (= (v.basis prior) (- revision 1)))
+      (let [[days present] (b.payment-days (v.entity prior 100))
+            [_ after] (b.payment-days (v.entity copy 100))]
+        (t.is (and present (= days 30) (not after))))
+      (v.close (addr keeper)))))

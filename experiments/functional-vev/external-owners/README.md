@@ -1,0 +1,47 @@
+# Invoice revisions and external owners
+
+Run from the Kvist checkout with Odin on `PATH` and a Vev checkout
+containing `f70d79f96329885cf381e606d22d696701fc221d`.
+
+```sh
+python3 -Bu experiments/functional-vev/external-owners/verify.py \
+  --vev ~/Projects/vev --compiler ./kvist
+```
+
+For an installed compiler, add `--library` pointing at its installation
+root. The [driver](verify.py) works in a temporary archive of Vev.
+
+The [live tests](main.kvist) run with memory tracking in debug and
+optimized builds. An [imported helper](revisions.kvist) passes a database
+through unchanged and another helper writes or clears the payment terms.
+Both writes advance the revision. The test retains two revisions in a
+second owner and closes the writer. It then reads 30 days from the
+retained parent and verifies the field is absent in the retained child.
+
+## Where the lifetime comes from
+
+In Vev's `experiments/functional/vev/core.kvist`, `DB` is a distinct
+raw pointer. `publish` links a revision into a `Memory` chain and
+`close` releases that entire chain. In `edit.kvist`, `retain-recent`
+publishes copies into the destination chain. Keeping a copy alive
+does not prolong the lifetime of the original handle.
+
+| Handle | Where it came from | Last valid read |
+| --- | --- | --- |
+| `initial`, `forwarded` | Empty database and an imported alias | Before closing `owner` |
+| `written`, `cleared` | The two branches of the imported invoice edit | Before closing `writer`, even after retention |
+| `copy`, `prior` | Retained child and its parent from `v.at` | After closing `writer` and before closing `keeper` |
+
+## Compile-only checks
+
+For each handle the driver compiles the same `v.basis` read immediately
+before and immediately after the relevant `v.close`. The valid control
+must compile cleanly. The driver reports diagnostics on the expired
+case or verifies that the generated read follows the close. It never
+runs these modified programs.
+
+Kvist `f5589ebe` diagnosed **0 of 6** expired reads with
+`--ownership-audit`. The driver reports improvements in that count.
+The [conditional write check](../conditional-writes/README.md) separately
+tests which handles can leave a shared binding. The identity of a copied
+handle alone cannot tell the compiler when its external owner closes.
