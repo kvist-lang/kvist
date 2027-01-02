@@ -18,13 +18,21 @@ managed `Data` value directly or through a record retains it without
 a deep copy. Both captures remain valid after the original bindings
 leave scope. A staged record keeps its lexical owner.
 When a fresh record containing Data goes directly into a local union,
-the compiler installs cleanup on the union. The last three cases
+the compiler installs cleanup on the union. Three cases
 exercise a named constructor, a positional constructor in a nested
 initializer and a captured Data reference that survives its subject.
 In the last case the explicit `v: Data` gives the expression its result
 type. The selected branch already returns one owned reference.
 
-The [driver](verify.py) runs the tracked tests on a fresh compilation,
+For the imported `Target` union, `match` and a `case` type switch must
+return the caller's original `^Counter`. The caller mutates the captured
+pointer and checks the change through both the original and the switch
+result. The tracker must see one allocation and no frees until the caller
+frees the counter. A typed `nil` still selects the pointer arm. The
+integer variant and empty union return a separate fallback pointer.
+Each match evaluates its subject once.
+
+The [driver](verify.py) runs nine tracked tests on a fresh compilation,
 then changes only a comment in the client and recompiles using the same
 cache. Generated files stay outside the client package so the unchanged
 import can reuse its snapshot. It also tests the optimized binary.

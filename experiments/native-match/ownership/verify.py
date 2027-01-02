@@ -29,7 +29,7 @@ def check(work, env, *command, error=None):
         if result.returncode <= 0 or error not in log or "probe.kvist:" not in log:
             raise RuntimeError(f"Expected {error}\n{log[:2000]}")
         return
-    if (result.returncode or "Finished 7 tests in " not in log or "All tests were successful" not in log
+    if (result.returncode or "Finished 9 tests in " not in log or "All tests were successful" not in log
             or "Memory tracking is enabled" not in log
             or any(mark in log for mark in ("+++ leak", "+++ bad free", "warning[KVO", "[WARN "))):
         raise RuntimeError(log[:3000])
@@ -53,7 +53,7 @@ def verify(work, cli, library):
     check(work, env, "odin", "test", output, "-file", "-o:speed", "-warnings-as-errors",
           "-define:ODIN_TEST_THREADS=1", "-define:ODIN_TEST_TRACK_MEMORY=true",
           "-define:ODIN_TEST_FAIL_ON_BAD_MEMORY=true", f"-out:{work / 'speed'}")
-    print("Seven tracked tests passed cold, after a client edit and with optimization.")
+    print("Nine tracked tests passed cold, after a client edit and with optimization.")
 
     probe = app / "probe.kvist"
     for source, error in (

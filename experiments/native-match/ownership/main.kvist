@@ -100,3 +100,50 @@
                   (m.Packet :row (m.Row :values items)) items
                   _ nil)]
     (t.is (= v [4 5]))))
+
+(defn- observed-target [target: m.Target visits: ^int] -> m.Target
+  (inc! visits^)
+  target)
+
+(defn- matched [target: m.Target visits: ^int fallback: ^m.Counter] -> ^m.Counter
+  (match (observed-target target visits)
+    (m.Target :counter ptr) ptr
+    _ fallback))
+
+(defn- switched [target: m.Target fallback: ^m.Counter] -> ^m.Counter
+  (case target
+    (^m.Counter ptr) ptr
+    fallback))
+
+(t.deftest pointer-capture-preserves-the-callers-allocation
+  (let [allocator context.allocator track (zero mem.Tracking-Allocator)]
+    (mem.tracking-allocator-init (addr track) allocator allocator)
+    (defer (mem.tracking-allocator-destroy (addr track)))
+    (set! context.allocator (mem.tracking-allocator (addr track)))
+    (let [counter (alloc m.Counter)
+          target (m.Target :counter counter)
+          visits 0
+          captured (matched target (addr visits) nil)
+          reference (switched target nil)
+          same (and (= captured counter) (= reference counter))
+          frees track.total-free-count]
+      (when (and same (= frees 0)) (inc! captured^.n))
+      (let [visible (and same (= frees 0) (= reference^.n 1) (= counter^.n 1))]
+        (when (= frees 0) (free counter))
+        (set! context.allocator allocator)
+        (t.is (= visits 1))
+        (t.is same)
+        (t.is visible)
+        (t.is (= frees 0))
+        (t.is (= track.total-allocation-count 1))
+        (t.is (= track.total-free-count 1))))))
+
+(defn- agrees [target: m.Target fallback: ^m.Counter expected: ^m.Counter] -> bool
+  (let [visits 0 captured (matched target (addr visits) fallback)]
+    (and (= visits 1) (= captured expected) (= captured (switched target fallback)))))
+
+(t.deftest a-typed-nil-still-selects-the-pointer-arm
+  (let [absent: ^m.Counter nil other (m.Counter) fallback (addr other)]
+    (t.is (agrees (m.Target :counter absent) fallback nil))
+    (t.is (agrees (m.Target :other 7) fallback fallback))
+    (t.is (agrees (zero m.Target) fallback fallback))))

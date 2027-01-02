@@ -7,3 +7,6 @@
 
 (defstruct Row [values: Data])
 (defunion Packet [row: Row values: Data])
+
+(defstruct Counter [n: int])
+(defunion Target [counter: ^Counter other: int])
