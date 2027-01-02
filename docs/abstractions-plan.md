@@ -15,8 +15,8 @@ now follows a borrow through a returned record, indexed storage and a
 read-only tree traversal. The [conditional handle check](ownership.md#returning-the-same-opaque-handle)
 now accepts an unchanged input across `if`, `let`, `do` and `try`.
 The [invoice tests](../experiments/functional-vev/conditional-writes/README.md)
-compare shared and branch-local bindings. A write that publishes a new
-revision still needs a binding inside each branch.
+compare shared and branch-local bindings. In standard builds the write
+still needs a binding inside each branch.
 
 The [indexed Vev lookup](../experiments/functional-vev/indexed-calls/README.md)
 exercises the shared decision for ordinary overloads with named results.
@@ -27,7 +27,10 @@ and still lack a unique body for lifetime analysis.
 The [overloaded record readers](../experiments/functional-vev/try-lookup/README.md#overloaded-record-readers)
 now work in the standard compiler. The result of a uniquely selected
 member can include an opaque handle or static text. The compiler still
-requires a cleanup proof for partial results.
+requires a cleanup proof for partial results. An unchanged record from
+an earlier checked call can now carry that proof to the next overload.
+The Vev chain reads a user, their accounts and the invoices for those
+accounts in one sequence of `try` bindings.
 
 The [external owner check](../experiments/functional-vev/external-owners/README.md)
 compares the same six reads before and after closing their owners. With
@@ -36,11 +39,17 @@ the original library there are no expiry diagnostics. With five
 all six expired reads produce KVO005 and all six live controls are clean.
 Only the library in a temporary archive changes.
 
-Next, use that evidence to check a shared binding across the two invoice
-writes. Require a live owner on both branches, diagnose a read after
-either possible owner closes and preserve the independent copy in the
-other owner. Keep this opt-in until the proof also handles an unknown
-branch and does not relax ordinary cleanup checks.
+With the same declarations, both invoice writes now share a binding.
+The [compiler tests](../tests/compiler_conditional_views_test.odin)
+also choose between different owners. Closing either possible owner
+invalidates a later read of the selected view. An independent retained
+copy stays valid. A helper with even one unknown return is rejected.
+
+Next, fix the [missing warning](review-2027-01-01.md#remaining-gap-in-conditional-expiry)
+when a helper closes an owner only on one path. Compare the same
+operation inline and across an import. A possible close must reach the caller without turning into
+an unconditional close. Check the live alternative, retained copies and
+a new view opened after the call. Keep the experiment opt-in.
 
 ### Continuing application and library checks
 

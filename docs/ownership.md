@@ -343,6 +343,30 @@ checks five declarations across imported helpers. A use after expiry
 produces KVO005. An overload group must agree on the actual source before
 the caller can rely on it.
 
+The [conditional tests](../tests/compiler_conditional_views_test.odin)
+use a single binding even when the selected result can come from two
+different owners.
+
+```clojure
+(let [[ticket ok] (if choose-left (previous left) (previous right))]
+  (when ok (inspect ticket)))
+```
+
+Each arm must call a procedure that publishes a view, directly or through
+a helper. On each return the helper must supply a declared view or pass
+through an input unchanged. For each result the possible overloads must
+agree on the argument positions after keyword arguments are mapped.
+The source must be a handle already in scope or the address of an
+enclosing owner. A branch-local allocation, an unknown return or a
+conflicting overload prevents the binding.
+
+The compiler tracks each source in its own control-flow branch. Keep
+both possible owners alive until the last read. Closing either one
+before reading `ticket` can produce KVO005. The boolean and a copy
+retained in another pool have independent lifetimes. The
+[invoice driver](../experiments/functional-vev/conditional-writes/README.md#publishing-a-new-revision)
+runs the same writes with overloaded calls and with typed helpers.
+
 The experiment accepts one effect per declaration. The end effect
 requires a pointer parameter and tracks the address of a named local,
 including a direct forwarding procedure. Arbitrary pointer aliases,

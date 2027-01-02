@@ -2066,11 +2066,14 @@ requires a separate ownership proof.
 For a uniquely selected member, Kvist checks text and supported native
 buffers against the selected body, including partial results on failure.
 A record may contain an opaque handle. If it also contains text, every
-return path must establish static text or an empty field. An owned field
-or text forwarded from an input does not satisfy this check. Use an
-explicit tuple binding when the caller needs to handle that storage.
+return path must establish static text or an empty field. A later
+overload can embed an unchanged record from an earlier `try` in the same
+binding sequence. Kvist carries the proof through the argument that
+supplied that record. Taking its address, changing it or shadowing the
+binding prevents reuse of the proof. An arbitrary input record or an
+owned text field still requires explicit handling of the partial result.
 The [Vev example](../experiments/functional-vev/try-lookup/README.md#overloaded-record-readers)
-propagates an error through two record lookups without changing dispatch.
+follows a user through accounts to invoices and propagates lookup errors.
 The [overload tests](../tests/compiler_try_overload_test.odin) cover both
 declaration orders and failure propagation.
 

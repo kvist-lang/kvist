@@ -15,7 +15,8 @@ The [typed lookup check](try-lookup/README.md) compares explicit result
 pairs with `try` on Vev's text and number keys. It checks that borrowed
 text still refers to the live database allocation after the reader returns.
 The [record check](try-lookup/README.md#overloaded-record-readers) exercises
-`try` on an entity and the incoming links selected by an overloaded reader.
+`try` on an entity and on both overloads of the incoming link reader.
+It follows a user to accounts and then to invoices.
 
 The [external owner check](external-owners/README.md) compares live
 and expired invoice revisions across a write, a clear and retention
@@ -213,9 +214,11 @@ also applies when a record wraps the handle.
   (let [[after error] (if remove (clear db) (write db 42))] error))
 ```
 
-The actual Vev writes can publish new revisions. The same check covers
-the [two remaining restrictions](conditional-writes/README.md#publishing-a-new-revision)
-on combining these calls. Vev keeps the bindings inside each branch.
+The actual Vev writes can publish new revisions. Vev keeps the
+bindings inside each branch with standard Kvist. With five library
+lifetime declarations the [experimental build](conditional-writes/README.md#publishing-a-new-revision)
+also accepts both forms of the shared write and diagnoses reads after
+the writer closes.
 The [compiler tests](../../tests/compiler_conditional_binding_test.odin)
 cover incompatible results.
 
