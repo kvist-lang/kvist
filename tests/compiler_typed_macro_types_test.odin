@@ -33,6 +33,7 @@ typed_macro_type_validation_precedes_body_and_rejects_forged_targets :: proc(t: 
 (defstruct Row [id: int])
 (defenum Status [OK Bad])
 (def value 1)
+(def RowPtr ^Row)
 (defmacro ignore [T: Type] 42)
 (defmacro forge [T: Type] (count (type.fields (symbol "Row"))))
 (defmacro wrong [T: Type] (count (type.fields T)))
@@ -40,6 +41,8 @@ typed_macro_type_validation_precedes_body_and_rejects_forged_targets :: proc(t: 
 (defn run [] -> int `
     for pair in ([][2]string{
         {"(ignore Missing)", "Type parameter T requires a visible type"},
+        {"(ignore ^Row)", "Type parameter T requires a visible type"},
+        {"(ignore RowPtr)", "Type parameter T requires a visible type"},
         {"(ignore value)", "Type parameter T requires a visible type"},
         {"(forge Row)", "type.fields expects a Type parameter"},
         {"(wrong Status)", "type.fields expects a defstruct"},

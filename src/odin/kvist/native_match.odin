@@ -60,6 +60,29 @@ native_match_visible :: proc(top: CST_Top_Form) -> bool {
     return here != "" && here == there
 }
 
+// Keep the complete type for the switch. Strip pointer layers only on
+// the borrowed syntax used to look up the declaration.
+native_match_pointee :: proc(ref: CST_Form) -> (base: CST_Form, indirect: bool) {
+    base = ref
+    for base.kind == .List && len(base.items) == 2 && is_symbol(base.items[0], "ptr") {
+        base = base.items[1]
+        indirect = true
+    }
+    if base.kind == .Symbol && strings.has_prefix(base.text, "^") {
+        base.text = strings.trim_left(base.text, "^")
+        indirect = true
+    }
+    return
+}
+
+// Scalar spellings such as char and float and slices of builtin values
+// need no declaration. Never use normalized Odin text to find a named type.
+native_match_builtin_target :: proc(base: CST_Form) -> bool {
+    ty, _, parsed := parse_type_text(base)
+    if !parsed { return false }
+    return ty == "Data" || type_text_is_builtin_odin_scalar(strings.trim_prefix(ty, "[]"))
+}
+
 native_match_inspect :: proc(form: CST_Form, macros: []User_Macro, bindings: []Macro_Binding) -> (Macro_Value, Compile_Error, bool) {
     arg, issue, ok := macro_eval_expr(form.items[1], macros, bindings)
     if !ok { return {}, issue, false }
@@ -84,8 +107,14 @@ native_match_inspect :: proc(form: CST_Form, macros: []User_Macro, bindings: []M
             return {}, {message = "expected a declared field or payload", span = macro_generated_span(form.span)}, false
         }
         child := value.items[1]
-        if len(value.items) == 2 && child.kind == .Symbol {
-            if id, visible := typed_macro_resolve_type(child); visible {
+        if len(value.items) == 2 {
+            if id, visible := typed_macro_resolve_type(child, member = true); visible {
+                if id == 0 {
+                    // type-case needs one symbol, including for (ptr T).
+                    ty, issue, parsed := parse_type_text(child)
+                    if !parsed { return {}, issue, false }
+                    return macro_owned_form_value(runtime_macro_symbol(ty, child.span)), {}, true
+                }
                 child.member_origin = .None
                 child.typed_declaration = id
                 return macro_owned_form_value(clone_cst_form(child)), {}, true

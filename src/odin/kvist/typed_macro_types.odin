@@ -75,16 +75,30 @@ typed_macro_declaration :: proc(id: u32) -> (CST_Top_Form, bool) {
     return scope.generated_types[i], true
 }
 
-typed_macro_resolve_type :: proc(ref: CST_Form) -> (u32, bool) {
+// Only member binding may look through a pointer for visibility. A
+// successful lookup with ID zero permits binding the original type but
+// grants no access to the pointee's fields or variants.
+typed_macro_resolve_type :: proc(ref: CST_Form, member := false) -> (u32, bool) {
     // An imported macro may pass a caller's bound Type through helpers.
     // It cannot use a constructed name to look up an unrelated caller type.
     imported := active_compile_helpers != nil && active_compile_helpers.imported_macro &&
                 (ref.typed_declaration == 0 || ref.member_origin != .None)
     current := ref
+    indirect := false
     // Session declarations may replace an earlier declaration. Follow
     // simple aliases only. Every link must have package visibility.
     for _ in 0..<64 {
-        if type_text_is_builtin_odin_scalar(current.text) || current.text == "Data" {
+        if member {
+            // Aliases can introduce a pointer at any link. Only the
+            // original syntax has the spelling and import provenance
+            // needed to check visibility in the declaring package.
+            base, pointer := native_match_pointee(current)
+            current = base
+            indirect = indirect || pointer
+        }
+        if indirect && native_match_builtin_target(current) { return 0, true }
+        if current.kind != .Symbol || current.text == "" { return 0, false }
+        if !indirect && (type_text_is_builtin_odin_scalar(current.text) || current.text == "Data") {
             return max(u32), true
         }
         if imported && current.source_text == "" { return 0, false }
@@ -97,6 +111,7 @@ typed_macro_resolve_type :: proc(ref: CST_Form) -> (u32, bool) {
         if planning_native_match() && !native_match_visible(top) { return 0, false }
         switch decl_head_name(decl) {
         case "defstruct", "defstruct-", "defenum", "defenum-", "defunion", "defunion-":
+            if indirect { return 0, true }
             return id, true
         case "def", "def-":
             if len(decl.items) != 3 { return 0, false }
@@ -105,7 +120,6 @@ typed_macro_resolve_type :: proc(ref: CST_Form) -> (u32, bool) {
             if decl_head_name(current) == "distinct" && len(current.items) == 2 {
                 current = current.items[1]
             }
-            if current.kind != .Symbol { return 0, false }
         case: return 0, false
         }
     }
