@@ -10,6 +10,7 @@ CONDITIONAL_HANDLES :: `(package main)
 (def Token (distinct rawptr))
 (def Key Token)
 (defn read [input: Token] -> [value: Token ok: bool] (return input true))
+(defn echo [item: $T] -> [copy: T ok: bool] (return item true))
 (defn alternate [item: Key] -> [result: Key hit: bool] (return item false))
 `
 
@@ -19,6 +20,7 @@ conditional_handles_preserve_aliases_and_scope :: proc(t: ^testing.T) {
         {"(if choose (read h) (alternate h))", "Token"},
         {"(if choose (alternate h) (read h))", "Key"},
         {"(if choose (let [h h] (read h)) (do (alternate h)))", "Token"},
+        {"(if choose (read h) (echo h))", "Token"},
         {"(do (alternate h))", "Key"},
         {"(let [h h] (read h))", "Token"},
     }) {
@@ -172,4 +174,44 @@ conditional_handles_try_runs_only_selected_branch :: proc(t: ^testing.T) {
     defer delete(stderr)
     if !testing.expect(t, exec_err == nil && state.exited && state.exit_code == 0, string(stderr)) { return }
     testing.expect_value(t, string(stdout), "true 5 true true 0 false\n")
+}
+
+@(test)
+conditional_handles_recheck_imported_helper :: proc(t: ^testing.T) {
+    dir, problem := os.make_directory_temp("", "kvist-handle-*", context.allocator)
+    if !testing.expect(t, problem == nil) { return }
+    defer delete(dir)
+    defer os.remove_all(dir)
+    main := fmt.tprintf("%s/main.kvist", dir)
+    path := fmt.tprintf("%s/lib/read.kvist", dir)
+    cache := fmt.tprintf("%s/cache", dir)
+    testing.expect(t, os.make_directory(fmt.tprintf("%s/lib", dir)) == nil)
+    testing.expect(t, os.make_directory(cache) == nil)
+    source :: `(package main)
+(import lib "./lib")
+(defn run [h: lib.Token other: lib.Token choose: bool] -> [out: lib.Token ok: bool]
+  (let [[picked hit] (if choose (lib.read h other) (lib.read h h))]
+    (return picked hit)))`
+    testing.expect(t, os.write_entire_file_from_string(main, source) == nil)
+    for changed, i in ([]bool{false, false, true, false}) {
+        body := fmt.tprintf(`(package lib)
+(def Token (distinct rawptr))
+(defn- pick [a: Token b: Token] -> Token %s)
+(defn read [a: Token b: Token] -> [out: Token ok: bool] (return (pick a b) true))`, "b" if changed else "a")
+        testing.expect(t, os.write_entire_file_from_string(path, body) == nil)
+        inputs := [?]kvist.Import_Fingerprint{{path, 2 if changed else 1}}
+        for root in ([]string{cache, ""}) {
+            graph, issue, ok := kvist.compile_path_with_package_artifacts(
+                main, nil, root, imports_key = "graph", import_inputs = inputs[:],
+            )
+            defer kvist.compile_error_delete(&issue)
+            defer kvist.package_emit_result_delete(&graph)
+            if changed {
+                testing.expectf(t, !ok && strings.contains(issue.message, "cannot prove a common live input"), "cache %s: %s", root, issue.message)
+            } else {
+                testing.expectf(t, ok, "cache %s: %s", root, issue.message)
+                if i == 1 && root == cache { testing.expect(t, graph.packages_reused >= 2) }
+            }
+        }
+    }
 }
