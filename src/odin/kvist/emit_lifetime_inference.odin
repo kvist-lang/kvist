@@ -1592,16 +1592,17 @@ proc_decl_infers_owned_result :: proc(e: ^Emitter, proc_decl: ^Proc_Decl, depth:
 
 // Named Data results are retained or cloned on return and always cleaned
 // per slot. A nested native string needs a separate provenance proof.
-result_cleanup_shape :: proc(e: ^Emitter, ty: string, depth := 0) -> (safe, has_data, has_text: bool) {
+result_cleanup_shape :: proc(e: ^Emitter, ty: string, depth := 0, allow_handles := false) -> (safe, has_data, has_text: bool) {
     if depth > 16 { return false, false, false }
     if type_text_is_managed_value(e, ty) { return true, true, false }
     if type_text_is_plain_value_scalar(ty) { return true, false, false }
+    if allow_handles && (opaque_handle_type(e, ty) || type_text_is_plain_value(e, ty)) { return true, false, false }
     if ty == "string" { return true, false, true }
     decl, found := find_struct_decl(e, strings.trim_space(ty))
     if !found { return false, false, false }
     for field in decl.fields {
         if field.owns_string || field.owns_dynamic_array { return false, false, false }
-        covered, managed, text := result_cleanup_shape(e, field.ty, depth+1)
+        covered, managed, text := result_cleanup_shape(e, field.ty, depth+1, allow_handles)
         if !covered { return false, false, false }
         has_data = has_data || managed
         has_text = has_text || text

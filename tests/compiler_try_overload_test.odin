@@ -162,3 +162,111 @@ overload_scalar_and_record_preserve_imported_collection_results :: proc(t: ^test
         testing.expect_value(t, string(stdout), "true 3 3 true 4 5\n")
     }
 }
+
+@(test)
+try_unique_overload_checks_nested_record_text_on_all_exits :: proc(t: ^testing.T) {
+    for sample in ([]struct{value: string, safe: bool}{
+        {`"static"`, true},
+        {`(strings.clone "partial")`, false},
+        {`input`, false},
+    }) {
+        source := fmt.tprintf(`(package main)
+(import strings "core:strings")
+(def Handle (distinct rawptr))
+(defenum Read-Error [Ok Missing])
+(defstruct Row [db: Handle id: int])
+(defstruct Key [tag: Read-Error text: string])
+(defstruct View [db: Handle key: Key])
+(defn by-id [db: Handle id: int] -> [row: Row status: Read-Error] (return (Row db id) .Ok))
+(defn by-name [db: Handle name: string] -> [row: Row status: Read-Error] (return (Row) .Missing))
+(def lookup (overload by-name by-id))
+(defn key [s: string] -> Key (Key .Ok s))
+(defn by-row [x: Row input: string] -> [v: View status: Read-Error]
+  (when (= x.id 0) (return (View x.db (key %s)) .Missing))
+  (let [checked (try (by-id x.db x.id))]
+    (return (View checked.db (key "")) .Ok)))
+(defn by-view [x: View input: string] -> [n: int status: Read-Error] (return 0 .Ok))
+(def select (overload by-row by-view))
+(defn fetch [db: Handle id: int] -> [n: int issue: Read-Error]
+  (let [item (try (lookup db id)) result (try (select item "input"))]
+    (return (len result.key.text) .Ok)))`, sample.value)
+        code, issue, ok := kvist.compile_source(source)
+        defer delete(code)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expectf(t, ok == sample.safe, "%s %s", sample.value, issue.message) { continue }
+        if ok {
+            testing.expect_value(t, strings.count(code, " := lookup(db, id)"), 1)
+            testing.expect_value(t, strings.count(code, " := select(item,"), 1)
+        } else {
+            testing.expect(t, strings.contains(issue.message, "known result signature"), issue.message)
+        }
+    }
+}
+
+@(test)
+try_unique_overload_rejects_nested_buffers_and_ambiguous_handles :: proc(t: ^testing.T) {
+    for sample in ([]struct{ty, other: string}{
+        {"[dynamic]int", "string"},
+        {"Handle", "i64"},
+    }) {
+        source := fmt.tprintf(`(package main)
+(def Handle (distinct rawptr))
+(defstruct Leaf [value: %s])
+(defstruct Outer [leaf: Leaf])
+(defn small [id: int] -> [value: Outer ok: bool] (return (Outer) true))
+(defn other [id: %s] -> [value: Outer ok: bool] (return (Outer) true))
+(def lookup (overload small other))
+(defn run [] -> bool (let [x (try (lookup 1))] true))`, sample.ty, sample.other)
+        code, issue, ok := kvist.compile_source(source)
+        defer delete(code)
+        defer kvist.compile_error_delete(&issue)
+        testing.expect(t, !ok && strings.contains(issue.message, "known result signature"), issue.message)
+    }
+}
+
+@(test)
+try_unique_overload_uses_selected_member_cleanup_and_borrow_checks :: proc(t: ^testing.T) {
+    for sample in ([]struct{body, arg, diagnostic: string}{
+        {`(return ([dynamic]int [7]) false)`, `(pick 1 xs)`, ""},
+        {`(when (= id 0) (return input true)) (return ([dynamic]int [7]) false)`, `(pick 1 xs)`, "try cannot prove cleanup"},
+        {`(return ([dynamic]int [7]) false)`, `(pick "key" (strings.clone "temporary"))`, "owned reader argument"},
+    }) {
+        source := fmt.tprintf(`(package main)
+(import strings "core:strings")
+(defn by-id [id: int input: [dynamic]int] -> [items: [dynamic]int ok: bool] %s)
+(defn by-name [name: string input: string] -> [text: string ok: bool] (return input true))
+(def pick (overload by-name by-id))
+(defn run [xs: [dynamic]int] -> [n: int ok: bool]
+  (let [selected (try %s)]
+    (return (len selected) true)))`, sample.body, sample.arg)
+        code, issue, ok := kvist.compile_source(source)
+        defer delete(code)
+        defer kvist.compile_error_delete(&issue)
+        if sample.diagnostic != "" {
+            testing.expectf(t, !ok && strings.contains(issue.message, sample.diagnostic), "%s %s", sample.arg, issue.message)
+        } else if testing.expect(t, ok, issue.message) {
+            testing.expect_value(t, strings.count(code, "delete(selected)"), 1)
+        }
+    }
+}
+
+@(test)
+try_unique_overload_rechecks_later_producers_after_lowering :: proc(t: ^testing.T) {
+    // The caller sees a later declaration before its inner try has an
+    // explicit failure return. That exit can transfer a partial record.
+    code, issue, ok := kvist.compile_source(`(package main)
+(import strings "core:strings")
+(defstruct Row [val: string])
+(defn extra [id: string] -> [row: Row ok: bool] (return (Row) false))
+(def pick (overload by-id extra))
+(defn run [id: int] -> [n: int good: bool]
+  (let [x (try (pick id))] (return (len x.val) true)))
+(defn check [id: int] -> [n: int ok: bool] (return id false))
+(defn by-id [id: int] -> [row: Row ok: bool]
+  (set! row (Row (strings.clone "partial")))
+  (let [n (try (check id))]
+    (return (Row) true)))`)
+    defer delete(code)
+    defer kvist.compile_error_delete(&issue)
+    testing.expect(t, !ok && strings.contains(issue.message, "try cannot prove cleanup"), issue.message)
+}

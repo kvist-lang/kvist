@@ -250,6 +250,14 @@ try_call_contract :: proc(
 validate_try_cleanup :: proc(e: ^Emitter, call: CST_Form) -> (Compile_Error, bool) {
     types := try_call_result_types(e, call)
     defer delete(types)
+    if len(types) == 0 && len(call.items) > 0 && !call.items[0].local_call {
+        // A later declaration may now contain lowered failure exits or
+        // inferred owning fields that were not visible during try lowering.
+        name, _, direct := resolve_proc_call_decl(e, call.items[0].text)
+        if !direct && overload_results(e, name, call.items[1:]).fields != nil {
+            return {message = "try cannot prove cleanup for the overloaded result on failure, bind the results explicitly and handle the status", span = call.span}, false
+        }
+    }
     if len(types) < 2 { return {}, true }
     decl, _ := named_result_call_decl(e, call)
     for ty, i in types[:len(types)-1] {

@@ -132,14 +132,24 @@ overload_results :: proc(e: ^Emitter, name: string, args: []CST_Form) -> (decisi
     return
 }
 
-// Type agreement cannot establish storage provenance. For a unique text
-// reader the normal body analysis still has to prove a borrow or cleanup.
+// Type agreement cannot establish storage provenance. A unique member
+// supplies the declaration for the normal per-slot cleanup and borrow
+// checks. Records have no implicit field cleanup on a failing try, so a
+// nested text field must be proven static on every exit.
 overload_result_reader :: proc(e: ^Emitter, decision: Overload_Results) -> ^Proc_Decl {
     if decision.member == nil { return nil }
     fields := decision.fields
-    if len(fields) == 2 && fields[0].ty == "string" && fields[1].ty == "bool" { return decision.member }
-    for field in fields[:len(fields)-1] {
-        if !type_text_is_plain_value(e, field.ty) { return nil }
+    for field, i in fields[:len(fields)-1] {
+        ty := field.ty
+        if type_text_is_plain_value(e, ty) || ty == "string" || plain_storage_elements(ty) { continue }
+        if _, record := find_struct_decl(e, ty); !record || field.ownership == .Owned { return nil }
+        covered, managed, text := result_cleanup_shape(e, ty, allow_handles = true)
+        if !covered || managed { return nil }
+        if text {
+            proof := Result_Path_Proof{e = e, fixed_record = true, seen = make(map[Result_Dependency_Key]bool)}
+            defer delete(proof.seen)
+            if !result_path_proc(&proof, {decl = decision.member, result_index = i}) { return nil }
+        }
     }
     return decision.member
 }

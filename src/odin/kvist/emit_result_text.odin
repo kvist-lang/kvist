@@ -22,6 +22,8 @@ Result_Path_Proof :: struct {
     // A freshly copied string is independent of the input but still
     // needs cleanup. Never count it as static text for an ownership proof.
     allow_copies: bool,
+    // A fixed record can contain opaque tokens and static text, but no managed fields.
+    fixed_record: bool,
     optional: ^Optional_Text_Paths,
     buffer: ^Mapcat_Buffer_Paths,
     mapcat_record: bool,
@@ -78,7 +80,7 @@ result_path_returns :: proc(frame: Result_Path_Frame, form: CST_Form, tail: bool
         return !tail
     case "return":
         if frame.proof.record_paths != nil { return record_result_exit(frame, form) }
-        if (frame.proof.try_storage != nil || frame.proof.nested_cleanup != nil) && form.try_operand && len(form.items) == 1 {
+        if (frame.proof.try_storage != nil || frame.proof.nested_cleanup != nil || frame.proof.fixed_record) && form.try_operand && len(form.items) == 1 {
             return try_array_result_untouched(decl, slot)
         }
         if len(form.items) == count+1 {
@@ -553,6 +555,7 @@ result_text_constructor :: proc(frame: Result_Path_Frame, form: CST_Form, decl: 
     }
     for field in decl.fields {
         if type_text_is_managed_value(e, field.ty) || type_text_is_plain_value_scalar(field.ty) { continue }
+        if frame.proof.fixed_record && (opaque_handle_type(e, field.ty) || type_text_is_plain_value(e, field.ty)) { continue }
         value, given := values[field.name]
         if !given {
             if !field.has_default { continue }
