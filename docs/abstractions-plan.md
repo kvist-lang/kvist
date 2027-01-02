@@ -61,6 +61,11 @@ pointer identity in the standard compiler. Aliases and imported types
 follow the same visibility rules as direct fields. The [runtime checks](../experiments/native-match/ownership/README.md)
 cover typed `nil`, a single subject evaluation and caller-owned cleanup.
 
+The [Vev Accounts checks](review-2027-01-01.md#arguments-and-ownership-in-vev-accounts)
+cover borrowed slices through ordinary overloads and callbacks that
+read records. A validator called `closed-accounts` can now inspect a
+draft without taking ownership of its buffers.
+
 Next, connect [field navigation](review-2027-01-01.md#field-navigation-after-a-capture)
 to the binding and type information for local values. Start with typed
 parameters and constructor captures. Resolve field reads and their

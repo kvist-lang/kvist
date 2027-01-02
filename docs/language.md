@@ -1380,6 +1380,19 @@ signature. See the [two implementations](../examples/coverage/packages/overloado
 and the [calls to `ops.map`](../examples/coverage/packages/ownership-overload-tests.kvist).
 The package prefix avoids emitting `map` as a standalone Odin identifier.
 
+When the argument count leaves one complete signature, a dynamic
+array can supply a slice of the same element type. Kvist maps named
+arguments to their parameters before borrowing the slice. For example,
+given `(def submit (overload plain checked))`, if only `checked` takes
+two arguments and its first parameter is `[]int`, `(submit xs ok)`
+borrows `xs[:]` from a `[dynamic]int`. Odin still resolves the group.
+If a second two-argument member takes `[dynamic]int`, Kvist passes
+`xs` unchanged. Write `xs[:]` to request the slice explicitly.
+
+A procedure that returns a view of its input needs an owner that lives
+long enough. Bind a fresh dynamic array before passing it to such a
+procedure and keep the owner alive until the last use of the view.
+
 For a binding like `[[name known] (a.company row)]`, an inline function
 can capture either local when the viable overloads agree on the number
 and types of their results. A binding pattern cannot select a function
