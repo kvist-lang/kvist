@@ -216,6 +216,11 @@ Union_Decl :: struct {
     variants: [dynamic]Union_Variant,
 }
 
+// Slots are one-based. No source means no contract, no result ends the source.
+External_Lifetime :: struct {
+    source, result: int,
+}
+
 Proc_Decl :: struct {
     name:              string,
     name_span:         Span,
@@ -229,6 +234,7 @@ Proc_Decl :: struct {
     calling_convention: string,
     params:            [dynamic]Param,
     returns:           Return_Spec,
+    external_lifetime: External_Lifetime,
     owns_result:       bool,
     borrows_result:    bool,
     owned_result_uncertain: bool,

@@ -155,6 +155,11 @@ package_decls_interface_hash :: proc(decls: []IR_Decl, program: ^Emitter = nil) 
             )
             hash = package_artifact_hash_text(hash, proc_decl.name)
             hash = package_artifact_hash_text(hash, proc_decl.calling_convention)
+            when EXTERNAL_OWNERS {
+                if lifetime := proc_decl.external_lifetime; lifetime.source != 0 {
+                    hash = package_artifact_hash_text(hash, fmt.tprintf("external-lifetime:%d:%d", lifetime.source, lifetime.result))
+                }
+            }
             hash = package_artifact_hash_text(
                 hash,
                 fmt.tprintf(

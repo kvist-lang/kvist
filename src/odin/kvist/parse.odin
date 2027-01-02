@@ -1227,8 +1227,19 @@ parse_proc_decl :: proc(form: CST_Form, source: string = "") -> (decl: Proc_Decl
             return decl, Compile_Error{message = "unsupported return spec", span = return_form.span}, false
         }
     }
-    if body_index >= len(form.items) {
-        return decl, Compile_Error{message = "proc body is empty", span = form.span}, false
+    lifetime := External_Lifetime{}
+    if body_index < len(form.items) && is_lifetime_keyword(form.items[body_index]) {
+        when !EXTERNAL_OWNERS {
+            return decl, Compile_Error{message = ":lifetime requires -define:KVIST_EXPERIMENTAL_EXTERNAL_OWNERS=true", span = form.items[body_index].span}, false
+        } else {
+            if body_index+1 >= len(form.items) {
+                return decl, Compile_Error{message = "missing :lifetime specification", span = form.items[body_index].span}, false
+            }
+            spec, issue, valid := parse_external_lifetime(form.items[body_index+1], params[:], returns)
+            if !valid { return decl, issue, false }
+            lifetime = spec
+            body_index += 2
+        }
     }
     prefix_directives: [dynamic]string
     suffix_directives: [dynamic]string
@@ -1265,6 +1276,9 @@ parse_proc_decl :: proc(form: CST_Form, source: string = "") -> (decl: Proc_Decl
     }
     body: [dynamic]CST_Form
     for item in form.items[body_index:] {
+        if is_lifetime_keyword(item) {
+            return decl, Compile_Error{message = "only one :lifetime is allowed, immediately after the signature", span = item.span}, false
+        }
         if collision, bad := check_local_names(&scope, item); bad { return decl, collision, false }
         append(&body, item)
     }
@@ -1274,6 +1288,7 @@ parse_proc_decl :: proc(form: CST_Form, source: string = "") -> (decl: Proc_Decl
         calling_convention = calling_convention,
         params            = params,
         returns           = returns,
+        external_lifetime = lifetime,
         owns_result       = owns_result,
         borrows_result    = borrows_result,
         prefix_directives = prefix_directives,
