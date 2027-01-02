@@ -29,6 +29,7 @@ Result_Dependency_Key :: struct {
 Result_Dependency_State :: enum { Visiting, Independent, Dependent, Unknown }
 
 Result_Dependency_Query :: struct {
+    external_views: bool, // Only follow declared external views and their forwarders.
     states: map[Result_Dependency_Key]Result_Dependency_State,
     uncertain: bool,
     // Trace how a field gets its backing storage. A fresh container
@@ -145,6 +146,16 @@ result_dependency_native_mutation :: proc(e: ^Emitter, form: CST_Form, names: []
 
 result_dependency_proc :: proc(e: ^Emitter, decl: ^Proc_Decl, index: int, mask: u64, query: ^Result_Dependency_Query, depth: int, args: []CST_Form = nil, projections: u64 = 0) -> bool {
     ty := result_dependency_type(decl, index)
+    when EXTERNAL_OWNERS {
+        if query.external_views {
+            if mask == 0 || ty not_in e.external_views { return false }
+            record_view_dependency(e, decl.name)
+            effect := decl.external_lifetime
+            if effect.result == index+1 {
+                return mask & (u64(1) << uint(effect.source-1)) != 0
+            }
+        }
+    }
     if mask == 0 || dependency_stops_at_value(e, ty, query) { return false }
     if element, array := dynamic_array_element_type(ty); array && !query.trace_views && !type_text_is_plain_value(e, element) && !type_text_is_managed_value(e, element) {
         // Native element containers need element-level borrow provenance;
@@ -410,6 +421,11 @@ result_dependency_expr :: proc(e: ^Emitter, form: CST_Form, names: []string, ty:
             if result_dependency_expr(e, item, names, ty, index, count, query, depth+1, false) { return true }
         }
         return false
+    }
+    when EXTERNAL_OWNERS {
+        if query.external_views {
+            return external_view_dependency(e, form, names, index, query, depth)
+        }
     }
     if query.optional_view != nil && count == 2 {
         if reader, known := named_result_call_decl(e, form); known && len(reader.returns.named) == 2 &&

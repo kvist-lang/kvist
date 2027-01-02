@@ -211,6 +211,8 @@ emitter_odin_root :: proc(e: ^Emitter) -> (string, bool) {
 // parent. Share the index object (not copies of mutable map headers), while
 // keeping local scopes and all other emission state on the individual emitter.
 Emitter_Indexes :: struct {
+    external_views: map[string]bool,
+    external_ends: bool,
     lifetime_reads: ^Lifetime_Reads,
     checked_bodies: ^[dynamic]string,
     cleanup_sites: ^Parameter_Cleanup_Sites,
@@ -319,6 +321,15 @@ ensure_emitter_indexes :: proc(e: ^Emitter) {
         }
         #partial switch decl.kind {
         case .Proc:
+            when EXTERNAL_OWNERS {
+                effect := decl.proc_decl.external_lifetime
+                if effect.result > 0 {
+                    if e.external_views == nil { e.external_views = make(map[string]bool, context.temp_allocator) }
+                    e.external_views[result_dependency_type(&decl.proc_decl, effect.result-1)] = true
+                } else if effect.source > 0 {
+                    e.external_ends = true
+                }
+            }
             if _, found := e.proc_indices[decl.proc_decl.name]; !found {
                 e.proc_indices[decl.proc_decl.name] = idx
             }

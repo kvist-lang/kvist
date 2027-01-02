@@ -67,6 +67,7 @@ Ownership_IR_Shadow_Place :: struct {
     discard_supports_scoped_cleanup: bool,
     transient:                bool,
     borrowed_provenance:      bool,
+    external_owner:           bool,
     local_array_storage:      bool,
     borrowed_text_field:      bool,
     automatic_cleanup:        Ownership_IR_Automatic_Cleanup,
@@ -690,6 +691,9 @@ Borrow_Origin :: struct {
 ownership_ir_view_sources :: proc(
     lowering: ^Ownership_IR_Lowering, form: CST_Form, origins: ^[dynamic]Borrow_Origin, inferred := false,
 ) {
+    when EXTERNAL_OWNERS {
+        if external_view_origins(lowering, form, 0, origins) { return }
+    }
     ownership_ir_selected_elements(lowering, form, 0, origins)
     if decl := optional_value_reader(lowering.emitter, form); decl != nil &&
        (type_text_is_slice(decl.returns.named[0].ty) || decl.returns.named[0].ty == "string") {
@@ -773,12 +777,12 @@ ownership_ir_bind_borrowed_results :: proc(lowering: ^Ownership_IR_Lowering, bin
     call := binding.value
     if call.items[0].local_call { return entry }
     e := lowering.emitter
-    decl, found := named_result_call_decl(e, call)
-    if !found || len(decl.returns.named) != len(binding.pattern) { return entry }
+    decl, fields := named_call_results(e, call)
+    if len(fields) != len(binding.pattern) || (decl == nil && !EXTERNAL_OWNERS) { return entry }
     // A fresh first result can hide a borrowed sibling of a different type
     // from the older whole-procedure classification.
-    borrowed := decl.borrows_result || proc_decl_infers_borrowed_tail_call(e, decl, 0)
-    direct := borrowed || direct_named_return(decl)
+    borrowed := decl != nil && (decl.borrows_result || proc_decl_infers_borrowed_tail_call(e, decl, 0))
+    direct := borrowed || (decl != nil && direct_named_return(decl))
     block := entry
     pending: [dynamic]Ownership_IR_Name_Binding
     defer delete(pending)
@@ -786,8 +790,13 @@ ownership_ir_bind_borrowed_results :: proc(lowering: ^Ownership_IR_Lowering, bin
         if is_discard_binding_name(name) { continue }
         origins: [dynamic]Borrow_Origin
         defer delete(origins)
-        ownership_ir_selected_elements(lowering, call, index+1, &origins)
-        if direct {
+        external := false
+        when EXTERNAL_OWNERS {
+            external = external_view_origins(lowering, call, index, &origins)
+        }
+        if !external && decl == nil { continue }
+        if !external { ownership_ir_selected_elements(lowering, call, index+1, &origins) }
+        if direct && !external {
             origin := direct_named_result(e, decl, call.items[1:], index)
             if origin.sources != 0 {
                 for arg, i in call.items[1:] {
@@ -1258,8 +1267,12 @@ ownership_ir_lower_binding :: proc(
             binding.value.items[0].text,
         )
         direct_imported_contract = direct_imported_contract && direct_count == result_count
-        if known_count && result_count == len(binding.pattern) {
+        // A group can agree on the source of a view without selecting a
+        // unique implementation. This never authorizes owned-result cleanup.
+        if (known_count && result_count == len(binding.pattern)) || (EXTERNAL_OWNERS && !known_count) {
             current_block = ownership_ir_bind_borrowed_results(lowering, binding, current_block)
+        }
+        if known_count && result_count == len(binding.pattern) {
             acquired_place := false
             for name, result_index in binding.pattern {
                 if name == "" {
@@ -3375,6 +3388,10 @@ ownership_ir_lower_call :: proc(
         resize(events, write)
         append(events, ..pending[:])
     }
+    when EXTERNAL_OWNERS {
+        // Even a call that ends an owner's lifetime can read it in an argument.
+        external_lower_end(lowering, form, block)
+    }
     // All arguments are read before any reallocation, including a
     // possible read from the old slice in the value being appended.
     if place, grows := ownership_ir_growth_target(lowering, form); grows {
@@ -4971,7 +4988,7 @@ ownership_ir_append_borrowed_use_after_destroy_diagnostic :: proc(
         return false
     }
     for place in result.places {
-        if place.place != owner || place.borrowed_provenance ||
+        if place.place != owner || (place.borrowed_provenance && !place.external_owner) ||
            place.name == "" {
             continue
         }

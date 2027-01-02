@@ -294,6 +294,17 @@ FOCUSED = (
     "overload_decisions_apply_omitted_defaults_before_try",
     "map_key_insertion_and_duplicate_discharge_cleanup_per_branch",
     "external_owner_refresh_expires_aliases_but_preserves_retained_copies",
+    "external_lifetime_preserves_keyword_result",
+    "external_lifetime_signature_slots",
+    "external_lifetime_rejects_bad_signatures",
+    "external_lifetime_import_cache_tracks_contract",
+    "external_views_follow_the_selected_result_and_owner",
+    "external_views_distinguish_lexical_owners_and_branch_paths",
+    "external_views_require_overload_agreement",
+    "try_unique_overload_checks_nested_record_text_on_all_exits",
+    "try_unique_overload_rejects_nested_buffers_and_ambiguous_handles",
+    "try_unique_overload_uses_selected_member_cleanup_and_borrow_checks",
+    "try_unique_overload_rechecks_later_producers_after_lowering",
     "reduced_callbacks_use_the_lexical_result_signature",
     "reduced_callbacks_check_every_slot_before_discard",
     "reduced_callbacks_require_concrete_generic_storage",
@@ -366,7 +377,7 @@ EXAMPLES = {
 }
 EXPERIMENTAL_FLAGS = tuple(
     f"-define:KVIST_EXPERIMENTAL_{name}=true"
-    for name in ("DERIVATION", "BUILD_CALL", "EXTENSIONS", "HYGIENE", "TYPED_MACROS")
+    for name in ("DERIVATION", "BUILD_CALL", "EXTENSIONS", "HYGIENE", "TYPED_MACROS", "EXTERNAL_OWNERS")
 )
 EXPERIMENTAL_SUITES = (
     "typed-macros/tests", "static-extensions/stdlib",
