@@ -1228,7 +1228,9 @@ parse_proc_decl :: proc(form: CST_Form, source: string = "") -> (decl: Proc_Decl
         }
     }
     lifetime := External_Lifetime{}
-    if body_index < len(form.items) && is_lifetime_keyword(form.items[body_index]) {
+    // A final keyword can itself be the implicit return expression.
+    if body_index < len(form.items) && is_lifetime_keyword(form.items[body_index]) &&
+       (body_index+1 < len(form.items) || returns.kind == .None) {
         when !EXTERNAL_OWNERS {
             return decl, Compile_Error{message = ":lifetime requires -define:KVIST_EXPERIMENTAL_EXTERNAL_OWNERS=true", span = form.items[body_index].span}, false
         } else {
@@ -1275,8 +1277,8 @@ parse_proc_decl :: proc(form: CST_Form, source: string = "") -> (decl: Proc_Decl
         return decl, Compile_Error{message = "proc body is empty", span = form.span}, false
     }
     body: [dynamic]CST_Form
-    for item in form.items[body_index:] {
-        if is_lifetime_keyword(item) {
+    for item, i in form.items[body_index:] {
+        if is_lifetime_keyword(item) && body_index+i+1 < len(form.items) {
             return decl, Compile_Error{message = "only one :lifetime is allowed, immediately after the signature", span = item.span}, false
         }
         if collision, bad := check_local_names(&scope, item); bad { return decl, collision, false }
