@@ -192,6 +192,16 @@ infer_literal_value_type :: proc(e: ^Emitter, form: CST_Form) -> (string, Compil
     return "", Compile_Error{message = "unsupported inline literal type inference", span = form.span}, false
 }
 
+// An indexed value has the container's declared element type, independent
+// of the key expression. Only transparent aliases expose a map's shape.
+indexed_value_type :: proc(e: ^Emitter, ty: string) -> (string, bool) {
+    if ty == "string" { return "byte", true }
+    if elem, ok := collection_element_type(ty); ok { return elem, true }
+    if caller_type_variable(e, ty) { return "", false }
+    _, value, ok := map_type_parts(resolved_zero_type_text(e, ty, preserve_distinct = true))
+    return value, ok
+}
+
 indexed_symbol_type :: proc(e: ^Emitter, text: string, span: Span) -> (string, bool) {
     open := strings.index(text, "[")
     if open <= 0 {
@@ -211,16 +221,8 @@ indexed_symbol_type :: proc(e: ^Emitter, text: string, span: Span) -> (string, b
         return "", false
     }
 
-    elem_ty: string
-    if _, value_ty, ok_map := map_type_parts(base_ty); ok_map {
-        elem_ty = value_ty
-    } else {
-        ok_elem_ty: bool
-        elem_ty, ok_elem_ty = collection_element_type(base_ty)
-        if !ok_elem_ty {
-            return "", false
-        }
-    }
+    elem_ty, ok_elem_ty := indexed_value_type(e, base_ty)
+    if !ok_elem_ty { return "", false }
 
     if suffix == "" {
         return elem_ty, true
@@ -653,8 +655,10 @@ binding_argument :: proc(e: ^Emitter, arg: CST_Form) -> Binding_Argument {
     if arg.kind == .List && len(arg.items) > 0 && arg.items[0].local_call { return {} }
     ty, known := obvious_form_type(e, arg)
     if !known || caller_type_variable(e, ty) { return {} }
-    // An expression may itself rely on contextual overload selection.
-    if arg.kind != .List {
+    // Indexing a known container fixes the element type even when the
+    // key is a call. Other calls may depend on contextual overload selection.
+    indexed := len(arg.items) == 3 && is_symbol(arg.items[0], "__kvist_index") && arg.items[1].kind == .Symbol
+    if arg.kind != .List || indexed {
         if shape := overload_argument_shape(ty); shape != .Unknown { return {shape = shape} }
     }
     return {record = nominal_argument(e, ty).record}
@@ -1083,11 +1087,7 @@ obvious_form_type_unresolved :: proc(e: ^Emitter, form: CST_Form) -> (string, bo
         if !ok_target_ty {
             return "", false
         }
-        if _, value_ty, ok_map := map_type_parts(target_ty); ok_map {
-            return value_ty, true
-        }
-        if target_ty == "string" { return "byte", true }
-        return collection_element_type(target_ty)
+        return indexed_value_type(e, target_ty)
     }
     if form.kind == .List && len(form.items) == 2 &&
        (is_symbol(form.items[0], "addr") ||
@@ -1360,11 +1360,7 @@ obvious_form_type_unresolved :: proc(e: ^Emitter, form: CST_Form) -> (string, bo
             if source_ty, ok_source_ty := obvious_form_type(e, form.items[1]); ok_source_ty && source_ty == "Data" {
                 return "Data", true
             } else if ok_source_ty {
-                if source_ty == "string" { return "byte", true }
-                if _, value_ty, is_map := map_type_parts(source_ty); is_map {
-                    return value_ty, true
-                }
-                return collection_element_type(source_ty)
+                return indexed_value_type(e, source_ty)
             }
         }
         layout := transform_call_layout(form)

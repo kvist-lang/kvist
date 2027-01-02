@@ -109,16 +109,28 @@ overload_scalar_and_record_preserve_imported_collection_results :: proc(t: ^test
 (defn main []
   (let [[members ok] (l.select 3)
         values (into (make [dynamic]int) members) :defer
-        [n valid] (size 4)]
-    (println ok (count members) (len values) valid n)))`
+        [n valid] (size 4)
+        [ids _] (l.preview (l.Local 1))
+        [rows _] (l.select ids[(l.Local 1)])
+        [more _] (l.select rows)]
+    (defer (delete ids))
+    (println ok (count members) (len values) valid n (count more))))`
     path := fmt.tprintf("%s/main.kvist", dir)
     if !testing.expect(t, os.write_entire_file_from_string(path, source) == nil) { return }
     for members in ([]string{"by-id by-rows", "by-rows by-id"}) {
         lib := fmt.tprintf(`(package lib)
 (import "kvist:coll" :as coll)
 (import "kvist:protocols" :refer [extend-type])
+(defstruct Local [id: int])
+(def Assigned (map Local int))
+(defn preview [key: Local] -> [ids: Assigned ok: bool]
+  (let [ids (make Assigned)]
+    (set! ids[key] 5)
+    (return ids true)))
 (defstruct Rows [n: int])
 (defstruct More [m: int])
+(defn- more-size [xs: More] -> int xs.m)
+(extend-type More coll.Counted (count more-size))
 (defn- size [xs: Rows] -> int xs.n)
 (defn- visit [step: (fn [acc: $A item: int] -> [value: A done?: bool]) init: A xs: Rows] -> A
   (let [acc init left xs.n]
@@ -138,7 +150,7 @@ overload_scalar_and_record_preserve_imported_collection_results :: proc(t: ^test
         defer delete(output)
         defer kvist.compile_error_delete(&issue)
         if !testing.expect(t, ok, issue.message) { return }
-        testing.expect_value(t, strings.count(output, " := l__select("), 2)
+        testing.expect_value(t, strings.count(output, " := l__select("), 4)
         if !testing.expect(t, os.write_entire_file_from_string(fmt.tprintf("%s/main.odin", dir), output) == nil) { return }
         state, stdout, stderr, exec_err := os.process_exec(
             {command = {"odin", "run", dir, "-warnings-as-errors", fmt.tprintf("-out:%s/app", dir)}},
@@ -147,6 +159,6 @@ overload_scalar_and_record_preserve_imported_collection_results :: proc(t: ^test
         defer delete(stdout)
         defer delete(stderr)
         if !testing.expect(t, exec_err == nil && state.exited && state.exit_code == 0, string(stderr)) { return }
-        testing.expect_value(t, string(stdout), "true 3 3 true 4\n")
+        testing.expect_value(t, string(stdout), "true 3 3 true 4 5\n")
     }
 }
