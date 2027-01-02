@@ -37,7 +37,7 @@ visible from this buffer. It also shows excluded siblings of the same
 package. Use `RET` to visit an import. For a package imported as a
 directory, enable `M-x kvist-directory-inspection-mode` in the source
 buffer, then refresh with `g`. This buffer-local mode applies to package
-context, protocol requirements and local lifetimes. It uses your current
+context, protocol requirements, calls and local lifetimes. It uses your current
 edits and reads the other files from disk. All `.kvist` files in the
 directory must declare the same package. See
 [package context](../docs/tooling.md#inspect-package-context).
@@ -50,6 +50,15 @@ for a requirement or `g` to refresh the results after editing. The command
 runs `kvist requirements` on demand with the unsaved buffer, including when
 the view is narrowed. Use a compiler built with `KVIST_EXPERIMENTAL_EXTENSIONS`
 when inspecting code that uses experimental protocols.
+
+`C-c g c` (`M-x kvist-show-calls`) shows [compiler decisions](../docs/tooling.md#inspect-individual-calls)
+for the enclosing declaration. Each row starts with the call's line and
+UTF-8 byte column. Press `RET` to visit the target. A `group` row visits
+the overload group left to Odin. When Kvist also identifies one member
+that supplies the result types, a `signature` row visits that member.
+A `selected` row means Kvist chose the implementation. Use `C-u C-c g c`
+for the whole file and `g` to recompile the current buffer after editing.
+Ordinary `M-.` continues to follow the name written in the source.
 
 `C-c g l` (`M-x kvist-show-local-lifetimes`) uses the unsaved buffer to
 [trace local storage](../docs/tooling.md#trace-local-storage) in the
@@ -241,6 +250,7 @@ hiding the active pause.
 - `M-.`: go to definition
 - `M-?` or `C-c g u`: find usages of symbol at point
 - `C-c g p` shows package selection and imports
+- `C-c g c` shows call targets and result types at point, `C-u C-c g c` covers the file
 - `C-c g r` shows protocol requirements at point, `C-u C-c g r` covers the file
 - `C-c C-.`: show docs for symbol at point
 - `C-c d`: show docs for symbol at point

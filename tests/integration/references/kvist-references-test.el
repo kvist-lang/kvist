@@ -15,9 +15,11 @@
     (should (eq (key-binding (kbd "M-?")) #'xref-find-references))
     (should (eq (key-binding (kbd "C-c g u")) #'kvist-find-usages))
     (should (eq (key-binding (kbd "C-c g r")) #'kvist-show-requirements))
+    (should (eq (key-binding (kbd "C-c g c")) #'kvist-show-calls))
     (kvist-eval-mode 1)
     (should (eq (key-binding (kbd "C-c g u")) #'kvist-find-usages))
     (should (eq (key-binding (kbd "C-c g r")) #'kvist-show-requirements))
+    (should (eq (key-binding (kbd "C-c g c")) #'kvist-show-calls))
     (should (eq (key-binding (kbd "C-c g g")) #'kvist-expand-form-at-point))))
 
 (ert-deftest kvist-references-unsaved-local-symbol-and-utf8-location ()
@@ -270,6 +272,67 @@
         (kill-buffer buffer))
       (delete-directory dir t))))
 
+(ert-deftest kvist-calls-use-compiler-rows-for-the-current-buffer ()
+  (let* ((dir (make-temp-file "kvist-calls-" t))
+         (file (expand-file-name "main.kvist" dir))
+         (lib (expand-file-name "lib/group.kvist" dir))
+         (source (concat "(package main)\n(import l \"lib\")\n"
+                         "(defn current [item: l.Rows] (let [[v ok] (l.select 3)] (println ok v.n)))\n"
+                         "(defn other [] (let [[v ok] (l.numeric 4)] (println ok v.n)))\n"))
+         buffer refresh displayed)
+    (unwind-protect
+        (progn
+          (make-directory (file-name-directory lib))
+          (with-temp-file lib
+            (insert "(package lib)\n"
+                    "(defstruct Rows [n: int])\n(defstruct More [n: int])\n"
+                    "(def tag \"æ\") (defn- by-id [x: int] -> [rows: Rows ok: bool] (return (Rows x) true))\n"
+                    "(defn- by-rows [x: Rows] -> [rows: More ok: bool] (return (More x.n) true))\n"
+                    "(def select (overload by-id by-rows))\n"
+                    "(defn- by-long [x: i64] -> [rows: More ok: bool] (return (More (int x)) true))\n"
+                    "(def numeric (overload by-id by-long))\n"))
+          (with-temp-file file (insert source))
+          (setq buffer (find-file-noselect file))
+          (with-current-buffer buffer
+            (kvist-mode)
+            (goto-char (point-min))
+            (search-forward "l.select")
+            (let ((xref-show-xrefs-function
+                   (lambda (fetcher _action)
+                     (setq refresh fetcher displayed (funcall fetcher)))))
+              (save-restriction
+                (narrow-to-region (line-beginning-position) (line-end-position))
+                (call-interactively (key-binding (kbd "C-c g c")))
+                (should (buffer-narrowed-p)))
+              (should (= (length displayed) 2))
+              (should (string-match-p "l\\.select  group  select  resolved by Odin"
+                                      (xref-item-summary (car displayed))))
+              (should (string-match-p "l\\.select  signature  by-id  .*Rows.*bool"
+                                      (xref-item-summary (cadr displayed))))
+              (let ((loc (xref-item-location (cadr displayed))))
+                (should (file-equal-p (xref-file-location-file loc) lib))
+                (should (= (xref-file-location-line loc) 4))
+                (should (= (xref-file-location-column loc) (length "(def tag \"æ\") (defn- "))))
+              (search-forward " 3")
+              (replace-match " item")
+              (goto-char (point-min))
+              (with-temp-buffer (setq displayed (funcall refresh)))
+              (should (= (length displayed) 2))
+              (should (string-match-p "signature  by-rows  .*More.*bool"
+                                      (xref-item-summary (cadr displayed))))
+              (should (= (xref-file-location-line (xref-item-location (cadr displayed))) 5))
+              ;; Number literals alone cannot distinguish int from i64.
+              (kvist-show-calls t)
+              (should (= (length displayed) 3))
+              (should (string-match-p "l\\.numeric  group  numeric  resolved by Odin"
+                                      (xref-item-summary (car (last displayed)))))
+              (should-not (find-buffer-visiting lib))
+              (should (equal (with-temp-buffer (insert-file-contents file) (buffer-string)) source)))))
+      (when (buffer-live-p buffer)
+        (with-current-buffer buffer (set-buffer-modified-p nil))
+        (kill-buffer buffer))
+      (delete-directory dir t))))
+
 (ert-deftest kvist-lifetimes-unsaved-shadowing-and-utf8 ()
   (let* ((dir (make-temp-file "kvist-local-lifetime-" t))
          (file (expand-file-name "main.kvist" dir))
@@ -412,6 +475,11 @@
               (kvist-show-local-lifetimes t)
               (should (seq-some (lambda (x) (string-match-p "invalidate" (xref-item-summary x)))
                                 displayed))
+              (kvist-show-calls t)
+              (let ((call (seq-find (lambda (x) (string-match-p "deps  direct  deps" (xref-item-summary x)))
+                                    displayed)))
+                (should call)
+                (should (= (xref-file-location-line (xref-item-location call)) 3)))
               (should-not (file-exists-p file))
               (should-not (find-buffer-visiting sibling)))))
       (when (buffer-live-p buffer)

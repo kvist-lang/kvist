@@ -859,7 +859,7 @@ With a prefix argument, or without a symbol at point, prompt for a symbol."
 
 (define-minor-mode kvist-directory-inspection-mode
   "Inspect this buffer in its directory package, even without an entry file.
-Affects package context, protocol requirements and local lifetimes.
+Affects package context, protocol requirements, calls and local lifetimes.
 All other files come from disk.  Compilation and lookup are unchanged."
   :lighter " KvistDir"
   :group 'kvist)
@@ -935,6 +935,47 @@ Select a result to visit its evidence.  Refresh with `g' after editing."
      (lambda ()
        (kvist--inspection-xrefs location whole-file "requirements" nil
                                 #'kvist--parse-requirements "protocol requirements"))
+     nil)))
+
+(defun kvist--parse-calls (output root bounds)
+  "Return xrefs to compiler-reported targets for calls inside BOUNDS."
+  (let ((rows (split-string output "\n" t))
+        (locations (make-hash-table :test #'equal))
+        results)
+    (unless (equal (pop rows)
+                   (concat "file\tline\tcolumn\tcall\tkind\tdeclaration\t"
+                           "target_file\ttarget_line\ttarget_column\tsymbol\tdetail"))
+      (user-error "Unexpected output from kvist lifetimes --calls"))
+    (dolist (row rows (nreverse results))
+      (pcase (split-string row "\t" nil)
+        (`(,_file ,line ,column ,call ,kind ,name ,target ,target-line ,target-column ,_symbol ,detail)
+         ;; One call can have both a group and evidence about its results.
+         ;; Keep each row, even when several rows point at the same target.
+         (when (or (null bounds) (kvist--requirement-in-form-p line column bounds))
+           (let* ((key (list target target-line target-column))
+                  (location
+                   (or (gethash key locations)
+                       (let* ((file (expand-file-name target root))
+                              (ln (string-to-number target-line))
+                              (col (kvist--reference-column file ln (string-to-number target-column))))
+                         (puthash key (xref-make-file-location file ln col) locations))))
+                  (summary (format "%s:%s  %s  %s  %s%s" line column call kind name
+                                   (if (string-empty-p detail) "" (concat "  " detail)))))
+             (push (xref-make summary location) results))))
+        (_ (user-error "Malformed row from kvist lifetimes --calls"))))))
+
+(defun kvist-show-calls (&optional whole-file)
+  "Inspect call targets, result signatures and ownership in this form.
+With a prefix argument WHOLE-FILE, or between forms, show the entire file.
+Select a result to visit its declaration.  Refresh with `g' after editing."
+  (interactive "P")
+  (unless buffer-file-name
+    (user-error "Open a Kvist file to inspect calls"))
+  (let ((location (point-marker)))
+    (xref-show-xrefs
+     (lambda ()
+       (kvist--inspection-xrefs location whole-file "lifetimes" '("--calls")
+                                #'kvist--parse-calls "calls"))
      nil)))
 
 (defun kvist--parse-local-lifetimes (output root bounds)
@@ -1424,6 +1465,7 @@ its ordinary indent-then-complete behavior."
 (define-key kvist-mode-map (kbd "M-?") #'xref-find-references)
 (define-key kvist-mode-map (kbd "C-c g u") #'kvist-find-usages)
 (define-key kvist-mode-map (kbd "C-c g r") #'kvist-show-requirements)
+(define-key kvist-mode-map (kbd "C-c g c") #'kvist-show-calls)
 (define-key kvist-mode-map (kbd "C-c g p") #'kvist-show-package-context)
 (define-key kvist-mode-map (kbd "C-c g l") #'kvist-show-local-lifetimes)
 (define-key kvist-mode-map (kbd "TAB") #'kvist-indent-or-complete)
