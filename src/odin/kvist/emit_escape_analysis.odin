@@ -146,7 +146,10 @@ type_text_is_plain_value :: proc(e: ^Emitter, text: string, depth: int = 0) -> b
         return close > 1 && close+1 < len(trimmed) &&
                type_text_is_plain_value(e, trimmed[close+1:], depth+1)
     }
+    // A generic parameter can shadow a package record or union. Its
+    // actual storage is unknown until the caller specializes that slot.
     if struct_decl, ok_struct := find_struct_decl(e, trimmed); ok_struct {
+        if caller_type_variable(e, trimmed) { return false }
         for field in struct_decl.fields {
             if field.owns_string ||
                field.owns_dynamic_array ||
@@ -157,6 +160,7 @@ type_text_is_plain_value :: proc(e: ^Emitter, text: string, depth: int = 0) -> b
         return true
     }
     if union_decl, ok_union := find_union_decl(e, trimmed); ok_union {
+        if caller_type_variable(e, trimmed) { return false }
         for variant in union_decl.variants {
             if !type_text_is_plain_value(e, variant.ty, depth+1) {
                 return false

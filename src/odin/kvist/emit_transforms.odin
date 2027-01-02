@@ -1575,16 +1575,14 @@ reduced_do_tail :: proc(form: CST_Form) -> (CST_Form, bool) {
 // Require a concrete signature and independently copyable slots, including
 // any discarded slots. Normal let lowering remains available in a helper.
 reduced_plain_results :: proc(e: ^Emitter, binding: Binding) -> bool {
-    call := binding.value
-    head := decl_head_name(call)
-    if head == "" || call.items[0].local_call || binding.is_data_destructure { return false }
-    name := map_name(head)
-    defer delete(name)
-    if _, local := lookup_local_type(e, name); local { return false }
-    _, decl, found := resolve_call_with_args(e, head, call.items[1:])
-    if !found || decl.returns.kind != .Named || len(decl.returns.named) != len(binding.pattern) { return false }
-    for result in decl.returns.named {
-        if !type_text_is_plain_value(e, result.ty) && !imported_odin_enum_type_exists(e, result.ty) { return false }
+    if binding.is_data_destructure || binding_needs_tuple_slots(binding) { return false }
+    // Ask the shared call query for the signature in the reducer's lexical
+    // scope. A procedure parameter can shadow a same-named declaration.
+    types := try_call_result_types(e, binding.value)
+    defer delete(types)
+    if len(types) < 2 || len(types) != len(binding.pattern) { return false }
+    for ty in types {
+        if !type_text_is_plain_value(e, ty) && !imported_odin_enum_type_exists(e, ty) { return false }
     }
     return true
 }
