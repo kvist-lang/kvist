@@ -298,6 +298,7 @@ FOCUSED = (
     "external_lifetime_signature_slots",
     "external_lifetime_rejects_bad_signatures",
     "external_lifetime_import_cache_tracks_contract",
+    "try_overload_forwards_only_proven_unchanged_record_arguments",
     "conditional_views_track_each_possible_owner",
     "conditional_views_keep_named_destination_separate",
     "conditional_views_require_live_sources_on_every_path",
