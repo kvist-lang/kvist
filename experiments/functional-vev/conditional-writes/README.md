@@ -28,7 +28,7 @@ reads both revisions through the new owner and closes it.
 
 ## Publishing a new revision
 
-The same command also compiles two changes to `billing.edit-days` in
+The default command also compiles two changes to `billing.edit-days` in
 the temporary archive. It checks each rejection with the branch-local
 caller so the validation step cannot mask a failure in billing.
 
@@ -40,6 +40,29 @@ caller so the validation step cannot mask a failure in billing.
   handle can differ from the input. The compiler must reject the shared
   binding until it can establish the lifetime of that result.
 
-Keep the branch-local write in Vev. To retest either publication case
-after extending the compiler, rerun the command above. Unexpected
-acceptance fails the check and identifies the variant.
+Unexpected acceptance fails the default check and identifies the variant.
+
+## Publishing with lifetime contracts
+
+Build the compiler with the external owner experiment enabled and pass
+`--contracts` to the driver.
+
+```sh
+work=$(mktemp -d)
+odin build src/cli/kvist -warnings-as-errors \
+  -define:KVIST_EXPERIMENTAL_EXTERNAL_OWNERS=true -out:"$work/kvist"
+python3 -Bu experiments/functional-vev/conditional-writes/verify.py \
+  --vev ~/Projects/vev --compiler "$work/kvist" --contracts
+```
+
+The driver adds the [five Vev lifetime declarations](../external-owners/README.md#opt-in-lifetime-contracts)
+to the temporary archive. The invoice helpers and caller carry no
+lifetime annotations. Both publication variants must now pass the two
+tracked tests in debug and optimized builds using the shared validation
+binding. The retained copies must remain readable after the writer closes.
+
+For each variant the driver also compiles the retention test with a
+`v.basis` read of `written` or `cleared` immediately before or after
+closing the writer. Each live read must compile cleanly. Each expired
+read must produce exactly one KVO005 on the inserted line. The driver
+never runs these modified tests or changes the Vev checkout.
