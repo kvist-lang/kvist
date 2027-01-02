@@ -104,6 +104,39 @@ flow_wrap :: proc(steps: []Flow_Step, body: []CST_Form, span: Span) -> CST_Form 
     return flow_form("do", span, ..tail)
 }
 
+// Look up the actual binding in the current sequence of lowered lets.
+// No fact crosses a shadow, a write, an address escape or opaque code.
+flow_fixed_record :: proc(s: ^Flow_Lowering, steps: []Flow_Step, arg: CST_Form) -> bool {
+    if arg.kind != .Symbol || s.procedure == nil { return false }
+    name := map_name(arg.text)
+    defer delete(name)
+    for i := len(steps)-1; i >= 0; i -= 1 {
+        vector := steps[i].bindings
+        if vector.kind != .Vector || len(vector.items) < 2 { continue }
+        target := vector.items[0]
+        if target.kind == .Vector && vector.items[1].try_operand {
+            for item in target.items {
+                if !result_symbol_maps_to_name(item, name) { continue }
+                if !item.fixed_record || storage_has_opaque_code(s.procedure.body[:]) { return false }
+                ty, known := lookup_local_type(s.e, name)
+                if !known { return false }
+                proof := Result_Path_Proof{e = s.e, fixed_record = true, seen = make(map[Result_Dependency_Key]bool)}
+                defer delete(proof.seen)
+                frame := Result_Path_Frame{proof = &proof, key = {decl = s.procedure}}
+                return result_path_stable(frame, name, ty, s.procedure.body[:])
+            }
+            continue
+        }
+        bindings, _, parsed := parse_let_bindings(vector)
+        defer delete(bindings)
+        if !parsed { return false }
+        for binding in bindings {
+            if binding_declares_mapped_name(binding, name) { return false }
+        }
+    }
+    return false
+}
+
 try_bind_call :: proc(
     s: ^Flow_Lowering, form: CST_Form, steps: ^[dynamic]Flow_Step,
     target: CST_Form = {}, statement := false, markers: []CST_Form = nil, expected := "",
@@ -113,6 +146,19 @@ try_bind_call :: proc(
     }
     call := flow_value(s, form.items[1], steps)
     if s.error.message != "" { return {} }
+    copied := false
+    if len(steps^) > 0 && len(call.items) > 1 {
+        for arg, i in call.items[1:] {
+            if !flow_fixed_record(s, steps^[:], arg) { continue }
+            if !copied {
+                items := call.items
+                call.items = nil
+                append(&call.items, ..items[:])
+                copied = true
+            }
+            call.items[i+1].fixed_record = true
+        }
+    }
     contract, issue, valid := try_call_contract(s.e, call, s.returns, s.procedure)
     if !valid { s.error = issue; return {} }
     defer delete(contract.types)
@@ -149,7 +195,10 @@ try_bind_call :: proc(
             if value.kind != .Symbol || value.text == "_" { value = flow_fresh(s, form.span) }
             append(&names, value)
         }
-        for name, i in names { bind_local_type(s.e, map_name(name.text), contract.types[i]) }
+        for &name, i in names {
+            name.fixed_record = i < 64 && contract.fixed_records & (u64(1) << uint(i)) != 0
+            bind_local_type(s.e, map_name(name.text), contract.types[i])
+        }
         append(&names, status)
         pattern = make_vector_form(names[:], form.span)
     }

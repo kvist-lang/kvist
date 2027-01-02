@@ -71,6 +71,7 @@ CST_Form :: struct {
         pending_template_member: bool | 1, // A splice can turn package access into a field.
         runtime_capture: bool | 1, // Snapshot target or non-escaping fn using the snapshot.
         captured_constant: bool | 1, // Local rule lowered to a typed callback at its use.
+        fixed_record: bool | 1, // A checked try result or its unmodified use as a record argument.
         bound_static_callback: bool | 1, // Saved step requires the original static parameter.
     },
     // Only inspected syntax can identify an offending member. Byte offsets

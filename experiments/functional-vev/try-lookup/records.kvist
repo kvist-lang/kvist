@@ -19,3 +19,25 @@
     (t.is (and (= empty-status .Ok) (= none 0)))
     (t.is (= missing .Missing))
     (t.is (= invalid .Invalid))))
+
+(defn- invoices-by-number [base: v.DB id: int] -> [rows: v.Incoming status: v.Read-Error]
+  (let [user (try (v.get base id))
+        accounts (try (v.referrers user a.owner))
+        invoices (try (v.referrers accounts i.customer))]
+    (return invoices .Ok)))
+
+(t.deftest overloaded-record-chain
+  (let [memory (raw.Memory) base (fixture (addr memory))
+        [rows hit] (invoices-by-number base 100)
+        [empty-rows none] (invoices-by-number base 102)
+        [_ missing] (invoices-by-number base 9999)
+        [_ invalid] (invoices-by-number base 0)
+        [partial _] (v.empty (addr memory) [u.email a.owner])
+        [incomplete _] (v.import-entity partial 100 u.email "ada@example.org")
+        [_ absent] (invoices-by-number incomplete 100)
+        ids (into [dynamic]int (map .id) rows) :defer
+        empty-ids (into [dynamic]int (map .id) empty-rows) :defer]
+    (defer (raw.close (addr memory)))
+    (t.is (and (= hit .Ok) (= (len ids) 7) (= ids[0] 410) (= ids[6] 303)))
+    (t.is (and (= none .Ok) (= (len empty-ids) 0)))
+    (t.is (and (= missing .Missing) (= invalid .Invalid) (= absent .Schema)))))

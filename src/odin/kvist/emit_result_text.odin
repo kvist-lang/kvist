@@ -275,6 +275,17 @@ result_path_value :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, 
         name := map_name(form.text)
         defer delete(name)
         local, found := result_path_lookup(frame, name)
+        if !found && frame.proof.fixed_record && frame.key.parameters != 0 {
+            // A checked by-value input can be embedded unchanged. Its
+            // text has already been proven static at the calling site.
+            fn := frame.key.decl
+            for param, i in fn.params {
+                if i >= 64 || param.name != name || param.ty != ty || ty == "string" { continue }
+                return frame.key.parameters & (u64(1) << uint(i)) != 0 &&
+                       !storage_has_opaque_code(fn.body[:]) &&
+                       result_path_stable(frame, name, ty, fn.body[:])
+            }
+        }
         if !found || !result_path_stable(frame, name, ty, frame.key.decl.body[:]) { return false }
         outer := frame
         outer.depth += 1

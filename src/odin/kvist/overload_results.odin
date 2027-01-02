@@ -8,6 +8,7 @@ import "core:strings"
 Overload_Results :: struct {
     member: ^Proc_Decl,
     fields: []Named_Return,
+    fixed_inputs: u64, // Parameter slots with static text in every nested field.
 }
 
 // Preserve declaration identity through aliases. Two distinct keys can
@@ -117,13 +118,28 @@ overload_results :: proc(e: ^Emitter, name: string, args: []CST_Form) -> (decisi
         fields := fn.returns.named[:]
         if len(fields) < 2 { return {} }
         if decision.fields == nil {
-            decision = {fn, fields}
+            decision = {member = fn, fields = fields}
             continue
         }
         decision.member = nil
         if len(fields) != len(decision.fields) { return {} }
         for field, i in fields {
             if field.ty != decision.fields[i].ty { return {} }
+        }
+    }
+    if decision.member != nil {
+        call := selected_arguments(decision.member, args, e)
+        for arg, i in args {
+            if !arg.fixed_record || arg.kind != .Symbol { continue }
+            slot, known := call_parameter_index(call, i)
+            if !known || slot >= 64 { continue }
+            param := decision.member.params[slot]
+            // Embedding a value may transfer the record to the result.
+            // The static text proof follows that value across the transfer.
+            if param.mutable { continue }
+            if ty, ok := obvious_form_type(e, arg); ok && ty == param.ty {
+                decision.fixed_inputs |= u64(1) << uint(slot)
+            }
         }
     }
     if named >= 0 && decision.member != nil {
@@ -138,8 +154,9 @@ overload_results :: proc(e: ^Emitter, name: string, args: []CST_Form) -> (decisi
 // supplies the declaration for the normal per-slot cleanup and borrow
 // checks. Records have no implicit field cleanup on a failing try, so a
 // nested text field must be proven static on every exit.
-overload_result_reader :: proc(e: ^Emitter, decision: Overload_Results) -> ^Proc_Decl {
+overload_result_reader :: proc(e: ^Emitter, decision: Overload_Results, fixed_records: ^u64 = nil) -> ^Proc_Decl {
     if decision.member == nil { return nil }
+    proven: u64
     fields := decision.fields
     for field, i in fields[:len(fields)-1] {
         ty := field.ty
@@ -150,8 +167,11 @@ overload_result_reader :: proc(e: ^Emitter, decision: Overload_Results) -> ^Proc
         if text {
             proof := Result_Path_Proof{e = e, fixed_record = true, seen = make(map[Result_Dependency_Key]bool)}
             defer delete(proof.seen)
-            if !result_path_proc(&proof, {decl = decision.member, result_index = i}) { return nil }
+            key := Result_Dependency_Key{decl = decision.member, result_index = i, parameters = decision.fixed_inputs}
+            if !result_path_proc(&proof, key) { return nil }
+            if i < 64 { proven |= u64(1) << uint(i) }
         }
     }
+    if fixed_records != nil { fixed_records^ = proven }
     return decision.member
 }

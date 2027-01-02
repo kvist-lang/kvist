@@ -9,7 +9,7 @@ from recovery.verify import check
 from transactions.verify import snapshot
 
 
-VEV = "43e9cd1d254adc19fb5f2f8908b4cb35314d68b6"
+VEV = "458ce458b20b6662dd42f284837cf6712996d071"
 SUITE = Path("experiments/functional/api-trials/collections/main.kvist")
 
 
@@ -18,7 +18,7 @@ def main():
         suite = work / SUITE
         with suite.open("a") as output:
             output.write("\n" + (HERE / "records.kvist").read_text())
-        check(work, env, compiler, SUITE, "records", 13)
+        check(work, env, compiler, SUITE, "records", 20)
 
 
 if __name__ == "__main__":

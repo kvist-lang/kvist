@@ -37,8 +37,11 @@ python3 -Bu experiments/functional-vev/try-lookup/records.py \
 ```
 
 The [driver](records.py) appends the test to a temporary copy of Vev
-`43e9cd1d254adc19fb5f2f8908b4cb35314d68b6`. It uses the library's real
+`458ce458b20b6662dd42f284837cf6712996d071`. It uses the library's real
 overloads and collection fixture. The two users have three and zero
 accounts. An absent user returns `.Missing` and an ID below the user
-range returns `.Invalid`. Both builds run the 12 existing tests and the
-new test with memory tracking. No change to Vev's library is required.
+range returns `.Invalid`. The second test follows accounts to
+invoices through the other member of the same overload. It checks seven
+invoices and the first and last IDs for one user, an empty result for
+another and `.Schema` when the last link is missing. Both builds run the
+18 existing tests and the two extra tests with memory tracking.

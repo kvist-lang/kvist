@@ -8,6 +8,7 @@ import "core:strings"
 Try_Contract :: struct {
     types: [dynamic]string,
     boolean: bool,
+    fixed_records: u64, // Proven result slots, independent of argument order.
 }
 
 try_error_type :: proc(e: ^Emitter, ty: string) -> bool {
@@ -86,7 +87,7 @@ try_symbolic_item :: proc(e: ^Emitter, owner: ^Proc_Decl, op: ^Operation_Contrac
     return ""
 }
 
-try_call_result_types :: proc(e: ^Emitter, call: CST_Form, owner: ^Proc_Decl = nil) -> (types: [dynamic]string) {
+try_call_result_types :: proc(e: ^Emitter, call: CST_Form, owner: ^Proc_Decl = nil, fixed_records: ^u64 = nil) -> (types: [dynamic]string) {
     if e == nil || call.kind != .List || len(call.items) == 0 || call.items[0].kind != .Symbol {
         return
     }
@@ -135,7 +136,7 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form, owner: ^Proc_Decl = n
         decision: Overload_Results
         if !selected && !call.items[0].local_call {
             decision = overload_results(e, name, args)
-            member = overload_result_reader(e, decision)
+            member = overload_result_reader(e, decision, fixed_records)
             selected = member != nil
         }
         if !selected || member == nil {
@@ -221,7 +222,8 @@ try_call_contract :: proc(
     if e == nil || dest == "" {
         return {}, {message = "try requires an enclosing function returning a status", span = call.span}, false
     }
-    types := try_call_result_types(e, call, owner)
+    fixed_records: u64
+    types := try_call_result_types(e, call, owner, &fixed_records)
     if len(types) == 0 {
         return {}, {message = "try expects a call with a known result signature", span = call.span}, false
     }
@@ -241,7 +243,7 @@ try_call_contract :: proc(
             span = call.span,
         }, false
     }
-    return {types = types, boolean = boolean}, {}, true
+    return {types = types, boolean = boolean, fixed_records = fixed_records}, {}, true
 }
 
 // An implicit failure return has nowhere to hand a partial buffer to the

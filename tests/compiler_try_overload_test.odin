@@ -270,3 +270,39 @@ try_unique_overload_rechecks_later_producers_after_lowering :: proc(t: ^testing.
     defer kvist.compile_error_delete(&issue)
     testing.expect(t, !ok && strings.contains(issue.message, "try cannot prove cleanup"), issue.message)
 }
+
+@(test)
+try_overload_forwards_only_proven_unchanged_record_arguments :: proc(t: ^testing.T) {
+    for sample in ([]struct{body, forward: string, safe: bool}{
+        {`a (try (walk item 1)) b (try (walk a 1))`, `(return (Outer x) true)`, true},
+        {`a (try (walk item 1)) n 2 b (try (walk :n n :x a))`, `(return (Outer x) true)`, true},
+        {`b (try (walk unknown 1))`, `(return (Outer x) true)`, false},
+        {`a (try (walk item 1)) b (try (walk unknown 1))`, `(return (Outer x) true)`, false},
+        {`a (try (walk item 1)) ptr (addr a) b (try (walk a 1))`, `(return (Outer x) true)`, false},
+        {`a (try (walk item 1)) a unknown b (try (walk a 1))`, `(return (Outer x) true)`, false},
+        {`a (try (walk item 1)) b (try (walk a 1))`, `(set! x.text (strings.clone "new")) (return (Outer x) true)`, false},
+        {`a (try (walk item 1)) b (try (walk a 1))`, `(when (= n 0) (return (Outer (View (strings.clone "bad"))) false)) (return (Outer x) true)`, false},
+    }) {
+        source := fmt.tprintf(`(package main)
+(import strings "core:strings")
+(defstruct Item [id: int])
+(defstruct View [text: string])
+(defstruct Outer [source: View])
+(defn start [x: Item n: int] -> [v: View ok: bool] (return (View "static") true))
+(defn follow [x: View n: int] -> [rows: Outer ok: bool] %s)
+(def walk (overload start follow))
+(defn run [item: Item unknown: View] -> [n: int good: bool]
+  (let [%s]
+    (return (len b.source.text) true)))`, sample.forward, sample.body)
+        code, issue, ok := kvist.compile_source(source)
+        defer delete(code)
+        defer kvist.compile_error_delete(&issue)
+        if sample.safe {
+            if testing.expectf(t, ok, "%s %s", sample.body, issue.message) {
+                testing.expect_value(t, strings.count(code, " := walk("), 2)
+            }
+        } else {
+            testing.expectf(t, !ok && strings.contains(issue.message, "known result signature"), "%s %s %s", sample.body, sample.forward, issue.message)
+        }
+    }
+}
