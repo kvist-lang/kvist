@@ -24,7 +24,18 @@ external_call_candidates :: proc(
             }
         }
     }
-    if fn != nil { append(&members, fn); return }
+    if fn != nil {
+        // Keep separate dependency keys for different concrete receivers.
+        // This analysis-only lookup does not enqueue a call for emission.
+        if infer_arguments && frame == nil && len(fn.mapping_requirements) > 0 {
+            record_view_dependency(e, fn.name)
+            if concrete, ok := managed_proc_specialization_for_args(e, fn, form.items[1:]); ok {
+                fn = concrete
+            }
+        }
+        append(&members, fn)
+        return
+    }
     group, found := find_overload_decl(e, name)
     if !found || group.operation != nil || group.derived_overload != nil ||
        len(group.extension_members) != 0 { return }
