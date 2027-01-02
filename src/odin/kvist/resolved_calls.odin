@@ -22,8 +22,8 @@ selected_arguments :: proc(decl: ^Proc_Decl, actuals: []CST_Form, e: ^Emitter = 
     return {decl, actuals, resolution.split}
 }
 
-// A local callback or an overload still awaiting Odin's selection has
-// no inspectable parameter contract. Keep the source positions available.
+// A local callback or a group with several possible signatures has no
+// inspectable parameter contract. Keep the source positions available.
 direct_arguments :: proc(e: ^Emitter, form: CST_Form) -> Resolved_Arguments {
     head, valid := form_head_symbol_text(form)
     if !valid { return {} }
@@ -35,6 +35,7 @@ direct_arguments :: proc(e: ^Emitter, form: CST_Form) -> Resolved_Arguments {
         // direct call, even when the default itself was not needed.
         if decl == nil {
             decl = default_overload_member(e, name, form.items[1:])
+            if decl == nil { decl = overload_input_signature(e, name, form.items[1:]) }
         }
         delete(name)
     }
@@ -253,5 +254,5 @@ resolve_source_call :: proc(e: ^Emitter, head: string, args: []CST_Form, issue: 
         // the member name, and Odin still verifies the full signature.
         return name, member, 0
     }
-    return name, nil, 0
+    return name, overload_input_signature(e, name, args), 0
 }

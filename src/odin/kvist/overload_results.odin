@@ -64,8 +64,8 @@ result_argument_excludes :: proc(e: ^Emitter, actual: Result_Argument, ty: strin
     return actual.nominal.record != nil && (type_text_is_plain_value_scalar(ty) || ty == "string")
 }
 
-// Both default expansion and tuple inference must eliminate the same
-// alternatives. Parameter positions belong to each candidate separately.
+// Argument adaptation, default expansion and tuple inference share the
+// same candidates. Each candidate maps its own parameter positions.
 // The caller owns the list and borrows its declarations.
 ordinary_overload_candidates :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form, infer_arguments := true) -> (viable: [dynamic]^Proc_Decl) {
     named := first_keyword_arg_tail_start(args)
@@ -78,23 +78,43 @@ ordinary_overload_candidates :: proc(e: ^Emitter, group: ^Const_Decl, args: []CS
         if !known { delete(viable); return nil }
         if !proc_accepts_positional_arg_count(fn, arity) { continue }
         if named >= 0 && len(fn.params) != arity { delete(viable); return nil }
-        if actuals == nil {
+        if infer_arguments && actuals == nil {
             actuals = make([]Result_Argument, len(args))
-            if infer_arguments {
-                for arg, i in args { actuals[i] = result_argument(e, arg) }
-            }
+            for arg, i in args { actuals[i] = result_argument(e, arg) }
         }
         call := selected_arguments(fn, args, e)
         if call.decl == nil || call.named_start != named { delete(viable); return nil }
-        for actual, i in actuals {
+        for i in 0..<len(args) {
             if named >= 0 && i >= named && (i-named)%2 == 0 { continue }
             slot, mapped := call_parameter_index(call, i)
             if !mapped { delete(viable); return nil }
-            if result_argument_excludes(e, actual, fn.params[slot].ty) { continue candidates }
+            if infer_arguments && result_argument_excludes(e, actuals[i], fn.params[slot].ty) { continue candidates }
         }
         append(&viable, fn)
     }
     return
+}
+
+// When arity alone fixes the complete signature, a borrowed slice can
+// use the same conversion and lifetime checks as a direct call. Never use
+// the conversion itself to rank overloads. Odin still dispatches the group.
+overload_input_signature :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc_Decl {
+    group, found := find_overload_decl(e, name)
+    if !found || group.operation != nil || group.derived_overload != nil || len(group.extension_members) != 0 { return nil }
+    if _, local := lookup_local_type(e, name); local { return nil }
+    viable := ordinary_overload_candidates(e, group, args, infer_arguments = false)
+    defer delete(viable)
+    if len(viable) != 1 { return nil }
+    fn := viable[0]
+    call := selected_arguments(fn, args, e)
+    // Named candidates are already complete. Omitted positional defaults
+    // require a selected member and cannot be filled in through the group.
+    if call.named_start < 0 && len(args) != len(fn.params) { return nil }
+    for arg, i in args {
+        slot, mapped := call_parameter_index(call, i)
+        if mapped && needs_slice_view(e, arg, fn.params[slot].ty) { return fn }
+    }
+    return nil
 }
 
 // Query the group as emitted. Only a selected direct call can supply a

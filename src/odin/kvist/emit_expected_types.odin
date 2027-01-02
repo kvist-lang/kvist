@@ -838,22 +838,26 @@ emit_expr_for_expected_type :: proc(e: ^Emitter, form: CST_Form, expected_type :
     if !ok {
         return "", err, false
     }
-    if slice_type := native_array_type(e, expected_type); type_text_is_slice(slice_type) {
-        actual_type, ok_actual := obvious_form_type(e, form)
-        if !ok_actual && form.kind == .List && len(form.items) >= 2 {
-            parsed_type, _, ok_parsed_type := parse_type_text(form.items[0])
-            if ok_parsed_type {
-                actual_type = parsed_type
-                ok_actual = true
-            }
-        }
-        expected_elem, ok_expected_elem := collection_element_type(slice_type)
-        actual_elem, ok_actual_elem := dynamic_array_element_type(actual_type)
-        if ok_actual && ok_expected_elem && ok_actual_elem && expected_elem == actual_elem {
-            return slice_all_expr_text(text), {}, true
-        }
+    if needs_slice_view(e, form, expected_type) {
+        return slice_all_expr_text(text), {}, true
     }
     return text, {}, true
+}
+
+needs_slice_view :: proc(e: ^Emitter, form: CST_Form, expected_type: string) -> bool {
+    slice_type := native_array_type(e, expected_type)
+    if !type_text_is_slice(slice_type) { return false }
+    actual_type, ok_actual := obvious_form_type(e, form)
+    if !ok_actual && form.kind == .List && len(form.items) >= 2 {
+        parsed_type, _, ok_parsed_type := parse_type_text(form.items[0])
+        if ok_parsed_type {
+            actual_type = parsed_type
+            ok_actual = true
+        }
+    }
+    expected_elem, ok_expected_elem := collection_element_type(slice_type)
+    actual_elem, ok_actual_elem := dynamic_array_element_type(actual_type)
+    return ok_actual && ok_expected_elem && ok_actual_elem && expected_elem == actual_elem
 }
 
 emit_source_materialized_expr :: proc(e: ^Emitter, source_form: CST_Form, source: ^Source_Decl, expected_item_ty := "") -> (string, Compile_Error, bool) {

@@ -66,7 +66,8 @@ overload_slice_arguments_follow_reordered_keywords :: proc(t: ^testing.T) {
     defer delete(output)
     defer kvist.compile_error_delete(&issue)
     if !testing.expect(t, ok, issue.message) { return }
-    testing.expect(t, strings.contains(output, "submit(check = ok, xs = (xs)[:])"), output)
+    testing.expect(t, strings.contains(output, "xs = (xs)[:]"), output)
+    run_overload_slice_program(t, output, "2\n")
 }
 
 @(test)
