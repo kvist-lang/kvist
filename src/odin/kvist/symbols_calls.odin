@@ -129,11 +129,17 @@ inspection_output :: proc(header: string, rows: []Inspection_Row, allocator: run
     return strings.clone(strings.to_string(out), allocator)
 }
 
-// Odin still calls the group. A unique nominal key can separately prove
-// whose text the result borrows. Keep the emitted symbol on both rows.
+// The symbol records dispatch. A separate row can point at the single
+// declaration that supplies the signature, without claiming a direct call.
 inspect_overload_group :: proc(e: ^Emitter, form: CST_Form, source: string) {
     inspect_call_use(e, form.items[0].span, "group", source, "resolved by Odin")
-    if reader := nominal_result_member(e, source, form.items[1:]); reader != nil {
+    decision := overload_results(e, source, form.items[1:])
+    if decision.member == nil { return }
+    types := make([]string, len(decision.fields), context.temp_allocator)
+    for field, i in decision.fields { types[i] = field.ty }
+    detail := fmt.tprintf("results (%s)", strings.join(types, ", ", context.temp_allocator))
+    inspect_call_use(e, form.items[0].span, "signature", decision.member.name, detail, source)
+    if reader := overload_result_reader(e, decision); reader != nil {
         inspect_named_results(e, form, reader, source)
     }
 }

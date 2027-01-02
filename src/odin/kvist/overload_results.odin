@@ -1,0 +1,145 @@
+package kvist
+
+import "core:strings"
+
+// Ordinary Odin groups can expose result types without choosing the
+// emitted callee. Only a unique viable member identifies a declaration.
+// Both fields borrow from the current emitter, never from another scope.
+Overload_Results :: struct {
+    member: ^Proc_Decl,
+    fields: []Named_Return,
+}
+
+// Preserve declaration identity through aliases. Two distinct keys can
+// have identical storage and still select different overloads.
+Nominal_Argument :: struct {
+    record: ^Struct_Decl,
+    scalar: ^Const_Decl,
+}
+
+nominal_argument :: proc(e: ^Emitter, ty: string) -> Nominal_Argument {
+    if caller_type_variable(e, ty) { return {} }
+    if record, known := find_struct_decl(e, ty); known {
+        for field in record.fields {
+            if field.is_using { return {} }
+        }
+        return {record = record}
+    }
+    name := resolved_zero_type_text(e, ty, preserve_distinct = true)
+    if idx, found := e.const_indices[name]; found {
+        literal := &e.decls[idx].const_decl
+        if literal.is_type_alias && strings.has_prefix(literal.type_alias, "distinct ") &&
+           type_name_is_plain_scalar(e, name, 0) {
+            return {scalar = literal}
+        }
+    }
+    return {}
+}
+
+Result_Argument :: struct {
+    nominal: Nominal_Argument,
+    shape: Overload_Argument_Shape,
+}
+
+result_argument :: proc(e: ^Emitter, arg: CST_Form) -> Result_Argument {
+    if (arg.kind not_in bit_set[CST_Form_Kind]{.Symbol, .List, .Number, .String, .Bool}) { return {} }
+    if arg.kind == .List && len(arg.items) > 0 && arg.items[0].local_call { return {} }
+    ty, known := obvious_form_type(e, arg)
+    if !known || caller_type_variable(e, ty) { return {} }
+    // Only use the family of an inferred scalar. A declared return
+    // type and a map element convey the same evidence as a local.
+    if shape := overload_argument_shape(ty); shape != .Unknown { return {shape = shape} }
+    return {nominal = nominal_argument(e, ty)}
+}
+
+// Exclude disjoint types only. Numeric widths, promoted fields and
+// opaque parameters can require conversions that only Odin can rank.
+result_argument_excludes :: proc(e: ^Emitter, actual: Result_Argument, ty: string) -> bool {
+    if actual == {} { return false }
+    if overload_shapes_disagree(actual.shape, ty) { return true }
+    expected := nominal_argument(e, ty)
+    if actual.shape != .Unknown { return expected.record != nil }
+    if actual.nominal != {} && expected != {} { return actual.nominal != expected }
+    return actual.nominal.record != nil && (type_text_is_plain_value_scalar(ty) || ty == "string")
+}
+
+// Both default expansion and tuple inference must eliminate the same
+// alternatives. Parameter positions belong to each candidate separately.
+// The caller owns the list and borrows its declarations.
+ordinary_overload_candidates :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form) -> (viable: [dynamic]^Proc_Decl) {
+    named := first_keyword_arg_tail_start(args)
+    arity := len(args)
+    if named >= 0 { arity = named + (len(args)-named)/2 }
+    actuals: []Result_Argument
+    defer delete(actuals)
+    candidates: for member in group.overload_members {
+        fn, known := find_proc_decl(e, member)
+        if !known { delete(viable); return nil }
+        if !proc_accepts_positional_arg_count(fn, arity) { continue }
+        if named >= 0 && len(fn.params) != arity { delete(viable); return nil }
+        if actuals == nil {
+            actuals = make([]Result_Argument, len(args))
+            for arg, i in args { actuals[i] = result_argument(e, arg) }
+        }
+        call := selected_arguments(fn, args, e)
+        if call.decl == nil || call.named_start != named { delete(viable); return nil }
+        for actual, i in actuals {
+            if named >= 0 && i >= named && (i-named)%2 == 0 { continue }
+            slot, mapped := call_parameter_index(call, i)
+            if !mapped { delete(viable); return nil }
+            if result_argument_excludes(e, actual, fn.params[slot].ty) { continue candidates }
+        }
+        append(&viable, fn)
+    }
+    return
+}
+
+// Query the group as emitted. Only a selected direct call can supply a
+// Kvist default. A missing argument in an Odin group cannot rely on it.
+overload_results :: proc(e: ^Emitter, name: string, args: []CST_Form) -> (decision: Overload_Results) {
+    group, found := find_overload_decl(e, name)
+    if !found || group.operation != nil || group.derived_overload != nil || len(group.extension_members) != 0 { return {} }
+    if _, local := lookup_local_type(e, name); local { return {} }
+    viable := ordinary_overload_candidates(e, group, args)
+    defer delete(viable)
+    named := first_keyword_arg_tail_start(args)
+    for fn in viable {
+        if named < 0 && len(fn.params) > len(args) {
+            for param in fn.params[len(args):] {
+                if !default_is_odin_caller_intrinsic(param.default_value) { return {} }
+            }
+        }
+        vars := proc_decl_generic_candidates(fn)
+        defer delete(vars)
+        if len(vars) != 0 { return {} }
+        fields := fn.returns.named[:]
+        if len(fields) < 2 { return {} }
+        if decision.fields == nil {
+            decision = {fn, fields}
+            continue
+        }
+        decision.member = nil
+        if len(fields) != len(decision.fields) { return {} }
+        for field, i in fields {
+            if field.ty != decision.fields[i].ty { return {} }
+        }
+    }
+    if named >= 0 && decision.member != nil {
+        slots := direct_argument_slots(decision.member, args)
+        defer delete(slots)
+        if len(slots) == 0 { return {} }
+    }
+    return
+}
+
+// Type agreement cannot establish storage provenance. For a unique text
+// reader the normal body analysis still has to prove a borrow or cleanup.
+overload_result_reader :: proc(e: ^Emitter, decision: Overload_Results) -> ^Proc_Decl {
+    if decision.member == nil { return nil }
+    fields := decision.fields
+    if len(fields) == 2 && fields[0].ty == "string" && fields[1].ty == "bool" { return decision.member }
+    for field in fields[:len(fields)-1] {
+        if !type_text_is_plain_value(e, field.ty) { return nil }
+    }
+    return decision.member
+}

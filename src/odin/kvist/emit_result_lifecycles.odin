@@ -105,105 +105,33 @@ result_symbol_maps_to_name :: proc(form: CST_Form, name: string) -> bool {
     return mapped == name
 }
 
-// Preserve declaration identity through aliases. Two distinct keys can
-// have identical storage and still select different overloads.
-Nominal_Argument :: struct {
-    record: ^Struct_Decl,
-    scalar: ^Const_Decl,
-}
-
-nominal_argument :: proc(e: ^Emitter, ty: string) -> Nominal_Argument {
-    if caller_type_variable(e, ty) { return {} }
-    if record, known := find_struct_decl(e, ty); known {
-        for field in record.fields {
-            if field.is_using { return {} }
-        }
-        return {record = record}
-    }
-    name := resolved_zero_type_text(e, ty, preserve_distinct = true)
-    if idx, found := e.const_indices[name]; found {
-        literal := &e.decls[idx].const_decl
-        if literal.is_type_alias && strings.has_prefix(literal.type_alias, "distinct ") &&
-           type_name_is_plain_scalar(e, name, 0) {
-            return {scalar = literal}
-        }
-    }
-    return {}
-}
-
-// One argument alone must exclude every other member. Only inspect the
-// results after identifying that member. Odin still calls the group.
-nominal_result_member :: proc(e: ^Emitter, name: string, args: []CST_Form) -> ^Proc_Decl {
-    group, found := find_overload_decl(e, name)
-    if !found || group.operation != nil || group.derived_overload != nil ||
-       len(group.extension_members) != 0 { return nil }
-    if _, local := lookup_local_type(e, name); local { return nil }
-    named := first_keyword_arg_tail_start(args)
-    arity := len(args)
-    if named >= 0 { arity = named + (len(args)-named)/2 }
-    positions: for arg, i in args {
-        if arg.kind != .Symbol && !form_is_struct_or_union_constructor(e, arg) { continue }
-        symbol := map_name(arg.text if arg.kind == .Symbol else arg.items[0].text)
-        defer delete(symbol)
-        ty := symbol
-        if arg.kind == .Symbol {
-            ty, _ = lookup_local_type(e, symbol)
-            if ty == "" { continue }
-        } else if _, shadowed := lookup_local_type(e, symbol); shadowed { continue }
-        actual := nominal_argument(e, ty)
-        if actual == {} { continue }
-        selected: ^Proc_Decl
-        for member in group.overload_members {
-            fn, visible := find_proc_decl(e, member)
-            if !visible || len(fn.params) != arity { return nil }
-            // The same label may occupy different slots in each member.
-            // Prove selection on the actual argument, never the label.
-            call := selected_arguments(fn, args, e)
-            if call.named_start != named { continue positions }
-            slot, known_slot := call_parameter_index(call, i)
-            if !known_slot { continue positions }
-            kind := nominal_argument(e, fn.params[slot].ty)
-            if kind == {} { continue positions }
-            if kind != actual { continue }
-            if selected != nil { continue positions }
-            selected = fn
-        }
-        if selected == nil || len(selected.returns.named) < 2 { continue }
-        results := selected.returns.named[:]
-        if len(results) != 2 || results[0].ty != "string" || results[1].ty != "bool" {
-            for result in results[:len(results)-1] {
-                if !type_text_is_plain_value(e, result.ty) { continue positions }
-            }
-        }
-        if named >= 0 {
-            slots := direct_argument_slots(selected, args)
-            defer delete(slots)
-            if len(slots) == 0 { return nil }
-        }
-        vars := proc_decl_generic_candidates(selected)
-        defer delete(vars)
-        if len(vars) == 0 { return selected }
-    }
-    return nil
-}
-
-// Resolve the adapter selected by the same receiver used for emission.
-// Ordinary overload candidates are not evidence for result ownership.
-named_result_call_decl :: proc(e: ^Emitter, form: CST_Form) -> (^Proc_Decl, bool) {
-    if form.items[0].local_call { return nil, false }
-    name, decl, _ := resolve_direct_source_call(e, form.items[0].text, form.items[1:])
-    if decl == nil { decl = nominal_result_member(e, name, form.items[1:]) }
+// A common tuple type can type a binding even when no single body is
+// available for ownership analysis. Never pick a body by result count.
+named_call_results :: proc(e: ^Emitter, form: CST_Form) -> (^Proc_Decl, []Named_Return) {
+    if form.items[0].local_call { return nil, nil }
+    args := form.items[1:]
+    name, decl, _ := resolve_direct_source_call(e, form.items[0].text, args)
+    if decl == nil { decl = default_overload_member(e, name, args) }
     when STATIC_PROTOCOLS {
         if decl == nil {
-            contract := operation_contract(e, name)
-            if contract == nil || len(contract.named_results) == 0 { return nil, false }
-            // A shadowed implementation name changes the spelling of
-            // the call, but its receiver still selects the same member.
-            decl, _ = resolve_overload_member(e, name, form.items[1:])
+            if contract := operation_contract(e, name); contract != nil && len(contract.named_results) > 0 {
+                // A shadowed member name only changes the emitted spelling.
+                decl, _ = resolve_overload_member(e, name, args)
+            }
         }
     }
-    if decl == nil || decl.returns.kind != .Named { return nil, false }
-    return selected_text_wrapper(e, decl, form.items[1:]), true
+    if decl == nil {
+        decision := overload_results(e, name, args)
+        return overload_result_reader(e, decision), decision.fields
+    }
+    if decl.returns.kind != .Named { return nil, nil }
+    decl = selected_text_wrapper(e, decl, args)
+    return decl, decl.returns.named[:]
+}
+
+named_result_call_decl :: proc(e: ^Emitter, form: CST_Form) -> (^Proc_Decl, bool) {
+    decl, _ := named_call_results(e, form)
+    return decl, decl != nil
 }
 
 result_lifecycle_call_result_count :: proc(

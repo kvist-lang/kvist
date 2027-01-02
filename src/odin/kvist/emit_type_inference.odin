@@ -497,48 +497,31 @@ default_overload_member :: proc(e: ^Emitter, name: string, args: []CST_Form, iss
        len(group.extension_members) != 0 || first_keyword_arg_tail_start(args) >= 0 { return nil }
     if _, shadowed := lookup_local_type(e, name); shadowed { return nil }
 
-    // Most groups have no defaults. Avoid inspecting argument types there
-    // and when arity alone decides the call.
-    n := len(args)
-    count := 0
+    // Leave groups without Kvist defaults on the ordinary Odin path.
     defaults := false
     for member in group.overload_members {
         decl, found := find_proc_decl(e, member)
         if !found { return nil }
-        if !proc_accepts_positional_arg_count(decl, n) { continue }
-        count += 1
+        if !proc_accepts_positional_arg_count(decl, len(args)) { continue }
         for param in decl.params {
             if param.has_default && !default_is_odin_caller_intrinsic(param.default_value) {
                 defaults = true
                 break
             }
         }
+        if defaults { break }
     }
     if !defaults { return nil }
-    actuals: []Overload_Argument_Shape
-    if count > 1 {
-        actuals = make([]Overload_Argument_Shape, n)
-        for arg, i in args {
-            if ty, known := obvious_form_type(e, arg); known { actuals[i] = overload_argument_shape(ty) }
-        }
+    viable := ordinary_overload_candidates(e, group, args)
+    defer delete(viable)
+    if len(viable) == 0 { return nil }
+    ambiguous := len(viable) > 1
+    complete := false
+    for fn in viable {
+        if len(fn.params) == len(args) { complete = true; break }
     }
-    defer delete(actuals)
-
-    candidate: ^Proc_Decl
-    ambiguous, complete := false, false
-    members: for member in group.overload_members {
-        decl, _ := find_proc_decl(e, member)
-        if !proc_accepts_positional_arg_count(decl, n) { continue }
-        for shape, i in actuals {
-            if overload_shapes_disagree(shape, decl.params[i].ty) { continue members }
-        }
-        if len(decl.params) == n { complete = true }
-        if candidate != nil { ambiguous = true }
-        candidate = decl
-    }
-    if candidate == nil || len(candidate.params) == 0 || !candidate.params[len(candidate.params)-1].has_default {
-        return nil
-    }
+    candidate := viable[0]
+    if len(candidate.params) == 0 || !candidate.params[len(candidate.params)-1].has_default { return nil }
     _, shadowed := lookup_local_type(e, candidate.name)
     if ambiguous || shadowed {
         // A complete call is still available for Odin's overload resolver.
@@ -640,79 +623,6 @@ collection_overload_member :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_
         }
     }
     return nil
-}
-
-// A concrete struct without promoted fields cannot be a different
-// struct or a scalar. Opaque types and generic parameters may still
-// match. This filter never ranks implicit conversions.
-Binding_Argument :: struct {
-    record: ^Struct_Decl,
-    shape: Overload_Argument_Shape,
-}
-
-binding_argument :: proc(e: ^Emitter, arg: CST_Form) -> Binding_Argument {
-    if (arg.kind not_in bit_set[CST_Form_Kind]{.Symbol, .List, .Number, .String, .Bool}) { return {} }
-    if arg.kind == .List && len(arg.items) > 0 && arg.items[0].local_call { return {} }
-    ty, known := obvious_form_type(e, arg)
-    if !known || caller_type_variable(e, ty) { return {} }
-    // Indexing a known container fixes the element type even when the
-    // key is a call. Other calls may depend on contextual overload selection.
-    indexed := len(arg.items) == 3 && is_symbol(arg.items[0], "__kvist_index") && arg.items[1].kind == .Symbol
-    if arg.kind != .List || indexed {
-        if shape := overload_argument_shape(ty); shape != .Unknown { return {shape = shape} }
-    }
-    return {record = nominal_argument(e, ty).record}
-}
-
-// Destructuring fixes the result count. For try, require agreement on
-// arity as well as types. Odin still selects the member. Matching result
-// types alone say nothing about which arguments it borrows or consumes.
-overload_binding_results :: proc(e: ^Emitter, name: string, call: CST_Form, count := 0) -> []Named_Return {
-    if count == 1 || call.items[0].local_call { return nil }
-    group, found := find_overload_decl(e, name)
-    if !found || group.operation != nil || group.derived_overload != nil || len(group.extension_members) != 0 { return nil }
-    if _, local := lookup_local_type(e, name); local { return nil }
-    args := call.items[1:]
-    if first_keyword_arg_tail_start(args) >= 0 { return nil }
-    actuals: []Binding_Argument
-    defer delete(actuals)
-    common: []Named_Return
-    candidates: for member in group.overload_members {
-        fn, known := find_proc_decl(e, member)
-        if !known { return nil }
-        if !proc_accepts_positional_arg_count(fn, len(args)) { continue }
-        if count != 0 && len(fn.returns.named) != count { continue }
-        vars := proc_decl_generic_candidates(fn)
-        defer delete(vars)
-        if len(vars) != 0 { return nil }
-        if actuals == nil {
-            actuals = make([]Binding_Argument, len(args))
-            for arg, i in args { actuals[i] = binding_argument(e, arg) }
-        }
-        for actual, i in actuals {
-            expected := fn.params[i].ty
-            if overload_shapes_disagree(actual.shape, expected) { continue candidates }
-            // A known argument shape excludes an ordinary record.
-            // Opaque types and records with promoted fields stay viable.
-            if actual.shape != .Unknown && nominal_argument(e, expected).record != nil { continue candidates }
-            if actual.record == nil { continue }
-            if other, concrete := find_struct_decl(e, expected); concrete {
-                if other != actual.record { continue candidates }
-            } else if type_text_is_plain_value_scalar(expected) || expected == "string" {
-                continue candidates
-            }
-        }
-        if len(fn.returns.named) < 2 { return nil }
-        if common == nil {
-            common = fn.returns.named[:]
-            continue
-        }
-        if len(fn.returns.named) != len(common) { return nil }
-        for result, i in common {
-            if result.ty != fn.returns.named[i].ty { return nil }
-        }
-    }
-    return common
 }
 
 overload_obvious_call_return_type :: proc(e: ^Emitter, overload_name: string, args: []CST_Form) -> (string, bool) {
@@ -1846,14 +1756,11 @@ bind_obvious_binding_types :: proc(e: ^Emitter, binding: Binding, track_map_text
                     bind_local_type(e, name, result_ty)
                 }
             }
-            results: []Named_Return
-            if proc_decl, ok := named_result_call_decl(e, binding.value); ok {
+            proc_decl, results := named_call_results(e, binding.value)
+            if proc_decl != nil {
                 if concrete, specialized := managed_proc_specialization_for_args(e, proc_decl, binding.value.items[1:]); specialized {
-                    proc_decl = concrete
+                    results = concrete.returns.named[:]
                 }
-                results = proc_decl.returns.named[:]
-            } else {
-                results = overload_binding_results(e, head_name, binding.value, len(binding.pattern))
             }
             if len(results) == len(binding.pattern) {
                 for name, idx in binding.pattern {

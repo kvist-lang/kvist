@@ -130,16 +130,17 @@ overload_decisions_keep_uncertain_owners_unresolved :: proc(t: ^testing.T) {
 @(test)
 overload_decisions_preserve_explicit_default_selection :: proc(t: ^testing.T) {
     source :: `(package main)
+(defn value [] -> int 9)
 (defn narrow [id: int extra: int :default 3] -> [n: int ok: bool] (return (+ id extra) true))
 (defn wide [id: string] -> [n: int ok: bool] (return (len id) true))
 (def read (overload narrow wide))
 (defn width [x: int] -> [n: int ok: bool]
-  (let [n (try (read x))] (return n true)))`
+  (let [n (try (read x)) m (try (read (value)))] (return (+ n m) true)))`
     info, problem, inspected := kvist.lifetimes_calls_source("main.kvist", source)
     defer delete(info)
     defer kvist.compile_error_delete(&problem)
     if !testing.expect(t, inspected, problem.message) { return }
-    testing.expect(t, strings.contains(info, "\tread\tselected\tnarrow\t"), info)
+    testing.expect_value(t, strings.count(info, "\tread\tselected\tnarrow\t"), 2)
     testing.expect(t, !strings.contains(info, "\tread\tgroup\t"), info)
 }
 
@@ -161,5 +162,29 @@ overload_decisions_separate_common_results_from_a_unique_member :: proc(t: ^test
         testing.expect(t, strings.contains(info, "\tread\tgroup\tread\t"), info)
         testing.expect(t, !strings.contains(info, "\tread\tsignature\t"), info)
         testing.expect(t, !strings.contains(info, "\tread\tselected\t"), info)
+    }
+}
+
+@(test)
+overload_decisions_apply_omitted_defaults_before_try :: proc(t: ^testing.T) {
+    for members in ([]string{"by-id by-key", "by-key by-id"}) {
+        source := fmt.tprintf(`(package main)
+(defstruct Key [id: int])
+(defn by-id [id: int extra: int :default 3] -> [n: int ok: bool] (return (+ id extra) true))
+(defn by-key [key: Key] -> [n: int ok: bool] (return key.id true))
+(def read (overload %s))
+(defn width [id: int] -> [n: int ok: bool]
+  (let [n (try (read id))] (return n true)))`, members)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        if !testing.expect(t, ok, issue.message) { continue }
+        testing.expect(t, strings.contains(output, "by_id(id, 3)"), output)
+        info, problem, inspected := kvist.lifetimes_calls_source("main.kvist", source)
+        defer delete(info)
+        defer kvist.compile_error_delete(&problem)
+        if !testing.expect(t, inspected, problem.message) { continue }
+        testing.expect(t, strings.contains(info, "\tread\tselected\tby-id\t"), info)
+        testing.expect(t, !strings.contains(info, "\tread\tgroup\t"), info)
     }
 }

@@ -132,8 +132,10 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form, owner: ^Proc_Decl = n
     name, decl, direct := resolve_proc_call_decl(e, head)
     if !direct {
         member, selected := resolve_overload_member(e, name, args)
+        decision: Overload_Results
         if !selected && !call.items[0].local_call {
-            member = nominal_result_member(e, name, args)
+            decision = overload_results(e, name, args)
+            member = overload_result_reader(e, decision)
             selected = member != nil
         }
         if !selected || member == nil {
@@ -156,7 +158,7 @@ try_call_result_types :: proc(e: ^Emitter, call: CST_Form, owner: ^Proc_Decl = n
             // A shared tuple signature is sufficient for plain payloads.
             // Storage-bearing values still need a selected member to
             // establish cleanup on the implicit failure path.
-            if results := overload_binding_results(e, name, call); len(results) > 1 {
+            if results := decision.fields; len(results) > 1 {
                 for result in results[:len(results)-1] {
                     if !type_text_is_plain_value(e, result.ty) { return }
                 }
