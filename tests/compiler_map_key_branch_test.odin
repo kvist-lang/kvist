@@ -24,6 +24,11 @@ map_key_insertion_and_duplicate_discharge_cleanup_per_branch :: proc(t: ^testing
       (do (set! out[k] 1) (when (!= out[k] 1) (panic "missing key")))
       (do (inc! out[k]) (delete k)))
     out))
+(defn maybe-store! [m: (ptr (map string int)) n: int insert: bool]
+  (let [k (fmt.aprintf "item%d" n)]
+    (if insert
+      (do (set! (get m^ k) n) (when (!= (len k) 5) (panic "key unreadable")))
+      (when (= (get m^ k) 0) (panic "expected existing key")))))
 (t.deftest unique-and-duplicate
   (let [owner (make (map string int) 8) :defer
         first (record owner 4)
@@ -33,7 +38,13 @@ map_key_insertion_and_duplicate_discharge_cleanup_per_branch :: proc(t: ^testing
     (t.is (= (len items) 2))
     (t.is (= items["item4"] 2))
     (t.is (= items["item9"] 2))
-    (for [key _ items] (delete key))))`
+    (for [key _ items] (delete key))))
+(t.deftest conditional-key-storage
+  (let [table (make (map string int)) :defer]
+    (maybe-store! (addr table) 3 true)
+    (maybe-store! (addr table) 3 false)
+    (t.is (= table["item3"] 3))
+    (for [key _ table] (delete key))))`
     output, issue, ok := kvist.compile_source(source)
     defer delete(output)
     defer kvist.compile_error_delete(&issue)

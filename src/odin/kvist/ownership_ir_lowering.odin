@@ -3997,6 +3997,26 @@ ownership_ir_form_never_returns :: proc(
     return false
 }
 
+// Native map insertion copies a string descriptor, including through a
+// pointer. A lookup alone never publishes the key. Keep explicit cleanup
+// under caller control, including disposal of a duplicate lookup key.
+ownership_ir_lower_index_storage :: proc(lowering: ^Ownership_IR_Lowering, dst: CST_Form, block: int) {
+    table, pointer := indexed_map_target(dst)
+    if len(dst.items) != 3 || dst.items[2].kind != .Symbol { return }
+    key := dst.items[2]
+    place, tracked := ownership_ir_lookup_name(lowering, key.text)
+    if !tracked || place < 0 { return }
+    source := lowering.result.places[place]
+    if source.automatic_cleanup != .Native || !type_text_is_string(source.ty) { return }
+    ty, known := obvious_form_type(lowering.emitter, table)
+    if !known { return }
+    if pointer { ty = strings.trim_prefix(ty, "^") }
+    if !type_text_is_map(resolved_zero_type_text(lowering.emitter, ty, preserve_distinct = true)) { return }
+    _ = ownership_ir_add_event(&lowering.result.graph, block, {
+        kind = .Retain_Storage, place = place, span = key.span,
+    })
+}
+
 ownership_ir_lower_form :: proc(
     lowering: ^Ownership_IR_Lowering,
     form: CST_Form,
@@ -4295,6 +4315,7 @@ ownership_ir_lower_form :: proc(
         )
     case "set!":
         if len(form.items) == 3 {
+            ownership_ir_lower_index_storage(lowering, form.items[1], block)
             target := -1
             found_target := false
             borrow_target := -1
@@ -4852,7 +4873,7 @@ ownership_ir_event_requires_live_value :: proc(
     kind: Ownership_IR_Event_Kind,
 ) -> bool {
     #partial switch kind {
-    case .Borrow, .Copy, .Move, .Store, .Destroy, .Refresh, .Transfer, .Return:
+    case .Borrow, .Copy, .Move, .Store, .Retain_Storage, .Destroy, .Refresh, .Transfer, .Return:
         return true
     case .Acquire, .Reassign, .Replace_Value, .Schedule_Destroy, .Discard, .Call, .May_Relocate,
          .Borrow_Assign, .Borrow_Copy, .Borrow_Clear, .Borrow_Escape,
@@ -6314,11 +6335,23 @@ ownership_ir_emit_active_transfer_updates :: proc(
     }
 }
 
-ownership_ir_emit_active_reassign_update :: proc(
+ownership_ir_emit_active_assignment_updates :: proc(
     e: ^Emitter,
     place: CST_Form,
 ) {
-    if e == nil || place.kind != .Symbol {
+    if e == nil { return }
+    if len(place.items) == 3 && place.items[2].kind == .Symbol {
+        key := place.items[2]
+        name := map_name(key.text)
+        defer delete(name)
+        if _, retained := ownership_ir_active_event_place(e, name, key.span, .Retain_Storage); retained {
+            if flag, active := lookup_managed_local_owner(e, name); active {
+                emit_line_mapped(e, fmt.tprintf("%s = false", flag), key.span)
+            }
+        }
+        return
+    }
+    if place.kind != .Symbol {
         return
     }
     name := map_name(place.text)

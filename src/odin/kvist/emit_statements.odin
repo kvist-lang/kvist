@@ -2035,7 +2035,7 @@ emit_stmt :: proc(
             if !moves_tracked_local {
                 ownership_ir_emit_active_transfer_updates(e, form)
             }
-            ownership_ir_emit_active_reassign_update(e, form.items[1])
+            ownership_ir_emit_active_assignment_updates(e, form.items[1])
             return {}, true
         }
         emit_indent(e)
@@ -2048,7 +2048,7 @@ emit_stmt :: proc(
         if !moves_tracked_local {
             ownership_ir_emit_active_transfer_updates(e, form)
         }
-        ownership_ir_emit_active_reassign_update(e, form.items[1])
+        ownership_ir_emit_active_assignment_updates(e, form.items[1])
         return {}, true
     case "each":
         return Compile_Error{message = "`each` has been removed; use `for` for collection iteration", span = form.span}, false

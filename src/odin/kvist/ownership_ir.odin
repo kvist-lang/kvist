@@ -36,6 +36,9 @@ Ownership_IR_Event_Kind :: enum {
     Copy,
     Move,
     Store,
+    // Storage escapes while the local descriptor remains readable. Unlike
+    // a move, this discharges only the implicit scope cleanup.
+    Retain_Storage,
     Destroy,
     Schedule_Destroy,
     Transfer,
@@ -388,7 +391,7 @@ ownership_ir_apply_event :: proc(
     #partial switch event.kind {
     case .Acquire, .Reassign:
         facts[event.place].buffer_storage = .Empty if event.known_empty_buffer else .Unknown
-    case .Borrow, .Refresh, .Replace_Value, .May_Relocate, .Destroy, .Transfer, .Return, .Discard:
+    case .Borrow, .Refresh, .Replace_Value, .May_Relocate, .Retain_Storage, .Destroy, .Transfer, .Return, .Discard:
         facts[event.place].buffer_storage = .Unknown
     case .Move, .Copy, .Store:
         facts[event.place].buffer_storage = .Unknown
@@ -453,6 +456,11 @@ ownership_ir_apply_event :: proc(
         }
         facts[event.place].may_live = false
         facts[event.place].must_live = false
+    case .Retain_Storage:
+        if !value_liveness {
+            facts[event.place].may_live = false
+            facts[event.place].must_live = false
+        }
     case .Schedule_Destroy:
         if value_liveness {
             // A defer schedules future destruction but leaves the value usable
