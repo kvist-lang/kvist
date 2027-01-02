@@ -485,6 +485,8 @@ For example, a generated fixture helper points to `t.use-fixtures`.
 | `implementation` | The implementation supplied for an operation such as `Reducible`, or an iterator used by a consumer. |
 | `forward` | A unary generic procedure whose whole body returns its argument unchanged. |
 | `borrow` | A procedure or library step that can return a borrowed value. |
+| `view` | A result that borrows or may borrow from an argument under an experimental external lifetime contract. |
+| `end` | A call that ends or may end the lifetime of an external owner. |
 | `owned` | A named result that requires its own deletion. |
 | `uncertain` | A named result mixes allocation and borrowing, or a reassignment prevents a fixed origin. |
 | `cleanup` | The destructor responsible for a nested result, including one forwarded by a wrapper. |
@@ -517,6 +519,26 @@ A `direct` row can also have a
 `[]byte from s.buffer until next feed, finish or close`. If a named transform
 includes this step, each use gets its own row. Library steps and nested
 result cleanup require `KVIST_EXPERIMENTAL_EXTENSIONS`.
+
+With [external owners](ownership.md#experimental-external-owners)
+enabled, the dispatch row stays in the report. A separate row points to
+the same declaration and symbol for each effect. For example, in the
+[conditional close](ownership.md#experimental-external-owners) example
+the report includes the following details.
+
+| Call | Kind | Detail |
+| --- | --- | --- |
+| `(open-view (addr pool))` | `view` | `result borrows argument 1 (pool)` |
+| `(reset-pool pool)` inside the helper | `end` | `ends lifetime of argument 1 (pool)` |
+| `(reset-if (addr pool) flag)` | `end` | `may end lifetime of argument 1 (pool)` |
+
+Read each effect at the call site. The inner call closes the pool whenever
+it runs. The outer call can skip it. A result forwarded by a helper says
+`may borrow` and can have one row per possible source. Argument numbers
+count supplied values in source order, skipping keyword labels. An Odin
+group gets a `view` row only when the viable members agree on the inputs.
+A possible close in even one member merits an `end` row. An absent row
+does not prove that an opaque handle is live.
 
 A new native map can own its buckets while borrowing string keys.
 For example, `(c.select-keys :keys requests :source scores)` can report

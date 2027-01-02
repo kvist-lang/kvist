@@ -387,6 +387,12 @@ close the owner, the warning is definite. A return before the close can
 leave the original view live on that path. Reopening the pool starts a
 new lifetime and leaves earlier views subject to the original warning.
 
+Run [`kvist lifetimes FILE --calls`](tooling.md#inspect-individual-calls)
+to trace this warning. The `view` row on `open-view` names `pool`, and
+the `end` row on `reset-if` reports a possible end of that same lifetime.
+The report describes each call even if the program never reads the
+ticket again. KVO005 points to the invalid read.
+
 The [compiler checks](../tests/compiler_external_expiry_test.odin)
 follow each pointer parameter separately through named arguments and
 helper calls. A recursive call alone provides no evidence of closure.

@@ -48,14 +48,20 @@ copy stays valid. A helper with even one unknown return is rejected.
 A [conditional close](review-2027-01-01.md#conditional-expiry-through-helpers)
 now has the same effect inline and through an imported helper. Closing
 on every path produces a definite warning. An early return with the
-owner still open leaves a possible expiry. The experiment stays opt-in.
+owner still open leaves a possible expiry.
 
-Next, use the same lifetime facts for [call inspection](tooling.md#inspect-individual-calls)
-and diagnostics. In the conditional close example, `kvist lifetimes FILE --calls`
-identifies the three procedures but leaves their detail columns empty.
-Show the result's source and which actual argument a call may or must
-invalidate. Verify agreement across named arguments, overloads and
-cached imports without adding another inference pass.
+[Call inspection](tooling.md#inspect-individual-calls) now reports which
+argument a result borrows from and which owner can expire. The same
+[protocol call](review-2027-01-01.md#external-lifetimes-at-call-sites)
+has the same lifetime through a direct implementation, a selected method
+and a constrained generic function. The experiment stays opt-in.
+
+Next, fix [constructor matching for pointer payloads](review-2027-01-01.md#separate-limitation-in-constructor-matching)
+in the standard compiler. Reuse the type visibility rules for the whole
+payload. A public pointer must keep its type through a pattern binding,
+including across an import. An imported private pointee must stay hidden.
+Compare the resulting binding with an ordinary type switch and check
+that matching neither frees nor copies the pointee.
 
 ### Continuing application and library checks
 
