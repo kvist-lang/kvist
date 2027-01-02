@@ -45,3 +45,34 @@ Kvist `f5589ebe` diagnosed **0 of 6** expired reads with
 The [conditional write check](../conditional-writes/README.md) separately
 tests which handles can leave a shared binding. The identity of a copied
 handle alone cannot tell the compiler when its external owner closes.
+
+## Opt-in lifetime contracts
+
+Build a compiler with the external owner experiment enabled. The same
+driver accepts `--contracts` to check a copy of the pinned library.
+
+```sh
+work=$(mktemp -d)
+odin build src/cli/kvist -warnings-as-errors \
+  -define:KVIST_EXPERIMENTAL_EXTERNAL_OWNERS=true -out:"$work/kvist"
+python3 -Bu experiments/functional-vev/external-owners/verify.py \
+  --vev ~/Projects/vev --compiler "$work/kvist" --contracts
+```
+
+The driver appends five clauses to declarations inside the temporary
+archive. The billing application and imported revision helpers stay
+unchanged. For a named return, the first name after `:view` selects the
+result slot. The final name identifies the source of its lifetime.
+
+| Vev function | Clause | Effect |
+| --- | --- | --- |
+| `empty` | `:lifetime [:view memory]` | The returned handle belongs to the supplied memory. |
+| `with` | `:lifetime [:view snapshot db]` | The snapshot shares the input database's owner. Older revisions remain live. |
+| `retain-recent` | `:lifetime [:view copy memory]` | The retained copy belongs to the destination memory. |
+| `at` | `:lifetime [:view snapshot db]` | A historical snapshot inherits the timeline's owner. |
+| `close` | `:lifetime [:end memory]` | Existing handles under this owner expire. |
+
+With `--contracts` the driver requires both tracked builds and all six
+before-close controls to pass. Each compile-only after-close case must
+produce exactly one KVO005 on the inserted read. Running without the
+flag continues to measure the unmodified library.

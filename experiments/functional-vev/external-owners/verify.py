@@ -19,7 +19,33 @@ SUITE = APP / "external-owners/main.kvist"
 PROBES = {"owner": ("initial", "forwarded"), "writer": ("written", "cleared"), "keeper": ("copy", "prior")}
 
 
-def probe(work, env, compiler, source, owner, handle):
+# The pinned archive changes only at the public Vev boundary. A named
+# return specifies one slot, leaving sibling statuses independent.
+CONTRACTS = {
+    "core.kvist": {
+        "(defn empty [memory: ^Memory] -> DB": "[:view memory]",
+        "(defn close [memory: ^Memory]": "[:end memory]",
+        "(defn at [db: DB t: int] -> [snapshot: DB error: TimeError]": "[:view snapshot db]",
+    },
+    "edit.kvist": {
+        "(defn with [db: DB ops: []Change] -> [snapshot: DB error: Error]": "[:view snapshot db]",
+        "(defn retain-recent [memory: ^Memory db: DB limit: int] -> [copy: DB ok: bool]": "[:view copy memory]",
+    },
+}
+
+
+def add_contracts(work):
+    for name, declarations in CONTRACTS.items():
+        path = work / "experiments/functional/vev" / name
+        source = path.read_text()
+        for header, effect in declarations.items():
+            if source.count(header + "\n") != 1:
+                raise AssertionError(f"Expected one declaration of {header} in {name}")
+            source = source.replace(header + "\n", f"{header} :lifetime {effect}\n")
+        path.write_text(source)
+
+
+def probe(work, env, compiler, source, owner, handle, contracts):
     close = f"(v.close (addr {owner}))"
     if source.count(close) != 1:
         raise AssertionError(f"Expected one close of {owner}")
@@ -37,6 +63,14 @@ def probe(work, env, compiler, source, owner, handle):
         result = subprocess.run([compiler, "compile", SUITE, "--ownership-audit", "-o", output],
                                 cwd=work, env=env, capture_output=True, text=True, timeout=180)
         log = result.stdout + result.stderr
+        if contracts and phase == "expired":
+            diagnostics = [row for row in log.splitlines() if "warning[" in row or "error[" in row]
+            if (len(diagnostics) != 1 or f"{SUITE}:{line + 1}:" not in diagnostics[0]
+                    or "[KVO005/" not in diagnostics[0]
+                    or result.returncode != int("error[" in diagnostics[0])):
+                raise AssertionError(f"Expected only KVO005 at {SUITE}:{line + 1} for {handle}\n{log[:1600]}")
+            print(f"{handle} after closing {owner}: {diagnostics[0]}")
+            return 1
         if phase == "expired":
             for message in log.splitlines():
                 if f"{SUITE}:{line + 1}:" in message and "KVO005" in message:
@@ -58,6 +92,8 @@ def main():
     parser.add_argument("--vev", type=Path, required=True)
     parser.add_argument("--compiler", type=Path, required=True)
     parser.add_argument("--library", type=Path, default=HERE.parents[2] / "src/kvist")
+    parser.add_argument("--contracts", action="store_true",
+                        help="Annotate the Vev archive and require KVO005 for every expired read")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix="kvist-owner-") as tmp:
         work = Path(tmp).resolve()
@@ -69,13 +105,16 @@ def main():
                                            "experiments/functional", APP], env=env)
         subprocess.run(["tar", "-xf", "-"], cwd=work, input=archive, check=True)
         print(f"Vev {VEV}")
+        if args.contracts:
+            add_contracts(work)
+            print("Checking five external lifetime declarations")
         compiler = args.compiler.resolve()
         for file, dest in (("main.kvist", SUITE), ("revisions.kvist", APP / "revisions/revisions.kvist")):
             (work / dest).parent.mkdir()
             shutil.copyfile(HERE / file, work / dest)
         check(work, env, compiler, SUITE, "live", 2)
         source = (work / SUITE).read_text()
-        results = [probe(work, env, compiler, source, owner, handle)
+        results = [probe(work, env, compiler, source, owner, handle, args.contracts)
                    for owner, handles in PROBES.items() for handle in handles]
         print(f"{sum(results)} of {len(results)} expired reads diagnosed (compile only)")
 
