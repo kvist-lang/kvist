@@ -6,6 +6,43 @@ September Homebrew build (LLVM 22). The [Linux arm64 archive](#linux-arm64-with-
 needs a separate shared library for incremental execution.
 Record the distribution and LLVM version when comparing results.
 
+## Results on 2 January 2027
+
+The [conditional expiry change](review-2027-01-01.md#conditional-expiry-through-helpers)
+at `da1fa249` passed 1,791 tests in each of the standard and six-flag
+builds with September Homebrew Odin on macOS 15.5 arm64. Linux and
+Windows amd64 checks used cross-compilation only.
+
+Two full matrix runs passed, including the REPL and nREPL checks.
+
+| Odin and configuration | Focused compiler tests | CLI tests | Tracked suites |
+| --- | ---: | ---: | --- |
+| August archive, standard | 414 | 33 | 62 standard |
+| September Homebrew, all six flags | 432 | 33 | 62 standard and 39 experimental |
+
+The August archive (`902106f`, LLVM 20.1.8) passed 432 focused compiler
+tests, 33 CLI tests and 62 tracked standard suites with all six flags.
+The experimental `open-transforms` test stopped in Odin's
+`src/name_canonicalization.cpp(709)` with `Panic: weird entity` naming a
+generated local procedure. The particular procedure varied between runs.
+
+To isolate the failure, build the CLI at `b3478901` and `da1fa249` with
+the August compiler and the six flags in
+[`EXPERIMENTAL_FLAGS`](../scripts/test_odin_matrix.py). Run both binaries
+from the same source directory with separate caches and the same library.
+Select the desired Odin installation using `PATH`.
+
+```sh
+kvist test experiments/open-transforms/main.kvist \
+  --track-memory --ownership-audit --generated "$out/app.odin"
+```
+
+Both revisions reproduced the panic on August. September Homebrew
+(`a2fb372b7`, LLVM 22.1.8) passed all 64 tests with each binary.
+With matching output basenames, the 19 generated Odin files were
+byte-identical between Kvist revisions. Keep the August experimental
+configuration unqualified.
+
 ## Results on 31 December 2026
 
 The candidate `bba8a185` and the next review have separate results.

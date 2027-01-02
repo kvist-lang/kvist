@@ -45,11 +45,17 @@ also choose between different owners. Closing either possible owner
 invalidates a later read of the selected view. An independent retained
 copy stays valid. A helper with even one unknown return is rejected.
 
-Next, fix the [missing warning](review-2027-01-01.md#remaining-gap-in-conditional-expiry)
-when a helper closes an owner only on one path. Compare the same
-operation inline and across an import. A possible close must reach the caller without turning into
-an unconditional close. Check the live alternative, retained copies and
-a new view opened after the call. Keep the experiment opt-in.
+A [conditional close](review-2027-01-01.md#conditional-expiry-through-helpers)
+now has the same effect inline and through an imported helper. Closing
+on every path produces a definite warning. An early return with the
+owner still open leaves a possible expiry. The experiment stays opt-in.
+
+Next, use the same lifetime facts for [call inspection](tooling.md#inspect-individual-calls)
+and diagnostics. In the conditional close example, `kvist lifetimes FILE --calls`
+identifies the three procedures but leaves their detail columns empty.
+Show the result's source and which actual argument a call may or must
+invalidate. Verify agreement across named arguments, overloads and
+cached imports without adding another inference pass.
 
 ### Continuing application and library checks
 

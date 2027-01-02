@@ -367,12 +367,39 @@ retained in another pool have independent lifetimes. The
 [invoice driver](../experiments/functional-vev/conditional-writes/README.md#publishing-a-new-revision)
 runs the same writes with overloaded calls and with typed helpers.
 
-The experiment accepts one effect per declaration. The end effect
-requires a pointer parameter and tracks the address of a named local,
-including a direct forwarding procedure. Arbitrary pointer aliases,
-conditional invalidation hidden in a helper, and multiple independent
-result contracts remain outside this check. A clean audit alone cannot
-establish that an opaque handle is live.
+### Closing an external owner through a helper
+
+Only the operation that actually closes the owner needs the declaration.
+A wrapper can forward its pointer, even across an import.
+
+```clojure
+(defn reset-if [pool: ^Pool stop: bool]
+  (when stop (reset-pool pool)))
+
+(defn check [flag: bool]
+  (let [pool (Pool) ticket (open-view (addr pool))]
+    (reset-if (addr pool) flag)
+    (println ticket)))
+```
+
+The final read of `ticket` produces a conservative KVO005. If both arms
+close the owner, the warning is definite. A return before the close can
+leave the original view live on that path. Reopening the pool starts a
+new lifetime and leaves earlier views subject to the original warning.
+
+The [compiler checks](../tests/compiler_external_expiry_test.odin)
+follow each pointer parameter separately through named arguments and
+helper calls. A recursive call alone provides no evidence of closure.
+For an overloaded call the compiler requires every viable member to
+close the same argument before reporting definite expiry. The
+[Vev comparison](../experiments/functional-vev/external-owners/README.md#conditional-writer-close)
+also checks a retained copy and a read on the open branch.
+
+The experiment accepts one effect per declaration. Callers pass a
+named owner's address directly and wrappers forward the pointer
+parameter. Arbitrary pointer aliases, effects hidden in foreign code
+and multiple independent result contracts remain outside this check.
+A clean audit alone cannot establish that an opaque handle is live.
 
 ### Generic slices
 
