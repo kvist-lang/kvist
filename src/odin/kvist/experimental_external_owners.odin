@@ -2,26 +2,32 @@ package kvist
 
 import "core:strings"
 
+// The caller owns the list and borrows its declarations. A helper body
+// can use the same spelling as an unrelated local at the call site.
+external_view_candidates :: proc(e: ^Emitter, form: CST_Form, infer_arguments: bool) -> (members: [dynamic]^Proc_Decl) {
+    if form.kind != .List || len(form.items) < 2 || len(form.items) > 65 ||
+       form.items[0].kind != .Symbol || form.items[0].local_call { return }
+    name, fn, _ := resolve_proc_call_decl(e, form.items[0].text)
+    defer delete(name)
+    if fn != nil { append(&members, fn); return }
+    group, found := find_overload_decl(e, name)
+    if !found || group.operation != nil || group.derived_overload != nil ||
+       len(group.extension_members) != 0 { return }
+    return ordinary_overload_candidates(e, group, form.items[1:], infer_arguments)
+}
+
 // A bit denotes an actual argument, not a formal parameter. This lets
 // differently ordered named arguments and overloads share the same test.
 // These are possible storage sources, never proof of an owned result.
 external_view_inputs :: proc(
     e: ^Emitter, form: CST_Form, index: int, query: ^Result_Dependency_Query, depth: int,
 ) -> u64 {
-    if depth > 48 || len(form.items) < 2 || len(form.items) > 65 ||
-       form.items[0].kind != .Symbol || form.items[0].local_call { return 0 }
-    args := form.items[1:]
-    name, fn, _ := resolve_proc_call_decl(e, form.items[0].text)
-    defer delete(name)
-    if fn != nil { return external_member_inputs(e, fn, args, index, query, depth) }
-    group, found := find_overload_decl(e, name)
-    if !found || group.operation != nil || group.derived_overload != nil ||
-       len(group.extension_members) != 0 { return 0 }
-    candidates := ordinary_overload_candidates(e, group, args)
+    if depth > 48 { return 0 }
+    candidates := external_view_candidates(e, form, true)
     defer delete(candidates)
     common: u64
     for member, i in candidates {
-        inputs := external_member_inputs(e, member, args, index, query, depth)
+        inputs := external_member_inputs(e, member, form.items[1:], index, query, depth)
         if inputs == 0 || (i > 0 && inputs != common) { return 0 }
         common = inputs
     }
@@ -70,6 +76,13 @@ external_view_origins :: proc(
     defer delete(query.states)
     inputs := external_view_inputs(e, call, index, &query, 0)
     if inputs == 0 { return false }
+    external_input_origins(lowering, call, inputs, origins)
+    return true
+}
+
+external_input_origins :: proc(
+    lowering: ^Ownership_IR_Lowering, call: CST_Form, inputs: u64, origins: ^[dynamic]Borrow_Origin,
+) {
     for arg, i in call.items[1:] {
         if inputs & (u64(1) << uint(i)) == 0 { continue }
         if owner, addressed := native_cleanup_address(arg); addressed {
@@ -88,7 +101,6 @@ external_view_origins :: proc(
         }
         append(origins, Borrow_Origin{-1, false, true})
     }
-    return true
 }
 
 // Resolve an unconditional forwarding call against its own parameter

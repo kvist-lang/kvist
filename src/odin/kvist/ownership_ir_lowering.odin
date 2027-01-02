@@ -1179,6 +1179,17 @@ ownership_ir_lower_binding :: proc(
             }
         }
     }
+    // Reserve result rows lazily while lowering the arms. Pattern names
+    // stay invisible until both arms have resolved their input bindings.
+    views: []int
+    defer delete(views)
+    when EXTERNAL_OWNERS {
+        if binding_needs_tuple_slots(binding) && decl_head_name(binding.value) == "if" &&
+           lowering.emitter != nil && len(lowering.emitter.external_views) > 0 {
+            views = make([]int, len(binding.pattern))
+            for &place in views { place = -1 }
+        }
+    }
     current_block := ownership_ir_lower_binding_value(
         lowering,
         binding.value,
@@ -1188,7 +1199,11 @@ ownership_ir_lower_binding :: proc(
         block,
         borrow_place,
         returned_record_read(lowering.emitter, bindings, binding_index, body),
+        views,
     )
+    for place, i in views {
+        if place >= 0 { ownership_ir_bind_borrow_name(lowering, binding.pattern[i], place) }
+    }
     if proc_call_owned_result_fields_are_uncertain(
         lowering.emitter,
         binding.value,
@@ -1578,6 +1593,7 @@ ownership_ir_lower_binding_value :: proc(
     entry: int,
     borrow_place: int,
     read_actual := -1,
+    views: []int = nil,
 ) -> int {
     block := entry
     // Assign provenance on each incoming branch. Assigning at the join
@@ -1623,6 +1639,11 @@ ownership_ir_lower_binding_value :: proc(
             body,
             read_actual,
         )
+        when EXTERNAL_OWNERS {
+            if len(views) > 0 {
+                block = external_lower_tuple_arm(lowering, binding, value, views, block)
+            }
+        }
         return block
     }
 
@@ -1645,6 +1666,7 @@ ownership_ir_lower_binding_value :: proc(
         body,
         then_block,
         borrow_place,
+        views = views,
     )
     if !ownership_ir_form_never_returns(lowering.emitter, value.items[2]) {
         _ = ownership_ir_add_successor(
@@ -1662,6 +1684,7 @@ ownership_ir_lower_binding_value :: proc(
             body,
             else_block,
             borrow_place,
+            views = views,
         )
         if !ownership_ir_form_never_returns(lowering.emitter, value.items[3]) {
             _ = ownership_ir_add_successor(

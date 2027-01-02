@@ -66,7 +66,7 @@ result_argument_excludes :: proc(e: ^Emitter, actual: Result_Argument, ty: strin
 // Both default expansion and tuple inference must eliminate the same
 // alternatives. Parameter positions belong to each candidate separately.
 // The caller owns the list and borrows its declarations.
-ordinary_overload_candidates :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form) -> (viable: [dynamic]^Proc_Decl) {
+ordinary_overload_candidates :: proc(e: ^Emitter, group: ^Const_Decl, args: []CST_Form, infer_arguments := true) -> (viable: [dynamic]^Proc_Decl) {
     named := first_keyword_arg_tail_start(args)
     arity := len(args)
     if named >= 0 { arity = named + (len(args)-named)/2 }
@@ -79,7 +79,9 @@ ordinary_overload_candidates :: proc(e: ^Emitter, group: ^Const_Decl, args: []CS
         if named >= 0 && len(fn.params) != arity { delete(viable); return nil }
         if actuals == nil {
             actuals = make([]Result_Argument, len(args))
-            for arg, i in args { actuals[i] = result_argument(e, arg) }
+            if infer_arguments {
+                for arg, i in args { actuals[i] = result_argument(e, arg) }
+            }
         }
         call := selected_arguments(fn, args, e)
         if call.decl == nil || call.named_start != named { delete(viable); return nil }

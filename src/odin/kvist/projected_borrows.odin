@@ -10,6 +10,7 @@ Projection_Source :: struct {
     ty: string,
     inputs: u64,
     empty, indirect: bool,
+    view: bool, // At least one exit crosses a declared view boundary.
 }
 
 Projection_Query :: struct {
@@ -17,6 +18,7 @@ Projection_Query :: struct {
     // borrow. Only input bindings visible before this expression qualify.
     scope: ^Proc_Decl,
     root: string,
+    external: bool,
     results: map[Result_Dependency_Key]Projection_Source,
     reads: map[^Proc_Decl]bool,
 }
@@ -31,7 +33,10 @@ projection_exit :: proc(frame: Result_Path_Frame, form: CST_Form, ty: string, in
     paths := frame.proof.projection
     part := projection_source(frame, form, index, count, paths.query)
     if part.ty == "" { return false }
-    if paths.query.scope != nil {
+    if paths.query.external {
+        if part.ty != ty || part.empty || part.indirect || part.inputs == 0 { return false }
+        paths.source.view = paths.source.view || part.view
+    } else if paths.query.scope != nil {
         if part.empty || part.indirect || part.inputs == 0 { return false }
         if !callback_type_texts_equivalent(frame.proof.e, extension_type_name(part.ty), extension_type_name(ty)) { return false }
     } else if resolved_zero_type_text(frame.proof.e, part.ty) != resolved_zero_type_text(frame.proof.e, ty) { return false }
@@ -49,6 +54,18 @@ projection_result :: proc(e: ^Emitter, fn: ^Proc_Decl, index: int, query: ^Proje
     key := Result_Dependency_Key{decl = fn, result_index = index}
     if prior, ok := query.results[key]; ok { return prior }
     query.results[key] = {} // A recursive call supplies no independent evidence.
+    if query.external {
+        record_view_dependency(e, fn.name)
+        ty := result_dependency_type(fn, index)
+        if ty not_in e.external_views { return {} }
+        for p in fn.params { if p.ownership == .Owned || p.has_default { return {} } }
+        effect := fn.external_lifetime
+        if effect.result == index+1 {
+            query.results[key] = {ty = ty, inputs = u64(1) << uint(effect.source-1), view = true}
+            return query.results[key]
+        }
+        if effect.source != 0 || !external_forwarding_body(e, fn.body[:]) { return {} }
+    }
     paths := Projection_Paths{query = query}
     proof := Result_Path_Proof{e = e, projection = &paths}
     frame := Result_Path_Frame{proof = &proof, key = key, depth = depth}
@@ -152,7 +169,8 @@ projection_source :: proc(frame: Result_Path_Frame, form: CST_Form, index, count
         right := projection_source(next, form.items[3], 0, 1, query)
         if left.ty == "" || left.ty != right.ty { return {} }
         return {ty = left.ty, inputs = left.inputs | right.inputs,
-                empty = left.empty || right.empty, indirect = left.indirect || right.indirect}
+                empty = left.empty || right.empty, indirect = left.indirect || right.indirect,
+                view = left.view || right.view}
     }
     if count == 1 && head == "__kvist_index" && len(form.items) == 3 {
         src := projection_source(next, form.items[1], 0, 1, query)
@@ -163,6 +181,19 @@ projection_source :: proc(frame: Result_Path_Frame, form: CST_Form, index, count
     name := map_name(head)
     defer delete(name)
     if result_path_shadowed(frame, name) { return {} }
+    if query.external {
+        source := external_projection_call(e, form, index, count, query, next.depth)
+        inputs := source.inputs
+        source.inputs = 0
+        for arg, i in form.items[1:] {
+            if inputs & (u64(1) << uint(i)) == 0 { continue }
+            actual := projection_source(next, arg, 0, 1, query)
+            if actual.ty == "" || actual.indirect || actual.empty { return {} }
+            source.inputs |= actual.inputs
+            source.view = source.view || actual.view
+        }
+        return source
+    }
     if fn, found := find_proc_decl(e, name); found {
         if result_dependency_count(fn) != count { return {} }
         origin := projection_result(e, fn, index, query, next.depth)

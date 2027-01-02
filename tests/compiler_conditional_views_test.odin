@@ -10,6 +10,9 @@ conditional_view_fixture :: external_view_fixture + `
   (return (advance t) true))
 (defn explicit-step [t: Ticket] -> [result: Ticket ok: bool]
   :lifetime [:view result t] (return (zero Ticket) false))
+(defn repeated [t: Ticket flag: bool] -> [result: Ticket ok: bool]
+  (when flag (return (advance t) false))
+  (return (advance t) true))
 (defn relay [ignored: Ticket input: Ticket] -> [item: Ticket hit: bool]
   (step input))
 `
@@ -19,6 +22,7 @@ conditional_views_track_each_possible_owner :: proc(t: ^testing.T) {
     when !kvist.EXTERNAL_OWNERS { return }
     for expr in ([]string{
         "(if flag (step a) (step b))",
+        "(if flag (repeated a flag) (if flag (step a) (repeated b flag)))",
         "(if flag (explicit-step :t a) (explicit-step b))",
         "(if flag (relay :input a :ignored other) (relay other b))",
     }) {
@@ -67,6 +71,11 @@ conditional_views_keep_named_destination_separate :: proc(t: ^testing.T) {
 conditional_views_require_live_sources_on_every_path :: proc(t: ^testing.T) {
     when !kvist.EXTERNAL_OWNERS { return }
     prefix :: conditional_view_fixture + `
+(defn first-view [a: Ticket b: Ticket n: int] -> [result: Ticket ok: bool]
+  :lifetime [:view result a] (return a true))
+(defn last-view [a: Ticket b: Ticket n: i64] -> [result: Ticket ok: bool]
+  :lifetime [:view result b] (return b true))
+(def split (overload first-view last-view))
 (defn unknown [] -> [result: Ticket ok: bool] (return (zero Ticket) false))
 (defn partial [t: Ticket choose: bool] -> [result: Ticket ok: bool]
   (if choose (return (advance t) true) (return (zero Ticket) false)))
@@ -76,6 +85,7 @@ conditional_views_require_live_sources_on_every_path :: proc(t: ^testing.T) {
         [picked ok] `
     for expr in ([]string{
         "(if flag (step a) (unknown))",
+        "(if flag (split a b 1) (step b))",
         "(if flag (partial a choose) (step b))",
         "(if flag (step a) (let [local (Pool)] (step (acquire (addr local)))))",
         "(if flag (step a) (do (flush (addr right)) (step b)))",

@@ -13,6 +13,22 @@ binding_needs_tuple_slots :: proc(binding: Binding) -> bool {
 binding_tuple_types :: proc(e: ^Emitter, form: CST_Form, count: int, owner: ^Proc_Decl = nil) -> ([dynamic]string, Compile_Error) {
     if decl_head_name(form) != "if" {
         types := try_call_result_types(e, form, owner)
+        when EXTERNAL_OWNERS {
+            if len(types) == 0 && len(e.external_views) > 0 && len(form.items) > 1 &&
+               form.items[0].kind == .Symbol && !form.items[0].local_call {
+                // This establishes the shape only. Emission checks each
+                // opaque slot against all viable implementations.
+                name := map_name(form.items[0].text)
+                defer delete(name)
+                decision := overload_results(e, name, form.items[1:])
+                for field in decision.fields {
+                    if field.ty in e.external_views && opaque_handle_value(e, field.ty) {
+                        for slot in decision.fields { append(&types, slot.ty) }
+                        break
+                    }
+                }
+            }
+        }
         if len(types) == 0 || (count >= 0 && len(types) != count) {
             message := "destructuring requires calls with known result signatures"
             if len(types) != 0 {
@@ -120,7 +136,8 @@ emit_let_binding_value :: proc(e: ^Emitter, binding: Binding, let_form: CST_Form
     for ty, i in types {
         if !type_text_is_plain_value(e, resolved_zero_type_text(e, ty)) {
             if opaque_handle_value(e, ty) {
-                if !tuple_preserves_input(e, binding.value, types[:], i) {
+                if !tuple_preserves_input(e, binding.value, types[:], i) &&
+                   !external_tuple_view(e, binding.value, ty, i, len(types)) {
                     return "", {
                         message = fmt.tprintf("destructuring cannot prove a common live input for result %d of type %s. Bind the results inside the block or branch", i+1, ty),
                         span = binding.value.span,
