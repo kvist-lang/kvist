@@ -270,6 +270,36 @@ handle. Only the application knows when it closes the memory behind
 that handle. Consume the text before closing the owner or copy it while
 the owner is live.
 
+### Returning the same opaque handle
+
+```clojure
+(def Token (distinct rawptr))
+(defn accept [h: Token] -> [out: Token ok: bool] (return h true))
+(defn decline [h: Token] -> [out: Token ok: bool] (return h false))
+
+(defn check [h: Token ready: bool] -> [out: Token ok: bool]
+  (let [[picked allowed] (if ready (accept h) (decline h))]
+    (return picked allowed)))
+```
+
+Both paths copy the same input. It is already in scope before the
+conditional and remains in scope when the results are bound. Returning
+it unchanged leaves responsibility for the storage with its owner.
+The same check applies to a record containing a handle, to a tuple
+leaving a `let` or `do`, and when `try` propagates the final status.
+
+For each handle result the compiler follows aliases and helper returns
+back to one enclosing binding. The [tests](../tests/compiler_conditional_handles_test.odin)
+cover distinct types, hidden writes, a local address, two different
+inputs and an imported helper whose implementation changes. When the
+compiler cannot establish the origin, keep the binding and its use
+inside the branch where the owner is known to be live.
+
+An opaque handle does not describe when the application closes its
+owner. Keep that owner alive through the last use. A
+[newly published revision](../experiments/functional-vev/conditional-writes/README.md#publishing-a-new-revision)
+can have the same type as its input and refer to different storage.
+
 ### Generic slices
 
 A slice keeps its backing storage when a generic wrapper changes the

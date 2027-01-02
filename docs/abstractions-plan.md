@@ -12,12 +12,19 @@ The [first integration](review-2027-01-01.md#first-integration) covers
 the silent rename, forwarded growth, positional keyword and unsaved
 rename cases. The [projected text check](ownership.md#reading-a-string-from-a-returned-record)
 now follows a borrow through a returned record, indexed storage and a
-read-only tree traversal. Keep the current protocol surface. Next, check
-the [conditional handle](review-2027-01-01.md#a-wrapper-changes-conditional-binding)
-against equivalent bindings inside each branch. Require the same evidence
-through `if`, `let`, `do` and `try`, including rejection when an owner
-expires before the last use.
-The remaining editor work includes shared diagnostics and type queries.
+read-only tree traversal. The [conditional handle check](ownership.md#returning-the-same-opaque-handle)
+now accepts an unchanged input across `if`, `let`, `do` and `try`.
+The [invoice tests](../experiments/functional-vev/conditional-writes/README.md)
+compare shared and branch-local bindings. A write that publishes a new
+revision still needs a binding inside each branch.
+
+Next, carry the same selected overload and result types through ordinary
+binding, `try`, call inspection and editor queries. Use the
+[indexed Vev lookup](review-2027-01-01.md#conditional-handles-and-indexed-calls)
+as an end-to-end check. Keep ambiguous calls unresolved. Before accepting
+newly published handles, identify what evidence can tie a new result to
+a live external owner and test the case where that owner closes early.
+Keep the current protocol surface.
 
 ### Continuing application and library checks
 
@@ -449,9 +456,9 @@ for comparing storage costs and the lifetime of returned text.
 * [Optional reads](ownership.md#optional-results-and-defaults) exposed
   lost owners on misses and escaping views. The compiler checks known
   named results and restricts generic static fallback readers to plain
-  results. Bind resource-bearing results explicitly. Keep
-  [conditional DB handles](../experiments/functional-vev/README.md#open-question-about-conditional-writes)
-  separate until both branches have sufficient lifetime evidence.
+  results. Bind resource-bearing results explicitly. A shared
+  [conditional DB binding](../experiments/functional-vev/README.md#open-question-about-conditional-writes)
+  requires both branches to return the same unchanged input.
 
 ### Real application check
 

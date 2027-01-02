@@ -189,7 +189,9 @@ uses direct field reads in the consumer.
 The [invoice write check](conditional-writes/README.md) compares separate
 bindings with a shared conditional binding before a write. The two
 validation helpers return the same incoming database handle and a
-decision. This is the smaller example from the original report.
+decision. The compiler accepts both versions of this check. The
+[ownership rule](../../docs/ownership.md#returning-the-same-opaque-handle)
+also applies when a record wraps the handle.
 
 ```clojure
 (def DB (distinct rawptr))
