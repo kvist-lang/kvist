@@ -211,7 +211,7 @@ FOCUSED = (
     "slice_literal_prefix_cannot_escape_its_storage", "compile_arr_package_scan_helpers_support_captured_callbacks",
     "local_borrow_audit_preserves_mixed_paths_and_inferred_owners",
     "local_storage_values_clones_and_caller_views_are_safe",
-    "local_slice_fields_follow_struct_copies_and_replacements",
+    "protocol_callback_accepts_generic_slice_elements_only_inside_slices",
     "fresh_native_fields_preserve_cleanup_and_invalidate_old_views",
     "unproven_native_replacement_keeps_the_consumed_field_diagnostic",
     "guarded_named_result_requires_the_same_owned_fields_on_every_exit",

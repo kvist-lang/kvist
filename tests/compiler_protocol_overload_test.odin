@@ -154,6 +154,10 @@ protocol_callback_accepts_generic_slice_elements_only_inside_slices :: proc(t: ^
         if !testing.expectf(t, ok == example.accepted, "%s: %s", example.callback, err.message) { continue }
         if ok {
             testing.expect(t, strings.contains(output, "-> []int") && !strings.contains(output, "[]$U"), example.callback)
+        } else if example.callback == "fixed" {
+            // The element type is already known. A fixed array is still
+            // not a slice of that type.
+            testing.expect_value(t, err.message, "callback must return []int for Reducible, got [2]int")
         } else {
             testing.expect(t, strings.contains(err.message, "must return []$U"), err.message)
         }
