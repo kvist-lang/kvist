@@ -327,3 +327,28 @@ record_callback_checks_field_use_independently_of_helper_name :: proc(t: ^testin
         }
     }
 }
+
+@(test)
+cleanup_hints_distinguish_words_from_parts_of_visible_names :: proc(t: ^testing.T) {
+    // Forwarding a nested record is outside the scalar read proof.
+    // A complete cleanup word still gets the conservative fallback.
+    for sample in ([]struct { name: string, hint: bool }{
+        {"closed-accounts", false}, {"disclosed", false}, {"freeze", false},
+        {"released", false}, {"destroyed-count", false},
+        {"close-accounts", true}, {"track-release!", true},
+    }) {
+        source := fmt.tprintf(`(package main)
+(defstruct Snapshot [n: int])
+(defstruct Draft [after: Snapshot ids: []int])
+(defn score [state: Snapshot] -> int state.n)
+(defn %s [d: Draft] -> int (score d.after))
+(defn validate [d: Draft] -> int (%s d))
+(defn run [f: (fn [x: Draft] -> int)] -> int (f (Draft :after (Snapshot 7))))
+(defn main [] (println (run validate)))`, sample.name, sample.name)
+        output, issue, ok := kvist.compile_source(source)
+        defer delete(output)
+        defer kvist.compile_error_delete(&issue)
+        rejected := !ok && strings.contains(issue.message, "callback consumes parameter d")
+        testing.expectf(t, sample.hint ? rejected : ok, "%s: %s", sample.name, issue.message)
+    }
+}

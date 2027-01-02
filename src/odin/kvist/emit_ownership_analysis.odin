@@ -124,19 +124,30 @@ form_head_symbol_text :: proc(form: CST_Form) -> (string, bool) {
     return form.items[0].text, true
 }
 
-// Name normalization changes punctuation only. None of its expansions
-// can introduce these words. A name is a hint, never a parameter mapping.
-cleanup_name_hint :: proc(head: string) -> bool {
-    return strings.contains(head, "destroy") || strings.contains(head, "free") ||
-           strings.contains(head, "close") || strings.contains(head, "release")
+// An opaque foreign call can use a compound name such as fclose.
+// For a visible Kvist body, only whole words in the procedure's own
+// normalized name hint at cleanup. An import alias or an incidental
+// substring must not change the parameter's ownership.
+cleanup_name_hint :: proc(head: string, decl: ^Proc_Decl = nil) -> bool {
+    words := []string{"destroy", "free", "close", "release"}
+    if decl != nil && len(decl.body) > 0 {
+        name := extension_display_name(decl.name)
+        for part in strings.split_iterator(&name, "_") {
+            if contains_text(words, part) { return true }
+        }
+    } else {
+        for word in words { if strings.contains(head, word) { return true } }
+    }
+    return false
 }
 
 // A helper can clear elements of one buffer and consume another. Follow
 // the actual argument slot, including a reordered keyword argument. Keep
 // the hint when resolution is uncertain or the descriptor might escape.
 argument_may_be_cleanup :: proc(e: ^Emitter, form: CST_Form, arg_index: int) -> bool {
-    if !cleanup_name_hint(form.items[0].text) { return false }
-    return storage_may_be_cleanup(argument_storage(e, call_argument(direct_arguments(e, form), arg_index)))
+    arg := call_argument(direct_arguments(e, form), arg_index)
+    if !cleanup_name_hint(form.items[0].text, arg.decl) { return false }
+    return storage_may_be_cleanup(argument_storage(e, arg))
 }
 
 storage_may_be_cleanup :: proc(effect: Call_Storage) -> bool {

@@ -2967,7 +2967,7 @@ ownership_ir_lower_call :: proc(
     if lowering.inspection != nil {
         inspect_local_append(lowering, form, block)
     }
-    hinted := cleanup_name_hint(form.items[0].text)
+    hinted := cleanup_name_hint(form.items[0].text, call.decl)
     named_start := call.named_start
     if place, found := ownership_ir_lookup_name(
         lowering,
@@ -3589,7 +3589,7 @@ ownership_ir_schedule_deferred_form :: proc(
     head := map_name(raw_head)
     defer delete(head)
     call := direct_arguments(lowering.emitter, form)
-    hinted := cleanup_name_hint(raw_head)
+    hinted := cleanup_name_hint(raw_head, call.decl)
     ownership_ir_add_aggregate_cleanup_events(lowering, call, block, .Schedule_Destroy, conditional)
     for item, item_index in call.actuals {
         arg := call_argument(call, item_index)

@@ -68,6 +68,7 @@ FOCUSED = (
     "temporary_slice_arguments_require_a_reader",
     "overload_slice_arguments_respect_dynamic_members_and_local_callbacks",
     "record_callback_checks_field_use_independently_of_helper_name",
+    "cleanup_hints_distinguish_words_from_parts_of_visible_names",
     "overload_defaults_select_before_emitting_and_tracking_arguments",
     "overload_defaults_require_an_unambiguous_visible_member",
     "transduce_if_statement_preserves_range_bindings_and_short_circuiting",
