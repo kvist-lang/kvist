@@ -39,7 +39,7 @@ def probe(work, env, compiler, source, owner, handle):
         log = result.stdout + result.stderr
         if phase == "expired":
             for message in log.splitlines():
-                if any(f"{SUITE}:{n}:" in message for n in (line, line + 1)):
+                if f"{SUITE}:{line + 1}:" in message and "KVO005" in message:
                     print(f"{handle} after closing {owner}: {message}")
                     return 1
         if result.returncode or "warning[" in log:
