@@ -24,20 +24,23 @@ Bindings, `try`, default arguments, ownership and [editor inspection](tooling.md
 now use the same viable candidates. A group may have common result types
 and still lack a unique body for lifetime analysis.
 
-The [external owner check](../experiments/functional-vev/external-owners/README.md)
-now distinguishes publication, retention and closure. All six valid
-controls compile, but none of the six expired handles is diagnosed.
-The [ownership IR test](../tests/compiler_external_owners_test.odin)
-can express those lifetimes once the owner is known.
+The [overloaded record readers](../experiments/functional-vev/try-lookup/README.md#overloaded-record-readers)
+now work in the standard compiler. The result of a uniquely selected
+member can include an opaque handle or static text. The compiler still
+requires a cleanup proof for partial results.
 
-Next, establish how an imported library can describe which argument
-owns a returned view, which operation publishes a copy into a second
-owner and which operation ends a lifetime. A write may leave old
-revisions live. Require identical results through aliases and both
-branches before relaxing the branch-local binding requirement.
-For overloaded readers, distinguish a known signature from proof that a
-storage-bearing result can leave a failing call without cleanup. Use the
-same proof for a direct call and a uniquely selected overload.
+The [external owner check](../experiments/functional-vev/external-owners/README.md)
+compares the same six reads before and after closing their owners. With
+the original library there are no expiry diagnostics. With five
+[experimental declarations](ownership.md#experimental-external-owners),
+all six expired reads produce KVO005 and all six live controls are clean.
+Only the library in a temporary archive changes.
+
+Next, use that evidence to check a shared binding across the two invoice
+writes. Require a live owner on both branches, diagnose a read after
+either possible owner closes and preserve the independent copy in the
+other owner. Keep this opt-in until the proof also handles an unknown
+branch and does not relax ordinary cleanup checks.
 
 ### Continuing application and library checks
 

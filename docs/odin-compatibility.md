@@ -324,7 +324,7 @@ and [integer range examples](../experiments/data-integer-ranges/README.md)
 with memory tracking and ownership checks. It also tests the v9 REPL
 plan and v3 program codecs independently of the REPL worker. Repeat the command with
 `--experimental` to enable typed macros, derivation, build-call, static
-extensions and macro hygiene together. The native matrix also checks
+extensions, macro hygiene and external owner contracts together. The native matrix also checks
 the [typed macro package](../experiments/typed-macros/README.md). The target checks then also build the record
 and enum example and the generated integer functions. For native tests
 use the same option with the normal matrix command.
@@ -334,7 +334,7 @@ python3 scripts/test_odin_matrix.py --experimental --release --nrepl \
   /path/to/odin
 ```
 
-The five defines apply to the CLI, its tests and the compiler tests.
+The six defines apply to the CLI, its tests and the compiler tests.
 The native run checks both derived programs and adds seven tracked
 Kvist suites for collection extensions, protocol overloads, record
 conversion, build-time dependencies, string operations, macro hygiene

@@ -2062,6 +2062,15 @@ when its type excludes every other candidate. Two distinct integer
 types retain separate identities even through aliases. Knowing the
 result type suffices for plain payloads. A result that may need cleanup
 requires a separate ownership proof.
+
+For a uniquely selected member, Kvist checks text and supported native
+buffers against the selected body, including partial results on failure.
+A record may contain an opaque handle. If it also contains text, every
+return path must establish static text or an empty field. An owned field
+or text forwarded from an input does not satisfy this check. Use an
+explicit tuple binding when the caller needs to handle that storage.
+The [Vev example](../experiments/functional-vev/try-lookup/README.md#overloaded-record-readers)
+propagates an error through two record lookups without changing dispatch.
 The [overload tests](../tests/compiler_try_overload_test.odin) cover both
 declaration orders and failure propagation.
 

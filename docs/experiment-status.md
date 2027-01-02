@@ -1,6 +1,6 @@
 # What ships in Kvist
 
-1 January 2027 · [Consolidation plan](consolidation-2026-12-29.md) ·
+2 January 2027 · [Consolidation plan](consolidation-2026-12-29.md) ·
 [Language](language.md) · [Packages](packages.md) · [Static protocols](protocols.md)
 
 An experiment directory can contain both a regression for shipped behavior
@@ -55,6 +55,7 @@ with its smallest required set as well.
 | [KVIST_EXPERIMENTAL_EXHAUSTIVE_CASE](../src/odin/kvist/exhaustive_case.odin) | `true` | Legacy comparison switch for the shipped enum check. |
 | [KVIST_EXPERIMENTAL_EXTENSIONS](../src/odin/kvist/experimental_extensions.odin) | `false` | Additional protocol methods, broader associated results, inline adapters and wider callback, transform and collection trials. |
 | [KVIST_EXPERIMENTAL_TYPED_MACROS](../src/odin/kvist/macro_values.odin) | `false` | Typed macro parameters and `comptime`. Works independently of derivation. |
+| [KVIST_EXPERIMENTAL_EXTERNAL_OWNERS](../src/odin/kvist/experimental_external_owners.odin) | `false` | [Library lifetime effects](ownership.md#experimental-external-owners) for handles returned by a library and invalidated by its owner. |
 | [KVIST_EXPERIMENTAL_HYGIENE](../src/odin/kvist/macro_hygiene.odin) | `false` | Experimental local binding hygiene in templates. |
 | [KVIST_EXPERIMENTAL_DERIVATION](../src/odin/kvist/experimental_derivation.odin) | `false` | Earlier `derive` generator interface. |
 | [KVIST_EXPERIMENTAL_BUILD_CALL](../src/odin/kvist/experimental_build_call.odin) | `false` | Earlier helper call syntax. Also requires derivation. |
@@ -73,5 +74,5 @@ python3 scripts/test_odin_matrix.py "$(command -v odin)" --experimental --nrepl
 The first command after setup builds a standard compiler and stages an
 installed source tree. The next two compare standard and extensions-only compilers. The matrix archives a committed revision and checks the larger
 configuration. Run the [full compiler tests](odin-compatibility.md) in
-standard and five-flag configurations before integration. When a switch changes, update its row,
+standard and six-flag configurations before integration. When a switch changes, update its row,
 the ordinary-build regression and the appropriate public reference together.

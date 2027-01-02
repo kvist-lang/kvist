@@ -304,6 +304,52 @@ publishing a revision preserves its parent. Retaining copies in another
 owner lets those copies survive closure of the writer. The compiler
 does not yet infer these effects from the imported operations.
 
+### Experimental external owners
+
+Build the compiler with `-define:KVIST_EXPERIMENTAL_EXTERNAL_OWNERS=true`
+to try library declarations that associate an opaque view with its owner.
+The standard compiler keeps the existing language surface. This experiment
+relies on the library author to state a relationship that cannot be
+recovered from a raw pointer. It checks the names and slots but does
+not verify the implementation of the declared effect.
+
+```clojure
+(defn open-view [pool: ^Pool] -> Ticket :lifetime [:view pool]
+  (publish pool))
+
+(defn previous [ticket: Ticket] -> [prior: Ticket ok: bool]
+  :lifetime [:view prior ticket]
+  (lookup-parent ticket))
+
+(defn reset-pool [pool: ^Pool] :lifetime [:end pool]
+  (release-pages pool))
+```
+
+The first declaration ties the result to the local passed as
+`(addr pool)`. The second copies the lifetime of the input ticket to
+the named result `prior`. The status remains independent. A result
+retained by a different owner should name the destination pool, even
+if the function also reads the original ticket.
+
+An end event expires existing views. A later call can open a new view
+on the same owner, and old aliases stay invalid. Ordinary writes do
+not end this lifetime. The compiler emits the same Odin calls and adds
+no reference counting or automatic cleanup for these declarations.
+
+The [branch tests](../tests/compiler_external_views_test.odin) cover
+lexical shadowing, conditional expiry, reassignment, reordered arguments
+and reopening. The [Vev driver](../experiments/functional-vev/external-owners/README.md#opt-in-lifetime-contracts)
+checks five declarations across imported helpers. A use after expiry
+produces KVO005. An overload group must agree on the actual source before
+the caller can rely on it.
+
+The experiment accepts one effect per declaration. The end effect
+requires a pointer parameter and tracks the address of a named local,
+including a direct forwarding procedure. Arbitrary pointer aliases,
+conditional invalidation hidden in a helper, and multiple independent
+result contracts remain outside this check. A clean audit alone cannot
+establish that an opaque handle is live.
+
 ### Generic slices
 
 A slice keeps its backing storage when a generic wrapper changes the
