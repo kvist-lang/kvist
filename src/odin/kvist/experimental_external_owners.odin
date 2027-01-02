@@ -16,7 +16,13 @@ external_call_candidates :: proc(
         fn, _ = find_proc_decl(e, name)
     } else {
         name, fn, _ = resolve_proc_call_decl(e, form.items[0].text)
-        if fn == nil && infer_arguments { fn = default_overload_member(e, name, form.items[1:]) }
+        if fn == nil && infer_arguments {
+            // Use the same selected member as emission, including static
+            // methods. An inference-only match still belongs to Odin.
+            if member, selected := resolve_overload_member(e, name, form.items[1:]); selected {
+                fn = member
+            }
+        }
     }
     if fn != nil { append(&members, fn); return }
     group, found := find_overload_decl(e, name)

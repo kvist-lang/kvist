@@ -315,6 +315,7 @@ FOCUSED = (
     "external_inspection_ignores_shadowed_and_unrelated_calls",
     "external_inspection_follows_private_import_edits",
     "external_inspection_reports_each_possible_source",
+    "external_methods_preserve_selected_view_lifetimes",
     "external_views_follow_the_selected_result_and_owner",
     "external_views_distinguish_lexical_owners_and_branch_paths",
     "external_views_require_overload_agreement",
