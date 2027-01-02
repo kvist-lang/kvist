@@ -1,6 +1,7 @@
 """Compare live and expired database handles in a pinned Vev invoice application."""
 
 import argparse
+import csv
 import os
 from pathlib import Path
 import shutil
@@ -91,13 +92,49 @@ def probe(work, env, compiler, source, owner, handle, contracts):
     return 0
 
 
-def check_conditional_close(work, env, compiler):
+def check_calls(work, env, compiler, source, imported, contracts):
+    output = subprocess.check_output([compiler, "lifetimes", SUITE, "--calls"], cwd=work,
+                                     env=env, text=True, timeout=180)
+    rows = list(csv.DictReader(output.splitlines(), delimiter="\t"))
+    if not contracts and any(row["kind"] in ("view", "end") for row in rows):
+        raise AssertionError("Unexpected lifetime effects without external owner declarations")
+
+    def expect(expression, kind, detail):
+        call = expression[1:].split()[0]
+        sites = [(i, text.index(expression) + 2) for i, text in enumerate(source.splitlines(), 1)
+                 if expression in text]
+        if not sites:
+            raise AssertionError(f"Missing call in fixture: {expression}")
+        for line, column in sites:
+            site = [r for r in rows if r["file"] == str(SUITE) and r["line"] == str(line)
+                    and r["column"] == str(column) and r["call"] == call]
+            direct = [r["declaration"] for r in site if r["kind"] == "direct"]
+            effects = [(r["kind"], r["detail"]) for r in site if r["kind"] in ("view", "end")]
+            expected = [(kind, detail)] if contracts else []
+            if direct != [call.split(".")[1]] or effects != expected:
+                raise AssertionError(f"{SUITE}:{line}:{column}: expected {call} with {expected}, got {site}")
+
+    expect("(v.empty (addr writer))", "view", "result borrows argument 1 (writer)")
+    expect("(r.edit db false)", "view", "result may borrow argument 1 (db)")
+    expect("(v.retain-recent (addr keeper) written 1)", "view", "result copy borrows argument 1 (keeper)")
+    expect("(v.close (addr writer))", "end", "ends lifetime of argument 1 (writer)")
+    expect("(v.close (addr keeper))", "end", "ends lifetime of argument 1 (keeper)")
+    if imported:
+        expect("(r.maybe-close (addr writer) flag)", "end", "may end lifetime of argument 1 (writer)")
+
+
+def check_conditional_close(work, env, compiler, contracts):
     source = (HERE / "conditional.kvist").read_text()
     imported = "(r.maybe-close (addr writer) flag)"
     read = "(println (v.basis written))"
     close = "(v.close (addr writer))"
     if source.count(imported) != 1 or source.count(read) != 1:
         raise AssertionError("Expected one conditional close and one original revision read")
+    if not contracts:
+        (work / SUITE).write_text(source)
+        check_calls(work, env, compiler, source, imported=True, contracts=False)
+        print("No external lifetime effects in the unannotated call report")
+        return
     for name, call in (
         ("direct", close),
         ("inline", f"(when flag {close})"),
@@ -114,6 +151,10 @@ def check_conditional_close(work, env, compiler):
         for handle in ("written", "copy", "fresh"):
             if f"v__basis({handle})" not in code:
                 raise AssertionError(f"Missing {name} control read of {handle}")
+
+        if name in ("direct", "imported"):
+            check_calls(work, env, compiler, live, imported=name == "imported", contracts=True)
+            print(f"{name} call report matched the view sources and writer close")
 
         # Opening a fresh view cannot bring back the original revision.
         index = live.rindex(close)
@@ -160,8 +201,7 @@ def main():
         results = [probe(work, env, compiler, source, owner, handle, args.contracts)
                    for owner, handles in PROBES.items() for handle in handles]
         print(f"{sum(results)} of {len(results)} expired reads diagnosed (compile only)")
-        if args.contracts:
-            check_conditional_close(work, env, compiler)
+        check_conditional_close(work, env, compiler, args.contracts)
 
 
 if __name__ == "__main__":

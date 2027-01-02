@@ -97,3 +97,17 @@ The retained copy and a fresh view opened under the writer after the
 call must also compile cleanly. The driver then inserts a read of the
 original revision after opening that fresh view. Only the inserted
 line may produce a warning. These programs are never executed.
+
+## Call reports
+
+The driver also runs `kvist lifetimes FILE --calls` on the live
+conditional caller. It matches each checked call by file, line, column
+and spelling. Without declarations the report must identify the direct
+calls and contain no `view` or `end` rows.
+
+With `--contracts`, both calls to `v.empty` must name `writer` as the
+source. The imported `r.edit` may borrow from `db`. The named result
+`copy` from `v.retain-recent` must borrow from `keeper`. At the same call
+site, replacing `v.close` with `r.maybe-close` must change the report
+from a definite to a possible end of the writer's lifetime. The
+subsequent KVO005 must reflect that distinction.
