@@ -34,13 +34,26 @@ external_view_inputs :: proc(
     if depth > 48 || len(form.items) > 65 { return 0 }
     candidates := external_call_candidates(e, form, true)
     defer delete(candidates)
-    common: u64
+    inputs, _ := external_view_sources(e, candidates[:], form, index, query, depth)
+    return inputs
+}
+
+// A shared set of possible inputs is enough for the audit. Only an
+// explicit contract on every viable member promises that relationship.
+external_view_sources :: proc(
+    e: ^Emitter, candidates: []^Proc_Decl, form: CST_Form, index: int,
+    query: ^Result_Dependency_Query, depth: int,
+) -> (common: u64, declared: bool) {
+    if len(candidates) == 0 || len(form.items) > 65 { return 0, false }
+    args := form.items[1:]
+    declared = true
     for member, i in candidates {
-        inputs := external_member_inputs(e, member, form.items[1:], index, query, depth)
-        if inputs == 0 || (i > 0 && inputs != common) { return 0 }
+        inputs := external_member_inputs(e, member, args, index, query, depth)
+        if inputs == 0 || (i > 0 && inputs != common) { return 0, false }
         common = inputs
+        if member.external_lifetime.result != index+1 { declared = false }
     }
-    return common
+    return
 }
 
 external_member_inputs :: proc(

@@ -133,6 +133,7 @@ inspection_output :: proc(header: string, rows: []Inspection_Row, allocator: run
 // declaration that supplies the signature, without claiming a direct call.
 inspect_overload_group :: proc(e: ^Emitter, form: CST_Form, source: string) {
     inspect_call_use(e, form.items[0].span, "group", source, "resolved by Odin")
+    when EXTERNAL_OWNERS { inspect_external_call(e, form, source, source) }
     decision := overload_results(e, source, form.items[1:])
     if decision.member == nil { return }
     types := make([]string, len(decision.fields), context.temp_allocator)
@@ -167,6 +168,7 @@ inspect_resolved_call :: proc(e: ^Emitter, form: CST_Form, source: string, origi
         inspect_call_use(e, head.span, "direct", origin.name, symbol = symbol)
         inspect_map_key_borrow(e, form, origin, symbol)
     }
+    when EXTERNAL_OWNERS { inspect_external_call(e, form, origin.name, symbol) }
     if result_slot != 0 {
         arg := form.items[result_slot]
         detail := "result is argument 1"
@@ -244,18 +246,23 @@ inspect_map_key_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symb
 // Keep the caller's order even when Odin emits named arguments in formal
 // order. Only a source symbol can supply a user-visible name.
 inspect_result_borrow :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbol, label: string, slot: int, field := "") {
-    position := slot
     named := selected_arguments(fn, form.items[1:], e).named_start
-    if named >= 0 && position > named { position = named + (position-named)/2 }
-    detail := fmt.tprintf("%s argument %d", label, position)
-    root := projected_key_root(form.items[slot])
-    if root.kind == .Symbol {
-        if token, ok := e.call_inspection.heads[root.span.start]; ok && token.span == root.span {
-            detail = fmt.tprintf("%s (%s)", detail, token.text)
-        }
-    }
+    detail := inspection_argument_detail(e, projected_key_root(form.items[slot]), label, slot, named)
     if field != "" { detail = fmt.tprintf("%s field %s", detail, field) }
     inspect_call_use(e, form.items[0].span, "borrow", fn.name, detail, symbol)
+}
+
+inspection_argument_detail :: proc(e: ^Emitter, root: CST_Form, label: string, slot, named: int, address := false) -> string {
+    position := slot
+    if named >= 0 && position > named { position = named + (position-named)/2 }
+    detail := fmt.tprintf("%s argument %d", label, position)
+    if root.kind == .Symbol {
+        if token, ok := e.call_inspection.heads[root.span.start]; ok && token.span == root.span {
+            name := strings.trim_prefix(token.text, "&") if address else token.text
+            return fmt.tprintf("%s (%s)", detail, name)
+        }
+    }
+    return detail
 }
 
 inspect_named_results :: proc(e: ^Emitter, form: CST_Form, fn: ^Proc_Decl, symbol: string) -> bool {

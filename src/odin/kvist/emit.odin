@@ -840,6 +840,7 @@ emit_call_like :: proc(e: ^Emitter, form: CST_Form) -> (string, Compile_Error, b
             if _, shadow := lookup_local_type(e, head_name); !shadow && !head.local_call {
                 if writer := emitted_array_writer(e, head_name, general_args); writer != nil {
                     inspect_call_use(e, head.span, "selected", writer.name)
+                    when EXTERNAL_OWNERS { inspect_external_call(e, form, writer.name, writer.name) }
                 } else {
                     inspect_overload_group(e, form, head_name)
                 }

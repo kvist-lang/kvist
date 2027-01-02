@@ -157,3 +157,20 @@ external_inspection_follows_private_import_edits :: proc(t: ^testing.T) {
         }
     }
 }
+
+@(test)
+external_inspection_reports_each_possible_source :: proc(t: ^testing.T) {
+    when !kvist.EXTERNAL_OWNERS { return }
+    source :: external_view_fixture + `(defn choose [flag: bool a: Ticket b: Ticket] -> Ticket (if flag a b))
+(defn check [flag: bool left: Ticket right: Ticket]
+  (println (choose flag :b right :a left))
+  (println (choose flag left (advance right))))`
+    rows, issue, ok := kvist.lifetimes_calls_source("main.kvist", source)
+    defer delete(rows)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect_value(t, strings.count(rows, "\tchoose\tview\t"), 4)
+    for detail in ([]string{"2 (right)", "3 (left)", "2 (left)", "3"}) {
+        testing.expect(t, strings.contains(rows, fmt.tprintf("\tchoose\tresult may borrow argument %s\n", detail)), rows)
+    }
+}
