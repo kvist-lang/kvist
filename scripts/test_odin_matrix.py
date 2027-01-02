@@ -64,6 +64,8 @@ FOCUSED = (
     "associated_text_preserves_selected_borrows",
     "overload_slice_arguments_preserve_odin_dispatch",
     "overload_slice_arguments_follow_reordered_keywords",
+    "overload_slice_arguments_keep_only_fresh_arrays_alive",
+    "temporary_slice_arguments_require_a_reader",
     "overload_slice_arguments_respect_dynamic_members_and_local_callbacks",
     "record_callback_checks_field_use_independently_of_helper_name",
     "overload_defaults_select_before_emitting_and_tracking_arguments",

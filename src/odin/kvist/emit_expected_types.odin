@@ -214,7 +214,7 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
         // when its result is a record. Keep type arguments at compile time.
         last_temporary := -1
         for i := len(rewritten.items)-1; i >= start; i -= 1 {
-            if block_slice_argument(e, form, i).decl != nil ||
+            if temporary_slice_argument(e, form, i).decl != nil ||
                (CORE_COLLECTIONS && (temporary_collection_input(e, form, i) || slice_literal_has_owned_items(e, form.items[i]))) {
                 last_temporary = i
                 break
@@ -230,7 +230,7 @@ emit_expr_with_owned_nested_temps :: proc(e: ^Emitter, form: CST_Form, expected_
                 }
                 continue
             }
-            slice_arg := block_slice_argument(e, form, idx)
+            slice_arg := temporary_slice_argument(e, form, idx)
             if slice_arg.decl != nil && argument_storage(e, slice_arg).kind != .Read {
                 return "", {
                     message = "call may keep a view of a temporary array. Bind the array and keep it alive",

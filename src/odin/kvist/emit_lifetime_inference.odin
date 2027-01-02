@@ -2103,7 +2103,7 @@ form_has_nested_owned_value :: proc(form: CST_Form, e: ^Emitter = nil) -> bool {
                 delete(expected_type)
             }
             if (form_produces_owned_value(item, e) ||
-                block_slice_argument(e, form, absolute_index).decl != nil ||
+                temporary_slice_argument(e, form, absolute_index).decl != nil ||
                 item_is_owned_managed ||
                 form_has_nested_owned_value(item, e)) {
                 return true

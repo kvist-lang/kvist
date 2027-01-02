@@ -90,3 +90,51 @@ overload_slice_arguments_respect_dynamic_members_and_local_callbacks :: proc(t: 
         run_overload_slice_program(t, output, "17 17\n")
     }
 }
+
+@(test)
+overload_slice_arguments_keep_only_fresh_arrays_alive :: proc(t: ^testing.T) {
+    source :: `(package main)
+(def Tx (dynamic int))
+(defn take-one [xs: []int] -> int xs[0])
+(defn read-at [xs: []int n: int] -> int xs[n])
+(def read-first (overload take-one read-at))
+(defn demo [original: Tx]
+  (let [x (read-first (let [a 1] (Tx [a a])))
+        y (read-first (let [alias original] alias))
+        z (read-first (make [dynamic]int 3))
+        k (read-first (do (println "do") (Tx [4 5])) 1)]
+    (println x y z k)))
+(defn main [] (let [arr (Tx [7]) :defer] (demo arr)))`
+    output, issue, ok := kvist.compile_source(source)
+    defer delete(output)
+    defer kvist.compile_error_delete(&issue)
+    if !testing.expect(t, ok, issue.message) { return }
+    testing.expect_value(t, strings.count(output, "defer delete(kvist_thread_"), 3)
+    testing.expect_value(t, strings.count(output, "delete("), 4)
+    run_overload_slice_program(t, output, "do\n1 7 0 5\n")
+}
+
+@(test)
+temporary_slice_arguments_require_a_reader :: proc(t: ^testing.T) {
+    for head in ([]string{"keep", "consume"}) {
+        for body in ([]string{"xs[:]", "(do (delete xs) ([]int []))"}) {
+            for array in ([]string{"(make [dynamic]int 1)", "(Tx [1])", "(let [a 1] (Tx [a]))", "(fresh)"}) {
+                source := fmt.tprintf(`(package main)
+(def Tx (dynamic int))
+(defn fresh [] -> Tx (Tx [1]))
+(defn extra [xs: []int n: int] -> int xs[n])
+(defn keep [xs: []int] -> []int %s)
+(def consume (overload keep extra))
+(defn escape [] -> []int (%s %s))`, body, head, array)
+                output, issue, ok := kvist.compile_source(source)
+                defer delete(output)
+                defer kvist.compile_error_delete(&issue)
+                // An owned function result can be rejected before temporary emission.
+                rejected := strings.contains(issue.message, "Bind the array") ||
+                            (array == "(fresh)" && strings.contains(issue.message, "fresh returns an owned result"))
+                testing.expectf(t, !ok && rejected,
+                                "%s %s %s: %s\n%s", head, array, body, issue.message, output)
+            }
+        }
+    }
+}

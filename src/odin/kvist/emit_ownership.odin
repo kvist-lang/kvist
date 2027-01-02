@@ -249,17 +249,20 @@ block_tail_allocates :: proc(e: ^Emitter, form: CST_Form) -> bool {
     return form_is_owned_constructor_result(tail, e) || form_is_owned_allocation_result(tail, e)
 }
 
-// Keep the array as the block's result. Its conversion to a borrowed slice
-// belongs to the selected call, after the caller has acquired the owner.
-block_slice_argument :: proc(e: ^Emitter, call: CST_Form, index: int) -> Call_Argument {
+// A borrowed view must not outlive the temporary that owns its array.
+// Check both direct producers and blocks before hoisting the owner. A
+// block that forwards an existing array leaves its caller responsible.
+temporary_slice_argument :: proc(e: ^Emitter, call: CST_Form, index: int) -> Call_Argument {
     if e == nil || index < 1 || call.kind != .List { return {} }
     item := call.items[index]
-    if item.kind != .List || (decl_head_name(item) != "let" && !form_head_is_do(item)) { return {} }
+    if item.kind != .List { return {} }
     arg := call_argument(direct_arguments(e, call), index-1)
-    if arg.decl == nil || !type_text_is_slice(native_array_type(e, arg.decl.params[arg.slot].ty)) ||
-       !block_tail_allocates(e, item) { return {} }
-    ty, known := obvious_form_type(e, item)
-    if !known || !type_text_is_dynamic_array(ty) { return {} }
+    if arg.decl == nil || !needs_slice_view(e, item, arg.decl.params[arg.slot].ty) { return {} }
+    if decl_head_name(item) == "let" || form_head_is_do(item) {
+        if !block_tail_allocates(e, item) { return {} }
+    } else if !form_produces_owned_value(item, e) {
+        return {}
+    }
     return arg
 }
 
