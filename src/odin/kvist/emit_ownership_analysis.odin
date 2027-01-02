@@ -207,6 +207,18 @@ parameter_buffer_read_source :: proc(reader: ^Parameter_Buffer_Reader, form: CST
 
 parameter_buffer_reads :: proc(reader: ^Parameter_Buffer_Reader, form: CST_Form) -> bool {
     param := reader.param
+    // Reading a scalar field by value leaves the record's buffers with
+    // the caller. Continue checking other uses of the same parameter.
+    if reader.record != nil && (form.kind == .Symbol || decl_head_name(form) == "__kvist_field") {
+        root, fields, _, direct := field_path_place_parts(form)
+        defer delete(fields)
+        if direct && len(fields) == 1 && result_symbol_maps_to_name(root, param.name) {
+            field, found := find_struct_field(reader.record, fields[0])
+            if !found || !type_text_is_plain_value_scalar(field.ty) { return false }
+            reader.observed = true
+            return true
+        }
+    }
     if form.kind == .Symbol { return !record_mentions(form, param.name) }
     if len(form.items) == 0 { return true }
     head := decl_head_name(form)

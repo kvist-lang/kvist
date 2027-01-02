@@ -101,6 +101,8 @@ mixed_cleanup_rechecks_a_changed_imported_body :: proc(t: ^testing.T) {
 @(test)
 record_reader_with_cleanup_name_preserves_the_caller_buffer :: proc(t: ^testing.T) {
     for sample in ([]struct { body: string, reader: bool }{
+        {"(= 1 q.n)", true},
+        {"(when (= 1 q.n) (delete q.items)) true", false},
         {"(= 1 (count q.items))", true},
         {"(= 1 q.items[0])", true},
         {"(for [n q.items] (when (= n 1) (return true))) false", true},
@@ -121,8 +123,8 @@ record_reader_with_cleanup_name_preserves_the_caller_buffer :: proc(t: ^testing.
         {"true", false},
     }) {
         source := fmt.tprintf(`(package main)
-(defstruct Query [items: [dynamic]int])
-(defn make-query [] -> Query (Query ([dynamic]int [1])))
+(defstruct Query [items: [dynamic]int n: int])
+(defn make-query [] -> Query (Query ([dynamic]int [1]) 1))
 (defn size? [q: Query] -> bool (= 1 (count q.items)))
 (defn local-size [xs: [dynamic]int] -> int 1)
 (defn local-check [q: Query] -> bool true)
@@ -297,4 +299,31 @@ returned_record_read_keeps_later_conditional_cleanup :: proc(t: ^testing.T) {
                        strings.contains(warning.message, "owner.items"), warning.message)
     }
     testing.expect_value(t, strings.count(result.output, "defer delete(owner.items)"), 0)
+}
+
+@(test)
+record_callback_checks_field_use_independently_of_helper_name :: proc(t: ^testing.T) {
+    for helper in ([]string{"check-accounts", "closed-accounts", "release"}) {
+        for consume in ([]bool{false, true}) {
+            body := "(let [n d.n] (delete d.ids) n)" if consume else "d.n"
+            source := fmt.tprintf(`(package main)
+(defstruct Draft [n: int ids: []int])
+(defn %s [d: Draft] -> int %s)
+(defn validate [d: Draft] -> int (%s d))
+(defn run [f: (fn [x: Draft] -> int)] -> int (f (Draft :n 7)))
+(defn main [] (println (run validate)))`, helper, body, helper)
+            result, issue, ok := kvist.compile_source_with_map(source)
+            defer kvist.compile_error_delete(&issue)
+            if consume {
+                testing.expectf(t, !ok && strings.contains(issue.message, "callback consumes parameter d"),
+                                "%s: %s", helper, issue.message)
+                continue
+            }
+            if !testing.expectf(t, ok, "%s: %s", helper, issue.message) { continue }
+            defer delete(result.output)
+            defer kvist.source_map_slice_delete(result.source_map)
+            defer kvist.compile_warning_slice_delete(result.warnings)
+            testing.expect_value(t, len(result.warnings), 0)
+        }
+    }
 }
