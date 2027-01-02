@@ -299,6 +299,10 @@ An opaque handle does not describe when the application closes its
 owner. Keep that owner alive through the last use. A
 [newly published revision](../experiments/functional-vev/conditional-writes/README.md#publishing-a-new-revision)
 can have the same type as its input and refer to different storage.
+In the [two-owner example](../experiments/functional-vev/external-owners/README.md),
+publishing a revision preserves its parent. Retaining copies in another
+owner lets those copies survive closure of the writer. The compiler
+does not yet infer these effects from the imported operations.
 
 ### Generic slices
 
@@ -972,7 +976,14 @@ empty slice of a string can point into someone else's storage.
 
 When the caller stores the string as a map key, the map keeps the string
 descriptor. Keep the bytes alive and arrange cleanup after the final
-lookup. The [runtime examples](../examples/coverage/packages/ownership-transfer-tests.kvist)
+lookup. For an owned local string used directly as a native map key,
+an indexed `set!` can store the descriptor. Kvist stops automatic
+cleanup on that path. A lookup alone leaves cleanup in place. When
+updating a count with a freshly allocated key, check for an existing
+entry first and release the duplicate explicitly. Deleting the map
+alone does not release its keys. The [branch tests](../tests/compiler_map_key_branch_test.odin)
+exercise both insertion orders, a pointer destination and a lookup-only path.
+The [runtime examples](../examples/coverage/packages/ownership-transfer-tests.kvist)
 cover ordinary use, discards and a key that outlives its producer.
 
 ### Returning a count map

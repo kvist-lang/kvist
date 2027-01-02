@@ -24,12 +24,20 @@ Bindings, `try`, default arguments, ownership and [editor inspection](tooling.md
 now use the same viable candidates. A group may have common result types
 and still lack a unique body for lifetime analysis.
 
-Next, use the invoice write to determine what evidence can tie a newly
-published handle to an external owner. Compare a read before closing,
-a read after closing, and a revision retained by a second owner. Check
-the same cases through imported helpers and both branches. Keep the
-branch-local write and current protocol surface until the compiler can
-distinguish those lifetimes.
+The [external owner check](../experiments/functional-vev/external-owners/README.md)
+now distinguishes publication, retention and closure. All six valid
+controls compile, but none of the six expired handles is diagnosed.
+The [ownership IR test](../tests/compiler_external_owners_test.odin)
+can express those lifetimes once the owner is known.
+
+Next, establish how an imported library can describe which argument
+owns a returned view, which operation publishes a copy into a second
+owner and which operation ends a lifetime. A write may leave old
+revisions live. Require identical results through aliases and both
+branches before relaxing the branch-local binding requirement.
+For overloaded readers, distinguish a known signature from proof that a
+storage-bearing result can leave a failing call without cleanup. Use the
+same proof for a direct call and a uniquely selected overload.
 
 ### Continuing application and library checks
 

@@ -817,6 +817,13 @@ error slot before returning the previous total. Each unpacked result,
 including a discarded slot, must be safe to copy without cleanup. Handle
 managed values, owned buffers and cleanup modifiers in a helper.
 
+A [typed callback parameter](../tests/compiler_reduced_callbacks_test.odin)
+such as `step: (fn [acc: int item: int] -> [value: int done?: bool])`
+supplies the same result information. A reducer can write
+`(let [[next done?] (step acc item)] (if done? (reduced next) next))`.
+An unresolved type variable alone cannot establish that every result
+is safe to copy.
+
 ## Sending transformed items in batches
 
 A saved rule can feed a synchronous writer directly. The following
