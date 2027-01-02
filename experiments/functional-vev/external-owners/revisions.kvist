@@ -21,3 +21,6 @@
     (let [[after issue] (b.edit-days db (b.Terms :id 100 :days 30))]
       (when (!= issue .None) (panic "could not set invoice terms"))
       after)))
+
+(defn maybe-close [writer: ^v.Memory flag: bool]
+  (when flag (v.close writer)))

@@ -76,3 +76,24 @@ With `--contracts` the driver requires both tracked builds and all six
 before-close controls to pass. Each compile-only after-close case must
 produce exactly one KVO005 on the inserted read. Running without the
 flag continues to measure the unmodified library.
+
+## Conditional writer close
+
+The same `--contracts` command compiles a separate [invoice caller](conditional.kvist).
+It opens a revision, retains it in a second owner, then closes the writer
+in four different ways. The [imported helper](revisions.kvist) has no
+lifetime declaration. Its body calls `v.close` only when its flag is true.
+
+| Operation | Expected KVO005 on a subsequent read of `written` |
+| --- | --- |
+| Direct `v.close` | Definite |
+| Inline `when` | Conservative |
+| Inline `if` with a read on the open branch | Conservative after the branches join |
+| Imported `r.maybe-close` | Conservative |
+
+Each variant first compiles without the subsequent read. Reading the
+original revision before the call or on the open branch must be safe.
+The retained copy and a fresh view opened under the writer after the
+call must also compile cleanly. The driver then inserts a read of the
+original revision after opening that fresh view. Only the inserted
+line may produce a warning. These programs are never executed.

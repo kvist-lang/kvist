@@ -1,0 +1,18 @@
+(package tests)
+(import v "../../../experiments/functional/vev")
+(import r "../revisions")
+
+;; Compile only. The driver also tries reading written after the call.
+(defn check-revision [flag: bool]
+  (let [writer (v.Memory) keeper (v.Memory)
+        db (r.setup (v.empty (addr writer)))
+        written (r.edit db false)
+        [copy ok] (v.retain-recent (addr keeper) written 1)]
+    (when (not ok) (panic "retention failed"))
+    (println (v.basis written))
+    (r.maybe-close (addr writer) flag)
+    (println (v.basis copy))
+    (let [fresh (v.empty (addr writer))]
+      (println (v.basis fresh)))
+    (v.close (addr writer))
+    (v.close (addr keeper))))

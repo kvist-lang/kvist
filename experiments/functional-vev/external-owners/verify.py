@@ -45,6 +45,12 @@ def add_contracts(work):
         path.write_text(source)
 
 
+def audit(work, env, compiler, output):
+    result = subprocess.run([compiler, "compile", SUITE, "--ownership-audit", "-o", output],
+                            cwd=work, env=env, capture_output=True, text=True, timeout=180)
+    return result, result.stdout + result.stderr
+
+
 def probe(work, env, compiler, source, owner, handle, contracts):
     close = f"(v.close (addr {owner}))"
     if source.count(close) != 1:
@@ -60,9 +66,7 @@ def probe(work, env, compiler, source, owner, handle, contracts):
     for phase, forms in (("live", (read, close)), ("expired", (close, read))):
         (work / SUITE).write_text(source.replace(close, ("\n" + indent).join(forms)))
         output = work / f"{phase}-{handle}.odin"
-        result = subprocess.run([compiler, "compile", SUITE, "--ownership-audit", "-o", output],
-                                cwd=work, env=env, capture_output=True, text=True, timeout=180)
-        log = result.stdout + result.stderr
+        result, log = audit(work, env, compiler, output)
         if contracts and phase == "expired":
             diagnostics = [row for row in log.splitlines() if "warning[" in row or "error[" in row]
             if (len(diagnostics) != 1 or f"{SUITE}:{line + 1}:" not in diagnostics[0]
@@ -85,6 +89,45 @@ def probe(work, env, compiler, source, owner, handle, contracts):
             raise AssertionError(f"The compiler did not emit the {phase} probe for {handle}")
     print(f"{handle} after closing {owner}: no diagnostic")
     return 0
+
+
+def check_conditional_close(work, env, compiler):
+    source = (HERE / "conditional.kvist").read_text()
+    imported = "(r.maybe-close (addr writer) flag)"
+    read = "(println (v.basis written))"
+    close = "(v.close (addr writer))"
+    if source.count(imported) != 1 or source.count(read) != 1:
+        raise AssertionError("Expected one conditional close and one original revision read")
+    for name, call in (
+        ("direct", close),
+        ("inline", f"(when flag {close})"),
+        ("alternative", f"(if flag {close} {read})"),
+        ("imported", imported),
+    ):
+        live = source.replace(imported, call)
+        (work / SUITE).write_text(live)
+        output = work / f"{name}-live.odin"
+        result, log = audit(work, env, compiler, output)
+        if result.returncode or "warning[" in log:
+            raise AssertionError(f"Unexpected diagnostic in {name} controls\n{log[:1600]}")
+        code = output.read_text()
+        for handle in ("written", "copy", "fresh"):
+            if f"v__basis({handle})" not in code:
+                raise AssertionError(f"Missing {name} control read of {handle}")
+
+        # Opening a fresh view cannot bring back the original revision.
+        index = live.rindex(close)
+        line = live[:index].count("\n") + 1
+        (work / SUITE).write_text(live[:index] + read + "\n    " + live[index:])
+        result, log = audit(work, env, compiler, work / f"{name}-expired.odin")
+        diagnostics = [row for row in log.splitlines() if "warning[" in row or "error[" in row]
+        confidence = "" if name == "direct" else ", conservative"
+        expected = f"{SUITE}:{line}:"
+        warning = f"warning[KVO005/invalid-borrow-lifetime{confidence}]"
+        if (result.returncode or len(diagnostics) != 1 or expected not in diagnostics[0]
+                or warning not in diagnostics[0] or "`writer`" not in diagnostics[0]):
+            raise AssertionError(f"Expected only {warning} at {expected} for {name}\n{log[:1600]}")
+        print(f"{name} close: {diagnostics[0]}")
 
 
 def main():
@@ -117,6 +160,8 @@ def main():
         results = [probe(work, env, compiler, source, owner, handle, args.contracts)
                    for owner, handles in PROBES.items() for handle in handles]
         print(f"{sum(results)} of {len(results)} expired reads diagnosed (compile only)")
+        if args.contracts:
+            check_conditional_close(work, env, compiler)
 
 
 if __name__ == "__main__":
