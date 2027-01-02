@@ -6,6 +6,11 @@ still covers Data conversion, diagnostics and resource ownership.
 Here the question is whether application-defined types can participate
 in the same operations as built-in collections.
 
+The [indexed call check](indexed-calls/README.md) follows a database
+lookup through an overloaded reverse lookup to `count` and `into`.
+It checks the group emitted for Odin and the source of each result
+signature at the caller's file, line and column.
+
 The [typed lookup check](try-lookup/README.md) compares explicit result
 pairs with `try` on Vev's text and number keys. It checks that borrowed
 text still refers to the live database allocation after the reader returns.

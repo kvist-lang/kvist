@@ -1257,9 +1257,12 @@ bytes. Ordinary overloads can use positional or fully supplied named
 arguments. For example, `(field key :b other :a text :hit true)`
 can borrow from `text` even when the declarations list the parameters
 in different orders. `kvist lifetimes FILE --calls` reports the
-overload group and the proven source argument. The compiler needs a known local or constructor at one
-position where distinct struct types rule out all other candidates.
-It keeps Odin's ordinary overload call. Unknown callbacks, implicit
+overload group, the declaration supplying the result types and the
+proven source argument. A scalar and a record can also distinguish
+readers. Each named argument is matched against the parameter order
+of each candidate. If two readers have the same result types and
+can borrow from different arguments, [type agreement](../tests/compiler_overload_decisions_test.odin)
+alone supplies no ownership evidence. Unknown callbacks, implicit
 conversions and a database's internal ownership remain outside this
 proof. Keep the snapshot live or clone the text before closing it.
 

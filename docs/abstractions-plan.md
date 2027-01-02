@@ -18,13 +18,18 @@ The [invoice tests](../experiments/functional-vev/conditional-writes/README.md)
 compare shared and branch-local bindings. A write that publishes a new
 revision still needs a binding inside each branch.
 
-Next, carry the same selected overload and result types through ordinary
-binding, `try`, call inspection and editor queries. Use the
-[indexed Vev lookup](review-2027-01-01.md#conditional-handles-and-indexed-calls)
-as an end-to-end check. Keep ambiguous calls unresolved. Before accepting
-newly published handles, identify what evidence can tie a new result to
-a live external owner and test the case where that owner closes early.
-Keep the current protocol surface.
+The [indexed Vev lookup](../experiments/functional-vev/indexed-calls/README.md)
+exercises the shared decision for ordinary overloads with named results.
+Bindings, `try`, default arguments, ownership and [editor inspection](tooling.md#inspect-individual-calls)
+now use the same viable candidates. A group may have common result types
+and still lack a unique body for lifetime analysis.
+
+Next, use the invoice write to determine what evidence can tie a newly
+published handle to an external owner. Compare a read before closing,
+a read after closing, and a revision retained by a second owner. Check
+the same cases through imported helpers and both branches. Keep the
+branch-local write and current protocol surface until the compiler can
+distinguish those lifetimes.
 
 ### Continuing application and library checks
 

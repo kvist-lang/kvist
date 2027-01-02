@@ -481,12 +481,27 @@ For example, a generated fixture helper points to `t.use-fixtures`.
 | `direct` | A procedure called directly, possibly through a generated specialization. |
 | `selected` | The overload member Kvist selected. |
 | `group` | An overload group whose final selection is left to Odin. |
+| `signature` | The one viable member that supplies an ordinary overload's named result types. Its `symbol` is still the emitted group. |
 | `implementation` | The implementation supplied for an operation such as `Reducible`, or an iterator used by a consumer. |
 | `forward` | A unary generic procedure whose whole body returns its argument unchanged. |
 | `borrow` | A procedure or library step that can return a borrowed value. |
 | `owned` | A named result that requires its own deletion. |
 | `uncertain` | A named result mixes allocation and borrowing, or a reassignment prevents a fixed origin. |
 | `cleanup` | The destructor responsible for a nested result, including one forwarded by a wrapper. |
+
+In the [indexed lookup](../experiments/functional-vev/indexed-calls/README.md),
+`(v.referrers account u.account)` has a `group` row for `referrers`
+and a `signature` row for `from-entity`. Both show `v__referrers` as
+the generated symbol. The signature gives the ordered result types
+`(v__q__Entities, v__Read_Error)`. The subsequent `count` uses the
+implementation for that collection. Where several members remain
+possible, the compiler can still infer common types without attributing
+them or a borrow to any one member.
+
+In Emacs, use `C-c g c` to inspect the enclosing form, `C-u C-c g c`
+for the whole buffer, and `RET` to visit a result. Refresh with `g`
+after editing. The command includes unsaved changes. Ordinary `M-.`
+continues to follow the name at point.
 
 One use can have several rows. For `(identity xs)` the `direct` row
 locates the procedure. A `forward` row says `result is argument 1 (xs)`.

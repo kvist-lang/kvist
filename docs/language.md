@@ -1381,9 +1381,15 @@ and the [calls to `ops.map`](../examples/coverage/packages/ownership-overload-te
 The package prefix avoids emitting `map` as a standalone Odin identifier.
 
 For a binding like `[[name known] (a.company row)]`, an inline function
-can capture either local when the concrete overloads with that argument
-and result count agree on their types. This agreement alone says nothing
-about ownership. See [borrowed results](ownership.md) and
+can capture either local when the viable overloads agree on the number
+and types of their results. A binding pattern cannot select a function
+by its return count. The same argument checks apply when `try` propagates
+a status or Kvist supplies an omitted default. Two numeric widths can
+both match a literal, so the compiler leaves that choice to Odin.
+
+A [call report](tooling.md#inspect-individual-calls) distinguishes the
+emitted group from a unique result signature. Type agreement alone says
+nothing about ownership. See [borrowed results](ownership.md) and
 [overloaded readers in transformations](transforms.md).
 
 Anonymous functions use `fn`:
