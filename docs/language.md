@@ -2609,6 +2609,24 @@ Run the [example](../examples/language/match.kvist) with
   check is bounded. It does not claim exhaustive reasoning about
   arbitrary conditions.
 
+A pointer capture keeps the pointer, including its address and any
+`nil` value. For example, `pick` returns the original pointer when
+`:owned` is active. The fallback runs for an empty union or `:other`.
+
+```clojure
+(defstruct Pool [n: int])
+(defunion Choice [owned: ^Pool other: int])
+
+(defn pick [c: Choice fallback: ^Pool] -> ^Pool
+  (match c (Choice :owned p) p _ fallback))
+```
+
+`(ptr Pool)` and `^Pool` work alike. The capture does not copy or free
+the pool. Check for `nil` before reading `p^.n` in the arm. A nested
+`(Pool :n n)` pattern requires a record value. Pointer types and every
+alias on the way to the pointee must be visible in the matching package.
+See the [pointer and ownership examples](../experiments/native-match/ownership/README.md).
+
 Use `case` for a simple branch on payload type and dot access for
 ordinary field reads. Native patterns do not change `:keys` binding.
 See the [nested examples and memory tests](../experiments/native-match/README.md).

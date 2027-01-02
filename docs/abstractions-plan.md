@@ -56,12 +56,17 @@ argument a result borrows from and which owner can expire. The same
 has the same lifetime through a direct implementation, a selected method
 and a constrained generic function. The experiment stays opt-in.
 
-Next, fix [constructor matching for pointer payloads](review-2027-01-01.md#separate-limitation-in-constructor-matching)
-in the standard compiler. Reuse the type visibility rules for the whole
-payload. A public pointer must keep its type through a pattern binding,
-including across an import. An imported private pointee must stay hidden.
-Compare the resulting binding with an ordinary type switch and check
-that matching neither frees nor copies the pointee.
+[Constructor patterns](language.md#constructor-patterns) now preserve
+pointer identity in the standard compiler. Aliases and imported types
+follow the same visibility rules as direct fields. The [runtime checks](../experiments/native-match/ownership/README.md)
+cover typed `nil`, a single subject evaluation and caller-owned cleanup.
+
+Next, connect [field navigation](review-2027-01-01.md#field-navigation-after-a-capture)
+to the binding and type information for local values. Start with typed
+parameters and constructor captures. Resolve field reads and their
+reverse references across aliases and imports, including in an unsaved
+buffer. Leave ambiguous receivers unresolved and keep unrelated fields
+with the same spelling separate.
 
 ### Continuing application and library checks
 
@@ -750,7 +755,7 @@ the call. User macros gain no public reflection API.
   Each passes 15 diagnostic probes and 108 reachability decisions
   over 12 inputs. The REPL uses types defined in the submission and
   earlier in the session. An invalid arm leaves the next query usable.
-* [Seven memory tests](../experiments/native-match/ownership/README.md)
+* [Nine memory tests](../experiments/native-match/ownership/README.md)
   cover a fresh build, a client edit with cached imports and optimized
   code. A new local union containing an inline record with a Data field
   previously lost two allocations for `(Packet :row (Row data))`.
